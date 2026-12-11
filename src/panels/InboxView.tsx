@@ -473,14 +473,17 @@ export function InboxView({
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
                 {searchQuery && (
-                  <button
-                    type="button"
-                    className="pp-chat-search-clear"
-                    aria-label="清空搜索"
-                    onClick={() => setSearchQuery("")}
-                  >
-                    ×
-                  </button>
+                  <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-chat-search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => setSearchQuery("")}
+                    >
+                      ×
+                    </button>
+                  )} />
                 )}
               </label>
             </div>

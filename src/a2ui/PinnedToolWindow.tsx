@@ -61,6 +61,7 @@ export function PinnedToolWindow() {
         <div className="pinned-tool-actions">
           <Tooltip
             content={alwaysOnTop ? "取消窗口置顶" : "保持窗口始终置顶"}
+            delay="slow"
             renderAnchor={(props) => (
               <Button
                 {...props}

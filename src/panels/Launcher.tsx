@@ -14,6 +14,7 @@ import {
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Tooltip } from "../../packages/ui/index.js";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
@@ -1691,37 +1692,42 @@ export function Launcher() {
               <PartnerAvatar agent={selectedAgent} size="xs" fallbackLabel={selectedTarget.label.slice(0, 1)} />
               <span className="dispatch-target-chip-name">{selectedTarget.label}</span>
             </button>
-            <button
-              type="button"
-              className="dispatch-target-chip-clear"
-              title="恢复自动指派 (Backspace)"
-              aria-label="清除指定伙伴"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setSelectedTarget({})}
-            >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-              </svg>
-            </button>
+            <Tooltip content="恢复自动指派 (Backspace)" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="dispatch-target-chip-clear"
+                aria-label="清除指定伙伴"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setSelectedTarget({})}
+              >
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+                </svg>
+              </button>
+            )} />
           </div>
         ) : (
-          <button
-            key="avatar-auto"
-            type="button"
-            className="dispatch-partner-btn"
-            data-active={manualPickerOpen || undefined}
-            title="当前自动指派伙伴 · 点击指定伙伴，或输入 @"
-            aria-label="选择伙伴"
-            aria-expanded={manualPickerOpen}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setManualPickerOpen((v) => !v)}
-          >
-            <PartnerAvatar
-              agent={displayAgent}
-              size="sm"
-              fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
-            />
-          </button>
+          <Tooltip content="当前自动指派伙伴 · 点击指定伙伴，或输入 @" placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              key="avatar-auto"
+              type="button"
+              className="dispatch-partner-btn"
+              data-active={manualPickerOpen || undefined}
+              aria-label="选择伙伴"
+              aria-haspopup="listbox"
+              aria-expanded={manualPickerOpen}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setManualPickerOpen((v) => !v)}
+            >
+              <PartnerAvatar
+                agent={displayAgent}
+                size="sm"
+                fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
+              />
+            </button>
+          )} />
         )}
 
         <input
@@ -1745,45 +1751,53 @@ export function Launcher() {
         />
 
         <div className="dispatch-input-actions">
-          <button
-            type="button"
-            className="dispatch-icon-btn"
-            data-listening={voice.listening || undefined}
-            title={voice.listening ? "点击停止语音输入" : "语音输入"}
-            aria-label={voice.listening ? "停止语音输入" : "开始语音输入"}
-            aria-pressed={voice.listening}
-            disabled={busy}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => voice.toggle()}
-          >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
-              <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dispatch-send-btn"
-            data-ready={!isEmptyInput || undefined}
-            disabled={busy}
-            aria-label={isEmptyInput ? "打开指挥台" : mode === "task" ? "派发后台任务" : mode === "peek" ? "原地快答" : "发送消息"}
-            title={isEmptyInput
+          <Tooltip content={voice.listening ? "点击停止语音输入" : "语音输入"} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="dispatch-icon-btn"
+              data-listening={voice.listening || undefined}
+              aria-label={voice.listening ? "停止语音输入" : "开始语音输入"}
+              aria-pressed={voice.listening}
+              disabled={busy}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => voice.toggle()}
+            >
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+                <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
+              </svg>
+            </button>
+          )} />
+          <Tooltip
+            content={isEmptyInput
               ? "回车打开指挥台"
               : mode === "peek"
                 ? "回车原地快答（不切窗）"
                 : mode === "task"
                   ? `回车后台派单 · ${mac ? "⌘↵" : "Ctrl+↵"} 派单并打开`
                   : "回车立即进入对话"}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (voice.listening) voice.stop();
-              void dispatch(false);
-            }}
-          >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
-            </svg>
-          </button>
+            placement="down"
+            renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="dispatch-send-btn"
+                data-ready={!isEmptyInput || undefined}
+                disabled={busy}
+                aria-label={isEmptyInput ? "打开指挥台" : mode === "task" ? "派发后台任务" : mode === "peek" ? "原地快答" : "发送消息"}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (voice.listening) voice.stop();
+                  void dispatch(false);
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
+                </svg>
+              </button>
+            )}
+          />
         </div>
       </div>
 
@@ -1863,15 +1877,18 @@ export function Launcher() {
               </button>
             )}
             {instantLocalResult.source === "clipboard" && clipboardPreview && (
-              <button
-                type="button"
-                className="dispatch-shot-rm"
-                aria-label="忽略此剪贴板预览"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setDismissedClipboardSeq(clipboardPreview.sequence)}
-              >
-                ×
-              </button>
+              <Tooltip content="忽略此剪贴板预览" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-shot-rm"
+                  aria-label="忽略此剪贴板预览"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setDismissedClipboardSeq(clipboardPreview.sequence)}
+                >
+                  ×
+                </button>
+              )} />
             )}
           </div>
         </div>
@@ -1896,19 +1913,21 @@ export function Launcher() {
                 <span className="dispatch-shot-label">
                   {singleImageAttachment.source === "screenshot" ? "截图" : "图片"}
                 </span>
-                <button
-                  type="button"
-                  className="dispatch-shot-rm"
-                  title="移除图片 (Backspace)"
-                  aria-label="移除图片"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setAttachments([]);
-                    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-                  }}
-                >
-                  ×
-                </button>
+                <Tooltip content="移除图片 (Backspace)" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="dispatch-shot-rm"
+                    aria-label="移除图片"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setAttachments([]);
+                      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                    }}
+                  >
+                    ×
+                  </button>
+                )} />
               </div>
 
               {attachmentChips.length > 0 && (
@@ -1948,15 +1967,18 @@ export function Launcher() {
                     )}
                     <span className="dispatch-file-chip-name" title={att.name}>{att.name}</span>
                     <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
-                    <button
-                      type="button"
-                      className="dispatch-file-chip-rm"
-                      aria-label={`移除 ${att.name}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
-                    >
-                      ×
-                    </button>
+                    <Tooltip content="移除附件" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="dispatch-file-chip-rm"
+                        aria-label={`移除 ${att.name}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                      >
+                        ×
+                      </button>
+                    )} />
                   </div>
                 ))}
               </div>

@@ -11,6 +11,7 @@ import {
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { Tooltip } from "../../packages/ui/index.js";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
@@ -933,35 +934,39 @@ export function ScreenshotOverlay() {
               onKeyDown={handleInputKeyDown}
             />
 
-            <button
-              type="button"
-              className="shot-mic-btn"
-              data-active={voice.listening || undefined}
-              title={voice.listening ? "停止语音输入" : "语音输入"}
-              aria-label={voice.listening ? "停止语音输入" : "语音输入"}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => voice.toggle()}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" x2="12" y1="19" y2="22" />
-              </svg>
-            </button>
+            <Tooltip content={voice.listening ? "停止语音输入" : "语音输入"} placement="up" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="shot-mic-btn"
+                data-active={voice.listening || undefined}
+                aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => voice.toggle()}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+              </button>
+            )} />
 
-            <button
-              type="submit"
-              className="shot-send-btn"
-              disabled={busy || !text.trim()}
-              title="发送提问 (↵)"
-              aria-label="发送提问"
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 19V5" />
-                <path d="m5 12 7-7 7 7" />
-              </svg>
-            </button>
+            <Tooltip content="发送提问 (↵)" placement="up" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="submit"
+                className="shot-send-btn"
+                disabled={busy || !text.trim()}
+                aria-label="发送提问"
+                onMouseDown={(event) => event.preventDefault()}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 19V5" />
+                  <path d="m5 12 7-7 7 7" />
+                </svg>
+              </button>
+            )} />
           </form>
 
           {!quickPeek ? (
@@ -989,34 +994,38 @@ export function ScreenshotOverlay() {
                   </span>
                 )}
                 <span className="shot-sep" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="shot-icon-btn"
-                  data-kind="cancel"
-                  title="取消截屏 (Esc)"
-                  aria-label="取消截屏"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => dismissOverlay(true)}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-                    <path d="M18 6 6 18" />
-                    <path d="m6 6 12 12" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  className="shot-icon-btn"
-                  data-kind="confirm"
-                  disabled={busy}
-                  title={`复制截图并完成 (↵ / ${mac ? "⌘C" : "Ctrl+C"})`}
-                  aria-label="复制截图并完成"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => { void copySelectionAndClose(); }}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20 6 9 17l-5-5" />
-                  </svg>
-                </button>
+                <Tooltip content="取消截屏 (Esc)" placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="shot-icon-btn"
+                    data-kind="cancel"
+                    aria-label="取消截屏"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => dismissOverlay(true)}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+                      <path d="M18 6 6 18" />
+                      <path d="m6 6 12 12" />
+                    </svg>
+                  </button>
+                )} />
+                <Tooltip content={`复制截图并完成 (↵ / ${mac ? "⌘C" : "Ctrl+C"})`} placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="shot-icon-btn"
+                    data-kind="confirm"
+                    disabled={busy}
+                    aria-label="复制截图并完成"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => { void copySelectionAndClose(); }}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M20 6 9 17l-5-5" />
+                    </svg>
+                  </button>
+                )} />
               </div>
             </div>
           ) : (

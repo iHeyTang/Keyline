@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -238,16 +238,18 @@ export function OrgOnboardingStage({
                 组织名称
               </label>
               <div className="pp-onboard-identity-row">
-                <button
-                  type="button"
-                  className="pp-org-badge-picker"
-                  style={{ background: color }}
-                  title="点击切换标识颜色"
-                  aria-label="切换组织标识颜色"
-                  onClick={cycleColor}
-                >
-                  {orgMonogram(name || "组")}
-                </button>
+                <Tooltip content="点击切换标识颜色" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-org-badge-picker"
+                    style={{ background: color }}
+                    aria-label="切换组织标识颜色"
+                    onClick={cycleColor}
+                  >
+                    {orgMonogram(name || "组")}
+                  </button>
+                )} />
                 <input
                   id="pp-org-name"
                   ref={nameRef}
@@ -261,18 +263,20 @@ export function OrgOnboardingStage({
               </div>
               <div className="pp-onboard-swatches" role="radiogroup" aria-label="组织色标">
                 {ORG_COLORS.map((swatch) => (
-                  <button
-                    key={swatch.hex}
-                    type="button"
-                    role="radio"
-                    aria-checked={color === swatch.hex}
-                    aria-label={swatch.label}
-                    className="pp-swatch-dot"
-                    data-selected={color === swatch.hex || undefined}
-                    onClick={() => setColor(swatch.hex)}
-                  >
-                    <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
-                  </button>
+                  <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      role="radio"
+                      aria-checked={color === swatch.hex}
+                      aria-label={swatch.label}
+                      className="pp-swatch-dot"
+                      data-selected={color === swatch.hex || undefined}
+                      onClick={() => setColor(swatch.hex)}
+                    >
+                      <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                    </button>
+                  )} />
                 ))}
               </div>
             </div>
@@ -407,17 +411,20 @@ function RuntimeEnginePickerModal({
               onChange={(e) => setQuery(e.target.value)}
             />
             {query && (
-              <button
-                type="button"
-                className="pp-engine-search-clear"
-                aria-label="清空搜索"
-                onClick={() => {
-                  setQuery("");
-                  searchRef.current?.focus();
-                }}
-              >
-                ×
-              </button>
+              <Tooltip className="pp-engine-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-engine-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => {
+                    setQuery("");
+                    searchRef.current?.focus();
+                  }}
+                >
+                  ×
+                </button>
+              )} />
             )}
           </div>
           <div className="pp-engine-picker-controls">
@@ -884,19 +891,21 @@ export function FirstAgentOnboardingStage({
                 称呼
               </label>
               <div className="pp-onboard-identity-row">
-                <button
-                  type="button"
-                  className="pp-org-badge-picker"
-                  style={{ background: color }}
-                  title="点击切换头像颜色"
-                  aria-label="切换伙伴颜色"
-                  onClick={() => {
-                    const idx = ORG_COLORS.findIndex((c) => c.hex === color);
-                    setColor(ORG_COLORS[(idx + 1) % ORG_COLORS.length]!.hex);
-                  }}
-                >
-                  {orgMonogram(name || "A")}
-                </button>
+                <Tooltip content="点击切换头像颜色" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-org-badge-picker"
+                    style={{ background: color }}
+                    aria-label="切换伙伴颜色"
+                    onClick={() => {
+                      const idx = ORG_COLORS.findIndex((c) => c.hex === color);
+                      setColor(ORG_COLORS[(idx + 1) % ORG_COLORS.length]!.hex);
+                    }}
+                  >
+                    {orgMonogram(name || "A")}
+                  </button>
+                )} />
                 <input
                   id="pp-first-agent-name"
                   ref={nameRef}
@@ -1500,18 +1509,20 @@ export function OrgEditModal({
             )}
             <div className="pp-onboard-swatches" role="radiogroup" aria-label="组织色标">
               {ORG_COLORS.map((swatch) => (
-                <button
-                  key={swatch.hex}
-                  type="button"
-                  role="radio"
-                  aria-checked={color === swatch.hex}
-                  aria-label={swatch.label}
-                  className="pp-swatch-dot"
-                  data-selected={color === swatch.hex || undefined}
-                  onClick={() => setColor(swatch.hex)}
-                >
-                  <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
-                </button>
+                <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    role="radio"
+                    aria-checked={color === swatch.hex}
+                    aria-label={swatch.label}
+                    className="pp-swatch-dot"
+                    data-selected={color === swatch.hex || undefined}
+                    onClick={() => setColor(swatch.hex)}
+                  >
+                    <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                  </button>
+                )} />
               ))}
             </div>
           </div>

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Tooltip } from "../../packages/ui/index.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import type {
   AgentProfile,
@@ -990,41 +991,47 @@ export function DesktopPetWindow() {
             </div>
 
             <div className="dp-mini-head-actions">
-              <button
-                type="button"
-                className="dp-mini-icon-btn"
-                title="桌宠形象与设置"
-                aria-label="桌宠设置"
-                onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="2.1" />
-                  <path d="M8 2.3v1.4m0 8.6v1.4M2.3 8h1.4m8.6 0h1.4M4 4l1 1m6 6 1 1M12 4l-1 1m-6 6-1 1" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="dp-mini-icon-btn"
-                title="打开 Keyline 指挥台"
-                aria-label="打开 Keyline 指挥台"
-                onClick={() => openWorkspace()}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
-                  <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="dp-mini-icon-btn"
-                title="收起面板 (Esc)"
-                aria-label="收起面板"
-                onClick={() => setExpanded(false)}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                  <path d="M3.5 8h9" />
-                </svg>
-              </button>
+              <Tooltip content="桌宠形象与设置" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dp-mini-icon-btn"
+                  aria-label="桌宠设置"
+                  onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="2.1" />
+                    <path d="M8 2.3v1.4m0 8.6v1.4M2.3 8h1.4m8.6 0h1.4M4 4l1 1m6 6 1 1M12 4l-1 1m-6 6-1 1" />
+                  </svg>
+                </button>
+              )} />
+              <Tooltip content="打开 Keyline 指挥台" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dp-mini-icon-btn"
+                  aria-label="打开 Keyline 指挥台"
+                  onClick={() => openWorkspace()}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
+                    <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
+                  </svg>
+                </button>
+              )} />
+              <Tooltip content="收起面板 (Esc)" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dp-mini-icon-btn"
+                  aria-label="收起面板"
+                  onClick={() => setExpanded(false)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                    <path d="M3.5 8h9" />
+                  </svg>
+                </button>
+              )} />
             </div>
           </header>
 
@@ -1041,14 +1048,17 @@ export function DesktopPetWindow() {
                       ? `已接收 ${droppedFeed.files.length} 个文件`
                       : "已接收拖入内容"}
                   </span>
-                  <button
-                    type="button"
-                    className="dp-drop-clear-btn"
-                    aria-label="清除投喂内容"
-                    onClick={() => setDroppedFeed(null)}
-                  >
-                    ×
-                  </button>
+                  <Tooltip content="清除投喂内容" placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="dp-drop-clear-btn"
+                      aria-label="清除投喂内容"
+                      onClick={() => setDroppedFeed(null)}
+                    >
+                      ×
+                    </button>
+                  )} />
                 </div>
                 <div className="dp-drop-card-preview">
                   {droppedFeed.files.length > 0 ? (
@@ -1371,31 +1381,35 @@ export function DesktopPetWindow() {
                 petIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] });
               }}
             />
-            <button
-              type="button"
-              className="dp-mini-mic-btn"
-              data-listening={petVoice.listening || undefined}
-              aria-label={petVoice.listening ? "停止语音输入" : "语音输入"}
-              title={petVoice.listening ? "点击停止语音输入" : "语音输入"}
-              disabled={submitting}
-              onClick={() => petVoice.toggle()}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
-                <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
-              </svg>
-            </button>
-            <button
-              type="submit"
-              className="dp-mini-send-btn"
-              disabled={submitting || (!taskInput.trim() && !droppedFeed)}
-              aria-label="派发任务"
-              title="派发后台任务 (Enter)"
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8" />
-              </svg>
-            </button>
+            <Tooltip content={petVoice.listening ? "点击停止语音输入" : "语音输入"} placement="up" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="dp-mini-mic-btn"
+                data-listening={petVoice.listening || undefined}
+                aria-label={petVoice.listening ? "停止语音输入" : "语音输入"}
+                disabled={submitting}
+                onClick={() => petVoice.toggle()}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+                  <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
+                </svg>
+              </button>
+            )} />
+            <Tooltip content="派发后台任务 (Enter)" placement="up" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="submit"
+                className="dp-mini-send-btn"
+                disabled={submitting || (!taskInput.trim() && !droppedFeed)}
+                aria-label="派发任务"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M8 12.5V3.5M4.2 7.3 8 3.5l3.8 3.8" />
+                </svg>
+              </button>
+            )} />
           </form>
         </section>
       )}
@@ -1426,53 +1440,61 @@ export function DesktopPetWindow() {
         </div>
 
         <div className="dp-hover-dock" role="toolbar" aria-label="Keyline 桌宠操作">
-          <button
-            type="button"
-            className="dp-dock-btn"
-            data-active={expanded || undefined}
-            title={expanded ? "收起任务动态" : "任务动态与快捷交代"}
-            aria-label={expanded ? "收起任务动态" : "任务动态与快捷交代"}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M8.7 2.2 4.2 8.7h3.6l-.5 5.1 4.5-6.5H8.2l.5-5.1Z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dp-dock-btn"
-            title="打开 Keyline 指挥台"
-            aria-label="打开 Keyline 指挥台"
-            onClick={() => openWorkspace()}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
-              <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dp-dock-btn"
-            title="定制桌宠形象与设置"
-            aria-label="桌宠设置"
-            onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="8" cy="8" r="2.1" />
-              <path d="M8 2.3v1.4m0 8.6v1.4M2.3 8h1.4m8.6 0h1.4M4 4l1 1m6 6 1 1M12 4l-1 1m-6 6-1 1" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dp-dock-btn"
-            title="隐藏桌宠"
-            aria-label="隐藏桌宠"
-            onClick={() => { void invoke("desktop_pet_hide").catch(() => {}); }}
-          >
-            <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" aria-hidden="true">
-              <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" />
-            </svg>
-          </button>
+          <Tooltip content={expanded ? "收起动态" : "任务动态"} placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="dp-dock-btn"
+              data-active={expanded || undefined}
+              aria-label={expanded ? "收起任务动态" : "任务动态与快捷交代"}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8.7 2.2 4.2 8.7h3.6l-.5 5.1 4.5-6.5H8.2l.5-5.1Z" />
+              </svg>
+            </button>
+          )} />
+          <Tooltip content="打开指挥台" placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="dp-dock-btn"
+              aria-label="打开 Keyline 指挥台"
+              onClick={() => openWorkspace()}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
+                <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
+              </svg>
+            </button>
+          )} />
+          <Tooltip content="桌宠设置" placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="dp-dock-btn"
+              aria-label="桌宠设置"
+              onClick={() => openWorkspace({ section: "settings", settingsPage: "desktop-pet" })}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.1" />
+                <path d="M8 2.3v1.4m0 8.6v1.4M2.3 8h1.4m8.6 0h1.4M4 4l1 1m6 6 1 1M12 4l-1 1m-6 6-1 1" />
+              </svg>
+            </button>
+          )} />
+          <Tooltip content="隐藏桌宠" placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="dp-dock-btn"
+              aria-label="隐藏桌宠"
+              onClick={() => { void invoke("desktop_pet_hide").catch(() => {}); }}
+            >
+              <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" />
+              </svg>
+            </button>
+          )} />
         </div>
       </div>
     </div>

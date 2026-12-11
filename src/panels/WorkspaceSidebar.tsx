@@ -1023,14 +1023,17 @@ export function WorkspaceSidebar({
             </button>
           )} />
         ) : (
-          <button
-            type="button"
-            className="pp-ws-crumb-up"
-            aria-label="已在根目录"
-            disabled
-          >
-            <ArrowLeftGlyph />
-          </button>
+          <Tooltip content="已在根目录" placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-ws-crumb-up"
+              aria-label="已在根目录"
+              disabled
+            >
+              <ArrowLeftGlyph />
+            </button>
+          )} />
         )}
         <div className="pp-ws-breadcrumbs">
           {subpath ? (
@@ -1636,7 +1639,9 @@ export function WorkspaceSidebar({
       {error && (
         <div className="pp-ws-error-bar" role="alert">
           <span>{error}</span>
-          <button type="button" onClick={() => setError("")} aria-label="关闭提示">×</button>
+          <Tooltip content="关闭提示" placement="up" renderAnchor={(props) => (
+            <button {...props} type="button" onClick={() => setError("")} aria-label="关闭提示">×</button>
+          )} />
         </div>
       )}
 

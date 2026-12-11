@@ -113,10 +113,13 @@ export interface MenuProps extends Omit<PopoverProps, "anchor" | "children" | "o
 export function Popover(props: PopoverProps): ReactElement;
 export function Menu(props: MenuProps): ReactElement;
 
+export type TooltipDelay = "instant" | "default" | "slow" | number;
+
 export interface TooltipProps {
   content: ReactNode;
-  renderAnchor: (props: { "aria-describedby": string }) => ReactNode;
+  renderAnchor: (props: { "aria-describedby"?: string }) => ReactNode;
   placement?: "up" | "down";
+  delay?: TooltipDelay;
   className?: string;
 }
 

@@ -3361,22 +3361,24 @@ export function AgentWorkspaceWindow({
               actions={(
                 <>
                   <div className="pp-header-more" ref={chatMenuRef}>
-                    <button
-                      type="button"
-                      className="pp-topbar-icon-btn"
-                      data-active={chatMenuOpen || undefined}
-                      aria-label="更多操作"
-                      title="更多操作"
-                      aria-haspopup="menu"
-                      aria-expanded={chatMenuOpen}
-                      onClick={() => setChatMenuOpen((open) => !open)}
-                    >
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                        <circle cx="8" cy="4.25" r="1.05" />
-                        <circle cx="8" cy="8" r="1.05" />
-                        <circle cx="8" cy="11.75" r="1.05" />
-                      </svg>
-                    </button>
+                    <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-topbar-icon-btn"
+                        data-active={chatMenuOpen || undefined}
+                        aria-label="更多操作"
+                        aria-haspopup="menu"
+                        aria-expanded={chatMenuOpen}
+                        onClick={() => setChatMenuOpen((open) => !open)}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                          <circle cx="8" cy="4.25" r="1.05" />
+                          <circle cx="8" cy="8" r="1.05" />
+                          <circle cx="8" cy="11.75" r="1.05" />
+                        </svg>
+                      </button>
+                    )} />
                     {chatMenuOpen && (
                       <div className="pp-header-menu" role="menu" aria-label="对话操作">
                         {primaryAgent && (
@@ -3561,10 +3563,12 @@ export function AgentWorkspaceWindow({
                       onChange={(e) => setConvQuery(e.target.value)}
                     />
                     {convQuery && (
-                      <button type="button" className="pp-chat-search-clear" aria-label="清空搜索"
-                        onClick={() => setConvQuery("")}>
-                        ×
-                      </button>
+                      <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                        <button {...props} type="button" className="pp-chat-search-clear" aria-label="清空搜索"
+                          onClick={() => setConvQuery("")}>
+                          ×
+                        </button>
+                      )} />
                     )}
                   </label>
                 )}
@@ -3662,28 +3666,35 @@ export function AgentWorkspaceWindow({
                                 </span>
                               </button>
                               {agentExts.length > 0 && (
-                                <button
-                                  type="button"
-                                  className="pp-partner-ext-toggle"
-                                  data-expanded={isExtExpanded || undefined}
-                                  title={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的 ${agentExts.length} 个${extPlatSummary}会话`}
-                                  aria-label={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的外部会话`}
-                                  aria-expanded={isExtExpanded}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setCollapsedExtPartners((prev) => ({
-                                      ...prev,
-                                      [ag.id]: isExtExpanded,
-                                    }));
-                                  }}
-                                >
-                                  {!isExtExpanded && (
-                                    <span className="pp-partner-ext-count">{agentExts.length}</span>
+                                <Tooltip
+                                  className="pp-partner-ext-toggle-anchor"
+                                  content={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的 ${agentExts.length} 个${extPlatSummary}会话`}
+                                  placement="down"
+                                  renderAnchor={(props) => (
+                                    <button
+                                      {...props}
+                                      type="button"
+                                      className="pp-partner-ext-toggle"
+                                      data-expanded={isExtExpanded || undefined}
+                                      aria-label={`${isExtExpanded ? "收起" : "展开"} ${ag.name} 的外部会话`}
+                                      aria-expanded={isExtExpanded}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setCollapsedExtPartners((prev) => ({
+                                          ...prev,
+                                          [ag.id]: isExtExpanded,
+                                        }));
+                                      }}
+                                    >
+                                      {!isExtExpanded && (
+                                        <span className="pp-partner-ext-count">{agentExts.length}</span>
+                                      )}
+                                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="m3.5 4.5 2.5 2.75 2.5-2.75" />
+                                      </svg>
+                                    </button>
                                   )}
-                                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                    <path d="m3.5 4.5 2.5 2.75 2.5-2.75" />
-                                  </svg>
-                                </button>
+                                />
                               )}
                             </div>
 
@@ -3831,18 +3842,25 @@ export function AgentWorkspaceWindow({
                                 </span>
                               </span>
                             </button>
-                            <button
-                              type="button"
-                              className="pp-conv-archive-btn"
-                              title="关闭对话"
-                              aria-label={`关闭对话 ${ch.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleArchiveChannel(ch);
-                              }}
-                            >
-                              ×
-                            </button>
+                            <Tooltip
+                              className="pp-conv-archive-anchor"
+                              content="关闭对话"
+                              placement="down"
+                              renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="pp-conv-archive-btn"
+                                  aria-label={`关闭对话 ${ch.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleArchiveChannel(ch);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              )}
+                            />
                           </div>
                         );
                       })}
@@ -4011,32 +4029,44 @@ export function AgentWorkspaceWindow({
                                   <div className="pp-user-foot">
                                     {cleanBody.trim() && (
                                       <div className="pp-user-actions">
-                                        <button
-                                          type="button"
-                                          className="pp-msg-action-btn pp-msg-icon-btn"
-                                          data-copied={copiedMsgId === msg.id || undefined}
-                                          aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                          title={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                          onClick={() => { void handleCopyMessage(msg.id, cleanBody); }}
-                                        >
-                                          <CopyActionIcon copied={copiedMsgId === msg.id} />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="pp-msg-action-btn pp-msg-icon-btn"
-                                          aria-label="存为常用流程"
-                                          title="存为常用流程（/指令）"
-                                          onClick={() => openSavePlaybookEditor(
-                                            cleanBody.trim().split(/\r?\n/)[0]?.slice(0, 24) || "常用流程",
-                                            cleanBody.trim(),
-                                            primaryAgent?.id,
-                                            "chat",
+                                        <Tooltip
+                                          content={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                          placement="up"
+                                          renderAnchor={(props) => (
+                                            <button
+                                              {...props}
+                                              type="button"
+                                              className="pp-msg-action-btn pp-msg-icon-btn"
+                                              data-copied={copiedMsgId === msg.id || undefined}
+                                              aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                              onClick={() => { void handleCopyMessage(msg.id, cleanBody); }}
+                                            >
+                                              <CopyActionIcon copied={copiedMsgId === msg.id} />
+                                            </button>
                                           )}
-                                        >
-                                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                            <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
-                                          </svg>
-                                        </button>
+                                        />
+                                        <Tooltip
+                                          content="存为常用流程（/指令）"
+                                          placement="up"
+                                          renderAnchor={(props) => (
+                                            <button
+                                              {...props}
+                                              type="button"
+                                              className="pp-msg-action-btn pp-msg-icon-btn"
+                                              aria-label="存为常用流程"
+                                              onClick={() => openSavePlaybookEditor(
+                                                cleanBody.trim().split(/\r?\n/)[0]?.slice(0, 24) || "常用流程",
+                                                cleanBody.trim(),
+                                                primaryAgent?.id,
+                                                "chat",
+                                              )}
+                                            >
+                                              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
+                                              </svg>
+                                            </button>
+                                          )}
+                                        />
                                       </div>
                                     )}
                                     <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
@@ -4076,86 +4106,111 @@ export function AgentWorkspaceWindow({
                                     {run.status !== "running" && (
                                       <div className="pp-assistant-foot">
                                         <div className="pp-assistant-actions">
-                                          <button
-                                            type="button"
-                                            className="pp-msg-action-btn pp-msg-icon-btn"
-                                            data-copied={copiedMsgId === msg.id || undefined}
-                                            aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                            title={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                            onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
-                                          >
-                                            <CopyActionIcon copied={copiedMsgId === msg.id} />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="pp-msg-action-btn pp-msg-icon-btn"
-                                            data-copied={savedNoteMsgId === msg.id || undefined}
-                                            aria-label={savedNoteMsgId === msg.id ? "已存入笔记" : "存入笔记"}
-                                            title={savedNoteMsgId === msg.id ? "已存入笔记" : "一键存入「笔记」"}
-                                            onClick={() => { void handleSaveMessageToNote(msg.id, msg.text, runAgent?.name); }}
-                                          >
-                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                              <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
-                                              <path d="M5.5 8h5M5.5 10.7h3.5" />
-                                            </svg>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="pp-msg-action-btn pp-msg-icon-btn"
-                                            aria-label="沉淀为小工具"
-                                            title="将这次方法沉淀为常驻小工具（0 Token 复跑）"
-                                            onClick={() => {
-                                              const promptText = prompts[0]?.text?.trim() ?? "";
-                                              const firstLine = (promptText || msg.text)
-                                                .split(/\r?\n/)
-                                                .find((l) => l.trim())
-                                                ?.trim()
-                                                .slice(0, 64) ?? "";
-                                              openNewMicroToolTask({
-                                                brief: promptText || firstLine,
-                                                sourceContext: msg.text.slice(0, 4_000),
-                                                authorAgentId: runAgent?.id,
-                                              });
-                                            }}
-                                          >
-                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                              <path d="M9.7 2.4a3.3 3.3 0 0 0-3.9 4.5L2.6 10.1a1.4 1.4 0 1 0 2 2l3.2-3.2a3.3 3.3 0 0 0 4.5-3.9L10.6 6.7 9.3 5.4 11 3.7a3.3 3.3 0 0 0-1.3-1.3Z" />
-                                            </svg>
-                                          </button>
+                                          <Tooltip
+                                            content={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                            placement="up"
+                                            renderAnchor={(props) => (
+                                              <button
+                                                {...props}
+                                                type="button"
+                                                className="pp-msg-action-btn pp-msg-icon-btn"
+                                                data-copied={copiedMsgId === msg.id || undefined}
+                                                aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                                                onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
+                                              >
+                                                <CopyActionIcon copied={copiedMsgId === msg.id} />
+                                              </button>
+                                            )}
+                                          />
+                                          <Tooltip
+                                            content={savedNoteMsgId === msg.id ? "已存入笔记" : "一键存入「笔记」"}
+                                            placement="up"
+                                            renderAnchor={(props) => (
+                                              <button
+                                                {...props}
+                                                type="button"
+                                                className="pp-msg-action-btn pp-msg-icon-btn"
+                                                data-copied={savedNoteMsgId === msg.id || undefined}
+                                                aria-label={savedNoteMsgId === msg.id ? "已存入笔记" : "存入笔记"}
+                                                onClick={() => { void handleSaveMessageToNote(msg.id, msg.text, runAgent?.name); }}
+                                              >
+                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                  <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
+                                                  <path d="M5.5 8h5M5.5 10.7h3.5" />
+                                                </svg>
+                                              </button>
+                                            )}
+                                          />
+                                          <Tooltip
+                                            content="将这次方法沉淀为常驻小工具（0 Token 复跑）"
+                                            placement="up"
+                                            renderAnchor={(props) => (
+                                              <button
+                                                {...props}
+                                                type="button"
+                                                className="pp-msg-action-btn pp-msg-icon-btn"
+                                                aria-label="沉淀为小工具"
+                                                onClick={() => {
+                                                  const promptText = prompts[0]?.text?.trim() ?? "";
+                                                  const firstLine = (promptText || msg.text)
+                                                    .split(/\r?\n/)
+                                                    .find((l) => l.trim())
+                                                    ?.trim()
+                                                    .slice(0, 64) ?? "";
+                                                  openNewMicroToolTask({
+                                                    brief: promptText || firstLine,
+                                                    sourceContext: msg.text.slice(0, 4_000),
+                                                    authorAgentId: runAgent?.id,
+                                                  });
+                                                }}
+                                              >
+                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                  <path d="M9.7 2.4a3.3 3.3 0 0 0-3.9 4.5L2.6 10.1a1.4 1.4 0 1 0 2 2l3.2-3.2a3.3 3.3 0 0 0 4.5-3.9L10.6 6.7 9.3 5.4 11 3.7a3.3 3.3 0 0 0-1.3-1.3Z" />
+                                                </svg>
+                                              </button>
+                                            )}
+                                          />
                                           {canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
-                                            <button
-                                              type="button"
-                                              className="pp-msg-action-btn pp-msg-ext-send-btn"
-                                              data-copied={sentExternalMsgIds[msg.id] || undefined}
-                                              title={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
-                                              onClick={() => {
-                                                setExternalSendError("");
-                                                setPendingExternalSend({
-                                                  messageId: msg.id,
-                                                  channelId: currentExternalLink.channelId,
-                                                  platformLabel: currentExternalHeaderBadge.platformLabel,
-                                                  chatTitle: currentExternalHeaderBadge.cleanTitle,
-                                                  botLabel: currentExternalBotLabel || runAgent?.name || "机器人",
-                                                  text: msg.text,
-                                                });
-                                              }}
-                                            >
-                                              {sentExternalMsgIds[msg.id] ? (
-                                                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                  <path d="M3.2 8.4 6.4 11.6 12.8 4.8" />
-                                                </svg>
-                                              ) : (
-                                                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                  <path d="M14.2 2.2 7.3 9.1" />
-                                                  <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
-                                                </svg>
+                                            <Tooltip
+                                              content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
+                                              placement="up"
+                                              delay="slow"
+                                              renderAnchor={(props) => (
+                                                <button
+                                                  {...props}
+                                                  type="button"
+                                                  className="pp-msg-action-btn pp-msg-ext-send-btn"
+                                                  data-copied={sentExternalMsgIds[msg.id] || undefined}
+                                                  onClick={() => {
+                                                    setExternalSendError("");
+                                                    setPendingExternalSend({
+                                                      messageId: msg.id,
+                                                      channelId: currentExternalLink.channelId,
+                                                      platformLabel: currentExternalHeaderBadge.platformLabel,
+                                                      chatTitle: currentExternalHeaderBadge.cleanTitle,
+                                                      botLabel: currentExternalBotLabel || runAgent?.name || "机器人",
+                                                      text: msg.text,
+                                                    });
+                                                  }}
+                                                >
+                                                  {sentExternalMsgIds[msg.id] ? (
+                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                      <path d="M3.2 8.4 6.4 11.6 12.8 4.8" />
+                                                    </svg>
+                                                  ) : (
+                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                      <path d="M14.2 2.2 7.3 9.1" />
+                                                      <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
+                                                    </svg>
+                                                  )}
+                                                  <span>
+                                                    {sentExternalMsgIds[msg.id]
+                                                      ? `已发到${currentExternalHeaderBadge.platformLabel}`
+                                                      : `发到${currentExternalHeaderBadge.platformLabel}`}
+                                                  </span>
+                                                </button>
                                               )}
-                                              <span>
-                                                {sentExternalMsgIds[msg.id]
-                                                  ? `已发到${currentExternalHeaderBadge.platformLabel}`
-                                                  : `发到${currentExternalHeaderBadge.platformLabel}`}
-                                              </span>
-                                            </button>
+                                            />
                                           )}
                                         </div>
                                         <div className="pp-msg-meta">
@@ -4303,10 +4358,17 @@ export function AgentWorkspaceWindow({
                 </div>
 
                     {chatScroll.showLatest && hasRuns && (
-                      <Button variant="glass" size="large" iconOnly className="agent-latest"
-                        aria-label="回到底部" title="回到底部" onClick={() => chatScroll.scrollToBottom("smooth")}>
-                        ↓
-                      </Button>
+                      <Tooltip
+                        className="agent-latest-anchor"
+                        content="回到底部"
+                        placement="up"
+                        renderAnchor={(props) => (
+                          <Button {...props} variant="glass" size="large" iconOnly className="agent-latest"
+                            aria-label="回到底部" onClick={() => chatScroll.scrollToBottom("smooth")}>
+                            ↓
+                          </Button>
+                        )}
+                      />
                     )}
                   </>
                 )}
@@ -4322,6 +4384,7 @@ export function AgentWorkspaceWindow({
                       </span>
                       <Tooltip
                         placement="up"
+                        delay="instant"
                         className="pp-ext-channel-banner-tip"
                         content={`当前正在查看「${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag} · ${currentExternalHeaderBadge.cleanTitle}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回${currentExternalHeaderBadge.platformLabel}。`}
                         renderAnchor={(props) => (
@@ -4401,13 +4464,19 @@ export function AgentWorkspaceWindow({
                 onOpenTask={(taskId) => openMatterInSidebar(taskId)}
                 onOpenMessage={() => {}}
                 runActions={runningRun ? (
-                  <Button variant="filled" iconOnly disabled={stopping}
-                    aria-label={stopping ? "正在停止" : "停止"} title="停止"
-                    onClick={() => { void handleStop(runningRun.id); }}>
-                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                      <rect x="4" y="4" width="8" height="8" rx="1.5" />
-                    </svg>
-                  </Button>
+                  <Tooltip
+                    content={stopping ? "正在停止" : "停止"}
+                    placement="up"
+                    renderAnchor={(props) => (
+                      <Button {...props} variant="filled" iconOnly disabled={stopping}
+                        aria-label={stopping ? "正在停止" : "停止"}
+                        onClick={() => { void handleStop(runningRun.id); }}>
+                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                          <rect x="4" y="4" width="8" height="8" rx="1.5" />
+                        </svg>
+                      </Button>
+                    )}
+                  />
                 ) : undefined}
               />
               </div>

@@ -31,7 +31,8 @@
 }
 
 .agent-earlier { align-self: center; }
-.agent-conversation > .agent-latest {
+.agent-conversation > .agent-latest,
+.agent-conversation > .agent-latest-anchor {
   position: absolute;
   bottom: 10px;
   left: 50%;
@@ -970,7 +971,7 @@
   white-space: nowrap;
 }
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 4px; max-height: 64px; overflow: auto; }
-.agent-attachments span {
+.agent-attachments > span {
   display: inline-flex;
   align-items: center;
   min-width: 0;

@@ -15,6 +15,7 @@ import {
   SegmentedCapsule,
   Switch,
   TextField,
+  Tooltip,
 } from "../../packages/ui/index.js";
 import {
   isPathBinding,
@@ -270,14 +271,18 @@ function JsonTreeNode({
   return (
     <div>
       <div className="a2ui-json-node-row" style={{ paddingLeft: depth * 16 + 4 }}>
-        <button
-          type="button"
-          className="a2ui-json-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((e) => !e)}
-        >
-          {expanded ? "▾" : "▸"}
-        </button>
+        <Tooltip content={expanded ? "收起节点" : "展开节点"} placement="down" renderAnchor={(props) => (
+          <button
+            {...props}
+            type="button"
+            className="a2ui-json-toggle"
+            aria-label={expanded ? "收起节点" : "展开节点"}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((e) => !e)}
+          >
+            {expanded ? "▾" : "▸"}
+          </button>
+        )} />
         <span className="a2ui-tok-key">{name}</span>
         <span style={{ opacity: 0.55 }}>:</span>
         <span style={{ color: "var(--keyline-text-secondary)" }}>{summary}</span>
@@ -1180,14 +1185,17 @@ export function KeylineA2UIRenderer({
               <span className="a2ui-search-icon" aria-hidden="true">{renderGlyph("search")}</span>
               {inputNode}
               {comp.clearable && val && (
-                <button
-                  type="button"
-                  className="a2ui-search-clear"
-                  aria-label="清空搜索"
-                  onClick={() => updateVal("")}
-                >
-                  ×
-                </button>
+                <Tooltip className="a2ui-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="a2ui-search-clear"
+                    aria-label="清空搜索"
+                    onClick={() => updateVal("")}
+                  >
+                    ×
+                  </button>
+                )} />
               )}
             </div>
           );

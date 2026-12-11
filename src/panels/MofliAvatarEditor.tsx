@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import type { PetConfig } from "@mofli/core";
 import type { BodyMaterial } from "@mofli/grove/rigs/bloub";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   MOFLI_ACCESSORY_GROUPS,
@@ -340,19 +340,20 @@ export function MofliAvatarEditor({
               {MOFLI_COLOR_OPTIONS.map((color) => {
                 const active = currentBodyColor === color.hex.toLowerCase();
                 return (
-                  <button
-                    key={color.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    aria-label={color.label}
-                    title={color.label}
-                    className="pp-mofli-swatch"
-                    data-active={active || undefined}
-                    onClick={() => onChange(applyMofliColor(value, color.hex))}
-                  >
-                    <span className="pp-mofli-swatch-dot" style={{ background: color.hex }} />
-                  </button>
+                  <Tooltip key={color.id} content={color.label} placement="up" delay="instant" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={color.label}
+                      className="pp-mofli-swatch"
+                      data-active={active || undefined}
+                      onClick={() => onChange(applyMofliColor(value, color.hex))}
+                    >
+                      <span className="pp-mofli-swatch-dot" style={{ background: color.hex }} />
+                    </button>
+                  )} />
                 );
               })}
             </div>

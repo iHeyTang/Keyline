@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   RuntimeAuthStateInfo,
   RuntimeInstallJob,
@@ -923,15 +923,19 @@ export default function AgentRuntimeSettings() {
                   )}
 
                   <div className="rt-menu-anchor" data-rt-menu-root>
-                    <button
-                      type="button"
-                      className="rt-icon-btn"
-                      aria-label={`${displayTitle} 更多操作`}
-                      aria-expanded={menuOpen}
-                      onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
-                    >
-                      <MoreDotsIcon />
-                    </button>
+                    <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="rt-icon-btn"
+                        aria-label={`${displayTitle} 更多操作`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                      >
+                        <MoreDotsIcon />
+                      </button>
+                    )} />
                     {menuOpen && (
                       <div className="rt-menu-popover" role="menu">
                         {provider.available && (
@@ -1182,15 +1186,19 @@ export default function AgentRuntimeSettings() {
                           </button>
                         )}
                         <div className="rt-menu-anchor" data-rt-menu-root>
-                          <button
-                            type="button"
-                            className="rt-icon-btn"
-                            aria-label={`${entry.shortName} 更多选项`}
-                            aria-expanded={menuOpen}
-                            onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
-                          >
-                            <MoreDotsIcon />
-                          </button>
+                          <Tooltip content="更多选项" placement="down" renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              className="rt-icon-btn"
+                              aria-label={`${entry.shortName} 更多选项`}
+                              aria-haspopup="menu"
+                              aria-expanded={menuOpen}
+                              onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                            >
+                              <MoreDotsIcon />
+                            </button>
+                          )} />
                           {menuOpen && (
                             <div className="rt-menu-popover" role="menu">
                               {autoInstall && (

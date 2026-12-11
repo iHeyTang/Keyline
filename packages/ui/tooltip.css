@@ -27,24 +27,51 @@
   backdrop-filter: blur(12px);
   box-shadow: var(--keyline-shadow-tooltip);
   font-size: var(--keyline-font-size-caption);
+  font-weight: var(--keyline-font-weight-regular);
   line-height: 1.4;
   overflow-wrap: anywhere;
   white-space: normal;
+  pointer-events: none;
 }
 
-.keyline-tooltip::before {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 100%;
-  block-size: calc(var(--keyline-tooltip-gap) + 1px);
-  content: "";
+.keyline-tooltip[popover] {
+  position: fixed;
+  inset: auto;
+  top: var(--keyline-tooltip-y, 0px);
+  left: var(--keyline-tooltip-x, 0px);
+  margin: 0;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  pointer-events: none;
 }
 
-.keyline-tooltip-anchor[data-tooltip-side="up"] > .keyline-tooltip {
+.keyline-tooltip[popover]:not(:popover-open) {
+  display: none;
+}
+
+.keyline-tooltip-anchor[data-tooltip-side="up"] > .keyline-tooltip:not([popover]) {
   inset-block: auto calc(100% + var(--keyline-tooltip-gap));
 }
-.keyline-tooltip-anchor[data-tooltip-side="up"] > .keyline-tooltip::before { inset-block: 100% auto; }
 
-.keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip {
+.keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip,
+.keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip[popover]:popover-open {
   display: block;
+  animation: keyline-tooltip-in 105ms cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+@keyframes keyline-tooltip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip,
+  .keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip[popover]:popover-open {
+    animation: none;
+  }
 }
