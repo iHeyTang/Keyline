@@ -1722,7 +1722,8 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
         .min_inner_size(960.0, 720.0)
         .center()
         .visible(false)
-        .focused(false);
+        .focused(false)
+        .disable_drag_drop_handler();
     #[cfg(target_os = "macos")]
     {
         let window = builder

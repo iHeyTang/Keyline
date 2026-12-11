@@ -412,6 +412,46 @@ function A2UIDiffView({
   );
 }
 
+function inferFileMime(file: File, accept?: "image" | "text" | "any"): string {
+  if (file.type) return file.type;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  switch (ext) {
+    case "png": return "image/png";
+    case "jpg":
+    case "jpeg": return "image/jpeg";
+    case "webp": return "image/webp";
+    case "gif": return "image/gif";
+    case "bmp": return "image/bmp";
+    case "tif":
+    case "tiff": return "image/tiff";
+    case "heic":
+    case "heif": return "image/heic";
+    case "svg": return "image/svg+xml";
+    case "json": return "application/json";
+    case "txt":
+    case "md":
+    case "csv":
+    case "log": return "text/plain";
+    default: return accept === "text" ? "text/plain" : "image/png";
+  }
+}
+
+function extractDroppedFile(dataTransfer: DataTransfer | null): File | null {
+  if (!dataTransfer) return null;
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    return dataTransfer.files[0] ?? null;
+  }
+  if (dataTransfer.items) {
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) return file;
+      }
+    }
+  }
+  return null;
+}
+
 function A2UIFileDropView({
   accept,
   label,
@@ -434,16 +474,17 @@ function A2UIFileDropView({
 
   const readBrowserFile = useCallback((file: File) => {
     const reader = new FileReader();
+    const mime = inferFileMime(file, accept);
     if (accept === "text") {
       reader.onload = () => {
-        onFileData({ name: file.name, mime: file.type || "text/plain", text: String(reader.result ?? "") });
+        onFileData({ name: file.name, mime, text: String(reader.result ?? "") });
       };
       reader.readAsText(file);
     } else {
       reader.onload = () => {
         const result = String(reader.result ?? "");
         const base64 = result.includes(",") ? result.split(",")[1] ?? "" : result;
-        onFileData({ name: file.name, mime: file.type || "image/png", base64 });
+        onFileData({ name: file.name, mime, base64 });
       };
       reader.readAsDataURL(file);
     }
@@ -486,10 +527,31 @@ function A2UIFileDropView({
     inputRef.current?.click();
   };
 
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setDragging(true);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    if (!dragging) setDragging(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && e.currentTarget.contains(next)) return;
+    setDragging(false);
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragging(false);
-    const file = e.dataTransfer.files?.[0];
+    const file = extractDroppedFile(e.dataTransfer);
     if (file) readBrowserFile(file);
   };
 
@@ -508,8 +570,9 @@ function A2UIFileDropView({
           void handleClick();
         }
       }}
-      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-      onDragLeave={() => setDragging(false)}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       <input
