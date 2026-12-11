@@ -206,6 +206,7 @@ export function EmbeddedBrowserView({
   const [omniboxEdited, setOmniboxEdited] = useState(false);
   const [omniboxSelectedIdx, setOmniboxSelectedIdx] = useState(-1);
   const [drawerTab, setDrawerTab] = useState<BrowserDrawerTab | null>(null);
+  const [lastLibraryTab, setLastLibraryTab] = useState<"bookmarks" | "history" | "actions">("bookmarks");
   const [bookmarkQuery, setBookmarkQuery] = useState("");
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [historyQuery, setHistoryQuery] = useState("");
@@ -780,38 +781,19 @@ export function EmbeddedBrowserView({
     </>
   );
 
+  const openDrawerTab = useCallback((tab: BrowserDrawerTab) => {
+    if (tab !== "groups") {
+      setLastLibraryTab(tab);
+    }
+    setDrawerTab(tab);
+  }, []);
+
   const mainHeaderPortal = mode === "main" && headerSlot
     ? createPortal(
       <div className="eb-header-strip" data-tauri-drag-region>
         {tabStripContent}
         <div className="eb-drag-fill" data-tauri-drag-region aria-hidden="true" />
         <div className="eb-header-right">
-          <button
-            type="button"
-            className="eb-count-btn"
-            title="从 Chrome 导入书签、历史与登录态"
-            aria-label="从 Chrome 导入"
-            onClick={() => setImportModalOpen(true)}
-          >
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="8" cy="8" r="5.75" />
-              <circle cx="8" cy="8" r="2.25" />
-              <path d="M8 5.75h5.29M9.95 9.13 7.3 13.71M6.05 9.13 3.41 4.54" />
-            </svg>
-            <span>导入</span>
-          </button>
-          <button
-            type="button"
-            className="eb-icon-btn"
-            data-active={drawerTab === "bookmarks" ? "true" : undefined}
-            title="书签"
-            aria-label="书签"
-            onClick={() => setDrawerTab((prev) => (prev === "bookmarks" ? null : "bookmarks"))}
-          >
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 2.75h8a1 1 0 0 1 1 1v9.75l-5-2.8-5 2.8V3.75a1 1 0 0 1 1-1Z" />
-            </svg>
-          </button>
           <button
             type="button"
             className="eb-count-btn"
@@ -829,14 +811,20 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            data-active={drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
-            title="浏览历史与操作记录"
-            aria-label="历史与记录"
-            onClick={() => setDrawerTab((prev) => (prev === "history" || prev === "actions" ? null : "history"))}
+            data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
+            title="书签、历史与操作记录"
+            aria-label="书签、历史与操作记录"
+            onClick={() => {
+              setDrawerTab((prev) => (
+                prev === "bookmarks" || prev === "history" || prev === "actions"
+                  ? null
+                  : lastLibraryTab
+              ));
+            }}
           >
-            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="8" cy="8" r="5.5" />
-              <path d="M8 5v3.2l2.1 1.4" />
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+              <path d="M9.75 2.75v10.5" />
             </svg>
           </button>
         </div>
@@ -1052,7 +1040,7 @@ export function EmbeddedBrowserView({
             type="button"
             className="eb-bm-bar-more"
             title="打开全部书签"
-            onClick={() => setDrawerTab("bookmarks")}
+            onClick={() => openDrawerTab("bookmarks")}
           >
             全部 ({library.bookmarks.length})
           </button>
@@ -1163,8 +1151,8 @@ export function EmbeddedBrowserView({
               awaitingTabs={groupedTabs.awaiting}
               onNavigateUrl={handleStartNavigate}
               onActivateTab={(tabId) => { void handleActivateTab(tabId); }}
-              onOpenGroupsDrawer={mode === "main" ? () => setDrawerTab("groups") : undefined}
-              onOpenBookmarksDrawer={mode === "main" ? () => setDrawerTab("bookmarks") : undefined}
+              onOpenGroupsDrawer={mode === "main" ? () => openDrawerTab("groups") : undefined}
+              onOpenBookmarksDrawer={mode === "main" ? () => openDrawerTab("bookmarks") : undefined}
               onOpenChromeImport={() => setImportModalOpen(true)}
             />
           )}
@@ -1190,7 +1178,7 @@ export function EmbeddedBrowserView({
                   role="tab"
                   className="eb-drawer-tab"
                   data-active={drawerTab === "groups" ? "true" : undefined}
-                  onClick={() => setDrawerTab("groups")}
+                  onClick={() => openDrawerTab("groups")}
                 >
                   页签
                 </button>
@@ -1199,7 +1187,7 @@ export function EmbeddedBrowserView({
                   role="tab"
                   className="eb-drawer-tab"
                   data-active={drawerTab === "bookmarks" ? "true" : undefined}
-                  onClick={() => setDrawerTab("bookmarks")}
+                  onClick={() => openDrawerTab("bookmarks")}
                 >
                   书签
                 </button>
@@ -1208,7 +1196,7 @@ export function EmbeddedBrowserView({
                   role="tab"
                   className="eb-drawer-tab"
                   data-active={drawerTab === "history" ? "true" : undefined}
-                  onClick={() => setDrawerTab("history")}
+                  onClick={() => openDrawerTab("history")}
                 >
                   历史
                 </button>
@@ -1217,7 +1205,7 @@ export function EmbeddedBrowserView({
                   role="tab"
                   className="eb-drawer-tab"
                   data-active={drawerTab === "actions" ? "true" : undefined}
-                  onClick={() => setDrawerTab("actions")}
+                  onClick={() => openDrawerTab("actions")}
                 >
                   操作
                 </button>
