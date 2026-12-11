@@ -1622,6 +1622,7 @@ export type {
 } from "./a2ui.ts";
 
 export type {
+  ConnectorAttachmentKind,
   ConnectorEndpointStatus,
   ConnectorGroupPolicy,
   ConnectorGroupReplyMode,
@@ -1637,10 +1638,13 @@ export type {
   ConnectorTriagePolicy,
   ConnectorTrustScope,
   ConnectorVerifyResult,
+  DownloadedAttachment,
   ExternalActorAlias,
   ExternalChannelLink,
   ExternalEventRecord,
   GroupRelayChain,
+  InboundAttachment,
+  OutboundAttachment,
   PartnerBinding,
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,

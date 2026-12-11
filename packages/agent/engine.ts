@@ -16,6 +16,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
+import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
 import { platformDisplayName } from "./connectors/outbound-renderer.ts";
 import {
@@ -25,6 +26,7 @@ import {
   type ConnectorTrustScope,
   type ExternalChannelLink,
   type ExternalEventRecord,
+  type OutboundAttachment,
   type PartnerConnectorUpsertInput,
   type RelayRuntimeContext,
 } from "./connectors/types.ts";
@@ -137,6 +139,7 @@ interface ExternalRunMeta {
     alreadySentExternally?: boolean;
     replyMode?: ConnectorReplyMode;
     replyModeReason?: string;
+    attachments?: OutboundAttachment[];
   }) => void;
 }
 
@@ -427,6 +430,12 @@ export class AgentEngine {
       scheduleTick: () => setImmediate(() => {
         if (!this.closed) this.tickBackground();
       }),
+      onApprovalCreated: (approval) => {
+        void this.connectors.notifyApprovalCreated(approval);
+      },
+      onApprovalResolved: (approval, meta) => {
+        void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
+      },
     });
     this.connectors = new ConnectorManager({
       store: store.connectors,
@@ -492,7 +501,7 @@ export class AgentEngine {
         );
       },
       onRequestExternalSendApproval: (input) => {
-        this.store.workspace.createApproval({
+        const approval = this.store.workspace.createApproval({
           channelId: input.channelId,
           agentId: input.agentId,
           actionKind: "external_send",
@@ -506,6 +515,22 @@ export class AgentEngine {
           detail: input.detail,
         });
         this.publish(this.snapshot(undefined, input.channelId));
+        void this.connectors.notifyApprovalCreated(approval);
+      },
+      onResolveApproval: (approvalId, status, note, chosenOptionId, source) =>
+        this.resolveApprovalWithSideEffects({
+          approvalId,
+          status,
+          note,
+          chosenOptionId,
+          source: source ?? "mobile",
+        }),
+      readOutboundAttachmentBytes: (artifactId) => {
+        try {
+          return this.store.readArtifactBytes(artifactId);
+        } catch {
+          return null;
+        }
       },
       onNotifyUser: (notice) => {
         if (notice.channelId) {
@@ -2098,39 +2123,22 @@ export class AgentEngine {
           summary: typeof args.summary === "string" ? args.summary : "",
           issues: Array.isArray(args.issues) ? args.issues as string[] : [],
         });
-      case "approval_create":
-        return this.store.workspace.createApproval(args as unknown as ApprovalRequestInput);
+      case "approval_create": {
+        const approval = this.store.workspace.createApproval(args as unknown as ApprovalRequestInput);
+        void this.connectors.notifyApprovalCreated(approval);
+        return approval;
+      }
       case "approval_resolve": {
-        const resolved = this.orchestrator.resolveApproval(
-          validation(args.approvalId, "审批标识", 64),
-          args.status as Exclude<ApprovalStatus, "pending">,
-          typeof args.note === "string" ? args.note : undefined,
-          typeof args.chosenOptionId === "string" ? args.chosenOptionId : undefined,
-        );
-        const isConnectorExternalSend = resolved.actionKind === "external_send"
-          && typeof resolved.detail?.endpointId === "string"
-          && Boolean(resolved.detail.endpointId.trim())
-          && typeof resolved.detail?.externalChatId === "string"
-          && Boolean(resolved.detail.externalChatId.trim());
-        if (
-          isConnectorExternalSend
-          && resolved.status === "approved"
-          && resolved.chosenOptionId !== "reject"
-        ) {
-          const overrideText = typeof args.overrideText === "string" && args.overrideText.trim()
+        return this.resolveApprovalWithSideEffects({
+          approvalId: validation(args.approvalId, "审批标识", 64),
+          status: args.status as Exclude<ApprovalStatus, "pending">,
+          note: typeof args.note === "string" ? args.note : undefined,
+          chosenOptionId: typeof args.chosenOptionId === "string" ? args.chosenOptionId : undefined,
+          overrideText: typeof args.overrideText === "string" && args.overrideText.trim()
             ? args.overrideText.trim()
-            : (typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined);
-          const enableAutoSend = resolved.chosenOptionId === "approve_and_auto_send";
-          return this.connectors.handleApprovedExternalSend(
-            resolved.detail,
-            overrideText,
-            { enableAutoSend, agentId: resolved.agentId },
-          ).then((delivery) => {
-            this.publish(this.snapshot(undefined, resolved.channelId));
-            return { ...resolved, delivery };
-          });
-        }
-        return resolved;
+            : undefined,
+          source: "desktop",
+        });
       }
       case "approvals_list":
         return this.store.workspace.listApprovals({
@@ -3012,11 +3020,55 @@ export class AgentEngine {
     return !this.closed && !this.foregroundRuns.has(channelId);
   }
 
+  private resolveApprovalWithSideEffects(params: {
+    approvalId: string;
+    status: Exclude<ApprovalStatus, "pending">;
+    note?: string;
+    chosenOptionId?: string;
+    overrideText?: string;
+    source?: "desktop" | "mobile";
+  }) {
+    const source = params.source ?? "desktop";
+    const resolved = this.orchestrator.resolveApproval(
+      params.approvalId,
+      params.status,
+      params.note,
+      params.chosenOptionId,
+      source,
+    );
+    const isConnectorExternalSend = resolved.actionKind === "external_send"
+      && typeof resolved.detail?.endpointId === "string"
+      && Boolean(resolved.detail.endpointId.trim())
+      && typeof resolved.detail?.externalChatId === "string"
+      && Boolean(resolved.detail.externalChatId.trim());
+    if (
+      isConnectorExternalSend
+      && resolved.status === "approved"
+      && resolved.chosenOptionId !== "reject"
+    ) {
+      // On desktop, the approval modal lets users edit the message body via `note` / `overrideText`.
+      // On mobile, `note` is an approval comment (e.g. "批准 没问题") so preserve the drafted outbound text unless overrideText is explicit.
+      const overrideText = params.overrideText?.trim()
+        || (source === "desktop" && params.note?.trim() ? params.note.trim() : undefined);
+      const enableAutoSend = resolved.chosenOptionId === "approve_and_auto_send";
+      return this.connectors.handleApprovedExternalSend(
+        resolved.detail,
+        overrideText,
+        { enableAutoSend, agentId: resolved.agentId },
+      ).then((delivery) => {
+        this.publish(this.snapshot(undefined, resolved.channelId));
+        return { ...resolved, delivery };
+      });
+    }
+    return resolved;
+  }
+
   private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<{
     replyText?: string;
     alreadySentExternally?: boolean;
     replyMode?: ConnectorReplyMode;
     replyModeReason?: string;
+    attachments?: OutboundAttachment[];
   }> {
     const agent = this.store.workspace.getAgent(payload.agentId);
     if (!this.store.workspace.findProvider(agent.runtimeProviderId)) {
@@ -3051,15 +3103,23 @@ export class AgentEngine {
           }
         : {}),
     };
+    const inboundUploads: Send["attachments"] = (payload.attachments ?? [])
+      .slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE)
+      .map((att) => ({
+        name: att.name,
+        mimeType: att.mime,
+        base64: att.base64,
+      }));
     const body = payload.event.text.trim()
       ? payload.event.text
-      : (payload.relayContext?.handoffSummary ?? "");
+      : (payload.relayContext?.handoffSummary ?? (inboundUploads.length > 0 ? "[附件]" : ""));
 
     return new Promise<{
       replyText?: string;
       alreadySentExternally?: boolean;
       replyMode?: ConnectorReplyMode;
       replyModeReason?: string;
+      attachments?: OutboundAttachment[];
     }>((resolveDone) => {
       const inboundInThread = isExternalMessageInThread(payload.event);
       const supportsThreads = this.connectors.platformSupportsThreads(payload.event.platform);
@@ -3083,6 +3143,7 @@ export class AgentEngine {
         const req: Send = {
           requestId: `ext:${payload.eventRecord.id}:${Date.now()}`,
           text: boundText(body, MAX_TEXT_BYTES),
+          ...(inboundUploads.length > 0 ? { attachments: inboundUploads } : {}),
           channelId: payload.channelId,
           agentId: payload.agentId,
           externalOrigin,
@@ -3647,11 +3708,36 @@ export class AgentEngine {
       const extMetaDone = this.externalRunMeta.get(runId);
       if (extMetaDone) {
         this.externalRunMeta.delete(runId);
+        const outboundAttachments: OutboundAttachment[] = [];
+        if (status === "completed") {
+          const inputArtifactIds = new Set(submission.artifacts.map((a) => a.id));
+          const produced = this.store.runArtifacts(runId).filter((a) => !inputArtifactIds.has(a.id));
+          for (const art of produced) {
+            if (outboundAttachments.length >= MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE) break;
+            if (art.size <= 0 || art.size > MAX_CONNECTOR_MEDIA_BYTES) continue;
+            try {
+              const bytes = this.store.readArtifactBytes(art.id);
+              if (bytes.byteLength === 0 || bytes.byteLength > MAX_CONNECTOR_MEDIA_BYTES) continue;
+              const mime = art.mimeType || "application/octet-stream";
+              outboundAttachments.push({
+                kind: /^image\//i.test(mime) ? "image" : "file",
+                name: art.name,
+                mime,
+                base64: bytes.toString("base64"),
+                sizeBytes: bytes.byteLength,
+                artifactId: art.id,
+              });
+            } catch {
+              // Skip unreadable artifact
+            }
+          }
+        }
         extMetaDone.resolveDone?.({
           replyText: status === "completed" ? finalText : undefined,
           alreadySentExternally: extMetaDone.alreadySentExternally,
           ...(extMetaDone.replyMode ? { replyMode: extMetaDone.replyMode } : {}),
           ...(extMetaDone.replyModeReason ? { replyModeReason: extMetaDone.replyModeReason } : {}),
+          ...(outboundAttachments.length > 0 ? { attachments: outboundAttachments } : {}),
         });
       }
       if (backgroundTaskId) {

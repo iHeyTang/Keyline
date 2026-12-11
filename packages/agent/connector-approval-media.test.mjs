@@ -1,0 +1,1162 @@
+import assert from "node:assert/strict";
+import { createCipheriv, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+
+import { ConnectorManager } from "./connectors/connector-manager.ts";
+import { dingtalkPlugin, parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
+import { feishuPlugin, parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
+import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
+import { parseWeComBotCallback, wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
+import {
+  formatRemoteApprovalPrompt,
+  formatRemoteApprovalResolutionNotice,
+  parseOwnerApprovalReply,
+} from "./connectors/remote-approval.ts";
+import { AgentEngine } from "./engine.ts";
+import { TeamOrchestrator } from "./orchestrator.ts";
+import { AgentStore } from "./store.ts";
+
+const tempDirs = [];
+after(() => {
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeTempDir() {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-im-approval-media-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+const SAMPLE_PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+  0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+  0x54, 0x08, 0xd7, 0x63, 0xf8, 0xff, 0xff, 0x3f,
+  0x00, 0x05, 0xfe, 0x02, 0xfe, 0xdc, 0xcc, 0x59,
+  0xe7, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+  0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+
+const SAMPLE_PDF = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n", "utf8");
+
+function makeSampleApproval(overrides = {}) {
+  return {
+    id: overrides.id ?? "apr-1",
+    channelId: overrides.channelId ?? "channel:general",
+    agentId: overrides.agentId ?? "agent:general",
+    actionKind: overrides.actionKind ?? "destructive_command",
+    title: overrides.title ?? "执行生产环境数据库迁移脚本",
+    summary: overrides.summary ?? "将在主库执行 v2.4 schema migration",
+    options: overrides.options ?? [
+      { id: "approve", label: "批准执行", description: "立即运行迁移", tone: "primary" },
+      { id: "reject", label: "驳回取消", description: "暂停发布", tone: "destructive" },
+    ],
+    detail: overrides.detail ?? { command: "npm run db:migrate -- --env=prod" },
+    status: overrides.status ?? "pending",
+    createdAt: overrides.createdAt ?? 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+async function withMockFetch(handler, fn) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return handler(new URL(urlStr), init);
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+describe("Part A: remote-approval pure formatting & parsing", () => {
+  it("formats mobile-friendly approval prompt and resolution sync notices", () => {
+    const approval = makeSampleApproval({
+      detail: {
+        command: "npm run db:migrate",
+        url: "https://deploy.example.com/release/42",
+      },
+    });
+    const prompt = formatRemoteApprovalPrompt({
+      shortCode: "#A1",
+      approval,
+      agentName: "运维伙伴",
+      totalPendingCount: 2,
+    });
+    assert.ok(prompt.includes("[待拍板 #A1]"));
+    assert.ok(prompt.includes("运维伙伴"));
+    assert.ok(prompt.includes("共 2 条待拍板"));
+    assert.ok(prompt.includes("执行生产环境数据库迁移脚本"));
+    assert.ok(prompt.includes("npm run db:migrate"));
+    assert.ok(prompt.includes("https://deploy.example.com/release/42"));
+    assert.ok(prompt.includes("1. 批准执行"));
+    assert.ok(prompt.includes("2. 驳回取消"));
+    assert.ok(prompt.includes("直接回复「批准」「驳回」或序号「1」"));
+
+    const mobileNotice = formatRemoteApprovalResolutionNotice({
+      shortCode: "#A1",
+      approval: { ...approval, status: "approved", chosenOptionId: "approve", decisionNote: "先灰度" },
+      source: "mobile",
+    });
+    assert.ok(mobileNotice.includes("✅ 已通过手机拍板"));
+    assert.ok(mobileNotice.includes("批准执行"));
+    assert.ok(mobileNotice.includes("先灰度"));
+
+    const desktopNotice = formatRemoteApprovalResolutionNotice({
+      shortCode: "#A1",
+      approval: { ...approval, status: "rejected", chosenOptionId: "reject" },
+      source: "desktop",
+    });
+    assert.ok(desktopNotice.includes("✅ 已在桌面端处理"));
+    assert.ok(desktopNotice.includes("驳回取消"));
+  });
+
+  it("parses approve/reject words, option indices, #codes, trailing notes, and approve_and_auto_send", () => {
+    const older = makeSampleApproval({
+      id: "apr-old",
+      actionKind: "external_send",
+      title: "发送飞书群回复",
+      options: [
+        { id: "approve_send", label: "批准发送", tone: "primary" },
+        { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
+        { id: "reject", label: "取消发送", tone: "destructive" },
+      ],
+      createdAt: 1000,
+    });
+    const newer = makeSampleApproval({
+      id: "apr-new",
+      title: "部署新版本",
+      createdAt: 2000,
+    });
+    const pending = [
+      { shortCode: "#A1", approval: older },
+      { shortCode: "#A2", approval: newer },
+    ];
+
+    // Bare approve -> targets newest (#A2)
+    const r1 = parseOwnerApprovalReply("批准", pending);
+    assert.equal(r1?.approvalId, "apr-new");
+    assert.equal(r1?.status, "approved");
+    assert.equal(r1?.chosenOptionId, "approve");
+
+    // Explicit #A1 with note
+    const r2 = parseOwnerApprovalReply("#A1 批准 顺便抄送销售组", pending);
+    assert.equal(r2?.approvalId, "apr-old");
+    assert.equal(r2?.shortCode, "#A1");
+    assert.equal(r2?.status, "approved");
+    assert.equal(r2?.note, "顺便抄送销售组");
+
+    // #1 shorthand and A1 shorthand
+    const r3 = parseOwnerApprovalReply("#1 驳回 措辞太硬", pending);
+    assert.equal(r3?.approvalId, "apr-old");
+    assert.equal(r3?.status, "rejected");
+    assert.equal(r3?.chosenOptionId, "reject");
+    assert.equal(r3?.note, "措辞太硬");
+
+    const r4 = parseOwnerApprovalReply("A1 批准并自动发送", pending);
+    assert.equal(r4?.approvalId, "apr-old");
+    assert.equal(r4?.status, "approved");
+    assert.equal(r4?.chosenOptionId, "approve_and_auto_send");
+
+    // Option indices (bare targets newest; #code targets specific card; destructive option maps to rejected)
+    const r5 = parseOwnerApprovalReply("2", pending);
+    assert.equal(r5?.approvalId, "apr-new");
+    assert.equal(r5?.status, "rejected");
+    assert.equal(r5?.chosenOptionId, "reject");
+
+    const r6 = parseOwnerApprovalReply("#A1 选 2", pending);
+    assert.equal(r6?.approvalId, "apr-old");
+    assert.equal(r6?.status, "approved");
+    assert.equal(r6?.chosenOptionId, "approve_and_auto_send");
+
+    const r7 = parseOwnerApprovalReply("#A1 第3个 暂时不发", pending);
+    assert.equal(r7?.approvalId, "apr-old");
+    assert.equal(r7?.status, "rejected");
+    assert.equal(r7?.chosenOptionId, "reject");
+    assert.equal(r7?.note, "暂时不发");
+
+    // English keywords & soft words
+    assert.equal(parseOwnerApprovalReply("approve looks great", pending)?.status, "approved");
+    assert.equal(parseOwnerApprovalReply("approve looks great", pending)?.note, "looks great");
+    assert.equal(parseOwnerApprovalReply("yes", pending)?.status, "approved");
+    assert.equal(parseOwnerApprovalReply("ok", pending)?.status, "approved");
+    assert.equal(parseOwnerApprovalReply("好的。", pending)?.status, "approved");
+    assert.equal(parseOwnerApprovalReply("y", pending)?.status, "approved");
+    assert.equal(parseOwnerApprovalReply("reject too risky", pending)?.status, "rejected");
+    assert.equal(parseOwnerApprovalReply("deny", pending)?.status, "rejected");
+    assert.equal(parseOwnerApprovalReply("cancel", pending)?.status, "rejected");
+    assert.equal(parseOwnerApprovalReply("no", pending)?.status, "rejected");
+
+    // Unknown code returns null (never silently applies to another card)
+    assert.equal(parseOwnerApprovalReply("#A9 批准", pending), null);
+  });
+
+  it("never hijacks normal chat messages or questions", () => {
+    const pending = [{ shortCode: "#A1", approval: makeSampleApproval() }];
+
+    const nonReplies = [
+      "帮我查一下昨天批准的合同",
+      "确认一下明天的会议安排",
+      "通过这个接口查一下销售数据",
+      "好的，帮我查一下今天的天气和新闻？",
+      "ok 帮我写个脚本处理日志",
+      "ok?",
+      "好的？",
+      "A100显卡价格是多少",
+      "1. 首先调研\n2. 然后写代码",
+      "2个问题需要确认",
+      "1点钟开会",
+      "yesterday I approved the document",
+      "no problem, thanks",
+      "同意书模板在哪里下载",
+      "取消订阅怎么做",
+      "9",
+      "",
+    ];
+    for (const msg of nonReplies) {
+      assert.equal(parseOwnerApprovalReply(msg, pending), null, `should NOT hijack: ${msg}`);
+    }
+    assert.equal(parseOwnerApprovalReply("批准", []), null);
+  });
+});
+
+describe("Part A+B: ConnectorManager + TeamOrchestrator end-to-end approval sync & outbound attachments", () => {
+  it("pushes approval to owner DM, resolves from mobile without invoking LLM, and syncs desktop resolutions", async () => {
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const sentMessages = [];
+    const llmTurns = [];
+
+    const mockFeishuPlugin = {
+      platform: "feishu",
+      label: "Mock Feishu",
+      capabilities: {
+        ingestion: ["push_ws"],
+        identities: ["bot"],
+        outbound: {
+          canReply: true,
+          canSendProactive: true,
+          supportsThreads: true,
+          supportsInteractiveCard: false,
+          maxTextChars: 3600,
+        },
+      },
+      async verify() {
+        return { ok: true, message: "ok", externalActorId: "ou_bot_1", externalActorName: "助手" };
+      },
+      async send(_ctx, target, message) {
+        sentMessages.push({ target, message });
+        return { externalMessageId: `om_sent_${sentMessages.length}`, chunksSent: 1 };
+      },
+    };
+
+    let manager;
+    const orchestrator = new TeamOrchestrator(store, {
+      onStateChange: () => {},
+      scheduleTick: () => {},
+      onApprovalCreated: (approval) => {
+        void manager.notifyApprovalCreated(approval);
+      },
+      onApprovalResolved: (approval, meta) => {
+        void manager.notifyApprovalResolved(approval, meta?.source ?? "desktop");
+      },
+    });
+
+    manager = new ConnectorManager({
+      store: store.connectors,
+      plugins: [mockFeishuPlugin],
+      getAgentName: (id) => {
+        try { return store.workspace.getAgent(id).name; } catch { return id; }
+      },
+      getAgentOrgId: (id) => {
+        try { return store.workspace.getAgent(id).orgId; } catch { return undefined; }
+      },
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      onTriggerPartnerTurn: async (payload) => {
+        llmTurns.push(payload);
+        return { replyText: `收到普通消息：${payload.event.text}` };
+      },
+      onRequestExternalSendApproval: (input) => {
+        const apr = store.workspace.createApproval({
+          channelId: input.channelId,
+          agentId: input.agentId,
+          actionKind: "external_send",
+          title: input.title,
+          summary: input.summary,
+          detail: input.detail,
+        });
+        void manager.notifyApprovalCreated(apr);
+      },
+      onResolveApproval: (approvalId, status, note, chosenOptionId, source) =>
+        orchestrator.resolveApproval(approvalId, status, note, chosenOptionId, source ?? "mobile"),
+    });
+
+    try {
+      const partner = store.workspace.upsertAgent({
+        id: "agent:boss-assistant",
+        slug: "boss-assistant",
+        name: "全能助理",
+        description: "远程拍板测试伙伴",
+      });
+
+      const conn = store.connectors.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书私聊",
+        enabled: true,
+        config: { ownerOpenIds: ["ou_boss"] },
+        scope: { allowDm: true, dmPolicy: "owner_only" },
+        outboundPolicy: "require_approval",
+        triagePolicy: { enabled: true, notifyOnUrgency: "P0", syncApprovalsToOwnerDm: true },
+      });
+
+      // 1. Seed owner_dm channel link via an initial owner message
+      const seedOk = await manager.handleInboundEvent({
+        externalEventId: "ev-seed-1",
+        externalMessageId: "om-seed-1",
+        platform: "feishu",
+        endpointId: conn.endpoint.id,
+        sourceKind: "peer_dm",
+        externalChatId: "oc_owner_dm",
+        senderOpenId: "ou_boss",
+        senderName: "老板",
+        senderType: "user",
+        text: "你好",
+        mentions: [],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(seedOk, true);
+      assert.equal(llmTurns.length, 1);
+      sentMessages.length = 0;
+
+      // 2. Orchestrator requests an approval -> pushed to owner DM as [待拍板 #A1]
+      const decisionPromise = orchestrator.requestApprovalDecision({
+        channelId: "channel:general",
+        agentId: partner.id,
+        actionKind: "destructive_command",
+        title: "运行线上迁移",
+        summary: "需要老板确认后执行",
+        options: [
+          { id: "approve", label: "批准执行", tone: "primary" },
+          { id: "reject", label: "驳回", tone: "destructive" },
+        ],
+        detail: { command: "npm run migrate" },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(sentMessages.length, 1);
+      assert.equal(sentMessages[0].target.externalChatId, "oc_owner_dm");
+      assert.ok(sentMessages[0].message.text.includes("[待拍板 #A1]"));
+      assert.ok(sentMessages[0].message.text.includes("运行线上迁移"));
+
+      // 3. Owner replies from mobile -> resolves approval, avoids LLM turn, sends mobile confirmation
+      const replyHandled = await manager.handleInboundEvent({
+        externalEventId: "ev-approve-1",
+        externalMessageId: "om-approve-1",
+        platform: "feishu",
+        endpointId: conn.endpoint.id,
+        sourceKind: "peer_dm",
+        externalChatId: "oc_owner_dm",
+        senderOpenId: "ou_boss",
+        senderName: "老板",
+        senderType: "user",
+        text: "#A1 批准 尽快执行",
+        mentions: [],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(replyHandled, true);
+      assert.equal(llmTurns.length, 1, "approval reply must NOT start a normal LLM turn");
+
+      const decision = await decisionPromise;
+      assert.equal(decision.status, "approved");
+      assert.equal(decision.chosenOptionId, "approve");
+      assert.equal(decision.note, "尽快执行");
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(sentMessages.length, 2);
+      assert.ok(sentMessages[1].message.text.includes("✅ 已通过手机拍板"));
+      assert.ok(sentMessages[1].message.text.includes("#A1"));
+
+      // 4. Second approval resolved on DESKTOP -> sync notice pushed to owner DM
+      const secondPromise = orchestrator.requestApprovalDecision({
+        channelId: "channel:general",
+        agentId: partner.id,
+        actionKind: "plan_approval",
+        title: "确认发布方案",
+        summary: "方案 A：周五发布",
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(sentMessages.length, 3);
+      assert.ok(sentMessages[2].message.text.includes("[待拍板 #A2]"));
+
+      const pendingList = store.workspace.listApprovals({ status: "pending" });
+      assert.equal(pendingList.length, 1);
+      orchestrator.resolveApproval(pendingList[0].id, "rejected", "改到下周一", undefined, "desktop");
+      const secondDecision = await secondPromise;
+      assert.equal(secondDecision.status, "rejected");
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(sentMessages.length, 4);
+      assert.ok(sentMessages[3].message.text.includes("✅ 已在桌面端处理"));
+      assert.ok(sentMessages[3].message.text.includes("#A2"));
+      assert.ok(sentMessages[3].message.text.includes("改到下周一"));
+
+      // 5. After resolution, saying "批准" is treated as normal chat again
+      await manager.handleInboundEvent({
+        externalEventId: "ev-chat-after",
+        externalMessageId: "om-chat-after",
+        platform: "feishu",
+        endpointId: conn.endpoint.id,
+        sourceKind: "peer_dm",
+        externalChatId: "oc_owner_dm",
+        senderOpenId: "ou_boss",
+        senderName: "老板",
+        senderType: "user",
+        text: "批准",
+        mentions: [],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(llmTurns.length, 2);
+
+      // 6. Disabling syncApprovalsToOwnerDm stops pushing new approval cards
+      store.connectors.upsertPartnerConnector({
+        bindingId: conn.binding.id,
+        endpointId: conn.endpoint.id,
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书私聊",
+        triagePolicy: { syncApprovalsToOwnerDm: false },
+      });
+      const countBefore = sentMessages.length;
+      const thirdApr = store.workspace.createApproval({
+        channelId: "channel:general",
+        agentId: partner.id,
+        actionKind: "destructive_command",
+        title: "不应推送的审批",
+      });
+      await manager.notifyApprovalCreated(thirdApr);
+      assert.equal(sentMessages.length, countBefore);
+    } finally {
+      orchestrator.close();
+      manager.close();
+      store.close();
+    }
+  });
+
+  it("persists outbound attachment metadata in external_send approval and hydrates artifact bytes upon approval", async () => {
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const sentMessages = [];
+    const createdApprovals = [];
+    const artifactMap = new Map([
+      ["art-chart-1", SAMPLE_PNG],
+    ]);
+
+    const mockPlugin = {
+      platform: "feishu",
+      label: "Mock Feishu",
+      capabilities: {
+        ingestion: ["push_ws"],
+        identities: ["bot"],
+        outbound: { canReply: true, canSendProactive: true, supportsThreads: true, supportsInteractiveCard: false, maxTextChars: 3600 },
+      },
+      async verify() {
+        return { ok: true, message: "ok", externalActorId: "ou_bot_2" };
+      },
+      async downloadAttachment(_ctx, att) {
+        return {
+          name: att.name || "in.png",
+          mime: "image/png",
+          base64: SAMPLE_PNG.toString("base64"),
+          sizeBytes: SAMPLE_PNG.byteLength,
+        };
+      },
+      async send(_ctx, target, message) {
+        sentMessages.push({ target, message });
+        return { externalMessageId: `om_${sentMessages.length}`, chunksSent: 1 + (message.attachments?.length ?? 0) };
+      },
+    };
+
+    const receivedInboundAttachments = [];
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      plugins: [mockPlugin],
+      getAgentName: () => "图表伙伴",
+      getAgentOrgId: () => undefined,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      onTriggerPartnerTurn: async (payload) => {
+        receivedInboundAttachments.push(...(payload.attachments ?? []));
+        return {
+          replyText: "图表已生成，请查收",
+          attachments: [
+            {
+              kind: "image",
+              name: "sales-chart.png",
+              mime: "image/png",
+              base64: SAMPLE_PNG.toString("base64"),
+              sizeBytes: SAMPLE_PNG.byteLength,
+              artifactId: "art-chart-1",
+            },
+          ],
+        };
+      },
+      onRequestExternalSendApproval: (input) => {
+        createdApprovals.push(input);
+      },
+      readOutboundAttachmentBytes: (artifactId) => artifactMap.get(artifactId) ?? null,
+    });
+
+    try {
+      const partner = store.workspace.upsertAgent({
+        id: "agent:chart-bot",
+        slug: "chart-bot",
+        name: "图表伙伴",
+        description: "图片附件测试",
+      });
+      const conn = store.connectors.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书群",
+        enabled: true,
+        scope: { groupPolicy: "mention_only" },
+        outboundPolicy: "require_approval",
+      });
+
+      await manager.handleInboundEvent({
+        externalEventId: "ev-group-img-1",
+        externalMessageId: "om-group-img-1",
+        platform: "feishu",
+        endpointId: conn.endpoint.id,
+        sourceKind: "group",
+        externalChatId: "oc_group_1",
+        senderOpenId: "ou_colleague",
+        senderName: "同事",
+        senderType: "user",
+        text: "[图片]",
+        attachments: [{ kind: "image", name: "input.png", externalMediaKey: "img_v3_abc", messageId: "om-group-img-1" }],
+        mentions: [{ openId: "ou_bot_2", isBotSelf: true }],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+
+      // Inbound image was downloaded and passed to onTriggerPartnerTurn
+      assert.equal(receivedInboundAttachments.length, 1);
+      assert.equal(receivedInboundAttachments[0].mime, "image/png");
+      assert.equal(receivedInboundAttachments[0].base64, SAMPLE_PNG.toString("base64"));
+
+      // Group reply requires approval; attachment metadata persisted (without bloating detail with raw base64)
+      assert.equal(createdApprovals.length, 1);
+      const detail = createdApprovals[0].detail;
+      assert.equal(detail.attachments.length, 1);
+      assert.equal(detail.attachments[0].artifactId, "art-chart-1");
+      assert.equal(detail.attachments[0].base64, undefined);
+
+      // Approving external_send hydrates bytes from artifact store and delivers both text and image!
+      await manager.handleApprovedExternalSend(detail);
+      assert.equal(sentMessages.length, 1);
+      assert.equal(sentMessages[0].message.text, "图表已生成，请查收");
+      assert.equal(sentMessages[0].message.attachments.length, 1);
+      assert.equal(sentMessages[0].message.attachments[0].name, "sales-chart.png");
+      assert.equal(sentMessages[0].message.attachments[0].base64, SAMPLE_PNG.toString("base64"));
+    } finally {
+      manager.close();
+      store.close();
+    }
+  });
+});
+
+describe("Part B: Platform media parsing, download, and Feishu multipart upload", () => {
+  it("parses Feishu image/file/audio/post attachments, downloads resources, and uploads outbound image & file", async () => {
+    const uploadedMultipart = [];
+    const sentApiMessages = [];
+    const baseUrl = "https://mock.feishu.local";
+
+    await withMockFetch(async (url, init) => {
+      const headers = new Headers(init.headers ?? {});
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: "t_mock_feishu", expire: 7200 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/open-apis/im/v1/messages/om_img_1/resources/img_key_123") {
+        assert.equal(url.searchParams.get("type"), "image");
+        assert.equal(headers.get("authorization"), "Bearer t_mock_feishu");
+        return new Response(SAMPLE_PNG, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      if (url.pathname === "/open-apis/im/v1/messages/om_file_1/resources/file_key_456") {
+        assert.equal(url.searchParams.get("type"), "file");
+        return new Response(SAMPLE_PDF, { status: 200, headers: { "content-type": "application/pdf" } });
+      }
+      if (url.pathname === "/open-apis/im/v1/images") {
+        assert.ok(init.body instanceof FormData, "image upload must use FormData");
+        const imageBlob = init.body.get("image");
+        uploadedMultipart.push({
+          endpoint: "images",
+          imageType: init.body.get("image_type"),
+          fileName: imageBlob?.name,
+          size: imageBlob?.size,
+        });
+        return new Response(JSON.stringify({ code: 0, data: { image_key: "img_uploaded_001" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/open-apis/im/v1/files") {
+        assert.ok(init.body instanceof FormData, "file upload must use FormData");
+        const fileBlob = init.body.get("file");
+        uploadedMultipart.push({
+          endpoint: "files",
+          fileType: init.body.get("file_type"),
+          fileName: init.body.get("file_name"),
+          size: fileBlob?.size,
+        });
+        return new Response(JSON.stringify({ code: 0, data: { file_key: "file_uploaded_002" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/open-apis/im/v1/messages") {
+        sentApiMessages.push(JSON.parse(String(init.body ?? "{}")));
+        return new Response(JSON.stringify({ code: 0, data: { message_id: `om_out_${sentApiMessages.length}` } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }, async () => {
+      // Inbound parsing: image, file, audio, post
+      const imgEv = parseFeishuReceiveEvent("ep-fs", "ou_bot", {
+        header: { event_type: "im.message.receive_v1", event_id: "ev_1" },
+        event: {
+          sender: { sender_id: { open_id: "ou_user" }, sender_type: "user" },
+          message: {
+            chat_id: "oc_1",
+            chat_type: "p2p",
+            message_id: "om_img_1",
+            message_type: "image",
+            content: JSON.stringify({ image_key: "img_key_123" }),
+          },
+        },
+      });
+      assert.equal(imgEv?.text, "[图片]");
+      assert.equal(imgEv?.attachments?.length, 1);
+      assert.equal(imgEv?.attachments?.[0].externalMediaKey, "img_key_123");
+      assert.equal(imgEv?.attachments?.[0].kind, "image");
+
+      const fileEv = parseFeishuReceiveEvent("ep-fs", "ou_bot", {
+        header: { event_type: "im.message.receive_v1", event_id: "ev_2" },
+        event: {
+          sender: { sender_id: { open_id: "ou_user" }, sender_type: "user" },
+          message: {
+            chat_id: "oc_1",
+            chat_type: "p2p",
+            message_id: "om_file_1",
+            message_type: "file",
+            content: JSON.stringify({ file_key: "file_key_456", file_name: "Q4报告.pdf" }),
+          },
+        },
+      });
+      assert.equal(fileEv?.text, "[文件: Q4报告.pdf]");
+      assert.equal(fileEv?.attachments?.[0].externalMediaKey, "file_key_456");
+      assert.equal(fileEv?.attachments?.[0].name, "Q4报告.pdf");
+
+      const audioEv = parseFeishuReceiveEvent("ep-fs", "ou_bot", {
+        header: { event_type: "im.message.receive_v1", event_id: "ev_3" },
+        event: {
+          sender: { sender_id: { open_id: "ou_user" }, sender_type: "user" },
+          message: {
+            chat_id: "oc_1",
+            chat_type: "p2p",
+            message_id: "om_aud_1",
+            message_type: "audio",
+            content: JSON.stringify({ file_key: "aud_key_789" }),
+          },
+        },
+      });
+      assert.equal(audioEv?.attachments?.[0].kind, "audio");
+      assert.equal(audioEv?.attachments?.[0].externalMediaKey, "aud_key_789");
+
+      const postEv = parseFeishuReceiveEvent("ep-fs", "ou_bot", {
+        header: { event_type: "im.message.receive_v1", event_id: "ev_4" },
+        event: {
+          sender: { sender_id: { open_id: "ou_user" }, sender_type: "user" },
+          message: {
+            chat_id: "oc_1",
+            chat_type: "p2p",
+            message_id: "om_post_1",
+            message_type: "post",
+            content: JSON.stringify({
+              zh_cn: {
+                title: "巡检截图",
+                content: [[{ tag: "text", text: "看下图" }, { tag: "img", image_key: "img_post_99" }]],
+              },
+            }),
+          },
+        },
+      });
+      assert.equal(postEv?.attachments?.length, 1);
+      assert.equal(postEv?.attachments?.[0].externalMediaKey, "img_post_99");
+
+      const ctx = {
+        endpoint: {
+          id: "ep-fs",
+          platform: "feishu",
+          identityKind: "bot",
+          label: "Feishu",
+          credentialKey: "k",
+          config: { domain: baseUrl },
+          status: "connected",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        secrets: { appId: "cli_test_media", appSecret: "sec_test_media" },
+        getCursor: () => null,
+        setCursor: () => {},
+      };
+
+      // Download image & PDF
+      const dlImg = await feishuPlugin.downloadAttachment(ctx, imgEv.attachments[0]);
+      assert.equal(dlImg?.mime, "image/png");
+      assert.equal(dlImg?.base64, SAMPLE_PNG.toString("base64"));
+
+      const dlPdf = await feishuPlugin.downloadAttachment(ctx, fileEv.attachments[0]);
+      assert.equal(dlPdf?.mime, "application/pdf");
+      assert.equal(dlPdf?.name, "Q4报告.pdf");
+      assert.equal(dlPdf?.base64, SAMPLE_PDF.toString("base64"));
+
+      // Outbound send with text + image + file (multipart upload + 3 messages)
+      const sendRes = await feishuPlugin.send(
+        ctx,
+        { externalChatId: "oc_1", sourceKind: "owner_dm" },
+        {
+          text: "附件如下：",
+          format: "markdown",
+          attachments: [
+            { kind: "image", name: "chart.png", mime: "image/png", base64: SAMPLE_PNG.toString("base64"), sizeBytes: SAMPLE_PNG.byteLength },
+            { kind: "file", name: "report.pdf", mime: "application/pdf", base64: SAMPLE_PDF.toString("base64"), sizeBytes: SAMPLE_PDF.byteLength },
+          ],
+        },
+      );
+      assert.equal(sendRes.chunksSent, 3);
+      assert.equal(uploadedMultipart.length, 2);
+      assert.equal(uploadedMultipart[0].endpoint, "images");
+      assert.equal(uploadedMultipart[0].imageType, "message");
+      assert.equal(uploadedMultipart[0].fileName, "chart.png");
+      assert.equal(uploadedMultipart[0].size, SAMPLE_PNG.byteLength);
+
+      assert.equal(uploadedMultipart[1].endpoint, "files");
+      assert.equal(uploadedMultipart[1].fileType, "stream");
+      assert.equal(uploadedMultipart[1].fileName, "report.pdf");
+      assert.equal(uploadedMultipart[1].size, SAMPLE_PDF.byteLength);
+
+      assert.equal(sentApiMessages.length, 3);
+      assert.equal(sentApiMessages[0].msg_type, "text");
+      assert.equal(sentApiMessages[1].msg_type, "image");
+      assert.deepEqual(JSON.parse(sentApiMessages[1].content), { image_key: "img_uploaded_001" });
+      assert.equal(sentApiMessages[2].msg_type, "file");
+      assert.deepEqual(JSON.parse(sentApiMessages[2].content), { file_key: "file_uploaded_002" });
+    });
+  });
+
+  it("parses and downloads WeChat (AES-128-ECB + plaintext), WeCom, and DingTalk attachments", async () => {
+    const aesKeyBuf = randomBytes(16);
+    const aesKeyHex = aesKeyBuf.toString("hex");
+    const cipher = createCipheriv("aes-128-ecb", aesKeyBuf, null);
+    cipher.setAutoPadding(true);
+    const encryptedPng = Buffer.concat([cipher.update(SAMPLE_PNG), cipher.final()]);
+
+    const dtDownloads = [];
+    const wxSent = [];
+    const baseUrl = "https://mock.im.local";
+
+    await withMockFetch(async (url, init) => {
+      const headers = new Headers(init.headers ?? {});
+      if (url.pathname === "/wx/encrypted.bin") {
+        return new Response(encryptedPng, { status: 200, headers: { "content-type": "application/octet-stream" } });
+      }
+      if (url.pathname === "/wx/plain.png") {
+        return new Response(SAMPLE_PNG, { status: 200, headers: { "content-type": "application/octet-stream" } });
+      }
+      if (url.pathname === "/ilink/bot/sendmessage") {
+        wxSent.push(JSON.parse(String(init.body ?? "{}")));
+        return new Response(JSON.stringify({ ret: 0, errcode: 0 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/wecom/doc.pdf") {
+        return new Response(SAMPLE_PDF, { status: 200, headers: { "content-type": "application/octet-stream" } });
+      }
+      if (url.pathname === "/v1.0/oauth2/accessToken") {
+        return new Response(JSON.stringify({ accessToken: "dt_token_media", expireIn: 7200 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/v1.0/robot/messageFiles/download") {
+        const parsed = JSON.parse(String(init.body ?? "{}"));
+        dtDownloads.push(parsed);
+        assert.equal(headers.get("x-acs-dingtalk-access-token"), "dt_token_media");
+        return new Response(JSON.stringify({ downloadUrl: `${baseUrl}/dt/media/${parsed.downloadCode}` }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.pathname === "/dt/media/dl_code_png") {
+        return new Response(SAMPLE_PNG, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("not found", { status: 404 });
+    }, async () => {
+      // 1. WeChat inbound + AES decrypt + plaintext fallback + outbound fallback summary
+      const wxEv = parseWeChatIlinkMessage("ep-wx", {
+        message_id: "wx-m-1",
+        from_user_id: "user@im.wechat",
+        message_type: 1,
+        context_token: "ctx-tok-1",
+        item_list: [
+          { type: 2, image_item: { url: `${baseUrl}/wx/encrypted.bin`, aeskey: aesKeyHex, mid_size: encryptedPng.byteLength } },
+          { type: 4, file_item: { file_name: "合同.pdf", url: `${baseUrl}/wecom/doc.pdf`, media_id: "med-1" } },
+        ],
+      });
+      assert.equal(wxEv?.attachments?.length, 2);
+      assert.equal(wxEv?.attachments?.[0].aesKey, aesKeyHex);
+      assert.equal(wxEv?.attachments?.[1].name, "合同.pdf");
+
+      const wxCtx = {
+        endpoint: {
+          id: "ep-wx",
+          platform: "wechat",
+          identityKind: "bot",
+          label: "WeChat",
+          credentialKey: "k",
+          config: { domain: baseUrl },
+          status: "connected",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        secrets: { botToken: "wx_bot_token" },
+        getCursor: () => null,
+        setCursor: () => {},
+      };
+
+      const decryptedImg = await wechatPlugin.downloadAttachment(wxCtx, wxEv.attachments[0]);
+      assert.equal(decryptedImg?.mime, "image/png");
+      assert.equal(decryptedImg?.base64, SAMPLE_PNG.toString("base64"));
+
+      // Already-plaintext PNG with an aesKey must not corrupt bytes
+      const plainImg = await wechatPlugin.downloadAttachment(wxCtx, {
+        kind: "image",
+        name: "wechat-image.jpg",
+        downloadUrl: `${baseUrl}/wx/plain.png`,
+        aesKey: aesKeyHex,
+      });
+      assert.equal(plainImg?.mime, "image/png");
+      assert.equal(plainImg?.base64, SAMPLE_PNG.toString("base64"));
+
+      await wechatPlugin.send(
+        wxCtx,
+        { externalChatId: "user@im.wechat", replyContext: { contextToken: "ctx-tok-1" } },
+        {
+          text: "整理好了",
+          attachments: [
+            { kind: "file", name: "summary.pdf", mime: "application/pdf", sizeBytes: 2048 },
+          ],
+        },
+      );
+      assert.equal(wxSent.length, 1);
+      assert.ok(wxSent[0].msg.item_list[0].text_item.text.includes("summary.pdf"));
+
+      // 2. WeCom inbound (image, file, mixed) + download + protocol safety check
+      const wecomMixed = parseWeComBotCallback("ep-wc", {
+        cmd: "aibot_msg_callback",
+        headers: { req_id: "req-1" },
+        body: {
+          msgid: "wc-m-1",
+          chattype: "single",
+          from: { userid: "zhangsan", name: "张三" },
+          msgtype: "mixed",
+          mixed: {
+            msg_item: [
+              { msgtype: "text", text: { content: "请分析这两份资料" } },
+              { msgtype: "image", image: { url: `${baseUrl}/wx/plain.png` } },
+              { msgtype: "file", file: { url: `${baseUrl}/wecom/doc.pdf`, filename: "财报.pdf" } },
+            ],
+          },
+        },
+      });
+      assert.equal(wecomMixed?.attachments?.length, 2);
+      assert.equal(wecomMixed?.attachments?.[1].name, "财报.pdf");
+
+      const wcPdf = await wecomPlugin.downloadAttachment({}, wecomMixed.attachments[1]);
+      assert.equal(wcPdf?.mime, "application/pdf");
+      assert.equal(wcPdf?.name, "财报.pdf");
+      assert.equal(wcPdf?.base64, SAMPLE_PDF.toString("base64"));
+
+      // Reject non-HTTP URLs
+      const blocked = await wecomPlugin.downloadAttachment({}, { kind: "file", downloadUrl: "file:///etc/passwd" });
+      assert.equal(blocked, null);
+
+      // 3. DingTalk inbound (picture, file) + download via /v1.0/robot/messageFiles/download
+      const dtPic = parseDingTalkBotCallback("ep-dt", {
+        conversationId: "cid-1",
+        msgId: "dt-m-1",
+        conversationType: "1",
+        msgtype: "picture",
+        content: { downloadCode: "dl_code_png" },
+        senderStaffId: "staff-1",
+        senderNick: "李四",
+      });
+      assert.equal(dtPic?.text, "[图片]");
+      assert.equal(dtPic?.attachments?.length, 1);
+      assert.equal(dtPic?.attachments?.[0].externalMediaKey, "dl_code_png");
+
+      const dtFile = parseDingTalkBotCallback("ep-dt", {
+        conversationId: "cid-1",
+        msgId: "dt-m-2",
+        conversationType: "1",
+        msgtype: "file",
+        content: { downloadCode: "dl_code_doc", fileName: "报价单.xlsx" },
+        senderStaffId: "staff-1",
+      });
+      assert.equal(dtFile?.text, "[文件: 报价单.xlsx]");
+      assert.equal(dtFile?.attachments?.[0].name, "报价单.xlsx");
+
+      const dtCtx = {
+        endpoint: {
+          id: "ep-dt",
+          platform: "dingtalk",
+          identityKind: "bot",
+          label: "DingTalk",
+          credentialKey: "k",
+          config: { domain: baseUrl, robotCode: "robot_media_01" },
+          status: "connected",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        secrets: { clientId: "ding_app_media", clientSecret: "ding_sec_media", robotCode: "robot_media_01" },
+        getCursor: () => null,
+        setCursor: () => {},
+      };
+
+      const dtImg = await dingtalkPlugin.downloadAttachment(dtCtx, dtPic.attachments[0]);
+      assert.equal(dtDownloads.length, 1);
+      assert.equal(dtDownloads[0].downloadCode, "dl_code_png");
+      assert.equal(dtDownloads[0].robotCode, "robot_media_01");
+      assert.equal(dtImg?.mime, "image/png");
+      assert.equal(dtImg?.base64, SAMPLE_PNG.toString("base64"));
+    });
+  });
+
+  it("wires AgentEngine mobile approval for external_send with artifact hydration and approve_and_auto_send", async () => {
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const keychain = new Map();
+    const sentFeishu = [];
+    const uploadedImages = [];
+    const baseUrl = "https://mock.feishu-engine.local";
+
+    const engine = new AgentEngine(
+      store,
+      async (method, args) => {
+        if (method === "connector.secret_set") {
+          keychain.set(args.key, args.value);
+          return { ok: true };
+        }
+        if (method === "connector.secret_get") {
+          return { value: keychain.get(args.key) ?? null };
+        }
+        if (method === "connector.secret_delete") {
+          keychain.delete(args.key);
+          return { ok: true };
+        }
+        return null;
+      },
+      () => {},
+    );
+
+    try {
+      await withMockFetch(async (url, init) => {
+        if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+          return new Response(JSON.stringify({ code: 0, tenant_access_token: "t_eng_tok", expire: 7200 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.pathname === "/open-apis/im/v1/images") {
+          assert.ok(init.body instanceof FormData);
+          uploadedImages.push(init.body.get("image")?.name);
+          return new Response(JSON.stringify({ code: 0, data: { image_key: "img_eng_999" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.pathname === "/open-apis/im/v1/messages") {
+          sentFeishu.push(JSON.parse(String(init.body ?? "{}")));
+          return new Response(JSON.stringify({ code: 0, data: { message_id: `om_eng_${sentFeishu.length}` } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ code: 0, data: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }, async () => {
+        const partner = store.workspace.upsertAgent({
+          id: "agent:eng-remote",
+          slug: "eng-remote",
+          name: "飞书执行官",
+          description: "引擎端到端测试",
+        });
+
+        const conn = await engine.connectors.upsertPartnerConnector({
+          agentId: partner.id,
+          platform: "feishu",
+          label: "飞书引擎通道",
+          enabled: false,
+          config: { domain: baseUrl, ownerOpenIds: ["ou_eng_boss"] },
+          secrets: { appId: "cli_eng_test", appSecret: "sec_eng_test" },
+          scope: { allowDm: true, dmPolicy: "owner_only" },
+          outboundPolicy: "require_approval",
+          triagePolicy: { enabled: true, notifyOnUrgency: "P0", syncApprovalsToOwnerDm: true },
+        });
+        // Enable binding in store directly without starting live WS loop in test
+        store.connectors.setBindingEnabled(conn.binding.id, true);
+
+        // Register owner_dm channel link directly
+        const ownerChId = "ext:feishu:eng-owner-dm";
+        store.workspace.createChannel({
+          id: ownerChId,
+          kind: "direct",
+          title: "[飞书] 我的单聊",
+          primaryAgentId: partner.id,
+        });
+        store.connectors.upsertChannelLink({
+          channelId: ownerChId,
+          agentId: partner.id,
+          endpointId: conn.endpoint.id,
+          platform: "feishu",
+          externalChatId: "oc_eng_boss_dm",
+          sourceKind: "owner_dm",
+          trustScope: "owner",
+          externalTitle: "[飞书] 我的单聊",
+        });
+
+        // Store a real artifact in AgentStore
+        const savedArt = store.putArtifact(null, "dashboard.png", "image/png", SAMPLE_PNG);
+
+        // Create an external_send approval via engine RPC (triggers notifyApprovalCreated!)
+        const approval = await engine.handle("approval_create", {
+          channelId: ownerChId,
+          agentId: partner.id,
+          actionKind: "external_send",
+          title: "确认发送飞书回复：研发群",
+          summary: "这是发往研发群的周报与截图",
+          options: [
+            { id: "approve_send", label: "批准发送", tone: "primary" },
+            { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
+            { id: "reject", label: "取消发送", tone: "destructive" },
+          ],
+          detail: {
+            endpointId: conn.endpoint.id,
+            bindingId: conn.binding.id,
+            externalChatId: "oc_eng_dev_group",
+            sourceKind: "group",
+            text: "这是发往研发群的周报与截图",
+            attachments: [
+              { kind: "image", name: "dashboard.png", mime: "image/png", sizeBytes: SAMPLE_PNG.byteLength, artifactId: savedArt.id },
+            ],
+          },
+        });
+
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(sentFeishu.length, 1);
+        assert.equal(sentFeishu[0].receive_id, "oc_eng_boss_dm");
+        assert.ok(JSON.parse(sentFeishu[0].content).text.includes("[待拍板 #A1]"));
+        assert.ok(JSON.parse(sentFeishu[0].content).text.includes("dashboard.png"));
+
+        // Boss replies "批准并自动发送" from mobile
+        await engine.connectors.handleInboundEvent({
+          externalEventId: "ev-eng-mobile-approve",
+          externalMessageId: "om-eng-mobile-approve",
+          platform: "feishu",
+          endpointId: conn.endpoint.id,
+          sourceKind: "peer_dm",
+          externalChatId: "oc_eng_boss_dm",
+          senderOpenId: "ou_eng_boss",
+          senderName: "老板",
+          senderType: "user",
+          text: "批准并自动发送",
+          mentions: [],
+          mentionsBotSelf: true,
+          mentionsAll: false,
+          timestamp: Date.now(),
+        });
+
+        await new Promise((r) => setTimeout(r, 40));
+
+        // Approval is resolved, binding upgraded to auto_in_allowlist, group received BOTH text & uploaded image, and owner DM got sync notice!
+        const updatedBinding = store.connectors.getBinding(conn.binding.id);
+        assert.equal(updatedBinding?.outboundPolicy, "auto_in_allowlist");
+        assert.deepEqual(uploadedImages, ["dashboard.png"]);
+
+        const groupMsgs = sentFeishu.filter((m) => m.receive_id === "oc_eng_dev_group");
+        assert.equal(groupMsgs.length, 2);
+        assert.equal(groupMsgs[0].msg_type, "text");
+        assert.equal(JSON.parse(groupMsgs[0].content).text, "这是发往研发群的周报与截图");
+        assert.equal(groupMsgs[1].msg_type, "image");
+        assert.deepEqual(JSON.parse(groupMsgs[1].content), { image_key: "img_eng_999" });
+
+        const bossMsgs = sentFeishu.filter((m) => m.receive_id === "oc_eng_boss_dm");
+        assert.equal(bossMsgs.length, 2);
+        assert.ok(JSON.parse(bossMsgs[1].content).text.includes("✅ 已通过手机拍板"));
+        assert.ok(approval.id);
+      });
+    } finally {
+      engine.close();
+      store.close();
+    }
+  });
+});
