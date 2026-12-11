@@ -57,7 +57,7 @@ interface AgentWorkspaceInfo {
   personalWorkspaceDir?: string;
 }
 
-const FIRST_AGENT_DEFAULT_SKILLS = ["data-charts", "mermaid-diagrams"];
+const FIRST_AGENT_DEFAULT_SKILLS: string[] = [];
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -1191,7 +1191,7 @@ export function PartnerSettingsView({
   ].filter(Boolean).length;
 
   const enabledSkills = useMemo(
-    () => catalogSkills.filter((skill) => skill.enabled),
+    () => catalogSkills.filter((skill) => skill.enabled && skill.source !== "builtin"),
     [catalogSkills],
   );
   const enabledSkillIdSet = useMemo(

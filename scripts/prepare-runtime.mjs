@@ -77,6 +77,18 @@ const runtimeBuildOptions = {
   metafile: true,
   write: false,
 };
+const builtinSkillIds = [
+  "data-charts",
+  "mermaid-diagrams",
+  "feishu-liaison",
+  "keyline-micro-tools",
+  "keyline-partner-admin",
+  "keyline-connectors",
+  "keyline-automations",
+  "keyline-browser",
+  "keyline-skills-ops",
+  "keyline-ui-cards",
+];
 const compiled = await Promise.all([
   build({
     ...runtimeBuildOptions,
@@ -86,7 +98,7 @@ const compiled = await Promise.all([
     },
     define: {
       ...runtimeBuildOptions.define,
-      KEYLINE_BUILTIN_SKILLS: JSON.stringify(["data-charts", "mermaid-diagrams", "feishu-liaison", "micro-tool-dev"].map((id) =>
+      KEYLINE_BUILTIN_SKILLS: JSON.stringify(builtinSkillIds.map((id) =>
         readFileSync(path.join("packages", "agent", "skills", id, "SKILL.md"), "utf8"))),
     },
     format: "esm",
@@ -101,6 +113,12 @@ for (const output of compiled.flatMap((result) => result.outputFiles)) {
 }
 for (const obsolete of ["agent-tool-runner.mjs", "extension-command-runner.mjs", "runner.cjs", "ai-runner.cjs"]) {
   rmSync(path.join(resources, obsolete), { force: true });
+}
+const builtinSkillsSrc = path.join("packages", "agent", "skills");
+const builtinSkillsDest = path.join(resources, "builtin-skills");
+rmSync(builtinSkillsDest, { recursive: true, force: true });
+if (existsSync(builtinSkillsSrc)) {
+  cpSync(builtinSkillsSrc, builtinSkillsDest, { recursive: true, force: true });
 }
 const curatedSkillsSrc = path.join("packages", "agent", "curated-skills");
 const curatedSkillsDest = path.join(resources, "curated-skills");

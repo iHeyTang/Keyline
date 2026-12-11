@@ -503,8 +503,11 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.deepEqual(provisioned.agent.extensionIds, ["keyline.calculator"]);
   assert.deepEqual(provisioned.agent.mcpPolicy.serverIds, ["ffmpeg-helper"]);
   assert.equal(provisioned.agent.mcpPolicy.partnerAdmin, false);
-  assert.equal(provisioned.syncedSkills.length, 1);
-  assert.ok(existsSync(provisioned.syncedSkills[0].path));
+  const syncedCustomSkill = provisioned.syncedSkills.find((s) => s.id === "motion-video-director");
+  assert.ok(syncedCustomSkill, "expected custom bound skill to be synced");
+  assert.ok(existsSync(syncedCustomSkill.path));
+  assert.ok(provisioned.syncedSkills.some((s) => s.id === "keyline-micro-tools"), "expected universal built-in skills to sync automatically");
+  assert.equal(provisioned.syncedSkills.some((s) => s.id === "keyline-partner-admin"), false, "non-admin specialist should not receive admin-only built-in skill");
   assert.equal(provisioned.seededFiles.length, 1);
   assert.equal(readFileSync(provisioned.seededFiles[0].path, "utf8"), "export const FPS = 30;\n");
   assert.equal(provisioned.chatLink, `keyline://agent/${provisioned.agent.id}`);

@@ -24,7 +24,11 @@ import {
   testMicroToolDraft,
   testMicroToolPackageDir,
 } from "./micro-tool-runner.ts";
-import { buildMicroToolDevGuide } from "./micro-tool-spec.ts";
+import {
+  isBuiltinAdminOnlySkill,
+  renderSkillTemplateVars,
+  resolveEffectiveAgentSkills,
+} from "./skills.ts";
 import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
@@ -200,6 +204,7 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "quick_action_list",
   "project_list",
   "skill_list",
+  "skill_read",
   "mcp_server_list",
   "mcp_server_test",
   "connector_list",
@@ -1183,6 +1188,20 @@ export class LocalMcpBridge {
         },
       },
       {
+        name: "skill_read",
+        description: "Read the full SKILL.md instructions or a bundled reference/script file (e.g. `references/manifest-and-runtime.md`) of any enabled Keyline built-in or shared skill.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Skill identifier (e.g. 'keyline-micro-tools', 'keyline-partner-admin', 'keyline-connectors', 'keyline-browser')." },
+            filePath: { type: "string", description: "Optional relative file path inside the skill package (defaults to 'SKILL.md')." },
+            offset: { type: "integer", description: "Optional character offset for paginated reads (default 0)." },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+      },
+      {
         name: "skill_search_remote",
         description: "Search SkillHub (skillhub.cn) skills by keyword, or browse skills inside a GitHub/Git repository URL.",
         inputSchema: {
@@ -1959,6 +1978,19 @@ export class LocalMcpBridge {
       default:
         throw new Error(`Unsupported MCP method: ${method}`);
     }
+  }
+
+  private skillTemplateVars(): Record<string, string> {
+    return {
+      micro_tool_sources_dir: ensureToolSourcesRoot(this.store.dataDir),
+      micro_tool_packages_dir: join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME),
+      micro_tool_data_dir: join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME),
+    };
+  }
+
+  private syncPartnerSkills(targetDir: string, partner: AgentProfile) {
+    const effective = resolveEffectiveAgentSkills(this.store.skills.list(), partner);
+    return syncAgentSkillsToWorkspace(targetDir, effective, { templateVars: this.skillTemplateVars() });
   }
 
   private async executeTool(grant: McpRunGrant, name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -2788,6 +2820,28 @@ export class LocalMcpBridge {
             };
           }
         }
+        const templateVars = {
+          micro_tool_sources_dir: sourcesRootDir,
+          micro_tool_packages_dir: packagesRootDir,
+          micro_tool_data_dir: dataRootDir,
+        };
+        const readSkillDoc = (relPath: string): string => {
+          try {
+            const file = this.store.skills.readPackageFile("keyline-micro-tools", relPath, 0);
+            return renderSkillTemplateVars(file.content, templateVars).trim();
+          } catch {
+            return "";
+          }
+        };
+        const guideSections = [
+          readSkillDoc("SKILL.md"),
+          readSkillDoc("references/manifest-and-runtime.md"),
+          readSkillDoc("references/a2ui-components.md"),
+        ].filter(Boolean);
+        let guide = guideSections.join("\n\n---\n\n");
+        if (rawSlug) {
+          guide = guide.replaceAll("<slug>", rawSlug);
+        }
         return {
           sourcesRootDir,
           packagesRootDir,
@@ -2795,12 +2849,8 @@ export class LocalMcpBridge {
           ...(targetSourceDir ? { targetSourceDir, targetSourceExists } : {}),
           ...(targetDataDir ? { targetDataDir } : {}),
           ...(installedTool ? { installedTool } : {}),
-          guide: buildMicroToolDevGuide({
-            sourcesRootDir,
-            packagesRootDir,
-            dataRootDir,
-            ...(rawSlug ? { slug: rawSlug } : {}),
-          }),
+          skillId: "keyline-micro-tools",
+          guide,
         };
       }
 
@@ -3222,6 +3272,7 @@ export class LocalMcpBridge {
       case "skill_list": {
         const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
         const selfSkills = new Set(latestAgent.skillIds);
+        const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
         const skills = this.store.skills.list().map((s) => ({
           id: s.id,
           name: s.name,
@@ -3231,7 +3282,8 @@ export class LocalMcpBridge {
           fileCount: s.fileCount,
           resourceSummary: s.resourceSummary,
           files: s.files.map((f) => f.relativePath),
-          boundToSelf: selfSkills.has(s.id),
+          boundToSelf: selfSkills.has(s.id)
+            || (s.source === "builtin" && (!isBuiltinAdminOnlySkill(s.id) || isAdmin)),
           ...(s.upstream ? {
             upstream: {
               kind: s.upstream.kind,
@@ -3258,6 +3310,38 @@ export class LocalMcpBridge {
               resourceSummary: item.resourceSummary,
             })),
           } : {}),
+        };
+      }
+
+      case "skill_read": {
+        const id = String(args.id ?? "").trim();
+        if (!id) throw new Error("请提供要读取的技能标识（id）。");
+        const skill = this.store.skills.get(id);
+        if (!skill || !skill.enabled) {
+          throw new Error(`技能「${id}」不存在或已停用。`);
+        }
+        const filePath = typeof args.filePath === "string" && args.filePath.trim()
+          ? args.filePath.trim()
+          : "SKILL.md";
+        const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
+          ? args.offset
+          : 0;
+        const file = this.store.skills.readPackageFile(id, filePath, offset);
+        const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
+        const content = !file.isBinary && isOwner && skill.source === "builtin"
+          ? renderSkillTemplateVars(file.content, this.skillTemplateVars())
+          : file.content;
+        return {
+          id: skill.id,
+          name: skill.name,
+          source: skill.source,
+          filePath: file.relativePath,
+          isBinary: file.isBinary,
+          size: file.size,
+          offset: file.offset,
+          nextOffset: file.nextOffset,
+          content,
+          files: skill.files.map((f) => f.relativePath),
         };
       }
 
@@ -3328,16 +3412,12 @@ export class LocalMcpBridge {
               skillIds: nextSkillIds,
             });
             boundAgentId = updatedAgent.id;
-            const allEnabled = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
-            const boundSkills = updatedAgent.skillIds
-              .map((sid) => allEnabled.get(sid))
-              .filter((item): item is NonNullable<typeof item> => Boolean(item));
             const org = updatedAgent.orgId ? ws.findOrganization(updatedAgent.orgId) : undefined;
             const dirs = org ? ws.ensureAgentDirectories(org, updatedAgent) : undefined;
             const persistentDir = updatedAgent.defaultCwd?.trim() || dirs?.workspaceDir;
-            if (persistentDir) syncAgentSkillsToWorkspace(persistentDir, boundSkills);
+            if (persistentDir) this.syncPartnerSkills(persistentDir, updatedAgent);
             if (updatedAgent.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
-              syncAgentSkillsToWorkspace(grant.cwd, boundSkills);
+              this.syncPartnerSkills(grant.cwd, updatedAgent);
             }
           }
         }
@@ -3377,6 +3457,18 @@ export class LocalMcpBridge {
         const targetAgent = ws.getAgent(requestedAgentId);
         if (!targetAgent) throw new Error("找不到指定的伙伴。");
         const shouldEnable = args.enabled !== false;
+        if (skill.source === "builtin") {
+          if (!shouldEnable) {
+            throw new Error("内置技能默认对所有伙伴开启，不可解绑或关闭。");
+          }
+          return {
+            agentId: targetAgent.id,
+            skillId,
+            bound: true,
+            builtinAlwaysEnabled: true,
+            skillIds: targetAgent.skillIds,
+          };
+        }
         const nextSkillIds = shouldEnable
           ? (targetAgent.skillIds.includes(skillId) ? targetAgent.skillIds : [...targetAgent.skillIds, skillId])
           : targetAgent.skillIds.filter((id) => id !== skillId);
@@ -3386,16 +3478,12 @@ export class LocalMcpBridge {
           name: targetAgent.name,
           skillIds: nextSkillIds,
         });
-        const allEnabled = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
-        const boundSkills = updatedAgent.skillIds
-          .map((sid) => allEnabled.get(sid))
-          .filter((item): item is NonNullable<typeof item> => Boolean(item));
         const org = updatedAgent.orgId ? ws.findOrganization(updatedAgent.orgId) : undefined;
         const dirs = org ? ws.ensureAgentDirectories(org, updatedAgent) : undefined;
         const persistentDir = updatedAgent.defaultCwd?.trim() || dirs?.workspaceDir;
-        if (persistentDir) syncAgentSkillsToWorkspace(persistentDir, boundSkills);
+        if (persistentDir) this.syncPartnerSkills(persistentDir, updatedAgent);
         if (updatedAgent.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
-          syncAgentSkillsToWorkspace(grant.cwd, boundSkills);
+          this.syncPartnerSkills(grant.cwd, updatedAgent);
         }
         this.callbacks.onMatterChanged?.(grant.channelId);
         return {
@@ -3441,18 +3529,14 @@ export class LocalMcpBridge {
         const syncBoundWorkspaces = (updatedIds: readonly string[]) => {
           if (!updatedIds.length) return;
           const updatedSet = new Set(updatedIds);
-          const allEnabled = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
           for (const partner of ws.listAgents(false, grant.agent.orgId)) {
             if (!partner.skillIds.some((sid) => updatedSet.has(sid))) continue;
-            const boundSkills = partner.skillIds
-              .map((sid) => allEnabled.get(sid))
-              .filter((item): item is NonNullable<typeof item> => Boolean(item));
             const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
             const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
             const persistentDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
-            if (persistentDir) syncAgentSkillsToWorkspace(persistentDir, boundSkills);
+            if (persistentDir) this.syncPartnerSkills(persistentDir, partner);
             if (partner.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
-              syncAgentSkillsToWorkspace(grant.cwd, boundSkills);
+              this.syncPartnerSkills(grant.cwd, partner);
             }
           }
         };
@@ -3911,17 +3995,13 @@ export class LocalMcpBridge {
         const action = String(args.action ?? "").trim();
         if (!id) throw new Error("请提供技能标识（id）。");
         const syncBoundWorkspacesForSkill = () => {
-          const allEnabledSkills = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
           for (const partner of ws.listAgents(false, grant.agent.orgId)) {
             if (!partner.skillIds.includes(id)) continue;
             const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
             const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
             const targetDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
             if (targetDir) {
-              const bound = partner.skillIds
-                .map((sid) => allEnabledSkills.get(sid))
-                .filter((item): item is NonNullable<typeof item> => Boolean(item));
-              syncAgentSkillsToWorkspace(targetDir, bound);
+              this.syncPartnerSkills(targetDir, partner);
             }
           }
         };
@@ -3986,17 +4066,13 @@ export class LocalMcpBridge {
           }
         }
         // Refresh persistent `.agents/skills` for any active partner already binding this skill.
-        const allEnabledSkills = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
         for (const partner of ws.listAgents(false, grant.agent.orgId)) {
           if (!partner.skillIds.includes(saved.id)) continue;
           const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
           const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
           const targetDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
           if (targetDir) {
-            const bound = partner.skillIds
-              .map((sid) => allEnabledSkills.get(sid))
-              .filter((item): item is NonNullable<typeof item> => Boolean(item));
-            syncAgentSkillsToWorkspace(targetDir, bound);
+            this.syncPartnerSkills(targetDir, partner);
           }
         }
         this.callbacks.onMatterChanged?.(grant.channelId);
@@ -4194,10 +4270,7 @@ export class LocalMcpBridge {
         const dirs = org ? ws.ensureAgentDirectories(org, saved) : undefined;
         const targetDir = saved.defaultCwd?.trim() || dirs?.workspaceDir || this.store.orgWorkspaceRoot(saved.orgId);
 
-        const boundSkills = saved.skillIds
-          .map((sid) => allSkillsById.get(sid))
-          .filter((s): s is NonNullable<typeof s> => Boolean(s && s.enabled));
-        const syncedSkills = syncAgentSkillsToWorkspace(targetDir, boundSkills);
+        const syncedSkills = this.syncPartnerSkills(targetDir, saved);
 
         const seededFiles: { relativePath: string; path: string; size: number }[] = [];
         if (Array.isArray(args.seedFiles) && args.seedFiles.length > 0) {
