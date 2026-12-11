@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS,
   MAX_REMOTE_APPROVAL_DELAY_SECONDS,
@@ -7,9 +7,16 @@ import {
   type RemoteApprovalSettingsSnapshot,
 } from "../../packages/agent/connectors/types.ts";
 import { Button } from "../../packages/ui/index.js";
+import {
+  formatNotificationTestReport,
+  type NativeNotificationDeliveryReport,
+} from "../shared/desktop-notifications";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
-import { fetchSystemPermissions } from "../shared/system-permissions";
+import {
+  fetchSystemPermissions,
+  type SystemPermissionStatus,
+} from "../shared/system-permissions";
 import {
   SettingsGroup,
   SettingsHeading,
@@ -47,10 +54,29 @@ function formatRemoteApprovalCandidateLabel(candidate: RemoteApprovalCandidate):
   return agentName ? `${agentName} · ${platformLabel}（${cleanLabel}）` : `${platformLabel}（${cleanLabel}）`;
 }
 
+function formatNotificationPermissionStatus(
+  status: SystemPermissionStatus | null,
+): { active: boolean; text: string } | null {
+  switch (status) {
+    case "granted":
+      return { active: true, text: "已授权" };
+    case "not_determined":
+      return { active: false, text: "待授权" };
+    case "denied":
+      return { active: false, text: "未开启" };
+    case "restricted":
+      return { active: false, text: "受系统限制" };
+    case "unsupported":
+      return { active: false, text: "需在应用包内使用" };
+    default:
+      return null;
+  }
+}
+
 export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: () => void }) {
   const caps = usePlatformCapabilities();
   const [enabled, setEnabled] = useState(true);
-  const [permDenied, setPermDenied] = useState(false);
+  const [permStatus, setPermStatus] = useState<SystemPermissionStatus | null>(null);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -60,25 +86,57 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
   const [remoteNotice, setRemoteNotice] = useState("");
   const [remoteError, setRemoteError] = useState("");
   const [delayDraft, setDelayDraft] = useState<string | undefined>(undefined);
+  const mountedRef = useRef(true);
+  const noticeTimerRef = useRef<number | null>(null);
+  const remoteNoticeTimerRef = useRef<number | null>(null);
+
+  const showNotice = useCallback((message: string, durationMs = 2200) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setNotice(message);
+    if (message) {
+      noticeTimerRef.current = window.setTimeout(() => {
+        noticeTimerRef.current = null;
+        setNotice((curr) => (curr === message ? "" : curr));
+      }, durationMs);
+    }
+  }, []);
+
+  const showRemoteNotice = useCallback((message: string, durationMs = 2000) => {
+    if (remoteNoticeTimerRef.current !== null) {
+      window.clearTimeout(remoteNoticeTimerRef.current);
+      remoteNoticeTimerRef.current = null;
+    }
+    setRemoteNotice(message);
+    if (message) {
+      remoteNoticeTimerRef.current = window.setTimeout(() => {
+        remoteNoticeTimerRef.current = null;
+        setRemoteNotice((curr) => (curr === message ? "" : curr));
+      }, durationMs);
+    }
+  }, []);
+
+  const refreshPerm = useCallback(() => {
+    void fetchSystemPermissions()
+      .then((snap) => {
+        if (!mountedRef.current || !snap?.supported) return;
+        const item = snap.items.find((entry) => entry.kind === "notifications");
+        setPermStatus(item?.status ?? null);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
-    let mounted = true;
-    const refreshPerm = () => {
-      void fetchSystemPermissions()
-        .then((snap) => {
-          if (!mounted || !snap?.supported) return;
-          const item = snap.items.find((entry) => entry.kind === "notifications");
-          setPermDenied(item?.status === "denied");
-        })
-        .catch(() => {});
-    };
+    mountedRef.current = true;
     const refreshRemoteSettings = () => {
       void invoke<RemoteApprovalSettingsSnapshot>("agent_workspace_rpc", {
         method: "remote_approval_settings_get",
         args: {},
       })
         .then((snap) => {
-          if (!mounted || !snap) return;
+          if (!mountedRef.current || !snap) return;
           setRemoteSnap(snap);
         })
         .catch(() => {});
@@ -92,14 +150,19 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
     window.addEventListener("focus", handleFocus);
     void invoke<{ enabled: boolean }>("desktop_notification_settings")
       .then((prefs) => {
-        if (mounted && prefs && typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
+        if (mountedRef.current && prefs && typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
       })
       .catch(() => {});
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       window.removeEventListener("focus", handleFocus);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (remoteNoticeTimerRef.current !== null) window.clearTimeout(remoteNoticeTimerRef.current);
     };
-  }, []);
+  }, [refreshPerm]);
+
+  const permDenied = permStatus === "denied";
+  const permStatusMeta = formatNotificationPermissionStatus(permStatus);
 
   async function saveRemoteApprovalSettings(
     patch: {
@@ -121,10 +184,7 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
         setRemoteSnap(updated);
         setDelayDraft(undefined);
       }
-      setRemoteNotice(savedMessage);
-      window.setTimeout(() => {
-        setRemoteNotice((curr) => (curr === savedMessage ? "" : curr));
-      }, 2000);
+      showRemoteNotice(savedMessage, 2000);
     } catch (failure) {
       setRemoteError(typeof failure === "string" ? failure : "保存手机审批设置失败。");
     } finally {
@@ -236,13 +296,26 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
                   onClick={() => {
                     setTesting(true);
                     setError("");
-                    void invoke("desktop_notification_test")
-                      .then(() => {
-                        setNotice("已发送测试通知");
-                        window.setTimeout(() => setNotice((curr) => (curr === "已发送测试通知" ? "" : curr)), 2200);
+                    void invoke<NativeNotificationDeliveryReport>("desktop_notification_test")
+                      .then((report) => {
+                        const feedback = formatNotificationTestReport(report);
+                        if (feedback.permissionDenied) {
+                          setPermStatus("denied");
+                        }
+                        if (feedback.notice) {
+                          showNotice(feedback.notice, 2200);
+                        } else {
+                          showNotice("");
+                        }
+                        if (feedback.error) {
+                          setError(feedback.error);
+                        }
                       })
                       .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
-                      .finally(() => setTesting(false));
+                      .finally(() => {
+                        setTesting(false);
+                        refreshPerm();
+                      });
                   }}
                 >
                   {testing ? "发送中…" : "测试通知"}
@@ -258,11 +331,8 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
                     void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
                       .then((saved) => {
                         if (saved) setEnabled(saved.enabled);
-                        setNotice(next ? "已开启" : "已关闭");
-                        window.setTimeout(
-                          () => setNotice((curr) => (curr === (next ? "已开启" : "已关闭") ? "" : curr)),
-                          1800,
-                        );
+                        showNotice(next ? "已开启" : "已关闭", 1800);
+                        if (next) refreshPerm();
                       })
                       .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
                   }}
@@ -271,13 +341,26 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
             </SettingsRow>
             {enabled && permDenied && (
               <div style={{ padding: "8px 14px 10px" }}>
-                <PermissionPromptBanner kind="notifications" onGranted={() => setPermDenied(false)} />
+                <PermissionPromptBanner kind="notifications" onGranted={() => setPermStatus("granted")} />
               </div>
             )}
-            <SettingsRow label="通知权限状态">
-              <Button variant="capsule" size="small" onClick={onOpenPermissions}>
-                管理权限
-              </Button>
+            <SettingsRow
+              label="通知权限状态"
+              tooltip="若测试通知已送达但未弹出横幅，请检查屏幕右上角通知中心、系统「专注模式 / 勿扰」，以及「系统设置 → 通知」中的横幅样式和「镜像或共享显示器时允许通知」。"
+            >
+              <div className="settings-inline-controls">
+                {permStatusMeta && (
+                  <span
+                    className="context-settings-status"
+                    data-active={permStatusMeta.active ? "true" : undefined}
+                  >
+                    {permStatusMeta.text}
+                  </span>
+                )}
+                <Button variant="capsule" size="small" onClick={onOpenPermissions}>
+                  管理权限
+                </Button>
+              </div>
             </SettingsRow>
           </>
         ) : (

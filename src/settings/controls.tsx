@@ -77,9 +77,10 @@ export function SettingsGroup({ title, actions, children, className = "" }: {
   if (!title) return surface;
   return (
     <section className="settings-section">
-      {actions
-        ? <div className="settings-section-heading"><h2>{title}</h2>{actions}</div>
-        : <h2>{title}</h2>}
+      <div className="settings-section-heading">
+        <h2>{title}</h2>
+        {actions}
+      </div>
       {surface}
     </section>
   );

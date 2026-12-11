@@ -278,18 +278,23 @@ fn platform_capabilities(app: AppHandle) -> PlatformCapabilities {
 }
 
 #[tauri::command]
-fn desktop_notification_test(_app: AppHandle) -> Result<(), String> {
+async fn desktop_notification_test(
+    _app: AppHandle,
+) -> Result<platform::NativeNotificationDeliveryReport, String> {
     let id = format!("test:{}", uuid::Uuid::new_v4());
     let target = serde_json::json!({ "section": "inbox" });
     let target_json = serde_json::to_string(&target).ok();
-    platform::deliver_native_notification(
-        &id,
-        "Keyline 通知已就绪",
-        Some("系统提醒"),
-        "任务交付或需要拍板时会通过这里第一时间通知你。",
-        target_json.as_deref(),
-    );
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::deliver_native_notification_verified(
+            &id,
+            "Keyline 通知已就绪",
+            Some("系统提醒"),
+            "任务交付或需要拍板时会通过这里第一时间通知你。",
+            target_json.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "发送测试通知失败。".to_owned())
 }
 
 fn coexistence_menu_label(yielding: bool) -> &'static str {

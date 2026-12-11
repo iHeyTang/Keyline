@@ -36,7 +36,8 @@ mod system_colors;
 pub(crate) use dialogs::run_panel_modal;
 pub(crate) use speech::{start_voice_dictation, stop_voice_dictation};
 pub(crate) use notifications::{
-    deliver_native_notification, request_notification_permission, setup_notifications,
+    deliver_native_notification, deliver_native_notification_verified,
+    request_notification_permission, setup_notifications,
 };
 pub(crate) use pinned_windows::{install_pinned_window_shortcut, remove_pinned_window_shortcut, sync_pinned_window_levels};
 pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};

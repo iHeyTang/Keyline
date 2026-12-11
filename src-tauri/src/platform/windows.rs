@@ -278,6 +278,21 @@ pub(crate) fn deliver_native_notification(
 ) {
 }
 
+pub(crate) fn deliver_native_notification_verified(
+    _id: &str,
+    _title: &str,
+    _subtitle: Option<&str>,
+    _body: &str,
+    _target_json: Option<&str>,
+) -> super::NativeNotificationDeliveryReport {
+    super::NativeNotificationDeliveryReport {
+        status: super::NativeNotificationDeliveryStatus::Unsupported,
+        alert_style: "unknown",
+        display_mirrored: false,
+        detail: Some("当前平台暂不支持原生系统横幅通知。".into()),
+    }
+}
+
 pub fn configure_screenshot_overlay(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }

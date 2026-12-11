@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Switch } from "../../packages/ui/index.js";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
 import { SettingsInfoTip } from "./controls";
+import {
+  formatNotificationTestReport,
+  type NativeNotificationDeliveryReport,
+} from "../shared/desktop-notifications";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { fetchSystemPermissions } from "../shared/system-permissions";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -35,35 +39,52 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const [testingNotify, setTestingNotify] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const mountedRef = useRef(true);
+  const statusNoticeTimerRef = useRef<number | null>(null);
+
+  const showStatusNotice = useCallback((message: string, durationMs = 1800) => {
+    if (statusNoticeTimerRef.current !== null) {
+      window.clearTimeout(statusNoticeTimerRef.current);
+      statusNoticeTimerRef.current = null;
+    }
+    setStatusNotice(message);
+    if (message) {
+      statusNoticeTimerRef.current = window.setTimeout(() => {
+        statusNoticeTimerRef.current = null;
+        setStatusNotice((curr) => (curr === message ? "" : curr));
+      }, durationMs);
+    }
+  }, []);
+
+  const refreshNotifyPerm = useCallback(() => {
+    void fetchSystemPermissions()
+      .then((snap) => {
+        if (!mountedRef.current || !snap?.supported) return;
+        const item = snap.items.find((entry) => entry.kind === "notifications");
+        setNotificationPermDenied(item?.status === "denied");
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
-    let mounted = true;
-    const refreshNotifyPerm = () => {
-      void fetchSystemPermissions()
-        .then((snap) => {
-          if (!mounted || !snap?.supported) return;
-          const item = snap.items.find((entry) => entry.kind === "notifications");
-          setNotificationPermDenied(item?.status === "denied");
-        })
-        .catch(() => {});
-    };
+    mountedRef.current = true;
     refreshNotifyPerm();
     window.addEventListener("focus", refreshNotifyPerm);
     void invoke<DesktopPetSettingsRecord>("desktop_pet_settings")
       .then((loaded) => {
-        if (!mounted || !loaded) return;
+        if (!mountedRef.current || !loaded) return;
         setSettings(loaded);
         setNameInput(loaded.name || "Keyline");
       })
       .catch(() => {});
     void invoke<boolean>("desktop_pet_is_visible")
       .then((v) => {
-        if (mounted) setVisible(Boolean(v));
+        if (mountedRef.current) setVisible(Boolean(v));
       })
       .catch(() => {});
     void invoke<{ enabled: boolean }>("desktop_notification_settings")
       .then((prefs) => {
-        if (mounted && prefs && typeof prefs.enabled === "boolean") {
+        if (mountedRef.current && prefs && typeof prefs.enabled === "boolean") {
           setNotificationsEnabled(prefs.enabled);
         }
       })
@@ -72,24 +93,25 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     const unlisteners: (() => void)[] = [];
     void Promise.all([
       listen<{ visible: boolean }>("desktop-pet-state", (event) => {
-        if (mounted) setVisible(Boolean(event.payload?.visible));
+        if (mountedRef.current) setVisible(Boolean(event.payload?.visible));
       }),
       listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
-        if (!mounted || !event.payload) return;
+        if (!mountedRef.current || !event.payload) return;
         setSettings(event.payload);
         setNameInput(event.payload.name || "Keyline");
       }),
     ]).then((list) => {
-      if (mounted) unlisteners.push(...list);
+      if (mountedRef.current) unlisteners.push(...list);
       else list.forEach((fn) => fn());
     });
 
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       window.removeEventListener("focus", refreshNotifyPerm);
+      if (statusNoticeTimerRef.current !== null) window.clearTimeout(statusNoticeTimerRef.current);
       unlisteners.forEach((fn) => fn());
     };
-  }, []);
+  }, [refreshNotifyPerm]);
 
   const persist = useCallback(async (next: DesktopPetSettingsRecord, notice = "已同步到桌面宠物") => {
     setError("");
@@ -104,14 +126,11 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       });
       setSettings(saved);
       setNameInput(saved.name || "Keyline");
-      setStatusNotice(notice);
-      window.setTimeout(() => {
-        setStatusNotice((curr) => (curr === notice ? "" : curr));
-      }, 1800);
+      showStatusNotice(notice, 1800);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "保存桌宠设置失败。");
     }
-  }, []);
+  }, [showStatusNotice]);
 
   const handleToggleVisible = async (nextVisible: boolean) => {
     if (busyToggle) return;
@@ -196,15 +215,27 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                     disabled={!notificationsEnabled || testingNotify}
                     onClick={() => {
                       setTestingNotify(true);
-                      void invoke("desktop_notification_test")
-                        .then(() => {
-                          setStatusNotice("已发送测试通知");
-                          window.setTimeout(() => {
-                            setStatusNotice((curr) => (curr === "已发送测试通知" ? "" : curr));
-                          }, 2200);
+                      setError("");
+                      void invoke<NativeNotificationDeliveryReport>("desktop_notification_test")
+                        .then((report) => {
+                          const feedback = formatNotificationTestReport(report);
+                          if (feedback.permissionDenied) {
+                            setNotificationPermDenied(true);
+                          }
+                          if (feedback.notice) {
+                            showStatusNotice(feedback.notice, 2200);
+                          } else {
+                            showStatusNotice("");
+                          }
+                          if (feedback.error) {
+                            setError(feedback.error);
+                          }
                         })
                         .catch((failure) => setError(typeof failure === "string" ? failure : "发送测试通知失败。"))
-                        .finally(() => setTestingNotify(false));
+                        .finally(() => {
+                          setTestingNotify(false);
+                          refreshNotifyPerm();
+                        });
                     }}
                   >
                     {testingNotify ? "发送中…" : "测试通知"}
@@ -216,13 +247,12 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                     onChange={(e) => {
                       const next = e.target.checked;
                       setNotificationsEnabled(next);
+                      setError("");
                       void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
                         .then((saved) => {
                           if (saved) setNotificationsEnabled(saved.enabled);
-                          setStatusNotice(next ? "已开启系统通知" : "已关闭系统通知");
-                          window.setTimeout(() => {
-                            setStatusNotice((curr) => (curr === (next ? "已开启系统通知" : "已关闭系统通知") ? "" : curr));
-                          }, 1800);
+                          showStatusNotice(next ? "已开启系统通知" : "已关闭系统通知", 1800);
+                          if (next) refreshNotifyPerm();
                         })
                         .catch((failure) => setError(typeof failure === "string" ? failure : "保存通知设置失败。"));
                     }}

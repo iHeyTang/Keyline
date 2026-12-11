@@ -178,6 +178,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--keyline-space-8);
+  min-height: 18px;
   margin-bottom: var(--keyline-space-6);
 }
 
@@ -186,6 +187,8 @@
   color: var(--settings-muted);
   font-size: var(--keyline-font-size-label);
   font-weight: 610;
+  line-height: 18px;
+  flex-shrink: 0;
 }
 
 .settings-section-heading > h2 { margin-bottom: 0; }
@@ -270,7 +273,15 @@
 }
 .settings-note, .settings-error { margin: 0; }
 .settings-error { margin-top: 12px; }
-.settings-saved { color: var(--settings-positive); font-size: var(--keyline-font-size-label); }
+.settings-saved {
+  color: var(--settings-positive);
+  font-size: var(--keyline-font-size-label);
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .settings-control-wide { width: 100%; min-width: 0; }
 
 .settings-control {
