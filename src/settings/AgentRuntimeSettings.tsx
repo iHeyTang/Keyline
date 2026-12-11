@@ -1020,7 +1020,10 @@ export default function AgentRuntimeSettings() {
                   ) : quota && (
                     <>
                       {quota.windows.length > 0 && (
-                        <div className="rt-quota-windows">
+                        <div
+                          className="rt-quota-windows"
+                          data-single={quota.windows.length === 1 || undefined}
+                        >
                           {quota.windows.map((win) => {
                             const tone = quotaWindowTone(win);
                             const resetText = formatQuotaResetTime(win.resetsAt);
