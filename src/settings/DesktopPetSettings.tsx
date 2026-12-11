@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { PetConfig } from "@mofli/core";
 import { Button, Switch } from "../../packages/ui/index.js";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
@@ -10,31 +9,16 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { fetchSystemPermissions } from "../shared/system-permissions";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import {
-  MOFLI_PRESET_OPTIONS,
-  getMofliRegistry,
+  defaultDesktopPetMofli,
+  resolveDesktopPetMofli,
+  type DesktopPetSettingsRecord,
 } from "../panels/mofli-partner";
 
-export interface DesktopPetSettingsRecord {
-  name: string;
-  showOnStartup: boolean;
-  mofli?: AgentMofliConfig | null;
-}
-
-export function defaultDesktopPetMofli(): PetConfig {
-  const sprout = MOFLI_PRESET_OPTIONS.find((p) => p.id === "sprout") ?? MOFLI_PRESET_OPTIONS[0]!;
-  return structuredClone(sprout.config);
-}
-
-export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): PetConfig {
-  if (mofli) {
-    try {
-      return getMofliRegistry().resolve(mofli).config;
-    } catch {
-      // Fall back safely to default Keyline pet
-    }
-  }
-  return defaultDesktopPetMofli();
-}
+export {
+  defaultDesktopPetMofli,
+  resolveDesktopPetMofli,
+  type DesktopPetSettingsRecord,
+};
 
 export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotifications?: () => void } = {}) {
   const caps = usePlatformCapabilities();

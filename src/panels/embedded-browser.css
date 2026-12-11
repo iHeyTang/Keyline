@@ -695,50 +695,22 @@
   text-align: center;
 }
 
-.eb-start-emblem {
+.eb-start-pet-stage {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 52px;
-  height: 52px;
-  margin-bottom: 4px;
-  border-radius: 15px;
-  background: linear-gradient(180deg, #ffffff 0%, #f2f4f8 100%);
-  color: var(--keyline-text-primary);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 5%),
-    0 8px 20px -6px rgb(0 0 0 / 10%),
-    inset 0 1px 0 rgb(255 255 255 / 95%),
-    0 0 0 0.5px var(--pp-hairline-strong);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+  margin-bottom: -2px;
+  overflow: visible;
 }
 
-.eb-start-emblem svg {
-  display: block;
+.eb-start-pet-stage .eb-start-pet.pp-mofli-avatar {
+  width: 76px;
+  height: 76px;
 }
 
-.eb-start-compass-needle {
-  transform-origin: 14px 14px;
-  transition: transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.eb-start-emblem:hover {
-  transform: translateY(-1px);
-  box-shadow:
-    0 2px 4px rgb(0 0 0 / 6%),
-    0 12px 24px -6px rgb(0 0 0 / 12%),
-    inset 0 1px 0 rgb(255 255 255 / 95%),
-    0 0 0 0.5px var(--pp-hairline-strong);
-}
-
-.eb-start-emblem:hover .eb-start-compass-needle {
-  transform: rotate(18deg);
-}
-
-.eb-start-page[data-mode="split"] .eb-start-emblem {
-  width: 44px;
-  height: 44px;
-  border-radius: 13px;
+.eb-start-page[data-mode="split"] .eb-start-pet-stage .eb-start-pet.pp-mofli-avatar {
+  width: 60px;
+  height: 60px;
 }
 
 .eb-start-title {
@@ -1478,15 +1450,6 @@
       radial-gradient(ellipse 52% 32% at 50% 18%, rgb(255 255 255 / 2.5%), transparent 76%);
   }
 
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-start-emblem {
-    background: linear-gradient(180deg, #2d2e35 0%, #222328 100%);
-    box-shadow:
-      0 1px 2px rgb(0 0 0 / 28%),
-      0 10px 24px -6px rgb(0 0 0 / 48%),
-      inset 0 1px 0 rgb(255 255 255 / 10%),
-      0 0 0 0.5px rgb(255 255 255 / 10%);
-  }
-
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-start-form {
     box-shadow:
       0 2px 4px rgb(0 0 0 / 24%),
@@ -1531,15 +1494,6 @@
   background:
     radial-gradient(ellipse 72% 40% at 50% -6%, color-mix(in srgb, var(--keyline-accent) 11%, transparent), transparent 72%),
     radial-gradient(ellipse 52% 32% at 50% 18%, rgb(255 255 255 / 2.5%), transparent 76%);
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-start-emblem {
-  background: linear-gradient(180deg, #2d2e35 0%, #222328 100%);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 28%),
-    0 10px 24px -6px rgb(0 0 0 / 48%),
-    inset 0 1px 0 rgb(255 255 255 / 10%),
-    0 0 0 0.5px rgb(255 255 255 / 10%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-start-form {
