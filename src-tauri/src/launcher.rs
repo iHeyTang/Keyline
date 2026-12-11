@@ -78,6 +78,7 @@ struct DesktopPetAnchorState {
     align_x: String,
     align_y: String,
     pet_offset_x: f64,
+    pet_phys_size: Option<(i32, i32)>,
     idle_pos: Option<(i32, i32)>,
     last_set_pos: Option<(i32, i32)>,
 }
@@ -575,12 +576,38 @@ fn tray_update_status(
     refresh_tray_visuals(&app);
 }
 
+const DESKTOP_PET_MIN_SIZE: u32 = 64;
+const DESKTOP_PET_DEFAULT_SIZE: u32 = 92;
+const DESKTOP_PET_MAX_SIZE: u32 = 156;
+
 fn default_desktop_pet_name() -> String {
     "Keyline".to_owned()
 }
 
+fn default_desktop_pet_show_on_startup() -> bool {
+    true
+}
+
 fn default_desktop_pet_bubble_enabled() -> bool {
     true
+}
+
+fn default_desktop_pet_size() -> u32 {
+    DESKTOP_PET_DEFAULT_SIZE
+}
+
+fn clamp_desktop_pet_size(size: u32) -> u32 {
+    if size == 0 {
+        DESKTOP_PET_DEFAULT_SIZE
+    } else {
+        size.clamp(DESKTOP_PET_MIN_SIZE, DESKTOP_PET_MAX_SIZE)
+    }
+}
+
+fn desktop_pet_compact_size(pet_size: u32) -> (f64, f64) {
+    let clamped = clamp_desktop_pet_size(pet_size) as f64;
+    let anchor_w = 100.0_f64.max(clamped + 8.0);
+    (anchor_w + 32.0, clamped + 50.0)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -588,10 +615,12 @@ fn default_desktop_pet_bubble_enabled() -> bool {
 struct DesktopPetSettings {
     #[serde(default = "default_desktop_pet_name")]
     name: String,
-    #[serde(default)]
+    #[serde(default = "default_desktop_pet_show_on_startup")]
     show_on_startup: bool,
     #[serde(default = "default_desktop_pet_bubble_enabled")]
     bubble_notifications: bool,
+    #[serde(default = "default_desktop_pet_size")]
+    size: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mofli: Option<Value>,
 }
@@ -600,8 +629,9 @@ impl Default for DesktopPetSettings {
     fn default() -> Self {
         Self {
             name: default_desktop_pet_name(),
-            show_on_startup: false,
+            show_on_startup: default_desktop_pet_show_on_startup(),
             bubble_notifications: default_desktop_pet_bubble_enabled(),
+            size: default_desktop_pet_size(),
             mofli: None,
         }
     }
@@ -623,6 +653,7 @@ fn load_desktop_pet_settings(app: &AppHandle) -> DesktopPetSettings {
     if parsed.name.trim().is_empty() {
         parsed.name = default_desktop_pet_name();
     }
+    parsed.size = clamp_desktop_pet_size(parsed.size);
     parsed
 }
 
@@ -636,6 +667,7 @@ fn store_desktop_pet_settings(
     } else {
         trimmed.chars().take(40).collect()
     };
+    settings.size = clamp_desktop_pet_size(settings.size);
     if let Some(mofli) = &settings.mofli {
         if !mofli.is_object() {
             return Err("桌宠形象配置必须是有效对象。".into());
@@ -2017,9 +2049,6 @@ async fn agent_workspace_open(app: AppHandle, target: Option<Value>) -> Result<(
     }
 }
 
-const DESKTOP_PET_COMPACT_W: f64 = 132.0;
-const DESKTOP_PET_COMPACT_H: f64 = 142.0;
-
 fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
     let payload = serde_json::json!({ "visible": visible });
     let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "desktop-pet-state", payload.clone());
@@ -2028,9 +2057,10 @@ fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
 }
 
 fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let (compact_w, compact_h) = desktop_pet_compact_size(load_desktop_pet_settings(app).size);
     let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
         .title("Keyline 桌面宠物")
-        .inner_size(DESKTOP_PET_COMPACT_W, DESKTOP_PET_COMPACT_H)
+        .inner_size(compact_w, compact_h)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -2051,8 +2081,8 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
-        let phys_w = (DESKTOP_PET_COMPACT_W * scale).round() as i32;
-        let phys_h = (DESKTOP_PET_COMPACT_H * scale).round() as i32;
+        let phys_w = (compact_w * scale).round() as i32;
+        let phys_h = (compact_h * scale).round() as i32;
         let margin_x = (2.0 * scale).round() as i32;
         let margin_y = (2.0 * scale).round() as i32;
         let x = area.position.x + area.size.width as i32 - phys_w - margin_x;
@@ -2265,6 +2295,65 @@ fn compute_pet_window_geometry(
     }
 }
 
+/// Anchor an in-place desktop pet resize cleanly against the nearest screen edge (or center
+/// horizontally and baseline vertically) so resizing never clips off screen or jumps unexpectedly.
+fn compute_pet_idle_resize_position(
+    prev_x: i32,
+    prev_y: i32,
+    prev_w: i32,
+    prev_h: i32,
+    next_w: i32,
+    next_h: i32,
+    scale: f64,
+    work_area: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    if prev_w == next_w && prev_h == next_h {
+        return if let Some((ax, ay, aw, ah)) = work_area {
+            let max_x = (ax + aw - next_w).max(ax);
+            let max_y = (ay + ah - next_h).max(ay);
+            (prev_x.clamp(ax, max_x), prev_y.clamp(ay, max_y))
+        } else {
+            (prev_x, prev_y)
+        };
+    }
+
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let edge_threshold = (48.0 * safe_scale).round() as i32;
+
+    if let Some((ax, ay, aw, ah)) = work_area {
+        let left_gap = prev_x - ax;
+        let right_gap = (ax + aw) - (prev_x + prev_w);
+        let raw_x = if right_gap <= edge_threshold && right_gap <= left_gap {
+            prev_x + prev_w - next_w
+        } else if left_gap <= edge_threshold {
+            prev_x
+        } else {
+            prev_x + (prev_w - next_w) / 2
+        };
+
+        let top_gap = prev_y - ay;
+        let bottom_gap = (ay + ah) - (prev_y + prev_h);
+        let raw_y = if top_gap <= edge_threshold && top_gap < bottom_gap {
+            prev_y
+        } else {
+            prev_y + prev_h - next_h
+        };
+
+        let max_x = (ax + aw - next_w).max(ax);
+        let max_y = (ay + ah - next_h).max(ay);
+        (raw_x.clamp(ax, max_x), raw_y.clamp(ay, max_y))
+    } else {
+        (
+            prev_x + (prev_w - next_w) / 2,
+            prev_y + prev_h - next_h,
+        )
+    }
+}
+
 #[tauri::command]
 fn desktop_pet_resize(
     window: WebviewWindow,
@@ -2276,10 +2365,13 @@ fn desktop_pet_resize(
     if window.label() != DESKTOP_PET_WINDOW_LABEL {
         return Err("只能在桌面宠物窗口调整大小。".into());
     }
-    let next_w = width.clamp(112.0, 440.0);
-    let next_h = height.clamp(112.0, 560.0);
+    let (compact_w, compact_h) = desktop_pet_compact_size(
+        load_desktop_pet_settings(window.app_handle()).size,
+    );
+    let next_w = width.clamp(112.0, 460.0);
+    let next_h = height.clamp(96.0, 620.0);
     let next_mode = mode.unwrap_or_else(|| {
-        if next_w <= 156.0 && next_h <= 168.0 {
+        if next_w <= compact_w + 16.0 && next_h <= compact_h + 16.0 {
             "idle".into()
         } else {
             "expanded".into()
@@ -2302,8 +2394,8 @@ fn desktop_pet_resize(
             )
         });
 
-    let pet_phys_w = (DESKTOP_PET_COMPACT_W * scale).round() as i32;
-    let pet_phys_h = (DESKTOP_PET_COMPACT_H * scale).round() as i32;
+    let pet_phys_w = (compact_w * scale).round() as i32;
+    let pet_phys_h = (compact_h * scale).round() as i32;
     let next_phys_w = (next_w * scale).round() as i32;
     let next_phys_h = (next_h * scale).round() as i32;
 
@@ -2321,28 +2413,63 @@ fn desktop_pet_resize(
 
     // Resolve the pet's exact fixed screen top-left `(pet_x, pet_y)` before computing target card frame
     let resolved_pet_pos = if prev_mode == "idle" {
-        prev_pos.map(|p| (p.x, p.y))
-    } else if !dragged {
-        anchor.idle_pos.or_else(|| {
+        match (prev_pos, prev_size) {
+            (Some(pos), Some(size)) => {
+                let cur_w = size.width as i32;
+                let cur_h = size.height as i32;
+                let target_pet_w = if next_mode == "idle" { next_phys_w } else { pet_phys_w };
+                let target_pet_h = if next_mode == "idle" { next_phys_h } else { pet_phys_h };
+                if cur_w != target_pet_w || cur_h != target_pet_h {
+                    Some(compute_pet_idle_resize_position(
+                        pos.x,
+                        pos.y,
+                        cur_w,
+                        cur_h,
+                        target_pet_w,
+                        target_pet_h,
+                        scale,
+                        work_area,
+                    ))
+                } else {
+                    Some((pos.x, pos.y))
+                }
+            }
+            (Some(pos), None) => Some((pos.x, pos.y)),
+            _ => None,
+        }
+    } else {
+        let old_pet_size = anchor.pet_phys_size.unwrap_or((pet_phys_w, pet_phys_h));
+        let derive_from_window = || {
             prev_pos.zip(prev_size).map(|(pos, size)| {
                 let offset_phys_x = (anchor.pet_offset_x * scale).round() as i32;
                 let py = if anchor.align_y == "top" {
                     pos.y
                 } else {
-                    pos.y + size.height as i32 - pet_phys_h
+                    pos.y + size.height as i32 - old_pet_size.1
                 };
                 (pos.x + offset_phys_x, py)
             })
-        })
-    } else {
-        prev_pos.zip(prev_size).map(|(pos, size)| {
-            let offset_phys_x = (anchor.pet_offset_x * scale).round() as i32;
-            let py = if anchor.align_y == "top" {
-                pos.y
+        };
+        let base_pet_pos = if !dragged {
+            anchor.idle_pos.or_else(derive_from_window)
+        } else {
+            derive_from_window()
+        };
+        base_pet_pos.map(|(px, py)| {
+            if old_pet_size != (pet_phys_w, pet_phys_h) {
+                compute_pet_idle_resize_position(
+                    px,
+                    py,
+                    old_pet_size.0,
+                    old_pet_size.1,
+                    pet_phys_w,
+                    pet_phys_h,
+                    scale,
+                    work_area,
+                )
             } else {
-                pos.y + size.height as i32 - pet_phys_h
-            };
-            (pos.x + offset_phys_x, py)
+                (px, py)
+            }
         })
     };
 
@@ -2377,6 +2504,7 @@ fn desktop_pet_resize(
     }
 
     anchor.mode = next_mode.clone();
+    anchor.pet_phys_size = Some((pet_phys_w, pet_phys_h));
     if next_mode == "idle" {
         anchor.idle_pos = None;
         anchor.align_x = "center".into();
@@ -3196,9 +3324,10 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_pet_window_geometry, format_tray_visuals, infer_pet_notification_meta,
+        clamp_desktop_pet_size, compute_pet_idle_resize_position, compute_pet_window_geometry,
+        desktop_pet_compact_size, format_tray_visuals, infer_pet_notification_meta,
         resolve_notification_route, should_show_workspace_on_launch, DesktopPetSettings,
-        NotificationRoute,
+        NotificationRoute, DESKTOP_PET_DEFAULT_SIZE, DESKTOP_PET_MAX_SIZE, DESKTOP_PET_MIN_SIZE,
     };
 
     #[test]
@@ -3311,16 +3440,93 @@ mod tests {
     }
 
     #[test]
-    fn desktop_pet_settings_defaults_bubble_notifications_to_true() {
+    fn desktop_pet_settings_defaults_startup_bubble_and_size() {
+        let fresh = DesktopPetSettings::default();
+        assert!(fresh.show_on_startup);
+        assert!(fresh.bubble_notifications);
+        assert_eq!(fresh.size, DESKTOP_PET_DEFAULT_SIZE);
+
+        let empty: DesktopPetSettings = serde_json::from_str("{}").unwrap();
+        assert!(empty.show_on_startup);
+        assert!(empty.bubble_notifications);
+        assert_eq!(empty.size, DESKTOP_PET_DEFAULT_SIZE);
+
         let legacy: DesktopPetSettings =
-            serde_json::from_str(r#"{"name":"Mochi","showOnStartup":true}"#).unwrap();
+            serde_json::from_str(r#"{"name":"Mochi","showOnStartup":false}"#).unwrap();
         assert_eq!(legacy.name, "Mochi");
-        assert!(legacy.show_on_startup);
+        assert!(!legacy.show_on_startup);
         assert!(legacy.bubble_notifications);
+        assert_eq!(legacy.size, DESKTOP_PET_DEFAULT_SIZE);
 
         let disabled: DesktopPetSettings =
-            serde_json::from_str(r#"{"name":"Mochi","bubbleNotifications":false}"#).unwrap();
+            serde_json::from_str(r#"{"name":"Mochi","bubbleNotifications":false,"size":128}"#)
+                .unwrap();
+        assert!(disabled.show_on_startup);
         assert!(!disabled.bubble_notifications);
+        assert_eq!(disabled.size, 128);
+
+        assert_eq!(clamp_desktop_pet_size(0), DESKTOP_PET_DEFAULT_SIZE);
+        assert_eq!(clamp_desktop_pet_size(24), DESKTOP_PET_MIN_SIZE);
+        assert_eq!(clamp_desktop_pet_size(118), 118);
+        assert_eq!(clamp_desktop_pet_size(400), DESKTOP_PET_MAX_SIZE);
+    }
+
+    #[test]
+    fn desktop_pet_compact_size_and_idle_resize_anchor_in_place() {
+        assert_eq!(desktop_pet_compact_size(64), (132.0, 114.0));
+        assert_eq!(desktop_pet_compact_size(92), (132.0, 142.0));
+        assert_eq!(desktop_pet_compact_size(118), (158.0, 168.0));
+        assert_eq!(desktop_pet_compact_size(144), (184.0, 194.0));
+        assert_eq!(desktop_pet_compact_size(156), (196.0, 206.0));
+
+        let work_area = Some((0, 0, 2880, 1800)); // 1440x900 @2x
+        let scale = 2.0;
+        let old_w = 264; // 132 @2x
+        let old_h = 284; // 142 @2x
+        let new_w = 368; // 184 @2x (size 144)
+        let new_h = 388; // 194 @2x (size 144)
+
+        // Right-bottom edge stays anchored to right and bottom edges
+        let (rx, ry) = compute_pet_idle_resize_position(
+            2880 - old_w - 4,
+            1800 - old_h - 4,
+            old_w,
+            old_h,
+            new_w,
+            new_h,
+            scale,
+            work_area,
+        );
+        assert_eq!(rx + new_w, 2880 - 4);
+        assert_eq!(ry + new_h, 1800 - 4);
+
+        // Left-top edge stays anchored to left and top edges
+        let (lx, ly) = compute_pet_idle_resize_position(
+            8,
+            10,
+            old_w,
+            old_h,
+            new_w,
+            new_h,
+            scale,
+            work_area,
+        );
+        assert_eq!(lx, 8);
+        assert_eq!(ly, 10);
+
+        // Center horizontally keeps horizontal center and bottom baseline
+        let (cx, cy) = compute_pet_idle_resize_position(
+            1308,
+            1516,
+            old_w,
+            old_h,
+            new_w,
+            new_h,
+            scale,
+            work_area,
+        );
+        assert_eq!(cx + new_w / 2, 1308 + old_w / 2);
+        assert_eq!(cy + new_h, 1516 + old_h);
     }
 
     #[test]
