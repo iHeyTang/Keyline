@@ -57,6 +57,26 @@ pub struct SystemColors {
     pub selection_text: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeNotificationDeliveryStatus {
+    Delivered,
+    BannersDisabled,
+    DeliveredQuietly,
+    Denied,
+    Unsupported,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeNotificationDeliveryReport {
+    pub status: NativeNotificationDeliveryStatus,
+    pub alert_style: &'static str,
+    pub display_mirrored: bool,
+    pub detail: Option<String>,
+}
+
 pub(crate) fn entries_under(root: &std::path::Path, extension: &str, depth: u8) -> Vec<PathBuf> {
     let Ok(entries) = root.read_dir() else {
         return Vec::new();
