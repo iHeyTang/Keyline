@@ -651,6 +651,13 @@ export class AgentEngine {
       },
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
+      onSubtaskSkipped: (taskId, channelId, reason) => {
+        this.orchestrator.onTaskRunFinished(taskId, "completed", `（已跳过：${reason}）`);
+        this.publish(this.snapshot(undefined, channelId));
+        setImmediate(() => {
+          if (!this.closed) this.tickBackground();
+        });
+      },
       listRunningAgentCounts: () => this.activeCounts().byAgent,
       onExecuteGroupRelay: async (params) => {
         const result = await this.connectors.executeGroupRelay(params);
@@ -1215,8 +1222,11 @@ export class AgentEngine {
           throw new Error("请先停止正在运行的子步骤，再跳过。");
         }
         const now = Date.now();
-        this.store.background.markSkipped(taskId, "用户已跳过此步骤", now);
         const rootId = detail.rootTaskId ?? detail.id;
+        if (rootId !== taskId) {
+          this.store.cancelQueuedRecoveries(rootId, "用户已跳过此步骤", taskId);
+        }
+        this.store.background.markSkipped(taskId, "用户已跳过此步骤", now);
         this.orchestrator.onTaskRunFinished(taskId, "completed", "（用户已跳过此步骤）");
         this.publish(this.snapshot(undefined, detail.channelId));
         this.tickBackground();
@@ -2258,8 +2268,10 @@ export class AgentEngine {
           this.stopRun(running);
         } else if (task.status === "queued") {
           this.store.stopQueuedBackgroundTask(task.id, "已取消排队");
+          this.store.reconcileIdleMatter(rootId);
         } else if (task.status === "running") {
           this.store.stopOrphanBackgroundTask(task.id);
+          this.store.reconcileIdleMatter(rootId);
         }
         this.publish(this.snapshot(undefined, task.channelId));
         return this.getMatterXrayWithLiveState(rootId);
@@ -2470,6 +2482,22 @@ export class AgentEngine {
               bossSummary: task.status === "completed" ? "已停止当前跟进" : "已停止该事项",
             });
             changed = true;
+          }
+        } else if (changed && task.rootTaskId && task.rootTaskId !== task.id && !liveTaskIds.has(id)) {
+          const parent = this.store.background.findTask(task.rootTaskId);
+          const pending = this.store.workspace.listApprovals({ rootTaskId: task.rootTaskId, status: "pending", limit: 1 });
+          if (
+            parent
+            && pending.length === 0
+            && parent.matterPhase
+            && parent.matterPhase !== "completed"
+            && parent.matterPhase !== "cancelled"
+            && !this.store.hasActiveMatterWork(task.rootTaskId)
+          ) {
+            this.store.updateMatterMeta(task.rootTaskId, {
+              matterPhase: "cancelled",
+              bossSummary: task.taskKind === "followup" ? "已停止当前跟进" : "已停止子步骤",
+            });
           }
         }
         if (changed || stoppedRunIds.length > 0) {
@@ -4377,7 +4405,7 @@ export class AgentEngine {
           "   - 调用 team_send_mail 向其他伙伴提问、征求专业意见或同步进展（传 autoWake=true 唤醒对方）；",
           "   - 调用 team_list_agents 随时查看当前所有可用伙伴的最新状态与负载。",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
-          "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
+          "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -4391,7 +4419,7 @@ export class AgentEngine {
           `【任务跟进协议】你是任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）的负责人，用户刚刚在该任务下发来新的跟进消息或补充要求。`,
           "请基于该任务的原始目标、上一轮进展、工作区文件与关联文档，直接响应用户的最新要求并输出清晰的跟进回复：",
           "1. 若凭你自身能力即可直接完成，请执行并直接输出更新后的结论或交付结果；",
-          "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；",
+          "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask / team_skip_subtask；",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
@@ -4402,7 +4430,7 @@ export class AgentEngine {
           ...orgPrefix,
           ...projectPrefix,
           `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
-          "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的伙伴）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
+          "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的伙伴）、team_skip_subtask（关闭已无需执行或已被取代的失败步骤）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }

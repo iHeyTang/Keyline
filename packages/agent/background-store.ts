@@ -737,6 +737,119 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId));
   }
 
+  hasActiveRecovery(rootTaskId: string, excludeTaskId?: string): boolean {
+    const excludeClause = excludeTaskId ? "AND id != ?" : "";
+    const params = excludeTaskId ? [rootTaskId, rootTaskId, excludeTaskId] : [rootTaskId, rootTaskId];
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ?
+        ${excludeClause}
+        AND task_kind = 'recovery'
+        AND status IN ('queued', 'running')
+      LIMIT 1`).get(...params));
+  }
+
+  hasActiveReviews(rootTaskId: string, excludeTaskId?: string): boolean {
+    const excludeClause = excludeTaskId ? "AND id != ?" : "";
+    const params = excludeTaskId ? [rootTaskId, rootTaskId, excludeTaskId] : [rootTaskId, rootTaskId];
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ?
+        ${excludeClause}
+        AND task_kind = 'review'
+        AND status IN ('queued', 'running')
+      LIMIT 1`).get(...params));
+  }
+
+  cancelQueuedRecoveries(rootTaskId: string, reason: string, at: number, failedTaskId?: string): number {
+    if (failedTaskId) {
+      const prefix = `recovery:${failedTaskId}:`;
+      return Number(this.db.prepare(`UPDATE background_tasks
+        SET status = 'stopped', error = ?, finished_at = ?, updated_at = ?
+        WHERE root_task_id = ? AND id != ? AND task_kind = 'recovery' AND status = 'queued'
+          AND substr(request_id, 1, ?) = ?`)
+        .run(reason, at, at, rootTaskId, rootTaskId, prefix.length, prefix).changes ?? 0);
+    }
+    return Number(this.db.prepare(`UPDATE background_tasks
+      SET status = 'stopped', error = ?, finished_at = ?, updated_at = ?
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'recovery' AND status = 'queued'`)
+      .run(reason, at, at, rootTaskId, rootTaskId).changes ?? 0);
+  }
+
+  /**
+   * True when any task in the Matter tree (root matter, subtasks, reviews,
+   * recoveries, or followups) is currently running OR queued with all DAG
+   * dependencies satisfied (i.e. actually schedulable by the orchestrator).
+   */
+  hasActiveMatterWork(rootTaskId: string, excludeTaskId?: string): boolean {
+    const excludeClause = excludeTaskId ? "AND t.id != ?" : "";
+    const params = excludeTaskId
+      ? [rootTaskId, rootTaskId, excludeTaskId]
+      : [rootTaskId, rootTaskId];
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks t
+      WHERE (t.id = ? OR t.root_task_id = ?)
+        ${excludeClause}
+        AND (
+          t.status = 'running'
+          OR (
+            t.status = 'queued'
+            AND NOT EXISTS (
+              SELECT 1 FROM task_dependencies d
+              JOIN background_tasks dep ON dep.id = d.depends_on_task_id
+              WHERE d.task_id = t.id AND dep.status != 'completed'
+            )
+          )
+        )
+      LIMIT 1`).get(...params));
+  }
+
+  /**
+   * Same as `hasActiveMatterWork`, scoped strictly to child tasks (`subtask`,
+   * `review`, `recovery`, `followup`) under `rootTaskId`.
+   */
+  hasActiveChildWork(rootTaskId: string, excludeTaskId?: string): boolean {
+    const excludeClause = excludeTaskId ? "AND t.id != ?" : "";
+    const params = excludeTaskId
+      ? [rootTaskId, rootTaskId, excludeTaskId]
+      : [rootTaskId, rootTaskId];
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks t
+      WHERE t.root_task_id = ? AND t.id != ?
+        ${excludeClause}
+        AND (
+          t.status = 'running'
+          OR (
+            t.status = 'queued'
+            AND NOT EXISTS (
+              SELECT 1 FROM task_dependencies d
+              JOIN background_tasks dep ON dep.id = d.depends_on_task_id
+              WHERE d.task_id = t.id AND dep.status != 'completed'
+            )
+          )
+        )
+      LIMIT 1`).get(...params));
+  }
+
+  hasBlockedQueuedSubtask(rootTaskId: string): {
+    blocked: boolean;
+    hasFailed: boolean;
+    hasInterrupted: boolean;
+  } {
+    const blocked = Boolean(this.db.prepare(`SELECT 1 FROM background_tasks t
+      WHERE t.root_task_id = ? AND t.id != ? AND t.task_kind = 'subtask' AND t.status = 'queued'
+        AND EXISTS (
+          SELECT 1 FROM task_dependencies d
+          JOIN background_tasks dep ON dep.id = d.depends_on_task_id
+          WHERE d.task_id = t.id AND dep.status != 'completed'
+        )
+      LIMIT 1`).get(rootTaskId, rootTaskId));
+    if (!blocked) return { blocked: false, hasFailed: false, hasInterrupted: false };
+    const hasFailed = Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask' AND status = 'failed' LIMIT 1`)
+      .get(rootTaskId, rootTaskId));
+    const hasInterrupted = Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask' AND status = 'interrupted' LIMIT 1`)
+      .get(rootTaskId, rootTaskId));
+    return { blocked: true, hasFailed, hasInterrupted };
+  }
+
   updateMatterMeta(
     rootTaskId: string,
     patch: {

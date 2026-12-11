@@ -1067,3 +1067,420 @@ test("getMatterXray exposes live tool timings and places mid-turn review cards b
 
 
 
+test("transitions matterPhase to completed when follow-up or final subtask finishes despite historical failed/interrupted subtasks", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const matter = engine.handle("matter_create", {
+    title: "制作 superun 多仓 MR 与分支管理看板",
+    text: "实现多仓分支管理小工具",
+    ownerAgentId: "agent:coder",
+  });
+
+  // Simulate root interrupted on an earlier app restart.
+  const rootRun = store.begin({
+    requestId: "stale-root-run",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.finish(rootRun.id, "interrupted", "应用关闭或重启，本次运行被中断。已有进展已保留。");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "interrupted", "");
+  assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "interrupted");
+
+  // Create 3 subtasks: 1 completed, 1 historically failed (CLI timeout), 1 historically interrupted (app restart).
+  const subDone = store.createBackgroundTask({
+    requestId: "stale-sub-done",
+    title: "复验 1.0.2 修正",
+    text: "复验通过",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.skipBackgroundTask(subDone.id, "已完成复验");
+
+  const subFailed = store.createBackgroundTask({
+    requestId: "stale-sub-failed",
+    title: "修复六项看板审查问题并验证交付",
+    text: "旧步骤",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.failQueuedBackgroundTask(subFailed.id, "本地 CLI 执行超时。");
+
+  const subInterrupted = store.createBackgroundTask({
+    requestId: "stale-sub-interrupted",
+    title: "响应协作消息：独立复核 Keyline 原生小工具",
+    text: "重启中断的旧协作步骤",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  const intSubRun = store.begin({
+    requestId: "stale-sub-int-run",
+    text: subInterrupted.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:reviewer",
+    connection: mockConn,
+  }, subInterrupted.text, subInterrupted.id);
+  store.finish(intSubRun.id, "interrupted", "应用关闭或重启，本次运行被中断。");
+  store.recomputeMatterProgress(matter.task.id);
+
+  // Boss sends follow-up -> supersedes stale interrupted root AND clears lingering root error.
+  engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "你还在推进什么的？",
+  });
+  const afterInstruct = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterInstruct.matter.task.status, "completed");
+  assert.equal(afterInstruct.matter.task.error, undefined);
+  assert.equal(afterInstruct.matter.matterPhase, "running");
+
+  // Complete the follow-up -> NO active work remains, so matterPhase MUST become 'completed' (NOT stay 'running'!).
+  const followups = store.listFollowupsForMatter(matter.task.id, false);
+  const f1 = followups.at(-1);
+  const f1Run = store.begin({
+    requestId: "stale-followup-run-1",
+    text: f1.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, f1.text, f1.id);
+  store.saveAssistant(f1Run.id, f1Run.assistantId, "这项看板我这边已经收工。");
+  store.finish(f1Run.id, "completed");
+  engine.orchestrator.onTaskRunFinished(f1.id, "completed", "这项看板我这边已经收工。");
+
+  const afterFollowup = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterFollowup.matter.matterPhase, "completed");
+  assert.equal(afterFollowup.matter.task.status, "completed");
+  assert.equal(afterFollowup.matter.task.error, undefined);
+  assert.equal(afterFollowup.matter.progressDone, 1);
+  assert.equal(afterFollowup.matter.progressTotal, 3);
+  assert.match(afterFollowup.matter.bossSummary, /已经收工/);
+
+  // Manually skipping the two leftover subtasks on an already-completed matter must NOT spawn a spurious finalize followup
+  // even when the owner has an available external runtime provider!
+  store.workspace.upsertProvider({
+    id: "rt:fake-owner-cli",
+    name: "Fake Owner CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: process.execPath,
+    config: { argsTemplate: ["-e", "console.log('ok')"], promptMode: "stdin", outputMode: "plain_text" },
+    available: true,
+    enabled: true,
+  });
+  const coder = store.workspace.getAgent("agent:coder");
+  store.workspace.upsertAgent({ ...coder, runtimeProviderId: "rt:fake-owner-cli" });
+  const beforeFollowupCount = store.listFollowupsForMatter(matter.task.id, false).length;
+  engine.handle("subtask_skip", { taskId: subFailed.id });
+  engine.handle("subtask_skip", { taskId: subInterrupted.id });
+  const afterSkips = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterSkips.matter.matterPhase, "completed");
+  assert.equal(afterSkips.matter.progressDone, 3);
+  assert.equal(afterSkips.matter.progressTotal, 3);
+  assert.equal(store.listFollowupsForMatter(matter.task.id, false).length, beforeFollowupCount);
+});
+
+test("startup recovery heals stale active matters without perturbing updated_at and distinguishes DAG-blocked subtasks", (t) => {
+  const dir = tempDir(t);
+  const store1 = new AgentStore(dir);
+  seedTestTeam(store1.workspace);
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  // Matter A: completed root + historical failed/interrupted subtasks + zero active work, stuck in matter_phase='running'.
+  const matterA = store1.createBackgroundTask({
+    requestId: "heal-a",
+    title: "卡在推进中的历史事项",
+    text: "历史事项",
+    assigneeAgentId: "agent:coder",
+    ownerAgentId: "agent:coder",
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const runA = store1.begin({
+    requestId: "heal-a-run",
+    text: matterA.text,
+    channelId: matterA.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matterA.text, matterA.id);
+  store1.finish(runA.id, "completed");
+  const subA1 = store1.createBackgroundTask({
+    requestId: "heal-a-sub1",
+    title: "超时旧步骤",
+    text: "x",
+    channelId: matterA.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matterA.id,
+    rootTaskId: matterA.id,
+    taskKind: "subtask",
+  });
+  store1.failQueuedBackgroundTask(subA1.id, "本地 CLI 执行超时。");
+  store1.db.prepare("UPDATE background_tasks SET matter_phase = 'running', error = '应用关闭或重启，本次运行被中断。', updated_at = 1700000000000 WHERE id = ?")
+    .run(matterA.id);
+
+  // Matter B: completed root + failed sub1 + queued sub2 blocked on sub1, stuck in matter_phase='running'.
+  const matterB = store1.createBackgroundTask({
+    requestId: "heal-b",
+    title: "DAG 被失败步骤阻塞的事项",
+    text: "阻塞事项",
+    assigneeAgentId: "agent:coder",
+    ownerAgentId: "agent:coder",
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const runB = store1.begin({
+    requestId: "heal-b-run",
+    text: matterB.text,
+    channelId: matterB.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matterB.text, matterB.id);
+  store1.finish(runB.id, "completed");
+  const subB1 = store1.createBackgroundTask({
+    requestId: "heal-b-sub1",
+    title: "前置步骤",
+    text: "b1",
+    channelId: matterB.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matterB.id,
+    rootTaskId: matterB.id,
+    taskKind: "subtask",
+  });
+  const subB2 = store1.createBackgroundTask({
+    requestId: "heal-b-sub2",
+    title: "后置步骤",
+    text: "b2",
+    channelId: matterB.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matterB.id,
+    rootTaskId: matterB.id,
+    taskKind: "subtask",
+  });
+  store1.workspace.addDependency(subB2.id, subB1.id);
+  store1.failQueuedBackgroundTask(subB1.id, "执行失败");
+  store1.db.prepare("UPDATE background_tasks SET matter_phase = 'running' WHERE id = ?").run(matterB.id);
+
+  // Matter C: completed root + interrupted sub1 + queued sub2 blocked on sub1, stuck in matter_phase='running'.
+  const matterC = store1.createBackgroundTask({
+    requestId: "heal-c",
+    title: "DAG 被重启中断阻塞的事项",
+    text: "中断阻塞事项",
+    assigneeAgentId: "agent:coder",
+    ownerAgentId: "agent:coder",
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const runC = store1.begin({
+    requestId: "heal-c-run",
+    text: matterC.text,
+    channelId: matterC.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matterC.text, matterC.id);
+  store1.finish(runC.id, "completed");
+  const subC1 = store1.createBackgroundTask({
+    requestId: "heal-c-sub1",
+    title: "中断前置步骤",
+    text: "c1",
+    channelId: matterC.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matterC.id,
+    rootTaskId: matterC.id,
+    taskKind: "subtask",
+  });
+  const subC2 = store1.createBackgroundTask({
+    requestId: "heal-c-sub2",
+    title: "后置步骤",
+    text: "c2",
+    channelId: matterC.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matterC.id,
+    rootTaskId: matterC.id,
+    taskKind: "subtask",
+  });
+  store1.workspace.addDependency(subC2.id, subC1.id);
+  const subC1Run = store1.begin({
+    requestId: "heal-c-sub1-run",
+    text: subC1.text,
+    channelId: matterC.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, subC1.text, subC1.id);
+  store1.finish(subC1Run.id, "interrupted", "应用重启中断");
+  store1.db.prepare("UPDATE background_tasks SET matter_phase = 'running' WHERE id = ?").run(matterC.id);
+
+  store1.close();
+
+  // Reopen store -> startup self-healing runs automatically!
+  const store2 = new AgentStore(dir);
+  t.after(() => store2.close());
+
+  const healedA = store2.background.findTask(matterA.id);
+  assert.equal(healedA?.matterPhase, "completed");
+  assert.equal(healedA?.error, undefined);
+  assert.equal(healedA?.updatedAt, 1700000000000);
+  assert.equal(store2.getMatterXray(matterA.id).matter.matterPhase, "completed");
+
+  const healedB = store2.background.findTask(matterB.id);
+  assert.equal(healedB?.matterPhase, "needs_boss");
+  assert.equal(store2.getMatterXray(matterB.id).matter.matterPhase, "needs_boss");
+
+  const healedC = store2.background.findTask(matterC.id);
+  assert.equal(healedC?.matterPhase, "interrupted");
+  assert.equal(store2.getMatterXray(matterC.id).matter.matterPhase, "interrupted");
+});
+
+test("supports team_skip_subtask MCP tool, reconciles recovery completion without active work, and heals matter_cancel_followup", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const matter = engine.handle("matter_create", {
+    title: "协作子任务关闭与排查收尾验证",
+    text: "测试 team_skip_subtask 与 recovery 收尾",
+    ownerAgentId: "agent:coder",
+  });
+  const rootRun = store.begin({
+    requestId: "skip-mcp-root",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.finish(rootRun.id, "completed");
+
+  const sub1 = store.createBackgroundTask({
+    requestId: "skip-mcp-sub1",
+    title: "超时旧复核",
+    text: "step1",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  const sub2 = store.createBackgroundTask({
+    requestId: "skip-mcp-sub2",
+    title: "下游收尾步骤",
+    text: "step2",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.workspace.addDependency(sub2.id, sub1.id);
+  store.failQueuedBackgroundTask(sub1.id, "本地 CLI 超时");
+  engine.orchestrator.onTaskRunFinished(sub1.id, "failed", "");
+  assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "recovering");
+  assert.equal(store.workspace.areDependenciesMet(sub2.id), false);
+
+  // Start the spawned recovery task and call team_skip_subtask via the Local MCP Bridge.
+  const recoveryTask = store.background.listSubtasksForMatter(matter.task.id, true)
+    .find((item) => item.taskKind === "recovery");
+  assert.ok(recoveryTask);
+  const recRun = store.begin({
+    requestId: "skip-mcp-rec",
+    text: recoveryTask.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, recoveryTask.text, recoveryTask.id);
+  const coder = store.workspace.getAgent("agent:coder");
+  const leaderGrant = {
+    runId: recRun.id,
+    taskId: recoveryTask.id,
+    channelId: matter.task.channelId,
+    agentId: coder.id,
+    role: "leader",
+    agent: coder,
+    taskDir: dir,
+    cwd: dir,
+  };
+  assert.ok(engine.mcp.toolsForGrant(leaderGrant).some((tool) => tool.name === "team_skip_subtask"));
+  const callRes = await engine.mcp.handleRpc(leaderGrant, "tools/call", {
+    name: "team_skip_subtask",
+    arguments: { taskId: sub1.id, reason: "已由新轮次独立复核覆盖" },
+  });
+  const payload = JSON.parse(callRes.content[0].text);
+  assert.equal(payload.skipped, true);
+  assert.equal(store.background.findTask(sub1.id)?.status, "completed");
+  assert.equal(store.workspace.areDependenciesMet(sub2.id), true);
+
+  // Complete sub2 and finish recovery -> matter settles cleanly to 'completed' (never stuck in 'running' or 'recovering').
+  store.skipBackgroundTask(sub2.id, "下游步骤已完成");
+  store.finish(recRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(recoveryTask.id, "completed", "已跳过旧步骤并完成交付。");
+  assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "completed");
+
+  // Queue a follow-up on the completed matter, then cancel it before it runs -> must reconcile back to 'completed'!
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "临时加一句" });
+  const queuedFollowup = store.listFollowupsForMatter(matter.task.id, false).at(-1);
+  assert.equal(queuedFollowup?.status, "queued");
+  assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "running");
+
+  const afterCancel = engine.handle("matter_cancel_followup", { taskId: queuedFollowup.id });
+  assert.equal(afterCancel.matter.matterPhase, "completed");
+
+  // Completing a replacement subtask while an older historical subtask remains failed must settle to 'completed' (never stuck in 'running').
+  const oldFailedSub = store.createBackgroundTask({
+    requestId: "skip-mcp-old-failed",
+    title: "历史超时协作步骤",
+    text: "old",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.failQueuedBackgroundTask(oldFailedSub.id, "超时");
+  const replacementSub = store.createBackgroundTask({
+    requestId: "skip-mcp-replacement",
+    title: "新轮次复核步骤",
+    text: "new",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.updateMatterMeta(matter.task.id, { matterPhase: "running" });
+  const repRun = store.begin({
+    requestId: "skip-mcp-rep-run",
+    text: replacementSub.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:reviewer",
+    connection: mockConn,
+  }, replacementSub.text, replacementSub.id);
+  store.finish(repRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(replacementSub.id, "completed", "新轮次复核完成");
+  assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "completed");
+});
+
+
+
+
