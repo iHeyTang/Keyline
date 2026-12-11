@@ -34,6 +34,7 @@ mod native;
 const POLL_INTERVAL: Duration = Duration::from_millis(350);
 const MAX_ENTRIES: usize = 100;
 const MAX_TEXT_BYTES: usize = 32 * 1024;
+const MAX_TOOL_CLIPBOARD_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PREVIEW_TEXT_BYTES: usize = 16 * 1024;
 const MAX_PREVIEW_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CAPTURE_TEXT_BYTES: usize = 1024 * 1024;
@@ -554,12 +555,31 @@ pub(crate) async fn launcher_clipboard_preview(
     window: WebviewWindow,
 ) -> Result<ClipboardPreview, String> {
     let label = window.label();
-    if !matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL) {
+    if !matches!(
+        label,
+        "launcher" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) && !is_pinned_label(label)
+    {
         return Err("当前窗口无法读取剪贴板预览。".into());
     }
     tauri::async_runtime::spawn_blocking(read_preview)
         .await
         .map_err(|_| "无法读取剪贴板内容。".into())
+}
+
+#[tauri::command]
+pub(crate) async fn read_clipboard_text(window: WebviewWindow) -> Result<Option<String>, String> {
+    let label = window.label();
+    if !matches!(
+        label,
+        "launcher" | "context" | "settings" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+    ) && !is_pinned_label(label)
+    {
+        return Err("当前窗口无法读取剪贴板文本。".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| native::read_plain_text(MAX_TOOL_CLIPBOARD_TEXT_BYTES))
+        .await
+        .map_err(|_| "无法读取剪贴板文本。".into())
 }
 
 #[cfg(test)]

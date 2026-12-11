@@ -31,6 +31,7 @@ export function ToolPanelHost({
 }: ToolPanelHostProps) {
   const [surface, setSurface] = useState<A2UISurfaceState | null>(null);
   const [loading, setLoading] = useState(true);
+  const [showLoadingHint, setShowLoadingHint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
@@ -223,6 +224,15 @@ export function ToolPanelHost({
   }, [controller, handleUserAction]);
 
   useEffect(() => {
+    if (!loading || surface) {
+      setShowLoadingHint(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoadingHint(true), 120);
+    return () => clearTimeout(timer);
+  }, [loading, surface]);
+
+  useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
@@ -235,9 +245,11 @@ export function ToolPanelHost({
   if (loading && !surface) {
     return (
       <div className="a2ui-root">
-        <div className="a2ui-empty">
-          <div className="a2ui-empty-desc">正在启动 0-Token 微工具面板…</div>
-        </div>
+        {showLoadingHint && (
+          <div className="a2ui-empty">
+            <div className="a2ui-empty-desc">正在启动 0-Token 微工具面板…</div>
+          </div>
+        )}
       </div>
     );
   }

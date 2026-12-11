@@ -234,3 +234,31 @@ pub(super) fn read(expected: u64) -> ClipboardRead {
     }
     read_text(&board, expected)
 }
+
+pub(super) fn read_plain_text(max_bytes: usize) -> Option<String> {
+    let board = OpenBoard::acquire()?;
+    if !allowed(&board) {
+        return None;
+    }
+    let format = u32::from(CF_UNICODETEXT);
+    if !available(format) {
+        return None;
+    }
+    let data = board.data(
+        format,
+        (max_bytes + 1).saturating_mul(2).saturating_add(32),
+    )?;
+    let mut units = Vec::new();
+    for pair in data.bytes.chunks_exact(2) {
+        let code = u16::from_le_bytes([pair[0], pair[1]]);
+        if code == 0 {
+            break;
+        }
+        units.push(code);
+    }
+    let text = String::from_utf16(&units).ok()?;
+    if text.is_empty() || text.len() > max_bytes || text.contains('\0') {
+        return None;
+    }
+    Some(text)
+}

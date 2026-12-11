@@ -2268,6 +2268,7 @@ pub fn run() {
             launch_app,
             copy_text,
             crate::system_clipboard::launcher_clipboard_preview,
+            crate::system_clipboard::read_clipboard_text,
             crate::system_clipboard::clipboard_capture_status,
             crate::system_clipboard::clipboard_set_capture,
             context_snapshot,
