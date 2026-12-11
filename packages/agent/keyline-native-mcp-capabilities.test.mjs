@@ -309,6 +309,7 @@ test("Standard-risk package auto-installs without approval and external trust sc
       const listed = await mcpRpc(extIssued.url, extIssued.token, "tools/list");
       const names = new Set(listed.result.tools.map((t) => t.name));
       for (const forbidden of [
+        "keyline_get_micro_tool_guide",
         "keyline_save_micro_tool",
         "keyline_import_tool_package",
         "keyline_manage_tool",
@@ -521,6 +522,7 @@ test("Schedules, folder watchers, quick actions, projects, skills, and MCP serve
 
 test("Runtime and ACP permission classifiers handle all native Keyline MCP tools consistently", () => {
   for (const readTool of [
+    "mcp__keyline__keyline_get_micro_tool_guide",
     "mcp__keyline__keyline_inspect_tool_package",
     "mcp__keyline__keyline_export_tool_package",
     "mcp__keyline__schedule_list",
@@ -571,6 +573,9 @@ test("All partners (including non-partnerAdmin) receive global Keyline native to
     });
     const sections = engine.buildBoundCapabilitiesPrompt(rdAgent, [], []);
     const joined = sections.join("\n");
+    assert.match(joined, /keyline_get_micro_tool_guide/);
+    assert.match(joined, /micro-tool-sources/);
+    assert.match(joined, /KEYLINE_TOOL_DATA_DIR/);
     assert.match(joined, /keyline_inspect_tool_package/);
     assert.match(joined, /keyline_import_tool_package/);
     assert.match(joined, /schedule_upsert/);
@@ -579,6 +584,205 @@ test("All partners (including non-partnerAdmin) receive global Keyline native to
     assert.match(joined, /严禁使用任何桌面操控/);
     assert.match(joined, /Computer Use/);
   } finally {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Unified micro-tool source directory, dev guide, multi-file sandbox testing, and source reveal work end-to-end", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-tool-sources-e2e-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+
+  try {
+    const agent = store.workspace.listAgents()[0];
+    const issued = await bridge.issueToken({
+      runId: "run:tool-harness",
+      channelId: "channel:general",
+      agentId: agent.id,
+      role: "owner",
+      agent,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+    });
+
+    // 1. Fetch live development guide with target slug
+    const guideRes = await callMcpTool(issued.url, issued.token, "keyline_get_micro_tool_guide", {
+      slug: "branch-board",
+    });
+    assert.ok(guideRes.sourcesRootDir.endsWith("/micro-tool-sources"));
+    assert.equal(existsSync(guideRes.sourcesRootDir), true);
+    assert.equal(guideRes.targetSourceDir, join(guideRes.sourcesRootDir, "branch-board"));
+    assert.equal(guideRes.targetSourceExists, false);
+    assert.match(guideRes.guide, /micro-tool-sources\/branch-board/);
+    assert.match(guideRes.guide, /KEYLINE_TOOL_DATA_DIR/);
+
+    // 2. Author a multi-file A2UI + headless package inside the unified source dir, including .git and __pycache__
+    const pkgDir = guideRes.targetSourceDir;
+    mkdirSync(join(pkgDir, ".git"), { recursive: true });
+    mkdirSync(join(pkgDir, "__pycache__"), { recursive: true });
+    writeFileSync(join(pkgDir, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+    writeFileSync(join(pkgDir, "__pycache__", "helper.pyc"), "ignored", "utf8");
+    writeFileSync(join(pkgDir, "manifest.json"), JSON.stringify({
+      schemaVersion: 2,
+      slug: "branch-board",
+      title: "分支看板",
+      version: "1.0.0",
+      description: "测试多文件工具",
+      entry: "command.mjs",
+      ui: "a2ui",
+      permissions: ["storage", "process:exec"],
+      exec: { scripts: ["worker.mjs"] },
+      inputSchema: { type: "object", properties: { q: { type: "string" } } },
+      outputSchema: { type: "object" },
+    }, null, 2), "utf8");
+    writeFileSync(join(pkgDir, "worker.mjs"), `
+process.stdout.write(JSON.stringify({
+  hasDataDir: Boolean(process.env.KEYLINE_TOOL_DATA_DIR),
+  arg: process.argv[2] || "init",
+}));
+`, "utf8");
+    writeFileSync(join(pkgDir, "command.mjs"), `
+export async function init(input, ctx) {
+  const res = await ctx.exec("worker.mjs", [String(input?.q || "boot")]);
+  const parsed = JSON.parse(res.stdout);
+  return {
+    rootId: "root",
+    components: [
+      { id: "root", type: "Column", children: ["txt", "btn"] },
+      { id: "txt", type: "Text", text: parsed.arg + ":" + String(parsed.hasDataDir) },
+      { id: "btn", type: "Button", label: "刷新", action: { name: "refresh" } },
+    ],
+    dataModel: { last: parsed.arg },
+  };
+}
+export async function onAction(action, _state, ctx) {
+  const res = await ctx.exec("worker.mjs", [action.actionName]);
+  const parsed = JSON.parse(res.stdout);
+  return {
+    rootId: "root",
+    components: [
+      { id: "root", type: "Column", children: ["txt"] },
+      { id: "txt", type: "Text", text: "action:" + parsed.arg },
+    ],
+    dataModel: { last: parsed.arg },
+  };
+}
+export default async function run(input, ctx) {
+  const res = await ctx.exec("worker.mjs", [String(input?.q || "headless")]);
+  return { output: JSON.parse(res.stdout) };
+}
+`, "utf8");
+
+    // 3. Sandbox-test the multi-file package in BOTH a2ui (with testAction) and schema modes
+    const testedA2ui = await callMcpTool(issued.url, issued.token, "keyline_test_micro_tool", {
+      sourceDir: pkgDir,
+      mode: "a2ui",
+      input: { q: "demo" },
+      testAction: { actionName: "refresh" },
+    });
+    assert.equal(testedA2ui.testedMode, "a2ui");
+    assert.equal(testedA2ui.output.ok, true);
+    assert.ok(testedA2ui.a2ui.messages.length >= 2);
+    assert.ok(testedA2ui.actionResult.messages.length >= 2);
+
+    const testedSchema = await callMcpTool(issued.url, issued.token, "keyline_test_micro_tool", {
+      sourceDir: pkgDir,
+      mode: "schema",
+      input: { q: "cli-run" },
+    });
+    assert.equal(testedSchema.testedMode, "schema");
+    assert.equal(testedSchema.output.hasDataDir, true);
+    assert.equal(testedSchema.output.arg, "cli-run");
+
+    // 4. Import from unified sourceDir — .git and __pycache__ must be excluded from installed slot
+    const installed = await callMcpTool(issued.url, issued.token, "keyline_import_tool_package", {
+      sourceDir: pkgDir,
+    });
+    assert.equal(installed.installed, true);
+    assert.equal(installed.tool.sourceDir, pkgDir);
+    assert.ok(installed.tool.dataDir.endsWith("/micro-tools-data/branch-board"));
+    assert.equal(existsSync(join(installed.tool.packageDir, ".git")), false);
+    assert.equal(existsSync(join(installed.tool.packageDir, "__pycache__")), false);
+
+    // 5. keyline_list_tools exposes sourcesRootDir and per-tool sourceDir/packageDir/dataDir for owner
+    const listedOwner = await callMcpTool(issued.url, issued.token, "keyline_list_tools", { query: "branch-board" });
+    assert.equal(listedOwner.sourcesRootDir, guideRes.sourcesRootDir);
+    assert.equal(listedOwner.tools.length, 1);
+    assert.equal(listedOwner.tools[0].sourceDir, pkgDir);
+    assert.equal(listedOwner.tools[0].packageDir, installed.tool.packageDir);
+
+    // External non-owner scope must NOT see local paths in keyline_list_tools
+    const extIssued = await bridge.issueToken({
+      runId: "run:ext-list",
+      channelId: "channel:general",
+      agentId: agent.id,
+      role: "owner",
+      agent,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "trusted_external",
+    });
+    const listedExt = await callMcpTool(extIssued.url, extIssued.token, "keyline_list_tools", { query: "branch-board" });
+    assert.equal(listedExt.sourcesRootDir, undefined);
+    assert.equal(listedExt.tools[0].sourceDir, undefined);
+    assert.equal(listedExt.tools[0].packageDir, undefined);
+
+    // 6. Single-file keyline_save_micro_tool persists real source files into micro-tool-sources/<slug>
+    const savedSingle = await callMcpTool(issued.url, issued.token, "keyline_save_micro_tool", {
+      slug: "upper-quick",
+      title: "大写转换",
+      description: "将文本转为大写",
+      ui: "schema",
+      code: `export default async function run(input) { return { output: String(input?.text || "").toUpperCase() }; }`,
+    });
+    assert.equal(savedSingle.saved, true);
+    assert.equal(savedSingle.tool.sourceDir, join(guideRes.sourcesRootDir, "upper-quick"));
+    assert.equal(existsSync(join(savedSingle.tool.sourceDir, "manifest.json")), true);
+    assert.equal(existsSync(join(savedSingle.tool.sourceDir, "command.mjs")), true);
+
+    // 7. Engine RPC tool_source_resolve_dir resolves root, sourceDir, and rejects builtins
+    const rootRes = await engine.handle("tool_source_resolve_dir", {});
+    assert.equal(rootRes.path, guideRes.sourcesRootDir);
+    assert.equal(rootRes.kind, "root");
+
+    const singleSourceRes = await engine.handle("tool_source_resolve_dir", { toolId: "upper-quick" });
+    assert.equal(singleSourceRes.path, savedSingle.tool.sourceDir);
+    assert.equal(singleSourceRes.kind, "source");
+
+    // Imported from .kltool archive without sourceRef falls back to installed packageDir
+    const exportedPath = join(dir, "branch-board.kltool");
+    await callMcpTool(issued.url, issued.token, "keyline_export_tool_package", {
+      toolId: "branch-board",
+      outputPath: exportedPath,
+    });
+    await callMcpTool(issued.url, issued.token, "keyline_manage_tool", {
+      toolId: "branch-board",
+      action: "delete",
+    });
+    await callMcpTool(issued.url, issued.token, "keyline_import_tool_package", {
+      archivePath: exportedPath,
+    });
+    const fallbackRes = await engine.handle("tool_source_resolve_dir", { toolId: "branch-board" });
+    assert.equal(fallbackRes.kind, "package");
+    assert.ok(fallbackRes.path.endsWith("/micro-tools/branch-board"));
+
+    assert.throws(
+      () => engine.handle("tool_source_resolve_dir", { toolId: "keyline.json-viewer" }),
+      /内置工具/,
+    );
+  } finally {
+    await bridge.close();
     engine.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });

@@ -1140,6 +1140,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_data_info",
     "tool_data_clear",
     "tool_data_resolve_dir",
+    "tool_source_resolve_dir",
     "tool_run",
     "tool_a2ui_init",
     "tool_a2ui_action",
@@ -2515,6 +2516,52 @@ pub(crate) async fn agent_tool_data_reveal(
         opened
             .then_some(())
             .ok_or_else(|| "无法在访达中打开该小工具数据目录。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_tool_source_reveal(
+    window: WebviewWindow,
+    tool_id: Option<String>,
+) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    let trimmed = tool_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref id) = trimmed {
+        if id.len() > 120 {
+            return Err("工具标识无效。".into());
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload = match trimmed {
+            Some(id) => json!({ "toolId": id }),
+            None => json!({}),
+        };
+        let raw = app
+            .state::<AgentState>()
+            .call(&app, "tool_source_resolve_dir", payload)?;
+        let target_str = raw
+            .get("path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+        let target = std::fs::canonicalize(target_str)
+            .map_err(|_| "找不到对应的小工具源码目录。".to_owned())?;
+        if !target.is_dir() {
+            return Err("目标路径不是有效目录。".into());
+        }
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened
+            .then_some(())
+            .ok_or_else(|| "无法在访达中打开该小工具源码目录。".into())
     })
     .await
     .map_err(|_| WORKER_ERROR.to_owned())?

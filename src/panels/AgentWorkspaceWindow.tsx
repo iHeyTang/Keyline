@@ -2653,10 +2653,10 @@ export function AgentWorkspaceWindow({
           ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []),
           "",
           "【实现与交付要求】",
-          "1. 优先使用 `ui: \"a2ui\"` 实现简洁、清晰的 Keyline 原生交互面板（只保留 1～2 个高频主操作，避免按钮堆砌）；若是简单单次转换可使用 `ui: \"schema\"`。",
-          "2. 纯 Node 22 单文件场景：先调用 `keyline_test_micro_tool` 在沙箱中自测通过，再调用 `keyline_save_micro_tool` 直接上架。",
-          "3. 多文件插件包或需 `process:exec`（如调用包内 Python/脚本或白名单外部命令）场景：按 `.kltool` v2 目录规范编写 `manifest.json` + 脚本文件并完成自测后，调用 `keyline_inspect_tool_package` 与 `keyline_import_tool_package` 直接原生导入（严禁使用桌面操控去点界面）。",
-          "4. 上架后在回复里附上返回的 `cardSnippet` 卡片并用简明几句话说明怎么使用。",
+          "1. 动手前先调用 `keyline_get_micro_tool_guide` 获取最新 `.kltool` v2、A2UI 组件、权限与目录规范；除非我明确指定外部仓库，所有自定义小工具源码统一建在规范返回的全局源码目录 `sourcesRootDir/<slug>/` 下（严禁写进无关业务仓或 Keyline 本体代码仓）。",
+          "2. 优先使用 `ui: \"a2ui\"` 实现简洁、清晰的 Keyline 原生交互面板（只保留 1～2 个高频主操作，避免按钮堆砌，并建议同时导出 `export default async function run(input, ctx)` 供伙伴无头调用）；简单单次转换可使用 `ui: \"schema\"`。工具持久化状态统一使用 `ctx.storage` / `ctx.dataDir` / `KEYLINE_TOOL_DATA_DIR`，严禁私自在宿主其他路径建库。",
+          "3. 开发后必须先调用 `keyline_test_micro_tool`（单文件传代码，多文件直接传 `sourceDir`）完成沙箱自测；单文件调用 `keyline_save_micro_tool` 直接上架，多文件或含 `process:exec` 场景调用 `keyline_inspect_tool_package` 校验后再调用 `keyline_import_tool_package` 原生导入（严禁使用桌面操控去点界面）。",
+          "4. 上架后在回复里附上返回的 `cardSnippet` 卡片，并用简明几句话说明用法、源码目录和托管数据目录。",
         ].join("\n")
       : composedText;
 

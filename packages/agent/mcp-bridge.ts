@@ -10,14 +10,21 @@ import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import {
   clearToolDataDir,
+  ensureToolSourcesRoot,
   exportMicroToolPackage,
   importMicroToolArchive,
   importMicroToolPackage,
   inspectMicroToolImport,
+  MICRO_TOOL_DATA_DIR_NAME,
+  MICRO_TOOL_PACKAGES_DIR_NAME,
   removeToolPackageDir,
+  resolveToolDataDir,
+  resolveToolSourceDir,
   runMicroToolSandbox,
   testMicroToolDraft,
+  testMicroToolPackageDir,
 } from "./micro-tool-runner.ts";
+import { buildMicroToolDevGuide } from "./micro-tool-spec.ts";
 import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
@@ -186,6 +193,7 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "partner_list_channel_threads",
   "partner_search_channel_history",
   "keyline_list_tools",
+  "keyline_get_micro_tool_guide",
   "keyline_inspect_tool_package",
   "schedule_list",
   "watcher_list",
@@ -1008,13 +1016,26 @@ export class LocalMcpBridge {
       if (trustScope === "owner") {
         tools.push(
           {
-            name: "keyline_test_micro_tool",
-            description: "Test a single-file draft Keyline 0-Token Micro-Tool inside Node --permission sandbox before saving it. Supports both `schema` tools (`export default async function run(input)`) and interactive `a2ui` panel tools (`export async function init(input)` + `export async function onAction(action)`).",
+            name: "keyline_get_micro_tool_guide",
+            description: "Read Keyline's official Micro-Tool / `.kltool` v2 development specification and live managed directory paths (global unified `sourcesRootDir`, read-only installed `packagesRootDir`, host-managed `dataRootDir`). ALWAYS call this before creating or modifying any Keyline micro-tool or `.kltool` package.",
             inputSchema: {
               type: "object",
               properties: {
-                slug: { type: "string", description: "Lowercase identifier, e.g. 'csv-to-markdown'" },
-                title: { type: "string" },
+                slug: { type: "string", description: "Optional target lowercase tool slug (e.g. 'superun-branches') to resolve its exact sourceDir/dataDir and inspect any existing installation." },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "keyline_test_micro_tool",
+            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                sourceDir: { type: "string", description: "Local directory path of a multi-file micro-tool package containing manifest.json (prefer Keyline's global `sourcesRootDir/<slug>`). When provided, `slug`/`title`/`code` are read from the directory." },
+                mode: { type: "string", enum: ["auto", "schema", "a2ui"], description: "Optional test mode for `sourceDir` packages: 'auto' (follows manifest.ui), 'a2ui' (tests init/render + optional testAction), or 'schema' (tests headless run(input, ctx))." },
+                slug: { type: "string", description: "Lowercase identifier for inline single-file draft testing, e.g. 'csv-to-markdown'" },
+                title: { type: "string", description: "Title for inline single-file draft testing" },
                 description: { type: "string" },
                 ui: { type: "string", enum: ["schema", "a2ui"] },
                 inputSchema: { type: "object" },
@@ -1022,32 +1043,31 @@ export class LocalMcpBridge {
                   type: "array",
                   items: { type: "string", enum: ["storage", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
                 },
-                code: { type: "string", description: "ESM JavaScript source for command.mjs" },
-                input: { type: "object", description: "Sample JSON input passed to run(input) or init(input)" },
+                code: { type: "string", description: "ESM JavaScript source for inline single-file command.mjs testing" },
+                input: { type: "object", description: "Sample JSON input passed to run(input, ctx) or init(input, ctx)" },
                 testAction: {
                   type: "object",
-                  description: "Optional A2UI userAction to verify onAction(action) when ui='a2ui'",
+                  description: "Optional A2UI userAction to verify onAction(action, state, ctx) when testing an A2UI panel",
                   properties: {
                     actionName: { type: "string" },
+                    sourceComponentId: { type: "string" },
                     dataModel: { type: "object" },
                     context: { type: "object" },
                   },
                   required: ["actionName"],
                 },
+                timeoutMs: { type: "integer", description: "Optional execution timeout in milliseconds (1000..60000)." },
               },
-              required: ["slug", "title", "code"],
               additionalProperties: false,
             },
           },
           {
             name: "keyline_save_micro_tool",
             description: [
-              "Save or update a verified single-file Keyline 0-Token Micro-Tool so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
-              "Always run keyline_test_micro_tool first to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, build the package folder or `.kltool` archive and install it via `keyline_import_tool_package` instead.",
-              "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input)` and `onAction(action)` returning `{ rootId, components, data, effects? }` or `{ messages, effects? }`.",
-              "Supported Keyline A2UI components: Column, Row, SplitPane, Card, Toolbar, Tabs, Divider, Text, Badge, KeyValue, CodeBlock, JsonTree, DiffView, ImageView, List, Callout, EmptyState, TextField, TextArea, Select, Switch, Button, FileDrop. Action specs use `{ name: 'action_name' }` (`action` on Button/Tabs/FileDrop/Callout, `changeAction` on TextField/TextArea/Select/Switch, `selectAction`/`activateAction` on List).",
-              "Supported effects: `{ type: 'copy_text', text }`, `{ type: 'save_file', filename, text?, base64? }`, `{ type: 'toast', text, tone? }`, `{ type: 'open_tool', toolId, initialInput? }`.",
-              "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input) { return { output }; }` is also supported.",
+              "Save or update a verified single-file Keyline 0-Token Micro-Tool (also persists its source files to Keyline's global unified `micro-tool-sources/<slug>/`) so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
+              "Call `keyline_get_micro_tool_guide` first for the full spec, and always run `keyline_test_micro_tool` to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, author the package inside `sourcesRootDir/<slug>/` and install it via `keyline_inspect_tool_package` + `keyline_import_tool_package` instead.",
+              "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input, ctx)` and `onAction(action, state, ctx)` returning `{ rootId, components, dataModel, effects? }` or `{ messages, effects? }`.",
+              "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input, ctx) { return { output }; }` is also supported.",
             ].join(" "),
             inputSchema: {
               type: "object",
@@ -1070,7 +1090,7 @@ export class LocalMcpBridge {
           },
           {
             name: "keyline_import_tool_package",
-            description: "Install or upgrade a multi-file Keyline micro-tool directory or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace and Launcher. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs.",
+            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace and Launcher. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs.",
             inputSchema: {
               type: "object",
               properties: {
@@ -2422,8 +2442,11 @@ export class LocalMcpBridge {
         const inShared = Boolean(grant.sharedDir && isPathInside(grant.sharedDir, candidate));
         const orgSharedDir = grant.agent.orgId ? join(this.store.orgWorkspaceRoot(grant.agent.orgId), "shared") : undefined;
         const inOrgShared = Boolean(orgSharedDir && existsSync(orgSharedDir) && isPathInside(orgSharedDir, candidate));
-        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate) && !inShared && !inOrgShared) {
-          throw new Error("只能发布当前任务目录、工作目录或事项共享目录内的文件。");
+        const isOwnerScope = (grant.externalTrustScope ?? "owner") === "owner";
+        const toolSourcesRoot = isOwnerScope ? ensureToolSourcesRoot(this.store.dataDir) : undefined;
+        const inToolSources = Boolean(toolSourcesRoot && isPathInside(toolSourcesRoot, candidate));
+        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate) && !inShared && !inOrgShared && !inToolSources) {
+          throw new Error("只能发布当前任务目录、工作目录、事项共享目录或小工具源码目录内的文件。");
         }
         const stat = statSync(candidate);
         if (!stat.isFile() || stat.size > MAX_UPLOAD_BYTES) throw new Error("文件无效或超过 16 MB 上限。");
@@ -2695,28 +2718,89 @@ export class LocalMcpBridge {
           || rawSource === "community_package" || rawSource === "community_mcp"
           ? rawSource : undefined;
         const includeDisabled = args.includeDisabled === true;
+        const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
+        const sourcesRootDir = isOwner ? ensureToolSourcesRoot(this.store.dataDir) : undefined;
+        const dataRootDir = isOwner ? join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME) : undefined;
         const tools = ws.listTools({
           enabledOnly: !includeDisabled,
           ...(sourceKind ? { sourceKind } : {}),
           ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
         }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
         return {
-          tools: tools.map((tool) => ({
-            id: tool.id,
-            slug: tool.slug,
-            title: tool.title,
-            description: tool.description,
-            sourceKind: tool.sourceKind,
-            version: tool.version,
-            enabled: tool.enabled,
-            showInLauncher: tool.showInLauncher,
-            hasCustomView: tool.hasCustomView,
-            inputSchema: tool.inputSchema,
-            permissions: tool.permissions,
-            humanRunCount: tool.humanRunCount,
-            agentRunCount: tool.agentRunCount,
-            toolUrl: `keyline://tool/${tool.id}`,
-          })),
+          ...(sourcesRootDir ? { sourcesRootDir } : {}),
+          ...(dataRootDir ? { dataRootDir } : {}),
+          tools: tools.map((tool) => {
+            const existingSourceDir = isOwner && tool.sourceKind !== "builtin" && tool.sourceRef && existsSync(tool.sourceRef)
+              ? tool.sourceRef
+              : undefined;
+            const resolvedDataDir = isOwner && tool.sourceKind !== "builtin" && dataRootDir
+              ? (() => { try { return resolveToolDataDir(dataRootDir, tool.slug); } catch { return undefined; } })()
+              : undefined;
+            return {
+              id: tool.id,
+              slug: tool.slug,
+              title: tool.title,
+              description: tool.description,
+              sourceKind: tool.sourceKind,
+              version: tool.version,
+              enabled: tool.enabled,
+              showInLauncher: tool.showInLauncher,
+              hasCustomView: tool.hasCustomView,
+              inputSchema: tool.inputSchema,
+              permissions: tool.permissions,
+              humanRunCount: tool.humanRunCount,
+              agentRunCount: tool.agentRunCount,
+              ...(existingSourceDir ? { sourceDir: existingSourceDir } : {}),
+              ...(isOwner && tool.sourceKind !== "builtin" && tool.packageDir ? { packageDir: tool.packageDir } : {}),
+              ...(resolvedDataDir ? { dataDir: resolvedDataDir } : {}),
+              toolUrl: `keyline://tool/${tool.id}`,
+            };
+          }),
+        };
+      }
+
+      case "keyline_get_micro_tool_guide": {
+        const sourcesRootDir = ensureToolSourcesRoot(this.store.dataDir);
+        const packagesRootDir = join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
+        const dataRootDir = join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME);
+        const rawSlug = typeof args.slug === "string" ? args.slug.trim().toLowerCase() : "";
+        let targetSourceDir: string | undefined;
+        let targetDataDir: string | undefined;
+        let targetSourceExists: boolean | undefined;
+        let installedTool: Record<string, unknown> | undefined;
+        if (rawSlug) {
+          targetSourceDir = resolveToolSourceDir(sourcesRootDir, rawSlug);
+          targetDataDir = resolveToolDataDir(dataRootDir, rawSlug);
+          targetSourceExists = existsSync(targetSourceDir);
+          const existing = ws.findTool(rawSlug);
+          if (existing) {
+            const existingSourceDir = existing.sourceRef && existsSync(existing.sourceRef) ? existing.sourceRef : undefined;
+            installedTool = {
+              id: existing.id,
+              slug: existing.slug,
+              title: existing.title,
+              version: existing.version,
+              sourceKind: existing.sourceKind,
+              enabled: existing.enabled,
+              ...(existingSourceDir ? { sourceDir: existingSourceDir } : {}),
+              ...(existing.packageDir ? { packageDir: existing.packageDir } : {}),
+              toolUrl: `keyline://tool/${existing.id}`,
+            };
+          }
+        }
+        return {
+          sourcesRootDir,
+          packagesRootDir,
+          dataRootDir,
+          ...(targetSourceDir ? { targetSourceDir, targetSourceExists } : {}),
+          ...(targetDataDir ? { targetDataDir } : {}),
+          ...(installedTool ? { installedTool } : {}),
+          guide: buildMicroToolDevGuide({
+            sourcesRootDir,
+            packagesRootDir,
+            dataRootDir,
+            ...(rawSlug ? { slug: rawSlug } : {}),
+          }),
         };
       }
 
@@ -2811,18 +2895,6 @@ export class LocalMcpBridge {
       }
 
       case "keyline_test_micro_tool": {
-        const slug = String(args.slug ?? "draft-preview").trim().slice(0, 64) || "draft-preview";
-        const title = String(args.title ?? "草稿试跑").trim().slice(0, 120) || "草稿试跑";
-        const description = typeof args.description === "string" ? args.description.trim() : "";
-        const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
-        const code = String(args.code ?? "").trim();
-        if (!code) throw new Error("请提供微工具脚本代码（code）。");
-        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
-          ? args.inputSchema as Record<string, unknown>
-          : { type: "object", properties: {} };
-        const permissions = Array.isArray(args.permissions)
-          ? args.permissions.filter((p): p is string => typeof p === "string")
-          : [];
         const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
           ? args.input : {}) as Record<string, unknown>;
         const rawTestAction = args.testAction && typeof args.testAction === "object" && !Array.isArray(args.testAction)
@@ -2831,12 +2903,43 @@ export class LocalMcpBridge {
         const testAction = rawTestAction && typeof rawTestAction.actionName === "string" && rawTestAction.actionName.trim()
           ? {
               actionName: rawTestAction.actionName.trim(),
+              ...(typeof rawTestAction.sourceComponentId === "string" && rawTestAction.sourceComponentId.trim()
+                ? { sourceComponentId: rawTestAction.sourceComponentId.trim() }
+                : {}),
               dataModel: (rawTestAction.dataModel && typeof rawTestAction.dataModel === "object" && !Array.isArray(rawTestAction.dataModel)
                 ? rawTestAction.dataModel : {}) as Record<string, unknown>,
               context: (rawTestAction.context && typeof rawTestAction.context === "object" && !Array.isArray(rawTestAction.context)
                 ? rawTestAction.context : {}) as Record<string, unknown>,
             }
           : undefined;
+        const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+          ? Math.max(1_000, Math.min(Math.round(args.timeoutMs), 60_000))
+          : undefined;
+
+        if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
+          const resolvedDir = resolveGrantPath(grant, args.sourceDir);
+          const mode = args.mode === "a2ui" || args.mode === "schema" || args.mode === "auto" ? args.mode : "auto";
+          return await testMicroToolPackageDir({
+            sourceDir: resolvedDir,
+            input,
+            mode,
+            testAction,
+            timeoutMs,
+          });
+        }
+
+        const slug = String(args.slug ?? "draft-preview").trim().slice(0, 64) || "draft-preview";
+        const title = String(args.title ?? "草稿试跑").trim().slice(0, 120) || "草稿试跑";
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
+        const code = String(args.code ?? "").trim();
+        if (!code) throw new Error("请提供多文件包目录（sourceDir）或单文件脚本代码（code）。");
+        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
+          ? args.inputSchema as Record<string, unknown>
+          : { type: "object", properties: {} };
+        const permissions = Array.isArray(args.permissions)
+          ? args.permissions.filter((p): p is string => typeof p === "string")
+          : [];
         return await testMicroToolDraft({
           slug,
           title,
@@ -2847,6 +2950,7 @@ export class LocalMcpBridge {
           code,
           input,
           testAction,
+          timeoutMs,
         });
       }
 
@@ -2866,9 +2970,11 @@ export class LocalMcpBridge {
           ? args.permissions.filter((p): p is string => typeof p === "string")
           : [];
         const showInLauncher = args.showInLauncher !== false;
-        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const rootToolsDir = join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
+        const rootSourcesDir = ensureToolSourcesRoot(this.store.dataDir);
         const toolInput = publishVibeMicroTool({
           rootToolsDir,
+          rootSourcesDir,
           slug,
           title,
           description,
@@ -2883,6 +2989,7 @@ export class LocalMcpBridge {
         const saved = ws.upsertTool(toolInput);
         this.callbacks.onMatterChanged?.(grant.channelId);
         const { toolUrl, cardSnippet } = buildToolCardSnippet(saved);
+        const dataDir = resolveToolDataDir(join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), saved.slug);
         return {
           saved: true,
           tool: {
@@ -2893,6 +3000,9 @@ export class LocalMcpBridge {
             hasCustomView: saved.hasCustomView,
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
+            ...(saved.sourceRef ? { sourceDir: saved.sourceRef } : {}),
+            ...(saved.packageDir ? { packageDir: saved.packageDir } : {}),
+            dataDir,
           },
           toolUrl,
           cardSnippet,
@@ -2979,6 +3089,8 @@ export class LocalMcpBridge {
 
         this.callbacks.onMatterChanged?.(grant.channelId);
         const { toolUrl, cardSnippet } = buildToolCardSnippet(saved, preview.isUpgrade ? "打开已升级工具" : "打开工具");
+        const dataDir = resolveToolDataDir(join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), saved.slug);
+        const existingSourceDir = saved.sourceRef && existsSync(saved.sourceRef) ? saved.sourceRef : undefined;
         return {
           installed: true,
           approved: true,
@@ -2993,7 +3105,9 @@ export class LocalMcpBridge {
             hasCustomView: saved.hasCustomView,
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
+            ...(existingSourceDir ? { sourceDir: existingSourceDir } : {}),
             packageDir: saved.packageDir,
+            dataDir,
           },
           toolUrl,
           cardSnippet,

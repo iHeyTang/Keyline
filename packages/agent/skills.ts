@@ -469,7 +469,7 @@ export function parseSkillFrontmatterPreview(
 }
 
 // The desktop bundler embeds the documents. Source-level Node tests read the same files.
-export const BUILTIN_SKILL_IDS = ["data-charts", "mermaid-diagrams", "feishu-liaison"] as const;
+export const BUILTIN_SKILL_IDS = ["data-charts", "mermaid-diagrams", "feishu-liaison", "micro-tool-dev"] as const;
 declare const KEYLINE_BUILTIN_SKILLS: string[];
 const documents = typeof KEYLINE_BUILTIN_SKILLS !== "undefined" ? KEYLINE_BUILTIN_SKILLS :
   BUILTIN_SKILL_IDS.map((id) => readFileSync(new URL(`./skills/${id}/SKILL.md`, import.meta.url), "utf8"));
