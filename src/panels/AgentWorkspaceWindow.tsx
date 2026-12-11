@@ -49,6 +49,7 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
@@ -620,6 +621,7 @@ export function AgentWorkspaceWindow({
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingError, setOnboardingError] = useState("");
   const [onboardingDiscovering, setOnboardingDiscovering] = useState(false);
+  const platformCaps = usePlatformCapabilities();
 
   const chatPaneLayout = useMemo(
     () => solveSplitPaneWidths({
@@ -3253,7 +3255,19 @@ export function AgentWorkspaceWindow({
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
         <aside className="pp-sidebar" aria-label="Keyline 主导航">
-          <div className="pp-sidebar-traffic-drag" data-tauri-drag-region aria-hidden="true" />
+          <div className="pp-sidebar-traffic-drag" data-tauri-drag-region>
+            {platformCaps.isDev && (
+              <span
+                className="pp-sidebar-dev-pill"
+                data-yielding={platformCaps.yieldingToRelease ? "true" : undefined}
+                title={platformCaps.yieldingToRelease
+                  ? "Keyline Dev · 正式版运行中，快捷键/随境/剪贴板已自动避让，数据目录与正式版独立隔离"
+                  : "Keyline Dev · 独立数据目录（dev.keyline.launcher.dev），不会影响正式版数据"}
+              >
+                {platformCaps.yieldingToRelease ? "DEV · 避让" : "DEV"}
+              </span>
+            )}
+          </div>
           <OrgSwitcher
             organizations={organizations}
             activeOrg={activeOrg}

@@ -219,6 +219,8 @@ function isGitRepository(dir: string): boolean {
 }
 
 const KEYLINE_SKILL_MARKER = ".keyline-managed";
+const KEYLINE_SKILL_OWNER_PREFIX = "managed-by:";
+const DEFAULT_SKILL_OWNER_ID = "dev.keyline.launcher";
 
 export interface SyncedWorkspaceSkill {
   id: string;
@@ -230,17 +232,52 @@ export interface SyncedWorkspaceSkill {
   supportingFiles: string[];
 }
 
+export interface SyncAgentSkillsOptions {
+  /** Instance identifier (e.g. `dev.keyline.launcher` vs `dev.keyline.launcher.dev`) owning these managed skill directories. */
+  ownerId?: string;
+}
+
+function resolveSkillOwnerId(explicitOwner?: string): string {
+  const candidate = explicitOwner?.trim() || process.env.KEYLINE_INSTANCE_ID?.trim();
+  return candidate && candidate.length > 0 ? candidate : DEFAULT_SKILL_OWNER_ID;
+}
+
+function readManagedSkillMarker(skillDir: string): { managed: boolean; owner: string | null } {
+  const markerPath = join(skillDir, KEYLINE_SKILL_MARKER);
+  if (!existsSync(markerPath)) {
+    return { managed: false, owner: null };
+  }
+  try {
+    const raw = readFileSync(markerPath, "utf8").trim();
+    if (raw.startsWith(KEYLINE_SKILL_OWNER_PREFIX)) {
+      const owner = raw.slice(KEYLINE_SKILL_OWNER_PREFIX.length).trim();
+      return { managed: true, owner: owner || null };
+    }
+    return { managed: true, owner: null };
+  } catch {
+    return { managed: true, owner: null };
+  }
+}
+
+function isForeignManagedSkill(marker: { managed: boolean; owner: string | null }, currentOwner: string): boolean {
+  return marker.managed && marker.owner !== null && marker.owner !== currentOwner;
+}
+
 /**
  * Materialize an agent's bound Keyline skills into `<workspaceDir>/.agents/skills/<id>/`
  * (including `SKILL.md` AND all bundled `scripts/`, `references/`, `assets/`, `examples/`, etc.)
  * so every local CLI (Codex, Claude Code, Gemini CLI, Antigravity, DeepSeek Harness) can discover
- * and run them natively. Only directories carrying `.keyline-managed` are updated or pruned.
+ * and run them natively. Only directories carrying `.keyline-managed` owned by this Keyline
+ * instance (or legacy untagged markers) are updated or pruned, preventing Release and Dev
+ * instances from clobbering or deleting each other's synced skills in a shared repository.
  */
 export function syncAgentSkillsToWorkspace(
   workspaceDir: string,
   skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir">[],
+  options?: SyncAgentSkillsOptions,
 ): SyncedWorkspaceSkill[] {
   if (!workspaceDir || !existsSync(workspaceDir)) return [];
+  const ownerId = resolveSkillOwnerId(options?.ownerId);
   const skillsRoot = join(workspaceDir, ".agents", "skills");
   const wantedIds = new Set(skills.map((s) => s.id));
 
@@ -249,7 +286,8 @@ export function syncAgentSkillsToWorkspace(
       for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory() || wantedIds.has(entry.name)) continue;
         const candidateDir = join(skillsRoot, entry.name);
-        if (existsSync(join(candidateDir, KEYLINE_SKILL_MARKER))) {
+        const marker = readManagedSkillMarker(candidateDir);
+        if (marker.managed && !isForeignManagedSkill(marker, ownerId)) {
           rmSync(candidateDir, { recursive: true, force: true });
         }
       }
@@ -263,8 +301,9 @@ export function syncAgentSkillsToWorkspace(
     const safeId = skill.id.replace(/[^a-z0-9-]/gi, "").slice(0, 64);
     if (!safeId) continue;
     const skillDir = join(skillsRoot, safeId);
-    if (existsSync(skillDir) && !existsSync(join(skillDir, KEYLINE_SKILL_MARKER))) {
-      // Preserve user-authored local skill folder of the same name without clobbering.
+    const existingMarker = existsSync(skillDir) ? readManagedSkillMarker(skillDir) : { managed: false, owner: null };
+    if (existsSync(skillDir) && (!existingMarker.managed || isForeignManagedSkill(existingMarker, ownerId))) {
+      // Preserve user-authored local skill folders and skills managed by a sibling Keyline instance without clobbering.
       const existingFile = join(skillDir, "SKILL.md");
       let existingSupporting: string[] = [];
       try {
@@ -321,7 +360,7 @@ export function syncAgentSkillsToWorkspace(
     if (!mirroredFromPackage) {
       writeFileSync(skillFile, formatSkillAsMarkdown(skill), { encoding: "utf8", mode: 0o600 });
     }
-    writeFileSync(join(skillDir, KEYLINE_SKILL_MARKER), "managed-by-keyline\n", { encoding: "utf8", mode: 0o600 });
+    writeFileSync(join(skillDir, KEYLINE_SKILL_MARKER), `${KEYLINE_SKILL_OWNER_PREFIX}${ownerId}\n`, { encoding: "utf8", mode: 0o600 });
     synced.push({
       id: skill.id,
       name: skill.name,

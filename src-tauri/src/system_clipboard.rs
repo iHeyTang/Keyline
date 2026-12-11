@@ -299,6 +299,23 @@ pub(crate) fn shutdown(app: &AppHandle) {
     let _ = state.notify.try_send(());
 }
 
+pub(crate) fn sync_coexistence_yield(app: &AppHandle, yielding: bool) {
+    let state = app.state::<SystemClipboard>();
+    if !yielding {
+        // Resuming from yield: advance sequence baseline so items copied while the
+        // production Keyline app was running are not retroactively captured into Dev.
+        if let Ok(mut recorders) = state.recorders.lock() {
+            let current = native::sequence();
+            for recorder in recorders.values_mut() {
+                if recorder.enabled {
+                    recorder.reset(true, current);
+                }
+            }
+        }
+    }
+    let _ = state.notify.try_send(());
+}
+
 fn initialize(app: &AppHandle) -> Result<(), String> {
     let access = app.state::<RecordStore>();
     let _guard = access.0.lock().map_err(records::friendly)?;
@@ -359,7 +376,7 @@ fn commit_capture(
     let access = app.state::<RecordStore>();
     let _guard = access.0.lock().map_err(records::friendly)?;
     let state = app.state::<SystemClipboard>();
-    if state.stopped.load(Ordering::Acquire) {
+    if state.stopped.load(Ordering::Acquire) || crate::coexistence::is_yielding() {
         return Ok(());
     }
     let mut recorders = state.recorders.lock().map_err(records::friendly)?;
@@ -389,10 +406,14 @@ fn monitor(app: &AppHandle) {
     }
     let state = app.state::<SystemClipboard>();
     while !state.stopped.load(Ordering::Acquire) {
+        if crate::coexistence::is_yielding() {
+            let _ = state.wake.recv_timeout(Duration::from_secs(1));
+            continue;
+        }
         let (active, capture) = capture_targets(app).unwrap_or((false, None));
         if let Some((sequence, targets)) = capture {
             // Release application locks before reading a potentially delayed OS provider.
-            if !state.stopped.load(Ordering::Acquire) {
+            if !state.stopped.load(Ordering::Acquire) && !crate::coexistence::is_yielding() {
                 let _ = commit_capture(app, sequence, targets, native::read(sequence));
             }
         }

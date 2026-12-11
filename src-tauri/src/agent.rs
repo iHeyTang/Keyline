@@ -509,7 +509,8 @@ fn worker_command(app: &AppHandle) -> Result<Command, String> {
         .arg("--max-old-space-size=512")
         .arg(runner)
         .arg("--data-dir")
-        .arg(data_dir);
+        .arg(data_dir)
+        .env("KEYLINE_INSTANCE_ID", &app.config().identifier);
     #[cfg(target_os = "windows")]
     {
         command.creation_flags(0x08000000);

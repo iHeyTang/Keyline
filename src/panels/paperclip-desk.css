@@ -697,6 +697,34 @@
   flex: none;
   height: 34px;
   width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 12px 0 74px;
+  box-sizing: border-box;
+}
+
+.pp-sidebar-dev-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: var(--keyline-status-warning, #b45309);
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 32%, transparent);
+  -webkit-app-region: no-drag;
+  cursor: default;
+}
+
+.pp-sidebar-dev-pill[data-yielding="true"] {
+  color: var(--pp-glass-ink-muted);
+  background: color-mix(in srgb, var(--pp-glass-ink-muted) 12%, transparent);
+  border-color: color-mix(in srgb, var(--pp-glass-ink-muted) 26%, transparent);
 }
 
 .pp-sidebar-nav {

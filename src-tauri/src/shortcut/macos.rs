@@ -81,7 +81,10 @@ pub(super) fn start(app: AppHandle) -> Result<(), String> {
     thread::Builder::new()
         .name("launcher-command-tap".into())
         .spawn(move || loop {
-            if SELECTED.load(Ordering::Acquire) && can_listen() {
+            if SELECTED.load(Ordering::Acquire)
+                && can_listen()
+                && !crate::coexistence::is_yielding()
+            {
                 monitor(&app);
             }
             thread::sleep(Duration::from_secs(1));
@@ -133,7 +136,11 @@ fn monitor(app: &AppHandle) {
         CGEventTapEnable(port, true);
         if CGEventTapIsEnabled(port) {
             report_availability(app, true);
-            while SELECTED.load(Ordering::Acquire) && CGEventTapIsEnabled(port) && can_listen() {
+            while SELECTED.load(Ordering::Acquire)
+                && CGEventTapIsEnabled(port)
+                && can_listen()
+                && !crate::coexistence::is_yielding()
+            {
                 CFRunLoopRunInMode(mode, 1.0, 0);
             }
             report_availability(app, false);
@@ -165,7 +172,10 @@ extern "C" fn observe_event(_: CfRef, event_type: u32, event: CfRef, user_data: 
         }
         return event;
     }
-    if event.is_null() || !SELECTED.load(Ordering::Acquire) {
+    if event.is_null()
+        || !SELECTED.load(Ordering::Acquire)
+        || crate::coexistence::is_yielding()
+    {
         return event;
     }
 

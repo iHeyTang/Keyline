@@ -251,6 +251,62 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(foundFullPkg.fileCount, 2);
   assert.equal(foundFullPkg.resourceSummary.scripts, 1);
 
+  // Release and Dev instances sharing one workspace never prune or overwrite each other's managed skills
+  const sharedRepo = tempDir(t, "keyline-shared-skills-");
+  const releaseSkill = {
+    id: "release-only-skill",
+    name: "正式版技能",
+    description: "由正式版管理",
+    instructions: "Release instructions v1",
+  };
+  const devSkill = {
+    id: "dev-only-skill",
+    name: "开发版技能",
+    description: "由开发版管理",
+    instructions: "Dev instructions v1",
+  };
+  const sharedNameRelease = {
+    id: "common-skill",
+    name: "同名技能",
+    description: "正式版版本",
+    instructions: "Release owns common-skill",
+  };
+  const sharedNameDev = {
+    id: "common-skill",
+    name: "同名技能",
+    description: "开发版尝试写入",
+    instructions: "Dev should not clobber Release",
+  };
+
+  syncAgentSkillsToWorkspace(sharedRepo, [releaseSkill, sharedNameRelease], { ownerId: "dev.keyline.launcher" });
+  assert.equal(
+    readFileSync(join(sharedRepo, ".agents", "skills", "release-only-skill", ".keyline-managed"), "utf8").trim(),
+    "managed-by:dev.keyline.launcher",
+  );
+
+  // Dev syncs its own skill + same-id skill: must keep release-only-skill untouched and must not overwrite common-skill
+  syncAgentSkillsToWorkspace(sharedRepo, [devSkill, sharedNameDev], { ownerId: "dev.keyline.launcher.dev" });
+  assert.ok(existsSync(join(sharedRepo, ".agents", "skills", "release-only-skill", "SKILL.md")));
+  assert.ok(existsSync(join(sharedRepo, ".agents", "skills", "dev-only-skill", "SKILL.md")));
+  assert.equal(
+    readFileSync(join(sharedRepo, ".agents", "skills", "dev-only-skill", ".keyline-managed"), "utf8").trim(),
+    "managed-by:dev.keyline.launcher.dev",
+  );
+  assert.match(
+    readFileSync(join(sharedRepo, ".agents", "skills", "common-skill", "SKILL.md"), "utf8"),
+    /Release owns common-skill/,
+  );
+
+  // Release unbinds release-only-skill -> only its own skill is pruned; dev-only-skill stays intact
+  syncAgentSkillsToWorkspace(sharedRepo, [sharedNameRelease], { ownerId: "dev.keyline.launcher" });
+  assert.equal(existsSync(join(sharedRepo, ".agents", "skills", "release-only-skill")), false);
+  assert.ok(existsSync(join(sharedRepo, ".agents", "skills", "dev-only-skill", "SKILL.md")));
+
+  // Dev unbinds dev-only-skill -> only its own skill is pruned; Release's common-skill stays intact
+  syncAgentSkillsToWorkspace(sharedRepo, [], { ownerId: "dev.keyline.launcher.dev" });
+  assert.equal(existsSync(join(sharedRepo, ".agents", "skills", "dev-only-skill")), false);
+  assert.ok(existsSync(join(sharedRepo, ".agents", "skills", "common-skill", "SKILL.md")));
+
   // writeWorkspaceMcpConfig merges keyline + resolved external stdio & http MCP servers
   const mcpPath = join(dir, "state", "mcp.json");
   writeWorkspaceMcpConfig(
