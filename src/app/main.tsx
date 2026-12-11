@@ -14,6 +14,7 @@ import { Settings } from "../settings/Settings";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 import { PINNED_TOOL_PREFIX, PinnedToolWindow } from "../a2ui/PinnedToolWindow";
+import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 
 const AgentWorkspaceWindow = lazy(() =>
   import("../panels/AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
@@ -100,6 +101,7 @@ function watchPanelMotion(root: HTMLElement, label: "context" | "launcher") {
 }
 
 const root = document.getElementById("root")!;
+installImePinyinSpaceFix(document);
 const label = isTauri() ? getCurrentWindow().label : "launcher";
 const pinned = label.startsWith(PINNED_TOOL_PREFIX);
 document.documentElement.dataset.window = pinned ? "pinned-tool" : label;
