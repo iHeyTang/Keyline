@@ -971,3 +971,191 @@ void keyline_browser_snapshot_tab(
         dispatch_async(dispatch_get_main_queue(), runSnapshot);
     }
 }
+
+typedef void (*KeylineBookmarkMenuCallback)(
+    void *ctx,
+    const char *result_json_utf8
+);
+
+@interface KeylineBookmarkMenuHandler : NSObject
+@property (nonatomic, copy, nullable) NSString *selectedUrl;
+@property (nonatomic, assign) BOOL openInNewTab;
+- (void)onBookmarkItemClicked:(NSMenuItem *)sender;
+@end
+
+@implementation KeylineBookmarkMenuHandler
+- (void)onBookmarkItemClicked:(NSMenuItem *)sender {
+    id obj = sender.representedObject;
+    if ([obj isKindOfClass:[NSString class]]) {
+        NSString *url = (NSString *)obj;
+        if (url.length > 0) {
+            _selectedUrl = [url copy];
+            NSEventModifierFlags flags = NSApp.currentEvent.modifierFlags;
+            _openInNewTab = ((flags & NSEventModifierFlagCommand) != 0);
+        }
+    }
+}
+@end
+
+static NSString *keyline_truncate_menu_title(NSString *raw, NSUInteger maxChars) {
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        return @"未命名";
+    }
+    if (trimmed.length <= maxChars) {
+        return trimmed;
+    }
+    NSRange range = [trimmed rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, maxChars - 1)];
+    return [[trimmed substringWithRange:range] stringByAppendingString:@"…"];
+}
+
+static NSImage * _Nullable keyline_menu_symbol_image(NSString *symbolName, CGFloat pointSize) {
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil];
+        if (img != nil) {
+            NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:pointSize
+                                                                                              weight:NSFontWeightRegular];
+            NSImage *configured = [img imageWithSymbolConfiguration:cfg] ?: img;
+            configured.template = YES;
+            return configured;
+        }
+    }
+    return nil;
+}
+
+static NSMenu *keyline_build_bookmark_menu(
+    NSDictionary *folderNode,
+    KeylineBookmarkMenuHandler *handler,
+    NSInteger depth,
+    NSImage * _Nullable folderIcon,
+    NSImage * _Nullable bookmarkIcon
+) {
+    NSString *menuTitle = [folderNode[@"name"] isKindOfClass:[NSString class]] ? folderNode[@"name"] : @"";
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:menuTitle];
+    menu.autoenablesItems = NO;
+
+    NSArray *folders = [folderNode[@"folders"] isKindOfClass:[NSArray class]] ? folderNode[@"folders"] : @[];
+    NSArray *bookmarks = [folderNode[@"bookmarks"] isKindOfClass:[NSArray class]] ? folderNode[@"bookmarks"] : @[];
+
+    NSUInteger addedFolders = 0;
+    if (depth < 16) {
+        for (id obj in folders) {
+            if (![obj isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary *subDict = (NSDictionary *)obj;
+            NSString *name = [subDict[@"name"] isKindOfClass:[NSString class]] ? subDict[@"name"] : @"文件夹";
+            NSMenuItem *subItem = [[NSMenuItem alloc] initWithTitle:keyline_truncate_menu_title(name, 42)
+                                                             action:nil
+                                                      keyEquivalent:@""];
+            subItem.enabled = YES;
+            if (folderIcon != nil) {
+                subItem.image = folderIcon;
+            }
+            subItem.submenu = keyline_build_bookmark_menu(subDict, handler, depth + 1, folderIcon, bookmarkIcon);
+            [menu addItem:subItem];
+            addedFolders += 1;
+        }
+    }
+
+    NSUInteger addedBookmarks = 0;
+    if (addedFolders > 0 && bookmarks.count > 0) {
+        [menu addItem:[NSMenuItem separatorItem]];
+    }
+
+    for (id obj in bookmarks) {
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *bm = (NSDictionary *)obj;
+        NSString *urlStr = [bm[@"url"] isKindOfClass:[NSString class]] ? bm[@"url"] : @"";
+        if (urlStr.length == 0) {
+            continue;
+        }
+        NSString *title = [bm[@"title"] isKindOfClass:[NSString class]] && ((NSString *)bm[@"title"]).length > 0
+            ? bm[@"title"]
+            : urlStr;
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:keyline_truncate_menu_title(title, 48)
+                                                      action:@selector(onBookmarkItemClicked:)
+                                               keyEquivalent:@""];
+        item.target = handler;
+        item.representedObject = urlStr;
+        item.enabled = YES;
+        item.toolTip = [NSString stringWithFormat:@"%@\n%@", title, urlStr];
+        if (bookmarkIcon != nil) {
+            item.image = bookmarkIcon;
+        }
+        [menu addItem:item];
+        addedBookmarks += 1;
+    }
+
+    if (addedFolders == 0 && addedBookmarks == 0) {
+        NSMenuItem *emptyItem = [[NSMenuItem alloc] initWithTitle:@"空文件夹" action:nil keyEquivalent:@""];
+        emptyItem.enabled = NO;
+        [menu addItem:emptyItem];
+    }
+
+    return menu;
+}
+
+void keyline_browser_popup_bookmark_menu(
+    void *host_wkwebview,
+    double x,
+    double y,
+    const char *folder_json_utf8,
+    void *ctx,
+    KeylineBookmarkMenuCallback cb
+) {
+    if (cb == NULL) {
+        return;
+    }
+    if (host_wkwebview == NULL || folder_json_utf8 == NULL) {
+        cb(ctx, NULL);
+        return;
+    }
+    NSView *hostView = (__bridge NSView *)host_wkwebview;
+    NSData *jsonData = [NSData dataWithBytes:folder_json_utf8 length:strlen(folder_json_utf8)];
+    id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil];
+    if (![parsed isKindOfClass:[NSDictionary class]]) {
+        cb(ctx, NULL);
+        return;
+    }
+    NSDictionary *folderDict = (NSDictionary *)parsed;
+
+    // Always pop up asynchronously on the main queue so callers holding locks (like Tauri with_webview) return immediately.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (hostView.window == nil) {
+                cb(ctx, NULL);
+                return;
+            }
+            KeylineBookmarkMenuHandler *handler = [[KeylineBookmarkMenuHandler alloc] init];
+            NSImage *folderIcon = keyline_menu_symbol_image(@"folder", 13.0);
+            NSImage *bookmarkIcon = keyline_menu_symbol_image(@"globe", 12.0);
+            NSMenu *menu = keyline_build_bookmark_menu(folderDict, handler, 0, folderIcon, bookmarkIcon);
+
+            NSPoint pt;
+            if (hostView.isFlipped) {
+                pt = NSMakePoint((CGFloat)x, (CGFloat)y);
+            } else {
+                pt = NSMakePoint((CGFloat)x, hostView.bounds.size.height - (CGFloat)y);
+            }
+
+            [menu popUpMenuPositioningItem:nil atLocation:pt inView:hostView];
+
+            if (handler.selectedUrl.length > 0) {
+                NSDictionary *result = @{
+                    @"url": handler.selectedUrl,
+                    @"openInNewTab": @(handler.openInNewTab),
+                };
+                NSData *outData = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+                NSString *outStr = outData != nil
+                    ? [[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding]
+                    : nil;
+                cb(ctx, outStr != nil ? outStr.UTF8String : NULL);
+            } else {
+                cb(ctx, NULL);
+            }
+        }
+    });
+}

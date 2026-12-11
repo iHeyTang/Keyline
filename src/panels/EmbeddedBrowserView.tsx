@@ -21,7 +21,6 @@ import {
   buildBookmarkTree,
   clearBrowserHistory,
   displayBrowserHost,
-  findBookmarkFolderNode,
   getBrowserLibrarySnapshot,
   hashBrowserColorIndex,
   isBlankBrowserUrl,
@@ -213,7 +212,7 @@ export function EmbeddedBrowserView({
   const [lastLibraryTab, setLastLibraryTab] = useState<"bookmarks" | "history" | "actions">("bookmarks");
   const [bookmarkQuery, setBookmarkQuery] = useState("");
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [openBarFolderId, setOpenBarFolderId] = useState<string | null>(null);
+  const [activeBarFolderId, setActiveBarFolderId] = useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -390,16 +389,6 @@ export function EmbeddedBrowserView({
     [library.bookmarks],
   );
 
-  const bookmarkBarFolderRoots = useMemo(
-    () => bookmarksBarEntries.filter((e) => e.kind === "folder").map((e) => e.node),
-    [bookmarksBarEntries],
-  );
-
-  const openBarFolderNode = useMemo<BookmarkTreeNode | null>(() => {
-    if (!showBookmarksBar || !openBarFolderId) return null;
-    return findBookmarkFolderNode(bookmarkBarFolderRoots, openBarFolderId);
-  }, [showBookmarksBar, openBarFolderId, bookmarkBarFolderRoots]);
-
   const bookmarkTreeRoots = useMemo(
     () => buildBookmarkTree(library.bookmarks, bookmarkQuery),
     [library.bookmarks, bookmarkQuery],
@@ -410,17 +399,6 @@ export function EmbeddedBrowserView({
       setRenderedDrawerTab(drawerTab);
     }
   }, [drawerTab]);
-
-  useEffect(() => {
-    if (!openBarFolderId) return;
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpenBarFolderId(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openBarFolderId]);
 
   const filteredHistory = useMemo(() => {
     const tokens = historyQuery
@@ -495,7 +473,7 @@ export function EmbeddedBrowserView({
       ro.disconnect();
       window.removeEventListener("resize", onWindowResize);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, mode, showBookmarksBar, omniboxPanelOpen, Boolean(openBarFolderNode)]);
+  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, mode, showBookmarksBar, omniboxPanelOpen]);
 
   // Release viewport cleanly on unmount
   useEffect(() => {
@@ -639,13 +617,44 @@ export function EmbeddedBrowserView({
   }, [activeTab, handleNavigate, handleNewTab]);
 
   const handleOpenSavedUrl = useCallback((url: string, openInNewTab = false) => {
-    setOpenBarFolderId(null);
     if (openInNewTab) {
       void handleNewTab(url);
     } else {
       void handleNavigate("url", url);
     }
   }, [handleNavigate, handleNewTab]);
+
+  const openDrawerTab = useCallback((tab: BrowserDrawerTab) => {
+    if (tab !== "groups") {
+      setLastLibraryTab(tab);
+    }
+    setDrawerTab(tab);
+  }, []);
+
+  const handleOpenBookmarkBarFolderMenu = useCallback(async (
+    folder: BookmarkTreeNode,
+    anchorEl: HTMLElement,
+  ) => {
+    const rect = anchorEl.getBoundingClientRect();
+    setActiveBarFolderId(folder.id);
+    try {
+      const selection = await invoke<{ url: string; openInNewTab: boolean } | null>(
+        "browser_popup_bookmark_menu",
+        {
+          x: rect.left,
+          y: rect.bottom + 3,
+          folder,
+        },
+      );
+      if (selection?.url) {
+        handleOpenSavedUrl(selection.url, Boolean(selection.openInNewTab));
+      }
+    } catch {
+      openDrawerTab("bookmarks");
+    } finally {
+      setActiveBarFolderId((prev) => (prev === folder.id ? null : prev));
+    }
+  }, [handleOpenSavedUrl, openDrawerTab]);
 
   const isTreeFolderExpanded = useCallback((node: BookmarkTreeNode, depth: number): boolean => {
     if (bookmarkQuery.trim()) return true;
@@ -921,13 +930,6 @@ export function EmbeddedBrowserView({
     </>
   );
 
-  const openDrawerTab = useCallback((tab: BrowserDrawerTab) => {
-    if (tab !== "groups") {
-      setLastLibraryTab(tab);
-    }
-    setDrawerTab(tab);
-  }, []);
-
   const mainHeaderPortal = mode === "main" && headerSlot
     ? createPortal(
       <div className="eb-header-strip" data-tauri-drag-region>
@@ -1088,7 +1090,6 @@ export function EmbeddedBrowserView({
             onFocus={(e) => {
               addressFocusedRef.current = true;
               setOmniboxFocused(true);
-              setOpenBarFolderId(null);
               e.currentTarget.select();
             }}
             onCompositionStart={omniboxIme.onCompositionStart}
@@ -1157,36 +1158,28 @@ export function EmbeddedBrowserView({
         )}
       </div>
 
-      {/* Slim Hierarchical Bookmarks Bar (Main Mode, zero WKWebView overlap) */}
+      {/* Slim Hierarchical Bookmarks Bar (native macOS cascading NSMenu for folders) */}
       {showBookmarksBar && (
         <div className="eb-bookmarks-bar" role="navigation" aria-label="书签栏">
           <div className="eb-bookmarks-bar-scroll">
             {bookmarksBarEntries.map((entry) => {
               if (entry.kind === "folder") {
-                const isFolderOpen = Boolean(
-                  openBarFolderNode
-                  && (openBarFolderNode.id === entry.id || openBarFolderNode.id.startsWith(`${entry.id}/`)),
-                );
+                const isFolderOpen = activeBarFolderId === entry.id;
                 return (
                   <button
                     key={entry.id}
                     type="button"
                     className="eb-bm-bar-item eb-bm-bar-folder"
                     data-active={isFolderOpen ? "true" : undefined}
-                    title={`${entry.name}（${entry.node.totalCount} 项）`}
-                    onClick={() => {
-                      setOpenBarFolderId((prev) => (
-                        prev === entry.id || prev?.startsWith(`${entry.id}/`) ? null : entry.id
-                      ));
+                    title={`${entry.name}（${entry.node.totalCount} 项）\n点击展开多级菜单 · ⌘ 点击菜单项新页签打开`}
+                    onClick={(e) => {
+                      void handleOpenBookmarkBarFolderMenu(entry.node, e.currentTarget);
                     }}
                   >
-                    <svg className="eb-bm-bar-folder-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg className="eb-bm-bar-folder-icon" width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M2.25 4.5a1.25 1.25 0 0 1 1.25-1.25h2.6l1.35 1.5h5.05a1.25 1.25 0 0 1 1.25 1.25v5.5a1.25 1.25 0 0 1-1.25 1.25h-9A1.25 1.25 0 0 1 2.25 11.5v-7Z" />
                     </svg>
                     <span className="eb-bm-bar-label">{entry.name}</span>
-                    <svg className="eb-bm-bar-chevron" data-open={isFolderOpen ? "true" : undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3 4.5 6 7.5l3-3" />
-                    </svg>
                   </button>
                 );
               }
@@ -1211,90 +1204,10 @@ export function EmbeddedBrowserView({
             type="button"
             className="eb-bm-bar-more"
             title="在侧边栏查看全部书签"
-            onClick={() => {
-              setOpenBarFolderId(null);
-              openDrawerTab("bookmarks");
-            }}
+            onClick={() => openDrawerTab("bookmarks")}
           >
             全部 ({library.bookmarks.length})
           </button>
-        </div>
-      )}
-
-      {/* In-Flow Bookmark Bar Folder Panel (supports arbitrary nested folders, zero WKWebView overlap!) */}
-      {openBarFolderNode && (
-        <div className="eb-bm-folder-panel" role="region" aria-label={`书签文件夹 ${openBarFolderNode.name}`}>
-          <div className="eb-bm-folder-panel-head">
-            <div className="eb-bm-folder-crumbs">
-              {openBarFolderNode.path.slice(1).map((segment, idx, arr) => {
-                const segPath = openBarFolderNode.path.slice(0, idx + 2);
-                const segId = `${openBarFolderNode.bucket}::${segPath.join("/")}`;
-                const isLast = idx === arr.length - 1;
-                return (
-                  <span key={segId} className="eb-bm-folder-crumb-wrap">
-                    {idx > 0 && <span className="eb-bm-folder-crumb-sep" aria-hidden="true">/</span>}
-                    <button
-                      type="button"
-                      className="eb-bm-folder-crumb"
-                      data-current={isLast ? "true" : undefined}
-                      disabled={isLast}
-                      onClick={() => setOpenBarFolderId(segId)}
-                    >
-                      {segment}
-                    </button>
-                  </span>
-                );
-              })}
-              <span className="eb-bm-folder-panel-count">{openBarFolderNode.totalCount} 项</span>
-            </div>
-            <button
-              type="button"
-              className="eb-icon-btn"
-              aria-label="关闭文件夹面板"
-              onClick={() => setOpenBarFolderId(null)}
-            >
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                <path d="M3 3 9 9M9 3 3 9" />
-              </svg>
-            </button>
-          </div>
-          <div className="eb-bm-folder-panel-grid">
-            {openBarFolderNode.folders.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                className="eb-bm-folder-entry eb-bm-folder-entry-dir"
-                title={`进入文件夹 ${sub.name}（${sub.totalCount} 项）`}
-                onClick={() => setOpenBarFolderId(sub.id)}
-              >
-                <svg className="eb-bm-bar-folder-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M2.25 4.5a1.25 1.25 0 0 1 1.25-1.25h2.6l1.35 1.5h5.05a1.25 1.25 0 0 1 1.25 1.25v5.5a1.25 1.25 0 0 1-1.25 1.25h-9A1.25 1.25 0 0 1 2.25 11.5v-7Z" />
-                </svg>
-                <span className="eb-bm-folder-entry-label">{sub.name}</span>
-                <span className="eb-bm-folder-entry-count">{sub.totalCount}</span>
-                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4.5 2.5 8 6l-3.5 3.5" />
-                </svg>
-              </button>
-            ))}
-            {openBarFolderNode.bookmarks.map((bm) => (
-              <button
-                key={bm.id}
-                type="button"
-                className="eb-bm-folder-entry"
-                title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新建页签`}
-                onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
-              >
-                <span
-                  className="eb-bm-bar-dot"
-                  data-color={String(hashBrowserColorIndex(displayBrowserHost(bm.url) || bm.title))}
-                  aria-hidden="true"
-                />
-                <span className="eb-bm-folder-entry-label">{bm.title}</span>
-                <span className="eb-bm-folder-entry-host">{displayBrowserHost(bm.url)}</span>
-              </button>
-            ))}
-          </div>
         </div>
       )}
 
