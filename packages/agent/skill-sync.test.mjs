@@ -268,6 +268,7 @@ test("SkillStore ships only Keyline built-in skills by default and preserves pre
     "keyline-micro-tools",
     "keyline-partner-admin",
     "keyline-connectors",
+    "keyline-browser",
     "keyline-ui-cards",
   ];
   assert.equal(list.length, expectedBuiltins.length, "fresh install should not auto-seed third-party curated skills");

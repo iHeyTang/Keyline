@@ -1,0 +1,26 @@
+---
+name: keyline-browser
+description: 使用 Keyline 内置受控浏览器完成网页访问、JS 渲染信息查询、多步表单交互，以及登录、验证码、支付与高风险提交时的人工接管闭环。
+metadata:
+  display-name: 内置浏览器与接管
+---
+
+# Keyline 内置浏览器与人工接管规范
+
+当任务需要访问登录态网页、操作 JS 渲染后台、填写表单、多步点击交互或视觉核验页面时，使用 Keyline 原生内置浏览器 MCP 工具，严禁退回系统桌面操控（Computer Use、模拟鼠标键盘点击外部 Chrome/Safari、`open` 或 `osascript`）或用脚本试图绕过认证与反爬检查。
+
+## 1. 多步交互节奏（DOM 优先）
+
+1. **Snapshot 优先，按需截图**：每次打开、跳转或点击引起页面变化后，先调用 `browser_snapshot` 获取轻量的结构化元素树与最新 `ref` 引用，再执行 `browser_click` / `browser_type` / `browser_scroll`。仅在需要确认视觉排版、图表或向用户交付凭证时调用 `browser_screenshot`，避免每步都截图污染上下文。
+2. **明确页签隔离**：每个任务与伙伴默认持有独立页签。需要对照多页面时，通过 `browser_open(..., newTab: true)` 开新页签并显式传入 `tabId` 或 `browser_switch_tab` 切换，避免互相覆盖；任务收尾时关闭不再需要的临时页签。
+3. **以页面回执为准**：表单提交或状态变更后，必须通过再次 `browser_snapshot` 核对目标结果文字/状态，再向用户汇报完成。
+
+## 2. 人工接管红线（强制交由用户）
+
+凡遇到以下任一场景，**必须立即调用 `browser_request_takeover`** 将当前页签交由用户在 Keyline 内置浏览器中手动操作，切勿猜测账号密码、等待倒计时或尝试绕过：
+- 扫码登录、账号密码登录、SSO 跳转、二次验证（2FA / 短信 / 邮箱验证码）
+- 人机验证（CAPTCHA / 滑块 / 点选 / Cloudflare Turnstile）
+- 支付、下单付款、资金划转、订阅扣费
+- 不可逆的高风险最终提交（如正式发布、批量删除、对外发送或授权确认）
+
+调用 `browser_request_takeover` 时，在 `summary` 中用 1～2 句话明确告诉用户需要完成什么动作；**用户点击「已完成，交还伙伴继续」后，第一步必须先调用 `browser_snapshot` 确认最新登录态与页面内容**，再继续后续操作。
