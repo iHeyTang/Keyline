@@ -134,6 +134,30 @@ export interface BookmarkFolderGroup {
   items: BrowserBookmarkItem[];
 }
 
+export interface BookmarkTreeNode {
+  id: string;
+  name: string;
+  path: string[];
+  bucket: BrowserBookmarkBucket;
+  folders: BookmarkTreeNode[];
+  bookmarks: BrowserBookmarkItem[];
+  totalCount: number;
+}
+
+export type BookmarkBarEntry =
+  | {
+      kind: "bookmark";
+      id: string;
+      bookmark: BrowserBookmarkItem;
+    }
+  | {
+      kind: "folder";
+      id: string;
+      name: string;
+      path: string[];
+      node: BookmarkTreeNode;
+    };
+
 export const QUICK_SITES_STORAGE_KEY = "keyline.embeddedBrowser.quickSites.v1";
 export const BOOKMARKS_STORAGE_KEY = "keyline.embeddedBrowser.bookmarks.v1";
 export const HISTORY_STORAGE_KEY = "keyline.embeddedBrowser.history.v1";
@@ -866,6 +890,198 @@ export function groupBookmarksByFolder(
     if (depthDiff !== 0) return depthDiff;
     return a.label.localeCompare(b.label, "zh-CN");
   });
+}
+
+function defaultBucketName(bucket: BrowserBookmarkBucket): string {
+  switch (bucket) {
+    case "bookmark_bar":
+      return "书签栏";
+    case "synced":
+      return "移动书签";
+    case "keyline":
+      return "Keyline 收藏";
+    default:
+      return "其他书签";
+  }
+}
+
+function normalizedBookmarkPath(item: BrowserBookmarkItem): string[] {
+  const clean = item.folderPath.map((s) => s.trim()).filter(Boolean);
+  if (clean.length > 0) return clean;
+  return [defaultBucketName(item.bucket)];
+}
+
+function finalizeTreeCounts(node: BookmarkTreeNode): number {
+  let total = node.bookmarks.length;
+  for (const child of node.folders) {
+    total += finalizeTreeCounts(child);
+  }
+  node.totalCount = total;
+  return total;
+}
+
+export function buildBookmarkTree(
+  bookmarks: readonly BrowserBookmarkItem[],
+  query = "",
+): BookmarkTreeNode[] {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const roots = new Map<string, BookmarkTreeNode>();
+
+  for (const item of bookmarks) {
+    const path = normalizedBookmarkPath(item);
+    if (tokens.length > 0) {
+      const hay = `${item.title} ${item.url} ${path.join(" ")}`.toLowerCase();
+      if (!tokens.every((t) => hay.includes(t))) {
+        continue;
+      }
+    }
+
+    const rootName = path[0]!;
+    const rootKey = `${item.bucket}::${rootName}`;
+    let current = roots.get(rootKey);
+    if (!current) {
+      current = {
+        id: rootKey,
+        name: rootName,
+        path: [rootName],
+        bucket: item.bucket,
+        folders: [],
+        bookmarks: [],
+        totalCount: 0,
+      };
+      roots.set(rootKey, current);
+    }
+
+    for (let depth = 1; depth < path.length; depth += 1) {
+      const seg = path[depth]!;
+      let child = current.folders.find((f) => f.name === seg);
+      if (!child) {
+        const nextPath = path.slice(0, depth + 1);
+        child = {
+          id: `${item.bucket}::${nextPath.join("/")}`,
+          name: seg,
+          path: nextPath,
+          bucket: item.bucket,
+          folders: [],
+          bookmarks: [],
+          totalCount: 0,
+        };
+        current.folders.push(child);
+      }
+      current = child;
+    }
+
+    current.bookmarks.push(item);
+  }
+
+  const bucketRank: Record<BrowserBookmarkBucket, number> = {
+    bookmark_bar: 0,
+    keyline: 1,
+    other: 2,
+    synced: 3,
+  };
+
+  const result = Array.from(roots.values()).sort((a, b) => {
+    const rankDiff = bucketRank[a.bucket] - bucketRank[b.bucket];
+    if (rankDiff !== 0) return rankDiff;
+    return a.name.localeCompare(b.name, "zh-CN");
+  });
+
+  for (const root of result) {
+    finalizeTreeCounts(root);
+  }
+
+  return result;
+}
+
+export function buildBookmarkBarEntries(
+  bookmarks: readonly BrowserBookmarkItem[],
+): BookmarkBarEntry[] {
+  const barBookmarks = bookmarks.filter((b) => b.bucket === "bookmark_bar");
+  const source = barBookmarks.length > 0 ? barBookmarks : bookmarks;
+  if (source.length === 0) return [];
+
+  const entries: BookmarkBarEntry[] = [];
+  const folderNodes = new Map<string, BookmarkTreeNode>();
+
+  for (const item of source) {
+    const path = normalizedBookmarkPath(item);
+    if (path.length <= 1) {
+      entries.push({
+        kind: "bookmark",
+        id: item.id,
+        bookmark: item,
+      });
+      continue;
+    }
+
+    const topFolderName = path[1]!;
+    const topFolderKey = `${item.bucket}::${path[0]}/${topFolderName}`;
+    let topNode = folderNodes.get(topFolderKey);
+    if (!topNode) {
+      topNode = {
+        id: topFolderKey,
+        name: topFolderName,
+        path: [path[0]!, topFolderName],
+        bucket: item.bucket,
+        folders: [],
+        bookmarks: [],
+        totalCount: 0,
+      };
+      folderNodes.set(topFolderKey, topNode);
+      entries.push({
+        kind: "folder",
+        id: topFolderKey,
+        name: topFolderName,
+        path: topNode.path,
+        node: topNode,
+      });
+    }
+
+    let current = topNode;
+    for (let depth = 2; depth < path.length; depth += 1) {
+      const seg = path[depth]!;
+      let child = current.folders.find((f) => f.name === seg);
+      if (!child) {
+        const nextPath = path.slice(0, depth + 1);
+        child = {
+          id: `${item.bucket}::${nextPath.join("/")}`,
+          name: seg,
+          path: nextPath,
+          bucket: item.bucket,
+          folders: [],
+          bookmarks: [],
+          totalCount: 0,
+        };
+        current.folders.push(child);
+      }
+      current = child;
+    }
+    current.bookmarks.push(item);
+  }
+
+  for (const node of folderNodes.values()) {
+    finalizeTreeCounts(node);
+  }
+
+  return entries;
+}
+
+export function findBookmarkFolderNode(
+  roots: readonly BookmarkTreeNode[],
+  id: string,
+): BookmarkTreeNode | null {
+  for (const node of roots) {
+    if (node.id === id) return node;
+    const found = findBookmarkFolderNode(node.folders, id);
+    if (found) return found;
+  }
+  return null;
 }
 
 function scoreMatch(tokens: string[], title: string, url: string, host: string): number {

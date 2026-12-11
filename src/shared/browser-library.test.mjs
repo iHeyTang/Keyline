@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildBookmarkBarEntries,
+  buildBookmarkTree,
   DEFAULT_QUICK_SITES,
   groupBookmarksByFolder,
   isUrlBookmarked,
@@ -158,4 +160,46 @@ test("groupBookmarksByFolder orders bookmark bar first and supports search filte
   const filtered = groupBookmarksByFolder(items, "工作 feishu");
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].items[0].title, "Work Doc");
+});
+
+test("buildBookmarkBarEntries preserves top-level order and folds nested bookmarks into folder entries", () => {
+  const items = [
+    { id: "1", title: "iHeyTang", url: "https://iheytang.com/", bucket: "bookmark_bar", folderPath: ["书签栏"], addedAt: 1, source: "chrome" },
+    { id: "2", title: "Apollo配置中心", url: "https://apollo.internal/", bucket: "bookmark_bar", folderPath: ["书签栏", "研发", "运维"], addedAt: 2, source: "chrome" },
+    { id: "3", title: "Superun", url: "https://superun.ai/", bucket: "bookmark_bar", folderPath: ["书签栏", "研发"], addedAt: 3, source: "chrome" },
+    { id: "4", title: "GitLab", url: "https://gitlab.com/", bucket: "bookmark_bar", folderPath: ["书签栏"], addedAt: 4, source: "chrome" },
+  ];
+
+  const entries = buildBookmarkBarEntries(items);
+  assert.equal(entries.length, 3);
+  assert.equal(entries[0].kind, "bookmark");
+  assert.equal(entries[0].bookmark.title, "iHeyTang");
+  assert.equal(entries[1].kind, "folder");
+  assert.equal(entries[1].name, "研发");
+  assert.equal(entries[1].node.totalCount, 2);
+  assert.equal(entries[1].node.bookmarks.length, 1);
+  assert.equal(entries[1].node.folders.length, 1);
+  assert.equal(entries[1].node.folders[0].name, "运维");
+  assert.equal(entries[2].kind, "bookmark");
+  assert.equal(entries[2].bookmark.title, "GitLab");
+});
+
+test("buildBookmarkTree constructs recursive nested folders and filters cleanly", () => {
+  const items = [
+    { id: "1", title: "Apollo", url: "https://apollo.internal/", bucket: "bookmark_bar", folderPath: ["书签栏", "研发", "运维"], addedAt: 1, source: "chrome" },
+    { id: "2", title: "Docs", url: "https://docs.internal/", bucket: "bookmark_bar", folderPath: ["书签栏", "研发"], addedAt: 2, source: "chrome" },
+    { id: "3", title: "Other", url: "https://example.org/", bucket: "other", folderPath: ["其他书签"], addedAt: 3, source: "chrome" },
+  ];
+
+  const roots = buildBookmarkTree(items);
+  assert.equal(roots.length, 2);
+  assert.equal(roots[0].name, "书签栏");
+  assert.equal(roots[0].totalCount, 2);
+  assert.equal(roots[0].folders[0].name, "研发");
+  assert.equal(roots[0].folders[0].folders[0].name, "运维");
+  assert.equal(roots[0].folders[0].folders[0].bookmarks[0].title, "Apollo");
+
+  const searched = buildBookmarkTree(items, "apollo");
+  assert.equal(searched.length, 1);
+  assert.equal(searched[0].totalCount, 1);
 });
