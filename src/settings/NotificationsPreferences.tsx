@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS,
@@ -7,6 +8,7 @@ import {
   type RemoteApprovalSettingsSnapshot,
 } from "../../packages/agent/connectors/types.ts";
 import { Button } from "../../packages/ui/index.js";
+import type { DesktopPetSettingsRecord } from "../panels/mofli-partner";
 import {
   formatNotificationTestReport,
   type NativeNotificationDeliveryReport,
@@ -76,6 +78,13 @@ function formatNotificationPermissionStatus(
 export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: () => void }) {
   const caps = usePlatformCapabilities();
   const [enabled, setEnabled] = useState(true);
+  const [petVisible, setPetVisible] = useState(false);
+  const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
+    name: "Keyline",
+    showOnStartup: false,
+    bubbleNotifications: true,
+    mofli: undefined,
+  });
   const [permStatus, setPermStatus] = useState<SystemPermissionStatus | null>(null);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState("");
@@ -153,13 +162,40 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
         if (mountedRef.current && prefs && typeof prefs.enabled === "boolean") setEnabled(prefs.enabled);
       })
       .catch(() => {});
+    void invoke<boolean>("desktop_pet_is_visible")
+      .then((v) => {
+        if (mountedRef.current) setPetVisible(Boolean(v));
+      })
+      .catch(() => {});
+    void invoke<DesktopPetSettingsRecord>("desktop_pet_settings")
+      .then((loaded) => {
+        if (mountedRef.current && loaded) setPetSettings(loaded);
+      })
+      .catch(() => {});
+
+    const unlisteners: (() => void)[] = [];
+    void Promise.all([
+      listen<{ visible: boolean }>("desktop-pet-state", (event) => {
+        if (mountedRef.current) setPetVisible(Boolean(event.payload?.visible));
+      }),
+      listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
+        if (mountedRef.current && event.payload) setPetSettings(event.payload);
+      }),
+    ]).then((list) => {
+      if (mountedRef.current) unlisteners.push(...list);
+      else list.forEach((fn) => fn());
+    });
+
     return () => {
       mountedRef.current = false;
       window.removeEventListener("focus", handleFocus);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       if (remoteNoticeTimerRef.current !== null) window.clearTimeout(remoteNoticeTimerRef.current);
+      unlisteners.forEach((fn) => fn());
     };
   }, [refreshPerm]);
+
+  const petBubbleEnabled = petSettings.bubbleNotifications !== false;
 
   const permDenied = permStatus === "denied";
   const permStatusMeta = formatNotificationPermissionStatus(permStatus);
@@ -274,25 +310,68 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
       <SettingsHeading
         id="notifications-settings-heading"
         title="通知与提醒"
-        description="管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。"
+        description="管理桌宠气泡提醒与系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。"
       />
 
       <SettingsGroup
-        title="系统横幅通知"
+        title="桌面与系统提醒"
         actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
       >
+        <SettingsRow
+          label="桌宠优先弹出提醒气泡"
+          htmlFor="settings-pet-bubble-notifications"
+          tooltip="桌宠显示时优先在桌宠旁展开轻气泡提醒，不重复刷系统横幅；桌宠隐藏或关闭此项时自动回退系统通知。"
+        >
+          <div className="settings-inline-controls">
+            <span
+              className="context-settings-status"
+              data-active={petVisible && petBubbleEnabled ? "true" : undefined}
+            >
+              {petBubbleEnabled
+                ? (petVisible ? "桌宠显示中 · 优先走气泡" : "桌宠隐藏 · 回退系统横幅")
+                : "已关闭"}
+            </span>
+            <SettingsSwitch
+              id="settings-pet-bubble-notifications"
+              checked={petBubbleEnabled}
+              aria-label="桌宠优先弹出提醒气泡"
+              onChange={(event) => {
+                const nextVal = event.target.checked;
+                const nextSettings: DesktopPetSettingsRecord = {
+                  ...petSettings,
+                  bubbleNotifications: nextVal,
+                };
+                setPetSettings(nextSettings);
+                setError("");
+                void invoke<DesktopPetSettingsRecord>("desktop_pet_save_settings", {
+                  settings: {
+                    name: nextSettings.name?.trim() || "Keyline",
+                    showOnStartup: Boolean(nextSettings.showOnStartup),
+                    bubbleNotifications: nextVal,
+                    ...(nextSettings.mofli ? { mofli: nextSettings.mofli } : {}),
+                  },
+                })
+                  .then((saved) => {
+                    if (mountedRef.current && saved) setPetSettings(saved);
+                    showNotice(nextVal ? "已开启桌宠气泡" : "已改为系统通知", 1800);
+                  })
+                  .catch((failure) => setError(typeof failure === "string" ? failure : "保存桌宠气泡设置失败。"));
+              }}
+            />
+          </div>
+        </SettingsRow>
         {caps.nativeNotifications ? (
           <>
             <SettingsRow
               label="开启系统通知提醒"
               htmlFor="settings-notifications-enabled"
-              tooltip="任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台弹出系统横幅并支持点击直达。"
+              tooltip="桌宠隐藏或关闭桌宠气泡时，通过系统横幅弹出提醒并支持点击直达；开启桌宠气泡且桌宠可见时，测试通知也会直接从桌宠弹出。"
             >
               <div className="settings-inline-controls">
                 <Button
                   variant="capsule"
                   size="small"
-                  disabled={!enabled || testing}
+                  disabled={(!enabled && !(petVisible && petBubbleEnabled)) || testing}
                   onClick={() => {
                     setTesting(true);
                     setError("");

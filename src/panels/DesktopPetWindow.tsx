@@ -25,6 +25,15 @@ import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
+import {
+  dismissPetBubble,
+  enqueuePetBubble,
+  pruneResolvedApprovalBubbles,
+  resolveApprovalDisplayOptions,
+  resolvePetBubbleActionHint,
+  resolvePetBubbleAutoDismissMs,
+  type DesktopPetNotificationPayload,
+} from "./desktop-pet-bubble";
 import "./desktop-pet.css";
 
 interface GlobalPetBundle {
@@ -73,9 +82,11 @@ interface DroppedFeedState {
 }
 
 const IDLE_SIZE = { width: 108, height: 126 };
+const BUBBLE_SIZE = { width: 320, height: 248 };
+const BUBBLE_ACTION_SIZE = { width: 332, height: 292 };
 const EXPANDED_SIZE = { width: 372, height: 468 };
 
-type PetWindowMode = "idle" | "expanded";
+type PetWindowMode = "idle" | "bubble" | "expanded";
 
 interface PetResizeLayout {
   alignX: "left" | "center" | "right";
@@ -135,11 +146,14 @@ export function DesktopPetWindow() {
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: false,
+    bubbleNotifications: true,
     mofli: undefined,
   });
   const [bundle, setBundle] = useState<GlobalPetBundle | null>(null);
   const [liveRunsMap, setLiveRunsMap] = useState<Record<string, TrackedLiveRun>>({});
   const [recentCompletions, setRecentCompletions] = useState<RecentCompletion[]>([]);
+  const [bubbleQueue, setBubbleQueue] = useState<DesktopPetNotificationPayload[]>([]);
+  const [bubbleHovered, setBubbleHovered] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [petLayout, setPetLayout] = useState<PetResizeLayout>({ alignX: "center", alignY: "bottom" });
   const [taskInput, setTaskInput] = useState("");
@@ -161,8 +175,15 @@ export function DesktopPetWindow() {
   const prevActiveMattersRef = useRef<Map<string, string>>(new Map());
   const seenRunningIdsRef = useRef<Set<string>>(new Set());
   const notifiedRunIdsRef = useRef<Set<string>>(new Set());
+  const seenApprovalIdsRef = useRef<Set<string>>(new Set());
+  const approvalsHydratedRef = useRef(false);
   const agentsByIdRef = useRef<Map<string, AgentProfile>>(new Map());
   const mattersByIdRef = useRef<Map<string, MatterSummary>>(new Map());
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const bubbleEnabledRef = useRef(petSettings.bubbleNotifications !== false);
+  bubbleEnabledRef.current = petSettings.bubbleNotifications !== false;
+  const bubbleRemainingMsRef = useRef<{ id: string; remainingMs: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const taskInputRef = useRef(taskInput);
   taskInputRef.current = taskInput;
@@ -410,6 +431,14 @@ export function DesktopPetWindow() {
             target,
             at: Date.now(),
           });
+          if (!taskId) {
+            void invoke("desktop_notify", {
+              id: `chat-reply:${run.id}`,
+              title,
+              body: excerpt || "点击查看伙伴回复",
+              target,
+            }).catch(() => {});
+          }
         }
       } else if (run.status === "failed") {
         triggerFailureAlert(5600);
@@ -418,6 +447,31 @@ export function DesktopPetWindow() {
 
     scheduleBundleSync(shouldRefreshImmediate);
   }, [pushRecentCompletion, scheduleBundleSync, triggerCelebration, triggerFailureAlert]);
+
+  const showTransientNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => {
+      setStatusNotice((curr) => (curr === msg ? "" : curr));
+    }, 2600);
+  }, []);
+
+  const handleIncomingPetNotification = useCallback((payload: DesktopPetNotificationPayload) => {
+    if (!payload || !payload.id || !payload.title) return;
+    if (payload.tone === "ready") {
+      triggerCelebration(5200);
+    } else if (payload.tone === "error") {
+      triggerFailureAlert(5600);
+    }
+    scheduleBundleSync(true);
+    if (expandedRef.current) {
+      showTransientNotice(
+        payload.subtitle ? `${payload.title} · ${payload.subtitle}` : payload.title,
+      );
+      return;
+    }
+    if (!bubbleEnabledRef.current) return;
+    setBubbleQueue((prev) => enqueuePetBubble(prev, payload));
+  }, [scheduleBundleSync, showTransientNotice, triggerCelebration, triggerFailureAlert]);
 
   // Load independent app-level desktop pet settings + listen for live updates & global agent events
   useEffect(() => {
@@ -428,7 +482,14 @@ export function DesktopPetWindow() {
     const unlisteners: (() => void)[] = [];
     void Promise.all([
       listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
-        if (mounted && event.payload) setPetSettings(event.payload);
+        if (!mounted || !event.payload) return;
+        setPetSettings(event.payload);
+        if (event.payload.bubbleNotifications === false) {
+          setBubbleQueue([]);
+        }
+      }),
+      listen<DesktopPetNotificationPayload>("desktop-pet-notify", (event) => {
+        if (mounted && event.payload) handleIncomingPetNotification(event.payload);
       }),
       listen<Snapshot>("agent-event", (event) => {
         if (mounted && event.payload) handleAgentSnapshot(event.payload);
@@ -437,6 +498,8 @@ export function DesktopPetWindow() {
         if (mounted && event.payload?.visible) {
           void loadPetSettings();
           void loadBundle();
+        } else if (mounted && event.payload && !event.payload.visible) {
+          setBubbleQueue([]);
         }
       }),
     ]).then((list) => {
@@ -453,18 +516,24 @@ export function DesktopPetWindow() {
       window.clearInterval(timer);
       unlisteners.forEach((fn) => fn());
     };
-  }, [handleAgentSnapshot, loadBundle, loadPetSettings]);
+  }, [handleAgentSnapshot, handleIncomingPetNotification, loadBundle, loadPetSettings]);
+
+  const activeBubble = !expanded && bubbleQueue.length > 0 ? bubbleQueue[0]! : null;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && expanded) {
+      if (e.key !== "Escape") return;
+      if (expanded) {
         e.preventDefault();
         setExpanded(false);
+      } else if (activeBubble) {
+        e.preventDefault();
+        setBubbleQueue((prev) => dismissPetBubble(prev, activeBubble.id));
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded]);
+  }, [activeBubble, expanded]);
 
   const petMofli = useMemo(
     () => resolveDesktopPetMofli(petSettings.mofli),
@@ -680,19 +749,12 @@ export function DesktopPetWindow() {
     };
   }, []);
 
-  const showTransientNotice = useCallback((msg: string) => {
-    setStatusNotice(msg);
-    window.setTimeout(() => {
-      setStatusNotice((curr) => (curr === msg ? "" : curr));
-    }, 2600);
-  }, []);
-
   const handleResolveApprovalInline = useCallback(async (
     approval: ApprovalRequest,
     status: "approved" | "rejected",
     chosenOptionId?: string,
-  ) => {
-    if (resolvingApprovalId) return;
+  ): Promise<boolean> => {
+    if (resolvingApprovalId) return false;
     setResolvingApprovalId(approval.id);
     setDispatchError("");
     try {
@@ -702,6 +764,7 @@ export function DesktopPetWindow() {
         ...(chosenOptionId ? { chosenOptionId } : {}),
       });
       await loadBundle();
+      setBubbleQueue((prev) => prev.filter((item) => item.approvalId !== approval.id));
       if (status === "approved") {
         triggerCelebration(3000);
         showTransientNotice(
@@ -712,9 +775,11 @@ export function DesktopPetWindow() {
       } else {
         showTransientNotice(`已拒绝：${approval.title.slice(0, 20)}`);
       }
+      return true;
     } catch (failure) {
       setDispatchError(typeof failure === "string" ? failure : "处理审批失败，请前往收件箱操作。");
       triggerFailureAlert(3800);
+      return false;
     } finally {
       setResolvingApprovalId(null);
     }
@@ -880,12 +945,106 @@ export function DesktopPetWindow() {
           ? "刚刚完成"
           : "待命中";
 
-  const petWindowMode: PetWindowMode = expanded ? "expanded" : "idle";
+  // Notify newly arrived approvals even when main Command Center is closed (deduped in Rust),
+  // and auto-prune any approval bubble once that approval is resolved elsewhere.
+  useEffect(() => {
+    const seen = seenApprovalIdsRef.current;
+    const liveIds = new Set(pendingApprovals.map((ap) => ap.id));
+    if (approvalsHydratedRef.current) {
+      for (const ap of pendingApprovals) {
+        if (seen.has(ap.id)) continue;
+        const agent = agentsById.get(ap.agentId);
+        const engineLabel = typeof ap.detail?.engine === "string" && ap.detail.engine.trim()
+          ? ap.detail.engine.trim()
+          : (typeof ap.detail?.runtimeName === "string" ? ap.detail.runtimeName : "");
+        void invoke("desktop_notify", {
+          id: `live-approval:${ap.id}`,
+          title: "需要审批确认",
+          subtitle: [agent?.name, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
+          body: ap.title,
+          target: { section: "inbox" },
+        }).catch(() => {});
+      }
+    }
+    for (const ap of pendingApprovals) {
+      seen.add(ap.id);
+    }
+    if (bundle) {
+      approvalsHydratedRef.current = true;
+      setBubbleQueue((prev) => pruneResolvedApprovalBubbles(prev, liveIds, seen));
+    }
+  }, [agentsById, bundle, pendingApprovals]);
 
-  // Keep the compact desktop pet permanently docked tight at IDLE_SIZE; expand only when user opens Mini Hub
+  // Clear pending bubbles once user expands the full Mini Hub
+  useEffect(() => {
+    if (expanded) {
+      setBubbleQueue([]);
+      setBubbleHovered(false);
+    }
+  }, [expanded]);
+
+  useEffect(() => {
+    if (bubbleQueue.length === 0) {
+      setBubbleHovered(false);
+    }
+  }, [bubbleQueue.length]);
+
+  const activeBubbleApproval = useMemo(() => {
+    if (!activeBubble || activeBubble.kind !== "approval" || !activeBubble.approvalId) return null;
+    return pendingApprovals.find((ap) => ap.id === activeBubble.approvalId) ?? null;
+  }, [activeBubble, pendingApprovals]);
+
+  const activeBubbleAutoDismissMs = useMemo(
+    () => (activeBubble ? resolvePetBubbleAutoDismissMs(activeBubble) : null),
+    [activeBubble],
+  );
+
+  // Synchronized pause-on-hover auto-dismiss for non-sticky pet bubbles
+  useEffect(() => {
+    if (!activeBubble || activeBubbleAutoDismissMs === null) {
+      bubbleRemainingMsRef.current = null;
+      return;
+    }
+    if (bubbleRemainingMsRef.current?.id !== activeBubble.id) {
+      bubbleRemainingMsRef.current = {
+        id: activeBubble.id,
+        remainingMs: activeBubbleAutoDismissMs,
+      };
+    }
+    if (bubbleHovered || resolvingApprovalId !== null) return;
+    const remaining = Math.max(120, bubbleRemainingMsRef.current.remainingMs);
+    const startedAt = Date.now();
+    const activeId = activeBubble.id;
+    const timer = window.setTimeout(() => {
+      bubbleRemainingMsRef.current = null;
+      setBubbleQueue((prev) => dismissPetBubble(prev, activeId));
+    }, remaining);
+    return () => {
+      window.clearTimeout(timer);
+      if (bubbleRemainingMsRef.current?.id === activeId) {
+        bubbleRemainingMsRef.current = {
+          id: activeId,
+          remainingMs: Math.max(0, remaining - (Date.now() - startedAt)),
+        };
+      }
+    };
+  }, [activeBubble, activeBubbleAutoDismissMs, bubbleHovered, resolvingApprovalId]);
+
+  const petWindowMode: PetWindowMode = expanded
+    ? "expanded"
+    : activeBubble
+      ? "bubble"
+      : "idle";
+  const bubbleHasInlineActions = Boolean(activeBubbleApproval);
+
+  // Keep the compact desktop pet docked tight at IDLE_SIZE; expand smoothly to BUBBLE or Mini Hub
   useEffect(() => {
     let active = true;
-    const dims = petWindowMode === "expanded" ? EXPANDED_SIZE : IDLE_SIZE;
+    const dims = petWindowMode === "expanded"
+      ? EXPANDED_SIZE
+      : petWindowMode === "bubble"
+        ? (bubbleHasInlineActions ? BUBBLE_ACTION_SIZE : BUBBLE_SIZE)
+        : IDLE_SIZE;
     void invoke<PetResizeLayout>("desktop_pet_resize", {
       ...dims,
       mode: petWindowMode,
@@ -902,7 +1061,7 @@ export function DesktopPetWindow() {
     return () => {
       active = false;
     };
-  }, [petWindowMode]);
+  }, [bubbleHasInlineActions, petWindowMode]);
 
   // Combine recent completions (live chat replies + completed tasks) without duplicates
   const mergedRecentCompletions = useMemo(() => {
@@ -956,6 +1115,151 @@ export function DesktopPetWindow() {
       }}
       onDrop={handlePetDropTextOrLink}
     >
+      {/* Compact Floating Notification Bubble (Pet-First Alert Without Stealing Focus) */}
+      {!expanded && activeBubble && (() => {
+        const queuedExtra = bubbleQueue.length - 1;
+        const ap = activeBubbleApproval;
+        const busyAp = ap ? resolvingApprovalId === ap.id : false;
+        const approvalOpts: DecisionOption[] = ap ? resolveApprovalDisplayOptions(ap) : [];
+        const bodyExcerpt = cleanPlainExcerpt(activeBubble.body, 96) || activeBubble.body;
+        const openBubbleTarget = () => {
+          setBubbleQueue((prev) => dismissPetBubble(prev, activeBubble.id));
+          openWorkspace(activeBubble.target ?? undefined);
+        };
+        return (
+          <section
+            key={activeBubble.id}
+            className="dp-bubble-card"
+            data-tone={activeBubble.tone}
+            data-has-actions={ap ? "true" : undefined}
+            role={activeBubble.tone === "error" || activeBubble.tone === "warn" ? "alert" : "status"}
+            aria-label={activeBubble.title}
+            onMouseEnter={() => setBubbleHovered(true)}
+            onMouseLeave={() => setBubbleHovered(false)}
+          >
+            <div className="dp-bubble-head">
+              <span className="dp-status-dot" data-tone={activeBubble.tone} />
+              <strong className="dp-bubble-title">{activeBubble.title}</strong>
+              {queuedExtra > 0 && (
+                <span className="dp-bubble-queue-pill" title={`还有 ${queuedExtra} 条提醒`}>
+                  +{queuedExtra}
+                </span>
+              )}
+              <button
+                type="button"
+                className="dp-bubble-close"
+                aria-label="关闭提醒"
+                onClick={() => setBubbleQueue((prev) => dismissPetBubble(prev, activeBubble.id))}
+              >
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                  <path d="M3 3 9 9M9 3 3 9" />
+                </svg>
+              </button>
+            </div>
+
+            {ap ? (
+              <div className="dp-bubble-body-static">
+                {activeBubble.subtitle && (
+                  <div className="dp-bubble-subtitle">{activeBubble.subtitle}</div>
+                )}
+                <p className="dp-bubble-text">{bodyExcerpt}</p>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="dp-bubble-body-btn"
+                onClick={openBubbleTarget}
+              >
+                {activeBubble.subtitle && (
+                  <div className="dp-bubble-subtitle">{activeBubble.subtitle}</div>
+                )}
+                {bodyExcerpt && <p className="dp-bubble-text">{bodyExcerpt}</p>}
+              </button>
+            )}
+
+            {ap ? (
+              <div className="dp-bubble-actions">
+                {approvalOpts.length > 0 ? (
+                  approvalOpts.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`dp-inline-btn${opt.tone === "primary" ? " is-primary" : opt.tone === "destructive" ? " is-danger" : ""}`}
+                      disabled={busyAp}
+                      onClick={() => {
+                        void handleResolveApprovalInline(
+                          ap,
+                          opt.tone === "destructive" ? "rejected" : "approved",
+                          opt.id,
+                        );
+                      }}
+                    >
+                      {busyAp ? "处理中…" : opt.label}
+                    </button>
+                  ))
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="dp-inline-btn is-primary"
+                      disabled={busyAp}
+                      onClick={() => { void handleResolveApprovalInline(ap, "approved"); }}
+                    >
+                      {busyAp ? "处理中…" : "批准"}
+                    </button>
+                    <button
+                      type="button"
+                      className="dp-inline-btn is-danger"
+                      disabled={busyAp}
+                      onClick={() => { void handleResolveApprovalInline(ap, "rejected"); }}
+                    >
+                      拒绝
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="dp-inline-link"
+                  onClick={openBubbleTarget}
+                >
+                  详情 →
+                </button>
+              </div>
+            ) : (
+              <div className="dp-bubble-foot">
+                <button
+                  type="button"
+                  className="dp-bubble-foot-action"
+                  onClick={openBubbleTarget}
+                >
+                  {resolvePetBubbleActionHint(activeBubble)}
+                </button>
+                <button
+                  type="button"
+                  className="dp-bubble-foot-muted"
+                  onClick={() => setExpanded(true)}
+                >
+                  展开面板
+                </button>
+              </div>
+            )}
+
+            {activeBubbleAutoDismissMs !== null && (
+              <div className="dp-bubble-timer" aria-hidden="true">
+                <span
+                  key={activeBubble.id}
+                  className="dp-bubble-timer-bar"
+                  style={{
+                    animationDuration: `${activeBubbleAutoDismissMs}ms`,
+                    animationPlayState: bubbleHovered || resolvingApprovalId !== null ? "paused" : "running",
+                  }}
+                />
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* Expanded App-Level Keyline Mini Hub (Global Live Progress + Quick Dispatch) */}
       {expanded && (
         <section className="dp-mini-card" aria-label="Keyline 桌面动态与快捷任务">
@@ -1124,24 +1428,7 @@ export function DesktopPetWindow() {
                     {pendingApprovals.slice(0, 2).map((ap) => {
                       const requester = ap.agentId ? agentsById.get(ap.agentId) : undefined;
                       const busyAp = resolvingApprovalId === ap.id;
-                      const rawOpts: DecisionOption[] = Array.isArray(ap.options) && ap.options.length > 0
-                        ? ap.options
-                        : [];
-                      const isConnectorExternalSend = ap.actionKind === "external_send"
-                        && typeof ap.detail?.endpointId === "string"
-                        && Boolean(ap.detail.endpointId.trim())
-                        && typeof ap.detail?.externalChatId === "string"
-                        && Boolean(ap.detail.externalChatId.trim());
-                      const enrichedOpts: DecisionOption[] = isConnectorExternalSend
-                        && rawOpts.length > 0
-                        && !rawOpts.some((opt) => opt.id === "approve_and_auto_send")
-                        ? [
-                            ...rawOpts.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject" && opt.id !== "decline"),
-                            { id: "approve_and_auto_send", label: "批准并以后自动发送", tone: "default" },
-                            ...rawOpts.filter((opt) => opt.tone === "destructive" || opt.id === "reject" || opt.id === "decline"),
-                          ]
-                        : rawOpts;
-                      const opts: DecisionOption[] = enrichedOpts.slice(0, 3);
+                      const opts: DecisionOption[] = resolveApprovalDisplayOptions(ap);
                       return (
                         <div key={ap.id} className="dp-approval-card">
                           <div className="dp-approval-head">

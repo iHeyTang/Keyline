@@ -1,5 +1,6 @@
 export type NativeNotificationDeliveryStatus =
   | "delivered"
+  | "delivered_to_pet"
   | "banners_disabled"
   | "delivered_quietly"
   | "denied"
@@ -8,7 +9,7 @@ export type NativeNotificationDeliveryStatus =
 
 export interface NativeNotificationDeliveryReport {
   status: NativeNotificationDeliveryStatus;
-  alertStyle: "none" | "banner" | "alert" | "unknown";
+  alertStyle: "none" | "banner" | "alert" | "pet_bubble" | "unknown";
   displayMirrored: boolean;
   detail?: string | null;
 }
@@ -28,6 +29,8 @@ export function formatNotificationTestReport(
   switch (report.status) {
     case "delivered":
       return { notice: "已送达系统通知" };
+    case "delivered_to_pet":
+      return { notice: "已在桌面宠物弹出测试提醒" };
     case "banners_disabled":
       return {
         notice: "已送达通知中心",

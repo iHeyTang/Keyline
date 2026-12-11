@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{Condvar, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,121 @@ pub(crate) fn open_workspace_from_notification(
     show_agent_workspace_window(app, target)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NotificationRoute {
+    Suppressed,
+    DesktopPetBubble,
+    NativeSystem,
+}
+
+fn resolve_notification_route(
+    system_notifications_enabled: bool,
+    pet_visible: bool,
+    pet_bubble_enabled: bool,
+    workspace_focused: bool,
+    allow_when_focused: bool,
+) -> NotificationRoute {
+    if !allow_when_focused && workspace_focused {
+        return NotificationRoute::Suppressed;
+    }
+    if pet_visible && pet_bubble_enabled {
+        return NotificationRoute::DesktopPetBubble;
+    }
+    if system_notifications_enabled {
+        return NotificationRoute::NativeSystem;
+    }
+    NotificationRoute::Suppressed
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPetNotificationPayload {
+    id: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subtitle: Option<String>,
+    body: String,
+    tone: String,
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<Value>,
+    created_at: u64,
+}
+
+fn infer_pet_notification_meta(id: &str) -> (&'static str, &'static str, Option<String>) {
+    if let Some(approval_id) = id.strip_prefix("live-approval:") {
+        let trimmed = approval_id.trim();
+        let extracted = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        return ("approval", "warn", extracted);
+    }
+    if id.starts_with("matter-boss:") {
+        return ("decision", "warn", None);
+    }
+    if id.starts_with("matter-failed:") {
+        return ("task_failed", "error", None);
+    }
+    if id.starts_with("matter-done:") {
+        return ("task_done", "ready", None);
+    }
+    if id.starts_with("connector:") {
+        return ("external", "warn", None);
+    }
+    if id.starts_with("chat-reply:") {
+        return ("chat", "ready", None);
+    }
+    if id.starts_with("test:") {
+        return ("test", "info", None);
+    }
+    ("general", "info", None)
+}
+
+fn now_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+fn is_desktop_pet_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(DESKTOP_PET_WINDOW_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+fn is_workspace_focused(app: &AppHandle) -> bool {
+    app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL)
+        .map(|ws| ws.is_visible().unwrap_or(false) && ws.is_focused().unwrap_or(false))
+        .unwrap_or(false)
+}
+
+fn emit_desktop_pet_notification(
+    app: &AppHandle,
+    id: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    target: Option<Value>,
+) {
+    let (kind, tone, approval_id) = infer_pet_notification_meta(id);
+    let payload = DesktopPetNotificationPayload {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        subtitle: subtitle
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        body: body.trim().to_owned(),
+        tone: tone.to_owned(),
+        kind: kind.to_owned(),
+        approval_id,
+        target,
+        created_at: now_epoch_millis(),
+    };
+    let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-notify", payload);
+}
+
 pub(crate) fn deliver_system_notification(
     app: &AppHandle,
     id: &str,
@@ -164,17 +279,19 @@ pub(crate) fn deliver_system_notification(
     if clean_id.is_empty() || clean_title.is_empty() {
         return;
     }
-    if !load_notification_settings(app).enabled {
+    let system_enabled = load_notification_settings(app).enabled;
+    let pet_visible = is_desktop_pet_visible(app);
+    let pet_bubble_enabled = load_desktop_pet_settings(app).bubble_notifications;
+    let workspace_focused = is_workspace_focused(app);
+    let route = resolve_notification_route(
+        system_enabled,
+        pet_visible,
+        pet_bubble_enabled,
+        workspace_focused,
+        allow_when_focused,
+    );
+    if route == NotificationRoute::Suppressed {
         return;
-    }
-    if !allow_when_focused {
-        if let Some(ws) = app.get_webview_window(AGENT_WORKSPACE_WINDOW_LABEL) {
-            let visible = ws.is_visible().unwrap_or(false);
-            let focused = ws.is_focused().unwrap_or(false);
-            if visible && focused {
-                return;
-            }
-        }
     }
     let dedup = app.state::<NotificationDedup>();
     {
@@ -187,14 +304,22 @@ pub(crate) fn deliver_system_notification(
             seen.pop_front();
         }
     }
-    let target_json = target.and_then(|v| serde_json::to_string(&v).ok());
-    platform::deliver_native_notification(
-        clean_id,
-        clean_title,
-        subtitle.filter(|s| !s.trim().is_empty()),
-        body.trim(),
-        target_json.as_deref(),
-    );
+    match route {
+        NotificationRoute::DesktopPetBubble => {
+            emit_desktop_pet_notification(app, clean_id, clean_title, subtitle, body, target);
+        }
+        NotificationRoute::NativeSystem => {
+            let target_json = target.and_then(|v| serde_json::to_string(&v).ok());
+            platform::deliver_native_notification(
+                clean_id,
+                clean_title,
+                subtitle.filter(|s| !s.trim().is_empty()),
+                body.trim(),
+                target_json.as_deref(),
+            );
+        }
+        NotificationRoute::Suppressed => {}
+    }
 }
 
 #[tauri::command]
@@ -279,10 +404,26 @@ fn platform_capabilities(app: AppHandle) -> PlatformCapabilities {
 
 #[tauri::command]
 async fn desktop_notification_test(
-    _app: AppHandle,
+    app: AppHandle,
 ) -> Result<platform::NativeNotificationDeliveryReport, String> {
     let id = format!("test:{}", uuid::Uuid::new_v4());
     let target = serde_json::json!({ "section": "inbox" });
+    if is_desktop_pet_visible(&app) && load_desktop_pet_settings(&app).bubble_notifications {
+        emit_desktop_pet_notification(
+            &app,
+            &id,
+            "Keyline 桌宠提醒已就绪",
+            Some("桌宠气泡提醒"),
+            "任务交付、待拍板审批与紧急消息将优先在这里弹出，点击可直达对应界面。",
+            Some(target),
+        );
+        return Ok(platform::NativeNotificationDeliveryReport {
+            status: platform::NativeNotificationDeliveryStatus::DeliveredToPet,
+            alert_style: "pet_bubble",
+            display_mirrored: false,
+            detail: None,
+        });
+    }
     let target_json = serde_json::to_string(&target).ok();
     tauri::async_runtime::spawn_blocking(move || {
         platform::deliver_native_notification_verified(
@@ -436,6 +577,10 @@ fn default_desktop_pet_name() -> String {
     "Keyline".to_owned()
 }
 
+fn default_desktop_pet_bubble_enabled() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopPetSettings {
@@ -443,6 +588,8 @@ struct DesktopPetSettings {
     name: String,
     #[serde(default)]
     show_on_startup: bool,
+    #[serde(default = "default_desktop_pet_bubble_enabled")]
+    bubble_notifications: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mofli: Option<Value>,
 }
@@ -452,6 +599,7 @@ impl Default for DesktopPetSettings {
         Self {
             name: default_desktop_pet_name(),
             show_on_startup: false,
+            bubble_notifications: default_desktop_pet_bubble_enabled(),
             mofli: None,
         }
     }
@@ -2084,7 +2232,7 @@ fn desktop_pet_resize(
                 (area.position.x + area.size.width as i32) - (pos.x + size.width as i32);
             let top_gap = pos.y - area.position.y;
             let edge_x_thresh = (110.0 * scale).round() as i32;
-            let edge_y_thresh = (210.0 * scale).round() as i32;
+            let edge_y_thresh = ((next_h - DESKTOP_PET_COMPACT_H + 16.0).max(110.0) * scale).round() as i32;
             if right_gap <= edge_x_thresh && right_gap <= left_gap {
                 ax = "right".into();
             } else if left_gap <= edge_x_thresh {
@@ -2098,7 +2246,25 @@ fn desktop_pet_resize(
         anchor.align_y = ay.clone();
         (ax, ay)
     } else {
-        (anchor.align_x.clone(), anchor.align_y.clone())
+        let mut ax = anchor.align_x.clone();
+        let mut ay = anchor.align_y.clone();
+        if prev_mode == "bubble" && next_mode == "expanded" && ay == "bottom" {
+            if let (Some(pos), Some(size), Some(area)) = (prev_pos, prev_size, work_area) {
+                let bottom_edge = pos.y + size.height as i32;
+                let needed_h = (next_h * scale).round() as i32;
+                if bottom_edge - area.position.y < needed_h {
+                    ay = "top".into();
+                    anchor.align_y = ay.clone();
+                }
+            }
+        }
+        if ax.is_empty() {
+            ax = "center".into();
+        }
+        if ay.is_empty() {
+            ay = "bottom".into();
+        }
+        (ax, ay)
     };
 
     let next_phys_w = (next_w * scale).round() as i32;
@@ -2950,7 +3116,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_tray_visuals, should_show_workspace_on_launch};
+    use super::{
+        format_tray_visuals, infer_pet_notification_meta, resolve_notification_route,
+        should_show_workspace_on_launch, DesktopPetSettings, NotificationRoute,
+    };
 
     #[test]
     fn opens_command_center_by_default_and_respects_background_flags() {
@@ -2984,5 +3153,93 @@ mod tests {
         assert_eq!(title, " · 3");
         assert!(tooltip.contains("Keyline Dev"));
         assert!(tooltip.contains("共存避让中"));
+    }
+
+    #[test]
+    fn routes_notifications_to_pet_first_and_falls_back_to_system() {
+        // Pet visible + bubble enabled -> always prefer pet bubble, even when system notifications are off
+        assert_eq!(
+            resolve_notification_route(true, true, true, false, false),
+            NotificationRoute::DesktopPetBubble
+        );
+        assert_eq!(
+            resolve_notification_route(false, true, true, false, false),
+            NotificationRoute::DesktopPetBubble
+        );
+
+        // Focused workspace suppresses normal notifications unless allow_when_focused is set
+        assert_eq!(
+            resolve_notification_route(true, true, true, true, false),
+            NotificationRoute::Suppressed
+        );
+        assert_eq!(
+            resolve_notification_route(true, true, true, true, true),
+            NotificationRoute::DesktopPetBubble
+        );
+
+        // Pet hidden or pet bubble disabled -> fall back cleanly to system notifications
+        assert_eq!(
+            resolve_notification_route(true, false, true, false, false),
+            NotificationRoute::NativeSystem
+        );
+        assert_eq!(
+            resolve_notification_route(true, true, false, false, false),
+            NotificationRoute::NativeSystem
+        );
+
+        // Both channels unavailable/disabled -> suppressed
+        assert_eq!(
+            resolve_notification_route(false, false, true, false, false),
+            NotificationRoute::Suppressed
+        );
+        assert_eq!(
+            resolve_notification_route(false, true, false, false, false),
+            NotificationRoute::Suppressed
+        );
+    }
+
+    #[test]
+    fn infers_pet_notification_kind_tone_and_approval_id() {
+        assert_eq!(
+            infer_pet_notification_meta("live-approval:ap_123"),
+            ("approval", "warn", Some("ap_123".to_owned()))
+        );
+        assert_eq!(
+            infer_pet_notification_meta("matter-done:task_1"),
+            ("task_done", "ready", None)
+        );
+        assert_eq!(
+            infer_pet_notification_meta("matter-failed:task_1:123"),
+            ("task_failed", "error", None)
+        );
+        assert_eq!(
+            infer_pet_notification_meta("matter-boss:task_1:123"),
+            ("decision", "warn", None)
+        );
+        assert_eq!(
+            infer_pet_notification_meta("connector:evt_9"),
+            ("external", "warn", None)
+        );
+        assert_eq!(
+            infer_pet_notification_meta("chat-reply:run_9"),
+            ("chat", "ready", None)
+        );
+        assert_eq!(
+            infer_pet_notification_meta("test:abc"),
+            ("test", "info", None)
+        );
+    }
+
+    #[test]
+    fn desktop_pet_settings_defaults_bubble_notifications_to_true() {
+        let legacy: DesktopPetSettings =
+            serde_json::from_str(r#"{"name":"Mochi","showOnStartup":true}"#).unwrap();
+        assert_eq!(legacy.name, "Mochi");
+        assert!(legacy.show_on_startup);
+        assert!(legacy.bubble_notifications);
+
+        let disabled: DesktopPetSettings =
+            serde_json::from_str(r#"{"name":"Mochi","bubbleNotifications":false}"#).unwrap();
+        assert!(!disabled.bubble_notifications);
     }
 }
