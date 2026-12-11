@@ -27,6 +27,7 @@ import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-ma
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { AgentComposer } from "./AgentComposer";
+import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import { WorkspaceSidebar, type SharedArtifactItem } from "./WorkspaceSidebar";
@@ -1106,7 +1107,14 @@ export function MatterXrayView({
           {/* Initial User Prompt */}
           <article className="pp-user-msg-wrap" aria-label="任务要求">
             <div className="pp-chat-user-bubble">
-              <p className="pp-user-bubble-text">{matter.task.text}</p>
+              <UserMessageText
+                text={matter.task.text}
+                agents={agents}
+                commands={matterSlashCommands}
+                playbooks={playbooks}
+                skills={availableSkills}
+                onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+              />
             </div>
             <div className="pp-user-foot">
               {matter.task.text.trim() && (
@@ -1297,7 +1305,14 @@ export function MatterXrayView({
               return (
                 <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
                   <div className="pp-chat-user-bubble">
-                    <p className="pp-user-bubble-text">{bossText}</p>
+                    <UserMessageText
+                      text={bossText}
+                      agents={agents}
+                      commands={matterSlashCommands}
+                      playbooks={playbooks}
+                      skills={availableSkills}
+                      onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                    />
                   </div>
                   <div className="pp-user-foot">
                     {bossText.trim() && (

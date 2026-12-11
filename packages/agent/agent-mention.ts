@@ -16,8 +16,22 @@ export interface AgentPinyinKeys {
 }
 
 const CJK_CHAR_RE = /^[\u4e00-\u9fff]$/;
-const MENTION_TOKEN_RE = /(?:^|[\s(（[【,，。！？!?:：;；])@([^\s@,，。！？!?:：;；()（）[\]【】]{1,40})/gu;
+const MENTION_SINGLE_TOKEN_RE = /^([^\s@,，。！？!?:：;；()（）[\]【】]{1,40})/u;
 const TRAILING_MENTION_RE = /(?:^|[\s(（[【,，。！？!?:：;；])@([^\s@,，。！？!?:：;；()（）[\]【】]*)$/u;
+
+function isMentionLeftBoundary(text: string, atIndex: number): boolean {
+  if (atIndex <= 0) return true;
+  return !/[a-zA-Z0-9._%+\-@]/.test(text[atIndex - 1]!);
+}
+
+function isMentionRightBoundary(text: string, endIndex: number, matched: string): boolean {
+  if (endIndex >= text.length) return true;
+  const next = text[endIndex]!;
+  if (next === "/") return false;
+  if (next === "." && /[a-zA-Z0-9]/.test(text[endIndex + 1] ?? "")) return false;
+  if (/[a-zA-Z0-9_-]$/.test(matched) && /[a-zA-Z0-9_-]/.test(next)) return false;
+  return true;
+}
 
 // Standard pinyin initial boundaries for rare CJK characters outside the 6,773-char table.
 const INITIAL_BOUNDARIES: readonly [string, string][] = [
@@ -192,16 +206,60 @@ export function deriveInternalAgentSlug(name: string, takenSlugs?: ReadonlySet<s
   return `${base.slice(0, 24)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function extractMentionTokens(text: string): string[] {
+export function extractMentionTokens(
+  text: string,
+  knownAgents?: readonly MentionableAgent[],
+): string[] {
   const tokens: string[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(MENTION_TOKEN_RE)) {
-    const token = (match[1] ?? "").trim();
-    if (!token) continue;
+  const sortedNames = knownAgents && knownAgents.length > 0
+    ? [...knownAgents]
+        .filter((a) => !a.archived && a.name.trim().length > 0)
+        .map((a) => a.name.trim())
+        .sort((a, b) => b.length - a.length)
+    : [];
+
+  const pushToken = (raw: string) => {
+    const token = raw.trim();
+    if (!token) return;
     const key = token.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
       tokens.push(token);
+    }
+  };
+
+  let i = 0;
+  while (i < text.length) {
+    const atIndex = text.indexOf("@", i);
+    if (atIndex < 0) break;
+    if (!isMentionLeftBoundary(text, atIndex)) {
+      i = atIndex + 1;
+      continue;
+    }
+
+    let matchedLength = 0;
+    for (const name of sortedNames) {
+      const end = atIndex + 1 + name.length;
+      if (end > text.length) continue;
+      const slice = text.slice(atIndex + 1, end);
+      if (slice.toLowerCase() === name.toLowerCase() && isMentionRightBoundary(text, end, slice)) {
+        pushToken(slice);
+        matchedLength = name.length;
+        break;
+      }
+    }
+    if (matchedLength > 0) {
+      i = atIndex + 1 + matchedLength;
+      continue;
+    }
+
+    const singleMatch = text.slice(atIndex + 1).match(MENTION_SINGLE_TOKEN_RE);
+    if (singleMatch?.[1]) {
+      pushToken(singleMatch[1]);
+      i = atIndex + 1 + singleMatch[1].length;
+    } else {
+      i = atIndex + 1;
     }
   }
   return tokens;
@@ -305,7 +363,7 @@ export function resolveMentionToken<T extends MentionableAgent>(
 }
 
 export function matchMentionTextInBody(agent: MentionableAgent, text: string): string | undefined {
-  const tokens = extractMentionTokens(text);
+  const tokens = extractMentionTokens(text, [agent]);
   for (const raw of tokens) {
     const token = raw.toLowerCase();
     const compact = normalizeCompact(token);

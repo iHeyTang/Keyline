@@ -4464,6 +4464,112 @@ button.pp-list-row[aria-selected="true"],
   color: #ffffff;
 }
 
+.pp-user-bubble-directives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.pp-user-bubble-directives:last-child {
+  margin-bottom: 0;
+}
+
+.pp-user-directive-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 18%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 26%);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #ffffff;
+}
+
+.pp-user-directive-chip[data-kind="command"] {
+  background: rgb(255 255 255 / 24%);
+}
+
+.pp-user-directive-chip[data-kind="skill"] {
+  background: rgb(167 243 208 / 22%);
+  box-shadow: inset 0 0 0 0.5px rgb(167 243 208 / 40%);
+  color: #ecfdf5;
+}
+
+.pp-user-directive-token {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pp-user-directive-glyph {
+  opacity: 0.85;
+  font-size: 10.5px;
+}
+
+.pp-user-directive-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.pp-user-syntax-pill {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 20%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 30%);
+  color: #ffffff;
+  font-weight: 500;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.pp-user-syntax-pill[data-kind="partner"] {
+  background: rgb(255 255 255 / 22%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 34%);
+}
+
+.pp-user-syntax-pill[data-kind="command"] {
+  background: rgb(255 255 255 / 24%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 36%);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 0.91em;
+  font-weight: 600;
+}
+
+.pp-user-syntax-pill[data-kind="skill"] {
+  background: rgb(167 243 208 / 22%);
+  box-shadow: inset 0 0 0 0.5px rgb(167 243 208 / 42%);
+  color: #ecfdf5;
+}
+
+.pp-user-syntax-pill[data-kind="file"] {
+  background: rgb(254 243 199 / 18%);
+  box-shadow: inset 0 0 0 0.5px rgb(254 243 199 / 34%);
+  color: #fffbeb;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 0.9em;
+  font-weight: 450;
+}
+
+.pp-user-syntax-pill[data-clickable="true"] {
+  cursor: pointer;
+}
+
+.pp-user-syntax-pill[data-clickable="true"]:hover,
+.pp-user-syntax-pill[data-clickable="true"]:focus-visible {
+  background: rgb(255 255 255 / 32%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 50%);
+  outline: none;
+}
+
 .pp-user-bubble-atts {
   margin-top: 6px;
   display: flex;

@@ -66,6 +66,7 @@ import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsV
 import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { UserMessageText } from "./UserMessageText";
 import { applyAgentOrder } from "./partner-reorder";
 import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
@@ -1147,8 +1148,8 @@ export function AgentWorkspaceWindow({
     if (!text && payload.attachments.length === 0) return false;
     setSending(true);
     setError("");
-    const rawMentions = extractMentionTokens(text);
     const knownAgents = bundle?.agents ?? [];
+    const rawMentions = extractMentionTokens(text, knownAgents);
     const mentions = knownAgents.length > 0
       ? rawMentions.filter((token) => Boolean(resolveMentionToken(knownAgents, token)))
       : rawMentions;
@@ -4397,7 +4398,19 @@ export function AgentWorkspaceWindow({
                                     </div>
                                   )}
                                   <div className="pp-chat-user-bubble">
-                                    {cleanBody && <p className="pp-user-bubble-text">{cleanBody}</p>}
+                                    {cleanBody && (
+                                      <UserMessageText
+                                        text={cleanBody}
+                                        agents={bundle?.agents}
+                                        commands={BUILTIN_SLASH_COMMANDS}
+                                        playbooks={agentPlaybooks}
+                                        skills={availableComposerSkills}
+                                        onOpenAgent={(agentId) => {
+                                          const target = agentsById.get(agentId);
+                                          if (target) void ensureDirectChannel(target);
+                                        }}
+                                      />
+                                    )}
                                     {Boolean(msg.attachments?.length) && (
                                       <div className="pp-user-bubble-atts">
                                         {msg.attachments.map((att) => <span key={att.id}>{att.name}</span>)}
