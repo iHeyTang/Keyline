@@ -19,6 +19,10 @@ export function chunkText(text: string, maxChars: number): string[] {
 }
 
 export function renderFeishuPayloads(message: OutboundMessage): Array<{ msg_type: "text" | "interactive"; content: string }> {
+  if (message.cardPayload && typeof message.cardPayload === "object") {
+    return [{ msg_type: "interactive", content: JSON.stringify(message.cardPayload) }];
+  }
+
   const mentionPrefix = (message.mentions ?? [])
     .filter((m) => m.openId && m.name)
     .map((m) => `<at user_id="${m.openId}">${m.name}</at>`)

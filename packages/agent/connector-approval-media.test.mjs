@@ -7,10 +7,12 @@ import { after, describe, it } from "node:test";
 
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { dingtalkPlugin, parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
-import { feishuPlugin, parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
+import { feishuPlugin, parseFeishuCardActionEvent, parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
 import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
 import { parseWeComBotCallback, wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
 import {
+  FEISHU_APPROVAL_CARD_ACTION,
+  buildFeishuApprovalCard,
   formatRemoteApprovalPrompt,
   formatRemoteApprovalResolutionNotice,
   parseOwnerApprovalReply,
@@ -994,6 +996,7 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
     const store = new AgentStore(dir);
     const keychain = new Map();
     const sentFeishu = [];
+    const patchedFeishu = [];
     const uploadedImages = [];
     const baseUrl = "https://mock.feishu-engine.local";
 
@@ -1035,6 +1038,14 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
         if (url.pathname === "/open-apis/im/v1/messages") {
           sentFeishu.push(JSON.parse(String(init.body ?? "{}")));
           return new Response(JSON.stringify({ code: 0, data: { message_id: `om_eng_${sentFeishu.length}` } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.pathname.startsWith("/open-apis/im/v1/messages/") && init?.method === "PATCH") {
+          const msgId = decodeURIComponent(url.pathname.slice("/open-apis/im/v1/messages/".length));
+          patchedFeishu.push({ messageId: msgId, body: JSON.parse(String(init.body ?? "{}")) });
+          return new Response(JSON.stringify({ code: 0, data: {} }), {
             status: 200,
             headers: { "content-type": "application/json" },
           });
@@ -1114,10 +1125,14 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(sentFeishu.length, 1);
         assert.equal(sentFeishu[0].receive_id, "oc_eng_boss_dm");
-        assert.ok(JSON.parse(sentFeishu[0].content).text.includes("[待拍板 #A1]"));
-        assert.ok(JSON.parse(sentFeishu[0].content).text.includes("dashboard.png"));
+        assert.equal(sentFeishu[0].msg_type, "interactive");
+        const pushedCard = JSON.parse(sentFeishu[0].content);
+        assert.equal(pushedCard.schema, "2.0");
+        assert.equal(pushedCard.header.template, "orange");
+        assert.equal(pushedCard.header.text_tag_list[0].text.content, "#A1");
+        assert.ok(JSON.stringify(pushedCard.body).includes("dashboard.png"));
 
-        // Boss replies "批准并自动发送" from mobile
+        // Boss replies "批准并自动发送" from mobile (text fallback STILL works alongside buttons!)
         await engine.connectors.handleInboundEvent({
           externalEventId: "ev-eng-mobile-approve",
           externalMessageId: "om-eng-mobile-approve",
@@ -1137,7 +1152,7 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
 
         await new Promise((r) => setTimeout(r, 40));
 
-        // Approval is resolved, binding upgraded to auto_in_allowlist, group received BOTH text & uploaded image, and owner DM got sync notice!
+        // Approval is resolved, binding upgraded to auto_in_allowlist, group received BOTH text & uploaded image, and original Feishu card PATCHed in-place!
         const updatedBinding = store.connectors.getBinding(conn.binding.id);
         assert.equal(updatedBinding?.outboundPolicy, "auto_in_allowlist");
         assert.deepEqual(uploadedImages, ["dashboard.png"]);
@@ -1149,13 +1164,230 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
         assert.equal(groupMsgs[1].msg_type, "image");
         assert.deepEqual(JSON.parse(groupMsgs[1].content), { image_key: "img_eng_999" });
 
-        const bossMsgs = sentFeishu.filter((m) => m.receive_id === "oc_eng_boss_dm");
-        assert.equal(bossMsgs.length, 2);
-        assert.ok(JSON.parse(bossMsgs[1].content).text.includes("✅ 已通过手机拍板"));
+        assert.equal(patchedFeishu.length, 1);
+        assert.equal(patchedFeishu[0].messageId, "om_eng_1");
+        const resolvedCard = JSON.parse(patchedFeishu[0].body.content);
+        assert.equal(resolvedCard.header.template, "green");
+        assert.ok(resolvedCard.header.title.content.includes("已批准"));
+        assert.ok(!JSON.stringify(resolvedCard.body).includes('"tag":"button"'));
         assert.ok(approval.id);
       });
     } finally {
       engine.close();
+      store.close();
+    }
+  });
+});
+
+describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks", () => {
+  it("builds Feishu Card JSON 2.0 with fenced command block, clickable callback buttons, and resolved audit state", () => {
+    const approval = {
+      id: "apr-card-1",
+      channelId: "ch:1",
+      agentId: "agent:chief",
+      actionKind: "destructive_command",
+      title: "允许 Codex 执行命令：pwd && ls -A",
+      summary: "Codex 请求在沙箱外或以更高权限执行此命令。",
+      options: [
+        { id: "allow_once", label: "允许本次", description: "仅放行这一次操作", tone: "primary" },
+        { id: "allow_session", label: "本会话同类放行", description: "当前会话内自动放行同类操作", tone: "default" },
+        { id: "reject", label: "拒绝", description: "拒绝本次操作", tone: "destructive" },
+      ],
+      detail: {
+        command: '/bin/zsh -lc "pwd\nls -A /tmp\ncommand -v git"',
+      },
+      status: "pending",
+      createdAt: Date.now(),
+    };
+
+    const pendingCard = buildFeishuApprovalCard({
+      shortCode: "#A1",
+      approval,
+      agentName: "幕僚长",
+      totalPendingCount: 1,
+      state: "pending",
+    });
+
+    assert.equal(pendingCard.schema, "2.0");
+    assert.equal(pendingCard.config.update_multi, true);
+    assert.equal(pendingCard.header.template, "orange");
+    assert.equal(pendingCard.header.title.content, "待拍板 · 幕僚长");
+    assert.equal(pendingCard.header.text_tag_list[0].text.content, "#A1");
+
+    const mdBlock = pendingCard.body.elements[0].content;
+    assert.ok(mdBlock.includes("```sh\n/bin/zsh -lc"));
+
+    const buttonSet = pendingCard.body.elements.find((el) => el.tag === "column_set");
+    assert.ok(buttonSet);
+    assert.equal(buttonSet.columns.length, 3);
+    const buttons = buttonSet.columns.map((c) => c.elements[0]);
+    assert.equal(buttons[0].type, "primary");
+    assert.equal(buttons[0].behaviors[0].type, "callback");
+    assert.equal(buttons[0].behaviors[0].value.kl_action, FEISHU_APPROVAL_CARD_ACTION);
+    assert.equal(buttons[0].behaviors[0].value.approval_id, "apr-card-1");
+    assert.equal(buttons[0].behaviors[0].value.option_id, "allow_once");
+    assert.equal(buttons[0].behaviors[0].value.status, "approved");
+    assert.equal(buttons[1].type, "default");
+    assert.equal(buttons[1].behaviors[0].value.option_id, "allow_session");
+    assert.equal(buttons[2].type, "danger");
+    assert.equal(buttons[2].behaviors[0].value.status, "rejected");
+
+    const resolvedCard = buildFeishuApprovalCard({
+      shortCode: "#A1",
+      approval: { ...approval, status: "approved", chosenOptionId: "allow_session" },
+      agentName: "幕僚长",
+      state: "resolved",
+      source: "mobile",
+    });
+    assert.equal(resolvedCard.header.template, "green");
+    assert.ok(resolvedCard.header.subtitle.content.includes("本会话同类放行"));
+    assert.equal(resolvedCard.body.elements.find((el) => el.tag === "column_set"), undefined);
+  });
+
+  it("parses Feishu card.action.trigger callback and resolves via ConnectorManager with owner guard & in-place PATCH", async () => {
+    const dir = makeTempDir();
+    const store = new AgentStore(dir);
+    const patchedCards = [];
+    const sentMessages = [];
+    let resolvedCalls = [];
+
+    const mockFeishuPlugin = {
+      platform: "feishu",
+      label: "飞书 Mock",
+      capabilities: feishuPlugin.capabilities,
+      async verify() {
+        return { ok: true, message: "ok", externalActorId: "ou_bot_card" };
+      },
+      async send(_ctx, target, message) {
+        sentMessages.push({ target, message });
+        return { externalMessageId: `om_card_${sentMessages.length}`, chunksSent: 1 };
+      },
+      async updateMessage(_ctx, messageId, message) {
+        patchedCards.push({ messageId, message });
+      },
+    };
+
+    const orchestrator = new TeamOrchestrator(store, {
+      onStateChange() {},
+      scheduleTick() {},
+      onApprovalCreated(ap) {
+        void manager.notifyApprovalCreated(ap);
+      },
+      onApprovalResolved(ap, meta) {
+        void manager.notifyApprovalResolved(ap, meta?.source ?? "desktop");
+      },
+    });
+
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: () => "幕僚长",
+      getAgentOrgId: () => "org:default",
+      ensureChannelRecord: () => {},
+      onTriggerPartnerTurn: async () => {},
+      onRequestExternalSendApproval: () => {},
+      onResolveApproval: async (approvalId, status, note, chosenOptionId, source) => {
+        resolvedCalls.push({ approvalId, status, note, chosenOptionId, source });
+        return orchestrator.resolveApproval(approvalId, status, note, chosenOptionId, source);
+      },
+      plugins: [mockFeishuPlugin],
+    });
+
+    try {
+      const conn = await manager.upsertPartnerConnector({
+        agentId: "agent:general",
+        platform: "feishu",
+        label: "飞书卡片测试",
+        enabled: true,
+        config: { ownerOpenIds: ["ou_real_boss"] },
+        secrets: { appId: "cli_card", appSecret: "sec_card" },
+        scope: { allowDm: true, dmPolicy: "owner_only" },
+        triagePolicy: { enabled: true, notifyOnUrgency: "P0", syncApprovalsToOwnerDm: true },
+      });
+
+      store.workspace.createChannel({
+        id: "ext:feishu:card-boss",
+        kind: "direct",
+        title: "[飞书] 我的单聊",
+        primaryAgentId: "agent:general",
+      });
+      store.connectors.upsertChannelLink({
+        channelId: "ext:feishu:card-boss",
+        agentId: "agent:general",
+        endpointId: conn.endpoint.id,
+        platform: "feishu",
+        externalChatId: "oc_card_boss_dm",
+        sourceKind: "owner_dm",
+        trustScope: "owner",
+        externalTitle: "[飞书] 我的单聊",
+      });
+
+      // Trigger approval via orchestrator
+      const decisionPromise = orchestrator.requestApprovalDecision({
+        channelId: "channel:general",
+        agentId: "agent:general",
+        actionKind: "destructive_command",
+        title: "允许执行 ls -la",
+        summary: "测试交互卡片按钮回调",
+        options: [
+          { id: "allow_once", label: "允许本次", tone: "primary" },
+          { id: "reject", label: "拒绝", tone: "destructive" },
+        ],
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(sentMessages.length, 1);
+      assert.equal(sentMessages[0].message.format, "card");
+      const card = sentMessages[0].message.cardPayload;
+      const approvalId = card.body.elements.find((e) => e.tag === "column_set").columns[0].elements[0].behaviors[0].value.approval_id;
+
+      // 1) Non-owner click must be blocked cleanly!
+      const badEnvelope = {
+        schema: "2.0",
+        header: { event_id: "ev_bad_1", event_type: "card.action.trigger" },
+        event: {
+          operator: { open_id: "ou_stranger" },
+          token: "c-tok-1",
+          action: {
+            tag: "button",
+            value: { kl_action: FEISHU_APPROVAL_CARD_ACTION, approval_id: approvalId, option_id: "allow_once", status: "approved" },
+          },
+          context: { open_message_id: "om_card_1", open_chat_id: "oc_card_boss_dm" },
+        },
+      };
+      const badParsed = parseFeishuCardActionEvent(conn.endpoint.id, badEnvelope);
+      assert.ok(badParsed);
+      const badRes = await manager.handleCardAction(badParsed);
+      assert.equal(badRes?.toast?.type, "warning");
+      assert.equal(resolvedCalls.length, 0);
+
+      // 2) Owner clicks "允许本次" button -> resolves approval, returns success toast, PATCHes card in-place!
+      const goodEnvelope = {
+        ...badEnvelope,
+        header: { event_id: "ev_good_1", event_type: "card.action.trigger" },
+        event: {
+          ...badEnvelope.event,
+          operator: { open_id: "ou_real_boss" },
+        },
+      };
+      const goodParsed = parseFeishuCardActionEvent(conn.endpoint.id, goodEnvelope);
+      const goodRes = await manager.handleCardAction(goodParsed);
+      assert.equal(goodRes?.toast?.type, "success");
+      assert.ok(goodRes?.toast?.content.includes("允许本次"));
+
+      const decision = await decisionPromise;
+      assert.equal(decision.status, "approved");
+      assert.equal(decision.chosenOptionId, "allow_once");
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(patchedCards.length, 1);
+      assert.equal(patchedCards[0].messageId, "om_card_1");
+      assert.equal(patchedCards[0].message.cardPayload.header.template, "green");
+
+      // 3) Duplicate click on already-resolved card returns calm info toast
+      const dupRes = await manager.handleCardAction(goodParsed);
+      assert.equal(dupRes?.toast?.type, "info");
+    } finally {
+      manager.close();
       store.close();
     }
   });

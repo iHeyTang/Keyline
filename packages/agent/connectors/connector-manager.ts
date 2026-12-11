@@ -10,6 +10,8 @@ import { wechatPlugin } from "./plugins/wechat-plugin.ts";
 import { webhookPlugin } from "./plugins/webhook-plugin.ts";
 import { wecomPlugin } from "./plugins/wecom-plugin.ts";
 import {
+  FEISHU_APPROVAL_CARD_ACTION,
+  buildFeishuApprovalCard,
   formatRemoteApprovalPrompt,
   formatRemoteApprovalResolutionNotice,
   parseOwnerApprovalReply,
@@ -20,6 +22,8 @@ import {
   MAX_HARD_GROUP_RELAY_HOPS,
   isExternalMessageInThread,
   resolveGroupReplyMode,
+  type ConnectorCardActionEvent,
+  type ConnectorCardActionResult,
   type ConnectorEndpointStatus,
   type ConnectorPlatform,
   type ConnectorPlugin,
@@ -153,10 +157,13 @@ interface RemoteApprovalDelivery {
   approvalId: string;
   shortCode: string;
   approval: ApprovalRequest;
+  agentName?: string;
   endpointId: string;
   platform: ConnectorPlatform;
   externalChatId: string;
   externalThreadId?: string;
+  externalMessageId?: string;
+  isInteractiveCard?: boolean;
   replyContext?: Record<string, unknown>;
   createdAt: number;
 }
@@ -288,6 +295,7 @@ export class ConnectorManager {
       onChatDiscovered: (chat) => {
         void this.registerDiscoveredChat(endpoint.id, chat);
       },
+      onCardAction: (action) => this.handleCardAction(action),
     };
   }
 
@@ -1520,6 +1528,7 @@ export class ConnectorManager {
         approvalId: approval.id,
         shortCode,
         approval,
+        agentName,
         endpointId: endpoint.id,
         platform: endpoint.platform,
         externalChatId: link.externalChatId,
@@ -1540,9 +1549,19 @@ export class ConnectorManager {
         agentName,
         totalPendingCount,
       });
+      const useFeishuCard = endpoint.platform === "feishu";
+      const cardPayload = useFeishuCard
+        ? buildFeishuApprovalCard({
+            shortCode,
+            approval,
+            agentName,
+            totalPendingCount,
+            state: "pending",
+          })
+        : undefined;
 
       try {
-        await this.sendViaEndpoint(
+        const sent = await this.sendViaEndpoint(
           endpoint.id,
           {
             externalChatId: link.externalChatId,
@@ -1550,8 +1569,16 @@ export class ConnectorManager {
             sourceKind: "owner_dm",
             ...(replyContext ? { replyContext } : {}),
           },
-          { text: promptText, format: "markdown" },
+          useFeishuCard
+            ? { text: promptText, title: approval.title, format: "card", cardPayload }
+            : { text: promptText, format: "markdown" },
         );
+        if (sent.externalMessageId && !sent.externalMessageId.startsWith("feishu-")) {
+          delivery.externalMessageId = sent.externalMessageId;
+        }
+        if (useFeishuCard) {
+          delivery.isInteractiveCard = true;
+        }
       } catch (err) {
         const idx = deliveries.indexOf(delivery);
         if (idx >= 0) deliveries.splice(idx, 1);
@@ -1565,8 +1592,8 @@ export class ConnectorManager {
   }
 
   /**
-   * Cleans up pending remote approval state and sends a concise status sync confirmation back
-   * to the owner's IM DM(s) where the approval card was originally pushed.
+   * Cleans up pending remote approval state and updates pushed interactive cards in-place
+   * (or sends a concise status sync confirmation back to non-card IM platforms).
    */
   async notifyApprovalResolved(
     approval: ApprovalRequest,
@@ -1577,10 +1604,47 @@ export class ConnectorManager {
     // Remove synchronously before any await so concurrent notifications never duplicate
     this.remoteApprovalsById.delete(approval.id);
 
-    if (this.closed || approval.status === "expired") return;
+    if (this.closed) return;
 
     const chosenLabel = approval.options?.find((o) => o.id === approval.chosenOptionId)?.label;
     for (const delivery of deliveries) {
+      const noticeText = formatRemoteApprovalResolutionNotice({
+        shortCode: delivery.shortCode,
+        approval,
+        source,
+        chosenLabel,
+      });
+
+      // For Feishu interactive cards, update the original card in-place (including expired/cancelled approvals so stale buttons disappear)
+      if (
+        delivery.platform === "feishu"
+        && delivery.isInteractiveCard
+        && delivery.externalMessageId
+        && this.plugins.get(delivery.platform)?.updateMessage
+      ) {
+        const updatedCard = buildFeishuApprovalCard({
+          shortCode: delivery.shortCode,
+          approval,
+          agentName: delivery.agentName,
+          state: "resolved",
+          source,
+          chosenLabel,
+        });
+        try {
+          await this.updateMessageViaEndpoint(
+            delivery.endpointId,
+            delivery.externalMessageId,
+            { text: noticeText, title: approval.title, format: "card", cardPayload: updatedCard },
+          );
+          continue;
+        } catch (err) {
+          console.warn(`[connectors] feishu approval card in-place update failed (${delivery.endpointId}):`, err);
+          // Fall through to text notice for non-expired decisions
+        }
+      }
+
+      if (approval.status === "expired") continue;
+
       const latestLink = this.store.findChannelLinkByExternal(
         delivery.endpointId,
         delivery.externalChatId,
@@ -1590,12 +1654,6 @@ export class ConnectorManager {
         delivery.platform,
         latestLink?.metadata ?? delivery.replyContext,
       );
-      const noticeText = formatRemoteApprovalResolutionNotice({
-        shortCode: delivery.shortCode,
-        approval,
-        source,
-        chosenLabel,
-      });
       try {
         await this.sendViaEndpoint(
           delivery.endpointId,
@@ -1610,6 +1668,133 @@ export class ConnectorManager {
       } catch (err) {
         console.warn(`[connectors] remote approval sync notice failed (${delivery.endpointId}):`, err);
       }
+    }
+  }
+
+  /**
+   * Handles interactive card button callbacks (e.g. Feishu `card.action.trigger` over WebSocket).
+   */
+  async handleCardAction(action: ConnectorCardActionEvent): Promise<ConnectorCardActionResult | void> {
+    if (this.closed) return;
+    const klAction = typeof action.actionValue?.kl_action === "string" ? action.actionValue.kl_action.trim() : "";
+    if (klAction !== FEISHU_APPROVAL_CARD_ACTION) return;
+
+    const approvalId = typeof action.actionValue.approval_id === "string" ? action.actionValue.approval_id.trim() : "";
+    if (!approvalId || !this.deps.onResolveApproval) {
+      return { toast: { type: "warning", content: "该审批卡片已失效" } };
+    }
+
+    const deliveries = this.remoteApprovalsById.get(approvalId);
+    if (!deliveries || deliveries.length === 0) {
+      return { toast: { type: "info", content: "该待拍板已处理或已过期" } };
+    }
+
+    const matchedDelivery = deliveries.find((d) =>
+      d.endpointId === action.endpointId
+      && (
+        (action.externalMessageId && d.externalMessageId === action.externalMessageId)
+        || (action.externalChatId && d.externalChatId === action.externalChatId)
+      ),
+    ) ?? deliveries.find((d) => d.endpointId === action.endpointId);
+
+    if (!matchedDelivery) {
+      return { toast: { type: "warning", content: "未找到对应的待拍板记录" } };
+    }
+
+    // Verify owner authorization before resolving
+    const endpoint = this.store.getEndpoint(action.endpointId);
+    if (endpoint) {
+      const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
+      const hasExplicitOwnerIds = Boolean(
+        endpoint.config.ownerOpenIds?.length
+        || endpoint.config.ownerCanonicalIds?.length
+        || bindings.some((b) => b.scope.ownerCanonicalIds?.length),
+      );
+      const syntheticEvent: NormalizedInboundEvent = {
+        externalEventId: action.eventId ?? `card-${Date.now()}`,
+        platform: action.platform,
+        endpointId: action.endpointId,
+        sourceKind: "owner_dm",
+        externalChatId: action.externalChatId ?? matchedDelivery.externalChatId,
+        ...(action.operatorOpenId ? { senderOpenId: action.operatorOpenId } : {}),
+        ...(action.operatorUnionId ? { senderCanonicalId: action.operatorUnionId } : {}),
+        ...(action.operatorUserId ? { senderUserId: action.operatorUserId } : {}),
+        text: "",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
+        timestamp: action.timestamp,
+      };
+      const matchedOwner = bindings.some((binding) => this.resolveIsOwner(endpoint, binding, syntheticEvent));
+      if (hasExplicitOwnerIds && !matchedOwner) {
+        return { toast: { type: "warning", content: "仅管理员本人可操作此拍板卡片" } };
+      }
+      if (!hasExplicitOwnerIds && !matchedOwner) {
+        const sameTarget = Boolean(
+          (action.externalChatId && action.externalChatId === matchedDelivery.externalChatId)
+          || (action.externalMessageId && action.externalMessageId === matchedDelivery.externalMessageId),
+        );
+        if (!sameTarget) {
+          return { toast: { type: "warning", content: "仅管理员本人可操作此拍板卡片" } };
+        }
+      }
+    }
+
+    const optionId = typeof action.actionValue.option_id === "string" && action.actionValue.option_id.trim()
+      ? action.actionValue.option_id.trim()
+      : undefined;
+    const rawStatus = action.actionValue.status;
+    const matchedOption = optionId
+      ? matchedDelivery.approval.options?.find((o) => o.id === optionId)
+      : undefined;
+    const status: "approved" | "rejected" = rawStatus === "rejected"
+      || matchedOption?.tone === "destructive"
+      || optionId === "reject"
+      || optionId === "cancel"
+      ? "rejected"
+      : "approved";
+    const note = typeof action.formValue?.note === "string" && action.formValue.note.trim()
+      ? action.formValue.note.trim()
+      : undefined;
+    const chosenLabel = matchedOption?.label
+      || (typeof action.actionValue.option_label === "string" && action.actionValue.option_label.trim()
+        ? action.actionValue.option_label.trim()
+        : undefined)
+      || (status === "approved" ? "已批准" : "已拒绝");
+
+    try {
+      const result = await this.deps.onResolveApproval(
+        approvalId,
+        status,
+        note,
+        optionId,
+        "mobile",
+      );
+      if (this.remoteApprovalsById.has(approvalId)) {
+        if (result && typeof result === "object" && "id" in result && "status" in result) {
+          await this.notifyApprovalResolved(result as ApprovalRequest, "mobile");
+        } else {
+          await this.notifyApprovalResolved(
+            {
+              ...matchedDelivery.approval,
+              status,
+              ...(optionId ? { chosenOptionId: optionId } : {}),
+              ...(note ? { decisionNote: note } : {}),
+            },
+            "mobile",
+          );
+        }
+      }
+      return {
+        toast: {
+          type: "success",
+          content: `${status === "approved" ? "已批准" : "已驳回"}：${chosenLabel}`,
+        },
+      };
+    } catch (err) {
+      this.remoteApprovalsById.delete(approvalId);
+      console.warn(`[connectors] card approval resolution failed (${approvalId}):`, err);
+      return { toast: { type: "info", content: "该待拍板已处理" } };
     }
   }
 
@@ -1868,6 +2053,19 @@ export class ConnectorManager {
     if (!plugin.send) throw new Error(`${plugin.label} 当前不支持发送消息。`);
     const ctx = await this.buildPluginContext(endpoint);
     return plugin.send(ctx, target, message);
+  }
+
+  async updateMessageViaEndpoint(
+    endpointId: string,
+    externalMessageId: string,
+    message: OutboundMessage,
+  ): Promise<void> {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) throw new Error(`未找到平台端点：${endpointId}`);
+    const plugin = this.getPlugin(endpoint.platform);
+    if (!plugin.updateMessage) throw new Error(`${plugin.label} 当前不支持原地更新消息卡片。`);
+    const ctx = await this.buildPluginContext(endpoint);
+    await plugin.updateMessage(ctx, externalMessageId, message);
   }
 
   async sendManualMessageToChannel(params: {

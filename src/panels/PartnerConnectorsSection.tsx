@@ -1773,7 +1773,9 @@ export function PartnerConnectorsSection({
                         <div className="pp-set-copy">
                           <span className="pp-set-label">待拍板审批同步到老板私聊</span>
                           <span className="pp-set-desc">
-                            有待审批或决策卡时自动推送到你的本人私聊，手机直接回复「批准」「驳回」或序号即可远程拍板
+                            {form.platform === "feishu"
+                              ? "飞书以交互卡片推送待拍板：在飞书后台「事件与回调 → 回调配置（长连接）」添加「卡片回传交互」后可直接点按钮审批，同时兼容回复「批准/驳回/序号」"
+                              : "有待审批或决策卡时自动推送到你的本人私聊，手机直接回复「批准」「驳回」或序号即可远程拍板"}
                           </span>
                         </div>
                         <Switch
@@ -2019,7 +2021,9 @@ export function PartnerConnectorsSection({
                             <div className="pp-set-copy">
                               <span className="pp-set-label">待拍板审批同步到老板私聊</span>
                               <span className="pp-set-desc">
-                                有待审批或决策卡时自动推送到你的本人私聊，手机直接回复「批准」「驳回」或序号即可远程拍板
+                                {form.platform === "feishu"
+                                  ? "飞书以交互卡片推送待拍板：在飞书后台「事件与回调 → 回调配置（长连接）」添加「卡片回传交互」后可直接点按钮审批，同时兼容回复「批准/驳回/序号」"
+                                  : "有待审批或决策卡时自动推送到你的本人私聊，手机直接回复「批准」「驳回」或序号即可远程拍板"}
                               </span>
                             </div>
                             <Switch

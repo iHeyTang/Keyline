@@ -476,3 +476,277 @@ function resolveOptionIndexMatch(
   }
   return null;
 }
+
+export const FEISHU_APPROVAL_CARD_ACTION = "approval_resolve";
+
+function escapeCodeFence(code: string): string {
+  return code.replace(/```/g, "`\u200b``");
+}
+
+function defaultApprovalOptions(approval: ApprovalRequest): DecisionOption[] {
+  if (approval.options?.length) return approval.options;
+  if (approval.actionKind === "browser_takeover") {
+    return [
+      { id: "resume", label: "已完成，交还伙伴继续", tone: "primary" },
+      { id: "cancel", label: "停止当前网页操作", tone: "destructive" },
+    ];
+  }
+  return [
+    { id: "approve", label: "批准执行", tone: "primary" },
+    { id: "reject", label: "驳回取消", tone: "destructive" },
+  ];
+}
+
+function buildApprovalCardMarkdownSections(approval: ApprovalRequest): string[] {
+  const sections: string[] = [];
+  const detail = approval.detail && typeof approval.detail === "object"
+    ? approval.detail
+    : {};
+
+  sections.push(`**事项**：${truncateLine(approval.title, 180)}`);
+
+  const summary = approval.summary?.trim() ?? "";
+  if (summary) {
+    sections.push(truncateLine(summary, 420));
+  }
+
+  const command = typeof detail.command === "string" && detail.command.trim()
+    ? detail.command.trim()
+    : undefined;
+  if (command) {
+    const boundedCmd = truncateLine(command, 600);
+    sections.push(`**执行命令**\n\`\`\`sh\n${escapeCodeFence(boundedCmd)}\n\`\`\``);
+  }
+
+  const metaLines: string[] = [];
+  const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
+  if (cwd && !summary.includes(cwd)) {
+    metaLines.push(`**工作目录**：\`${truncateLine(cwd, 140)}\``);
+  }
+  const targetPath = typeof detail.path === "string" && detail.path.trim()
+    ? detail.path.trim()
+    : typeof detail.filePath === "string" && detail.filePath.trim()
+      ? detail.filePath.trim()
+      : undefined;
+  if (targetPath && !summary.includes(targetPath)) {
+    metaLines.push(`**路径**：\`${truncateLine(targetPath, 160)}\``);
+  }
+  const url = typeof detail.url === "string" && detail.url.trim() ? detail.url.trim() : undefined;
+  if (url && !summary.includes(url)) {
+    metaLines.push(`**链接**：${truncateLine(url, 220)}`);
+  }
+
+  if (approval.actionKind === "browser_takeover") {
+    const reasonLabel = typeof detail.reasonLabel === "string" && detail.reasonLabel.trim()
+      ? detail.reasonLabel.trim()
+      : typeof detail.reason === "string" && detail.reason.trim()
+        ? detail.reason.trim()
+        : undefined;
+    if (reasonLabel && !summary.includes(reasonLabel)) {
+      metaLines.push(`**接管原因**：${truncateLine(reasonLabel, 80)}`);
+    }
+    const pageTitle = typeof detail.title === "string" && detail.title.trim() ? detail.title.trim() : undefined;
+    if (pageTitle && !summary.includes(pageTitle)) {
+      metaLines.push(`**当前网页**：${truncateLine(pageTitle, 140)}`);
+    }
+    const backendLabel = typeof detail.backendLabel === "string" && detail.backendLabel.trim()
+      ? detail.backendLabel.trim()
+      : undefined;
+    if (backendLabel) {
+      metaLines.push(`**浏览器**：${backendLabel}`);
+    }
+  }
+
+  if (approval.actionKind === "external_send") {
+    const draftText = typeof detail.text === "string" ? detail.text.trim() : "";
+    if (draftText && draftText !== summary && !summary.startsWith(draftText.slice(0, 60))) {
+      metaLines.push(`**拟发送内容**：${truncateLine(draftText, 280)}`);
+    }
+    const rawAttachments = Array.isArray(detail.attachments) ? detail.attachments : [];
+    if (rawAttachments.length > 0) {
+      const names = rawAttachments
+        .map((a) => (a && typeof a === "object" && typeof (a as { name?: unknown }).name === "string"
+          ? (a as { name: string }).name
+          : "附件"))
+        .slice(0, 4);
+      metaLines.push(`**附带文件（${rawAttachments.length}）**：${names.join("、")}`);
+    }
+  }
+
+  if (metaLines.length > 0) {
+    sections.push(metaLines.join("\n"));
+  }
+
+  return sections;
+}
+
+export interface FeishuApprovalCardParams {
+  shortCode: string;
+  approval: ApprovalRequest;
+  agentName?: string;
+  totalPendingCount?: number;
+  state: "pending" | "resolved";
+  source?: "desktop" | "mobile";
+  chosenLabel?: string;
+}
+
+/**
+ * Builds a Feishu Card JSON 2.0 interactive card for a Keyline approval request.
+ * - `state: "pending"` renders colored header, structured markdown/code block, and clickable callback buttons.
+ * - `state: "resolved"` renders an updated audit-trail card with status header and buttons removed (for in-place PATCH).
+ */
+export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Record<string, unknown> {
+  const { shortCode, approval, agentName, totalPendingCount, state, source, chosenLabel } = params;
+  const cleanAgent = agentName?.trim() || "Keyline 伙伴";
+  const options = defaultApprovalOptions(approval);
+  const bodySections = buildApprovalCardMarkdownSections(approval);
+
+  const elements: Array<Record<string, unknown>> = [
+    {
+      tag: "markdown",
+      content: bodySections.join("\n\n"),
+    },
+  ];
+
+  let headerTemplate: string;
+  let headerTitle: string;
+  let headerSubtitle: string;
+  let tagColor: string;
+
+  if (state === "pending") {
+    const isBrowser = approval.actionKind === "browser_takeover";
+    const isPlan = approval.actionKind === "plan_approval";
+    headerTemplate = isBrowser ? "wathet" : isPlan ? "blue" : "orange";
+    tagColor = isBrowser || isPlan ? "blue" : "orange";
+    const kindLabel = isBrowser ? "网页接管" : isPlan ? "待审方案" : "待拍板";
+    headerTitle = `${kindLabel} · ${cleanAgent}`;
+    headerSubtitle = typeof totalPendingCount === "number" && totalPendingCount > 1
+      ? `等待你确认 · 当前共 ${totalPendingCount} 条待处理`
+      : "等待你确认";
+
+    const optionHints = options
+      .map((opt, idx) => (opt.description?.trim() ? `${idx + 1}. **${opt.label}**：${truncateLine(opt.description, 90)}` : ""))
+      .filter(Boolean);
+    if (optionHints.length > 0) {
+      elements.push({
+        tag: "markdown",
+        content: `<font color='grey'>${optionHints.join("\n")}</font>`,
+      });
+    }
+
+    elements.push({ tag: "hr" });
+
+    // Chunk interactive buttons into clean horizontal rows of up to 3 buttons each
+    const buttonRows: DecisionOption[][] = [];
+    for (let i = 0; i < options.length; i += 3) {
+      buttonRows.push(options.slice(i, i + 3));
+    }
+    for (const row of buttonRows) {
+      elements.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "8px",
+        columns: row.map((opt) => {
+          const destructive = isDestructiveOption(opt);
+          const btnType = destructive
+            ? "danger"
+            : opt.tone === "primary"
+              ? "primary"
+              : "default";
+          const targetStatus: "approved" | "rejected" = destructive ? "rejected" : "approved";
+          return {
+            tag: "column",
+            width: "auto",
+            elements: [
+              {
+                tag: "button",
+                text: {
+                  tag: "plain_text",
+                  content: truncateLine(opt.label, 24),
+                },
+                type: btnType,
+                behaviors: [
+                  {
+                    type: "callback",
+                    value: {
+                      kl_action: FEISHU_APPROVAL_CARD_ACTION,
+                      approval_id: approval.id,
+                      short_code: shortCode,
+                      option_id: opt.id,
+                      option_label: truncateLine(opt.label, 48),
+                      status: targetStatus,
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }),
+      });
+    }
+
+    const fallbackHint = approval.actionKind === "browser_takeover"
+      ? `在电脑完成网页操作后点击上方按钮继续；也可回复「已完成」「停止」或「${shortCode} 已完成」`
+      : `点击上方按钮即可拍板；也可直接回复「批准」「驳回」「1」或「${shortCode} 驳回 原因」`;
+    elements.push({
+      tag: "markdown",
+      content: `<font color='grey'>${fallbackHint}</font>`,
+    });
+  } else {
+    const approved = approval.status === "approved";
+    const rejected = approval.status === "rejected";
+    headerTemplate = approved ? "green" : rejected ? "red" : "grey";
+    tagColor = approved ? "green" : rejected ? "red" : "neutral";
+    const statusVerb = approved ? "已批准" : rejected ? "已驳回" : "已结束";
+    const optionLabel = chosenLabel?.trim()
+      || approval.options?.find((o) => o.id === approval.chosenOptionId)?.label
+      || statusVerb;
+    const sourceLabel = source === "mobile" ? "已通过手机拍板" : "已在桌面端处理";
+    headerTitle = `${statusVerb} · ${cleanAgent}`;
+    headerSubtitle = `${sourceLabel} · ${optionLabel}`;
+
+    elements.push({ tag: "hr" });
+    const resultLines = [
+      `**处理结果**：${approved ? "✅" : rejected ? "❌" : "⚪"} ${optionLabel}（${sourceLabel}）`,
+    ];
+    if (approval.decisionNote?.trim()) {
+      resultLines.push(`**备注**：${truncateLine(approval.decisionNote.trim(), 240)}`);
+    }
+    elements.push({
+      tag: "markdown",
+      content: resultLines.join("\n"),
+    });
+  }
+
+  return {
+    schema: "2.0",
+    config: {
+      wide_screen_mode: true,
+      update_multi: true,
+    },
+    header: {
+      template: headerTemplate,
+      title: {
+        tag: "plain_text",
+        content: truncateLine(headerTitle, 64),
+      },
+      subtitle: {
+        tag: "plain_text",
+        content: truncateLine(headerSubtitle, 80),
+      },
+      text_tag_list: [
+        {
+          tag: "text_tag",
+          text: {
+            tag: "plain_text",
+            content: shortCode,
+          },
+          color: tagColor,
+        },
+      ],
+    },
+    body: {
+      elements,
+    },
+  };
+}
