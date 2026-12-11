@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -37,6 +38,7 @@ import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
+import { tokenizeComposerSyntax } from "../shared/composer-syntax";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
@@ -282,9 +284,11 @@ export function AgentComposer({
   const [searchingFiles, setSearchingFiles] = useState(false);
   const [quickNotes, setQuickNotes] = useState<QuickNoteSummary[]>([]);
   const [quickClipboard, setQuickClipboard] = useState<QuickClipboardItem[]>([]);
+  const [isComposing, setIsComposing] = useState(false);
 
   const mainIme = useImeCompositionGuard();
   const plusIme = useImeCompositionGuard();
+  const backdropRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const plusTriggerRef = useRef<HTMLDivElement>(null);
@@ -885,6 +889,39 @@ export function AgentComposer({
     }
   };
 
+  const contextPaths = useMemo(
+    () => (draft.contextRefs ?? []).flatMap((ref) => (ref.path ? [ref.path] : [])),
+    [draft.contextRefs],
+  );
+
+  const syntaxSegments = useMemo(
+    () =>
+      tokenizeComposerSyntax(draft.text, {
+        agents: mentionAgents,
+        commands: slashCommands,
+        playbooks,
+        skills: availableSkills,
+        contextPaths,
+      }),
+    [draft.text, mentionAgents, slashCommands, playbooks, availableSkills, contextPaths],
+  );
+
+  const hasSyntaxHighlights = useMemo(
+    () => syntaxSegments.some((seg) => seg.kind !== "text"),
+    [syntaxSegments],
+  );
+
+  const syncBackdropLayout = () => {
+    const input = composer.current;
+    const backdrop = backdropRef.current;
+    if (!input || !backdrop) return;
+    if (input.clientWidth > 0) {
+      backdrop.style.width = `${input.clientWidth}px`;
+    }
+    backdrop.scrollTop = input.scrollTop;
+    backdrop.scrollLeft = input.scrollLeft;
+  };
+
   useLayoutEffect(() => {
     const input = composer.current;
     if (!input) return;
@@ -892,6 +929,7 @@ export function AgentComposer({
       if (!input || !input.clientWidth) return;
       input.style.height = "auto";
       input.style.height = `${input.scrollHeight}px`;
+      syncBackdropLayout();
     }
     fit();
     let width = input.clientWidth;
@@ -909,7 +947,7 @@ export function AgentComposer({
       resize.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [composer, draft.text]);
+  }, [composer, draft.text, hasSyntaxHighlights]);
 
   function send() {
     if (!canSend) return;
@@ -1599,104 +1637,136 @@ export function AgentComposer({
           ))}
         </div>
 
-        <textarea
-          aria-label={label}
-          ref={composer}
-          rows={1}
-          value={draft.text}
-          disabled={pending}
-          placeholder={effectivePlaceholder}
-          onChange={(event) => {
-            const text = event.target.value;
-            setCaret(event.target.selectionStart ?? text.length);
-            setDismissedKey(null);
-            setPlusPickerOpen(false);
-            onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
-          }}
-          onSelect={(event) => {
-            setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-          }}
-          onPaste={(event) => {
-            if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files));
-          }}
-          onCompositionStart={mainIme.onCompositionStart}
-          onCompositionEnd={(event) => {
-            mainIme.onCompositionEnd(event);
-            setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-          }}
-          onBlur={mainIme.onBlur}
-          onKeyDown={(event) => {
-            if (mainIme.shouldIgnoreKeyDown(event, { stopPropagationOnGhost: true })) return;
+        <div
+          className="agent-composer-input-wrap"
+          data-has-highlights={hasSyntaxHighlights || undefined}
+          data-composing={isComposing || undefined}
+        >
+          {hasSyntaxHighlights && (
+            <div
+              ref={backdropRef}
+              className="agent-composer-backdrop"
+              aria-hidden="true"
+            >
+              {syntaxSegments.map((seg) => (
+                seg.kind === "text" ? (
+                  <Fragment key={seg.start}>{seg.text}</Fragment>
+                ) : (
+                  <mark key={seg.start} className="agent-syntax-mark" data-kind={seg.kind}>
+                    {seg.text}
+                  </mark>
+                )
+              ))}
+              {draft.text.endsWith("\n") ? "\u200b" : null}
+            </div>
+          )}
+          <textarea
+            aria-label={label}
+            ref={composer}
+            rows={1}
+            value={draft.text}
+            disabled={pending}
+            placeholder={effectivePlaceholder}
+            onScroll={syncBackdropLayout}
+            onChange={(event) => {
+              const text = event.target.value;
+              setCaret(event.target.selectionStart ?? text.length);
+              setDismissedKey(null);
+              setPlusPickerOpen(false);
+              onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
+            }}
+            onSelect={(event) => {
+              setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+            }}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files));
+            }}
+            onCompositionStart={() => {
+              setIsComposing(true);
+              mainIme.onCompositionStart();
+            }}
+            onCompositionEnd={(event) => {
+              setIsComposing(false);
+              mainIme.onCompositionEnd(event);
+              setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+            }}
+            onBlur={() => {
+              setIsComposing(false);
+              mainIme.onBlur();
+            }}
+            onKeyDown={(event) => {
+              if (mainIme.shouldIgnoreKeyDown(event, { stopPropagationOnGhost: true })) return;
 
-            if (paletteOpen && inlineTriggerActive) {
-              if (event.key === "ArrowDown" && paletteItems.length > 0) {
-                event.preventDefault();
-                setActiveIdx((prev) => (prev + 1) % paletteItems.length);
-                return;
+              if (paletteOpen && inlineTriggerActive) {
+                if (event.key === "ArrowDown" && paletteItems.length > 0) {
+                  event.preventDefault();
+                  setActiveIdx((prev) => (prev + 1) % paletteItems.length);
+                  return;
+                }
+                if (event.key === "ArrowUp" && paletteItems.length > 0) {
+                  event.preventDefault();
+                  setActiveIdx((prev) => (prev - 1 + paletteItems.length) % paletteItems.length);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setDismissedKey(triggerKey);
+                  return;
+                }
+                if (
+                  paletteItems.length > 0
+                  && ((event.key === "Enter" && !event.shiftKey && !event.altKey) || event.key === "Tab")
+                ) {
+                  event.preventDefault();
+                  const chosen = paletteItems[clampedActiveIdx];
+                  if (chosen) pickPaletteItem(chosen);
+                  return;
+                }
               }
-              if (event.key === "ArrowUp" && paletteItems.length > 0) {
-                event.preventDefault();
-                setActiveIdx((prev) => (prev - 1 + paletteItems.length) % paletteItems.length);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                setDismissedKey(triggerKey);
-                return;
-              }
+
               if (
-                paletteItems.length > 0
-                && ((event.key === "Enter" && !event.shiftKey && !event.altKey) || event.key === "Tab")
+                event.key === "Backspace"
+                && draft.text === ""
+                && hasDirectiveChips
+                && !event.metaKey
+                && !event.ctrlKey
+                && !event.altKey
               ) {
                 event.preventDefault();
-                const chosen = paletteItems[clampedActiveIdx];
-                if (chosen) pickPaletteItem(chosen);
+                onDraftChange((current) => {
+                  if ((current.contextRefs?.length ?? 0) > 0) {
+                    return {
+                      ...current,
+                      contextRefs: current.contextRefs!.slice(0, -1),
+                      requestId: crypto.randomUUID(),
+                    };
+                  }
+                  if ((current.skills?.length ?? 0) > 0) {
+                    return {
+                      ...current,
+                      skills: current.skills!.slice(0, -1),
+                      requestId: crypto.randomUUID(),
+                    };
+                  }
+                  if (current.command) {
+                    return {
+                      ...current,
+                      command: undefined,
+                      requestId: crypto.randomUUID(),
+                    };
+                  }
+                  return current;
+                });
                 return;
               }
-            }
 
-            if (
-              event.key === "Backspace"
-              && draft.text === ""
-              && hasDirectiveChips
-              && !event.metaKey
-              && !event.ctrlKey
-              && !event.altKey
-            ) {
+              if (event.key !== "Enter" || event.shiftKey || event.altKey || event.defaultPrevented) return;
               event.preventDefault();
-              onDraftChange((current) => {
-                if ((current.contextRefs?.length ?? 0) > 0) {
-                  return {
-                    ...current,
-                    contextRefs: current.contextRefs!.slice(0, -1),
-                    requestId: crypto.randomUUID(),
-                  };
-                }
-                if ((current.skills?.length ?? 0) > 0) {
-                  return {
-                    ...current,
-                    skills: current.skills!.slice(0, -1),
-                    requestId: crypto.randomUUID(),
-                  };
-                }
-                if (current.command) {
-                  return {
-                    ...current,
-                    command: undefined,
-                    requestId: crypto.randomUUID(),
-                  };
-                }
-                return current;
-              });
-              return;
-            }
-
-            if (event.key !== "Enter" || event.shiftKey || event.altKey || event.defaultPrevented) return;
-            event.preventDefault();
-            if (!event.repeat) void send();
-          }}
-        />
+              if (!event.repeat) void send();
+            }}
+          />
+        </div>
 
         <div className="agent-composer-footer">
           {hasPlusResourcePicker ? (

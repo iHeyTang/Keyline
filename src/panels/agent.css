@@ -949,21 +949,150 @@
   background: var(--pp-row-hover, rgb(0 0 0 / 6%));
   color: var(--keyline-text-primary, var(--glass-label));
 }
+.agent-composer-input-wrap {
+  position: relative;
+  width: 100%;
+  --kl-syntax-partner-fg: #1d4ed8;
+  --kl-syntax-partner-bg: rgb(37 99 235 / 11%);
+  --kl-syntax-command-fg: #6d28d9;
+  --kl-syntax-command-bg: rgb(124 58 237 / 10%);
+  --kl-syntax-skill-fg: #047857;
+  --kl-syntax-skill-bg: rgb(16 185 129 / 11%);
+  --kl-syntax-file-fg: #b45309;
+  --kl-syntax-file-bg: rgb(217 119 6 / 10%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-composer-input-wrap {
+    --kl-syntax-partner-fg: #60a5fa;
+    --kl-syntax-partner-bg: rgb(96 165 250 / 18%);
+    --kl-syntax-command-fg: #c084fc;
+    --kl-syntax-command-bg: rgb(192 132 252 / 18%);
+    --kl-syntax-skill-fg: #34d399;
+    --kl-syntax-skill-bg: rgb(52 211 153 / 17%);
+    --kl-syntax-file-fg: #fbbf24;
+    --kl-syntax-file-bg: rgb(251 191 36 / 16%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .agent-composer-input-wrap {
+  --kl-syntax-partner-fg: #60a5fa;
+  --kl-syntax-partner-bg: rgb(96 165 250 / 18%);
+  --kl-syntax-command-fg: #c084fc;
+  --kl-syntax-command-bg: rgb(192 132 252 / 18%);
+  --kl-syntax-skill-fg: #34d399;
+  --kl-syntax-skill-bg: rgb(52 211 153 / 17%);
+  --kl-syntax-file-fg: #fbbf24;
+  --kl-syntax-file-bg: rgb(251 191 36 / 16%);
+}
+
+.agent-composer-backdrop,
 .agent-composer textarea {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 7px 6px;
+  border: 0;
+  font-family: inherit;
+  font-size: var(--keyline-font-size-reading);
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: normal;
+  font-kerning: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  tab-size: 4;
+}
+
+.agent-composer-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--keyline-text-primary, var(--glass-label));
+  z-index: 0;
+}
+
+.agent-composer-input-wrap[data-composing="true"] .agent-composer-backdrop {
+  color: transparent;
+}
+
+.agent-composer-input-wrap:has(textarea:disabled) .agent-composer-backdrop {
+  opacity: 0.55;
+}
+
+.agent-syntax-mark {
+  font: inherit;
+  letter-spacing: inherit;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 3.5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.agent-syntax-mark[data-kind="partner"] {
+  color: var(--kl-syntax-partner-fg);
+  background: var(--kl-syntax-partner-bg);
+  box-shadow: 0 0 0 1.5px var(--kl-syntax-partner-bg);
+}
+
+.agent-syntax-mark[data-kind="command"] {
+  color: var(--kl-syntax-command-fg);
+  background: var(--kl-syntax-command-bg);
+  box-shadow: 0 0 0 1.5px var(--kl-syntax-command-bg);
+}
+
+.agent-syntax-mark[data-kind="skill"] {
+  color: var(--kl-syntax-skill-fg);
+  background: var(--kl-syntax-skill-bg);
+  box-shadow: 0 0 0 1.5px var(--kl-syntax-skill-bg);
+}
+
+.agent-syntax-mark[data-kind="file"] {
+  color: var(--kl-syntax-file-fg);
+  background: var(--kl-syntax-file-bg);
+  box-shadow: 0 0 0 1.5px var(--kl-syntax-file-bg);
+}
+
+.agent-composer-input-wrap[data-composing="true"] .agent-syntax-mark {
+  color: transparent;
+}
+
+.agent-composer textarea {
+  position: relative;
+  z-index: 1;
   display: block;
   min-height: 37px;
   max-height: min(110px, 25vh);
   width: 100%;
-  padding: 8px 7px 6px;
-  border: 0;
   background: transparent;
   color: var(--glass-label);
+  caret-color: var(--keyline-text-primary, var(--glass-label));
   resize: none;
-  font-family: inherit;
-  font-size: var(--keyline-font-size-reading);
-  line-height: 1.5;
 }
-.agent-composer textarea::placeholder { color: var(--glass-secondary); }
+
+.agent-composer-input-wrap[data-has-highlights="true"]:not([data-composing="true"]) textarea {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.agent-composer-input-wrap[data-has-highlights="true"]:not([data-composing="true"]) textarea::selection {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 22%, transparent);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.agent-composer textarea::placeholder {
+  color: var(--glass-secondary);
+  -webkit-text-fill-color: var(--glass-secondary);
+}
 .agent-composer-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .agent-composer-submit { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; margin-inline-start: auto; }
 .agent-composer-restart > .keyline-tooltip {
