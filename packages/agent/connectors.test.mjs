@@ -2656,6 +2656,19 @@ describe("Partner Multi-Platform Connectors", () => {
       const org = store.workspace.upsertOrganization({ name: "Manual Send Org" });
       const agent = store.workspace.upsertAgent({ orgId: org.id, name: "助理", description: "test" });
 
+      const wxCh = store.workspace.createChannel({
+        id: "ext:wechat:dm1",
+        kind: "direct",
+        title: "[微信] 我的单聊",
+        primaryAgentId: agent.id,
+      });
+      const wcCh = store.workspace.createChannel({
+        id: "ext:wecom:g1",
+        kind: "direct",
+        title: "[企业微信] 产品讨论群",
+        primaryAgentId: agent.id,
+      });
+
       const wxRec = store.connectors.upsertPartnerConnector({
         agentId: agent.id,
         platform: "wechat",
@@ -2664,7 +2677,7 @@ describe("Partner Multi-Platform Connectors", () => {
         config: {},
       });
       store.connectors.upsertChannelLink({
-        channelId: "ext:wechat:dm1",
+        channelId: wxCh.id,
         agentId: agent.id,
         endpointId: wxRec.endpoint.id,
         platform: "wechat",
@@ -2684,7 +2697,7 @@ describe("Partner Multi-Platform Connectors", () => {
         config: {},
       });
       store.connectors.upsertChannelLink({
-        channelId: "ext:wecom:g1",
+        channelId: wcCh.id,
         agentId: agent.id,
         endpointId: wcRec.endpoint.id,
         platform: "wecom",
