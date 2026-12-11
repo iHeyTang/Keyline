@@ -351,16 +351,7 @@ fn format_tray_visuals(
             "状态：全部空闲，待命中".to_owned(),
         )
     };
-    let tray_title = if is_dev {
-        if count_title.is_empty() {
-            "DEV".to_owned()
-        } else {
-            format!("DEV{count_title}")
-        }
-    } else {
-        count_title
-    };
-    (tray_title, tooltip, menu_label)
+    (count_title, tooltip, menu_label)
 }
 
 fn refresh_tray_visuals(app: &AppHandle) {
@@ -2729,16 +2720,11 @@ pub fn run() {
                 .default_window_icon()
                 .ok_or("app icon is missing")?
                 .clone();
-            let mut tray_builder = TrayIconBuilder::with_id(shortcut::TRAY_ID)
+            TrayIconBuilder::with_id(shortcut::TRAY_ID)
                 .icon(icon)
                 .icon_as_template(cfg!(target_os = "macos"))
                 .tooltip(format!("{app_label} · 待命中"))
-                .menu(&menu);
-            #[cfg(target_os = "macos")]
-            if development_app {
-                tray_builder = tray_builder.title("DEV");
-            }
-            tray_builder
+                .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => request_show(app),
                     "capture-region" => request_global_screenshot(app),
@@ -2979,22 +2965,22 @@ mod tests {
     }
 
     #[test]
-    fn distinguishes_dev_and_release_tray_titles_and_yielding_state() {
+    fn distinguishes_dev_and_release_tray_tooltips_with_clean_titles() {
         let (title, tooltip, _) = format_tray_visuals(false, false, 0, 0, 0);
         assert_eq!(title, "");
         assert_eq!(tooltip, "Keyline · 待命中");
 
         let (title, tooltip, _) = format_tray_visuals(true, false, 0, 0, 0);
-        assert_eq!(title, "DEV");
+        assert_eq!(title, "");
         assert_eq!(tooltip, "Keyline Dev · 待命中");
 
         let (title, tooltip, _) = format_tray_visuals(true, true, 2, 0, 0);
-        assert_eq!(title, "DEV 2");
+        assert_eq!(title, " 2");
         assert!(tooltip.starts_with("Keyline Dev · 2 项推进中"));
         assert!(tooltip.contains("共存避让中"));
 
         let (title, tooltip, _) = format_tray_visuals(true, true, 1, 3, 0);
-        assert_eq!(title, "DEV · 3");
+        assert_eq!(title, " · 3");
         assert!(tooltip.contains("Keyline Dev"));
         assert!(tooltip.contains("共存避让中"));
     }

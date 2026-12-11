@@ -3261,15 +3261,29 @@ export function AgentWorkspaceWindow({
         <aside className="pp-sidebar" aria-label="Keyline 主导航">
           <div className="pp-sidebar-traffic-drag" data-tauri-drag-region>
             {platformCaps.isDev && (
-              <span
-                className="pp-sidebar-dev-pill"
-                data-yielding={platformCaps.yieldingToRelease ? "true" : undefined}
-                title={platformCaps.yieldingToRelease
-                  ? "Keyline Dev · 正式版运行中，快捷键/随境/剪贴板已自动避让，数据目录与正式版独立隔离"
-                  : "Keyline Dev · 独立数据目录（dev.keyline.launcher.dev），不会影响正式版数据"}
-              >
-                {platformCaps.yieldingToRelease ? "DEV · 避让" : "DEV"}
-              </span>
+              <Tooltip
+                className="pp-sidebar-dev-anchor"
+                placement="down"
+                content={platformCaps.yieldingToRelease
+                  ? "Keyline Dev · 共存避让中（热键、随境与剪贴板由正式版接管，数据目录独立隔离）"
+                  : "Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）"}
+                renderAnchor={(tooltipProps) => (
+                  <span
+                    {...tooltipProps}
+                    className="pp-sidebar-dev-pill"
+                    data-yielding={platformCaps.yieldingToRelease ? "true" : undefined}
+                  >
+                    <span className="pp-sidebar-dev-dot" aria-hidden="true" />
+                    <span className="pp-sidebar-dev-label">DEV</span>
+                    {platformCaps.yieldingToRelease && (
+                      <>
+                        <span className="pp-sidebar-dev-sep" aria-hidden="true" />
+                        <span className="pp-sidebar-dev-state">避让</span>
+                      </>
+                    )}
+                  </span>
+                )}
+              />
             )}
           </div>
           <OrgSwitcher
