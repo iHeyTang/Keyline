@@ -2219,9 +2219,15 @@ const REMOTE_APPROVAL_DELAY_PRESETS = [
 
 function formatRemoteApprovalCandidateLabel(candidate: RemoteApprovalCandidate): string {
   const platformLabel = REMOTE_APPROVAL_PLATFORM_LABELS[candidate.platform] ?? candidate.platform;
+  const agentName = candidate.agentName.trim();
   const cleanLabel = candidate.label.trim();
-  const suffix = cleanLabel && cleanLabel !== platformLabel ? `（${cleanLabel}）` : "";
-  return `${candidate.agentName} · ${platformLabel}${suffix}`;
+  if (!cleanLabel || cleanLabel === platformLabel || cleanLabel === agentName) {
+    return agentName ? `${agentName} · ${platformLabel}` : platformLabel;
+  }
+  if (agentName && cleanLabel.includes(agentName)) {
+    return cleanLabel.includes(platformLabel) ? cleanLabel : `${cleanLabel} · ${platformLabel}`;
+  }
+  return agentName ? `${agentName} · ${platformLabel}（${cleanLabel}）` : `${platformLabel}（${cleanLabel}）`;
 }
 
 function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: () => void }) {
@@ -2360,9 +2366,9 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
           {caps.nativeNotifications ? (
             <>
               <div className="pp-set-row">
-                <div className="pp-set-label-wrap">
+                <div className="pp-set-copy">
                   <label className="pp-set-label" htmlFor="settings-notifications-enabled">开启系统通知提醒</label>
-                  <span className="pp-set-hint">任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台弹出系统横幅并支持点击直达。</span>
+                  <span className="pp-set-desc">任务交付完成、出现待拍板审批或收到紧急外部消息时，在后台弹出系统横幅并支持点击直达。</span>
                 </div>
                 <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
                   <Button
@@ -2417,10 +2423,10 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
               </div>
             </>
           ) : (
-            <div className="pp-set-row">
-              <div className="pp-set-label-wrap">
+            <div className="pp-set-row pp-set-row-stack">
+              <div className="pp-set-copy">
                 <span className="pp-set-label">当前平台暂不支持原生系统横幅通知</span>
-                <span className="pp-set-hint">任务交付与待拍板状态会在指挥台、系统托盘和桌面宠物中实时提示。</span>
+                <span className="pp-set-desc">任务交付与待拍板状态会在指挥台、系统托盘和桌面宠物中实时提示。</span>
               </div>
             </div>
           )}
@@ -2435,10 +2441,10 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
         </div>
         <div className="pp-set-card">
           <div className="pp-set-row">
-            <div className="pp-set-label-wrap">
+            <div className="pp-set-copy">
               <label className="pp-set-label" htmlFor="settings-remote-approval-channel">超时转发渠道</label>
-              <span className="pp-set-hint">
-                所有审批一律优先由桌面端通知；若超过下方延时仍未处理，则唯一转发至此外部渠道，绝不向多个机器人重复刷屏。
+              <span className="pp-set-desc">
+                所有审批优先在桌面端通知；超时未处理时仅转发至此处指定的唯一外部渠道。
               </span>
             </div>
             <div className="pp-set-control">
@@ -2500,15 +2506,15 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
 
           {remoteSettings && remoteSettings.mode !== "disabled" && (
             <div className="pp-set-row">
-              <div className="pp-set-label-wrap">
+              <div className="pp-set-copy">
                 <label className="pp-set-label" htmlFor="settings-remote-approval-delay">桌面未处理延时</label>
-                <span className="pp-set-hint">
-                  在电脑前及时处理审批时不会打扰手机；设为 0 秒则与桌面同步立即推送（支持 0–{MAX_REMOTE_APPROVAL_DELAY_SECONDS} 秒）。
+                <span className="pp-set-desc">
+                  在电脑前及时处理不会打扰手机；设为 0 秒将立即同步（0–{MAX_REMOTE_APPROVAL_DELAY_SECONDS} 秒）。
                 </span>
               </div>
               <div
                 className="pp-set-control"
-                style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "nowrap", flexShrink: 0 }}
               >
                 {REMOTE_APPROVAL_DELAY_PRESETS.map((preset) => {
                   const active = remoteSettings.delaySeconds === preset.seconds;
@@ -2532,7 +2538,7 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
                     </Button>
                   );
                 })}
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 4 }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: 2 }}>
                   <input
                     id="settings-remote-approval-delay"
                     type="number"
@@ -2550,7 +2556,7 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
                     }}
                     aria-label="自定义延时秒数"
                     style={{
-                      width: 64,
+                      width: 60,
                       height: 28,
                       padding: "0 8px",
                       borderRadius: 8,
@@ -2568,22 +2574,20 @@ function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: ()
           )}
 
           {remoteSnap && (
-            <div className="pp-set-row">
-              <div className="pp-set-label-wrap">
-                <span className="pp-set-hint">
-                  {remoteSettings?.mode === "disabled"
-                    ? "当前仅通过 Keyline 桌面端接收审批通知，不会向任何外部 IM 转发。"
-                    : candidates.length === 0
-                      ? "尚未连接外部渠道。请先在任意伙伴的「外部连接器」中绑定飞书、微信、企业微信或钉钉，并在私聊发一条消息给机器人。"
-                      : remoteSnap.requiresExplicitSelection
-                        ? "检测到多个可用的外部渠道；为避免向多个机器人重复刷屏，请在上方明确指定 1 个接收渠道。"
-                        : remoteSettings?.mode === "connector" && !effectiveCandidate
-                          ? "当前指定的渠道已停用或尚未建立本人私聊，请启用该连接器并私聊一次机器人，或切换为其他渠道。"
-                          : effectiveCandidate?.platform === "feishu"
-                            ? "飞书将以紧凑交互卡片推送，点击按钮即可直接拍板并原地刷新状态（需在飞书开放平台开启长连接回调「卡片回传交互」）。"
-                            : "超时转发后，可在手机端直接回复「批准」「驳回」或选项序号完成远程拍板。"}
-                </span>
-              </div>
+            <div className="pp-set-row pp-set-row-stack">
+              <span className="pp-set-desc">
+                {remoteSettings?.mode === "disabled"
+                  ? "当前仅通过 Keyline 桌面端接收审批通知，不会向任何外部 IM 转发。"
+                  : candidates.length === 0
+                    ? "尚未连接外部渠道。请先在任意伙伴的「外部连接器」中绑定飞书、微信、企业微信或钉钉，并在私聊发一条消息给机器人。"
+                    : remoteSnap.requiresExplicitSelection
+                      ? "检测到多个可用的外部渠道；为避免向多个机器人重复刷屏，请在上方明确指定 1 个接收渠道。"
+                      : remoteSettings?.mode === "connector" && !effectiveCandidate
+                        ? "当前指定的渠道已停用或尚未建立本人私聊，请启用该连接器并私聊一次机器人，或切换为其他渠道。"
+                        : effectiveCandidate?.platform === "feishu"
+                          ? "飞书将以紧凑交互卡片推送，点击按钮即可直接拍板并原地刷新状态（需在飞书开放平台开启长连接回调「卡片回传交互」）。"
+                          : "超时转发后，可在手机端直接回复「批准」「驳回」或选项序号完成远程拍板。"}
+              </span>
             </div>
           )}
         </div>
