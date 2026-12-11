@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
-  type BackgroundTask, type DecisionOption, type ReviewVerdict, type Send, type TaskReview,
+  type BackgroundTask, type DecisionOption, type MatterInstructionDeliveryMode, type ReviewVerdict, type Send, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
@@ -276,6 +276,11 @@ export class TeamOrchestrator {
     rootTaskId: string,
     instruction: string,
     attachments: Send["attachments"] = [],
+    options?: {
+      deliveryMode?: MatterInstructionDeliveryMode;
+      deferTick?: boolean;
+      priorityBoost?: number;
+    },
   ) {
     const cleanText = instruction.trim();
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
@@ -324,7 +329,7 @@ export class TeamOrchestrator {
       taskKind: "followup",
       workspaceMode: matter.workspaceMode ?? "isolated_dir",
       ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
-      priority: (matter.priority ?? 0) + 4,
+      priority: (matter.priority ?? 0) + 4 + (options?.priorityBoost ?? 0),
     });
 
     const mailBody = attachmentNames.length > 0 && cleanText
@@ -341,6 +346,7 @@ export class TeamOrchestrator {
       body: mailBody,
       metadata: {
         followupTaskId: followup.id,
+        ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
         ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
       },
     }, followup.createdAt);
@@ -355,7 +361,9 @@ export class TeamOrchestrator {
     });
 
     this.callbacks.onStateChange(channelId);
-    this.callbacks.scheduleTick();
+    if (!options?.deferTick) {
+      this.callbacks.scheduleTick();
+    }
     return this.store.getMatterXray(rootId);
   }
 
@@ -669,6 +677,11 @@ export class TeamOrchestrator {
                 matterPhase: "cancelled",
                 bossSummary: "已停止当前跟进",
               });
+            } else {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "running",
+                bossSummary: "已切入你的最新补充要求，正在执行…",
+              });
             }
           } else if (status === "interrupted") {
             this.store.updateMatterMeta(rootId, {
@@ -708,6 +721,17 @@ export class TeamOrchestrator {
       }
       if (isMatter) {
         if (status === "stopped") {
+          const hasPendingFollowup = this.store.listFollowupsForMatter(task.id, true)
+            .some((f) => f.status === "queued" || f.status === "running");
+          if (hasPendingFollowup) {
+            this.store.updateMatterMeta(task.id, {
+              matterPhase: "running",
+              bossSummary: "已切入你的最新补充要求，正在执行…",
+            });
+            this.callbacks.onStateChange(channelId);
+            this.callbacks.scheduleTick();
+            return;
+          }
           this.store.updateMatterMeta(task.id, { matterPhase: "cancelled", bossSummary: "已停止该事项" });
         } else if (status === "interrupted") {
           this.store.updateMatterMeta(task.id, {

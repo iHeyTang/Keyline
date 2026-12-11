@@ -1266,7 +1266,7 @@ export class AgentStore {
 
     // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
     const instructionMails = mails
-      .filter((m) => m.kind === "boss_instruction" && !m.metadata?.approvalId)
+      .filter((m) => m.kind === "boss_instruction" && !m.metadata?.approvalId && m.metadata?.deliveryMode !== "steer")
       .sort((a, b) => a.createdAt - b.createdAt);
     const instructionMailAtByFollowup = new Map<string, number>();
     const claimedMailIds = new Set<string>();
@@ -1524,8 +1524,8 @@ export class AgentStore {
     return this.readArtifact(id, 0, artifact.size, MAX_UPLOAD_BYTES).buffer;
   }
 
-  stopQueuedBackgroundTask(id: string) {
-    this.transaction(() => this.background.finishQueued(id, "stopped", Date.now()));
+  stopQueuedBackgroundTask(id: string, reason?: string) {
+    this.transaction(() => this.background.finishQueued(id, "stopped", Date.now(), reason));
   }
 
   stopOrphanBackgroundTask(id: string): boolean {

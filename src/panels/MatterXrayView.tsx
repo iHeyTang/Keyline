@@ -6,7 +6,7 @@ import {
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, ExecutionSafetyMode,
-  MatterDocument, MatterRunSummary, MatterSummary, MatterXray,
+  MatterDocument, MatterInstructionDeliveryMode, MatterRunSummary, MatterSummary, MatterXray,
   QuickAction, Run, RuntimeProviderRecord, TaskProject, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -61,6 +61,180 @@ function matterRunSummaryToRun(summary: MatterRunSummary): Run {
     tools: summary.tools,
     artifacts: [],
   };
+}
+
+type ActiveDeliveryChoice = "steer" | "interrupt" | "queue";
+
+function DeliveryModeIcon({ mode }: { mode: ActiveDeliveryChoice }) {
+  if (mode === "steer") {
+    return (
+      <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M9.2 2.2 4.3 8.5h4l-1.5 5.3 4.9-6.3h-4l1.5-5.3Z" />
+      </svg>
+    );
+  }
+  if (mode === "interrupt") {
+    return (
+      <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3.2 7.2a4.8 4.8 0 1 1 1.4 3.5" />
+        <path d="M3.2 3.8v3.4h3.4" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M8 5v3.2l2.1 1.3" />
+    </svg>
+  );
+}
+
+function MatterDeliveryModePicker({
+  mode,
+  supportsLiveSteer,
+  disabled = false,
+  onChange,
+}: {
+  mode: ActiveDeliveryChoice;
+  supportsLiveSteer: boolean;
+  disabled?: boolean;
+  onChange: (next: ActiveDeliveryChoice) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const effectiveMode: ActiveDeliveryChoice = mode === "steer" && !supportsLiveSteer ? "interrupt" : mode;
+  const options: {
+    id: ActiveDeliveryChoice;
+    label: string;
+    desc: string;
+    tone: "auto" | "danger" | "readonly";
+    badge?: string;
+  }[] = [
+    ...(supportsLiveSteer ? [{
+      id: "steer" as const,
+      label: "即时插话",
+      desc: "直接注入当前执行中的 Codex 轮次，不断上下文（不可插话时自动打断切入）",
+      tone: "auto" as const,
+      badge: "推荐",
+    }] : []),
+    {
+      id: "interrupt",
+      label: "打断并执行",
+      desc: "立刻中止当前正在跑的步骤，无缝续接同一会话立即执行你的补充要求",
+      tone: "danger",
+      ...(!supportsLiveSteer ? { badge: "推荐" } : {}),
+    },
+    {
+      id: "queue",
+      label: "排队等待",
+      desc: "不打断当前步骤，等本轮结束后再依次执行",
+      tone: "readonly",
+    },
+  ];
+  const current = options.find((opt) => opt.id === effectiveMode) ?? options[0]!;
+
+  return (
+    <div className="pp-safety-picker pp-delivery-picker" ref={rootRef}>
+      <button
+        type="button"
+        className="pp-safety-trigger"
+        data-tone={current.tone}
+        data-open={open || undefined}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={`任务运行中消息方式：${current.label} — ${current.desc}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <DeliveryModeIcon mode={effectiveMode} />
+        <span className="pp-safety-trigger-label">{current.label}</span>
+        <svg
+          className="pp-safety-trigger-chevron"
+          width="11"
+          height="11"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
+        </svg>
+      </button>
+
+      {open && (
+        <div className="pp-safety-popover pp-delivery-popover" role="menu" aria-label="选择运行中消息投递方式">
+          <div className="pp-safety-popover-head">
+            <span className="pp-safety-popover-title">运行中发送方式</span>
+            <span className="pp-safety-popover-engine">{supportsLiveSteer ? "支持实时插话" : "单轮串行"}</span>
+          </div>
+          <div className="pp-safety-popover-list">
+            {options.map((opt) => {
+              const isSelected = opt.id === effectiveMode;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isSelected}
+                  className="pp-safety-option"
+                  data-tone={opt.tone}
+                  data-selected={isSelected || undefined}
+                  onClick={() => {
+                    onChange(opt.id);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="pp-safety-option-icon" data-tone={opt.tone}>
+                    <DeliveryModeIcon mode={opt.id} />
+                  </span>
+                  <span className="pp-safety-option-copy">
+                    <span className="pp-safety-option-top">
+                      <span className="pp-safety-option-name">{opt.label}</span>
+                      {opt.badge && <span className="pp-safety-default-tag">{opt.badge}</span>}
+                    </span>
+                    <span className="pp-safety-option-desc">{opt.desc}</span>
+                  </span>
+                  <span className="pp-safety-option-check" aria-hidden="true">
+                    {isSelected && (
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="m3.5 8.5 3 3 6-6.5" />
+                      </svg>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const exactClockFormatter = new Intl.DateTimeFormat("zh-CN", {
@@ -127,6 +301,8 @@ export function MatterXrayView({
   onRefresh,
   onResolveApproval,
   onInstructMatter,
+  onPrioritizeFollowup,
+  onCancelFollowup,
   onStopTask,
   onRetryTask,
   onDeleteTask,
@@ -166,7 +342,10 @@ export function MatterXrayView({
     rootTaskId: string,
     instruction: string,
     attachments?: AgentDraftAttachment[],
+    deliveryMode?: MatterInstructionDeliveryMode,
   ) => Promise<void> | void;
+  onPrioritizeFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
+  onCancelFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
   onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
   onDeleteTask?: (matter: MatterSummary) => void;
@@ -188,6 +367,8 @@ export function MatterXrayView({
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [instructing, setInstructing] = useState(false);
+  const [deliveryPref, setDeliveryPref] = useState<ActiveDeliveryChoice>("steer");
+  const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
@@ -492,6 +673,26 @@ export function MatterXrayView({
     }
   }, [onStopTask, stoppingTaskId]);
 
+  const handlePrioritizeFollowup = useCallback(async (followupTaskId: string) => {
+    if (!onPrioritizeFollowup || !matterId || busyFollowupId) return;
+    setBusyFollowupId(followupTaskId);
+    try {
+      await onPrioritizeFollowup(followupTaskId, matterId);
+    } finally {
+      setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
+    }
+  }, [busyFollowupId, matterId, onPrioritizeFollowup]);
+
+  const handleCancelFollowup = useCallback(async (followupTaskId: string) => {
+    if (!onCancelFollowup || !matterId || busyFollowupId) return;
+    setBusyFollowupId(followupTaskId);
+    try {
+      await onCancelFollowup(followupTaskId, matterId);
+    } finally {
+      setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
+    }
+  }, [busyFollowupId, matterId, onCancelFollowup]);
+
   if (!matter || !threadModel) {
     if (embedded) {
       return (
@@ -543,6 +744,18 @@ export function MatterXrayView({
   const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
   const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun) : undefined;
+  const hasRunningFollowup = (xray?.timeline ?? []).some(
+    (ev) => ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running"),
+  );
+  const hasActiveLeadTurn = Boolean(
+    xray?.hasActiveLeadTurn
+    || matter.task.status === "running"
+    || hasRunningFollowup,
+  );
+  const supportsLiveSteer = Boolean(xray?.canSteerActiveTurn || ownerProvider?.preset === "codex");
+  const effectiveActiveDeliveryMode: ActiveDeliveryChoice = deliveryPref === "steer" && !supportsLiveSteer
+    ? "interrupt"
+    : deliveryPref;
 
   const handleInstructionSubmit = async (submission: AgentDraft) => {
     if (instructing) return;
@@ -609,7 +822,10 @@ export function MatterXrayView({
     setInstructing(true);
     threadScroll.scrollToBottom("instant");
     try {
-      await onInstructMatter(matter.task.id, composedText, submission.attachments);
+      const deliveryMode: MatterInstructionDeliveryMode = hasActiveLeadTurn
+        ? effectiveActiveDeliveryMode
+        : "queue";
+      await onInstructMatter(matter.task.id, composedText, submission.attachments, deliveryMode);
       setInstructionDraft(emptyAgentDraft());
       requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
     } finally {
@@ -1302,6 +1518,7 @@ export function MatterXrayView({
 
             if (isBossInstructionItem(ev)) {
               const bossText = ev.body || ev.title;
+              const deliveryMode = typeof ev.metadata?.deliveryMode === "string" ? ev.metadata.deliveryMode : undefined;
               return (
                 <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
                   <div className="pp-chat-user-bubble">
@@ -1330,6 +1547,12 @@ export function MatterXrayView({
                           </button>
                         )} />
                       </div>
+                    )}
+                    {deliveryMode === "steer" && (
+                      <span className="pp-delivery-tag" data-tone="accent">已实时插话</span>
+                    )}
+                    {deliveryMode === "interrupt" && (
+                      <span className="pp-delivery-tag" data-tone="warn">已打断前轮</span>
                     )}
                     <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
                   </div>
@@ -1438,9 +1661,40 @@ export function MatterXrayView({
                       )}
                     </div>
                   ) : isFollowupActive && !followupRun ? (
-                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                      {followupStatus === "queued" ? "已收到补充要求，排队等待执行…" : "正在处理你的补充要求…"}
-                    </div>
+                    followupStatus === "queued" ? (
+                      <div className="pp-assistant-body pp-queued-followup-row" role="status">
+                        <span className="pp-assistant-terminal-note">已收到补充要求，排队等待执行…</span>
+                        {ev.taskId && (onPrioritizeFollowup || onCancelFollowup) && (
+                          <div className="pp-queued-followup-actions">
+                            {onPrioritizeFollowup && (
+                              <button
+                                type="button"
+                                className="pp-xray-mini-btn pp-queued-prioritize-btn"
+                                disabled={busyFollowupId === ev.taskId}
+                                onClick={() => { void handlePrioritizeFollowup(ev.taskId!); }}
+                              >
+                                {busyFollowupId === ev.taskId ? "切换中…" : "插队立即执行"}
+                              </button>
+                            )}
+                            {onCancelFollowup && (
+                              <button
+                                type="button"
+                                className="pp-xray-mini-btn"
+                                data-destructive=""
+                                disabled={busyFollowupId === ev.taskId}
+                                onClick={() => { void handleCancelFollowup(ev.taskId!); }}
+                              >
+                                取消排队
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                        正在处理你的补充要求…
+                      </div>
+                    )
                   ) : isFollowupIncompleteTerminal ? (
                     <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                       {followupError?.trim() || (
@@ -1631,23 +1885,35 @@ export function MatterXrayView({
           composer={composerRef}
           draft={instructionDraft}
           onDraftChange={setInstructionDraft}
-          leadingAction={onSelectSafetyMode ? (
-            <ExecutionSafetyModePicker
-              partnerName={owner?.name}
-              partnerDefaultMode={owner?.executionSafetyMode}
-              sessionOverrideMode={safetyOverrideMode}
-              scopeLabel="当前任务"
-              provider={ownerProvider}
-              disabled={instructing}
-              savingDefault={savingPartnerSafetyMode}
-              onSelectMode={onSelectSafetyMode}
-              onResetToDefault={onResetSafetyMode}
-              onSetAsPartnerDefault={
-                owner && onSetPartnerDefaultSafetyMode
-                  ? (mode) => onSetPartnerDefaultSafetyMode(owner, mode)
-                  : undefined
-              }
-            />
+          leadingAction={(onSelectSafetyMode || hasActiveLeadTurn) ? (
+            <div className="pp-composer-leading-group">
+              {onSelectSafetyMode && (
+                <ExecutionSafetyModePicker
+                  partnerName={owner?.name}
+                  partnerDefaultMode={owner?.executionSafetyMode}
+                  sessionOverrideMode={safetyOverrideMode}
+                  scopeLabel="当前任务"
+                  provider={ownerProvider}
+                  disabled={instructing}
+                  savingDefault={savingPartnerSafetyMode}
+                  onSelectMode={onSelectSafetyMode}
+                  onResetToDefault={onResetSafetyMode}
+                  onSetAsPartnerDefault={
+                    owner && onSetPartnerDefaultSafetyMode
+                      ? (mode) => onSetPartnerDefaultSafetyMode(owner, mode)
+                      : undefined
+                  }
+                />
+              )}
+              {hasActiveLeadTurn && (
+                <MatterDeliveryModePicker
+                  mode={effectiveActiveDeliveryMode}
+                  supportsLiveSteer={supportsLiveSteer}
+                  disabled={instructing}
+                  onChange={setDeliveryPref}
+                />
+              )}
+            </div>
           ) : undefined}
           mentionAgents={activeMentionAgents}
           mentionPartnerMap={agentsById}
@@ -1672,9 +1938,15 @@ export function MatterXrayView({
           }}
           showCommandButtons
           label="任务补充指示"
-          placeholder={matter.matterPhase === "cancelled"
-            ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
-            : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
+          placeholder={hasActiveLeadTurn
+            ? (effectiveActiveDeliveryMode === "steer"
+              ? `任务进行中：发消息将实时插话给 ${owner?.name ?? "负责人"}…`
+              : effectiveActiveDeliveryMode === "interrupt"
+                ? `任务进行中：发消息将打断当前步骤并立即执行…`
+                : `任务进行中：发消息将在本轮结束后排队执行…`)
+            : matter.matterPhase === "cancelled"
+              ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
+              : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
           pending={instructing}
           available={!instructing}
           showStop={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0}

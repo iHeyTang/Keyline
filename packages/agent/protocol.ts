@@ -1454,6 +1454,8 @@ export interface MatterRunSummary {
   cliLogCount: number;
 }
 
+export type MatterInstructionDeliveryMode = "auto" | "steer" | "interrupt" | "queue";
+
 export interface MatterXray {
   matter: MatterSummary;
   subtasks: BackgroundTask[];
@@ -1464,6 +1466,10 @@ export interface MatterXray {
   documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;
+  /** Live runtime hint: true when the active lead turn supports in-turn steering (e.g. Codex turn/steer). */
+  canSteerActiveTurn?: boolean;
+  /** Live runtime hint: true when a lead turn (root matter / followup / recovery) is currently executing. */
+  hasActiveLeadTurn?: boolean;
 }
 
 export type WorkspaceFileScope = "agent" | "matter" | "org";

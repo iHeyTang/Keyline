@@ -7,7 +7,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type BrowserBackendPreference, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterInstructionDeliveryMode, type MatterPhase, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -61,6 +61,7 @@ import {
   CliProcessAdapter,
   KNOWN_LOCAL_PROVIDER_IDS,
   type RuntimeInlineImage,
+  type RuntimeSteerHandler,
   clearLoginShellPathCache,
   discoverKnownLocalProviders,
   discoverRuntimeModels,
@@ -121,9 +122,12 @@ interface ActiveRun {
   stopRequested: boolean;
   interruptedByShutdown?: boolean;
   backgroundTaskId?: string;
+  rootTaskId?: string;
   delegatedTask?: boolean;
   interactiveOperation?: boolean;
   externalAbort?: AbortController;
+  steer?: RuntimeSteerHandler;
+  inputsDir?: string;
 }
 
 const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中断。已有进展已保留。";
@@ -398,6 +402,21 @@ function parseOptionalSafetyMode(raw: unknown): ExecutionSafetyMode | undefined 
     return raw as ExecutionSafetyMode;
   }
   throw new Error("审批方式参数无效。");
+}
+
+const MATTER_DELIVERY_MODES = new Set<MatterInstructionDeliveryMode>([
+  "auto",
+  "steer",
+  "interrupt",
+  "queue",
+]);
+
+function parseOptionalDeliveryMode(raw: unknown): MatterInstructionDeliveryMode | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw === "string" && MATTER_DELIVERY_MODES.has(raw as MatterInstructionDeliveryMode)) {
+    return raw as MatterInstructionDeliveryMode;
+  }
+  throw new Error("消息投递方式参数无效。");
 }
 
 export class AgentEngine {
@@ -1961,7 +1980,7 @@ export class AgentEngine {
         return updated;
       }
       case "matter_xray":
-        return this.store.getMatterXray(validation(args.taskId, "事项标识", 64));
+        return this.getMatterXrayWithLiveState(validation(args.taskId, "事项标识", 64));
       case "matter_create": {
         const requestId = typeof args.requestId === "string" && args.requestId.trim()
           ? validation(args.requestId, "发送标识", 128)
@@ -2120,17 +2139,48 @@ export class AgentEngine {
           throw new Error("请输入补充指示或添加附件。");
         }
         const matterTaskId = validation(args.taskId, "事项标识", 64);
+        const deliveryMode = parseOptionalDeliveryMode(args.deliveryMode) ?? "queue";
         if (args.executionSafetyMode !== undefined) {
           const overrideMode = args.executionSafetyMode === null || args.executionSafetyMode === ""
             ? null
             : parseOptionalSafetyMode(args.executionSafetyMode) ?? null;
           this.store.setMatterSafetyMode(matterTaskId, overrideMode);
         }
-        return this.orchestrator.instructMatter(
-          matterTaskId,
-          rawInstruction,
-          attachments,
-        );
+        return this.handleMatterInstruct(matterTaskId, rawInstruction, attachments, deliveryMode);
+      }
+      case "matter_prioritize_followup": {
+        const followupId = validation(args.taskId, "跟进任务标识", 64);
+        const task = this.store.background.task(followupId);
+        const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
+        if (task.status === "queued") {
+          this.store.background.boostTaskPriority(task.id, rootId, Date.now());
+          this.interruptActiveMatterLeadTurns(rootId);
+          this.store.updateMatterMeta(rootId, {
+            matterPhase: "running",
+            bossSummary: "已插队切入你的补充要求，正在执行…",
+          });
+          this.tickBackground();
+          this.publish(this.snapshot(undefined, task.channelId));
+        }
+        return this.getMatterXrayWithLiveState(rootId);
+      }
+      case "matter_cancel_followup": {
+        const followupId = validation(args.taskId, "跟进任务标识", 64);
+        const task = this.store.background.task(followupId);
+        const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
+        if (task.id === rootId || task.taskKind === "matter") {
+          throw new Error("只能取消跟进排队项，不能通过此操作取消主任务。");
+        }
+        const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === task.id);
+        if (running) {
+          this.stopRun(running);
+        } else if (task.status === "queued") {
+          this.store.stopQueuedBackgroundTask(task.id, "已取消排队");
+        } else if (task.status === "running") {
+          this.store.stopOrphanBackgroundTask(task.id);
+        }
+        this.publish(this.snapshot(undefined, task.channelId));
+        return this.getMatterXrayWithLiveState(rootId);
       }
       case "matter_delete": {
         const id = validation(args.taskId, "任务标识", 64);
@@ -3025,7 +3075,180 @@ export class AgentEngine {
 
   private stopRun(active: ActiveRun) {
     active.stopRequested = true;
+    active.steer = undefined;
     active.externalAbort?.abort();
+  }
+
+  private findActiveMatterLeadRuns(rootId: string): ActiveRun[] {
+    const matches: ActiveRun[] = [];
+    for (const run of this.backgroundRuns.values()) {
+      if (!run.backgroundTaskId || run.stopRequested) continue;
+      if (run.backgroundTaskId === rootId) {
+        matches.push(run);
+        continue;
+      }
+      if (run.rootTaskId === rootId) {
+        const task = this.store.background.findTask(run.backgroundTaskId);
+        const kind = task?.taskKind ?? "matter";
+        if (kind === "matter" || kind === "followup" || kind === "recovery") {
+          matches.push(run);
+        }
+      }
+    }
+    return matches;
+  }
+
+  private getMatterXrayWithLiveState(taskOrRootId: string): MatterXray {
+    const xray = this.store.getMatterXray(taskOrRootId);
+    const rootId = xray.matter.task.id;
+    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
+    const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
+    const canSteerActiveTurn = activeLeadRuns.some((run) => Boolean(run.steer));
+    return {
+      ...xray,
+      hasActiveLeadTurn,
+      canSteerActiveTurn,
+    };
+  }
+
+  private interruptActiveMatterLeadTurns(rootId: string): boolean {
+    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
+    const liveTaskIds = new Set<string>();
+    let stoppedAny = false;
+    for (const run of activeLeadRuns) {
+      if (run.backgroundTaskId) liveTaskIds.add(run.backgroundTaskId);
+      this.stopRun(run);
+      stoppedAny = true;
+    }
+    for (const runningId of this.store.background.listRunningLeadTaskIds(rootId)) {
+      if (!liveTaskIds.has(runningId)) {
+        if (this.store.stopOrphanBackgroundTask(runningId)) {
+          stoppedAny = true;
+        }
+      }
+    }
+    return stoppedAny;
+  }
+
+  private handleMatterInstruct(
+    matterTaskId: string,
+    rawInstruction: string,
+    attachments: Send["attachments"] = [],
+    deliveryMode: MatterInstructionDeliveryMode = "queue",
+  ): MatterXray | Promise<MatterXray> {
+    const target = this.store.background.task(matterTaskId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
+    const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
+
+    if (deliveryMode === "queue" || !hasActiveLeadTurn) {
+      this.orchestrator.instructMatter(rootId, rawInstruction, attachments, { deliveryMode: "queue" });
+      return this.getMatterXrayWithLiveState(rootId);
+    }
+
+    const interruptAndEnqueue = () => {
+      this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
+        deliveryMode: "interrupt",
+        deferTick: true,
+        priorityBoost: 10,
+      });
+      this.interruptActiveMatterLeadTurns(rootId);
+      this.tickBackground();
+      const xray = this.getMatterXrayWithLiveState(rootId);
+      this.publish(this.snapshot(undefined, xray.matter.task.channelId));
+      return xray;
+    };
+
+    if (deliveryMode === "interrupt") {
+      return interruptAndEnqueue();
+    }
+
+    // deliveryMode === "steer" | "auto": try native in-turn steering (e.g. Codex turn/steer),
+    // falling back seamlessly to interrupt + immediate follow-up if steering is unavailable or rejected.
+    const steerRun = activeLeadRuns.find((run) => Boolean(run.steer));
+    const safeAttachments = Array.isArray(attachments) ? attachments : [];
+    const canSteerAttachments = safeAttachments.every((att) => (
+      typeof att === "object"
+      && att !== null
+      && /^image\//i.test(att.mimeType)
+      && typeof att.base64 === "string"
+      && att.base64.length > 0
+      && Boolean(steerRun?.inputsDir)
+    ));
+
+    if (!steerRun?.steer || !canSteerAttachments) {
+      return interruptAndEnqueue();
+    }
+
+    const matter = this.store.backgroundDetail(rootId, false).task;
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
+    const cleanText = rawInstruction.trim();
+    const attachmentNames = safeAttachments.map((att) => (typeof att === "string" ? att : att.name)).filter(Boolean);
+    const displayBody = cleanText
+      || (attachmentNames.length > 0 ? `附上 ${attachmentNames.join("、")}，请结合这些文件继续推进。` : "请结合附件继续推进。");
+    const mailBody = attachmentNames.length > 0 && cleanText
+      ? `${cleanText}\n\n[附件：${attachmentNames.join("、")}]`
+      : displayBody;
+
+    const inlineImages: RuntimeInlineImage[] = [];
+    if (safeAttachments.length > 0 && steerRun.inputsDir) {
+      try {
+        mkdirSync(steerRun.inputsDir, { recursive: true, mode: 0o700 });
+        for (const att of safeAttachments) {
+          if (typeof att === "string" || inlineImages.length >= 4) continue;
+          const bytes = Buffer.from(att.base64, "base64");
+          if (!bytes.length || bytes.length > 16 * 1024 * 1024) continue;
+          const safeName = att.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 120) || "image.png";
+          const filePath = join(steerRun.inputsDir, `steer-${randomUUID().slice(0, 8)}-${safeName}`);
+          writeFileSync(filePath, bytes, { mode: 0o600 });
+          inlineImages.push({
+            name: att.name,
+            mimeType: att.mimeType,
+            base64: att.base64,
+            filePath,
+          });
+        }
+      } catch {
+        return interruptAndEnqueue();
+      }
+    }
+
+    const steerPrompt = [
+      "用户刚发来实时补充指示（请立即结合当前进度响应或调整方向）：",
+      displayBody,
+      ...(attachmentNames.length > 0 ? [`随本次插话附带的图片：${attachmentNames.join("、")}`] : []),
+    ].join("\n");
+
+    return steerRun.steer({
+      text: steerPrompt,
+      ...(inlineImages.length > 0 ? { inlineImages } : {}),
+    }).then((steered) => {
+      if (!steered) {
+        return interruptAndEnqueue();
+      }
+      this.store.workspace.sendMail({
+        channelId,
+        taskId: steerRun.backgroundTaskId ?? rootId,
+        rootTaskId: rootId,
+        toAgentId: ownerAgentId,
+        kind: "boss_instruction",
+        subject: `即时插话：${matter.title}`,
+        body: mailBody,
+        metadata: {
+          deliveryMode: "steer",
+          steeredTaskId: steerRun.backgroundTaskId ?? rootId,
+          steeredRunId: steerRun.id,
+          ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+        },
+      });
+      this.store.updateMatterMeta(rootId, {
+        matterPhase: "running",
+        bossSummary: `已实时插话：${boundText(displayBody, 100)}`,
+      });
+      this.publish(this.snapshot(undefined, channelId));
+      return this.getMatterXrayWithLiveState(rootId);
+    });
   }
 
   private interruptRunForShutdown(active: ActiveRun) {
@@ -3479,6 +3702,7 @@ export class AgentEngine {
       const agentDirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       const rootTaskId = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
       resolvedRootTaskId = rootTaskId;
+      active.rootTaskId = rootTaskId;
       const sharedDir = rootTaskId ? ensureMatterSharedDir(orgWorkspaceDir, rootTaskId) : undefined;
       const orgSharedDir = org ? join(orgWorkspaceDir, "shared") : undefined;
       const baseCwd = explicitBaseCwd
@@ -3511,6 +3735,7 @@ export class AgentEngine {
         executionWorkspace.cleanup();
       };
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
+      active.inputsDir = executionWorkspace.inputsDir;
 
       const syncedSkills = syncAgentSkillsToWorkspace(executionWorkspace.cwd, boundSkills);
       const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers);
@@ -3699,6 +3924,10 @@ export class AgentEngine {
         timeoutMs: channel.guardrails.taskTimeoutMs,
         signal: active.externalAbort!.signal,
         ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
+        onSteerReady: (steer) => {
+          active.steer = steer ?? undefined;
+          if (steer) publish();
+        },
         onPermissionRequest: (perm) => this.orchestrator.requestApprovalDecision({
           channelId: channel.id,
           taskId: backgroundTaskId,
@@ -3838,6 +4067,7 @@ export class AgentEngine {
         failure = errorMessage(error);
       }
     } finally {
+      active.steer = undefined;
       clearTimeout(publishTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       workspaceCleanup();

@@ -51,6 +51,11 @@ export interface RuntimeInlineImage {
   filePath: string;
 }
 
+export type RuntimeSteerHandler = (input: {
+  text: string;
+  inlineImages?: RuntimeInlineImage[];
+}) => Promise<boolean>;
+
 export interface RuntimeLaunchRequest {
   runId: string;
   channelId: string;
@@ -72,6 +77,7 @@ export interface RuntimeLaunchRequest {
   signal: AbortSignal;
   executionSafetyMode?: ExecutionSafetyMode;
   onPermissionRequest?: RuntimePermissionCallback;
+  onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
 }
 
 export type RuntimeEvent =
