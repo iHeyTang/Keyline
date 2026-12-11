@@ -20,6 +20,8 @@ type BrowserEventCallback = extern "C" fn(*const c_char);
 type EvalCallback = extern "C" fn(*mut c_void, *const c_char, *const c_char);
 #[cfg(target_os = "macos")]
 type SnapshotCallback = extern "C" fn(*mut c_void, *const u8, usize, *const c_char);
+#[cfg(target_os = "macos")]
+type BookmarkMenuCallback = extern "C" fn(*mut c_void, *const c_char);
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -55,6 +57,14 @@ extern "C" {
         tab_id_utf8: *const c_char,
         ctx: *mut c_void,
         cb: SnapshotCallback,
+    );
+    fn keyline_browser_popup_bookmark_menu(
+        host_wkwebview: *mut c_void,
+        x: f64,
+        y: f64,
+        folder_json_utf8: *const c_char,
+        ctx: *mut c_void,
+        cb: BookmarkMenuCallback,
     );
 }
 
@@ -124,6 +134,25 @@ extern "C" fn snapshot_trampoline(
         Ok(bytes)
     } else {
         Err("内置浏览器未能生成截图。".into())
+    };
+    let _ = tx.try_send(outcome);
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn bookmark_menu_trampoline(ctx: *mut c_void, result_json_utf8: *const c_char) {
+    if ctx.is_null() {
+        return;
+    }
+    let tx = unsafe {
+        Box::from_raw(ctx as *mut crossbeam_channel::Sender<Option<serde_json::Value>>)
+    };
+    let outcome = if result_json_utf8.is_null() {
+        None
+    } else {
+        let raw = unsafe { CStr::from_ptr(result_json_utf8) }
+            .to_string_lossy()
+            .into_owned();
+        serde_json::from_str::<Value>(&raw).ok()
     };
     let _ = tx.try_send(outcome);
 }
@@ -501,6 +530,85 @@ pub(crate) fn browser_viewport_sync(
     {
         let _ = (app, visible, x, y, width, height, active_tab_id);
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BookmarkMenuSelection {
+    pub url: String,
+    pub open_in_new_tab: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn browser_popup_bookmark_menu(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    folder: Value,
+) -> Result<Option<BookmarkMenuSelection>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let workspace = app
+                .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
+                .ok_or_else(|| "Keyline 主工作台窗口未初始化。".to_owned())?;
+            let serialized = serde_json::to_string(&folder)
+                .map_err(|e| format!("序列化书签菜单失败：{e}"))?;
+            let c_folder = CString::new(serialized)
+                .map_err(|_| "书签菜单数据包含非法字符。".to_owned())?;
+
+            let (tx, rx) = bounded::<Option<Value>>(1);
+            let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+            if let Err(err) = workspace.with_webview(move |wv| unsafe {
+                keyline_browser_popup_bookmark_menu(
+                    wv.inner(),
+                    x,
+                    y,
+                    c_folder.as_ptr(),
+                    ctx,
+                    bookmark_menu_trampoline,
+                );
+            }) {
+                // Reclaim boxed sender if with_webview failed before handing ctx to ObjC.
+                unsafe {
+                    drop(Box::from_raw(
+                        ctx as *mut crossbeam_channel::Sender<Option<Value>>,
+                    ));
+                }
+                return Err(format!("无法弹出书签菜单：{err}"));
+            }
+
+            let selected = rx.recv().ok().flatten();
+            let Some(val) = selected else {
+                return Ok(None);
+            };
+            let raw_url = val
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_url.is_empty() {
+                return Ok(None);
+            }
+            let safe_url = is_url_safe(raw_url)?.to_string();
+            let open_in_new_tab = val
+                .get("openInNewTab")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(Some(BookmarkMenuSelection {
+                url: safe_url,
+                open_in_new_tab,
+            }))
+        })
+        .await
+        .map_err(|e| format!("弹出书签菜单失败：{e}"))?
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, x, y, folder);
+        Ok(None)
     }
 }
 
