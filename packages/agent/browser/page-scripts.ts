@@ -1,6 +1,5 @@
 import type {
   BrowserClickTarget,
-  BrowserOverlayBanner,
   BrowserScrollDirection,
   BrowserTypeTarget,
 } from "./types.ts";
@@ -366,73 +365,6 @@ export function buildScrollScript(direction: BrowserScrollDirection, amountPx = 
     });
   } catch (_) {
     return JSON.stringify({ scrollY: 0, scrollHeight: 0 });
-  }
-})()`;
-}
-
-export function buildOverlayBannerScript(banner: BrowserOverlayBanner | null): string {
-  const bannerIdJson = JSON.stringify(KEYLINE_BANNER_ELEMENT_ID);
-  if (banner === null) {
-    return `(() => {
-  const existing = document.getElementById(${bannerIdJson});
-  if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-  return JSON.stringify({ ok: true, removed: true });
-})()`;
-  }
-
-  const modeJson = JSON.stringify(banner.mode);
-  const messageJson = JSON.stringify(banner.message);
-
-  return `(() => {
-  try {
-    const ID = ${bannerIdJson};
-    const mode = ${modeJson};
-    const message = ${messageJson};
-    let pill = document.getElementById(ID);
-    if (!pill) {
-      pill = document.createElement("div");
-      pill.id = ID;
-      pill.setAttribute("data-keyline-overlay", "true");
-      (document.documentElement || document.body).appendChild(pill);
-    }
-    const palette = mode === "awaiting_human"
-      ? { bg: "rgba(217, 119, 6, 0.92)", border: "rgba(254, 243, 199, 0.45)", dot: "#fef3c7", text: "#ffffff" }
-      : mode === "human"
-        ? { bg: "rgba(37, 99, 235, 0.92)", border: "rgba(219, 234, 254, 0.45)", dot: "#dbeafe", text: "#ffffff" }
-        : { bg: "rgba(22, 24, 30, 0.86)", border: "rgba(255, 255, 255, 0.18)", dot: "#60a5fa", text: "#f8fafc" };
-
-    pill.style.cssText = [
-      "position:fixed",
-      "top:12px",
-      "right:12px",
-      "z-index:2147483647",
-      "pointer-events:none",
-      "display:inline-flex",
-      "align-items:center",
-      "gap:8px",
-      "max-width:340px",
-      "padding:7px 12px",
-      "border-radius:999px",
-      "background:" + palette.bg,
-      "border:1px solid " + palette.border,
-      "color:" + palette.text,
-      "font:500 12px/1.3 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif",
-      "box-shadow:0 8px 24px rgba(0,0,0,0.22)",
-      "backdrop-filter:blur(12px)",
-      "-webkit-backdrop-filter:blur(12px)",
-    ].join(";");
-
-    pill.textContent = "";
-    const dot = document.createElement("span");
-    dot.style.cssText = "width:7px;height:7px;border-radius:999px;flex:none;background:" + palette.dot;
-    const label = document.createElement("span");
-    label.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-    label.textContent = message;
-    pill.appendChild(dot);
-    pill.appendChild(label);
-    return JSON.stringify({ ok: true, mode });
-  } catch (err) {
-    return JSON.stringify({ ok: false, error: err && err.message ? String(err.message) : String(err) });
   }
 })()`;
 }

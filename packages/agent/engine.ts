@@ -5,7 +5,7 @@ import { extname, join } from "node:path";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills, type AgentSkill } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type BrowserBackendPreference, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterInstructionDeliveryMode, type MatterPhase, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
@@ -35,8 +35,8 @@ import {
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
-import { BROWSER_BACKEND_SETTING_KEY, ControlledBrowserManager } from "./browser/browser-manager.ts";
-import type { BrowserNavigateAction } from "./browser/types.ts";
+import { ControlledBrowserManager } from "./browser/browser-manager.ts";
+import type { BrowserNativeEvent, BrowserNavigateAction } from "./browser/types.ts";
 import {
   clearToolDataDir,
   ensureToolDataDir,
@@ -590,10 +590,34 @@ export class AgentEngine {
       },
     });
     this.browser = new ControlledBrowserManager({
-      dataDir: store.dataDir,
       hostCall: host,
-      loadPreference: () => store.workspace.getWorkspaceSettingJson<BrowserBackendPreference>(BROWSER_BACKEND_SETTING_KEY),
-      savePreference: (pref) => store.workspace.setWorkspaceSettingJson(BROWSER_BACKEND_SETTING_KEY, pref),
+      resolveOwnerLabels: ({ taskId, rootTaskId, channelId, agentId }) => {
+        let taskTitle: string | undefined;
+        const lookupTaskId = rootTaskId || taskId;
+        if (lookupTaskId) {
+          try {
+            taskTitle = store.background.task(lookupTaskId)?.title;
+          } catch { /* ignore */ }
+        }
+        if (!taskTitle && channelId) {
+          try {
+            const ch = store.workspace.getChannel(channelId);
+            if (ch.title && ch.id !== DEFAULT_CHANNEL_ID) {
+              taskTitle = ch.title;
+            }
+          } catch { /* ignore */ }
+        }
+        let agentName: string | undefined;
+        if (agentId) {
+          try {
+            agentName = store.workspace.getAgent(agentId).name;
+          } catch { /* ignore */ }
+        }
+        return {
+          ...(taskTitle ? { taskTitle } : {}),
+          ...(agentName ? { agentName } : {}),
+        };
+      },
       requestTakeoverApproval: (input, signal, onCreated) => this.orchestrator.requestApprovalDecision(input, signal, onCreated),
       resolveApproval: (approvalId, status, note, chosenOptionId) =>
         this.resolveApprovalWithSideEffects({
@@ -825,7 +849,7 @@ export class AgentEngine {
 
     sections.push(
       "【技能接入与更新】若用户要求搜索、安装、绑定或更新 Skill（包括直接转发 SkillHub 安装提示词如 `@namespace/slug` / `skillhub.cn`，或贴出 GitHub 技能链接），请直接调用 Keyline MCP 工具 `skill_search_remote` / `skill_install` / `skill_bind` / `skill_check_updates` / `skill_sync` 将技能接入 Keyline 技能库并同步到你的 `.agents/skills/` 工作区，无需执行外部 `curl | bash` 安装第三方 CLI。",
-      "【受控浏览器与人工接管】需要代办网页操作（如填表、查询、后台操作）时，可调用 Keyline MCP 工具 `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_navigate` / `browser_screenshot` / `browser_close`。凡遇到扫码登录、密码登录、人机验证码、支付或最终高风险提交确认，必须调用 `browser_request_takeover` 将受控浏览器交由用户手动接管，待用户点击「已完成，交还伙伴继续」后再继续推进。",
+      "【内置浏览器与人工接管】需要代办网页操作（如填表、查询、后台操作）时，可调用 Keyline MCP 工具 `browser_open` / `browser_list_tabs` / `browser_switch_tab` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_navigate` / `browser_screenshot` / `browser_close`。每个任务与伙伴会自动分配独立的内置浏览器页签，互不干扰。凡遇到扫码登录、密码登录、人机验证码、支付或最终高风险提交确认，必须调用 `browser_request_takeover` 将当前页签交由用户手动接管，待用户点击「已完成，交还伙伴继续」后再继续推进。",
     );
     return sections;
   }
@@ -2488,51 +2512,60 @@ export class AgentEngine {
         return this.handleAutomationApplyDraft(args);
       case "browser_status":
         return this.browser.getStatus();
-      case "browser_config_set": {
-        const pref = args.preference === "chrome_cdp" || args.preference === "builtin_webview" || args.preference === "auto"
-          ? args.preference
-          : null;
-        if (!pref) throw new Error("受控浏览器后端配置无效，仅支持 auto、chrome_cdp 或 builtin_webview。");
-        const config = this.browser.setPreference(pref);
-        return { session: this.browser.getSnapshot(), config };
-      }
-      case "browser_open_url": {
-        const url = validation(args.url, "网页地址", 2_048);
-        const backend = args.backend === "auto" || args.backend === "chrome_cdp" || args.backend === "builtin_webview"
-          ? (args.backend as BrowserBackendPreference)
-          : undefined;
+      case "browser_tab_create": {
+        const url = typeof args.url === "string" ? args.url.trim().slice(0, 2_048) : "";
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         return this.browser.open({
           url,
-          ...(backend ? { backend } : {}),
-          visible: args.visible !== false,
+          ...(tabId ? { tabId } : {}),
+          newTab: args.newTab !== false,
+          activate: args.activate !== false,
           context: { actor: "human" },
-        }).then((opened) => ({ ...opened, ...this.browser.getStatus() }));
+        }).then((opened) => ({ ...opened, snapshot: this.browser.getStatus() }));
       }
-      case "browser_navigate": {
+      case "browser_tab_activate": {
+        const tabId = validation(args.tabId, "页签标识", 120);
+        return this.browser.activateTab(tabId);
+      }
+      case "browser_tab_navigate": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const rawAction = typeof args.action === "string" ? args.action : "reload";
-        const action: BrowserNavigateAction = rawAction === "url" || rawAction === "back" || rawAction === "forward" ? rawAction : "reload";
+        const action: BrowserNavigateAction = rawAction === "url" || rawAction === "back" || rawAction === "forward" || rawAction === "stop"
+          ? rawAction
+          : "reload";
         const url = typeof args.url === "string" && args.url.trim() ? args.url.trim() : undefined;
         return this.browser.navigate({
+          ...(tabId ? { tabId } : {}),
           action,
           ...(url ? { url } : {}),
           context: { actor: "human" },
-        }).then((loc) => ({ ...loc, ...this.browser.getStatus() }));
+        }).then((loc) => ({ ...loc, snapshot: this.browser.getStatus() }));
       }
-      case "browser_refresh_preview":
-        return this.browser.refreshPreview().then(() => this.browser.getStatus());
-      case "browser_focus_target":
-        return this.browser.focusTarget();
-      case "browser_takeover_begin":
-        return this.browser.beginManualTakeover().then(() => this.browser.getStatus());
+      case "browser_tab_close": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.closeTab({
+          ...(tabId ? { tabId } : {}),
+          context: { actor: "human" },
+        }).then(() => this.browser.getStatus());
+      }
+      case "browser_tabs_close_scope": {
+        const scopeKey = validation(args.scopeKey, "任务分组标识", 180);
+        return this.browser.closeScopeTabs(scopeKey);
+      }
+      case "browser_takeover_begin": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.beginManualTakeover(tabId);
+      }
       case "browser_takeover_resume": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const note = typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined;
         if (args.cancel === true) {
-          return this.browser.cancelTakeover(note).then(() => this.browser.getStatus());
+          return this.browser.cancelTakeover(tabId, note);
         }
-        return this.browser.resumeFromHuman(note).then(() => this.browser.getStatus());
+        return this.browser.resumeFromHuman(tabId, note);
       }
-      case "browser_close":
-        return this.browser.close("human").then(() => this.browser.getStatus());
+      case "browser_native_event":
+        return this.browser.handleNativeEvent(args as unknown as BrowserNativeEvent).then(() => ({ ok: true }));
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
       case "partner_sandbox_test":
@@ -4070,6 +4103,7 @@ export class AgentEngine {
       active.steer = undefined;
       clearTimeout(publishTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
+      this.browser.markRunCompleted(runId);
       workspaceCleanup();
       if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
         status = "interrupted";
@@ -5682,7 +5716,7 @@ export class AgentEngine {
     this.quickRunControllers.clear();
     this.folderWatchers.close();
     this.a2uiSessions.closeAll();
-    void this.browser.close("agent");
+    void this.browser.closeAll();
     this.runtimeLifecycle.shutdown();
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();

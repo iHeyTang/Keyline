@@ -55,9 +55,9 @@ export interface ApprovalDetailSummary {
   requestedPlatform?: string;
   query?: string;
   extensionId?: string;
+  browserTabId?: string;
   browserUrl?: string;
   browserTitle?: string;
-  browserBackendLabel?: string;
   takeoverReasonLabel?: string;
   isConnectorExternalSend: boolean;
   initialDraftText: string;
@@ -89,9 +89,9 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
   const requestedPlatform = str("requestedPlatform");
   const query = str("query");
   const extensionId = str("extensionId");
+  const browserTabId = approval.actionKind === "browser_takeover" ? str("tabId") : undefined;
   const browserUrl = approval.actionKind === "browser_takeover" ? str("url") : undefined;
   const browserTitle = approval.actionKind === "browser_takeover" ? str("title") : undefined;
-  const browserBackendLabel = approval.actionKind === "browser_takeover" ? (str("backendLabel") ?? str("backend")) : undefined;
   const takeoverReasonLabel = approval.actionKind === "browser_takeover" ? (str("reasonLabel") ?? str("reason")) : undefined;
   const isConnectorExternalSend = approval.actionKind === "external_send"
     && Boolean(str("endpointId"))
@@ -110,9 +110,9 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(requestedPlatform ? { requestedPlatform } : {}),
     ...(query ? { query } : {}),
     ...(extensionId ? { extensionId } : {}),
+    ...(browserTabId ? { browserTabId } : {}),
     ...(browserUrl ? { browserUrl } : {}),
     ...(browserTitle ? { browserTitle } : {}),
-    ...(browserBackendLabel ? { browserBackendLabel } : {}),
     ...(takeoverReasonLabel ? { takeoverReasonLabel } : {}),
     isConnectorExternalSend,
     initialDraftText,

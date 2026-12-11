@@ -70,6 +70,7 @@ export function CommandPaletteModal({
   schedules,
   tools = [],
   petOpen,
+  onOpenBrowser,
   onSelectOrg,
   onOpenOrgSwitcher,
   onSelectAgent,
@@ -99,6 +100,7 @@ export function CommandPaletteModal({
   schedules: TaskSchedule[];
   tools?: ToolRegistryRecord[];
   petOpen: boolean;
+  onOpenBrowser?: () => void;
   onSelectOrg?: (orgId: string) => void;
   onOpenOrgSwitcher?: () => void;
   onSelectAgent: (agentId: string) => void;
@@ -282,12 +284,16 @@ export function CommandPaletteModal({
           }]
         : []),
       {
-        id: "cmd:controlled-browser",
+        id: "cmd:embedded-browser",
         group: "快捷操作",
-        title: "打开受控浏览器（网页代办）",
-        subtitle: "查看伙伴网页操作实时画面、切换 Chrome CDP / 内置窗口或一键人工接管",
-        keywords: ["browser", "web", "cdp", "chrome", "webview", "浏览器", "受控浏览器", "网页", "代办", "接管"],
-        onSelect: () => { void invoke("browser_open_hud").catch(() => {}); },
+        title: "打开内置浏览器",
+        subtitle: "多页签实时浏览，按任务与伙伴自动隔离页签",
+        shortcut: "⌘5",
+        keywords: ["browser", "web", "tab", "浏览器", "内置浏览器", "网页", "页签", "接管"],
+        onSelect: () => {
+          if (onOpenBrowser) onOpenBrowser();
+          else window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", { detail: {} }));
+        },
       },
       {
         id: "cmd:pet",

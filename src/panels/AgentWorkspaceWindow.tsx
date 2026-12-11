@@ -9,7 +9,7 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
-  BackgroundTask, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
+  BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
@@ -96,6 +96,7 @@ import {
   type WorkspaceSidebarTab,
 } from "./WorkspaceSidebar";
 import { InboxView } from "./InboxView";
+import { EmbeddedBrowserView } from "./EmbeddedBrowserView";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
@@ -124,7 +125,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "inbox" | "tasks" | "tools" | "settings";
+export type DeskSection = "chat" | "inbox" | "tasks" | "tools" | "browser" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -171,6 +172,7 @@ interface WorkspaceOpenTarget {
   agentId?: string;
   taskId?: string;
   toolId?: string;
+  browserTabId?: string;
   draftText?: string;
   sendImmediately?: boolean;
   attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string }[];
@@ -235,7 +237,7 @@ function deriveTaskTitleFromText(raw: string): string {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "tools" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "tools" || raw === "browser" || raw === "settings") {
     return raw;
   }
   if (raw === "team") return "chat";
@@ -392,6 +394,13 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <rect x="11.2" y="3" width="5.8" height="5.8" rx="1.4" />
           <rect x="3" y="11.2" width="5.8" height="5.8" rx="1.4" />
           <path d="M14.1 11.4v5.2M11.5 14h5.2" />
+        </svg>
+      );
+    case "browser":
+      return (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="6.8" />
+          <path d="M3.5 10h13M10 3.2c1.9 1.8 2.9 4.1 2.9 6.8S11.9 15 10 16.8C8.1 15 7.1 12.7 7.1 10S8.1 5 10 3.2Z" />
         </svg>
       );
   }
@@ -874,33 +883,107 @@ export function AgentWorkspaceWindow({
   const dotWhisperTimerRef = useRef<number | null>(null);
   const dotPokeCountRef = useRef(0);
   const [desktopPetVisible, setDesktopPetVisible] = useState(false);
-  const [browserState, setBrowserState] = useState<"idle" | "agent" | "awaiting_human" | "human">("idle");
+  const [browserSnapshot, setBrowserSnapshot] = useState<BrowserWorkspaceSnapshot | null>(null);
+  const [preferredBrowserTabId, setPreferredBrowserTabId] = useState<string | null>(null);
+  const browserState = browserSnapshot?.overallState ?? "idle";
+  const browserTabCount = browserSnapshot?.tabs.length ?? 0;
+
+  const openEmbeddedBrowser = useCallback((opts?: { tabId?: string; preferSplit?: boolean }) => {
+    const targetTabId = opts?.tabId?.trim() || undefined;
+    if (targetTabId) {
+      setPreferredBrowserTabId(targetTabId);
+      void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: targetTabId })
+        .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
+        .catch(() => {});
+    }
+    if (opts?.preferSplit && section === "chat" && !partnerConfigMode) {
+      setWorkspaceSidebarTab("browser");
+      setDocSidebarVisible(true);
+      return;
+    }
+    setXrayMatterId(null);
+    setPartnerConfigMode(null);
+    setSection("browser");
+  }, [section, partnerConfigMode, setDocSidebarVisible, setSection]);
 
   useEffect(() => {
     let mounted = true;
     void invoke<boolean>("desktop_pet_is_visible").then((visible) => {
       if (mounted) setDesktopPetVisible(Boolean(visible));
     }).catch(() => {});
+    void workspaceRpc<BrowserWorkspaceSnapshot>("browser_status", {}).then((snap) => {
+      if (mounted && snap && "tabs" in snap) setBrowserSnapshot(snap);
+    }).catch(() => {});
     let unlisten: (() => void) | undefined;
     let unlistenBrowser: (() => void) | undefined;
+    let unlistenReveal: (() => void) | undefined;
+    let unlistenShortcut: (() => void) | undefined;
     void listen<{ visible: boolean }>("desktop-pet-state", (event) => {
       if (mounted) setDesktopPetVisible(Boolean(event.payload?.visible));
     }).then((fn) => {
       if (mounted) unlisten = fn;
       else fn();
     }).catch(() => {});
-    void listen<{ controlState?: "idle" | "agent" | "awaiting_human" | "human" }>("browser-state", (event) => {
-      if (mounted && event.payload?.controlState) setBrowserState(event.payload.controlState);
+    void listen<BrowserWorkspaceSnapshot>("browser-state", (event) => {
+      if (mounted && event.payload && "tabs" in event.payload) {
+        setBrowserSnapshot(event.payload);
+      }
     }).then((fn) => {
       if (mounted) unlistenBrowser = fn;
       else fn();
     }).catch(() => {});
+    void listen<{ tabId?: string }>("browser-reveal-tab", (event) => {
+      if (!mounted) return;
+      const tabId = event.payload?.tabId;
+      if (tabId) setPreferredBrowserTabId(tabId);
+      setXrayMatterId(null);
+      setPartnerConfigMode(null);
+      setSection("browser");
+    }).then((fn) => {
+      if (mounted) unlistenReveal = fn;
+      else fn();
+    }).catch(() => {});
+    void listen<{ key?: string }>("browser-shortcut", (event) => {
+      if (!mounted) return;
+      const key = event.payload?.key;
+      if (key === "k") {
+        setCommandPaletteOpen((open) => !open);
+      } else if (key === "1") {
+        setSection("inbox");
+      } else if (key === "2") {
+        setXrayMatterId(null);
+        setSection("tasks");
+      } else if (key === "3") {
+        setSection("chat");
+      } else if (key === "4") {
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("tools");
+      } else if (key === "5") {
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("browser");
+      }
+    }).then((fn) => {
+      if (mounted) unlistenShortcut = fn;
+      else fn();
+    }).catch(() => {});
+
+    const onCustomOpenBrowser = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId?: string; preferSplit?: boolean }>).detail;
+      openEmbeddedBrowser(detail);
+    };
+    window.addEventListener("keyline:open-browser-tab", onCustomOpenBrowser);
+
     return () => {
       mounted = false;
       unlisten?.();
       unlistenBrowser?.();
+      unlistenReveal?.();
+      unlistenShortcut?.();
+      window.removeEventListener("keyline:open-browser-tab", onCustomOpenBrowser);
     };
-  }, []);
+  }, [openEmbeddedBrowser, setSection]);
 
   useEffect(() => () => {
     if (dotWhisperTimerRef.current !== null) {
@@ -1183,6 +1266,10 @@ export function AgentWorkspaceWindow({
     const target = pendingTarget;
     setPendingTarget(null);
     void (async () => {
+      if (target.section === "browser" || target.browserTabId) {
+        openEmbeddedBrowser({ tabId: target.browserTabId });
+        return;
+      }
       if (target.toolId) {
         setActiveMicroToolId(target.toolId);
         return;
@@ -3126,6 +3213,11 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("tools");
+      } else if (key === "5") {
+        event.preventDefault();
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("browser");
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -3243,29 +3335,32 @@ export function AgentWorkspaceWindow({
             <NavIcon kind="tools" />
             <span className="pp-nav-label">工具</span>
           </button>
-        </nav>
 
-        {/* Bottom App Controls: Controlled Browser, Desktop Pet & System Settings */}
-        <div className="pp-sidebar-foot">
           <button
             type="button"
             className="pp-nav-item"
-            title="打开 Keyline 受控浏览器（网页代办与人工接管）"
-            onClick={() => { void invoke("browser_open_hud").catch(() => {}); }}
+            title={`内置浏览器 (${macShortcut}5)`}
+            aria-current={section === "browser" ? "page" : undefined}
+            onClick={() => {
+              setXrayMatterId(null);
+              setPartnerConfigMode(null);
+              setSection("browser");
+            }}
           >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="8" cy="8" r="5.6" />
-              <path d="M2.8 8h10.4M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4Z" />
-            </svg>
+            <NavIcon kind="browser" />
             <span className="pp-nav-label">浏览器</span>
-            {browserState !== "idle" && (
-              <span
-                className="pp-dot"
-                data-state={browserState === "awaiting_human" ? "warn" : "ready"}
-                aria-label={browserState === "awaiting_human" ? "受控浏览器等待接管" : "受控浏览器运行中"}
-              />
-            )}
+            {browserState === "awaiting_human" ? (
+              <span className="pp-dot" data-state="warn" aria-label="有网页等待接管" />
+            ) : browserState === "agent" ? (
+              <span className="pp-dot" data-state="ready" aria-label="伙伴正在操作网页" />
+            ) : browserTabCount > 0 ? (
+              <span className="pp-tab-badge">{browserTabCount}</span>
+            ) : null}
           </button>
+        </nav>
+
+        {/* Bottom App Controls: Desktop Pet & System Settings */}
+        <div className="pp-sidebar-foot">
           <button
             type="button"
             className="pp-nav-item"
@@ -3407,6 +3502,11 @@ export function AgentWorkspaceWindow({
             onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
             availableSkills={availableComposerSkills}
             playbooks={agentPlaybooks}
+            browserSnapshot={browserSnapshot}
+            onBrowserSnapshotChange={setBrowserSnapshot}
+            onExpandFullBrowser={(tabId) => openEmbeddedBrowser({ tabId })}
+            preferredBrowserTabId={preferredBrowserTabId}
+            browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal)}
           />
           );
         })()}
@@ -3540,6 +3640,16 @@ export function AgentWorkspaceWindow({
             onCreateMicroTool={() => openNewMicroToolTask()}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
+          />
+        )}
+
+        {section === "browser" && !showOrgOnboarding && (
+          <EmbeddedBrowserView
+            mode="main"
+            snapshot={browserSnapshot}
+            onSnapshotChange={setBrowserSnapshot}
+            occluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal)}
+            preferredTabId={preferredBrowserTabId}
           />
         )}
 
@@ -4942,6 +5052,12 @@ export function AgentWorkspaceWindow({
                   onTabChange={setWorkspaceSidebarTab}
                   headerSlot={wsHeaderSlotEl}
                   showTasksTab
+                  showBrowserTab
+                  browserSnapshot={browserSnapshot}
+                  onBrowserSnapshotChange={setBrowserSnapshot}
+                  onExpandFullBrowser={(tabId) => openEmbeddedBrowser({ tabId })}
+                  preferredBrowserTabId={preferredBrowserTabId}
+                  browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal)}
                   matters={matters}
                   activeTaskId={sidebarTaskId}
                   taskOpenSeq={sidebarTaskOpenSeq}
@@ -5745,6 +5861,7 @@ export function AgentWorkspaceWindow({
         schedules={bundle?.schedules ?? []}
         tools={bundle?.tools ?? []}
         petOpen={desktopPetVisible}
+        onOpenBrowser={() => openEmbeddedBrowser()}
         onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
         onOpenOrgSwitcher={() => setOrgSwitcherOpen(true)}
         onSelectAgent={(agentId) => {

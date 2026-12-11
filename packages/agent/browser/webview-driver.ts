@@ -1,6 +1,5 @@
 import {
   buildClickScript,
-  buildOverlayBannerScript,
   buildPageMetaScript,
   buildScrollScript,
   buildSnapshotScript,
@@ -11,15 +10,15 @@ import {
   type BrowserClickResult,
   type BrowserClickTarget,
   type BrowserNavigateAction,
-  type BrowserOverlayBanner,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
   type BrowserScreenshotResult,
   type BrowserScrollDirection,
   type BrowserScrollResult,
+  type BrowserTabRevealPayload,
   type BrowserTypeResult,
   type BrowserTypeTarget,
-  type ControlledBrowserDriver,
+  type EmbeddedBrowserDriver,
 } from "./types.ts";
 
 export type BrowserHostCall = (method: string, args: object) => Promise<unknown>;
@@ -47,155 +46,137 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-export class WebViewBrowserDriver implements ControlledBrowserDriver {
-  readonly backend = "builtin_webview" as const;
+export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
   private readonly hostCall: BrowserHostCall;
-  private alive = false;
-  private lastBanner: BrowserOverlayBanner | null = null;
 
   constructor(hostCall: BrowserHostCall) {
     this.hostCall = hostCall;
   }
 
-  isAlive(): boolean {
-    return this.alive;
-  }
-
-  private async evalJson<T>(script: string, fallback: T): Promise<T> {
-    if (!this.alive) {
-      throw new Error("Keyline 内置浏览窗口尚未打开，请先调用 browser_open。");
-    }
-    const raw = await this.hostCall("browser_webview_eval", { script });
+  private async evalJson<T>(tabId: string, script: string, fallback: T): Promise<T> {
+    const raw = await this.hostCall("browser_tab_eval", { tabId, script });
     return unwrapEvalJson<T>(raw, fallback);
   }
 
-  private async readLocation(): Promise<BrowserPageLocation> {
-    return this.evalJson<BrowserPageLocation>(buildPageMetaScript(), { url: "", title: "" });
+  private async readLocation(tabId: string): Promise<BrowserPageLocation> {
+    return this.evalJson<BrowserPageLocation>(tabId, buildPageMetaScript(), { url: "", title: "" });
   }
 
-  async open(url: string, opts?: { visible?: boolean }): Promise<BrowserPageLocation> {
+  async createTab(
+    tabId: string,
+    url: string,
+    opts?: { waitForSettle?: boolean },
+  ): Promise<BrowserPageLocation> {
     const safeUrl = assertSafeHttpUrl(url, true);
-    const res = await this.hostCall("browser_webview_open", {
+    const res = await this.hostCall("browser_tab_create", {
+      tabId,
       url: safeUrl,
-      visible: opts?.visible ?? true,
+      waitForSettle: opts?.waitForSettle ?? true,
     }) as { url?: string; title?: string } | null;
-    this.alive = true;
-    if (this.lastBanner) {
-      await this.setOverlayBanner(this.lastBanner).catch(() => {});
-    }
     return {
       url: typeof res?.url === "string" && res.url ? res.url : safeUrl,
       title: typeof res?.title === "string" ? res.title : "",
     };
   }
 
-  async navigate(action: BrowserNavigateAction, url?: string): Promise<BrowserPageLocation> {
-    if (action === "url") {
-      return this.open(url ?? "", { visible: true });
-    }
-    if (!this.alive) {
-      throw new Error("Keyline 内置浏览窗口尚未打开，请先调用 browser_open。");
-    }
-    const res = await this.hostCall("browser_webview_navigate", {
+  async navigate(
+    tabId: string,
+    action: BrowserNavigateAction,
+    url?: string,
+    opts?: { waitForSettle?: boolean },
+  ): Promise<BrowserPageLocation> {
+    const safeUrl = action === "url" ? assertSafeHttpUrl(url ?? "", true) : undefined;
+    const res = await this.hostCall("browser_tab_navigate", {
+      tabId,
       action,
-      ...(url ? { url: assertSafeHttpUrl(url, true) } : {}),
+      ...(safeUrl ? { url: safeUrl } : {}),
+      waitForSettle: opts?.waitForSettle ?? true,
     }) as { url?: string; title?: string } | null;
-    if (this.lastBanner) {
-      await this.setOverlayBanner(this.lastBanner).catch(() => {});
-    }
-    if (typeof res?.url === "string" && res.url) {
-      return { url: res.url, title: typeof res.title === "string" ? res.title : "" };
-    }
-    return this.readLocation();
-  }
-
-  async snapshot(opts?: { maxElements?: number; maxTextChars?: number }): Promise<BrowserPageSnapshot> {
-    const result = await this.evalJson<BrowserPageSnapshot>(
-      buildSnapshotScript(opts),
-      { url: "", title: "", textExcerpt: "", elements: [] },
-    );
     return {
-      url: result.url ?? "",
-      title: result.title ?? "",
-      textExcerpt: result.textExcerpt ?? "",
-      elements: Array.isArray(result.elements) ? result.elements : [],
+      url: typeof res?.url === "string" ? res.url : (safeUrl ?? ""),
+      title: typeof res?.title === "string" ? res.title : "",
     };
   }
 
-  async click(target: BrowserClickTarget): Promise<BrowserClickResult> {
-    const result = await this.evalJson<BrowserClickResult>(
+  async snapshot(
+    tabId: string,
+    opts?: { maxElements?: number; maxTextChars?: number },
+  ): Promise<BrowserPageSnapshot> {
+    return this.evalJson<BrowserPageSnapshot>(
+      tabId,
+      buildSnapshotScript(opts),
+      { url: "", title: "", textExcerpt: "", elements: [] },
+    );
+  }
+
+  async click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult> {
+    const res = await this.evalJson<BrowserClickResult>(
+      tabId,
       buildClickScript(target),
-      { ok: false, url: "", title: "", error: "点击脚本未返回有效结果。" },
+      { ok: false, url: "", title: "", error: "内置浏览器未能返回点击结果。" },
     );
-    if (result.ok) {
-      await delay(180);
-      const loc = await this.readLocation().catch(() => ({ url: result.url, title: result.title }));
-      return { ...result, url: loc.url || result.url, title: loc.title || result.title };
-    }
-    return result;
-  }
-
-  async type(target: BrowserTypeTarget): Promise<BrowserTypeResult> {
-    const result = await this.evalJson<BrowserTypeResult>(
-      buildTypeScript(target),
-      { ok: false, url: "", title: "", error: "输入脚本未返回有效结果。" },
-    );
-    if (result.ok && target.submit) {
+    if (res.ok) {
       await delay(280);
-      const loc = await this.readLocation().catch(() => ({ url: result.url, title: result.title }));
-      return { ...result, url: loc.url || result.url, title: loc.title || result.title };
+      const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));
+      return {
+        ...res,
+        url: loc.url || res.url,
+        title: loc.title || res.title,
+      };
     }
-    return result;
+    return res;
   }
 
-  async scroll(direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult> {
+  async type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult> {
+    const res = await this.evalJson<BrowserTypeResult>(
+      tabId,
+      buildTypeScript(target),
+      { ok: false, url: "", title: "", error: "内置浏览器未能返回输入结果。" },
+    );
+    if (res.ok && target.submit) {
+      await delay(320);
+      const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));
+      return {
+        ...res,
+        url: loc.url || res.url,
+        title: loc.title || res.title,
+      };
+    }
+    return res;
+  }
+
+  async scroll(
+    tabId: string,
+    direction: BrowserScrollDirection,
+    amountPx?: number,
+  ): Promise<BrowserScrollResult> {
     return this.evalJson<BrowserScrollResult>(
+      tabId,
       buildScrollScript(direction, amountPx),
       { scrollY: 0, scrollHeight: 0 },
     );
   }
 
-  async screenshot(): Promise<BrowserScreenshotResult> {
-    if (!this.alive) {
-      throw new Error("Keyline 内置浏览窗口尚未打开。");
-    }
-    const res = await this.hostCall("browser_webview_screenshot", {}) as {
-      base64?: string;
-      mimeType?: string;
-      width?: number;
-      height?: number;
-    } | null;
+  async screenshot(tabId: string): Promise<BrowserScreenshotResult> {
+    const res = await this.hostCall("browser_tab_screenshot", { tabId }) as { base64?: string } | null;
     if (!res?.base64) {
-      throw new Error("内置浏览窗口截图返回为空。");
+      throw new Error("内置浏览器未能生成截图。");
     }
     return {
       base64: res.base64,
       mimeType: "image/png",
-      ...(typeof res.width === "number" ? { width: res.width } : {}),
-      ...(typeof res.height === "number" ? { height: res.height } : {}),
     };
   }
 
-  async bringToFront(banner?: BrowserOverlayBanner): Promise<void> {
-    if (banner !== undefined) {
-      await this.setOverlayBanner(banner).catch(() => {});
-    }
-    if (!this.alive) return;
-    await this.hostCall("browser_webview_focus", {}).catch(() => {});
+  async closeTab(tabId: string): Promise<void> {
+    await this.hostCall("browser_tab_close", { tabId }).catch(() => {});
   }
 
-  async setOverlayBanner(banner: BrowserOverlayBanner | null): Promise<void> {
-    this.lastBanner = banner;
-    if (!this.alive) return;
-    await this.evalJson(buildOverlayBannerScript(banner), { ok: true }).catch(() => {});
+  async closeAllTabs(): Promise<void> {
+    await this.hostCall("browser_tab_close_all", {}).catch(() => {});
   }
 
-  async close(): Promise<void> {
-    this.lastBanner = null;
-    const wasAlive = this.alive;
-    this.alive = false;
-    if (wasAlive) {
-      await this.hostCall("browser_webview_close", {}).catch(() => {});
-    }
+  async revealTab(payload: BrowserTabRevealPayload): Promise<void> {
+    await this.hostCall("browser_reveal_tab", payload).catch(() => {});
   }
 }
