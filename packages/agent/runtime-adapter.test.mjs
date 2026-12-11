@@ -490,6 +490,25 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "iflow"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "cursor"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "copilot"));
+  const hermesEntry = RUNTIME_ENGINE_CATALOG.find((e) => e.preset === "hermes");
+  assert.ok(hermesEntry);
+  assert.equal(hermesEntry.kind, "acp_local");
+  assert.equal(hermesEntry.command, "hermes");
+  assert.equal(hermesEntry.supportsMcp, true);
+  assert.equal(hermesEntry.supportsResume, true);
+  assert.equal(hermesEntry.packageSpec?.manager, "script");
+  assert.deepEqual(BUILTIN_CLI_PRESETS.hermes.config, { args: ["acp"] });
+  assert.equal(findRuntimeCatalogEntry({ command: "/Users/me/.hermes/bin/hermes" })?.preset, "hermes");
+
+  const openclawEntry = RUNTIME_ENGINE_CATALOG.find((e) => e.preset === "openclaw");
+  assert.ok(openclawEntry);
+  assert.equal(openclawEntry.kind, "acp_local");
+  assert.equal(openclawEntry.command, "openclaw");
+  assert.equal(openclawEntry.supportsMcp, true);
+  assert.equal(openclawEntry.supportsResume, true);
+  assert.deepEqual(openclawEntry.packageSpec, { manager: "npm", packageName: "openclaw" });
+  assert.deepEqual(BUILTIN_CLI_PRESETS.openclaw.config, { args: ["acp"] });
+  assert.equal(findRuntimeCatalogEntry({ name: "OpenClaw CLI" })?.preset, "openclaw");
 
   // Legacy persisted agy (`agy run --cwd ...`) normalizes onto `-p --output-format stream-json --dangerously-skip-permissions`
   const agyNormalized = buildCliProcessArgs({

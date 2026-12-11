@@ -528,6 +528,7 @@ function buildAgyWindow(
     sortRank: meta.sortRank,
     window: {
       id: params.id,
+      ...(params.groupLabel ? { group: params.groupLabel } : {}),
       label,
       usedPercent,
       remainingPercent,
@@ -910,8 +911,19 @@ function probeGenericRuntimePlan(
     }
   }
 
+  if (preset === "openclaw") {
+    return {
+      coverage: "official_plan",
+      source: "多模型网关",
+      billingMode: "mixed",
+      planLabel: "多模型 / Gateway",
+      note: "由 OpenClaw Gateway 配置的模型服务商分别计费，下方展示 Keyline 累计调用统计",
+    };
+  }
+
   if (
     preset === "opencode"
+    || preset === "hermes"
     || preset === "goose"
     || preset === "cline"
     || preset === "aider"
