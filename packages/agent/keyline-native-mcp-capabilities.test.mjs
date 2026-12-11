@@ -309,7 +309,6 @@ test("Standard-risk package auto-installs without approval and external trust sc
       const listed = await mcpRpc(extIssued.url, extIssued.token, "tools/list");
       const names = new Set(listed.result.tools.map((t) => t.name));
       for (const forbidden of [
-        "keyline_get_micro_tool_guide",
         "keyline_save_micro_tool",
         "keyline_import_tool_package",
         "keyline_manage_tool",
@@ -522,7 +521,7 @@ test("Schedules, folder watchers, quick actions, projects, skills, and MCP serve
 
 test("Runtime and ACP permission classifiers handle all native Keyline MCP tools consistently", () => {
   for (const readTool of [
-    "mcp__keyline__keyline_get_micro_tool_guide",
+    "mcp__keyline__keyline_list_tools",
     "mcp__keyline__keyline_inspect_tool_package",
     "mcp__keyline__keyline_export_tool_package",
     "mcp__keyline__skill_read",
@@ -593,31 +592,57 @@ test("All partners automatically receive built-in skills with progressive disclo
     assert.ok(adminIds.has("keyline-partner-admin"));
     assert.ok(adminIds.has("keyline-connectors"));
 
-    const syncedStubs = rdBound.map((s) => ({
-      id: s.id,
-      name: s.name,
-      description: s.description,
-      path: join(dir, ".agents", "skills", s.id, "SKILL.md"),
-      dirPath: join(dir, ".agents", "skills", s.id),
-      supportingFiles: s.files.filter((f) => f.kind !== "skill_doc").map((f) => f.relativePath),
-      instructions: s.instructions,
-    }));
+    const runtimeSkillsDir = join(dir, "runtime-skills", "agent_rd");
+    const syncedStubs = [
+      ...rdBound.map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        path: join(runtimeSkillsDir, s.id, "SKILL.md"),
+        dirPath: join(runtimeSkillsDir, s.id),
+        supportingFiles: s.files.filter((f) => f.kind !== "skill_doc").map((f) => f.relativePath),
+        instructions: s.instructions,
+      })),
+      {
+        id: "my-personal-skill",
+        name: "个人开发规范",
+        description: "用于个人项目的代码风格检查",
+        path: join(runtimeSkillsDir, "my-personal-skill", "SKILL.md"),
+        dirPath: join(runtimeSkillsDir, "my-personal-skill"),
+        supportingFiles: ["references/rules.md"],
+        instructions: "PERSONAL_FULL_BODY_SHOULD_NOT_INLINE_IN_L1",
+      },
+    ];
 
-    // Normal turn: keyline-* host skills appear as compact on-demand entries without full inlining
-    const normalPrompt = engine.buildBoundCapabilitiesPrompt(rdAgent, syncedStubs, [], "帮我看一下今天日程").join("\n");
-    assert.match(normalPrompt, /keyline-micro-tools/);
-    assert.match(normalPrompt, /keyline-automations/);
-    assert.match(normalPrompt, /keyline-browser/);
-    assert.match(normalPrompt, /按需读取/);
-    assert.match(normalPrompt, /skill_read\(id="keyline-micro-tools"\)/);
-    assert.doesNotMatch(normalPrompt, /<skill id="keyline-micro-tools">/);
-    assert.match(normalPrompt, /micro-tool-sources/);
-    assert.match(normalPrompt, /严禁使用任何桌面操控/);
-    assert.match(normalPrompt, /Computer Use/);
+    // Strict L1 progressive disclosure: ALL skills (built-in + personal) appear only as compact catalog entries
+    // without inline bodies and without leaking L3 supporting files.
+    const l1Prompt = engine.buildBoundCapabilitiesPrompt(rdAgent, syncedStubs, [], runtimeSkillsDir).join("\n");
+    assert.match(l1Prompt, /<available_skills>/);
+    assert.match(l1Prompt, /data-charts/);
+    assert.match(l1Prompt, /keyline-micro-tools/);
+    assert.match(l1Prompt, /keyline-automations/);
+    assert.match(l1Prompt, /keyline-browser/);
+    assert.match(l1Prompt, /my-personal-skill/);
+    assert.match(l1Prompt, /runtime-skills\/agent_rd\/keyline-micro-tools\/SKILL\.md/);
+    assert.doesNotMatch(l1Prompt, /<skill id=/, "L1 system prompt must never inline full skill bodies");
+    assert.doesNotMatch(l1Prompt, /PERSONAL_FULL_BODY_SHOULD_NOT_INLINE_IN_L1/);
+    assert.doesNotMatch(l1Prompt, /references\/a2ui-components\.md/, "L1 must not leak L3 supporting file lists");
+    assert.doesNotMatch(l1Prompt, /references\/rules\.md/, "L1 must not leak L3 supporting file lists");
+    assert.match(l1Prompt, /micro-tool-sources/);
+    assert.match(l1Prompt, /严禁使用任何桌面操控/);
+    assert.match(l1Prompt, /Computer Use/);
 
-    // Explicit invocation: inlines the referenced keyline-* skill immediately
-    const invokedPrompt = engine.buildBoundCapabilitiesPrompt(rdAgent, syncedStubs, [], "按 keyline-micro-tools 制作一个工具").join("\n");
-    assert.match(invokedPrompt, /<skill id="keyline-micro-tools">/);
+    // Per-turn L2 fast-path: only explicit `$skill` or `(skillId: ...)` triggers turn-scoped expansion
+    assert.deepEqual(engine.buildExplicitlyInvokedSkillsPrompt(syncedStubs, "帮我看一下今天日程"), []);
+    assert.deepEqual(engine.buildExplicitlyInvokedSkillsPrompt(syncedStubs, "按 keyline-micro-tools 制作一个工具"), []);
+    const dollarInvoked = engine.buildExplicitlyInvokedSkillsPrompt(syncedStubs, "用 $keyline-micro-tools 制作一个工具").join("\n");
+    assert.match(dollarInvoked, /<skill id="keyline-micro-tools"/);
+    const chipInvoked = engine.buildExplicitlyInvokedSkillsPrompt(
+      syncedStubs,
+      "调用技能：个人开发规范 (skillId: my-personal-skill)\n请检查这个文件",
+    ).join("\n");
+    assert.match(chipInvoked, /<skill id="my-personal-skill"/);
+    assert.match(chipInvoked, /PERSONAL_FULL_BODY_SHOULD_NOT_INLINE_IN_L1/);
   } finally {
     engine.close();
     store.close();
@@ -651,24 +676,24 @@ test("Unified micro-tool source directory, dev guide, multi-file sandbox testing
       externalTrustScope: "owner",
     });
 
-    // 1. Fetch live development guide with target slug
-    const guideRes = await callMcpTool(issued.url, issued.token, "keyline_get_micro_tool_guide", {
-      slug: "branch-board",
-    });
-    assert.ok(guideRes.sourcesRootDir.endsWith("/micro-tool-sources"));
-    assert.equal(existsSync(guideRes.sourcesRootDir), true);
-    assert.equal(guideRes.targetSourceDir, join(guideRes.sourcesRootDir, "branch-board"));
-    assert.equal(guideRes.targetSourceExists, false);
-    assert.match(guideRes.guide, /micro-tool-sources\/branch-board/);
-    assert.match(guideRes.guide, /独立的 Git 仓库/);
-    assert.match(guideRes.guide, /KEYLINE_TOOL_DATA_DIR/);
+    // 1. Legacy single-skill guide wrapper is gone; list_tools + skill_read provide live paths & full spec uniformly
+    const toolsListRes = await mcpRpc(issued.url, issued.token, "tools/list");
+    const toolNames = new Set(toolsListRes.result.tools.map((t) => t.name));
+    assert.equal(toolNames.has("keyline_get_micro_tool_guide"), false, "legacy keyline_get_micro_tool_guide wrapper should be removed");
+    assert.equal(toolNames.has("skill_read"), true);
+
+    const listedInitial = await callMcpTool(issued.url, issued.token, "keyline_list_tools", { includeDisabled: true });
+    assert.ok(listedInitial.sourcesRootDir.endsWith("/micro-tool-sources"));
+    assert.equal(existsSync(listedInitial.sourcesRootDir), true);
 
     // 1b. skill_read reads built-in SKILL.md (with live template vars) and references/* directly
     const skillMain = await callMcpTool(issued.url, issued.token, "skill_read", {
       id: "keyline-micro-tools",
     });
     assert.equal(skillMain.source, "builtin");
-    assert.ok(skillMain.content.includes(guideRes.sourcesRootDir));
+    assert.ok(skillMain.content.includes(listedInitial.sourcesRootDir));
+    assert.match(skillMain.content, /独立的 Git 仓库/);
+    assert.match(skillMain.content, /KEYLINE_TOOL_DATA_DIR/);
     assert.ok(skillMain.files.includes("references/a2ui-components.md"));
 
     const skillRef = await callMcpTool(issued.url, issued.token, "skill_read", {
@@ -682,7 +707,7 @@ test("Unified micro-tool source directory, dev guide, multi-file sandbox testing
       id: "keyline-micro-tools",
       relativePath: "SKILL.md",
     });
-    assert.ok(uiPreview.content.includes(guideRes.sourcesRootDir));
+    assert.ok(uiPreview.content.includes(listedInitial.sourcesRootDir));
 
     // Built-in skills cannot be unbound or disabled via MCP
     const unbindRes = await mcpRpc(issued.url, issued.token, "tools/call", {
@@ -692,7 +717,7 @@ test("Unified micro-tool source directory, dev guide, multi-file sandbox testing
     assert.match(unbindRes.error?.message ?? "", /不可解绑|不可关闭/);
 
     // 2. Author a multi-file A2UI + headless package inside the unified source dir, including .git and __pycache__
-    const pkgDir = guideRes.targetSourceDir;
+    const pkgDir = join(listedInitial.sourcesRootDir, "branch-board");
     mkdirSync(join(pkgDir, ".git"), { recursive: true });
     mkdirSync(join(pkgDir, "__pycache__"), { recursive: true });
     writeFileSync(join(pkgDir, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
@@ -781,7 +806,7 @@ export default async function run(input, ctx) {
 
     // 5. keyline_list_tools exposes sourcesRootDir and per-tool sourceDir/packageDir/dataDir for owner
     const listedOwner = await callMcpTool(issued.url, issued.token, "keyline_list_tools", { query: "branch-board" });
-    assert.equal(listedOwner.sourcesRootDir, guideRes.sourcesRootDir);
+    assert.equal(listedOwner.sourcesRootDir, listedInitial.sourcesRootDir);
     assert.equal(listedOwner.tools.length, 1);
     assert.equal(listedOwner.tools[0].sourceDir, pkgDir);
     assert.equal(listedOwner.tools[0].packageDir, installed.tool.packageDir);
@@ -811,13 +836,13 @@ export default async function run(input, ctx) {
       code: `export default async function run(input) { return { output: String(input?.text || "").toUpperCase() }; }`,
     });
     assert.equal(savedSingle.saved, true);
-    assert.equal(savedSingle.tool.sourceDir, join(guideRes.sourcesRootDir, "upper-quick"));
+    assert.equal(savedSingle.tool.sourceDir, join(listedInitial.sourcesRootDir, "upper-quick"));
     assert.equal(existsSync(join(savedSingle.tool.sourceDir, "manifest.json")), true);
     assert.equal(existsSync(join(savedSingle.tool.sourceDir, "command.mjs")), true);
 
     // 7. Engine RPC tool_source_resolve_dir resolves root, sourceDir, and rejects builtins
     const rootRes = await engine.handle("tool_source_resolve_dir", {});
-    assert.equal(rootRes.path, guideRes.sourcesRootDir);
+    assert.equal(rootRes.path, listedInitial.sourcesRootDir);
     assert.equal(rootRes.kind, "root");
 
     const singleSourceRes = await engine.handle("tool_source_resolve_dir", { toolId: "upper-quick" });

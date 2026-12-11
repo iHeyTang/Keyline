@@ -10,6 +10,9 @@ import {
   buildCliProcessArgs,
   buildDshRuntimePatchYaml,
   classifyAcpPermissionRequest,
+  clearDeliveredSystemContextCache,
+  composeSystemInstructions,
+  composeTurnPrompt,
   discoverRuntimeModels,
   extractCliErrorMessage,
   formatCliFailureMessage,
@@ -1048,4 +1051,351 @@ rl.on("line", (line) => {
     adapter.dispose();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("System context separation: Claude uses --append-system-prompt + --add-dir, Codex never makes readOnly skillsDir writable", () => {
+  const sysPrompt = "You are a helpful partner.\n<available_skills>\n- Demo (`demo`): desc\n</available_skills>";
+  const skillsDir = "/tmp/keyline-runtime-skills/agent_1";
+
+  const claudeArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/claude",
+    provider: { preset: "claude", command: "/opt/homebrew/bin/claude" },
+    cfg: BUILTIN_CLI_PRESETS.claude.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    extraReadableDirs: [skillsDir],
+    appendSystemPrompt: sysPrompt,
+  });
+  const sysIdx = claudeArgs.indexOf("--append-system-prompt");
+  assert.ok(sysIdx >= 0 && claudeArgs[sysIdx + 1] === sysPrompt);
+  const addDirIdx = claudeArgs.indexOf("--add-dir");
+  assert.ok(addDirIdx >= 0 && claudeArgs[addDirIdx + 1] === skillsDir);
+
+  const codexArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "/opt/homebrew/bin/codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    extraReadableDirs: [skillsDir],
+    appendSystemPrompt: sysPrompt,
+  });
+  assert.equal(codexArgs.includes(skillsDir), false, "Codex --add-dir grants write and must NOT include read-only skillsDir");
+  assert.equal(codexArgs.includes("--append-system-prompt"), false);
+
+  // composeSystemInstructions stays byte-identical across runs with different taskDir/runId
+  const baseReq = {
+    runId: "run-1",
+    channelId: "ch-1",
+    agent: { id: "a1", name: "A" },
+    provider: { id: "rt:codex", preset: "codex" },
+    cwd: "/tmp/work",
+    skillsDir,
+    prompt: "hello",
+    systemContext: sysPrompt,
+    turnContext: "per-turn explicit skill",
+    attachments: [],
+    taskDir: "/tmp/state/runs/run-1",
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  };
+  const sys1 = composeSystemInstructions(baseReq);
+  const sys2 = composeSystemInstructions({ ...baseReq, runId: "run-2", taskDir: "/tmp/state/runs/run-2", prompt: "follow-up" });
+  assert.equal(sys1, sys2, "systemInstructions must be free of runId/taskDir for cache stability");
+  assert.ok(sys1.includes(skillsDir));
+  assert.equal(sys1.includes("per-turn explicit skill"), false);
+
+  const turnOnly = composeTurnPrompt(baseReq, { includeSystemContext: false });
+  assert.equal(turnOnly.includes("<available_skills>"), false);
+  assert.ok(turnOnly.includes("per-turn explicit skill"));
+  assert.ok(turnOnly.includes("User request:\nhello"));
+});
+
+test("Codex App Server passes developerInstructions on thread/start & thread/resume without duplicating systemContext in turn/start", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-devinst-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let lastDevInstructions = null;
+let lastMethod = null;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex/2.0" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    lastMethod = msg.method;
+    lastDevInstructions = msg.params?.developerInstructions ?? null;
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-clean-1" }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    const turnText = msg.params?.input?.[0]?.text ?? "";
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "t-1", status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-clean-1", turnId: "t-1", delta: JSON.stringify({ lastMethod, lastDevInstructions, turnText }) },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-clean-1", turn: { id: "t-1", status: "completed" } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new CliProcessAdapter();
+  const provider = {
+    id: "rt:codex-devinst",
+    name: "Codex",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:codex-clean",
+    slug: "codex-clean",
+    name: "Codex Clean",
+    description: "test",
+    systemPrompt: "",
+    mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+    memoryMode: "private_only",
+    skillIds: [],
+    extensionIds: [],
+    maxConcurrency: 1,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const runTurn = async (runId, prompt, resumeSessionId, turnContext) => {
+    const ev = [];
+    await adapter.run({
+      runId,
+      channelId: "ch-codex",
+      agent,
+      provider,
+      cwd: dir,
+      skillsDir: join(dir, "runtime-skills", "agent_codex"),
+      prompt,
+      systemContext: "SYSTEM_MARKER_STABLE_L1",
+      ...(turnContext ? { turnContext } : {}),
+      attachments: [],
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      taskDir: join(dir, runId),
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+    }, (e) => ev.push(e));
+    const completed = ev.find((e) => e.type === "completed");
+    return JSON.parse(completed.finalText);
+  };
+
+  const turn1 = await runTurn("r1", "first question");
+  assert.equal(turn1.lastMethod, "thread/start");
+  assert.ok(turn1.lastDevInstructions?.includes("SYSTEM_MARKER_STABLE_L1"));
+  assert.equal(turn1.turnText.includes("SYSTEM_MARKER_STABLE_L1"), false, "turn/start must not duplicate systemContext");
+  assert.ok(turn1.turnText.includes("first question"));
+
+  const turn2 = await runTurn("r2", "second question", "thr-clean-1", "TURN2_EXPLICIT_SKILL");
+  assert.equal(turn2.lastMethod, "thread/resume");
+  assert.ok(turn2.lastDevInstructions?.includes("SYSTEM_MARKER_STABLE_L1"));
+  assert.equal(turn2.turnText.includes("SYSTEM_MARKER_STABLE_L1"), false, "resumed turn/start must not duplicate systemContext");
+  assert.ok(turn2.turnText.includes("TURN2_EXPLICIT_SKILL"));
+  assert.ok(turn2.turnText.includes("second question"));
+});
+
+test("AcpLocalAdapter sends systemContext once on fresh session, skips on unchanged resume, and refreshes on change", async (t) => {
+  clearDeliveredSystemContextCache();
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-sysdedup-"));
+  const mockAcp = join(dir, "mock-acp-dedup.mjs");
+  writeFileSync(mockAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-dedup-1" } });
+  } else if (msg.method === "session/prompt") {
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    send({ jsonrpc: "2.0", id: msg.id, result: { text } });
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new AcpLocalAdapter();
+  t.after(() => {
+    adapter.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const provider = {
+    id: "rt:acp-dedup",
+    name: "ACP Dedup",
+    kind: "acp_local",
+    command: mockAcp,
+    config: { args: [] },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:acp-dedup",
+    slug: "acp-dedup",
+    name: "ACP Dedup",
+    description: "test",
+    systemPrompt: "",
+    mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+    memoryMode: "private_only",
+    skillIds: [],
+    extensionIds: [],
+    maxConcurrency: 1,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const runTurn = async (runId, systemContext, prompt, resumeSessionId) => {
+    const ev = [];
+    await adapter.run({
+      runId,
+      channelId: "ch-acp",
+      agent,
+      provider,
+      cwd: dir,
+      skillsDir: join(dir, "runtime-skills", "agent_acp"),
+      prompt,
+      systemContext,
+      attachments: [],
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      taskDir: join(dir, runId),
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+    }, (e) => ev.push(e));
+    return ev.find((e) => e.type === "completed").finalText;
+  };
+
+  // Turn 1 (fresh): includes systemContext
+  const t1 = await runTurn("r1", "SYS_V1", "hello 1");
+  assert.ok(t1.includes("SYS_V1"));
+  assert.ok(t1.includes("hello 1"));
+
+  // Turn 2 (resumed, identical systemContext): skips systemContext completely!
+  const t2 = await runTurn("r2", "SYS_V1", "hello 2", "acp-dedup-1");
+  assert.equal(t2.includes("SYS_V1"), false, "unchanged resumed ACP turn must not repeat systemContext");
+  assert.ok(t2.includes("hello 2"));
+
+  // Turn 3 (resumed, systemContext updated e.g. new skill bound): sends update notice once!
+  const t3 = await runTurn("r3", "SYS_V2_NEW_SKILL", "hello 3", "acp-dedup-1");
+  assert.ok(t3.includes("[系统上下文已更新]"));
+  assert.ok(t3.includes("SYS_V2_NEW_SKILL"));
+  assert.ok(t3.includes("hello 3"));
+
+  // Turn 4 (resumed, identical V2): skips again!
+  const t4 = await runTurn("r4", "SYS_V2_NEW_SKILL", "hello 4", "acp-dedup-1");
+  assert.equal(t4.includes("SYS_V2_NEW_SKILL"), false);
+  assert.ok(t4.includes("hello 4"));
+});
+
+test("Claude Stream Control receives --append-system-prompt & --add-dir skillsDir while user frame carries only turnPrompt", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-claude-syssep-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mockClaude = join(dir, "claude");
+  writeFileSync(mockClaude, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const argv = process.argv.slice(2);
+const sysIdx = argv.indexOf("--append-system-prompt");
+const systemArg = sysIdx >= 0 ? argv[sysIdx + 1] : null;
+const addDirs = [];
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === "--add-dir" && argv[i + 1]) addDirs.push(argv[i + 1]);
+}
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "claude-sep-1" }) + "\\n");
+    process.stdout.write(JSON.stringify({
+      type: "result",
+      subtype: "success",
+      session_id: "claude-sep-1",
+      result: JSON.stringify({ systemArg, addDirs, userContent: msg.message?.content ?? "" }),
+    }) + "\\n");
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new CliProcessAdapter();
+  const provider = {
+    id: "rt:claude-sep",
+    name: "Claude Code",
+    kind: "cli_process",
+    preset: "claude",
+    command: mockClaude,
+    config: BUILTIN_CLI_PRESETS.claude.config,
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:claude-sep",
+    slug: "claude-sep",
+    name: "Claude Sep",
+    description: "test",
+    systemPrompt: "",
+    mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "approve_high_risk",
+    memoryMode: "private_only",
+    skillIds: [],
+    extensionIds: [],
+    maxConcurrency: 1,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const skillsDir = join(dir, "runtime-skills", "agent_claude");
+  const ev = [];
+  await adapter.run({
+    runId: "r-claude-1",
+    channelId: "ch-claude",
+    agent,
+    provider,
+    cwd: dir,
+    skillsDir,
+    prompt: "actual user request",
+    systemContext: "CLAUDE_SYSTEM_L1_CATALOG",
+    turnContext: "CLAUDE_PER_TURN_EXPLICIT",
+    attachments: [],
+    taskDir: join(dir, "task-1"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+    onPermissionRequest: async () => ({ decision: "allow" }),
+  }, (e) => ev.push(e));
+
+  const completed = ev.find((e) => e.type === "completed");
+  const payload = JSON.parse(completed.finalText);
+  assert.ok(payload.systemArg?.includes("CLAUDE_SYSTEM_L1_CATALOG"));
+  assert.ok(payload.addDirs.includes(skillsDir));
+  assert.equal(payload.userContent.includes("CLAUDE_SYSTEM_L1_CATALOG"), false, "Claude user message must not duplicate systemContext");
+  assert.ok(payload.userContent.includes("CLAUDE_PER_TURN_EXPLICIT"));
+  assert.ok(payload.userContent.includes("actual user request"));
 });

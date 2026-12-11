@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -65,8 +66,13 @@ export interface RuntimeLaunchRequest {
   provider: RuntimeProviderRecord;
   cwd: string;
   orgSharedDir?: string;
+  /** Read-only Keyline-managed directory containing materialized skills for this partner. */
+  skillsDir?: string;
   prompt: string;
+  /** Session-stable system instructions (role prompt, L1 skill catalog, memory rules, team protocol). */
   systemContext: string;
+  /** Per-turn dynamic context prepended only to this turn's user message (e.g. explicit $skill, external sender). */
+  turnContext?: string;
   attachments: Artifact[];
   inlineImages?: RuntimeInlineImage[];
   quickMode?: boolean;
@@ -1381,12 +1387,14 @@ export function buildCliProcessArgs(params: {
   extraMcpServers?: readonly AgentMcpServerConfig[];
   dshPatchPath?: string;
   extraWritableDirs?: readonly string[];
+  extraReadableDirs?: readonly string[];
+  appendSystemPrompt?: string;
   inlineImages?: readonly RuntimeInlineImage[];
   safetyMode?: ExecutionSafetyMode;
 }): string[] {
   const {
     executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers,
-    dshPatchPath, extraWritableDirs, inlineImages, safetyMode,
+    dshPatchPath, extraWritableDirs, extraReadableDirs, appendSystemPrompt, inlineImages, safetyMode,
   } = params;
   const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
   const templateUsesModel = template.some((arg) => arg.includes("{{model}}"));
@@ -1430,9 +1438,9 @@ export function buildCliProcessArgs(params: {
     const trailingStdin = (cfg.promptMode ?? "stdin") === "stdin" && args[args.length - 1] === "-";
     const addDirInsertIdx = trailingStdin ? args.length - 1 : args.length;
     const addDirFlags: string[] = [];
-    for (const dir of extraWritableDirs ?? []) {
+    for (const dir of [...(extraWritableDirs ?? []), ...(extraReadableDirs ?? [])]) {
       const clean = dir.trim();
-      if (clean && !args.includes(clean)) {
+      if (clean && !args.includes(clean) && !addDirFlags.includes(clean)) {
         addDirFlags.push("--add-dir", clean);
       }
     }
@@ -1547,7 +1555,7 @@ export function buildCliProcessArgs(params: {
     if (safetyMode === "readonly" || safetyMode === "approve_high_risk") {
       stripFlag(args, "--dangerously-skip-permissions");
     }
-    for (const dir of extraWritableDirs ?? []) {
+    for (const dir of [...(extraWritableDirs ?? []), ...(extraReadableDirs ?? [])]) {
       const clean = dir.trim();
       if (clean && !args.includes(clean)) {
         args.push("--add-dir", clean);
@@ -1646,8 +1654,20 @@ export function buildCliProcessArgs(params: {
     }
   }
 
-  if (isClaudeCli && (inlineImages?.length || extraWritableDirs?.length)) {
-    for (const dir of extraWritableDirs ?? []) {
+  if (isClaudeCli && appendSystemPrompt?.trim()) {
+    const hasSystemPromptFlag = args.some((a) => (
+      a === "--append-system-prompt"
+      || a === "--append-system-prompt-file"
+      || a === "--system-prompt"
+      || a === "--system-prompt-file"
+    ));
+    if (!hasSystemPromptFlag) {
+      args.push("--append-system-prompt", appendSystemPrompt.trim());
+    }
+  }
+
+  if (isClaudeCli && (inlineImages?.length || extraWritableDirs?.length || extraReadableDirs?.length)) {
+    for (const dir of [...(extraWritableDirs ?? []), ...(extraReadableDirs ?? [])]) {
       const clean = dir.trim();
       if (clean && !args.includes(clean)) {
         args.push("--add-dir", clean);
@@ -1692,7 +1712,79 @@ export function buildCliProcessArgs(params: {
   return args;
 }
 
-function composeCliPrompt(request: RuntimeLaunchRequest): string {
+const MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS = 24_000;
+const MAX_SYSTEM_CONTEXT_DIGEST_ENTRIES = 500;
+const deliveredSystemContextDigest = new Map<string, string>();
+
+export function clearDeliveredSystemContextCache(): void {
+  deliveredSystemContextDigest.clear();
+}
+
+function digestSystemInstructions(text: string): string {
+  return text ? createHash("sha256").update(text).digest("hex").slice(0, 24) : "";
+}
+
+function shouldSendSystemContextOnTurn(
+  providerId: string,
+  resumedSessionId: string | undefined,
+  digest: string,
+): { include: boolean; isUpdate: boolean } {
+  if (!digest) return { include: false, isUpdate: false };
+  if (!resumedSessionId) return { include: true, isUpdate: false };
+  const key = `${providerId}:${resumedSessionId}`;
+  const prev = deliveredSystemContextDigest.get(key);
+  if (prev === digest) return { include: false, isUpdate: false };
+  return { include: true, isUpdate: true };
+}
+
+function recordDeliveredSystemContext(
+  providerId: string,
+  sessionId: string | undefined,
+  digest: string,
+): void {
+  if (!sessionId || !digest) return;
+  const key = `${providerId}:${sessionId}`;
+  if (deliveredSystemContextDigest.has(key)) {
+    deliveredSystemContextDigest.delete(key);
+  }
+  deliveredSystemContextDigest.set(key, digest);
+  if (deliveredSystemContextDigest.size > MAX_SYSTEM_CONTEXT_DIGEST_ENTRIES) {
+    const oldest = deliveredSystemContextDigest.keys().next().value;
+    if (oldest) deliveredSystemContextDigest.delete(oldest);
+  }
+}
+
+/**
+ * Builds session-stable system/developer instructions (free of per-run IDs so prompt caches
+ * stay warm and resumed sessions can skip redundant re-injection).
+ */
+export function composeSystemInstructions(request: RuntimeLaunchRequest): string {
+  if (request.quickMode) {
+    return request.systemContext.trim();
+  }
+  const parts: string[] = [];
+  if (request.systemContext.trim()) parts.push(request.systemContext.trim());
+  parts.push(`Agent workspace (current working directory): ${request.cwd}`);
+  if (request.orgSharedDir) {
+    parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);
+  }
+  if (request.skillsDir) {
+    parts.push(`Managed skills directory (read-only): ${request.skillsDir}`);
+  }
+  return parts.join("\n\n");
+}
+
+/**
+ * Builds the per-turn user message. When a runtime accepts system/developer instructions
+ * via a dedicated channel (Claude `--append-system-prompt`, Codex `developerInstructions`)
+ * or resumes a session with unchanged system instructions, `includeSystemContext` is false.
+ */
+export function composeTurnPrompt(
+  request: RuntimeLaunchRequest,
+  options?: { includeSystemContext?: boolean; systemContextUpdateNotice?: boolean },
+): string {
+  const includeSystem = options?.includeSystemContext === true;
+  const systemInstructions = includeSystem ? composeSystemInstructions(request) : "";
   const imageLines = request.inlineImages?.length
     ? [
         "附带图片文件（请直接读取并查看以下图片视觉内容后再回答）：",
@@ -1701,21 +1793,27 @@ function composeCliPrompt(request: RuntimeLaunchRequest): string {
     : "";
   if (request.quickMode) {
     const parts: string[] = [];
-    if (request.systemContext.trim()) parts.push(request.systemContext.trim());
+    if (systemInstructions) {
+      parts.push(options?.systemContextUpdateNotice ? `[系统上下文已更新]\n${systemInstructions}` : systemInstructions);
+    }
+    if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
     if (imageLines) parts.push(imageLines);
     parts.push(request.prompt);
     return parts.join("\n\n");
   }
   const parts: string[] = [];
-  if (request.systemContext.trim()) parts.push(request.systemContext.trim());
-  parts.push(`Agent workspace (current working directory): ${request.cwd}`);
-  if (request.orgSharedDir) {
-    parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);
+  if (systemInstructions) {
+    parts.push(options?.systemContextUpdateNotice ? `[系统上下文已更新]\n${systemInstructions}` : systemInstructions);
   }
   parts.push(`Deliverable output directory (files written here are automatically published to Keyline): ${join(request.taskDir, "outputs")}`);
+  if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
   return parts.join("\n\n");
+}
+
+function composeCliPrompt(request: RuntimeLaunchRequest): string {
+  return composeTurnPrompt(request, { includeSystemContext: true });
 }
 
 function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
@@ -1929,7 +2027,15 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
+    const extraReadableDirs: string[] = [];
+    if (request.skillsDir && isAbsolute(request.skillsDir) && request.skillsDir !== request.cwd) {
+      extraReadableDirs.push(request.skillsDir);
+    }
+
     const safetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
+    const systemInstructions = composeSystemInstructions(request);
+    const systemDigest = digestSystemInstructions(systemInstructions);
+    const turnOnlyPrompt = composeTurnPrompt(request, { includeSystemContext: false });
     const fullPrompt = composeCliPrompt(request);
     const envExtra: Record<string, string> = {
       ...(cfg.env ?? {}),
@@ -1946,7 +2052,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       } : {}),
     };
 
-    // 1. Codex CLI: route through bidirectional `codex app-server` for default network access + full popup approvals.
+    // 1. Codex CLI: route through bidirectional `codex app-server` for default network access,
+    // native thread-level `developerInstructions`, and full popup approvals.
     const canUseCodexAppServer = isCodex
       && cfg.argsTemplate?.[0] === "exec"
       && !cfg.argsTemplate.includes("--no-app-server");
@@ -1956,6 +2063,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           executable,
           cfg,
           request,
+          systemInstructions,
+          turnPrompt: turnOnlyPrompt,
           fullPrompt,
           extraMcpServers,
           extraWritableDirs,
@@ -1971,7 +2080,21 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       return;
     }
 
-    const { promptValue: argSafePrompt } = prepareSafeArgPrompt(fullPrompt, request.taskDir, cfg.promptMode);
+    const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
+    const useClaudeSystemFlag = isClaude
+      && Boolean(systemInstructions)
+      && systemInstructions.length <= MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS;
+    const cliSysDecision = useClaudeSystemFlag
+      ? { include: false, isUpdate: false }
+      : shouldSendSystemContextOnTurn(request.provider.id, useResume ? request.resumeSessionId : undefined, systemDigest);
+    const activePrompt = useClaudeSystemFlag
+      ? turnOnlyPrompt
+      : composeTurnPrompt(request, {
+        includeSystemContext: cliSysDecision.include,
+        systemContextUpdateNotice: cliSysDecision.isUpdate,
+      });
+
+    const { promptValue: argSafePrompt } = prepareSafeArgPrompt(activePrompt, request.taskDir, cfg.promptMode);
     const briefFile = join(request.taskDir, "brief.md");
     const vars: Record<string, string> = {
       cwd: request.cwd,
@@ -1985,7 +2108,6 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       agentId: request.agent.id,
     };
 
-    const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
     const args = buildCliProcessArgs({
       executable,
       provider: request.provider,
@@ -1996,6 +2118,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
       ...(dshPatchPath ? { dshPatchPath } : {}),
       ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
+      ...(extraReadableDirs.length > 0 ? { extraReadableDirs } : {}),
+      ...(useClaudeSystemFlag ? { appendSystemPrompt: systemInstructions } : {}),
       ...(request.inlineImages?.length ? { inlineImages: request.inlineImages } : {}),
       safetyMode,
     });
@@ -2008,20 +2132,28 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       && args.includes("stream-json")
       && !args.includes("--dangerously-skip-permissions");
     if (canUseClaudeControl) {
+      let claudeBoundSessionId = useResume ? request.resumeSessionId : undefined;
       await runClaudeStreamControl(
         {
           executable,
           baseArgs: args,
           cfg,
           request,
-          fullPrompt,
+          fullPrompt: activePrompt,
           env: extendedEnv(envExtra),
           safetyMode,
           engineLabel: request.provider.name || "Claude Code",
           killGracefully,
           formatCliFailureMessage,
         },
-        emit,
+        (event) => {
+          if (event.type === "session_bound" && event.externalSessionId) {
+            claudeBoundSessionId = event.externalSessionId;
+          } else if (event.type === "completed") {
+            recordDeliveredSystemContext(request.provider.id, claudeBoundSessionId, systemDigest);
+          }
+          emit(event);
+        },
       );
       return;
     }
@@ -2033,7 +2165,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       if (detected?.kind === "acp") {
         const acpArgs = [...detected.baseArgs];
         if (isAgy) {
-          for (const dir of extraWritableDirs) {
+          for (const dir of [...extraWritableDirs, ...extraReadableDirs]) {
             if (!acpArgs.includes(dir)) acpArgs.push("--add-dir", dir);
           }
           if (safetyMode === "full_auto") {
@@ -2082,20 +2214,28 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       } else if (detected?.kind === "claude_stream_control" && safetyMode !== "full_auto") {
         const controlArgs = [...args];
         stripFlag(controlArgs, "--dangerously-skip-permissions");
+        let controlBoundSessionId = useResume ? request.resumeSessionId : undefined;
         await runClaudeStreamControl(
           {
             executable,
             baseArgs: controlArgs,
             cfg,
             request,
-            fullPrompt,
+            fullPrompt: activePrompt,
             env: extendedEnv(envExtra),
             safetyMode,
             engineLabel: request.provider.name || "CodeBuddy",
             killGracefully,
             formatCliFailureMessage,
           },
-          emit,
+          (event) => {
+            if (event.type === "session_bound" && event.externalSessionId) {
+              controlBoundSessionId = event.externalSessionId;
+            } else if (event.type === "completed") {
+              recordDeliveredSystemContext(request.provider.id, controlBoundSessionId, systemDigest);
+            }
+            emit(event);
+          },
         );
         return;
       }
@@ -2111,6 +2251,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const outputMode = cfg.outputMode ?? "plain_text";
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
     let sessionBound = false;
+    let boundSessionId: string | undefined = useResume ? request.resumeSessionId : undefined;
     let collectedText = "";
     let fallbackLastText = "";
     let finalJsonResult = "";
@@ -2140,7 +2281,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const bindSession = (id: unknown, model?: string) => {
       if (!sessionBound && typeof id === "string" && id.trim()) {
         sessionBound = true;
-        emit({ type: "session_bound", externalSessionId: id.trim(), ...(model ? { model } : {}) });
+        boundSessionId = id.trim();
+        emit({ type: "session_bound", externalSessionId: boundSessionId, ...(model ? { model } : {}) });
       }
     };
 
@@ -2279,7 +2421,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     });
 
     if ((cfg.promptMode ?? "stdin") === "stdin") {
-      child.stdin.write(fullPrompt + "\n");
+      child.stdin.write(activePrompt + "\n");
     }
     child.stdin.end();
 
@@ -2353,6 +2495,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return;
       }
       let finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
+      recordDeliveredSystemContext(request.provider.id, boundSessionId, systemDigest);
       if (outputMode === "file_output") {
         const fileTarget = cfg.outputFile
           ? (isAbsolute(cfg.outputFile) ? cfg.outputFile : join(request.taskDir, cfg.outputFile))
@@ -2977,12 +3120,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }
       }
 
+      let resumedSession = false;
       if (request.resumeSessionId && entry.knownSessions.has(request.resumeSessionId)) {
         activeSessionId = request.resumeSessionId;
+        resumedSession = true;
       } else if (request.resumeSessionId) {
         try {
           await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
           activeSessionId = request.resumeSessionId;
+          resumedSession = true;
         } catch {
           const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
           activeSessionId = String(created?.sessionId ?? "");
@@ -3004,8 +3150,21 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
 
+      const acpSystemInstructions = composeSystemInstructions(request);
+      const acpSystemDigest = digestSystemInstructions(acpSystemInstructions);
+      const acpSysDecision = shouldSendSystemContextOnTurn(
+        request.provider.id,
+        resumedSession ? activeSessionId : undefined,
+        acpSystemDigest,
+      );
       const promptBlocks: Record<string, unknown>[] = [
-        { type: "text", text: composeCliPrompt(request) },
+        {
+          type: "text",
+          text: composeTurnPrompt(request, {
+            includeSystemContext: acpSysDecision.include,
+            systemContextUpdateNotice: acpSysDecision.isUpdate,
+          }),
+        },
       ];
       if (request.inlineImages?.length) {
         for (const img of request.inlineImages) {
@@ -3035,6 +3194,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         emit({ type: "failed", error: "ACP 执行超时。", recoverable: true });
         return;
       }
+      recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
       const finalText = (typeof result?.text === "string" && result.text.trim()) || turn.collectedText.trim() || "ACP 任务已完成。";
       emit({ type: "completed", finalText });
     } catch (error) {

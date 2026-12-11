@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import {
   buildSkillMarkdown,
   discoverLocalFilesystemSkills,
@@ -87,8 +87,8 @@ import {
   type PersistedRuntimeQuotaState,
 } from "./runtime-quota.ts";
 import {
-  collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
-  prepareExecutionWorkspace, syncAgentSkillsToWorkspace, writeWorkspaceMcpConfig,
+  cleanupLegacyManagedWorkspaceSkills, collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
+  prepareExecutionWorkspace, resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
 import {
   applyWorkspaceChanges,
@@ -836,15 +836,20 @@ export class AgentEngine {
 
   private syncAgentPersistentSkills(agent: AgentProfile) {
     try {
+      const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, agent.id);
+      syncAgentRuntimeSkills(runtimeSkillsDir, this.resolveAgentBoundSkills(agent), {
+        templateVars: this.skillTemplateVars(),
+        readOnly: true,
+      });
+      if (agent.defaultCwd?.trim()) {
+        cleanupLegacyManagedWorkspaceSkills(agent.defaultCwd.trim());
+      }
       const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
       const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
-      const targetDir = agent.defaultCwd?.trim() || dirs?.workspaceDir;
-      if (targetDir) {
-        syncAgentSkillsToWorkspace(targetDir, this.resolveAgentBoundSkills(agent), {
-          templateVars: this.skillTemplateVars(),
-        });
+      if (dirs?.workspaceDir) {
+        cleanupLegacyManagedWorkspaceSkills(dirs.workspaceDir);
       }
-    } catch { /* non-fatal workspace sync */ }
+    } catch { /* non-fatal runtime skill sync */ }
   }
 
   private syncAllAgentsForSkill(skillId?: string) {
@@ -853,7 +858,7 @@ export class AgentEngine {
         if (skillId && !agent.skillIds.includes(skillId)) continue;
         this.syncAgentPersistentSkills(agent);
       }
-    } catch { /* non-fatal workspace sync */ }
+    } catch { /* non-fatal runtime skill sync */ }
   }
 
   private buildBoundCapabilitiesPrompt(
@@ -868,37 +873,22 @@ export class AgentEngine {
       instructions: string;
     }[],
     resolvedMcpServers: readonly AgentMcpServerConfig[] = [],
-    requestText = "",
+    skillsRootDir?: string,
   ): string[] {
     const sections: string[] = [];
     if (syncedSkills.length > 0) {
-      const MAX_INLINE_SKILL_CHARS = 18_000;
-      let usedChars = 0;
-      const requestLower = requestText.toLowerCase();
+      const rootLabel = skillsRootDir || (syncedSkills[0]?.dirPath ? dirname(syncedSkills[0].dirPath) : "");
       const lines: string[] = [
-        "【可用技能（Skills）】以下系统内置技能与专属技能包（含 SKILL.md 及附属 scripts/references/assets）已完整同步至当前工作区 `.agents/skills/`。标为「按需读取」的技能在遇到对应任务时，务必先直接读取其 `SKILL.md`（或调用 `skill_read(id)`）再执行，不要凭猜测行事：",
+        `【可用技能（Skills）】以下技能已按渐进式加载挂载至只读技能目录${rootLabel ? ` \`${rootLabel}\`` : ""}。`,
+        "请严格遵循三层按需加载原则：下方仅提供目录索引（L1）；当任务与某项技能的适用说明匹配时，先直接读取该技能的 `SKILL.md`（L2，或调用 `skill_read(id)`），再按正文指引按需读取其 `references/` 或运行 `scripts/`（L3），不要未读规范凭猜测执行。",
+        "<available_skills>",
       ];
       for (const skill of syncedSkills) {
-        const extraFiles = skill.supportingFiles ?? [];
-        const isOnDemandHostSkill = skill.id.startsWith("keyline-") || skill.id === "feishu-liaison";
-        const explicitlyInvoked = requestLower.includes(`$${skill.id.toLowerCase()}`)
-          || requestLower.includes(`skillid: ${skill.id.toLowerCase()}`)
-          || requestLower.includes(skill.id.toLowerCase());
-        lines.push(`- ${skill.name} (${skill.id}): ${skill.description}\n  目录：${skill.dirPath ?? skill.path}\n  入口：${skill.path}`);
-        if (extraFiles.length > 0) {
-          const preview = extraFiles.slice(0, 12).join("、");
-          const suffix = extraFiles.length > 12 ? ` 等共 ${extraFiles.length} 个附属文件` : "";
-          lines.push(`  附属资源：${preview}${suffix}`);
-        }
-        if (isOnDemandHostSkill && !explicitlyInvoked) {
-          lines.push(`  （按需读取：涉及相关任务时，请先读取上述 SKILL.md 或调用 \`skill_read(id="${skill.id}")\`）`);
-        } else if (usedChars + skill.instructions.length <= MAX_INLINE_SKILL_CHARS) {
-          lines.push(`  <skill id="${skill.id}">\n${skill.instructions}\n  </skill>`);
-          usedChars += skill.instructions.length;
-        } else {
-          lines.push("  （完整规范较长，请直接读取上述 SKILL.md 文件或调用 `skill_read`）");
-        }
+        const desc = skill.description.trim().replace(/\s+/g, " ");
+        lines.push(`- ${skill.name} (\`${skill.id}\`): ${desc}`);
+        lines.push(`  SKILL.md: ${skill.path}`);
       }
+      lines.push("</available_skills>");
       sections.push(lines.join("\n"));
     }
 
@@ -935,6 +925,40 @@ export class AgentEngine {
       ].join("\n"),
     );
     return sections;
+  }
+
+  private buildExplicitlyInvokedSkillsPrompt(
+    syncedSkills: readonly {
+      id: string;
+      name: string;
+      path: string;
+      instructions: string;
+    }[],
+    requestText: string,
+  ): string[] {
+    if (!requestText.trim() || syncedSkills.length === 0) return [];
+    const MAX_EXPLICIT_SKILL_CHARS = 24_000;
+    let usedChars = 0;
+    const blocks: string[] = [];
+    for (const skill of syncedSkills) {
+      const escapedId = skill.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const explicitPattern = new RegExp(
+        `(?:\\(\\s*skillId:\\s*${escapedId}\\s*\\)|(?:^|[\\s(（\\[【,;，；])\\$${escapedId}(?=$|[\\s)）\\]】.,;:!?，。；：！？]))`,
+        "i",
+      );
+      if (!explicitPattern.test(requestText)) continue;
+      if (usedChars + skill.instructions.length <= MAX_EXPLICIT_SKILL_CHARS) {
+        blocks.push(
+          `【本轮显式唤起技能：${skill.name} (${skill.id})】\n<skill id="${skill.id}" path="${skill.path}">\n${skill.instructions}\n</skill>`,
+        );
+        usedChars += skill.instructions.length;
+      } else {
+        blocks.push(
+          `【本轮显式唤起技能：${skill.name} (${skill.id})】正文较长，请先读取 \`${skill.path}\` 或调用 \`skill_read(id="${skill.id}")\` 后再执行。`,
+        );
+      }
+    }
+    return blocks;
   }
 
   private allActiveRuns(): ActiveRun[] {
@@ -3902,10 +3926,14 @@ export class AgentEngine {
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
 
-      const syncedSkills = syncAgentSkillsToWorkspace(executionWorkspace.cwd, boundSkills, {
+      const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, agent.id);
+      const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, boundSkills, {
         templateVars: this.skillTemplateVars(),
+        readOnly: true,
       });
-      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers, request.text);
+      cleanupLegacyManagedWorkspaceSkills(executionWorkspace.cwd);
+      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers, runtimeSkillsDir);
+      const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text);
       const extMeta = this.externalRunMeta.get(runId);
       const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
       const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
@@ -3927,14 +3955,16 @@ export class AgentEngine {
         `- Agent: ${agent.name} (${agent.id}, role: ${role})`,
         ...(agentDirs?.workspaceDir ? [`- Agent Personal Workspace: ${agentDirs.workspaceDir} (your persistent working directory across turns)`] : []),
         ...(orgSharedDir ? [`- Organization Shared Directory: ${orgSharedDir} (shared files & docs across this organization)`] : []),
+        `- Managed Skills Directory (read-only): ${runtimeSkillsDir}`,
         ...(task ? [`- Task: ${task.title} (${task.id})`] : []),
         ...(rootTaskId ? [`- Root Matter ID: ${rootTaskId}`] : []),
         ...(sharedDir ? [`- Shared Matter Directory: ${sharedDir} (read/write files shared across all subtasks & sibling experts on this Matter; use artifact_materialize with scope="shared" or scope="cwd" to save any binary/ZIP attachments directly to disk)`] : []),
         ...(resolvedAgentSystemPrompt.trim() ? [`\n## Role Instructions\n${resolvedAgentSystemPrompt.trim()}`] : []),
         ...(capabilityGuidance.length ? [`\n## Bound Capabilities\n${capabilityGuidance.join("\n\n")}`] : []),
         ...(unifiedMemoryGuidance.length ? [`\n## Unified Long-Term Memory\n${unifiedMemoryGuidance.join("\n")}`] : []),
-        ...(connectorGuidance.length ? [`\n## External Platform Context\n${connectorGuidance.join("\n")}`] : []),
         ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
+        ...(explicitSkillBlocks.length ? [`\n## Explicitly Invoked Skills\n${explicitSkillBlocks.join("\n\n")}`] : []),
+        ...(connectorGuidance.length ? [`\n## External Platform Context\n${connectorGuidance.join("\n")}`] : []),
         `\n## Request\n${request.text}`,
       ];
       try {
@@ -4066,6 +4096,11 @@ export class AgentEngine {
       const effectiveSafetyMode = parseOptionalSafetyMode(request.executionSafetyMode)
         ?? agent.executionSafetyMode;
 
+      const perTurnContext = [
+        ...explicitSkillBlocks,
+        ...connectorGuidance,
+      ].filter(Boolean).join("\n\n");
+
       await adapter.run({
         runId,
         channelId: channel.id,
@@ -4074,14 +4109,15 @@ export class AgentEngine {
         provider,
         cwd: executionWorkspace.cwd,
         ...(orgSharedDir ? { orgSharedDir } : {}),
+        skillsDir: runtimeSkillsDir,
         prompt: request.text,
         systemContext: [
           resolvedAgentSystemPrompt,
           ...capabilityGuidance,
           ...unifiedMemoryGuidance,
-          ...connectorGuidance,
           ...v2Guidance,
         ].filter(Boolean).join("\n\n"),
+        ...(perTurnContext ? { turnContext: perTurnContext } : {}),
         attachments: submission.artifacts,
         ...(inlineImages.length > 0 ? { inlineImages } : {}),
         resumeSessionId: resumeSession?.externalSessionId,
