@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import {
   findCanonicalDirectChannel,
@@ -225,5 +227,23 @@ test("partner external group/DM lists default to collapsed and respond cleanly t
       userExpanded: false,
     }),
     true,
+  );
+});
+
+test("partner sidebar external toggle renders as a consistent capsule with count and chevron", () => {
+  const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
+  assert.match(
+    workspaceSource,
+    /className="pp-partner-ext-toggle"[\s\S]*?<span className="pp-partner-ext-count">\{agentExts\.length\}<\/span>/,
+  );
+  assert.doesNotMatch(
+    workspaceSource,
+    /\{!isExtExpanded && \(\s*<span className="pp-partner-ext-count">/,
+  );
+
+  const deskCss = readFileSync(join(import.meta.dirname, "paperclip-desk.css"), "utf8");
+  assert.match(
+    deskCss,
+    /\.pp-partner-ext-toggle\s*\{[^}]*border:\s*1px solid var\(--pp-ext-toggle-border\);[^}]*border-radius:\s*999px;/,
   );
 });
