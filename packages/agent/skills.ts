@@ -493,9 +493,6 @@ export const BUILTIN_HOST_SKILL_IDS = [
   "keyline-micro-tools",
   "keyline-partner-admin",
   "keyline-connectors",
-  "keyline-automations",
-  "keyline-browser",
-  "keyline-skills-ops",
   "keyline-ui-cards",
 ] as const;
 
@@ -662,6 +659,16 @@ export class SkillStore {
     for (const builtinId of builtins.keys()) {
       clearPromotedDoc.run(builtinId);
       deletePromotedSource.run(builtinId);
+    }
+    // Remove stale preference-only rows for retired built-in skill IDs.
+    const staleBuiltinRows = this.db
+      .prepare("SELECT id FROM agent_skills WHERE instructions IS NULL")
+      .all() as { id: string }[];
+    const deleteStaleBuiltin = this.db.prepare("DELETE FROM agent_skills WHERE id = ? AND instructions IS NULL");
+    for (const row of staleBuiltinRows) {
+      if (!builtins.has(row.id)) {
+        deleteStaleBuiltin.run(row.id);
+      }
     }
 
     if (this.skillsDir) {

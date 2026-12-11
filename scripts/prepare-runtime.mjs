@@ -84,9 +84,6 @@ const builtinSkillIds = [
   "keyline-micro-tools",
   "keyline-partner-admin",
   "keyline-connectors",
-  "keyline-automations",
-  "keyline-browser",
-  "keyline-skills-ops",
   "keyline-ui-cards",
 ];
 const compiled = await Promise.all([
