@@ -7360,6 +7360,42 @@ button.pp-list-row[aria-selected="true"],
   border-color: color-mix(in srgb, var(--keyline-text-primary) 26%, transparent);
 }
 
+.pp-onboard-select.keyline-capsule-select {
+  --keyline-capsule-select-indicator-size: 18px;
+  --keyline-capsule-select-indicator-inset: 10px;
+  --keyline-capsule-select-indicator-fill: var(--pp-nav-active-bg);
+  --keyline-capsule-select-label: var(--keyline-text-primary);
+  --keyline-capsule-select-hover: var(--pp-nav-hover-bg);
+  width: 100%;
+  box-sizing: border-box;
+  display: grid;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--pp-surface-subtle);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-onboard-select.keyline-capsule-select:focus-within {
+  background: var(--pp-paper-bg);
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 26%, transparent);
+}
+
+.pp-onboard-select.keyline-capsule-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
+  min-block-size: 36px;
+  block-size: 36px;
+  padding: 0 36px 0 12px;
+  border-radius: 8px;
+  color: var(--keyline-text-primary);
+  font-size: 13.5px;
+  line-height: 36px;
+  text-align: start;
+}
+
+.pp-onboard-select.keyline-capsule-select[data-variant="compact"] > select:where(:focus-visible:not(:disabled)) {
+  outline: none;
+  background-color: transparent;
+}
+
 .pp-onboard-prefix-wrap {
   position: relative;
   display: flex;
@@ -14163,6 +14199,55 @@ button.pp-list-row[aria-selected="true"],
   width: 14px;
   height: 14px;
   border-radius: 999px;
+}
+
+.pp-project-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-project-dir-row > .pp-onboard-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-project-dir-btn {
+  flex: none;
+  height: 38px;
+  min-width: auto;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.pp-project-archive-btn {
+  appearance: none;
+  flex: none;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7.5px;
+  border: 1px solid color-mix(in srgb, var(--keyline-text-primary) 16%, transparent);
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.pp-project-archive-btn:hover:not(:disabled) {
+  background: var(--pp-nav-hover-bg);
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 26%, transparent);
+}
+
+.pp-project-archive-btn:focus-visible:not(:disabled) {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 2px;
+}
+
+.pp-project-archive-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .pp-project-delete-row {

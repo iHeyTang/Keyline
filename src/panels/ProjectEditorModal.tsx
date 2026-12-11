@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Modal, TextField } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
 import { ORG_COLORS } from "./OnboardingFlow";
 
@@ -270,21 +270,23 @@ export function ProjectEditorModal({
             默认工作目录
             <span className="pp-onboard-optional">选填 · 项目下任务优先继承</span>
           </label>
-          <div className="pp-watcher-dir-row">
-            <TextField
+          <div className="pp-project-dir-row">
+            <input
               id="pp-project-cwd"
+              type="text"
+              className="pp-onboard-input"
               value={defaultCwd}
               placeholder="例如 ~/Documents/CodeRepo/MyProject"
               onChange={(e) => setDefaultCwd(e.target.value)}
             />
-            <Button
-              variant="glass"
+            <button
               type="button"
+              className="pp-org-ghost-btn pp-project-dir-btn"
               disabled={pickingDir || saving}
               onClick={() => { void handlePickDirectory(); }}
             >
               {pickingDir ? "选择中…" : "选择目录"}
-            </Button>
+            </button>
           </div>
         </div>
 
@@ -296,7 +298,7 @@ export function ProjectEditorModal({
             </label>
             <CapsuleSelect
               id="pp-project-agent"
-              className="agent-modal-select"
+              className="pp-onboard-select"
               variant="compact"
               selectedLabel={selectedAgent ? selectedAgent.name : "不指定（自动指派）"}
               value={selectedAgent ? defaultAgentId : ""}
@@ -324,14 +326,14 @@ export function ProjectEditorModal({
                       : "项目结项后收起至「已归档」，保留全部历史任务与交付记录"}
                   </span>
                 </div>
-                <Button
-                  variant="glass"
+                <button
                   type="button"
+                  className="pp-project-archive-btn"
                   disabled={saving}
                   onClick={() => { void handleArchiveToggle(); }}
                 >
                   {project.archived ? "取消归档" : "归档项目"}
-                </Button>
+                </button>
               </div>
             )}
 
