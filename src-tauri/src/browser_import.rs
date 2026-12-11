@@ -705,6 +705,37 @@ fn list_profiles_sync() -> Vec<ChromeProfileSummary> {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn list_chromium_profile_paths() -> Vec<PathBuf> {
+    let mut results: Vec<(u8, bool, String, PathBuf)> = Vec::new();
+    for spec in CHROMIUM_BROWSERS {
+        let Some(dir) = browser_user_data_dir(spec) else {
+            continue;
+        };
+        for profile in discover_profiles_in_dir(spec.id, spec.name, &dir) {
+            let path = dir.join(&profile.profile_dir);
+            if path.is_dir() {
+                results.push((spec.priority, profile.is_default, profile.profile_dir, path));
+            }
+        }
+    }
+    results.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    results.into_iter().map(|(_, _, _, p)| p).collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn copy_sqlite_with_wal_pub(
+    src_db: &Path,
+    temp_dir: &Path,
+    dest_name: &str,
+) -> Result<PathBuf, String> {
+    copy_sqlite_with_wal(src_db, temp_dir, dest_name)
+}
+
+#[cfg(target_os = "macos")]
 fn copy_sqlite_with_wal(src_db: &Path, temp_dir: &Path, dest_name: &str) -> Result<PathBuf, String> {
     let dest = temp_dir.join(dest_name);
     fs::copy(src_db, &dest).map_err(|e| format!("复制数据库副本失败：{e}"))?;
@@ -1324,10 +1355,13 @@ fn import_cookies_from_profile(
     }
 }
 
-fn execute_import_sync(req: ChromeImportRequest) -> Result<ChromeImportResult, String> {
+fn execute_import_sync(
+    app: &tauri::AppHandle,
+    req: ChromeImportRequest,
+) -> Result<ChromeImportResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = req;
+        let _ = (app, req);
         return Err("当前平台暂未实现从 Chrome 导入浏览器数据。".into());
     }
 
@@ -1379,6 +1413,27 @@ fn execute_import_sync(req: ChromeImportRequest) -> Result<ChromeImportResult, S
                 Ok(items) => history = items,
                 Err(err) => warnings.push(err),
             }
+        }
+
+        // Also ingest cached favicons from this profile's Favicons SQLite DB (non-fatal, no Keychain needed).
+        let mut favicon_urls: Vec<String> = Vec::with_capacity(
+            bookmarks.len() + top_sites.len() + history.len().min(200),
+        );
+        for bm in &bookmarks {
+            favicon_urls.push(bm.url.clone());
+        }
+        for site in &top_sites {
+            favicon_urls.push(site.url.clone());
+        }
+        for item in history.iter().take(200) {
+            favicon_urls.push(item.url.clone());
+        }
+        if !favicon_urls.is_empty() {
+            let _ = crate::browser_favicons::ingest_chromium_profile_favicons(
+                app,
+                &profile_path,
+                &favicon_urls,
+            );
         }
 
         let cookie_outcome = if req.import_cookies {
@@ -1438,9 +1493,10 @@ pub(crate) async fn browser_chrome_list_profiles() -> Result<Vec<ChromeProfileSu
 
 #[tauri::command]
 pub(crate) async fn browser_chrome_import(
+    app: tauri::AppHandle,
     request: ChromeImportRequest,
 ) -> Result<ChromeImportResult, String> {
-    tauri::async_runtime::spawn_blocking(move || execute_import_sync(request))
+    tauri::async_runtime::spawn_blocking(move || execute_import_sync(&app, request))
         .await
         .map_err(|e| format!("导入 Chrome 数据失败：{e}"))?
 }

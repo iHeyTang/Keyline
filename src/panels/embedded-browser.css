@@ -1067,6 +1067,19 @@
   color: var(--eb-group-color, var(--keyline-accent));
 }
 
+.eb-site-icon[data-brand="custom"][data-has-favicon="true"] {
+  background: var(--pp-surface-strong);
+  color: var(--keyline-text-primary);
+}
+
+.eb-site-favicon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: contain;
+  display: block;
+}
+
 .eb-site-monogram {
   font-size: 17px;
   font-weight: 650;
@@ -1910,6 +1923,15 @@
   opacity: 0.85;
 }
 
+.eb-bm-bar-favicon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+}
+
 .eb-bm-bar-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2013,6 +2035,19 @@
 .eb-suggest-kind-icon[data-kind="tab"] {
   color: var(--keyline-accent);
   background: color-mix(in srgb, var(--keyline-accent) 13%, transparent);
+}
+
+.eb-suggest-kind-icon[data-has-favicon="true"] {
+  background: var(--pp-surface-strong);
+  box-shadow: 0 0 0 0.5px var(--pp-hairline-strong);
+}
+
+.eb-suggest-favicon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: contain;
+  display: block;
 }
 
 .eb-suggest-copy {

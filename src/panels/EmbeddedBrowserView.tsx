@@ -36,6 +36,7 @@ import {
   type BrowserLibraryState,
   type BrowserOmniboxSuggestion,
 } from "../shared/browser-library";
+import { requestBrowserFavicons } from "../shared/browser-favicons";
 import {
   claimBrowserViewport,
   releaseBrowserViewport,
@@ -43,6 +44,7 @@ import {
 } from "../shared/browser-viewport";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { BrowserChromeImportModal } from "./BrowserChromeImportModal";
+import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { useDeskHeaderSlot } from "./DeskHeader";
 import { EmbeddedBrowserStartPage } from "./EmbeddedBrowserStartPage";
 import "./embedded-browser.css";
@@ -171,6 +173,47 @@ function tabMatchesScope(tab: BrowserTabSnapshot, filter?: EmbeddedBrowserScopeF
   return false;
 }
 
+function OmniboxSuggestionLeadingIcon({ item }: { item: BrowserOmniboxSuggestion }) {
+  const favicon = useBrowserFavicon(item.url);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const hasFavicon = Boolean(favicon && failedSrc !== favicon);
+
+  return (
+    <span
+      className="eb-suggest-kind-icon"
+      data-kind={item.kind}
+      data-has-favicon={hasFavicon ? "true" : undefined}
+      aria-hidden="true"
+    >
+      {hasFavicon ? (
+        <img
+          src={favicon!}
+          width={14}
+          height={14}
+          alt=""
+          draggable={false}
+          className="eb-suggest-favicon"
+          onError={() => setFailedSrc(favicon)}
+        />
+      ) : item.kind === "bookmark" ? (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 2.2 9.8 5.9l4.1.6-3 2.9.7 4.1L8 11.5l-3.6 2 .7-4.1-3-2.9 4.1-.6L8 2.2Z" />
+        </svg>
+      ) : item.kind === "tab" ? (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="2.5" y="3" width="11" height="10" rx="2" />
+          <path d="M2.5 6.5h11" />
+        </svg>
+      ) : (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 5v3l2 1.2" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 function hasVisibleModalOverlay(): boolean {
   const nodes = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
   for (let i = 0; i < nodes.length; i += 1) {
@@ -221,6 +264,29 @@ export function EmbeddedBrowserView({
 
   // Subscribe to reactive local browser library (bookmarks, quick sites, history, prefs)
   useEffect(() => subscribeBrowserLibrary(setLibrary), []);
+
+  // Proactively hydrate favicons for bookmarks (including nested folder items for NSMenu),
+  // quick sites, active tabs, and recent history so icons are ready before folders are opened.
+  useEffect(() => {
+    const urls: string[] = [];
+    for (const bm of library.bookmarks) {
+      urls.push(bm.url);
+    }
+    for (const site of library.quickSites) {
+      urls.push(site.url);
+    }
+    for (const tab of localSnapshot?.tabs ?? []) {
+      if (!isBlankBrowserUrl(tab.url)) {
+        urls.push(tab.url);
+      }
+    }
+    for (const entry of library.history.slice(0, 80)) {
+      urls.push(entry.url);
+    }
+    if (urls.length > 0) {
+      requestBrowserFavicons(urls);
+    }
+  }, [library.bookmarks, library.quickSites, library.history, localSnapshot?.tabs]);
 
   // Keep local snapshot in sync with parent snapshot prop
   useEffect(() => {
@@ -720,10 +786,17 @@ export function EmbeddedBrowserView({
                 title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新页签`}
                 onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
               >
-                <span
-                  className="eb-bm-bar-dot"
-                  data-color={String(hashBrowserColorIndex(displayBrowserHost(bm.url) || bm.title))}
-                  aria-hidden="true"
+                <BrowserFavicon
+                  url={bm.url}
+                  size={14}
+                  className="eb-bm-bar-favicon"
+                  fallback={(
+                    <span
+                      className="eb-bm-bar-dot"
+                      data-color={String(hashBrowserColorIndex(displayBrowserHost(bm.url) || bm.title))}
+                      aria-hidden="true"
+                    />
+                  )}
                 />
                 <span className="eb-group-row-copy">
                   <span className="eb-group-row-title">{bm.title}</span>
@@ -886,10 +959,17 @@ export function EmbeddedBrowserView({
           {isAgent ? (
             <span className="eb-tab-agent-badge" aria-hidden="true">{agentInitial}</span>
           ) : (
-            <svg className="eb-tab-globe" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-              <circle cx="8" cy="8" r="5.5" />
-              <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
-            </svg>
+            <BrowserFavicon
+              url={isBlankBrowserUrl(tab.url) ? undefined : tab.url}
+              size={13}
+              className="eb-tab-favicon"
+              fallback={(
+                <svg className="eb-tab-globe" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.5" />
+                  <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
+                </svg>
+              )}
+            />
           )}
           {showDot && <span className="eb-tab-state-dot" data-state={tab.controlState} />}
         </span>
@@ -1194,7 +1274,12 @@ export function EmbeddedBrowserView({
                   title={`${bm.title}\n${bm.url}\n点击打开 · ⌘ 点击新建页签`}
                   onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
                 >
-                  <span className="eb-bm-bar-dot" data-color={String(colorIdx)} aria-hidden="true" />
+                  <BrowserFavicon
+                    url={bm.url}
+                    size={14}
+                    className="eb-bm-bar-favicon"
+                    fallback={<span className="eb-bm-bar-dot" data-color={String(colorIdx)} aria-hidden="true" />}
+                  />
                   <span className="eb-bm-bar-label">{bm.title}</span>
                 </button>
               );
@@ -1228,23 +1313,7 @@ export function EmbeddedBrowserView({
                 handleSelectOmniboxSuggestion(item, e.metaKey || e.ctrlKey);
               }}
             >
-              <span className="eb-suggest-kind-icon" data-kind={item.kind} aria-hidden="true">
-                {item.kind === "bookmark" ? (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                    <path d="M8 2.2 9.8 5.9l4.1.6-3 2.9.7 4.1L8 11.5l-3.6 2 .7-4.1-3-2.9 4.1-.6L8 2.2Z" />
-                  </svg>
-                ) : item.kind === "tab" ? (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <rect x="2.5" y="3" width="11" height="10" rx="2" />
-                    <path d="M2.5 6.5h11" />
-                  </svg>
-                ) : (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <circle cx="8" cy="8" r="5.5" />
-                    <path d="M8 5v3l2 1.2" />
-                  </svg>
-                )}
-              </span>
+              <OmniboxSuggestionLeadingIcon item={item} />
               <span className="eb-suggest-copy">
                 <span className="eb-suggest-title">{item.title}</span>
                 <span className="eb-suggest-url">{item.url}</span>
@@ -1450,6 +1519,17 @@ export function EmbeddedBrowserView({
                             data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
                             onClick={() => { void handleActivateTab(tab.tabId); }}
                           >
+                            <BrowserFavicon
+                              url={isBlankBrowserUrl(tab.url) ? undefined : tab.url}
+                              size={14}
+                              className="eb-bm-bar-favicon"
+                              fallback={(
+                                <svg className="eb-tab-globe" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                                  <circle cx="8" cy="8" r="5.5" />
+                                  <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
+                                </svg>
+                              )}
+                            />
                             <span className="eb-group-row-copy">
                               <span className="eb-group-row-title">{displayTabTitle(tab)}</span>
                               <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || "新标签页"}</span>
@@ -1591,6 +1671,18 @@ export function EmbeddedBrowserView({
                           title={`${entry.title}\n${entry.url}\n点击打开 · ⌘ 点击新页签`}
                           onClick={(e) => handleOpenSavedUrl(entry.url, e.metaKey || e.ctrlKey)}
                         >
+                          <BrowserFavicon
+                            url={entry.url}
+                            size={14}
+                            className="eb-bm-bar-favicon"
+                            fallback={(
+                              <span
+                                className="eb-bm-bar-dot"
+                                data-color={String(hashBrowserColorIndex(displayBrowserHost(entry.url) || entry.title))}
+                                aria-hidden="true"
+                              />
+                            )}
+                          />
                           <span className="eb-group-row-copy">
                             <span className="eb-group-row-title">{entry.title}</span>
                             <span className="eb-group-row-meta">
@@ -1662,6 +1754,16 @@ export function EmbeddedBrowserView({
         activeTabHasLivePage={activeTabHasLivePage}
         onReloadActiveTab={() => {
           void handleNavigate("reload");
+        }}
+        onImported={(_summary, raw) => {
+          const urls = [
+            ...raw.bookmarks.map((b) => b.url),
+            ...raw.topSites.map((s) => s.url),
+            ...raw.history.slice(0, 80).map((h) => h.url),
+          ];
+          if (urls.length > 0) {
+            requestBrowserFavicons(urls, { forceRefresh: true });
+          }
         }}
       />
     </div>

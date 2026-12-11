@@ -2,6 +2,7 @@
 
 mod agent;
 mod browser;
+mod browser_favicons;
 mod browser_import;
 mod coexistence;
 mod context;

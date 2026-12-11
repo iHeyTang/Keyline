@@ -97,10 +97,12 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 @property (nonatomic, weak) WKWebView *webView;
 @property (nonatomic, weak) KeylineBrowserHost *host;
 @property (nonatomic, assign) BOOL observing;
+@property (nonatomic, copy, nullable) NSString *lastFaviconHintUrl;
 - (instancetype)initWithTabId:(NSString *)tabId webView:(WKWebView *)webView host:(KeylineBrowserHost *)host;
 - (void)startObserving;
 - (void)stopObserving;
 - (void)emitMeta;
+- (void)captureFaviconHints;
 @end
 
 @interface KeylineBrowserHost : NSObject
@@ -234,8 +236,94 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     decisionHandler(WKNavigationActionPolicyAllow);
 }
 
+- (void)captureFaviconHints {
+    WKWebView *wv = _webView;
+    if (wv == nil || _tabId.length == 0) {
+        return;
+    }
+    NSURL *url = wv.URL;
+    if (url == nil) {
+        return;
+    }
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) {
+        return;
+    }
+    NSString *urlStr = url.absoluteString ?: @"";
+    if (urlStr.length == 0 || [_lastFaviconHintUrl isEqualToString:urlStr]) {
+        return;
+    }
+    _lastFaviconHintUrl = [urlStr copy];
+
+    static NSString * const kDiscoverFaviconsJs =
+        @"(() => {"
+        @"  const links = Array.from(document.querySelectorAll('link[rel]'));"
+        @"  const candidates = [];"
+        @"  for (const el of links) {"
+        @"    const rel = String(el.getAttribute('rel') || '').toLowerCase().split(/\\s+/);"
+        @"    if (rel.includes('mask-icon')) continue;"
+        @"    const isIcon = rel.includes('icon');"
+        @"    const isTouch = rel.includes('apple-touch-icon') || rel.includes('apple-touch-icon-precomposed');"
+        @"    if (!isIcon && !isTouch) continue;"
+        @"    const href = el.href;"
+        @"    if (!href) continue;"
+        @"    const type = String(el.getAttribute('type') || '').toLowerCase();"
+        @"    const sizes = String(el.getAttribute('sizes') || '').toLowerCase();"
+        @"    let sizeScore = 0;"
+        @"    const m = sizes.match(/(\\d+)\\s*x\\s*(\\d+)/);"
+        @"    if (m) sizeScore = Math.max(parseInt(m[1], 10) || 0, parseInt(m[2], 10) || 0);"
+        @"    const lower = href.toLowerCase();"
+        @"    const isSvg = type.includes('svg') || lower.startsWith('data:image/svg+xml') || /\\.svg([?#]|$)/.test(lower);"
+        @"    candidates.push({ href, isTouch: !isIcon && isTouch, isSvg, sizeScore });"
+        @"  }"
+        @"  const rank = (s) => (s >= 32 && s <= 64 ? 4 : s > 64 && s <= 128 ? 3 : s >= 16 && s < 32 ? 2 : s > 128 ? 1 : 0);"
+        @"  candidates.sort((a, b) => {"
+        @"    if (a.isTouch !== b.isTouch) return a.isTouch ? 1 : -1;"
+        @"    if (a.isSvg !== b.isSvg) return a.isSvg ? 1 : -1;"
+        @"    return rank(b.sizeScore) - rank(a.sizeScore) || b.sizeScore - a.sizeScore;"
+        @"  });"
+        @"  const seen = new Set();"
+        @"  const out = [];"
+        @"  for (const c of candidates) {"
+        @"    if (seen.has(c.href)) continue;"
+        @"    seen.add(c.href);"
+        @"    out.push(c.href);"
+        @"    if (out.length >= 6) break;"
+        @"  }"
+        @"  return { url: String(location.href || ''), candidates: out };"
+        @"})()";
+
+    NSString *tabIdCopy = [_tabId copy];
+    NSString *fallbackUrl = [urlStr copy];
+    [wv evaluateJavaScript:kDiscoverFaviconsJs completionHandler:^(id _Nullable result, NSError * _Nullable error) {
+        @autoreleasepool {
+            if (error != nil || ![result isKindOfClass:[NSDictionary class]]) {
+                keyline_emit_browser_event(@{
+                    @"type": @"favicon_hint",
+                    @"tabId": tabIdCopy ?: @"",
+                    @"url": fallbackUrl,
+                    @"candidates": @[],
+                });
+                return;
+            }
+            NSDictionary *dict = (NSDictionary *)result;
+            NSString *resolvedUrl = [dict[@"url"] isKindOfClass:[NSString class]] && ((NSString *)dict[@"url"]).length > 0
+                ? dict[@"url"]
+                : fallbackUrl;
+            NSArray *cands = [dict[@"candidates"] isKindOfClass:[NSArray class]] ? dict[@"candidates"] : @[];
+            keyline_emit_browser_event(@{
+                @"type": @"favicon_hint",
+                @"tabId": tabIdCopy ?: @"",
+                @"url": resolvedUrl,
+                @"candidates": cands,
+            });
+        }
+    }];
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     [self emitMeta];
+    [self captureFaviconHints];
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
@@ -742,6 +830,10 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
 
 // ===== C ABI entry points =====
 
+NSView * _Nullable keyline_browser_backstage_view(void) {
+    return [KeylineBrowserHost shared].backstageView;
+}
+
 void keyline_browser_set_event_callback(KeylineBrowserEventCallback cb) {
     gEventCallback = cb;
 }
@@ -1016,11 +1108,70 @@ static NSImage * _Nullable keyline_menu_symbol_image(NSString *symbolName, CGFlo
             NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:pointSize
                                                                                               weight:NSFontWeightRegular];
             NSImage *configured = [img imageWithSymbolConfiguration:cfg] ?: img;
-            configured.template = YES;
-            return configured;
+            NSImage *canvas = [NSImage imageWithSize:NSMakeSize(16.0, 16.0)
+                                             flipped:NO
+                                      drawingHandler:^BOOL(NSRect dstRect) {
+                NSSize s = configured.size;
+                if (s.width <= 0.0 || s.height <= 0.0) {
+                    return NO;
+                }
+                CGFloat scale = MIN(1.0, MIN(dstRect.size.width / s.width, dstRect.size.height / s.height));
+                CGFloat w = s.width * scale;
+                CGFloat h = s.height * scale;
+                NSRect drawRect = NSMakeRect(
+                    (dstRect.size.width - w) * 0.5,
+                    (dstRect.size.height - h) * 0.5,
+                    w,
+                    h
+                );
+                [configured drawInRect:drawRect
+                              fromRect:NSZeroRect
+                             operation:NSCompositingOperationSourceOver
+                              fraction:1.0];
+                return YES;
+            }];
+            canvas.template = YES;
+            return canvas;
         }
     }
     return nil;
+}
+
+static NSCache<NSString *, NSImage *> *keyline_menu_favicon_cache(void) {
+    static NSCache<NSString *, NSImage *> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 512;
+    });
+    return cache;
+}
+
+static NSImage * _Nullable keyline_menu_favicon_image(NSString * _Nullable iconPath) {
+    if (iconPath == nil || iconPath.length == 0) {
+        return nil;
+    }
+    NSCache<NSString *, NSImage *> *cache = keyline_menu_favicon_cache();
+    NSImage *cached = [cache objectForKey:iconPath];
+    if (cached != nil) {
+        return cached;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:iconPath];
+    if (data == nil || data.length == 0) {
+        return nil;
+    }
+    NSImage *img = [[NSImage alloc] initWithData:data];
+    if (img == nil || !img.isValid || img.representations.count == 0) {
+        return nil;
+    }
+    NSSize targetPt = NSMakeSize(16.0, 16.0);
+    for (NSImageRep *rep in img.representations) {
+        rep.size = targetPt;
+    }
+    img.size = targetPt;
+    img.template = NO;
+    [cache setObject:img forKey:iconPath];
+    return img;
 }
 
 static NSMenu *keyline_build_bookmark_menu(
@@ -1082,8 +1233,10 @@ static NSMenu *keyline_build_bookmark_menu(
         item.representedObject = urlStr;
         item.enabled = YES;
         item.toolTip = [NSString stringWithFormat:@"%@\n%@", title, urlStr];
-        if (bookmarkIcon != nil) {
-            item.image = bookmarkIcon;
+        NSString *iconPath = [bm[@"iconPath"] isKindOfClass:[NSString class]] ? bm[@"iconPath"] : nil;
+        NSImage *resolvedIcon = keyline_menu_favicon_image(iconPath) ?: bookmarkIcon;
+        if (resolvedIcon != nil) {
+            item.image = resolvedIcon;
         }
         [menu addItem:item];
         addedBookmarks += 1;
