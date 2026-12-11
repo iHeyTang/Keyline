@@ -36,8 +36,10 @@ import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
-  DecisionCard, MATTER_PHASE_META, type CliLogEntry,
+  MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
+import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { selectMatterPendingApprovals } from "../shared/approval-presentation";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 
@@ -131,6 +133,10 @@ export function MatterXrayView({
   onSaveAsPlaybook,
   availableSkills = [],
   playbooks = [],
+  focusedApprovalId,
+  onConsumeFocusedApproval,
+  initialDocumentId,
+  onConsumeInitialDocument,
 }: {
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
@@ -147,7 +153,7 @@ export function MatterXrayView({
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
-  onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
+  onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => Promise<void> | void;
   onInstructMatter: (
     rootTaskId: string,
     instruction: string,
@@ -161,6 +167,10 @@ export function MatterXrayView({
   onSaveAsPlaybook?: (title: string, prompt: string, agentId?: string) => void;
   availableSkills?: readonly ComposerSkillItem[];
   playbooks?: readonly QuickAction[];
+  focusedApprovalId?: string | null;
+  onConsumeFocusedApproval?: () => void;
+  initialDocumentId?: string | null;
+  onConsumeInitialDocument?: () => void;
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [instructing, setInstructing] = useState(false);
@@ -381,10 +391,19 @@ export function MatterXrayView({
 
   const pendingDecisions = useMemo(() => {
     if (!matterId) return [];
-    const fromXray = xray?.decisions.filter((d) => d.status === "pending");
-    if (fromXray) return fromXray;
-    return approvals.filter((a) => a.rootTaskId === matterId || a.taskId === matterId);
+    const live = selectMatterPendingApprovals(approvals, matterId);
+    if (live.length > 0 || approvals.length < 50) return live;
+    const fromXray = (xray?.decisions ?? []).filter((d) => d.status === "pending");
+    return [...fromXray].sort((a, b) => a.createdAt - b.createdAt);
   }, [matterId, xray?.decisions, approvals]);
+
+  useEffect(() => {
+    if (!initialDocumentId || !matterId) return;
+    setActiveDocId(initialDocumentId);
+    setDocSidebarOpen(true);
+    setMatterDocOpenSeq((n) => n + 1);
+    onConsumeInitialDocument?.();
+  }, [initialDocumentId, matterId, onConsumeInitialDocument]);
 
   const rootRunSummary = matterId ? runsByTask[matterId] : undefined;
 
@@ -1046,19 +1065,6 @@ export function MatterXrayView({
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
-          {pendingDecisions.length > 0 && (
-            <div className="pp-decision-stack">
-              {pendingDecisions.map((ap) => (
-                <DecisionCard
-                  key={ap.id}
-                  approval={ap}
-                  agent={agentsById.get(ap.agentId)}
-                  onResolve={onResolveApproval}
-                />
-              ))}
-            </div>
-          )}
-
           {matterDocs.length > 0 && (
             <div className="pp-inline-doc-stack" aria-label="任务关联的计划与文档">
               {matterDocs.map((doc) => (
@@ -1559,6 +1565,17 @@ export function MatterXrayView({
       />
 
       <div className="pp-task-thread-composer">
+        {pendingDecisions.length > 0 && (
+          <ComposerApprovalDock
+            className="pp-matter-approval-dock"
+            approvals={pendingDecisions}
+            agentsById={agentsById}
+            focusedApprovalId={focusedApprovalId}
+            onConsumeFocusedApproval={onConsumeFocusedApproval}
+            onResolve={onResolveApproval}
+            showAgentBadge
+          />
+        )}
         <AgentComposer
           className="pp-matter-composer"
           composer={composerRef}
