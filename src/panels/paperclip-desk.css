@@ -13390,6 +13390,62 @@ button.pp-list-row[aria-selected="true"],
   margin: 14px 0 4px;
 }
 
+.pp-task-thread-composer .pp-diff-panel.pp-matter-diff-panel {
+  width: 100%;
+  max-width: 700px;
+  margin: 0 auto 8px;
+  box-sizing: border-box;
+}
+
+.pp-xray-embedded .pp-task-thread-composer .pp-diff-panel.pp-matter-diff-panel {
+  max-width: 100%;
+}
+
+.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .pp-diff-panel.pp-matter-diff-panel {
+  max-width: 700px;
+}
+
+.pp-diff-panel[data-collapsed] {
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+}
+
+.pp-diff-collapsed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px 6px 12px;
+  min-height: 36px;
+}
+
+.pp-diff-collapsed-lead {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.pp-diff-collapsed-lead:hover .pp-diff-title {
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-diff-collapsed-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .pp-diff-header {
   display: flex;
   align-items: center;
@@ -13564,6 +13620,9 @@ button.pp-list-row[aria-selected="true"],
 .pp-diff-code {
   margin: 0;
   padding: 6px 0;
+  min-width: 100%;
+  width: max-content;
+  box-sizing: border-box;
   font-family: var(--keyline-font-mono);
   font-size: 11.5px;
   line-height: 1.48;

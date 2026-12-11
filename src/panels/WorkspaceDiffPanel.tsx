@@ -50,15 +50,22 @@ export function WorkspaceDiffPanel({
   taskId,
   refreshSeq = 0,
   compact = false,
+  collapsible = false,
+  defaultCollapsed = false,
+  className,
   onApplied,
 }: {
   taskId: string;
   refreshSeq?: number;
   compact?: boolean;
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
+  className?: string;
   onApplied?: () => void;
 }) {
   const [summary, setSummary] = useState<WorkspaceDiffSummary | null>(null);
   const [loading, setLoading] = useState(false);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
   const [confirmMode, setConfirmMode] = useState<"apply" | "branch" | "discard" | null>(null);
@@ -77,9 +84,6 @@ export function WorkspaceDiffPanel({
       setSummary(res);
       const nextSelected = new Set(res.files.map((f) => f.path));
       setSelectedPaths(nextSelected);
-      if (res.files.length > 0 && res.files.length <= 2) {
-        setExpandedPaths(new Set([res.files[0]!.path]));
-      }
     } catch {
       setSummary(null);
     } finally {
@@ -88,13 +92,31 @@ export function WorkspaceDiffPanel({
   }, [taskId]);
 
   useEffect(() => {
+    setCollapsed(defaultCollapsed);
+    setExpandedPaths(new Set());
+  }, [taskId, defaultCollapsed]);
+
+  useEffect(() => {
     setConfirmMode(null);
     setNotice(null);
     void loadDiff();
   }, [loadDiff, refreshSeq]);
 
+  const isReviewable = Boolean(summary && (summary.canApply || summary.isGitWorktree) && summary.files.length > 0);
   if (loading && !summary) return null;
-  if (!summary || (summary.files.length === 0 && !notice)) return null;
+  if (!summary || (!isReviewable && !notice)) return null;
+
+  const isCollapsedBar = collapsible && collapsed && isReviewable && !notice && !error && !confirmMode;
+
+  const openPanel = (nextConfirmMode?: "apply" | "branch" | "discard") => {
+    setCollapsed(false);
+    if (nextConfirmMode) {
+      setConflicts([]);
+      setConfirmMode(nextConfirmMode);
+    } else if (summary.files.length === 1 && expandedPaths.size === 0) {
+      setExpandedPaths(new Set([summary.files[0]!.path]));
+    }
+  };
 
   const toggleSelect = (path: string) => {
     setSelectedPaths((prev) => {
@@ -181,200 +203,267 @@ export function WorkspaceDiffPanel({
   };
 
   return (
-    <section className="pp-diff-panel" data-compact={compact || undefined} aria-label="隔离工作区改动审阅">
-      <div className="pp-diff-header">
-        <div className="pp-diff-header-lead">
-          <span className="pp-diff-title">
-            {summary.isGitWorktree ? "隔离工作区改动" : "工作区文件变更"}
-          </span>
-          {summary.files.length > 0 && (
+    <section
+      className={className ? `pp-diff-panel ${className}` : "pp-diff-panel"}
+      data-compact={compact || undefined}
+      data-collapsed={isCollapsedBar || undefined}
+      aria-label="隔离工作区改动审阅"
+    >
+      {isCollapsedBar ? (
+        <div className="pp-diff-collapsed-bar">
+          <button
+            type="button"
+            className="pp-diff-collapsed-lead"
+            aria-expanded={false}
+            onClick={() => openPanel()}
+          >
+            <span className="pp-diff-chev" aria-hidden="true">›</span>
+            <span className="pp-diff-title">
+              {summary.isGitWorktree ? "隔离工作区改动" : "待应用改动"}
+            </span>
             <span className="pp-diff-stats">
               <span>{summary.files.length} 个文件</span>
               {summary.totalAdditions > 0 && <span className="pp-diff-stat-add">+{summary.totalAdditions}</span>}
               {summary.totalDeletions > 0 && <span className="pp-diff-stat-del">-{summary.totalDeletions}</span>}
             </span>
-          )}
-        </div>
-        <div className="pp-diff-header-actions">
-          {summary.workspacePath && (
-            <button type="button" className="pp-text-link" onClick={handleOpenFolder}>
-              {revealInFileManagerLabel()}
-            </button>
-          )}
-          <button type="button" className="pp-text-link" disabled={loading} onClick={() => { void loadDiff(); }}>
-            {loading ? "刷新中…" : "刷新"}
           </button>
-        </div>
-      </div>
-
-      {notice && <div className="pp-diff-notice">{notice}</div>}
-      {error && <div className="pp-diff-error" role="alert">{error}</div>}
-
-      {summary.files.length > 0 && (
-        <>
-          <div className="pp-diff-file-list">
-            {summary.files.map((file) => {
-              const isExpanded = expandedPaths.has(file.path);
-              const isChecked = selectedPaths.has(file.path);
-              const meta = STATUS_META[file.status];
-              return (
-                <div key={file.path} className="pp-diff-file-item" data-expanded={isExpanded || undefined}>
-                  <div className="pp-diff-file-row">
-                    {summary.canApply && (
-                      <input
-                        type="checkbox"
-                        className="pp-diff-checkbox"
-                        checked={isChecked}
-                        aria-label={`选择 ${file.path}`}
-                        onChange={() => toggleSelect(file.path)}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      className="pp-diff-file-trigger"
-                      aria-expanded={isExpanded}
-                      onClick={() => toggleExpand(file.path)}
-                    >
-                      <span className="pp-diff-chev" data-open={isExpanded || undefined} aria-hidden="true">›</span>
-                      <span className="pp-diff-status-tag" data-tone={meta.tone}>{meta.label}</span>
-                      <span className="pp-diff-file-path" title={file.path}>{file.path}</span>
-                      <span className="pp-diff-file-nums">
-                        {file.binary ? (
-                          <span className="pp-diff-bin">二进制</span>
-                        ) : (
-                          <>
-                            {file.additions > 0 && <span className="pp-diff-stat-add">+{file.additions}</span>}
-                            {file.deletions > 0 && <span className="pp-diff-stat-del">-{file.deletions}</span>}
-                          </>
-                        )}
-                      </span>
-                    </button>
-                  </div>
-                  {isExpanded && (
-                    <div className="pp-diff-code-wrap">
-                      <pre className="pp-diff-code">{renderDiffLines(file.diff || "（无文本差异预览）")}</pre>
-                      {file.truncated && (
-                        <div className="pp-diff-truncated">内容较长已截断预览，可点击右上角「{revealInFileManagerLabel()}」查看完整文件。</div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="pp-diff-footer">
-            {confirmMode === "apply" ? (
-              <div className="pp-diff-confirm-bar">
-                <span className="pp-diff-confirm-copy">
-                  {conflicts.length > 0 ? (
-                    <>冲突文件：<code>{conflicts.slice(0, 4).join("、")}{conflicts.length > 4 ? ` 等 ${conflicts.length} 个` : ""}</code></>
-                  ) : (
-                    <>确认将 <strong>{selectedPaths.size}</strong> 个文件应用到 <code>{shortDirLabel(summary.targetDir)}</code>？</>
-                  )}
-                </span>
-                <div className="pp-diff-confirm-btns">
-                  <Button variant="text" size="small" disabled={busy} onClick={() => { setConflicts([]); setConfirmMode(null); }}>
-                    取消
-                  </Button>
-                  {summary.isGitWorktree && conflicts.length > 0 && (
-                    <Button variant="glass" size="small" disabled={busy} onClick={() => setConfirmMode("branch")}>
-                      改为提交到新分支
-                    </Button>
-                  )}
-                  <Button
-                    variant="filled"
-                    size="small"
-                    data-destructive={conflicts.length > 0 ? "" : undefined}
-                    disabled={busy}
-                    onClick={() => { void handleApply({ force: conflicts.length > 0 }); }}
-                  >
-                    {busy ? "应用中…" : conflicts.length > 0 ? "强制覆盖" : "确认应用"}
-                  </Button>
-                </div>
-              </div>
-            ) : confirmMode === "branch" ? (
-              <div className="pp-diff-confirm-bar">
-                <span className="pp-diff-confirm-copy" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                  <span>新 Git 分支名：</span>
-                  <input
-                    type="text"
-                    className="pp-set-input pp-set-input-mono"
-                    style={{ width: 210, padding: "3px 8px", fontSize: 12 }}
-                    value={branchName}
-                    onChange={(e) => setBranchName(e.target.value)}
-                    placeholder="feat/keyline-changes"
-                  />
-                </span>
-                <div className="pp-diff-confirm-btns">
-                  <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
-                    取消
-                  </Button>
-                  <Button
-                    variant="filled"
-                    size="small"
-                    disabled={busy || !branchName.trim()}
-                    onClick={() => { void handleApply({ branchName: branchName.trim() }); }}
-                  >
-                    {busy ? "提交中…" : "创建分支并 Commit"}
-                  </Button>
-                </div>
-              </div>
-            ) : confirmMode === "discard" ? (
-              <div className="pp-diff-confirm-bar">
-                <span className="pp-diff-confirm-copy">确认放弃该隔离工作区中的所有改动？此操作不可撤销。</span>
-                <div className="pp-diff-confirm-btns">
-                  <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
-                    取消
-                  </Button>
-                  <Button variant="glass" size="small" data-destructive="" disabled={busy} onClick={() => { void handleDiscard(); }}>
-                    {busy ? "清理中…" : "确认放弃"}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div className="pp-diff-actions-row">
-                {summary.targetDir && (
-                  <span className="pp-diff-target-hint" title={summary.targetDir}>
-                    目标：{shortDirLabel(summary.targetDir)}
-                  </span>
-                )}
-                <div className="pp-diff-action-btns">
-                  {summary.canDiscard && (
-                    <Button variant="text" size="small" data-destructive="" onClick={() => setConfirmMode("discard")}>
-                      放弃改动
-                    </Button>
-                  )}
-                  {summary.canApply && summary.isGitWorktree && (
-                    <Button
-                      variant="glass"
-                      size="small"
-                      disabled={selectedPaths.size === 0}
-                      onClick={() => {
-                        setConflicts([]);
-                        setConfirmMode("branch");
-                      }}
-                    >
-                      提交到新分支
-                    </Button>
-                  )}
-                  {summary.canApply && (
-                    <Button
-                      variant="filled"
-                      size="small"
-                      disabled={selectedPaths.size === 0}
-                      onClick={() => {
-                        setConflicts([]);
-                        setConfirmMode("apply");
-                      }}
-                    >
-                      应用到原目录{selectedPaths.size < summary.files.length ? ` (${selectedPaths.size})` : ""}
-                    </Button>
-                  )}
-                </div>
-              </div>
+          <div className="pp-diff-collapsed-actions">
+            <button
+              type="button"
+              className="pp-text-link"
+              onClick={() => openPanel()}
+            >
+              查看变更 ▾
+            </button>
+            {summary.canApply && (
+              <Button
+                variant="glass"
+                size="small"
+                disabled={busy}
+                onClick={() => openPanel("apply")}
+              >
+                应用到原目录
+              </Button>
             )}
           </div>
+        </div>
+      ) : (
+        <>
+          <div className="pp-diff-header">
+            <div className="pp-diff-header-lead">
+              <span className="pp-diff-title">
+                {summary.isGitWorktree ? "隔离工作区改动" : "待应用改动"}
+              </span>
+              {summary.files.length > 0 && (
+                <span className="pp-diff-stats">
+                  <span>{summary.files.length} 个文件</span>
+                  {summary.totalAdditions > 0 && <span className="pp-diff-stat-add">+{summary.totalAdditions}</span>}
+                  {summary.totalDeletions > 0 && <span className="pp-diff-stat-del">-{summary.totalDeletions}</span>}
+                </span>
+              )}
+            </div>
+            <div className="pp-diff-header-actions">
+              {summary.workspacePath && (
+                <button type="button" className="pp-text-link" onClick={handleOpenFolder}>
+                  {revealInFileManagerLabel()}
+                </button>
+              )}
+              {isReviewable && (
+                <button type="button" className="pp-text-link" disabled={loading} onClick={() => { void loadDiff(); }}>
+                  {loading ? "刷新中…" : "刷新"}
+                </button>
+              )}
+              {collapsible && isReviewable && (
+                <button
+                  type="button"
+                  className="pp-text-link"
+                  aria-expanded={true}
+                  onClick={() => {
+                    setConfirmMode(null);
+                    setCollapsed(true);
+                  }}
+                >
+                  收起 ▴
+                </button>
+              )}
+              {!isReviewable && notice && (
+                <button type="button" className="pp-text-link" onClick={() => setNotice(null)}>
+                  关闭
+                </button>
+              )}
+            </div>
+          </div>
+
+          {notice && <div className="pp-diff-notice">{notice}</div>}
+          {error && <div className="pp-diff-error" role="alert">{error}</div>}
+
+          {isReviewable && (
+            <>
+              <div className="pp-diff-file-list">
+                {summary.files.map((file) => {
+                  const isExpanded = expandedPaths.has(file.path);
+                  const isChecked = selectedPaths.has(file.path);
+                  const meta = STATUS_META[file.status];
+                  return (
+                    <div key={file.path} className="pp-diff-file-item" data-expanded={isExpanded || undefined}>
+                      <div className="pp-diff-file-row">
+                        {summary.canApply && (
+                          <input
+                            type="checkbox"
+                            className="pp-diff-checkbox"
+                            checked={isChecked}
+                            aria-label={`选择 ${file.path}`}
+                            onChange={() => toggleSelect(file.path)}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="pp-diff-file-trigger"
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleExpand(file.path)}
+                        >
+                          <span className="pp-diff-chev" data-open={isExpanded || undefined} aria-hidden="true">›</span>
+                          <span className="pp-diff-status-tag" data-tone={meta.tone}>{meta.label}</span>
+                          <span className="pp-diff-file-path" title={file.path}>{file.path}</span>
+                          <span className="pp-diff-file-nums">
+                            {file.binary ? (
+                              <span className="pp-diff-bin">二进制</span>
+                            ) : (
+                              <>
+                                {file.additions > 0 && <span className="pp-diff-stat-add">+{file.additions}</span>}
+                                {file.deletions > 0 && <span className="pp-diff-stat-del">-{file.deletions}</span>}
+                              </>
+                            )}
+                          </span>
+                        </button>
+                      </div>
+                      {isExpanded && (
+                        <div className="pp-diff-code-wrap">
+                          <pre className="pp-diff-code">{renderDiffLines(file.diff || "（无文本差异预览）")}</pre>
+                          {file.truncated && (
+                            <div className="pp-diff-truncated">内容较长已截断预览，可点击右上角「{revealInFileManagerLabel()}」查看完整文件。</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="pp-diff-footer">
+                {confirmMode === "apply" ? (
+                  <div className="pp-diff-confirm-bar">
+                    <span className="pp-diff-confirm-copy">
+                      {conflicts.length > 0 ? (
+                        <>冲突文件：<code>{conflicts.slice(0, 4).join("、")}{conflicts.length > 4 ? ` 等 ${conflicts.length} 个` : ""}</code></>
+                      ) : (
+                        <>确认将 <strong>{selectedPaths.size}</strong> 个文件应用到 <code>{shortDirLabel(summary.targetDir)}</code>？</>
+                      )}
+                    </span>
+                    <div className="pp-diff-confirm-btns">
+                      <Button variant="text" size="small" disabled={busy} onClick={() => { setConflicts([]); setConfirmMode(null); }}>
+                        取消
+                      </Button>
+                      {summary.isGitWorktree && conflicts.length > 0 && (
+                        <Button variant="glass" size="small" disabled={busy} onClick={() => setConfirmMode("branch")}>
+                          改为提交到新分支
+                        </Button>
+                      )}
+                      <Button
+                        variant="filled"
+                        size="small"
+                        data-destructive={conflicts.length > 0 ? "" : undefined}
+                        disabled={busy}
+                        onClick={() => { void handleApply({ force: conflicts.length > 0 }); }}
+                      >
+                        {busy ? "应用中…" : conflicts.length > 0 ? "强制覆盖" : "确认应用"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : confirmMode === "branch" ? (
+                  <div className="pp-diff-confirm-bar">
+                    <span className="pp-diff-confirm-copy" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <span>新 Git 分支名：</span>
+                      <input
+                        type="text"
+                        className="pp-set-input pp-set-input-mono"
+                        style={{ width: 210, padding: "3px 8px", fontSize: 12 }}
+                        value={branchName}
+                        onChange={(e) => setBranchName(e.target.value)}
+                        placeholder="feat/keyline-changes"
+                      />
+                    </span>
+                    <div className="pp-diff-confirm-btns">
+                      <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
+                        取消
+                      </Button>
+                      <Button
+                        variant="filled"
+                        size="small"
+                        disabled={busy || !branchName.trim()}
+                        onClick={() => { void handleApply({ branchName: branchName.trim() }); }}
+                      >
+                        {busy ? "提交中…" : "创建分支并 Commit"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : confirmMode === "discard" ? (
+                  <div className="pp-diff-confirm-bar">
+                    <span className="pp-diff-confirm-copy">确认放弃该隔离工作区中的所有改动？此操作不可撤销。</span>
+                    <div className="pp-diff-confirm-btns">
+                      <Button variant="text" size="small" disabled={busy} onClick={() => setConfirmMode(null)}>
+                        取消
+                      </Button>
+                      <Button variant="glass" size="small" data-destructive="" disabled={busy} onClick={() => { void handleDiscard(); }}>
+                        {busy ? "清理中…" : "确认放弃"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pp-diff-actions-row">
+                    {summary.targetDir && (
+                      <span className="pp-diff-target-hint" title={summary.targetDir}>
+                        目标：{shortDirLabel(summary.targetDir)}
+                      </span>
+                    )}
+                    <div className="pp-diff-action-btns">
+                      {summary.canDiscard && (
+                        <Button variant="text" size="small" data-destructive="" onClick={() => setConfirmMode("discard")}>
+                          放弃改动
+                        </Button>
+                      )}
+                      {summary.canApply && summary.isGitWorktree && (
+                        <Button
+                          variant="glass"
+                          size="small"
+                          disabled={selectedPaths.size === 0}
+                          onClick={() => {
+                            setConflicts([]);
+                            setConfirmMode("branch");
+                          }}
+                        >
+                          提交到新分支
+                        </Button>
+                      )}
+                      {summary.canApply && (
+                        <Button
+                          variant="filled"
+                          size="small"
+                          disabled={selectedPaths.size === 0}
+                          onClick={() => {
+                            setConflicts([]);
+                            setConfirmMode("apply");
+                          }}
+                        >
+                          应用到原目录{selectedPaths.size < summary.files.length ? ` (${selectedPaths.size})` : ""}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </>
       )}
     </section>

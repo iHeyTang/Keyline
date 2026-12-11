@@ -371,7 +371,7 @@ export function inspectWorkspaceDiff(
     targetDir: resolvedTarget,
     isGitWorktree: isGit && distinctTarget,
     canApply: distinctTarget && files.length > 0,
-    canDiscard: files.length > 0,
+    canDiscard: isGit && distinctTarget && files.length > 0,
     files,
     totalAdditions,
     totalDeletions,

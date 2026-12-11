@@ -869,7 +869,7 @@ export function InboxView({
                                 ))}
                               </div>
                             )}
-                            <WorkspaceDiffPanel taskId={matter.task.id} compact />
+                            <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible />
                             <div className="pp-inbox-action-btns" style={{ justifyContent: "flex-end" }}>
                               {reportMarkdown.trim() && (
                                 <Button
@@ -1197,7 +1197,7 @@ export function InboxView({
                       </section>
                     )}
 
-                    <WorkspaceDiffPanel taskId={matter.task.id} compact />
+                    <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible />
                   </article>
                 </div>
 
