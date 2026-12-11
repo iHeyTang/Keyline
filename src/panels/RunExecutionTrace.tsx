@@ -43,6 +43,11 @@ export interface RunExecutionTraceProps {
   /** Only enabled in Task X-Ray / Inspector drawers where raw diagnostic logs are useful */
   showDiagnostics?: boolean;
   /**
+   * When true, do not reconstruct execution steps from raw CLI logs if structured tools/thinking
+   * are empty (used when earlier steps of this run are already shown in prior interleaved slices).
+   */
+  disableLogStepFallback?: boolean;
+  /**
    * Optional inline header prefix (e.g. avatar + agent name).
    * When provided, live status and the trace toggle render inline after it
    * on a single header row, with any expanded step rail directly beneath.
@@ -382,6 +387,7 @@ export function RunExecutionTrace({
   onLoadLogs,
   onOpenLink,
   showDiagnostics = false,
+  disableLogStepFallback = false,
   headerLeading,
 }: RunExecutionTraceProps) {
   const running = run.status === "running";
@@ -399,8 +405,8 @@ export function RunExecutionTrace({
   }, [running]);
 
   const trace = useMemo(
-    () => buildRunExecutionTrace(run, cliLogs, finalReplyText),
-    [run, cliLogs, finalReplyText],
+    () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback }),
+    [run, cliLogs, finalReplyText, disableLogStepFallback],
   );
 
   const hasActiveStep = useMemo(
@@ -422,6 +428,7 @@ export function RunExecutionTrace({
   // recorded before structured DB persistence; if none exist, nothing renders.
   const shouldHydrateHistorical = Boolean(
     !running
+    && !disableLogStepFallback
     && isExternalRuntime
     && cliLogs === undefined
     && run.tools.length === 0

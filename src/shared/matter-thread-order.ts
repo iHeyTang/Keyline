@@ -1,6 +1,8 @@
 import type {
-  MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem,
+  MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, ThinkingStep, ToolExecution,
 } from "../../packages/agent/protocol.ts";
+
+const INTERNAL_OVERVIEW_TOOL = "capability_overview";
 
 export function isActiveMatterPhase(phase: MatterPhase): boolean {
   return phase === "triaged" || phase === "planning" || phase === "running"
@@ -17,15 +19,75 @@ export function isBossInstructionItem(ev: MatterTimelineItem): boolean {
   return ev.kind === "mail" && ev.subKind === "boss_instruction";
 }
 
+export function isFollowupTriggerInstructionItem(ev: MatterTimelineItem): boolean {
+  return isBossInstructionItem(ev)
+    && !ev.metadata?.approvalId
+    && ev.metadata?.deliveryMode !== "steer";
+}
+
 export function isActiveFollowupItem(ev: MatterTimelineItem): boolean {
   return ev.kind === "followup" && (ev.subKind === "followup_queued" || ev.subKind === "followup_running");
 }
 
+export interface MatterRunTraceSegment {
+  tools: ToolExecution[];
+  thinking: ThinkingStep[];
+  startedAt: number;
+  endedAt: number;
+  hasRunningStep: boolean;
+}
+
 export type MatterThreadEntry =
-  | { kind: "timeline"; id: string; at: number; orderGroup: number; seq: number; item: MatterTimelineItem }
-  | { kind: "root_report"; id: "root-report"; at: number; orderGroup: number; seq: number }
-  | { kind: "root_terminal"; id: "root-terminal"; at: number; orderGroup: number; seq: number }
-  | { kind: "root_interim"; id: "root-interim"; at: number; orderGroup: number; seq: number };
+  | {
+    kind: "timeline";
+    id: string;
+    at: number;
+    orderGroup: number;
+    seq: number;
+    item: MatterTimelineItem;
+    runSegment?: MatterRunTraceSegment;
+    hasPriorSegments?: boolean;
+  }
+  | {
+    kind: "root_report";
+    id: "root-report";
+    at: number;
+    orderGroup: number;
+    seq: number;
+    runSegment?: MatterRunTraceSegment;
+    hasPriorSegments?: boolean;
+  }
+  | {
+    kind: "root_terminal";
+    id: "root-terminal";
+    at: number;
+    orderGroup: number;
+    seq: number;
+    runSegment?: MatterRunTraceSegment;
+    hasPriorSegments?: boolean;
+  }
+  | {
+    kind: "root_interim";
+    id: "root-interim";
+    at: number;
+    orderGroup: number;
+    seq: number;
+    runSegment?: MatterRunTraceSegment;
+    hasPriorSegments?: boolean;
+  }
+  | {
+    kind: "run_segment";
+    id: string;
+    at: number;
+    orderGroup: number;
+    seq: number;
+    ownerEntryId: string;
+    taskId: string;
+    runId: string;
+    agentId?: string;
+    runSummary: MatterRunSummary;
+    segment: MatterRunTraceSegment;
+  };
 
 export interface MatterThreadModel {
   entries: MatterThreadEntry[];
@@ -37,37 +99,57 @@ export interface MatterThreadModel {
   followupArtifactIds: Set<string>;
 }
 
+function isInTurnInterveningEntry(entry: MatterThreadEntry): boolean {
+  if (entry.kind !== "timeline") return false;
+  if (entry.item.kind === "followup") return false;
+  if (isFollowupTriggerInstructionItem(entry.item)) return false;
+  return true;
+}
+
+function hasVisibleSegmentSteps(tools: readonly ToolExecution[], thinking: readonly ThinkingStep[]): boolean {
+  return tools.some((t) => t.name !== INTERNAL_OVERVIEW_TOOL)
+    || thinking.some((s) => Boolean(s.detail?.trim()));
+}
+
 /**
  * Build a single chronologically ordered thread after the initial user prompt:
  * - Earlier collaboration events (subtasks, handoffs, reviews, decisions)
  * - The root task's own delivery/terminal/interim turn anchored to its own run time
  * - Boss follow-up messages and their corresponding follow-up assistant turns
- *
- * This guarantees follow-up messages sent after task completion always appear
- * below the prior agent output rather than above a bottom-pinned final report.
+ * - Chronological execution trace segments whenever collaboration, review, or live steer
+ *   events occur mid-turn so handoff/review cards render in the middle between pre-handoff
+ *   and post-handoff work rather than piling at the top or bottom.
  */
 export function buildMatterThreadModel(params: {
   matter: MatterSummary;
   timeline: MatterTimelineItem[];
   rootRunSummary?: MatterRunSummary;
+  runsByTask?: Record<string, MatterRunSummary>;
 }): MatterThreadModel {
-  const { matter, timeline, rootRunSummary } = params;
+  const { matter, timeline, rootRunSummary, runsByTask } = params;
+  const resolvedRunsByTask: Record<string, MatterRunSummary> = { ...(runsByTask ?? {}) };
+  if (rootRunSummary && !resolvedRunsByTask[matter.task.id]) {
+    resolvedRunsByTask[matter.task.id] = rootRunSummary;
+  }
+  const effectiveRootRun = resolvedRunsByTask[matter.task.id];
+
   const filteredTimeline = timeline.filter((ev) => !isInitialMatterDispatchEvent(ev, matter.task.id));
   const followupArtifactIds = new Set<string>();
-  const entries: MatterThreadEntry[] = [];
+  const baseEntries: MatterThreadEntry[] = [];
   let seq = 0;
 
   let lastNonFollowupAt = matter.task.createdAt;
   for (const ev of filteredTimeline) {
     const isBoss = isBossInstructionItem(ev);
+    const isFollowupTrigger = isFollowupTriggerInstructionItem(ev);
     const isFollowup = ev.kind === "followup";
     if (isFollowup && ev.artifactIds) {
       for (const artId of ev.artifactIds) followupArtifactIds.add(artId);
     }
-    if (!isBoss && !isFollowup) {
+    if (!isFollowupTrigger && !isFollowup) {
       lastNonFollowupAt = Math.max(lastNonFollowupAt, ev.at);
     }
-    entries.push({
+    baseEntries.push({
       kind: "timeline",
       id: ev.id,
       at: ev.at,
@@ -82,20 +164,26 @@ export function buildMatterThreadModel(params: {
   const isRootActive = rootStatus === "queued" || rootStatus === "running";
   const isRootTerminalWithoutReport = !hasRootReport
     && (rootStatus === "failed" || rootStatus === "stopped" || rootStatus === "interrupted");
+  const hasRunningFollowup = filteredTimeline.some(
+    (ev) => ev.kind === "followup" && ev.subKind === "followup_running",
+  );
   const hasActiveFollowup = filteredTimeline.some(isActiveFollowupItem);
   const showInterimRootTurn = !hasRootReport
     && !isRootTerminalWithoutReport
-    && !hasActiveFollowup
-    && (isRootActive || isActiveMatterPhase(matter.matterPhase) || filteredTimeline.length === 0);
+    && !hasRunningFollowup
+    && (
+      isRootActive
+      || (!hasActiveFollowup && (isActiveMatterPhase(matter.matterPhase) || filteredTimeline.length === 0))
+    );
 
   // Anchor the root task's report to when the root run itself finished, never to a later follow-up's updatedAt.
-  const rootReportAt = (rootRunSummary && rootRunSummary.status !== "running" ? rootRunSummary.updatedAt : undefined)
+  const rootReportAt = (effectiveRootRun && effectiveRootRun.status !== "running" ? effectiveRootRun.updatedAt : undefined)
     ?? matter.task.finishedAt
-    ?? rootRunSummary?.updatedAt
+    ?? effectiveRootRun?.updatedAt
     ?? matter.task.updatedAt;
 
   if (hasRootReport) {
-    entries.push({
+    baseEntries.push({
       kind: "root_report",
       id: "root-report",
       at: rootReportAt,
@@ -103,7 +191,7 @@ export function buildMatterThreadModel(params: {
       seq: seq++,
     });
   } else if (isRootTerminalWithoutReport) {
-    entries.push({
+    baseEntries.push({
       kind: "root_terminal",
       id: "root-terminal",
       at: rootReportAt,
@@ -111,12 +199,10 @@ export function buildMatterThreadModel(params: {
       seq: seq++,
     });
   } else if (showInterimRootTurn) {
-    const firstFollowupInstructionAt = filteredTimeline.find(
-      (ev) => isBossInstructionItem(ev) && !ev.metadata?.approvalId,
-    )?.at;
+    const firstFollowupInstructionAt = filteredTimeline.find(isFollowupTriggerInstructionItem)?.at;
     let interimAt = Math.max(
       lastNonFollowupAt,
-      rootRunSummary?.updatedAt ?? matter.task.updatedAt,
+      effectiveRootRun?.updatedAt ?? matter.task.updatedAt,
     );
     if (
       firstFollowupInstructionAt !== undefined
@@ -127,7 +213,7 @@ export function buildMatterThreadModel(params: {
         Math.min(interimAt, firstFollowupInstructionAt - 1),
       );
     }
-    entries.push({
+    baseEntries.push({
       kind: "root_interim",
       id: "root-interim",
       at: interimAt,
@@ -136,7 +222,138 @@ export function buildMatterThreadModel(params: {
     });
   }
 
-  entries.sort((a, b) => (a.at - b.at) || (a.orderGroup - b.orderGroup) || (a.seq - b.seq));
+  baseEntries.sort((a, b) => (a.at - b.at) || (a.orderGroup - b.orderGroup) || (a.seq - b.seq));
+
+  // Interleave pre-handoff / mid-turn execution trace segments before intervening collaboration,
+  // review, decision, or live-steer entries that occurred while a lead turn was executing.
+  const insertionsBefore = new Map<number, MatterThreadEntry[]>();
+  let lastLeadTurnIndex = -1;
+
+  for (let idx = 0; idx < baseEntries.length; idx += 1) {
+    const entry = baseEntries[idx]!;
+    const isRootTurn = entry.kind === "root_report"
+      || entry.kind === "root_terminal"
+      || entry.kind === "root_interim";
+    const isFollowupTurn = entry.kind === "timeline" && entry.item.kind === "followup" && Boolean(entry.item.taskId);
+    if (!isRootTurn && !isFollowupTurn) continue;
+
+    const prevLeadIndex = lastLeadTurnIndex;
+    lastLeadTurnIndex = idx;
+
+    const taskId = isRootTurn ? matter.task.id : entry.item.taskId!;
+    const agentId = isRootTurn ? matter.ownerAgentId : (entry.item.fromAgentId ?? matter.ownerAgentId);
+    const runSummary = resolvedRunsByTask[taskId];
+    if (!runSummary) continue;
+
+    const runTools = runSummary.tools ?? [];
+    const runThinking = runSummary.thinking ?? [];
+    if (runTools.length === 0 && runThinking.length === 0) continue;
+
+    const windowStart = runSummary.startedAt;
+    const windowEnd = runSummary.status === "running"
+      ? Math.max(runSummary.updatedAt, entry.at)
+      : (runSummary.finishedAt ?? runSummary.updatedAt);
+
+    const splitIndices: number[] = [];
+    for (let j = prevLeadIndex + 1; j < idx; j += 1) {
+      const candidate = baseEntries[j]!;
+      if (!isInTurnInterveningEntry(candidate)) continue;
+      if (candidate.at >= windowStart && candidate.at <= windowEnd) {
+        splitIndices.push(j);
+      }
+    }
+    if (splitIndices.length === 0) continue;
+
+    const boundaries = splitIndices.map((j) => baseEntries[j]!.at);
+    const tailBucketIdx = boundaries.length;
+    const bucketTools: ToolExecution[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
+    const bucketThinking: ThinkingStep[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
+
+    const findBucket = (stepAt: number | undefined, isRunningStep: boolean): number => {
+      if (isRunningStep || stepAt === undefined) return tailBucketIdx;
+      for (let b = 0; b < boundaries.length; b += 1) {
+        if (stepAt <= boundaries[b]!) return b;
+      }
+      return tailBucketIdx;
+    };
+
+    for (const tool of runTools) {
+      const b = findBucket(tool.startedAt ?? tool.finishedAt, tool.status === "running");
+      bucketTools[b]!.push(tool);
+    }
+    for (const thought of runThinking) {
+      const isRunningThought = runSummary.status === "running" && thought.finishedAt === undefined;
+      const b = findBucket(thought.startedAt, isRunningThought);
+      bucketThinking[b]!.push(thought);
+    }
+
+    let emittedAnyPriorSegment = false;
+    for (let b = 0; b < boundaries.length; b += 1) {
+      const segTools = bucketTools[b]!;
+      const segThinking = bucketThinking[b]!.filter((s) => Boolean(s.detail?.trim()));
+      if (!hasVisibleSegmentSteps(segTools, segThinking)) continue;
+      emittedAnyPriorSegment = true;
+      const segStarts = [
+        ...segTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
+        ...segThinking.map((s) => s.startedAt),
+      ];
+      const segEnds = [
+        ...segTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
+        ...segThinking.map((s) => s.finishedAt ?? s.startedAt),
+      ];
+      const targetIndex = splitIndices[b]!;
+      const targetEntry = baseEntries[targetIndex]!;
+      const list = insertionsBefore.get(targetIndex) ?? [];
+      list.push({
+        kind: "run_segment",
+        id: `run-seg:${runSummary.runId}:before:${targetEntry.id}`,
+        at: boundaries[b]!,
+        orderGroup: -1,
+        seq: seq++,
+        ownerEntryId: entry.id,
+        taskId,
+        runId: runSummary.runId,
+        agentId: runSummary.agentId ?? agentId,
+        runSummary,
+        segment: {
+          tools: segTools,
+          thinking: segThinking,
+          startedAt: segStarts.length ? Math.min(...segStarts) : windowStart,
+          endedAt: segEnds.length ? Math.max(...segEnds) : boundaries[b]!,
+          hasRunningStep: false,
+        },
+      });
+      insertionsBefore.set(targetIndex, list);
+    }
+
+    if (emittedAnyPriorSegment) {
+      const tailTools = bucketTools[tailBucketIdx]!;
+      const tailThinking = bucketThinking[tailBucketIdx]!;
+      const tailStarts = [
+        ...tailTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
+        ...tailThinking.map((s) => s.startedAt),
+      ];
+      const tailEnds = [
+        ...tailTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
+        ...tailThinking.map((s) => s.finishedAt ?? s.startedAt),
+      ];
+      entry.runSegment = {
+        tools: tailTools,
+        thinking: tailThinking,
+        startedAt: tailStarts.length ? Math.min(...tailStarts) : boundaries[boundaries.length - 1]!,
+        endedAt: tailEnds.length ? Math.max(...tailEnds) : runSummary.updatedAt,
+        hasRunningStep: tailTools.some((t) => t.status === "running"),
+      };
+      entry.hasPriorSegments = true;
+    }
+  }
+
+  const entries: MatterThreadEntry[] = [];
+  for (let idx = 0; idx < baseEntries.length; idx += 1) {
+    const before = insertionsBefore.get(idx);
+    if (before) entries.push(...before);
+    entries.push(baseEntries[idx]!);
+  }
 
   const rootIndex = entries.findIndex((e) => e.kind === "root_report" || e.kind === "root_terminal");
   const isCollabEntry = (e: MatterThreadEntry) => (

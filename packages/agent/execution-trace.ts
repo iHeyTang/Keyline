@@ -1561,6 +1561,7 @@ export function buildRunExecutionTrace(
   run: Run,
   cliLogs?: readonly CliLogRecord[],
   finalReplyText?: string,
+  options?: { disableLogStepFallback?: boolean },
 ): ParsedExecutionTrace {
   const running = run.status === "running";
   const recordedTools = run.tools ?? [];
@@ -1607,8 +1608,11 @@ export function buildRunExecutionTrace(
     : undefined;
 
   // Prefer structured run steps when available; fall back to parsed CLI logs for
-  // historical runs recorded before structured persistence.
-  let steps = runSteps.length > 0 ? runSteps : (fromLogs?.steps ?? []);
+  // historical runs recorded before structured persistence unless explicitly disabled
+  // (e.g. segmented runs whose earlier steps already rendered in prior timeline slices).
+  let steps = runSteps.length > 0
+    ? runSteps
+    : (options?.disableLogStepFallback ? [] : (fromLogs?.steps ?? []));
 
   // Only surface a live thinking step when there is real streaming thought text.
   const liveDraft = run.draftText?.trim();

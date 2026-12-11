@@ -1450,6 +1450,7 @@ export interface MatterRunSummary {
   finishedAt?: number;
   durationMs: number;
   error?: string;
+  thinking?: ThinkingStep[];
   tools: ToolExecution[];
   cliLogCount: number;
 }
