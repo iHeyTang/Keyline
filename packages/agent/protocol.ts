@@ -202,6 +202,34 @@ export interface OrganizationInput {
   activate?: boolean;
 }
 
+export interface TaskProject {
+  id: string;
+  orgId: string;
+  name: string;
+  description: string;
+  color: string;
+  defaultCwd?: string;
+  defaultAgentId?: string;
+  archived: boolean;
+  sortOrder: number;
+  activeMatterCount?: number;
+  totalMatterCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TaskProjectInput {
+  id?: string;
+  orgId?: string;
+  name: string;
+  description?: string;
+  color?: string;
+  defaultCwd?: string | null;
+  defaultAgentId?: string | null;
+  archived?: boolean;
+  sortOrder?: number;
+}
+
 export interface MatterDocument {
   id: string;
   orgId?: string;
@@ -1177,6 +1205,7 @@ export interface Snapshot {
 export interface BackgroundTask {
   id: string;
   orgId?: string;
+  projectId?: string;
   title: string;
   text: string;
   status: RunStatus | "queued";
@@ -1397,6 +1426,7 @@ export interface ScheduleRunHistoryItem {
 
 export interface TaskScheduleInput {
   orgId?: string;
+  projectId?: string | null;
   title: string;
   text: string;
   startsAt: number;
@@ -1414,8 +1444,9 @@ export interface TaskScheduleInput {
   onlyNotifyOnChange?: boolean;
 }
 
-export interface TaskSchedule extends TaskScheduleInput {
+export interface TaskSchedule extends Omit<TaskScheduleInput, "projectId"> {
   id: string;
+  projectId?: string;
   enabled: boolean;
   nextAt?: number;
   lastResultHash?: string;
@@ -1426,6 +1457,7 @@ export interface TaskSchedule extends TaskScheduleInput {
 
 export interface FolderWatcherInput {
   orgId?: string;
+  projectId?: string | null;
   title: string;
   folderPath: string;
   extensions?: string[];
@@ -1440,8 +1472,9 @@ export interface FolderWatcherInput {
   notifyExternalChatId?: string;
 }
 
-export interface FolderWatcher extends FolderWatcherInput {
+export interface FolderWatcher extends Omit<FolderWatcherInput, "projectId"> {
   id: string;
+  projectId?: string;
   enabled: boolean;
   extensions: string[];
   triggerCount: number;

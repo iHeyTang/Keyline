@@ -1074,8 +1074,24 @@ export class AgentStore {
     };
   }
 
-  listMatters(filter: { orgId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): MatterSummary[] {
+  listMatters(filter: { orgId?: string; projectId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): MatterSummary[] {
     return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
+  }
+
+  setMatterProject(taskOrRootId: string, projectId: string | null): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.task(rootId);
+    const cleanProjectId = projectId && projectId.trim() ? projectId.trim() : null;
+    if (cleanProjectId) {
+      const project = this.workspace.getProject(cleanProjectId);
+      if (rootTask.orgId && project.orgId !== rootTask.orgId) {
+        throw new Error("只能将任务移动到同一组织下的项目。");
+      }
+    }
+    const updated = this.background.setMatterProject(rootId, cleanProjectId);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
   }
 
   getMatterXray(taskOrRootId: string): MatterXray {
@@ -2236,6 +2252,8 @@ export class AgentStore {
       nullifyByIds("background_tasks", "root_task_id", taskIds);
       deleteByIds("background_tasks", "id", taskIds);
       deleteByIds("task_schedules", "id", scheduleIds);
+      this.db.prepare("DELETE FROM folder_watchers WHERE org_id = ?").run(cleanId);
+      this.db.prepare("DELETE FROM task_projects WHERE org_id = ?").run(cleanId);
 
       // 6. Channels, members, sessions, quick actions refs, agents, organization
       deleteByIds("channel_sessions", "channel_id", channelIds);

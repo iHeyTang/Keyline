@@ -8,7 +8,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
@@ -200,6 +200,11 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
     : (() => { throw new Error("定时任务变化提醒选项无效。"); })();
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
+    ...(args.projectId === null || args.projectId === ""
+      ? { projectId: null }
+      : typeof args.projectId === "string" && args.projectId.trim()
+        ? { projectId: args.projectId.trim() }
+        : {}),
     title, text, startsAt, timeZone, cadence,
     ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
     ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
@@ -238,6 +243,11 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
   const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
+    ...(args.projectId === null || args.projectId === ""
+      ? { projectId: null }
+      : typeof args.projectId === "string" && args.projectId.trim()
+        ? { projectId: args.projectId.trim() }
+        : {}),
     title,
     folderPath,
     extensions,
@@ -260,6 +270,39 @@ function formatDateTokens(now = new Date()): { date: string; time: string; datet
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   return { date, time, datetime: `${date} ${time}` };
+}
+
+function matchTaskProjectLocally(
+  projects: readonly TaskProject[],
+  title: string,
+  text: string,
+): TaskProject | undefined {
+  if (projects.length === 0) return undefined;
+  const haystack = `${title}\n${text}`.toLowerCase();
+  let best: { project: TaskProject; score: number } | undefined;
+  for (const project of projects) {
+    if (project.archived) continue;
+    let score = 0;
+    const cleanName = project.name.trim().toLowerCase();
+    if (cleanName.length >= 2 && haystack.includes(cleanName)) {
+      score += 10 + Math.min(cleanName.length, 16);
+    }
+    if (project.defaultCwd) {
+      const normPath = project.defaultCwd.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+      if (normPath.length >= 4 && haystack.includes(normPath)) {
+        score += 12;
+      } else {
+        const base = normPath.split("/").filter(Boolean).pop();
+        if (base && base.length >= 3 && haystack.includes(base)) {
+          score += 6;
+        }
+      }
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { project, score };
+    }
+  }
+  return best?.project;
 }
 
 function interpolateAutomationTemplate(template: string, vars: Record<string, string>): { text: string; usedKeys: Set<string> } {
@@ -1175,6 +1218,30 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return { activeOrgId };
       }
+      case "projects_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        return this.store.workspace.listProjects(Boolean(args.includeArchived), orgId);
+      }
+      case "project_upsert": {
+        const saved = this.store.workspace.upsertProject(args as unknown as TaskProjectInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "project_set_archived": {
+        const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
+        if (typeof args.archived !== "boolean") throw new Error("项目归档状态无效。");
+        const saved = this.store.workspace.setProjectArchived(projectId, args.archived);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "project_delete": {
+        const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
+        const res = this.store.workspace.deleteProject(projectId);
+        this.publish(this.snapshot());
+        return res;
+      }
       case "agents_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -1398,6 +1465,7 @@ export class AgentEngine {
           quickActionRouting: this.store.workspace.getQuickActionRouting(orgScope),
           launcherPins: this.store.workspace.getLauncherPins(),
           matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
+          projects: orgScope ? this.store.workspace.listProjects(true, orgScope) : [],
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
           schedules: this.store.listTaskSchedules(undefined, orgScope),
           watchers: this.store.background.listWatchers(orgScope),
@@ -1673,10 +1741,20 @@ export class AgentEngine {
           : (this.store.workspace.getActiveOrganizationId() ?? undefined);
         return this.store.listMatters({
           ...(orgId ? { orgId } : {}),
+          ...(typeof args.projectId === "string" && args.projectId.trim() ? { projectId: args.projectId.trim() } : {}),
           ...(typeof args.phase === "string" ? { phase: args.phase as MatterPhase } : {}),
           ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
+      }
+      case "matter_set_project": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const rawProjectId = args.projectId === null || args.projectId === undefined || args.projectId === ""
+          ? null
+          : validation(args.projectId, "项目标识", 64);
+        const updated = this.store.setMatterProject(taskId, rawProjectId);
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        return updated;
       }
       case "matter_xray":
         return this.store.getMatterXray(validation(args.taskId, "事项标识", 64));
@@ -1718,6 +1796,24 @@ export class AgentEngine {
         const requestedOwnerRaw = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
           ? args.ownerAgentId.trim() : undefined;
         const requestedOwner = requestedOwnerRaw && requestedOwnerRaw !== "auto" ? requestedOwnerRaw : undefined;
+        const requestedProjectRaw = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim() : undefined;
+        let resolvedProject: TaskProject | undefined;
+        if (requestedProjectRaw === "auto") {
+          if (effectiveOrgId) {
+            resolvedProject = matchTaskProjectLocally(
+              this.store.workspace.listProjects(false, effectiveOrgId),
+              title,
+              text,
+            );
+          }
+        } else if (requestedProjectRaw) {
+          const found = this.store.workspace.getProject(requestedProjectRaw);
+          if (effectiveOrgId && found.orgId !== effectiveOrgId) {
+            throw new Error("所选项目不属于当前组织。");
+          }
+          resolvedProject = found;
+        }
         const explicitCollaborators = Array.isArray(args.collaboratorIds)
           ? [...new Set(args.collaboratorIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
           : [];
@@ -1739,6 +1835,7 @@ export class AgentEngine {
           ])].filter((id) => id !== owner.id);
           const task = this.store.createBackgroundTask({
             ...(effectiveOrgId ? { orgId: effectiveOrgId } : {}),
+            ...(resolvedProject ? { projectId: resolvedProject.id } : {}),
             requestId,
             title,
             text,
@@ -1778,6 +1875,18 @@ export class AgentEngine {
             reason: `已交由「${owner.name}」负责推进`,
             method: "explicit",
           });
+        }
+
+        if (resolvedProject?.defaultAgentId) {
+          const projectOwner = agents.find((a) => a.id === resolvedProject!.defaultAgentId && !a.archived);
+          if (projectOwner) {
+            return finalizeMatter({
+              owner: projectOwner,
+              collaboratorIds: [],
+              reason: `已按项目「${resolvedProject.name}」默认分工交由「${projectOwner.name}」推进`,
+              method: "explicit",
+            });
+          }
         }
 
         const activeCounts = this.activeCounts().byAgent;
@@ -2531,6 +2640,11 @@ export class AgentEngine {
 
       if (rootTask.workspacePath?.trim()) {
         pushRoot("task_cwd", "任务指定目录", "task_cwd", rootTask.workspacePath);
+      } else if (rootTask.projectId) {
+        const taskProject = this.store.workspace.findProject(rootTask.projectId);
+        if (taskProject?.defaultCwd?.trim()) {
+          pushRoot("task_cwd", `项目目录 · ${taskProject.name}`, "task_cwd", taskProject.defaultCwd);
+        }
       }
       pushRoot("matter_shared", "任务共享目录", "matter_shared", sharedDir);
 
@@ -2989,8 +3103,13 @@ export class AgentEngine {
     const role = channel.members?.find((m) => m.agentId === agent.id)?.role
       ?? (channel.primaryAgentId === agent.id ? "leader" : "worker");
     const policy = task?.workspaceMode ?? (channel.kind === "direct" && !backgroundTaskId ? "shared" : agent.workspacePolicy);
-    const explicitBaseCwd = task?.workspacePath ?? channel.defaultCwd ?? agent.defaultCwd;
     const rootTaskIdEarly = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
+    const rootTaskEarly = rootTaskIdEarly && rootTaskIdEarly !== task?.id
+      ? this.store.background.findTask(rootTaskIdEarly)
+      : task;
+    const taskProjectId = task?.projectId ?? rootTaskEarly?.projectId;
+    const taskProject = taskProjectId ? this.store.workspace.findProject(taskProjectId) : undefined;
+    const explicitBaseCwd = task?.workspacePath ?? taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
     const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
     const candidateResumeSession = this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
 
@@ -3469,6 +3588,32 @@ export class AgentEngine {
     const orgPrefix = org
       ? [`【所属组织】${org.name}${org.mission.trim() ? `\n组织使命与目标：${org.mission.trim()}` : ""}`]
       : [];
+    let taskProject: TaskProject | undefined;
+    if (startedInBackground && backgroundTaskId) {
+      const bgTask = this.store.background.findTask(backgroundTaskId);
+      const bgRoot = bgTask?.rootTaskId && bgTask.rootTaskId !== bgTask.id
+        ? this.store.background.findTask(bgTask.rootTaskId)
+        : bgTask;
+      const pid = bgTask?.projectId ?? bgRoot?.projectId;
+      if (pid) taskProject = this.store.workspace.findProject(pid);
+    }
+    const projectPrefix = taskProject
+      ? [
+        [
+          `【所属项目/场景】${taskProject.name}`,
+          ...(taskProject.description.trim() ? [`项目背景与约束：${taskProject.description.trim()}`] : []),
+          ...(taskProject.defaultCwd?.trim() ? [`项目默认工作目录：${taskProject.defaultCwd.trim()}`] : []),
+        ].join("\n"),
+      ]
+      : [];
+    const activeOrgProjects = agentProfile.orgId
+      ? this.store.workspace.listProjects(false, agentProfile.orgId)
+      : [];
+    const projectRosterLines = activeOrgProjects.map((p) => {
+      const desc = p.description.trim() ? `：${boundText(p.description.trim(), 120)}` : "";
+      const cwd = p.defaultCwd?.trim() ? `（目录：${p.defaultCwd.trim()}）` : "";
+      return `- ${p.name} (projectId: ${p.id})${cwd}${desc}`;
+    });
     const specialists = this.store.workspace.listAgents(false, agentProfile.orgId).filter((a) => !a.archived);
     const loads = this.activeCounts().byAgent;
     const rosterLines = specialists.map((a) => {
@@ -3519,6 +3664,9 @@ export class AgentEngine {
           : `   - 将 ownerAgentId 设为 "${agentProfile.id}"（由你自己在后台推进）；`,
         "   - 调用 matter_create 成功后，只需在当前对话用 1~2 句话确认已开启后台任务与负责人并立即结束本轮回复，让后台任务接管完整执行与交付，不要在同一轮对话里重复同步干完。",
         ...(canTeam && rosterLines.length > 0 ? ["当前空间可用伙伴列表：\n" + rosterLines.join("\n")] : []),
+        ...(projectRosterLines.length > 0
+          ? ["当前空间活跃项目/场景列表（调用 matter_create 时若任务明显属于某项目，可传入对应的 projectId）：\n" + projectRosterLines.join("\n")]
+          : []),
       ];
     }
 
@@ -3527,6 +3675,7 @@ export class AgentEngine {
       if (task?.taskKind === "matter") {
         return [
           ...orgPrefix,
+          ...projectPrefix,
           ...snippetProtocol,
           ...provisionProtocol,
           `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
@@ -3546,6 +3695,7 @@ export class AgentEngine {
         const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
         return [
           ...orgPrefix,
+          ...projectPrefix,
           ...snippetProtocol,
           ...provisionProtocol,
           `【任务跟进协议】你是任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）的负责人，用户刚刚在该任务下发来新的跟进消息或补充要求。`,
@@ -3560,6 +3710,7 @@ export class AgentEngine {
       if (task?.taskKind === "recovery") {
         return [
           ...orgPrefix,
+          ...projectPrefix,
           `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
           "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的智能体）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
           "当前可用智能体列表：\n" + rosterLines.join("\n"),
@@ -3567,7 +3718,7 @@ export class AgentEngine {
       }
     }
 
-    return [...orgPrefix, ...snippetProtocol, ...provisionProtocol];
+    return [...orgPrefix, ...projectPrefix, ...snippetProtocol, ...provisionProtocol];
   }
 
   private async executeRegisteredTool(params: {
@@ -3668,6 +3819,9 @@ export class AgentEngine {
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const rootTask = this.store.background.task(rootId);
     let targetDir = rootTask.workspacePath?.trim() || undefined;
+    if (!targetDir && rootTask.projectId) {
+      targetDir = this.store.workspace.findProject(rootTask.projectId)?.defaultCwd?.trim() || undefined;
+    }
     if (!targetDir && rootTask.channelId) {
       try {
         targetDir = this.store.workspace.getChannel(rootTask.channelId).defaultCwd?.trim() || undefined;
@@ -4293,6 +4447,7 @@ export class AgentEngine {
         try {
           const failedTask = this.store.createBackgroundTask({
             orgId: watcher.orgId,
+            ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
             requestId: `watcher:${watcher.id}:${Date.now()}:${randomUUID().slice(0, 6)}`,
             title: `${watcher.title} · ${fileName}`.slice(0, 120),
             text: `【文件夹监听 · 本地微工具异常】${filePath}`,
@@ -4318,6 +4473,7 @@ export class AgentEngine {
         const summary = toolOutputText || `本地微工具「${toolTitle || watcher.toolId}」已完成处理：${fileName}（0 Token）。`;
         const task = this.store.createBackgroundTask({
           orgId: watcher.orgId,
+          ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
           requestId: `watcher:${watcher.id}:${now}:${randomUUID().slice(0, 6)}`,
           title: `${watcher.title} · ${fileName}`.slice(0, 120),
           text: `【文件夹监听 · 0 Token 微工具】${filePath}`,
@@ -4392,6 +4548,7 @@ export class AgentEngine {
     try {
       const task = this.store.createBackgroundTask({
         orgId: watcher.orgId,
+        ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
         requestId: `watcher:${watcher.id}:${Date.now()}:${randomUUID().slice(0, 6)}`,
         title: `${watcher.title} · ${fileName}`.slice(0, 120),
         text: promptText,

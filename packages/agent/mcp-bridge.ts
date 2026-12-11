@@ -543,6 +543,7 @@ export class LocalMcpBridge {
             title: { type: "string", description: "Concise task title shown on the Task card." },
             brief: { type: "string", description: "Complete, self-contained instructions, context, and expected deliverables." },
             ownerAgentId: { type: "string", description: "Optional lead owner agent ID; omit to assign yourself (or auto-route when acting as coordinator)." },
+            projectId: { type: "string", description: "Optional TaskProject ID from the active projects list if this task belongs to a specific project/space." },
             collaboratorAgentIds: { type: "array", items: { type: "string" } },
             bossSummary: { type: "string", description: "1-line calm status summary shown on the inline task card." },
           },
@@ -1476,8 +1477,16 @@ export class LocalMcpBridge {
         const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
           ? boundText(args.bossSummary.trim(), 180)
           : (ownerAgent.id === grant.agentId ? `已由 ${ownerAgent.name} 开启后台推进` : `已交由 ${ownerAgent.name} 牵头推进`);
+        let resolvedProjectId: string | undefined;
+        if (typeof args.projectId === "string" && args.projectId.trim()) {
+          const foundProject = ws.findProject(args.projectId.trim());
+          if (foundProject && (!grant.agent.orgId || foundProject.orgId === grant.agent.orgId)) {
+            resolvedProjectId = foundProject.id;
+          }
+        }
         const matter = this.store.createBackgroundTask({
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
           requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
           title: boundText(title, 240),
           text: brief,

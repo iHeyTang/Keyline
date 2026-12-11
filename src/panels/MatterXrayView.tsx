@@ -3,11 +3,11 @@ import {
   useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
   MatterDocument, MatterRunSummary, MatterSummary, MatterXray,
-  QuickAction, Run, WorkspaceFileEntry, WorkspaceFileSearchResult,
+  QuickAction, Run, TaskProject, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -109,6 +109,7 @@ export function MatterXrayView({
   xray,
   fallbackMatter,
   agents,
+  projects = [],
   approvals,
   logsByRun,
   embedded = false,
@@ -116,6 +117,7 @@ export function MatterXrayView({
   switcherTasks,
   onSelectSwitcherTask,
   onCreateTask,
+  onChangeProject,
   onBack,
   onOpenFullPage,
   onRefresh,
@@ -133,6 +135,7 @@ export function MatterXrayView({
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
   agents: AgentProfile[];
+  projects?: TaskProject[];
   approvals: ApprovalRequest[];
   logsByRun: Record<string, CliLogEntry[]>;
   embedded?: boolean;
@@ -140,6 +143,7 @@ export function MatterXrayView({
   switcherTasks?: AgentMatterItem[];
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
+  onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
@@ -2078,6 +2082,46 @@ export function MatterXrayView({
                   <span className="pp-kv-key">负责人</span>
                   <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
                 </div>
+                {(projects.length > 0 || matter.task.projectId) && (() => {
+                  const currentProj = matter.task.projectId
+                    ? projects.find((p) => p.id === matter.task.projectId)
+                    : undefined;
+                  const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
+                  return (
+                    <div className="pp-kv-row pp-kv-row-select">
+                      <span className="pp-kv-key">项目</span>
+                      {onChangeProject ? (
+                        <CapsuleSelect
+                          variant="compact"
+                          className="pp-xray-project-select"
+                          aria-label="所属项目"
+                          selectedLabel={currentProj ? currentProj.name : "未分类"}
+                          value={currentProj ? currentProj.id : ""}
+                          onChange={(e) => {
+                            const nextId = e.target.value || null;
+                            void onChangeProject(matter.task.id, nextId);
+                          }}
+                        >
+                          <option value="">未分类</option>
+                          {selectableProjects.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.archived ? `${p.name}（已归档）` : p.name}
+                            </option>
+                          ))}
+                        </CapsuleSelect>
+                      ) : (
+                        <span className="pp-kv-val pp-xray-project-val">
+                          {currentProj ? (
+                            <>
+                              <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
+                              <span>{currentProj.name}</span>
+                            </>
+                          ) : "未分类"}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {collaborators.length > 0 && (
                   <div className="pp-kv-row">
                     <span className="pp-kv-key">协助伙伴</span>

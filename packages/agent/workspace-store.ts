@@ -23,6 +23,7 @@ import {
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
   type McpServerInput, type McpServerRecord, type McpServerTransport,
   type Organization, type OrganizationInput,
+  type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
@@ -389,6 +390,22 @@ type OrganizationRow = {
   created_at: number; updated_at: number;
 };
 
+type TaskProjectRow = {
+  id: string;
+  org_id: string;
+  name: string;
+  description: string;
+  color: string;
+  default_cwd: string | null;
+  default_agent_id: string | null;
+  archived: number;
+  sort_order: number;
+  active_matter_count?: number;
+  total_matter_count?: number;
+  created_at: number;
+  updated_at: number;
+};
+
 type AgentRow = {
   id: string; org_id?: string | null; slug: string; name: string; role_title?: string | null; reports_to_agent_id?: string | null;
   description: string; avatar_json: string;
@@ -469,6 +486,24 @@ function organizationFromRow(row: OrganizationRow): Organization {
     ...(typeof row.member_count === "number" ? { memberCount: Number(row.member_count) } : {}),
     ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
     archived: Boolean(row.archived),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function taskProjectFromRow(row: TaskProjectRow): TaskProject {
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    name: row.name,
+    description: row.description,
+    color: row.color || "#2563eb",
+    ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
+    ...(row.default_agent_id ? { defaultAgentId: row.default_agent_id } : {}),
+    archived: Boolean(row.archived),
+    sortOrder: Number(row.sort_order ?? 0),
+    ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
+    ...(typeof row.total_matter_count === "number" ? { totalMatterCount: Number(row.total_matter_count) } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1208,6 +1243,22 @@ export class WorkspaceStore {
         item_id TEXT PRIMARY KEY,
         dismissed_at INTEGER NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS task_projects (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#2563eb',
+        default_cwd TEXT,
+        default_agent_id TEXT,
+        archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS task_projects_org_idx ON task_projects(org_id, archived, sort_order ASC, created_at ASC);
 
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
@@ -1992,6 +2043,118 @@ export class WorkspaceStore {
       this.setActiveOrganizationId(next?.id ?? null, at);
     }
     return { deleted: true, nextActiveOrgId: this.getActiveOrganizationId() };
+  }
+
+  // --- Task Projects / Spaces ---
+
+  listProjects(includeArchived = false, orgId?: string): TaskProject[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (orgId) {
+      clauses.push("p.org_id = ?");
+      params.push(orgId);
+    }
+    if (!includeArchived) {
+      clauses.push("p.archived = 0");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db.prepare(`SELECT p.*,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter'
+        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter') AS total_matter_count
+      FROM task_projects p ${where}
+      ORDER BY p.archived ASC, p.sort_order ASC, p.created_at ASC`).all(...params) as unknown as TaskProjectRow[];
+    return rows.map(taskProjectFromRow);
+  }
+
+  findProject(id: string | undefined | null): TaskProject | undefined {
+    const cleanId = typeof id === "string" ? id.trim() : "";
+    if (!cleanId || !SAFE_ID.test(cleanId)) return undefined;
+    const row = this.db.prepare(`SELECT p.*,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter'
+        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count,
+      (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter') AS total_matter_count
+      FROM task_projects p WHERE p.id = ?`).get(cleanId) as TaskProjectRow | undefined;
+    return row ? taskProjectFromRow(row) : undefined;
+  }
+
+  getProject(id: string): TaskProject {
+    const project = this.findProject(id);
+    if (!project) throw new Error("找不到这个项目。");
+    return project;
+  }
+
+  upsertProject(input: TaskProjectInput, at = Date.now()): TaskProject {
+    const id = input.id ? assertId(input.id, "项目标识") : `proj:${randomUUID().slice(0, 10)}`;
+    const existing = this.findProject(id);
+    const orgId = (typeof input.orgId === "string" && input.orgId.trim())
+      || existing?.orgId
+      || this.getActiveOrganizationId();
+    if (!orgId) throw new Error("请先创建并选择组织，再创建项目。");
+    this.getOrganization(orgId);
+
+    const name = assertText(input.name, "项目名称", 80);
+    const description = assertText(input.description ?? existing?.description ?? "", "项目背景与约束", 2_000, true);
+    const color = typeof input.color === "string" && /^#[0-9a-f]{6}$/i.test(input.color.trim())
+      ? input.color.trim()
+      : (existing?.color ?? "#2563eb");
+    const defaultCwd = input.defaultCwd !== undefined
+      ? assertOptionalPath(input.defaultCwd, "项目默认目录")
+      : (existing?.defaultCwd ?? null);
+    let defaultAgentId: string | null = existing?.defaultAgentId ?? null;
+    if (input.defaultAgentId !== undefined) {
+      if (input.defaultAgentId === null || input.defaultAgentId === "") {
+        defaultAgentId = null;
+      } else {
+        const agent = this.getAgent(input.defaultAgentId);
+        if (agent.orgId && agent.orgId !== orgId) {
+          throw new Error("默认负责伙伴必须属于当前组织。");
+        }
+        defaultAgentId = agent.id;
+      }
+    }
+    const archived = input.archived !== undefined ? (input.archived ? 1 : 0) : (existing?.archived ? 1 : 0);
+    const sortOrder = typeof input.sortOrder === "number" && Number.isSafeInteger(input.sortOrder)
+      ? input.sortOrder
+      : (existing?.sortOrder ?? Number(
+        (this.db.prepare("SELECT COALESCE(MAX(sort_order), -1) + 1 AS nextOrder FROM task_projects WHERE org_id = ?").get(orgId) as { nextOrder?: number } | undefined)?.nextOrder ?? 0,
+      ));
+
+    this.db.prepare(`INSERT INTO task_projects
+      (id, org_id, name, description, color, default_cwd, default_agent_id, archived, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        color = excluded.color,
+        default_cwd = excluded.default_cwd,
+        default_agent_id = excluded.default_agent_id,
+        archived = excluded.archived,
+        sort_order = excluded.sort_order,
+        updated_at = excluded.updated_at`)
+      .run(id, orgId, name, description, color, defaultCwd, defaultAgentId, archived, sortOrder, existing?.createdAt ?? at, at);
+
+    return this.getProject(id);
+  }
+
+  setProjectArchived(id: string, archived: boolean, at = Date.now()): TaskProject {
+    const project = this.getProject(id);
+    this.db.prepare("UPDATE task_projects SET archived = ?, updated_at = ? WHERE id = ?")
+      .run(archived ? 1 : 0, at, project.id);
+    return this.getProject(project.id);
+  }
+
+  deleteProject(id: string): { deleted: boolean; unlinkedTasks: number; unlinkedSchedules: number; unlinkedWatchers: number } {
+    const cleanId = assertId(id, "项目标识");
+    const existing = this.findProject(cleanId);
+    if (!existing) {
+      return { deleted: false, unlinkedTasks: 0, unlinkedSchedules: 0, unlinkedWatchers: 0 };
+    }
+    const unlinkedTasks = Number(this.db.prepare("UPDATE background_tasks SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+    const unlinkedSchedules = Number(this.db.prepare("UPDATE task_schedules SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+    const unlinkedWatchers = Number(this.db.prepare("UPDATE folder_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+    this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(cleanId);
+    return { deleted: true, unlinkedTasks, unlinkedSchedules, unlinkedWatchers };
   }
 
   // --- Runtime Providers ---
