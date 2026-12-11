@@ -81,10 +81,78 @@ export type ApprovalActionKind =
   | "plan_approval"
   | "budget_override"
   | "external_send"
-  | "cross_channel_history";
+  | "cross_channel_history"
+  | "browser_takeover";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 export type LightBrainMode = "auto" | "api" | "local_cli" | "disabled";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
+
+export type BrowserBackendKind = "chrome_cdp" | "builtin_webview";
+export type BrowserBackendPreference = "auto" | BrowserBackendKind;
+export type BrowserTakeoverReason =
+  | "login"
+  | "captcha"
+  | "payment"
+  | "confirm_submit"
+  | "manual_step";
+export type BrowserControlState = "idle" | "agent" | "awaiting_human" | "human";
+
+export interface DetectedBrowserInfo {
+  id: string;
+  name: string;
+  executablePath: string;
+}
+
+export type BrowserActionKind =
+  | "open"
+  | "navigate"
+  | "snapshot"
+  | "click"
+  | "type"
+  | "scroll"
+  | "screenshot"
+  | "takeover_requested"
+  | "takeover_resumed"
+  | "takeover_cancelled"
+  | "manual_takeover"
+  | "close";
+
+export interface BrowserActionLogEntry {
+  id: string;
+  at: number;
+  kind: BrowserActionKind;
+  summary: string;
+  url?: string;
+  ok: boolean;
+  error?: string;
+  actor?: "agent" | "human";
+}
+
+export interface BrowserSessionSnapshot {
+  sessionId: string | null;
+  backend: BrowserBackendKind | null;
+  backendLabel: string;
+  url: string;
+  title: string;
+  controlState: BrowserControlState;
+  takeoverReason?: BrowserTakeoverReason;
+  takeoverSummary?: string;
+  pendingApprovalId?: string;
+  latestScreenshotBase64?: string;
+  latestScreenshotAt?: number;
+  actions: BrowserActionLogEntry[];
+  activeRunId?: string;
+  activeAgentId?: string;
+  activeChannelId?: string;
+  updatedAt: number;
+}
+
+export interface BrowserConfigState {
+  preference: BrowserBackendPreference;
+  detectedCdpBrowsers: DetectedBrowserInfo[];
+  builtinWebViewSupported: boolean;
+  recommendedBackend: BrowserBackendKind;
+}
 
 export interface DecisionOption {
   id: string;

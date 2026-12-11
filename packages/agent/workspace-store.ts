@@ -45,7 +45,7 @@ const RESOLVED_APPROVAL_STATUSES: Exclude<ApprovalStatus, "pending">[] = ["appro
 const APPROVAL_ACTIONS: ApprovalActionKind[] = [
   "outside_cwd_write", "system_change", "destructive_command", "extension_write", "schedule_write",
   "owner_escalation", "tool_publish", "plan_approval", "budget_override",
-  "external_send", "cross_channel_history",
+  "external_send", "cross_channel_history", "browser_takeover",
 ];
 const APPROVAL_STATUSES: ApprovalStatus[] = ["pending", "approved", "rejected", "expired"];
 const LIGHT_BRAIN_MODES: LightBrainMode[] = ["auto", "api", "local_cli", "disabled"];
@@ -999,7 +999,7 @@ export class WorkspaceStore {
         root_task_id TEXT REFERENCES background_tasks(id),
         run_id TEXT REFERENCES runs(id),
         agent_id TEXT NOT NULL REFERENCES agents(id),
-        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history')),
+        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover')),
         title TEXT NOT NULL,
         summary TEXT NOT NULL DEFAULT '',
         attempted_json TEXT NOT NULL DEFAULT '[]',
@@ -1112,7 +1112,7 @@ export class WorkspaceStore {
           root_task_id TEXT REFERENCES background_tasks(id),
           run_id TEXT REFERENCES runs(id),
           agent_id TEXT NOT NULL REFERENCES agents(id),
-          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history')),
+          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover')),
           title TEXT NOT NULL,
           summary TEXT NOT NULL DEFAULT '',
           attempted_json TEXT NOT NULL DEFAULT '[]',
@@ -1471,12 +1471,12 @@ export class WorkspaceStore {
 
   /**
    * Rebuilds legacy `approval_requests` tables whose CHECK constraint predates
-   * `'external_send'` and `'cross_channel_history'`. Must run outside an active transaction.
+   * `'external_send'`, `'cross_channel_history'`, and `'browser_takeover'`. Must run outside an active transaction.
    */
   ensureApprovalActionKindsSchema() {
     this.withForeignKeysDisabled(() => {
       const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
-      if (!ddl || ddl.includes("external_send")) return;
+      if (!ddl || ddl.includes("browser_takeover")) return;
       const cols = (this.db.prepare("PRAGMA table_info(approval_requests)").all() as { name: string }[]).map((c) => c.name);
       const has = (name: string) => cols.includes(name);
       this.db.exec("BEGIN IMMEDIATE");
@@ -1490,7 +1490,7 @@ export class WorkspaceStore {
             root_task_id TEXT REFERENCES background_tasks(id),
             run_id TEXT REFERENCES runs(id),
             agent_id TEXT NOT NULL REFERENCES agents(id),
-            action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history')),
+            action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover')),
             title TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
             attempted_json TEXT NOT NULL DEFAULT '[]',

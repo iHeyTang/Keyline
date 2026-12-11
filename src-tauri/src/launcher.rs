@@ -2480,7 +2480,9 @@ pub fn run() {
             records::clipboard_history_copy,
             records::clipboard_history_delete,
             records::clipboard_history_clear,
-            records::copy_image_base64
+            records::copy_image_base64,
+            crate::browser::browser_open_hud,
+            crate::browser::browser_focus_webview
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

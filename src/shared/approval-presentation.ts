@@ -25,6 +25,7 @@ export const APPROVAL_ACTION_KIND_LABELS: Record<ApprovalActionKind, string> = {
   budget_override: "预算超限确认",
   external_send: "外部发送确认",
   cross_channel_history: "跨频道历史读取",
+  browser_takeover: "网页接管",
 };
 
 export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = {
@@ -39,6 +40,7 @@ export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = 
   budget_override: "预算",
   external_send: "外发",
   cross_channel_history: "历史",
+  browser_takeover: "接管",
 };
 
 export interface ApprovalDetailSummary {
@@ -53,6 +55,10 @@ export interface ApprovalDetailSummary {
   requestedPlatform?: string;
   query?: string;
   extensionId?: string;
+  browserUrl?: string;
+  browserTitle?: string;
+  browserBackendLabel?: string;
+  takeoverReasonLabel?: string;
   isConnectorExternalSend: boolean;
   initialDraftText: string;
 }
@@ -83,6 +89,10 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
   const requestedPlatform = str("requestedPlatform");
   const query = str("query");
   const extensionId = str("extensionId");
+  const browserUrl = approval.actionKind === "browser_takeover" ? str("url") : undefined;
+  const browserTitle = approval.actionKind === "browser_takeover" ? str("title") : undefined;
+  const browserBackendLabel = approval.actionKind === "browser_takeover" ? (str("backendLabel") ?? str("backend")) : undefined;
+  const takeoverReasonLabel = approval.actionKind === "browser_takeover" ? (str("reasonLabel") ?? str("reason")) : undefined;
   const isConnectorExternalSend = approval.actionKind === "external_send"
     && Boolean(str("endpointId"))
     && Boolean(str("externalChatId"));
@@ -100,6 +110,10 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(requestedPlatform ? { requestedPlatform } : {}),
     ...(query ? { query } : {}),
     ...(extensionId ? { extensionId } : {}),
+    ...(browserUrl ? { browserUrl } : {}),
+    ...(browserTitle ? { browserTitle } : {}),
+    ...(browserBackendLabel ? { browserBackendLabel } : {}),
+    ...(takeoverReasonLabel ? { takeoverReasonLabel } : {}),
     isConnectorExternalSend,
     initialDraftText,
   };
@@ -185,6 +199,20 @@ export function formatApprovalTabLabel(approval: ApprovalRequest): {
   } else if (approval.actionKind === "outside_cwd_write" && meta.paths.length > 0) {
     rawSnippet = basenameOfPath(meta.paths[0]!);
     if (meta.paths.length > 1) rawSnippet = `${rawSnippet} 等${meta.paths.length}项`;
+  } else if (approval.actionKind === "browser_takeover") {
+    if (meta.browserUrl) {
+      try {
+        rawSnippet = new URL(meta.browserUrl).hostname || meta.browserUrl;
+      } catch {
+        rawSnippet = meta.browserUrl;
+      }
+    } else if (meta.browserTitle) {
+      rawSnippet = meta.browserTitle;
+    } else if (meta.takeoverReasonLabel) {
+      rawSnippet = meta.takeoverReasonLabel;
+    } else {
+      rawSnippet = approval.title;
+    }
   } else if (meta.networkHost) {
     rawSnippet = meta.networkHost;
   } else if (meta.toolName && !meta.command) {

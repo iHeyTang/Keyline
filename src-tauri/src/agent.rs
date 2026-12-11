@@ -353,7 +353,10 @@ impl AgentState {
             | "runtime_check_updates"
             | "runtime_auth_status"
             | "runtime_quota_status"
-            | "runtime_discover" => NETWORK_SKILL_TIMEOUT,
+            | "runtime_discover"
+            | "browser_open_url"
+            | "browser_navigate"
+            | "browser_refresh_preview" => NETWORK_SKILL_TIMEOUT,
             _ => ACK_TIMEOUT,
         };
         let result = client
@@ -686,6 +689,24 @@ impl Client {
             );
             return true;
         }
+        if frame.get("event").and_then(Value::as_str) == Some("browser-state") {
+            let payload = frame["payload"].take();
+            let _ = self.app.emit_to(
+                crate::browser::CONTROLLED_BROWSER_HUD_LABEL,
+                "browser-state",
+                payload.clone(),
+            );
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "browser-state",
+                payload.clone(),
+            );
+            let _ = self
+                .app
+                .emit_to("launcher", "browser-state", payload.clone());
+            let _ = self.app.emit_to("settings", "browser-state", payload);
+            return true;
+        }
         let Some(host_call) = frame.get("hostCall").cloned() else {
             return false;
         };
@@ -784,6 +805,71 @@ impl Client {
                 .is_err()
             {
                 self.finish_host_call(backup_id, Err("无法执行连接器宿主操作。".into()));
+            }
+            return;
+        }
+        if matches!(
+            method.as_str(),
+            "browser_open_hud"
+                | "browser_webview_open"
+                | "browser_webview_navigate"
+                | "browser_webview_eval"
+                | "browser_webview_screenshot"
+                | "browser_webview_focus"
+                | "browser_webview_close"
+        ) {
+            let client = self.clone();
+            let backup_id = id.clone();
+            if thread::Builder::new()
+                .name("keyline-browser-host".into())
+                .spawn(move || {
+                    let result: Reply = match method.as_str() {
+                        "browser_open_hud" => {
+                            crate::browser::open_hud_window(&client.app)
+                                .map(|()| json!({ "ok": true }))
+                        }
+                        "browser_webview_open" => {
+                            let url = args
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let visible = args
+                                .get("visible")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            crate::browser::webview_open(&client.app, url, visible)
+                        }
+                        "browser_webview_navigate" => {
+                            let action = args
+                                .get("action")
+                                .and_then(Value::as_str)
+                                .unwrap_or("reload");
+                            let url = args.get("url").and_then(Value::as_str);
+                            crate::browser::webview_navigate(&client.app, action, url)
+                        }
+                        "browser_webview_eval" => {
+                            let script = args
+                                .get("script")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            crate::browser::webview_eval(&client.app, script)
+                        }
+                        "browser_webview_screenshot" => {
+                            crate::browser::webview_screenshot(&client.app)
+                        }
+                        "browser_webview_focus" => {
+                            crate::browser::webview_focus(&client.app)
+                        }
+                        "browser_webview_close" => {
+                            crate::browser::webview_close(&client.app)
+                        }
+                        _ => Err("未知受控浏览器宿主操作。".into()),
+                    };
+                    client.finish_host_call(id, result);
+                })
+                .is_err()
+            {
+                self.finish_host_call(backup_id, Err("无法执行受控浏览器宿主操作。".into()));
             }
             return;
         }
@@ -1058,6 +1144,15 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "watcher_set_enabled",
     "watcher_delete",
     "watcher_scan_now",
+    "browser_status",
+    "browser_config_set",
+    "browser_open_url",
+    "browser_navigate",
+    "browser_refresh_preview",
+    "browser_focus_target",
+    "browser_takeover_begin",
+    "browser_takeover_resume",
+    "browser_close",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>) {
@@ -1172,6 +1267,20 @@ pub(crate) async fn agent_workspace_rpc(
                 | "tools_list"
                 | "tool_run"
         ))
+        || (label == crate::browser::CONTROLLED_BROWSER_HUD_LABEL
+            && matches!(
+                method.as_str(),
+                "browser_status"
+                    | "browser_config_set"
+                    | "browser_open_url"
+                    | "browser_navigate"
+                    | "browser_refresh_preview"
+                    | "browser_focus_target"
+                    | "browser_takeover_begin"
+                    | "browser_takeover_resume"
+                    | "browser_close"
+                    | "approval_resolve"
+            ))
         || (crate::launcher::pinned::is_pinned_label(label)
             && matches!(
                 method.as_str(),

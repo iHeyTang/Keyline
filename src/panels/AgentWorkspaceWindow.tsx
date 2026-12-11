@@ -822,6 +822,7 @@ export function AgentWorkspaceWindow({
   const dotWhisperTimerRef = useRef<number | null>(null);
   const dotPokeCountRef = useRef(0);
   const [desktopPetVisible, setDesktopPetVisible] = useState(false);
+  const [browserState, setBrowserState] = useState<"idle" | "agent" | "awaiting_human" | "human">("idle");
 
   useEffect(() => {
     let mounted = true;
@@ -829,15 +830,23 @@ export function AgentWorkspaceWindow({
       if (mounted) setDesktopPetVisible(Boolean(visible));
     }).catch(() => {});
     let unlisten: (() => void) | undefined;
+    let unlistenBrowser: (() => void) | undefined;
     void listen<{ visible: boolean }>("desktop-pet-state", (event) => {
       if (mounted) setDesktopPetVisible(Boolean(event.payload?.visible));
     }).then((fn) => {
       if (mounted) unlisten = fn;
       else fn();
     }).catch(() => {});
+    void listen<{ controlState?: "idle" | "agent" | "awaiting_human" | "human" }>("browser-state", (event) => {
+      if (mounted && event.payload?.controlState) setBrowserState(event.payload.controlState);
+    }).then((fn) => {
+      if (mounted) unlistenBrowser = fn;
+      else fn();
+    }).catch(() => {});
     return () => {
       mounted = false;
       unlisten?.();
+      unlistenBrowser?.();
     };
   }, []);
 
@@ -2955,8 +2964,27 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
-        {/* Bottom App Controls: Desktop Pet & System Settings */}
+        {/* Bottom App Controls: Controlled Browser, Desktop Pet & System Settings */}
         <div className="pp-sidebar-foot">
+          <button
+            type="button"
+            className="pp-nav-item"
+            title="打开 Keyline 受控浏览器（网页代办与人工接管）"
+            onClick={() => { void invoke("browser_open_hud").catch(() => {}); }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.6" />
+              <path d="M2.8 8h10.4M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4Z" />
+            </svg>
+            <span className="pp-nav-label">浏览器</span>
+            {browserState !== "idle" && (
+              <span
+                className="pp-dot"
+                data-state={browserState === "awaiting_human" ? "warn" : "ready"}
+                aria-label={browserState === "awaiting_human" ? "受控浏览器等待接管" : "受控浏览器运行中"}
+              />
+            )}
+          </button>
           <button
             type="button"
             className="pp-nav-item"
