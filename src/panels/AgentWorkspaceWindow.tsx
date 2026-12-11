@@ -3963,22 +3963,53 @@ export function AgentWorkspaceWindow({
               </ChatConversationStage>
 
               {currentExternalHeaderBadge && (
-                <div className="pp-ext-channel-banner" role="status">
-                  <span className="pp-ext-channel-banner-copy">
-                    <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
-                    <span>
-                      当前正在查看「{currentExternalHeaderBadge.platformLabel}{currentExternalHeaderBadge.scopeTag} · {currentExternalHeaderBadge.cleanTitle}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回{currentExternalHeaderBadge.platformLabel}。
+                <div className="pp-ext-channel-banner-wrap">
+                  <div className="pp-ext-channel-banner" role="status">
+                    <span className="pp-ext-channel-banner-copy">
+                      <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
+                      <span className="pp-ext-channel-banner-text">
+                        仅本地续聊，不会发回{currentExternalHeaderBadge.platformLabel}
+                      </span>
+                      <Tooltip
+                        placement="up"
+                        className="pp-ext-channel-banner-tip"
+                        content={`当前正在查看「${currentExternalHeaderBadge.platformLabel}${currentExternalHeaderBadge.scopeTag} · ${currentExternalHeaderBadge.cleanTitle}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回${currentExternalHeaderBadge.platformLabel}。`}
+                        renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-ext-channel-banner-tip-btn"
+                            aria-label="查看外部会话说明"
+                          >
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <circle cx="8" cy="8" r="6.1" />
+                              <path d="M8 7.3v3.5" />
+                              <circle cx="8" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+                            </svg>
+                          </button>
+                        )}
+                      />
                     </span>
-                  </span>
-                  {primaryAgent && (
-                    <button
-                      type="button"
-                      className="pp-text-link pp-ext-channel-banner-btn"
-                      onClick={() => { void ensureDirectChannel(primaryAgent); }}
-                    >
-                      回到本地主对话
-                    </button>
-                  )}
+                    {primaryAgent && (
+                      <button
+                        type="button"
+                        className="pp-text-link pp-ext-channel-banner-btn"
+                        onClick={() => { void ensureDirectChannel(primaryAgent); }}
+                      >
+                        回到本地主对话
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
