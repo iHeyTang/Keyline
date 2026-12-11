@@ -812,6 +812,12 @@ export function SkillsManagerPanel({
         }
         onClose={() => setInspectSkillId(null)}
         onReveal={(id) => { void handleRevealDir(id); }}
+        onOpenSource={(url) => {
+          setError("");
+          void invoke("agent_runtime_open_url", { url }).catch(() => {
+            setError(`无法打开来源链接：${url}`);
+          });
+        }}
         onCheckUpdate={(id) => { void handleCheckUpdates([id]); }}
         onSyncUpstream={(id) => { void handleSyncSingle(id, false); }}
         onRemove={

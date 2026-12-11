@@ -46,7 +46,7 @@
 .keyline-modal-heading {
   flex: none;
   min-inline-size: 0;
-  padding: 20px 24px 12px;
+  padding: 20px 24px 8px;
   overflow-wrap: anywhere;
 }
 
@@ -75,7 +75,7 @@
   flex: 0 1 auto;
   min-inline-size: 0;
   min-block-size: 0;
-  padding: 2px 24px 20px;
+  padding: 6px 24px 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
