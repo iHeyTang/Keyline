@@ -57,7 +57,7 @@ import { KeylineMarkdownWorkspaceProvider } from "./AgentSnippetCard";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
-  DecisionCard, MATTER_PHASE_META, SettingsView, TasksView,
+  MATTER_PHASE_META, SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
@@ -65,7 +65,11 @@ import { MatterXrayView } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
-import { ApprovalPopupModal, isLivePopupApproval } from "./ApprovalPopupModal";
+import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import {
+  countPendingChatApprovalsByChannel,
+  selectChannelPendingApprovals,
+} from "../shared/approval-presentation";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
@@ -235,7 +239,7 @@ function readStoredSection(): DeskSection {
   try {
     return normalizeSection(localStorage.getItem(LAST_SECTION_KEY));
   } catch { /* ignore */ }
-  return "tasks";
+  return "inbox";
 }
 
 function starterPromptsFor(agent?: AgentProfile): string[] {
@@ -448,6 +452,8 @@ export function AgentWorkspaceWindow({
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
   const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
+  const [focusedApprovalId, setFocusedApprovalId] = useState<string | null>(null);
+  const [focusedMatterDocId, setFocusedMatterDocId] = useState<string | null>(null);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
@@ -1620,13 +1626,55 @@ export function AgentWorkspaceWindow({
     void workspaceRpc("inbox_dismiss", { itemId: noticeId }).catch(() => {});
   }, [bundle?.inbox]);
 
-  const openMatterXray = useCallback((rootTaskId: string) => {
+  const openMatterXray = useCallback((
+    rootTaskId: string,
+    opts?: { approvalId?: string; documentId?: string },
+  ) => {
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
+    setFocusedApprovalId(opts?.approvalId ?? null);
+    setFocusedMatterDocId(opts?.documentId ?? null);
     setSection("tasks");
     dismissCompletedMatterNotice(rootTaskId);
     void loadMatterXray(rootTaskId);
   }, [dismissCompletedMatterNotice, loadMatterXray, setSection]);
+
+  const openChannelTarget = useCallback((target: {
+    channelId?: string;
+    agentId?: string;
+    approvalId?: string;
+    documentId?: string;
+  }) => {
+    setPartnerConfigMode(null);
+    setFocusedApprovalId(target.approvalId ?? null);
+    setSection("chat");
+    const openDocIfNeeded = () => {
+      if (!target.documentId) return;
+      setActiveDocId(target.documentId);
+      setWorkspaceSidebarTab("files");
+      setSidebarDocOpenSeq((n) => n + 1);
+      setDocSidebarVisible(true);
+    };
+    if (target.channelId) {
+      setChannelId(target.channelId);
+      const ch = (bundle?.channels ?? []).find((c) => c.id === target.channelId);
+      if (ch && isExternalChannel(ch) && ch.primaryAgentId) {
+        setCollapsedExtPartners((prev) => (prev[ch.primaryAgentId!] ? { ...prev, [ch.primaryAgentId!]: false } : prev));
+      }
+      openDocIfNeeded();
+      return;
+    }
+    if (target.agentId) {
+      const ag = agentsById.get(target.agentId);
+      if (ag) {
+        void ensureDirectChannel(ag).then(() => {
+          openDocIfNeeded();
+        });
+        return;
+      }
+    }
+    openDocIfNeeded();
+  }, [agentsById, bundle?.channels, ensureDirectChannel, setChannelId, setDocSidebarVisible, setSection]);
 
   const openMatterInSidebar = useCallback((rootTaskId: string) => {
     setSidebarTaskId(rootTaskId);
@@ -2475,26 +2523,24 @@ export function AgentWorkspaceWindow({
 
   const pendingApprovals = bundle?.approvals ?? [];
   const pendingCount = pendingApprovals.length;
-  const [deferredApprovalIds, setDeferredApprovalIds] = useState<string[]>([]);
-  const seenPopupApprovalIdsRef = useRef<Set<string>>(new Set());
+  const seenNotifiedApprovalIdsRef = useRef<Set<string>>(new Set());
   const approvalsHydratedRef = useRef(false);
 
-  const livePopupApprovals = useMemo(
-    () => pendingApprovals.filter((ap) => isLivePopupApproval(ap) && !deferredApprovalIds.includes(ap.id)),
-    [pendingApprovals, deferredApprovalIds],
+  const currentChannelApprovals = useMemo(
+    () => selectChannelPendingApprovals(pendingApprovals, currentChannel?.id),
+    [pendingApprovals, currentChannel?.id],
+  );
+  const pendingChatApprovalsByChannel = useMemo(
+    () => countPendingChatApprovalsByChannel(pendingApprovals),
+    [pendingApprovals],
   );
 
-  // Clean up deferred IDs once approvals are resolved, and notify on newly arrived live approval requests.
+  // Send native macOS notifications on newly arrived approvals without blocking workspace UI.
   useEffect(() => {
-    const activeIds = new Set(pendingApprovals.map((ap) => ap.id));
-    setDeferredApprovalIds((prev) => {
-      const next = prev.filter((id) => activeIds.has(id));
-      return next.length === prev.length ? prev : next;
-    });
-    const seen = seenPopupApprovalIdsRef.current;
+    const seen = seenNotifiedApprovalIdsRef.current;
     if (approvalsHydratedRef.current) {
       for (const ap of pendingApprovals) {
-        if (!isLivePopupApproval(ap) || seen.has(ap.id)) continue;
+        if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
         const engineLabel = typeof ap.detail?.engine === "string" && ap.detail.engine.trim()
           ? ap.detail.engine.trim()
@@ -2515,10 +2561,6 @@ export function AgentWorkspaceWindow({
       approvalsHydratedRef.current = true;
     }
   }, [agentsById, bundle, pendingApprovals]);
-
-  const reopenDeferredApprovalPopup = useCallback((approvalId?: string) => {
-    setDeferredApprovalIds((prev) => (approvalId ? prev.filter((id) => id !== approvalId) : []));
-  }, []);
   const inboxItems = bundle?.inbox ?? [];
   const inboxPendingCount = inboxItems.length;
   const inboxUrgentCount = useMemo(
@@ -2749,15 +2791,18 @@ export function AgentWorkspaceWindow({
         return;
       } else if (key === "1") {
         event.preventDefault();
-        setSection("tasks");
+        setSection("inbox");
       } else if (key === "2") {
         event.preventDefault();
-        setSection("inbox");
+        setXrayMatterId(null);
+        setSection("tasks");
       } else if (key === "3") {
         event.preventDefault();
         setSection("chat");
       } else if (key === "4") {
         event.preventDefault();
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
         setSection("tools");
       } else if (key === "k") {
         event.preventDefault();
@@ -2820,23 +2865,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`任务列表 (${macShortcut}1)`}
-            aria-current={!showFirstAgentOnboarding && section === "tasks" ? "page" : undefined}
-            disabled={activeAgents.length === 0}
-            onClick={() => {
-              setXrayMatterId(null);
-              setSection("tasks");
-            }}
-          >
-            <NavIcon kind="tasks" />
-            <span className="pp-nav-label">任务</span>
-            {activeMatterCount > 0 && <span className="pp-tab-badge">{activeMatterCount}</span>}
-          </button>
-
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`收件箱 (${macShortcut}2)`}
+            title={`收件箱 (${macShortcut}1)`}
             aria-current={!showFirstAgentOnboarding && section === "inbox" ? "page" : undefined}
             disabled={activeAgents.length === 0}
             onClick={() => setSection("inbox")}
@@ -2848,6 +2877,22 @@ export function AgentWorkspaceWindow({
                 {inboxPendingCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            className="pp-nav-item"
+            title={`任务列表 (${macShortcut}2)`}
+            aria-current={!showFirstAgentOnboarding && section === "tasks" ? "page" : undefined}
+            disabled={activeAgents.length === 0}
+            onClick={() => {
+              setXrayMatterId(null);
+              setSection("tasks");
+            }}
+          >
+            <NavIcon kind="tasks" />
+            <span className="pp-nav-label">任务</span>
+            {activeMatterCount > 0 && <span className="pp-tab-badge">{activeMatterCount}</span>}
           </button>
 
           <button
@@ -2961,9 +3006,13 @@ export function AgentWorkspaceWindow({
           <InboxView
             pendingItems={inboxItems}
             agents={bundle?.agents ?? []}
+            channels={bundle?.channels ?? []}
+            externalChannelLinks={bundle?.externalChannelLinks ?? []}
+            matters={matters}
             onRefresh={() => { void loadBundle(); }}
             onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
-            onOpenMatter={(rootTaskId) => openMatterXray(rootTaskId)}
+            onOpenMatter={(rootTaskId, opts) => openMatterXray(rootTaskId, opts)}
+            onOpenChannel={openChannelTarget}
             onOpenLink={openExternalLink}
           />
         )}
@@ -2976,15 +3025,17 @@ export function AgentWorkspaceWindow({
             projects={projects}
             approvals={pendingApprovals}
             logsByRun={logsByRun}
+            focusedApprovalId={focusedApprovalId}
+            onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
+            initialDocumentId={focusedMatterDocId}
+            onConsumeInitialDocument={() => setFocusedMatterDocId(null)}
             onChangeProject={handleMoveMatterToProject}
             onBack={() => setXrayMatterId(null)}
             onRefresh={(rootTaskId) => {
               void loadBundle();
               void loadMatterXray(rootTaskId);
             }}
-            onResolveApproval={(id, status, chosenOptionId, note) => {
-              void resolveApproval(id, status, chosenOptionId, note);
-            }}
+            onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
             onInstructMatter={handleInstructMatter}
             onStopTask={(taskId) => (
               invoke("agent_task_stop", { taskId })
@@ -3124,7 +3175,7 @@ export function AgentWorkspaceWindow({
             cliLogs: activeChannelRun ? logsByRun[activeChannelRun.id] : undefined,
             finalReplyText: activeChannelReplies.map((m) => m.text).join("\n\n"),
             hasVisibleReply: activeChannelReplies.length > 0,
-            pendingApprovalCount: pendingApprovals.length,
+            pendingApprovalCount: currentChannelApprovals.length,
             sending,
             composerHasText: Boolean(activeDraft.text.trim()),
             justCompleted: Boolean(celebratingRunId && activeChannelRun?.id === celebratingRunId),
@@ -3566,6 +3617,12 @@ export function AgentWorkspaceWindow({
                               formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id)).platformLabel,
                             ))].join(" / ")
                           : "";
+                        const directCh = findCanonicalDirectChannel(bundle?.channels ?? [], ag.id);
+                        const directPendingCount = directCh ? (pendingChatApprovalsByChannel.get(directCh.id) ?? 0) : 0;
+                        const collapsedExtPendingCount = !isExtExpanded
+                          ? agentExts.reduce((sum, ch) => sum + (pendingChatApprovalsByChannel.get(ch.id) ?? 0), 0)
+                          : 0;
+                        const rowPendingCount = directPendingCount + collapsedExtPendingCount;
                         return (
                           <div key={ag.id} className="pp-partner-tree-item">
                             <div
@@ -3584,12 +3641,20 @@ export function AgentWorkspaceWindow({
                                   agent={ag}
                                   size="sm"
                                   animated={busyCount > 0}
-                                  scene={busyCount > 0 ? "tooling" : "idle"}
+                                  scene={rowPendingCount > 0 ? "waiting" : busyCount > 0 ? "tooling" : "idle"}
                                   dotState={dotState}
                                 />
                                 <span className="pp-conv-copy">
                                   <span className="pp-conv-top">
                                     <span className="pp-conv-name">{ag.name}</span>
+                                    {rowPendingCount > 0 && (
+                                      <span
+                                        className="pp-conv-approval-pill"
+                                        title={`${rowPendingCount} 项待审批`}
+                                      >
+                                        {rowPendingCount} 待批
+                                      </span>
+                                    )}
                                   </span>
                                   <span className="pp-conv-sub">
                                     {ag.description || ag.roleTitle || "伙伴"}
@@ -3627,6 +3692,7 @@ export function AgentWorkspaceWindow({
                                 {agentExts.map((ch) => {
                                   const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
                                   const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                                  const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
                                   return (
                                     <button
                                       key={ch.id}
@@ -3652,13 +3718,19 @@ export function AgentWorkspaceWindow({
                                         />
                                       </span>
                                       <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
-                                      <span
-                                        className="pp-conv-scope-tag"
-                                        data-platform={extInfo.platformKey}
-                                        data-scope={extInfo.scopeKind}
-                                      >
-                                        {extInfo.channelScopeLabel}
-                                      </span>
+                                      {extPendingCount > 0 ? (
+                                        <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
+                                          {extPendingCount} 待批
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="pp-conv-scope-tag"
+                                          data-platform={extInfo.platformKey}
+                                          data-scope={extInfo.scopeKind}
+                                        >
+                                          {extInfo.channelScopeLabel}
+                                        </span>
+                                      )}
                                     </button>
                                   );
                                 })}
@@ -3678,6 +3750,7 @@ export function AgentWorkspaceWindow({
                       {unassignedExternalChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
                         const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
+                        const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
                             <button
@@ -3700,13 +3773,19 @@ export function AgentWorkspaceWindow({
                               <span className="pp-conv-copy">
                                 <span className="pp-conv-top">
                                   <span className="pp-conv-name">{extInfo.cleanTitle}</span>
-                                  <span
-                                    className="pp-conv-scope-tag"
-                                    data-platform={extInfo.platformKey}
-                                    data-scope={extInfo.scopeKind}
-                                  >
-                                    {extInfo.channelScopeLabel}
-                                  </span>
+                                  {extPendingCount > 0 ? (
+                                    <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
+                                      {extPendingCount} 待批
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="pp-conv-scope-tag"
+                                      data-platform={extInfo.platformKey}
+                                      data-scope={extInfo.scopeKind}
+                                    >
+                                      {extInfo.channelScopeLabel}
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="pp-conv-sub">{`${extInfo.channelScopeLabel} · 独立对话`}</span>
                               </span>
@@ -3725,6 +3804,7 @@ export function AgentWorkspaceWindow({
                       {localTopicChannels.map((ch) => {
                         const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
                         const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
+                        const topicPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
                             <button
@@ -3740,6 +3820,11 @@ export function AgentWorkspaceWindow({
                               <span className="pp-conv-copy">
                                 <span className="pp-conv-top">
                                   <span className="pp-conv-name">{ch.title}</span>
+                                  {topicPendingCount > 0 && (
+                                    <span className="pp-conv-approval-pill" title={`${topicPendingCount} 项待审批`}>
+                                      {topicPendingCount} 待批
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="pp-conv-sub">
                                   {chAgent ? `与 ${chAgent.name}` : "独立对话"}
@@ -3766,41 +3851,6 @@ export function AgentWorkspaceWindow({
               </DeskListSidebar>
 
               <div className="pp-chat-main agent-view" ref={chatMainRef}>
-
-              {pendingApprovals.length > 0 && (() => {
-                const topApproval = pendingApprovals[0]!;
-                return (
-                  <div className="pp-chat-decision-wrap" role="status">
-                    <DecisionCard
-                      approval={topApproval}
-                      agent={agentsById.get(topApproval.agentId)}
-                      compact
-                      onResolve={(id, status, chosenOptionId, note) => {
-                        void resolveApproval(id, status, chosenOptionId, note);
-                      }}
-                      onOpenMatter={(rootId) => {
-                        openMatterInSidebar(rootId);
-                      }}
-                    />
-                    <div className="pp-chat-decision-more">
-                      {isLivePopupApproval(topApproval) && deferredApprovalIds.includes(topApproval.id) && (
-                        <button
-                          type="button"
-                          className="pp-text-link"
-                          onClick={() => reopenDeferredApprovalPopup(topApproval.id)}
-                        >
-                          打开审批弹窗
-                        </button>
-                      )}
-                      {pendingApprovals.length > 1 && (
-                        <button type="button" className="pp-text-link" onClick={() => setSection("inbox")}>
-                          还有 {pendingApprovals.length - 1} 项待处理，前往收件箱查看 →
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
 
               <ChatConversationStage
                 partner={stagePartner}
@@ -4313,6 +4363,18 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
+              {currentChannelApprovals.length > 0 && (
+                <div className="pp-chat-approval-dock-wrap">
+                  <ComposerApprovalDock
+                    approvals={currentChannelApprovals}
+                    agentsById={agentsById}
+                    focusedApprovalId={focusedApprovalId}
+                    onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
+                    onResolve={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
+                  />
+                </div>
+              )}
+
               <AgentComposer
                 composer={composerRef}
                 draft={activeDraft}
@@ -4416,9 +4478,7 @@ export function AgentWorkspaceWindow({
                         void loadBundle();
                         void loadMatterXray(rootId);
                       }}
-                      onResolveApproval={(id, status, chosenOptionId, note) => {
-                        void resolveApproval(id, status, chosenOptionId, note);
-                      }}
+                      onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
                       onInstructMatter={handleInstructMatter}
                       onStopTask={(id) => (
                         invoke("agent_task_stop", { taskId: id })
@@ -5298,29 +5358,6 @@ export function AgentWorkspaceWindow({
         onSave={handleSaveProject}
         onToggleArchived={handleToggleProjectArchived}
         onDelete={handleDeleteProject}
-      />
-
-      <ApprovalPopupModal
-        open={
-          livePopupApprovals.length > 0
-          && modal === null
-          && !pendingDeleteMatter
-          && !pendingExternalSend
-          && !editingOrg
-          && !projectModal
-          && !activeMicroToolId
-          && !playbookEditorDraft
-          && !pendingPlaybookRun
-        }
-        approvals={livePopupApprovals}
-        agentsById={agentsById}
-        onResolve={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
-        onDefer={(approvalId) => {
-          setDeferredApprovalIds((prev) => (prev.includes(approvalId) ? prev : [...prev, approvalId]));
-        }}
-        onOpenMatter={(rootId) => {
-          openMatterInSidebar(rootId);
-        }}
       />
 
       {pendingExternalSend && (

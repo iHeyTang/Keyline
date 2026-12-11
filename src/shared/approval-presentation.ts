@@ -1,0 +1,383 @@
+import type {
+  AgentProfile,
+  ApprovalActionKind,
+  ApprovalRequest,
+  Channel,
+  ConnectorPlatform,
+  DecisionOption,
+  ExternalChannelLink,
+  InboxItem,
+  MatterSummary,
+} from "../../packages/agent/protocol.ts";
+import { isExternalChannel, isTopicChannel } from "../panels/chat-channel-model.ts";
+import { formatExternalChannelBadge, type ExternalOriginScopeKind } from "./external-message-origin.ts";
+
+export const APPROVAL_ACTION_KIND_LABELS: Record<ApprovalActionKind, string> = {
+  destructive_command: "命令执行确认",
+  outside_cwd_write: "工作区外写入",
+  system_change: "权限与系统变更",
+  extension_write: "扩展配置写入",
+  schedule_write: "定时任务变更",
+  owner_escalation: "事项拍板",
+  tool_publish: "工具发布审批",
+  plan_approval: "方案确认",
+  budget_override: "预算超限确认",
+  external_send: "外部发送确认",
+  cross_channel_history: "跨频道历史读取",
+};
+
+export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = {
+  destructive_command: "命令",
+  outside_cwd_write: "写入",
+  system_change: "权限",
+  extension_write: "扩展",
+  schedule_write: "定时",
+  owner_escalation: "拍板",
+  tool_publish: "工具",
+  plan_approval: "方案",
+  budget_override: "预算",
+  external_send: "外发",
+  cross_channel_history: "历史",
+};
+
+export interface ApprovalDetailSummary {
+  engineLabel?: string;
+  command?: string;
+  cwd?: string;
+  paths: string[];
+  networkHost?: string;
+  toolName?: string;
+  toolInput?: string;
+  reason?: string;
+  requestedPlatform?: string;
+  query?: string;
+  extensionId?: string;
+  isConnectorExternalSend: boolean;
+  initialDraftText: string;
+}
+
+export function extractApprovalDetailSummary(approval: ApprovalRequest): ApprovalDetailSummary {
+  const d = (approval.detail && typeof approval.detail === "object" ? approval.detail : {}) as Record<string, unknown>;
+  const str = (key: string): string | undefined => {
+    const val = d[key];
+    return typeof val === "string" && val.trim() ? val.trim() : undefined;
+  };
+  const paths: string[] = [];
+  if (Array.isArray(d.paths)) {
+    for (const p of d.paths) {
+      if (typeof p === "string" && p.trim() && !paths.includes(p.trim())) {
+        paths.push(p.trim());
+      }
+    }
+  }
+  const grantRoot = str("grantRoot");
+  if (grantRoot && !paths.includes(grantRoot)) paths.push(grantRoot);
+  const engineLabel = str("engine") ?? str("runtimeName");
+  const command = str("command");
+  const cwd = str("cwd");
+  const networkHost = str("networkHost");
+  const toolName = str("toolName");
+  const toolInput = str("toolInput");
+  const reason = str("reason");
+  const requestedPlatform = str("requestedPlatform");
+  const query = str("query");
+  const extensionId = str("extensionId");
+  const isConnectorExternalSend = approval.actionKind === "external_send"
+    && Boolean(str("endpointId"))
+    && Boolean(str("externalChatId"));
+  const initialDraftText = isConnectorExternalSend ? (str("text") ?? "") : "";
+
+  return {
+    ...(engineLabel ? { engineLabel } : {}),
+    ...(command ? { command } : {}),
+    ...(cwd ? { cwd } : {}),
+    paths,
+    ...(networkHost ? { networkHost } : {}),
+    ...(toolName ? { toolName } : {}),
+    ...(toolInput ? { toolInput } : {}),
+    ...(reason ? { reason } : {}),
+    ...(requestedPlatform ? { requestedPlatform } : {}),
+    ...(query ? { query } : {}),
+    ...(extensionId ? { extensionId } : {}),
+    isConnectorExternalSend,
+    initialDraftText,
+  };
+}
+
+export function isRejectApprovalOption(opt: Pick<DecisionOption, "id" | "tone">): boolean {
+  return opt.id === "cancel" || opt.id === "reject" || opt.id === "decline" || opt.tone === "destructive";
+}
+
+export function resolveApprovalOptions(
+  approval: ApprovalRequest,
+  fallbackAcceptLabel = "允许本次",
+  fallbackRejectLabel = "拒绝",
+): DecisionOption[] {
+  const meta = extractApprovalDetailSummary(approval);
+  const baseOptions: DecisionOption[] = approval.options?.length
+    ? approval.options
+    : [
+        { id: "accept", label: fallbackAcceptLabel, tone: "primary" },
+        { id: "decline", label: fallbackRejectLabel, tone: "destructive" },
+      ];
+  const withAutoSend: DecisionOption[] = meta.isConnectorExternalSend && !baseOptions.some((o) => o.id === "approve_and_auto_send")
+    ? [
+        ...baseOptions.filter((o) => !isRejectApprovalOption(o)),
+        {
+          id: "approve_and_auto_send",
+          label: "批准并以后自动发送",
+          description: "发送本次回复，并将该连接改为自动发送（后续不再审批）",
+          tone: "default",
+        },
+        ...baseOptions.filter((o) => isRejectApprovalOption(o)),
+      ]
+    : baseOptions;
+
+  // Destructive left, secondary middle, primary confirm right (macOS dialog convention).
+  return [
+    ...withAutoSend.filter((o) => isRejectApprovalOption(o)),
+    ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone !== "primary"),
+    ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone === "primary"),
+  ];
+}
+
+function unwrapShellCommand(command: string): string {
+  const trimmed = command.trim();
+  const shellMatch = trimmed.match(/^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-[a-zA-Z]*c\s+([\s\S]+)$/);
+  if (!shellMatch) return trimmed;
+  let inner = shellMatch[1]!.trim();
+  if (
+    (inner.startsWith("\"") && inner.endsWith("\""))
+    || (inner.startsWith("'") && inner.endsWith("'"))
+  ) {
+    inner = inner.slice(1, -1).trim();
+  }
+  return inner || trimmed;
+}
+
+function truncateCompact(text: string, maxChars: number): string {
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxChars) return singleLine;
+  return `${singleLine.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function basenameOfPath(rawPath: string): string {
+  const normalized = rawPath.replace(/[\\/]+$/, "");
+  const parts = normalized.split(/[\\/]/);
+  return parts[parts.length - 1] || rawPath;
+}
+
+export function formatApprovalTabLabel(approval: ApprovalRequest): {
+  kindLabel: string;
+  shortKind: string;
+  snippet: string;
+  tabLabel: string;
+  tooltip: string;
+} {
+  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? "操作审批";
+  const shortKind = APPROVAL_ACTION_SHORT_LABELS[approval.actionKind] ?? "审批";
+  const meta = extractApprovalDetailSummary(approval);
+
+  let rawSnippet = "";
+  if (approval.actionKind === "destructive_command" && meta.command) {
+    rawSnippet = unwrapShellCommand(meta.command);
+  } else if (approval.actionKind === "outside_cwd_write" && meta.paths.length > 0) {
+    rawSnippet = basenameOfPath(meta.paths[0]!);
+    if (meta.paths.length > 1) rawSnippet = `${rawSnippet} 等${meta.paths.length}项`;
+  } else if (meta.networkHost) {
+    rawSnippet = meta.networkHost;
+  } else if (meta.toolName && !meta.command) {
+    rawSnippet = meta.toolName;
+  } else {
+    rawSnippet = approval.title
+      .replace(/^允许\s+\S+\s+(?:执行命令|写入文件|访问网络|执行操作)[：:]\s*/i, "")
+      .replace(/^(?:命令执行确认|工作区外写入|外部发送确认|权限与系统变更)[：:]\s*/i, "")
+      .trim();
+  }
+
+  const snippet = truncateCompact(rawSnippet || approval.title || kindLabel, 22);
+  const tabLabel = snippet ? `${shortKind} · ${snippet}` : kindLabel;
+  const tooltip = [kindLabel, approval.title].filter(Boolean).join(" — ");
+  return { kindLabel, shortKind, snippet, tabLabel, tooltip };
+}
+
+/**
+ * Pending approvals belonging strictly to a direct/external/topic chat conversation.
+ * Excludes task-bound approvals (`rootTaskId`), whose native home is that task's thread.
+ */
+export function selectChannelPendingApprovals(
+  approvals: readonly ApprovalRequest[],
+  channelId?: string | null,
+): ApprovalRequest[] {
+  if (!channelId) return [];
+  return approvals
+    .filter((ap) => ap.status === "pending" && ap.channelId === channelId && !ap.rootTaskId)
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/**
+ * Pending approvals belonging strictly to a specific Matter/Task thread.
+ */
+export function selectMatterPendingApprovals(
+  approvals: readonly ApprovalRequest[],
+  matterId?: string | null,
+): ApprovalRequest[] {
+  if (!matterId) return [];
+  return approvals
+    .filter((ap) => ap.status === "pending" && (ap.rootTaskId === matterId || ap.taskId === matterId))
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/**
+ * Count chat-level pending approvals grouped by channelId so partner/channel rows
+ * in the sidebar can surface an unobtrusive waiting indicator.
+ */
+export function countPendingChatApprovalsByChannel(
+  approvals: readonly ApprovalRequest[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const ap of approvals) {
+    if (ap.status !== "pending" || ap.rootTaskId || !ap.channelId) continue;
+    counts.set(ap.channelId, (counts.get(ap.channelId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export type InboxSourceKind = "task" | "external_chat" | "topic_chat" | "partner_chat";
+
+export type InboxSourceTarget =
+  | {
+      type: "task";
+      rootTaskId: string;
+      approvalId?: string;
+      documentId?: string;
+    }
+  | {
+      type: "channel";
+      channelId?: string;
+      agentId?: string;
+      approvalId?: string;
+      documentId?: string;
+    };
+
+export interface InboxSourceMeta {
+  kind: InboxSourceKind;
+  typeLabel: string;
+  name: string;
+  fullLabel: string;
+  actionLabel: string;
+  platformKey?: ConnectorPlatform | "external";
+  scopeKind?: ExternalOriginScopeKind;
+  target: InboxSourceTarget | null;
+}
+
+export function resolveInboxItemSource(
+  item: Pick<InboxItem, "kind" | "channelId" | "rootTaskId" | "agentId" | "approval" | "document" | "matter">,
+  ctx: {
+    channelsById: ReadonlyMap<string, Channel>;
+    externalChannelLinksById: ReadonlyMap<string, ExternalChannelLink>;
+    mattersById: ReadonlyMap<string, MatterSummary>;
+    agentsById: ReadonlyMap<string, AgentProfile>;
+  },
+): InboxSourceMeta {
+  const approvalId = item.approval?.id;
+  const documentId = item.document?.id;
+  const rootTaskId = item.rootTaskId ?? item.approval?.rootTaskId ?? item.document?.rootTaskId ?? item.matter?.task.id;
+
+  if (rootTaskId) {
+    const matter = ctx.mattersById.get(rootTaskId) ?? item.matter;
+    const name = matter?.task.title?.trim() || "关联任务";
+    return {
+      kind: "task",
+      typeLabel: "任务",
+      name,
+      fullLabel: `任务 · ${name}`,
+      actionLabel: "前往任务",
+      target: {
+        type: "task",
+        rootTaskId,
+        ...(approvalId ? { approvalId } : {}),
+        ...(documentId ? { documentId } : {}),
+      },
+    };
+  }
+
+  const channelId = item.channelId ?? item.approval?.channelId ?? item.document?.channelId;
+  const channel = channelId ? ctx.channelsById.get(channelId) : undefined;
+  const actorAgentId = item.agentId ?? item.approval?.agentId ?? item.document?.authorAgentId ?? channel?.primaryAgentId;
+  const agent = actorAgentId ? ctx.agentsById.get(actorAgentId) : undefined;
+
+  if (channel && isExternalChannel(channel)) {
+    const ext = formatExternalChannelBadge(channel, ctx.externalChannelLinksById.get(channel.id));
+    const name = ext.cleanTitle || agent?.name || "外部会话";
+    const fullLabel = name === ext.channelScopeLabel ? ext.channelScopeLabel : `${ext.channelScopeLabel} · ${name}`;
+    return {
+      kind: "external_chat",
+      typeLabel: ext.channelScopeLabel,
+      name,
+      fullLabel,
+      actionLabel: "前往对话",
+      platformKey: ext.platformKey,
+      scopeKind: ext.scopeKind,
+      target: {
+        type: "channel",
+        channelId: channel.id,
+        ...(actorAgentId ? { agentId: actorAgentId } : {}),
+        ...(approvalId ? { approvalId } : {}),
+        ...(documentId ? { documentId } : {}),
+      },
+    };
+  }
+
+  if (channel && isTopicChannel(channel)) {
+    const name = channel.title?.trim() || (agent ? `与 ${agent.name}` : "独立对话");
+    return {
+      kind: "topic_chat",
+      typeLabel: "独立对话",
+      name,
+      fullLabel: `独立对话 · ${name}`,
+      actionLabel: "前往对话",
+      target: {
+        type: "channel",
+        channelId: channel.id,
+        ...(actorAgentId ? { agentId: actorAgentId } : {}),
+        ...(approvalId ? { approvalId } : {}),
+        ...(documentId ? { documentId } : {}),
+      },
+    };
+  }
+
+  if (channel || agent) {
+    const name = agent?.name || channel?.title?.trim() || "伙伴对话";
+    return {
+      kind: "partner_chat",
+      typeLabel: "伙伴对话",
+      name,
+      fullLabel: `伙伴对话 · ${name}`,
+      actionLabel: "前往对话",
+      target: {
+        type: "channel",
+        ...(channel ? { channelId: channel.id } : (channelId ? { channelId } : {})),
+        ...(actorAgentId ? { agentId: actorAgentId } : {}),
+        ...(approvalId ? { approvalId } : {}),
+        ...(documentId ? { documentId } : {}),
+      },
+    };
+  }
+
+  return {
+    kind: "partner_chat",
+    typeLabel: "对话",
+    name: "伙伴对话",
+    fullLabel: "伙伴对话",
+    actionLabel: "前往对话",
+    target: channelId
+      ? {
+          type: "channel",
+          channelId,
+          ...(approvalId ? { approvalId } : {}),
+          ...(documentId ? { documentId } : {}),
+        }
+      : null,
+  };
+}

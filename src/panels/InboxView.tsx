@@ -1,13 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
-  AgentProfile, Artifact, InboxItem, InboxItemKind, MatterDocument, MatterXray,
+  AgentProfile, Artifact, Channel, ExternalChannelLink, InboxItem, InboxItemKind, MatterDocument, MatterSummary, MatterXray,
 } from "../../packages/agent/protocol.ts";
 import { extractReadableSummary, stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
+import {
+  resolveInboxItemSource,
+  type InboxSourceKind,
+  type InboxSourceMeta,
+} from "../shared/approval-presentation";
 import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { ApprovalDetailBlock } from "./ComposerApprovalDock";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
@@ -16,6 +22,30 @@ import { DecisionCard } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { CopyActionIcon } from "./RunExecutionTrace";
+
+function InboxSourceIcon({ kind }: { kind: InboxSourceKind }) {
+  if (kind === "task") {
+    return (
+      <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" />
+        <path d="m5.6 8.2 1.7 1.7 3.2-3.5" />
+      </svg>
+    );
+  }
+  if (kind === "external_chat") {
+    return (
+      <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.7" />
+        <path d="M2.6 8h10.8M8 2.3c1.6 1.5 2.4 3.5 2.4 5.7S9.6 12.2 8 13.7C6.4 12.2 5.6 10.2 5.6 8S6.4 3.8 8 2.3Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 4.5A2.5 2.5 0 0 1 5.5 2h5A2.5 2.5 0 0 1 13 4.5v4A2.5 2.5 0 0 1 10.5 11H7.2L4.2 13.5V11A2.3 2.3 0 0 1 3 9V4.5Z" />
+    </svg>
+  );
+}
 
 type InboxFilter = "pending" | "history";
 
@@ -77,16 +107,24 @@ function summarizePendingKinds(items: InboxItem[]): string {
 export function InboxView({
   pendingItems,
   agents,
+  channels = [],
+  externalChannelLinks = [],
+  matters = [],
   onRefresh,
   onResolveApproval,
   onOpenMatter,
+  onOpenChannel,
   onOpenLink,
 }: {
   pendingItems: InboxItem[];
   agents: AgentProfile[];
+  channels?: Channel[];
+  externalChannelLinks?: ExternalChannelLink[];
+  matters?: MatterSummary[];
   onRefresh: () => Promise<void> | void;
   onResolveApproval: (approvalId: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => Promise<void> | void;
-  onOpenMatter: (rootTaskId: string) => void;
+  onOpenMatter: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string }) => void;
+  onOpenChannel: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onOpenLink: (url: string) => void;
 }) {
   const [filter, setFilter] = useState<InboxFilter>("pending");
@@ -122,6 +160,28 @@ export function InboxView({
     () => new Map(agents.map((a) => [a.id, a])),
     [agents],
   );
+  const channelsById = useMemo(
+    () => new Map(channels.map((c) => [c.id, c])),
+    [channels],
+  );
+  const externalChannelLinksById = useMemo(
+    () => new Map(externalChannelLinks.map((link) => [link.channelId, link])),
+    [externalChannelLinks],
+  );
+  const mattersById = useMemo(
+    () => new Map(matters.map((m) => [m.task.id, m])),
+    [matters],
+  );
+
+  const resolveSource = useCallback(
+    (item: InboxItem): InboxSourceMeta => resolveInboxItemSource(item, {
+      channelsById,
+      externalChannelLinksById,
+      mattersById,
+      agentsById,
+    }),
+    [agentsById, channelsById, externalChannelLinksById, mattersById],
+  );
 
   useEffect(() => {
     if (filter !== "history") {
@@ -152,17 +212,23 @@ export function InboxView({
     if (!q) return tabItems;
     return tabItems.filter((item) => {
       const agentName = item.agentId ? (agentsById.get(item.agentId)?.name ?? "") : "";
+      const source = resolveSource(item);
       return (
         item.title.toLowerCase().includes(q)
         || item.summary.toLowerCase().includes(q)
         || agentName.toLowerCase().includes(q)
+        || source.fullLabel.toLowerCase().includes(q)
       );
     });
-  }, [tabItems, searchQuery, agentsById]);
+  }, [tabItems, searchQuery, agentsById, resolveSource]);
 
   const selected = useMemo(
     () => filteredItems.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null,
     [filteredItems, selectedId],
+  );
+  const selectedSource = useMemo(
+    () => (selected ? resolveSource(selected) : null),
+    [selected, resolveSource],
   );
 
   const unreadDeliveries = useMemo(
@@ -264,6 +330,22 @@ export function InboxView({
       }).then(() => onRefresh()).catch(() => {});
     }
     onOpenMatter(matterTaskId);
+  };
+
+  const handleJumpToSource = (item: InboxItem, source: InboxSourceMeta) => {
+    if (!source.target) return;
+    if (source.target.type === "task") {
+      if (item.status === "pending" && item.kind === "matter_completed") {
+        handleOpenCompletedMatter(item, source.target.rootTaskId);
+      } else {
+        onOpenMatter(source.target.rootTaskId, {
+          approvalId: source.target.approvalId,
+          documentId: source.target.documentId,
+        });
+      }
+      return;
+    }
+    onOpenChannel(source.target);
   };
 
   const pendingBreakdown = useMemo(() => summarizePendingKinds(pendingItems), [pendingItems]);
@@ -387,6 +469,10 @@ export function InboxView({
                 const isSelected = selected?.id === item.id;
                 const meta = KIND_META[item.kind];
                 const agent = item.agentId ? agentsById.get(item.agentId) : undefined;
+                const source = resolveSource(item);
+                const sourceShortLabel = source.kind === "partner_chat" && agent && source.name === agent.name
+                  ? source.typeLabel
+                  : source.fullLabel;
                 const isResolved = item.status === "resolved";
                 const badgeLabel = isResolved ? meta.resolvedLabel : meta.pendingLabel;
                 const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
@@ -411,12 +497,22 @@ export function InboxView({
                     {cleanSummary && (
                       <div className="pp-inbox-row-excerpt">{cleanSummary}</div>
                     )}
-                    {agent && (
-                      <div className="pp-inbox-row-agent">
-                        <PartnerAvatar agent={agent} size="xs" fallbackLabel={agent.name.slice(0, 1)} />
-                        <span>{agent.name}</span>
-                      </div>
-                    )}
+                    <div className="pp-inbox-row-foot">
+                      {agent && (
+                        <span className="pp-inbox-row-agent">
+                          <PartnerAvatar agent={agent} size="xs" fallbackLabel={agent.name.slice(0, 1)} />
+                          <span>{agent.name}</span>
+                        </span>
+                      )}
+                      <span
+                        className="pp-inbox-row-source"
+                        data-kind={source.kind}
+                        title={`来源：${source.fullLabel}`}
+                      >
+                        <InboxSourceIcon kind={source.kind} />
+                        <span>{sourceShortLabel}</span>
+                      </span>
+                    </div>
                   </button>
                 );
               })}
@@ -450,23 +546,59 @@ export function InboxView({
                 </p>
               </div>
             </div>
-          ) : selected.kind === "plan_review" && selected.document ? (
-            <div className="pp-inbox-doc-embed">
-              <DocumentSidebar
-                documents={[selected.document]}
-                activeDocId={selected.document.id}
-                agentsById={agentsById}
-                defaultChannelId={selected.channelId}
-                defaultRootTaskId={selected.rootTaskId}
-                embedded
-                onSelectDoc={() => {}}
-                onDocumentChanged={async (_doc: MatterDocument) => {
-                  await onRefresh();
-                }}
-                onOpenLink={onOpenLink}
-              />
-            </div>
-          ) : selected.kind === "decision" && selected.approval ? (() => {
+          ) : selected.kind === "plan_review" && selected.document ? (() => {
+            const planAgent = selected.agentId ? agentsById.get(selected.agentId) : undefined;
+            const isPendingPlan = selected.status === "pending";
+            return (
+              <div className="pp-inbox-doc-embed">
+                {selectedSource && (
+                  <div className="pp-inbox-source-bar">
+                    <div className="pp-inbox-source-bar-left">
+                      <span
+                        className="pp-inbox-kind-pill"
+                        data-tone={isPendingPlan ? "busy" : "muted"}
+                      >
+                        {isPendingPlan ? "待审方案" : "已审阅"}
+                      </span>
+                      {planAgent && (
+                        <span className="pp-inbox-meta-actor">
+                          <PartnerAvatar agent={planAgent} size="xs" fallbackLabel={planAgent.name.slice(0, 1)} />
+                          <span>{planAgent.name}</span>
+                        </span>
+                      )}
+                      <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                        <InboxSourceIcon kind={selectedSource.kind} />
+                        <span>来源：{selectedSource.fullLabel}</span>
+                      </span>
+                    </div>
+                    {selectedSource.target && (
+                      <Button
+                        type="button"
+                        variant="glass"
+                        size="small"
+                        onClick={() => handleJumpToSource(selected, selectedSource)}
+                      >
+                        {selectedSource.actionLabel} →
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <DocumentSidebar
+                  documents={[selected.document]}
+                  activeDocId={selected.document.id}
+                  agentsById={agentsById}
+                  defaultChannelId={selected.channelId}
+                  defaultRootTaskId={selected.rootTaskId}
+                  embedded
+                  onSelectDoc={() => {}}
+                  onDocumentChanged={async (_doc: MatterDocument) => {
+                    await onRefresh();
+                  }}
+                  onOpenLink={onOpenLink}
+                />
+              </div>
+            );
+          })() : selected.kind === "decision" && selected.approval ? (() => {
             const approval = selected.approval;
             const agent = agentsById.get(approval.agentId);
             const isPending = approval.status === "pending";
@@ -482,10 +614,28 @@ export function InboxView({
                         >
                           {isPending ? "待拍板" : approval.status === "approved" ? "已批准" : "已驳回"}
                         </span>
+                        {selectedSource && (
+                          <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                            <InboxSourceIcon kind={selectedSource.kind} />
+                            <span>来源：{selectedSource.fullLabel}</span>
+                          </span>
+                        )}
                         {!isPending && (
                           <span className="pp-inbox-doc-stamp">
                             {formatClockStamp(approval.resolvedAt ?? selected.updatedAt)}
                           </span>
+                        )}
+                        {selectedSource?.target && (
+                          <div className="pp-inbox-eyebrow-actions">
+                            <Button
+                              type="button"
+                              variant="glass"
+                              size="small"
+                              onClick={() => handleJumpToSource(selected, selectedSource)}
+                            >
+                              {selectedSource.actionLabel} →
+                            </Button>
+                          </div>
                         )}
                       </div>
                       {!isPending && (
@@ -507,16 +657,14 @@ export function InboxView({
                       <DecisionCard
                         approval={approval}
                         agent={agent}
-                        onResolve={(id, status, chosenOptionId, note) => {
-                          void onResolveApproval(id, status, chosenOptionId, note);
-                        }}
-                        onOpenMatter={onOpenMatter}
+                        onResolve={(id, status, chosenOptionId, note) => onResolveApproval(id, status, chosenOptionId, note)}
                       />
                     ) : (
                       <div className="pp-inbox-resolved-body">
                         {approval.summary && (
                           <p className="pp-decision-summary">{stripAgentDirectives(approval.summary)}</p>
                         )}
+                        <ApprovalDetailBlock approval={approval} />
                         {approval.chosenOptionId && (() => {
                           const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
                           const fallbackLabel = approval.chosenOptionId === "approve_and_auto_send"
@@ -549,17 +697,17 @@ export function InboxView({
                   </div>
                 </div>
 
-                {!isPending && approval.rootTaskId && (
+                {!isPending && selectedSource?.target && (
                   <footer className="pp-inbox-action-bar">
                     <div className="pp-inbox-action-inner">
-                      <span className="pp-inbox-action-meta">已完成决策</span>
+                      <span className="pp-inbox-action-meta">已完成决策 · 来源：{selectedSource.fullLabel}</span>
                       <div className="pp-inbox-action-btns">
                         <button
                           type="button"
                           className="pp-btn-primary"
-                          onClick={() => onOpenMatter(approval.rootTaskId!)}
+                          onClick={() => handleJumpToSource(selected, selectedSource)}
                         >
-                          查看所属任务 →
+                          {selectedSource.actionLabel} →
                         </button>
                       </div>
                     </div>
@@ -592,22 +740,38 @@ export function InboxView({
                         >
                           {isPending ? "待验收" : "已验收"}
                         </span>
-                        <Tooltip
-                          content={copiedId === selected.id ? "已复制" : "复制汇报正文"}
-                          placement="down"
-                          renderAnchor={(props) => (
-                            <button
-                              {...props}
-                              type="button"
-                              className="pp-msg-action-btn pp-msg-icon-btn pp-inbox-copy-btn"
-                              data-copied={copiedId === selected.id || undefined}
-                              aria-label={copiedId === selected.id ? "已复制" : "复制汇报正文"}
-                              onClick={() => { void handleCopyReport(selected.id, reportMarkdown); }}
-                            >
-                              <CopyActionIcon copied={copiedId === selected.id} />
-                            </button>
-                          )}
-                        />
+                        {selectedSource && (
+                          <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                            <InboxSourceIcon kind={selectedSource.kind} />
+                            <span>来源：{selectedSource.fullLabel}</span>
+                          </span>
+                        )}
+                        <div className="pp-inbox-eyebrow-actions">
+                          <Tooltip
+                            content={copiedId === selected.id ? "已复制" : "复制汇报正文"}
+                            placement="down"
+                            renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                type="button"
+                                className="pp-msg-action-btn pp-msg-icon-btn"
+                                data-copied={copiedId === selected.id || undefined}
+                                aria-label={copiedId === selected.id ? "已复制" : "复制汇报正文"}
+                                onClick={() => { void handleCopyReport(selected.id, reportMarkdown); }}
+                              >
+                                <CopyActionIcon copied={copiedId === selected.id} />
+                              </button>
+                            )}
+                          />
+                          <Button
+                            type="button"
+                            variant="glass"
+                            size="small"
+                            onClick={() => handleOpenCompletedMatter(selected, matter.task.id)}
+                          >
+                            前往任务 →
+                          </Button>
+                        </div>
                       </div>
 
                       <h2 className="pp-inbox-doc-title">{matter.task.title}</h2>
@@ -708,22 +872,42 @@ export function InboxView({
               <div className="pp-inbox-scroll">
                 <div className="pp-inbox-article">
                   <header className="pp-inbox-doc-header">
+                    {selectedSource && (
+                      <div className="pp-inbox-doc-eyebrow">
+                        <span className="pp-inbox-source-chip" data-kind={selectedSource.kind} title={`来源：${selectedSource.fullLabel}`}>
+                          <InboxSourceIcon kind={selectedSource.kind} />
+                          <span>来源：{selectedSource.fullLabel}</span>
+                        </span>
+                        {selectedSource.target && (
+                          <div className="pp-inbox-eyebrow-actions">
+                            <Button
+                              type="button"
+                              variant="glass"
+                              size="small"
+                              onClick={() => handleJumpToSource(selected, selectedSource)}
+                            >
+                              {selectedSource.actionLabel} →
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <h2 className="pp-inbox-doc-title">{selected.title}</h2>
                   </header>
                   <p className="pp-decision-summary">{stripAgentDirectives(selected.summary)}</p>
                 </div>
               </div>
-              {selected.rootTaskId && (
+              {selectedSource?.target && (
                 <footer className="pp-inbox-action-bar">
                   <div className="pp-inbox-action-inner">
-                    <span className="pp-inbox-action-meta" />
+                    <span className="pp-inbox-action-meta">来源：{selectedSource.fullLabel}</span>
                     <div className="pp-inbox-action-btns">
                       <button
                         type="button"
                         className="pp-btn-primary"
-                        onClick={() => onOpenMatter(selected.rootTaskId!)}
+                        onClick={() => handleJumpToSource(selected, selectedSource)}
                       >
-                        查看所属任务 →
+                        {selectedSource.actionLabel} →
                       </button>
                     </div>
                   </div>

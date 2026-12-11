@@ -20,6 +20,13 @@ import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./De
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
+import { ApprovalDetailBlock } from "./ComposerApprovalDock";
+import {
+  APPROVAL_ACTION_KIND_LABELS,
+  extractApprovalDetailSummary,
+  isRejectApprovalOption,
+  resolveApprovalOptions,
+} from "../shared/approval-presentation";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
@@ -197,90 +204,46 @@ export function DecisionCard({
   approval: ApprovalRequest;
   agent?: AgentProfile;
   compact?: boolean;
-  onResolve: (approvalId: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
+  onResolve: (approvalId: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => Promise<void> | void;
   onOpenMatter?: (rootTaskId: string) => void;
 }) {
   const [note, setNote] = useState("");
-  const isExternalSend = approval.actionKind === "external_send"
-    && typeof approval.detail?.endpointId === "string"
-    && Boolean(approval.detail.endpointId.trim())
-    && typeof approval.detail?.externalChatId === "string"
-    && Boolean(approval.detail.externalChatId.trim());
-  const initialDraftText = isExternalSend && typeof approval.detail?.text === "string"
-    ? approval.detail.text.trim()
-    : "";
+  const [busy, setBusy] = useState(false);
+  const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval]);
   const [editingDraft, setEditingDraft] = useState(false);
-  const [draftText, setDraftText] = useState(initialDraftText);
+  const [draftText, setDraftText] = useState(meta.initialDraftText);
 
   useEffect(() => {
-    setDraftText(initialDraftText);
+    setDraftText(meta.initialDraftText);
     setEditingDraft(false);
     setNote("");
-  }, [approval.id, initialDraftText]);
+    setBusy(false);
+  }, [approval.id, meta.initialDraftText]);
 
-  const baseOptions: DecisionOption[] = approval.options?.length
-    ? approval.options
-    : [
-        { id: "approve", label: "批准执行", tone: "primary" },
-        { id: "reject", label: "驳回", tone: "destructive" },
-      ];
-  const options: DecisionOption[] = isExternalSend && !baseOptions.some((opt) => opt.id === "approve_and_auto_send")
-    ? [
-        ...baseOptions.filter((opt) => opt.tone !== "destructive" && opt.id !== "reject" && opt.id !== "decline"),
-        {
-          id: "approve_and_auto_send",
-          label: "批准并以后自动发送",
-          description: "发送本次回复，并将该连接改为自动发送（后续不再审批）",
-          tone: "default",
-        },
-        ...baseOptions.filter((opt) => opt.tone === "destructive" || opt.id === "reject" || opt.id === "decline"),
-      ]
-    : baseOptions;
-  const externalDraftText = isExternalSend && !compact && initialDraftText ? initialDraftText : undefined;
+  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? "操作审批";
+  const options = useMemo(
+    () => resolveApprovalOptions(approval, "批准执行", "驳回"),
+    [approval],
+  );
+  const externalDraftText = meta.isConnectorExternalSend && !compact && meta.initialDraftText
+    ? meta.initialDraftText
+    : undefined;
   const summaryText = externalDraftText ?? approval.summary;
 
-  const detailMetaLines: string[] = [];
-  if (approval.detail && typeof approval.detail === "object") {
-    const d = approval.detail as Record<string, unknown>;
-    const engineName = typeof d.engine === "string" && d.engine.trim()
-      ? d.engine.trim()
-      : (typeof d.runtimeName === "string" && d.runtimeName.trim() ? d.runtimeName.trim() : "");
-    if (engineName && !compact) detailMetaLines.push(`引擎：${engineName}`);
-    if (typeof d.command === "string" && d.command.trim()) {
-      const cmd = d.command.trim();
-      detailMetaLines.push(`命令：${compact && cmd.length > 140 ? `${cmd.slice(0, 139)}…` : cmd}`);
-    }
-    if (typeof d.networkHost === "string" && d.networkHost.trim()) {
-      detailMetaLines.push(`主机：${d.networkHost.trim()}`);
-    }
-    if (typeof d.cwd === "string" && d.cwd.trim() && (!compact || !d.command)) {
-      detailMetaLines.push(`目录：${d.cwd.trim()}`);
-    }
-    if (Array.isArray(d.paths) && d.paths.length > 0) {
-      const pList = d.paths.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
-      if (pList.length > 0) {
-        detailMetaLines.push(`路径：${pList.slice(0, compact ? 2 : 5).join(", ")}${pList.length > (compact ? 2 : 5) ? ` 等 ${pList.length} 项` : ""}`);
-      }
-    }
-    if (approval.actionKind === "cross_channel_history") {
-      if (typeof d.requestedPlatform === "string") detailMetaLines.push(`目标渠道：${d.requestedPlatform}`);
-      if (typeof d.query === "string" && d.query.trim()) detailMetaLines.push(`检索词：${d.query.trim()}`);
-    } else if (approval.actionKind === "extension_write") {
-      if (typeof d.extensionId === "string") detailMetaLines.push(`扩展：${d.extensionId}`);
-    }
-    if (!compact && typeof d.toolName === "string" && d.toolName.trim() && !d.command) {
-      detailMetaLines.push(`工具：${d.toolName.trim()}`);
-    }
-  }
-
-  const triggerOption = (opt: DecisionOption) => {
-    const isReject = opt.id === "cancel" || opt.id === "reject" || opt.id === "decline" || opt.tone === "destructive";
-    const resolvedNote = isExternalSend
-      ? (editingDraft && draftText.trim() && draftText.trim() !== initialDraftText ? draftText.trim() : undefined)
+  const triggerOption = async (opt: DecisionOption) => {
+    if (busy) return;
+    setBusy(true);
+    const isReject = isRejectApprovalOption(opt);
+    const resolvedNote = meta.isConnectorExternalSend
+      ? (editingDraft && draftText.trim() && draftText.trim() !== meta.initialDraftText ? draftText.trim() : undefined)
       : (note.trim() || undefined);
-    onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote);
-    setNote("");
-    setEditingDraft(false);
+    try {
+      await onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote);
+      setNote("");
+      setEditingDraft(false);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -291,6 +254,10 @@ export function DecisionCard({
           <span className="pp-decision-title">{approval.title}</span>
         </div>
         <div className="pp-decision-meta">
+          <span className="pp-approval-pill is-warn">{kindLabel}</span>
+          {meta.engineLabel && !compact && (
+            <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
+          )}
           <span className="pp-mono">{agent ? agent.name : approval.agentId}</span>
           <span>·</span>
           <span className="pp-mono">{formatShortTime(approval.createdAt)}</span>
@@ -302,13 +269,14 @@ export function DecisionCard({
         </div>
       </div>
 
-      {isExternalSend && !compact ? (
+      {meta.isConnectorExternalSend && !compact ? (
         <div className="pp-decision-draft-box">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
             <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>即将发送的外部正文</span>
             <button
               type="button"
               className="pp-text-link"
+              disabled={busy}
               onClick={() => setEditingDraft((v) => !v)}
             >
               {editingDraft ? "完成编辑" : "编辑发送正文"}
@@ -319,6 +287,7 @@ export function DecisionCard({
               className="keyline-input pp-decision-note-input"
               rows={4}
               value={draftText}
+              disabled={busy}
               onChange={(e) => setDraftText(e.target.value)}
               style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
             />
@@ -330,11 +299,7 @@ export function DecisionCard({
         summaryText && <p className="pp-decision-summary">{summaryText}</p>
       )}
 
-      {detailMetaLines.length > 0 && (
-        <div className="pp-mono" style={{ fontSize: 11.5, color: "var(--muted)", padding: "6px 8px", borderRadius: 8, background: "var(--surface-soft, rgba(127,127,127,0.08))", display: "flex", flexDirection: "column", gap: 2 }}>
-          {detailMetaLines.map((line, idx) => <span key={idx}>{line}</span>)}
-        </div>
-      )}
+      <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} />
 
       {!compact && approval.attempted && approval.attempted.length > 0 && (
         <details className="pp-decision-attempted">
@@ -347,12 +312,13 @@ export function DecisionCard({
         </details>
       )}
 
-      {!compact && !isExternalSend && (
+      {!compact && !meta.isConnectorExternalSend && (
         <input
           type="text"
           className="pp-decision-note-input"
           value={note}
-          placeholder="可选：附一句补充要求…"
+          disabled={busy}
+          placeholder="可选：补充说明或拒绝理由（会反馈给伙伴）…"
           onChange={(e) => setNote(e.target.value)}
         />
       )}
@@ -364,18 +330,20 @@ export function DecisionCard({
               key={opt.id}
               type="button"
               className="pp-btn-primary"
+              disabled={busy}
               title={opt.description}
-              onClick={() => triggerOption(opt)}
+              onClick={() => { void triggerOption(opt); }}
             >
-              {opt.label}
+              {busy ? "提交中…" : opt.label}
             </button>
           ) : (
             <Button
               key={opt.id}
               variant="glass"
+              disabled={busy}
               data-destructive={opt.tone === "destructive" ? "" : undefined}
               title={opt.description}
-              onClick={() => triggerOption(opt)}
+              onClick={() => { void triggerOption(opt); }}
             >
               {opt.label}
             </Button>
@@ -730,8 +698,9 @@ export function TasksView({
   const visibleMatterIds = useMemo(() => new Set(agentScopedMatters.map((m) => m.task.id)), [agentScopedMatters]);
   const filteredApprovals = useMemo(() => {
     return approvals.filter((ap) => {
+      if (!ap.rootTaskId) return false;
       if (effectiveAgentFilter !== "all" && ap.agentId !== effectiveAgentFilter) return false;
-      if (effectiveProjectFilter !== "all" && ap.rootTaskId && !visibleMatterIds.has(ap.rootTaskId)) return false;
+      if (effectiveProjectFilter !== "all" && !visibleMatterIds.has(ap.rootTaskId)) return false;
       return true;
     });
   }, [approvals, effectiveAgentFilter, effectiveProjectFilter, visibleMatterIds]);
