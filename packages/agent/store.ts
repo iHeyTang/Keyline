@@ -14,7 +14,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
-  type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
+  type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
   type ThinkingStep, type ToolExecution,
@@ -1090,6 +1090,14 @@ export class AgentStore {
       }
     }
     const updated = this.background.setMatterProject(rootId, cleanProjectId);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
+  }
+
+  setMatterSafetyMode(taskOrRootId: string, mode: ExecutionSafetyMode | null): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const updated = this.background.setMatterSafetyMode(rootId, mode);
     if (!updated) throw new Error("找不到这项任务。");
     return this.buildMatterSummary(updated, true);
   }

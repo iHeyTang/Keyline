@@ -53,6 +53,7 @@ export function ExecutionSafetyModePicker({
   partnerName,
   partnerDefaultMode,
   sessionOverrideMode,
+  scopeLabel = "当前会话",
   provider,
   disabled = false,
   savingDefault = false,
@@ -63,6 +64,7 @@ export function ExecutionSafetyModePicker({
   partnerName?: string;
   partnerDefaultMode?: ExecutionSafetyMode;
   sessionOverrideMode?: ExecutionSafetyMode | null;
+  scopeLabel?: string;
   provider?: Pick<RuntimeProviderRecord, "preset" | "name" | "command"> | null;
   disabled?: boolean;
   savingDefault?: boolean;
@@ -114,7 +116,7 @@ export function ExecutionSafetyModePicker({
         aria-expanded={open}
         title={
           isOverridden
-            ? `审批方式：${currentMeta.shortLabel}（当前会话已覆盖 · 伙伴默认：${EXECUTION_SAFETY_MODE_META[defaultMode].shortLabel}）· ${engineHint}`
+            ? `审批方式：${currentMeta.shortLabel}（${scopeLabel}已覆盖 · 伙伴默认：${EXECUTION_SAFETY_MODE_META[defaultMode].shortLabel}）· ${engineHint}`
             : `审批方式：${currentMeta.shortLabel}（${engineHint}）`
         }
         onMouseDown={(event) => event.preventDefault()}
@@ -226,7 +228,7 @@ export function ExecutionSafetyModePicker({
               </>
             ) : (
               <span className="pp-safety-popover-note">
-                仅对当前会话生效；也可在伙伴配置中修改默认策略
+                默认继承伙伴策略，切换仅对{scopeLabel}生效
               </span>
             )}
           </div>

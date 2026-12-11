@@ -399,7 +399,6 @@ export class AgentEngine {
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
-  private readonly taskSafetyModeOverrides = new Map<string, ExecutionSafetyMode>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
@@ -1906,6 +1905,15 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
       }
+      case "matter_set_safety_mode": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const mode = args.executionSafetyMode === null || args.executionSafetyMode === undefined || args.executionSafetyMode === ""
+          ? null
+          : parseOptionalSafetyMode(args.executionSafetyMode) ?? null;
+        const updated = this.store.setMatterSafetyMode(taskId, mode);
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        return updated;
+      }
       case "matter_xray":
         return this.store.getMatterXray(validation(args.taskId, "事项标识", 64));
       case "matter_create": {
@@ -2000,6 +2008,7 @@ export class AgentEngine {
             bossSummary: explicitSummary ?? boundText(decision.reason, 180),
             ...(sourceRunId ? { sourceRunId } : {}),
             ...(reviewerAgentId ? { reviewerAgentId } : {}),
+            ...(requestedSafetyMode ? { executionSafetyMode: requestedSafetyMode } : {}),
           });
           this.store.workspace.sendMail({
             channelId,
@@ -2013,9 +2022,6 @@ export class AgentEngine {
             body: `${decision.reason}\n\n${text}`,
             metadata: { collaboratorIds, routingMethod: decision.method },
           });
-          if (requestedSafetyMode) {
-            this.taskSafetyModeOverrides.set(task.id, requestedSafetyMode);
-          }
           this.publish(this.snapshot(undefined, channelId));
           this.tickBackground();
           return this.store.getMatterXray(task.id).matter;
@@ -2068,13 +2074,11 @@ export class AgentEngine {
           throw new Error("请输入补充指示或添加附件。");
         }
         const matterTaskId = validation(args.taskId, "事项标识", 64);
-        if (args.executionSafetyMode === null) {
-          this.taskSafetyModeOverrides.delete(matterTaskId);
-        } else {
-          const overrideMode = parseOptionalSafetyMode(args.executionSafetyMode);
-          if (overrideMode) {
-            this.taskSafetyModeOverrides.set(matterTaskId, overrideMode);
-          }
+        if (args.executionSafetyMode !== undefined) {
+          const overrideMode = args.executionSafetyMode === null || args.executionSafetyMode === ""
+            ? null
+            : parseOptionalSafetyMode(args.executionSafetyMode) ?? null;
+          this.store.setMatterSafetyMode(matterTaskId, overrideMode);
         }
         return this.orchestrator.instructMatter(
           matterTaskId,
@@ -2096,7 +2100,6 @@ export class AgentEngine {
           }
         }
         this.orchestrator.cancelPendingApprovalsForMatter(id);
-        this.taskSafetyModeOverrides.delete(id);
         const result = this.store.deleteBackgroundTask(id);
         if (result.deleted) {
           this.publish(this.snapshot(undefined, result.channelId));
@@ -2968,8 +2971,10 @@ export class AgentEngine {
       }
 
       try {
-        const overrideSafetyMode = this.taskSafetyModeOverrides.get(task.id)
-          ?? (task.rootTaskId ? this.taskSafetyModeOverrides.get(task.rootTaskId) : undefined);
+        const overrideSafetyMode = task.executionSafetyMode
+          ?? (task.rootTaskId && task.rootTaskId !== task.id
+            ? this.store.background.findTask(task.rootTaskId)?.executionSafetyMode
+            : undefined);
         this.startExternalRun({
           requestId: `background:${task.id}:${crypto.randomUUID()}`,
           text: task.text,

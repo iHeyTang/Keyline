@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  type BackgroundTask, type FolderWatcher, type FolderWatcherInput, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
+  type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
@@ -11,7 +11,7 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
   "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "maxReviewRounds" | "priority"
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "maxReviewRounds" | "priority"
 > & {
   requestId: string;
   attachments?: string[];
@@ -31,7 +31,7 @@ type TaskRow = Omit<BackgroundTask,
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error"
 > & {
   orgId: string | null;
@@ -59,6 +59,7 @@ type TaskRow = Omit<BackgroundTask,
   bossSummary: string | null;
   workspaceMode: WorkspacePolicy | null;
   workspacePath: string | null;
+  executionSafetyMode: ExecutionSafetyMode | null;
   reviewRound: number | null;
   maxReviewRounds: number | null;
   priority: number | null;
@@ -125,7 +126,7 @@ const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, text, 
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
-  workspace_path AS workspacePath, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
@@ -170,7 +171,7 @@ function taskFromRow({
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
-  workspaceMode, workspacePath, reviewRound, maxReviewRounds, priority,
+  workspaceMode, workspacePath, executionSafetyMode, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, ...task
 }: TaskRow): BackgroundTask {
   const collaboratorIds = parseStringList(collaboratorIdsJson);
@@ -201,6 +202,7 @@ function taskFromRow({
     ...(bossSummary ? { bossSummary } : {}),
     ...(workspaceMode ? { workspaceMode } : {}),
     ...(workspacePath ? { workspacePath } : {}),
+    ...(executionSafetyMode ? { executionSafetyMode } : {}),
     ...(reviewRound ? { reviewRound } : {}),
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
@@ -415,6 +417,7 @@ export class BackgroundStore {
       ["boss_summary", "TEXT"],
       ["org_id", "TEXT"],
       ["project_id", "TEXT"],
+      ["execution_safety_mode", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
       if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
@@ -525,7 +528,7 @@ export class BackgroundStore {
     const {
       orgId, projectId, requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, maxReviewRounds = 3, priority = 0,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = randomUUID();
@@ -533,12 +536,27 @@ export class BackgroundStore {
     let resolvedRootTaskId = input.rootTaskId ?? null;
     let resolvedOrgId: string | null = orgId ?? null;
     let resolvedProjectId: string | null = projectId?.trim() || null;
+    let resolvedSafetyMode: ExecutionSafetyMode | null = executionSafetyMode ?? null;
     if (parentTaskId) {
-      const parent = this.db.prepare("SELECT root_task_id AS rootTaskId, org_id AS orgId, project_id AS projectId, id FROM background_tasks WHERE id = ?")
-        .get(parentTaskId) as { rootTaskId: string | null; orgId: string | null; projectId: string | null; id: string } | undefined;
+      const parent = this.db.prepare(
+        "SELECT root_task_id AS rootTaskId, org_id AS orgId, project_id AS projectId, execution_safety_mode AS executionSafetyMode, id FROM background_tasks WHERE id = ?",
+      ).get(parentTaskId) as {
+        rootTaskId: string | null;
+        orgId: string | null;
+        projectId: string | null;
+        executionSafetyMode: ExecutionSafetyMode | null;
+        id: string;
+      } | undefined;
       if (!resolvedRootTaskId) resolvedRootTaskId = parent?.rootTaskId ?? parent?.id ?? parentTaskId;
       if (!resolvedOrgId && parent?.orgId) resolvedOrgId = parent.orgId;
       if (!resolvedProjectId && parent?.projectId) resolvedProjectId = parent.projectId;
+      if (!resolvedSafetyMode && parent?.executionSafetyMode) resolvedSafetyMode = parent.executionSafetyMode;
+    }
+    if (!resolvedSafetyMode && resolvedRootTaskId && resolvedRootTaskId !== id) {
+      const rootRow = this.db.prepare(
+        "SELECT execution_safety_mode AS executionSafetyMode FROM background_tasks WHERE id = ?",
+      ).get(resolvedRootTaskId) as { executionSafetyMode: ExecutionSafetyMode | null } | undefined;
+      if (rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
     }
     if (!resolvedOrgId && channelId) {
       const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
@@ -563,16 +581,16 @@ export class BackgroundStore {
        channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
        task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
-       workspace_mode, workspace_path, max_review_rounds, priority,
+       workspace_mode, workspace_path, execution_safety_mode, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
         reviewerAgentId ?? null, parentTaskId ?? null,
         taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
-        workspaceMode, workspacePath ?? null,
+        workspaceMode, workspacePath ?? null, resolvedSafetyMode,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     const created = this.findRequest(requestId)!;
     if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
@@ -640,6 +658,15 @@ export class BackgroundStore {
     const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
     this.db.prepare("UPDATE background_tasks SET project_id = ? WHERE id = ? OR root_task_id = ?")
       .run(projectId, rootId, rootId);
+    return this.findTask(rootId);
+  }
+
+  setMatterSafetyMode(rootTaskId: string, mode: ExecutionSafetyMode | null): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    this.db.prepare("UPDATE background_tasks SET execution_safety_mode = ? WHERE id = ? OR root_task_id = ?")
+      .run(mode, rootId, rootId);
     return this.findTask(rootId);
   }
 

@@ -1619,6 +1619,7 @@ export function MatterXrayView({
               partnerName={owner?.name}
               partnerDefaultMode={owner?.executionSafetyMode}
               sessionOverrideMode={safetyOverrideMode}
+              scopeLabel="当前任务"
               provider={ownerProvider}
               disabled={instructing}
               savingDefault={savingPartnerSafetyMode}
