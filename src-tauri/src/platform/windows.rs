@@ -297,6 +297,24 @@ pub fn configure_screenshot_overlay(_window: &tauri::WebviewWindow) -> tauri::Re
     Ok(())
 }
 
+pub fn set_desktop_pet_frame_atomic(
+    window: &tauri::WebviewWindow,
+    dx_logical: f64,
+    dy_top_down_logical: f64,
+    next_w_logical: f64,
+    next_h_logical: f64,
+) -> tauri::Result<()> {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let prev_pos = window.outer_position().ok();
+    window.set_size(tauri::LogicalSize::new(next_w_logical, next_h_logical))?;
+    if let Some(pos) = prev_pos {
+        let tx = pos.x + (dx_logical * scale).round() as i32;
+        let ty = pos.y + (dy_top_down_logical * scale).round() as i32;
+        let _ = window.set_position(tauri::PhysicalPosition::new(tx, ty));
+    }
+    Ok(())
+}
+
 pub fn cursor_screen_rect() -> Option<super::ScreenRect> {
     None
 }
