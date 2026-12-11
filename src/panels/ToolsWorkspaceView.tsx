@@ -8,7 +8,7 @@ import type {
   ToolRegistryRecord,
   ToolRunResult,
 } from "../../packages/agent/protocol.ts";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { DeskHeader } from "./DeskHeader";
@@ -582,36 +582,42 @@ export function ToolsWorkspaceView({
         actions={(
           <div className="pp-header-action-group">
             {selectedTool && supportsA2UI && selectedTool.enabled && (
-              <Button
-                variant="text"
-                size="small"
-                title="弹出置顶独立小窗"
-                onClick={() => { void handlePopOut(selectedTool); }}
-              >
-                独立窗 ↗
-              </Button>
+              <Tooltip content="弹出置顶独立小窗" placement="down" delay="slow" renderAnchor={(props) => (
+                <Button
+                  {...props}
+                  variant="text"
+                  size="small"
+                  onClick={() => { void handlePopOut(selectedTool); }}
+                >
+                  独立窗 ↗
+                </Button>
+              )} />
             )}
             <Button variant="glass" size="small" onClick={onCreateMicroTool}>
               + 新建微工具
             </Button>
             <div className="pp-header-more" ref={menuWrapRef}>
-              <button
-                type="button"
-                className="pp-topbar-icon-btn"
-                data-active={menuOpen || undefined}
-                aria-label="更多工具操作"
-                aria-expanded={menuOpen}
-                onClick={() => {
-                  setMenuOpen((open) => !open);
-                  setConfirmClearData(false);
-                }}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <circle cx="3.5" cy="8" r="1.2" />
-                  <circle cx="8" cy="8" r="1.2" />
-                  <circle cx="12.5" cy="8" r="1.2" />
-                </svg>
-              </button>
+              <Tooltip content="更多工具操作" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-topbar-icon-btn"
+                  data-active={menuOpen || undefined}
+                  aria-label="更多工具操作"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => {
+                    setMenuOpen((open) => !open);
+                    setConfirmClearData(false);
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <circle cx="3.5" cy="8" r="1.2" />
+                    <circle cx="8" cy="8" r="1.2" />
+                    <circle cx="12.5" cy="8" r="1.2" />
+                  </svg>
+                </button>
+              )} />
 
               {menuOpen && (
                 <div className="tools-ws-menu" role="menu">
@@ -785,16 +791,18 @@ export function ToolsWorkspaceView({
                             </span>
                             <span className="tools-ws-nav-text">{tool.title}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="tools-ws-pin-btn"
-                            aria-label="取消置顶"
-                            aria-pressed="true"
-                            title="取消置顶"
-                            onClick={() => togglePin(tool.id)}
-                          >
-                            <PinGlyph filled />
-                          </button>
+                          <Tooltip content="取消置顶" placement="down" renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              className="tools-ws-pin-btn"
+                              aria-label="取消置顶"
+                              aria-pressed="true"
+                              onClick={() => togglePin(tool.id)}
+                            >
+                              <PinGlyph filled />
+                            </button>
+                          )} />
                         </div>
                       );
                     })}
@@ -822,16 +830,18 @@ export function ToolsWorkspaceView({
                             </span>
                             <span className="tools-ws-nav-text">{tool.title}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="tools-ws-pin-btn"
-                            aria-label="置顶"
-                            aria-pressed="false"
-                            title="置顶"
-                            onClick={() => togglePin(tool.id)}
-                          >
-                            <PinGlyph filled={false} />
-                          </button>
+                          <Tooltip content="置顶" placement="down" renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              className="tools-ws-pin-btn"
+                              aria-label="置顶"
+                              aria-pressed="false"
+                              onClick={() => togglePin(tool.id)}
+                            >
+                              <PinGlyph filled={false} />
+                            </button>
+                          )} />
                         </div>
                       );
                     })}

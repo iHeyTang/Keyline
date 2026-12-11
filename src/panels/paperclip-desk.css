@@ -1805,6 +1805,13 @@ button.pp-list-row[aria-selected="true"],
   box-shadow: none;
 }
 
+.pp-conv-archive-anchor {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 .pp-conv-archive-btn {
   position: absolute;
   right: 5px;
@@ -1825,6 +1832,11 @@ button.pp-list-row[aria-selected="true"],
   cursor: pointer;
   opacity: 0;
   transition: opacity 100ms ease, background-color 100ms ease, color 100ms ease;
+}
+
+.pp-conv-archive-anchor > .pp-conv-archive-btn {
+  position: static;
+  transform: none;
 }
 
 .pp-conv-row-wrap:hover .pp-conv-archive-btn,
@@ -3957,6 +3969,14 @@ button.pp-list-row[aria-selected="true"],
   gap: 2px;
 }
 
+.pp-partner-ext-toggle-anchor {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+
 .pp-partner-ext-toggle {
   position: absolute;
   right: 6px;
@@ -3981,6 +4001,11 @@ button.pp-list-row[aria-selected="true"],
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-partner-ext-toggle-anchor > .pp-partner-ext-toggle {
+  position: static;
+  transform: none;
 }
 
 .pp-partner-ext-toggle[data-expanded] {
@@ -6543,7 +6568,8 @@ button.pp-list-row[aria-selected="true"],
   min-height: 0;
 }
 
-.pp-task-thread-viewport > .agent-latest {
+.pp-task-thread-viewport > .agent-latest,
+.pp-task-thread-viewport > .agent-latest-anchor {
   position: absolute;
   bottom: 10px;
   left: 50%;
@@ -8153,6 +8179,11 @@ button.pp-list-row[aria-selected="true"],
   border-radius: 9px;
 }
 
+.pp-engine-search-clear-anchor {
+  position: absolute;
+  right: 7px;
+}
+
 .pp-engine-search-clear {
   appearance: none;
   position: absolute;
@@ -8171,6 +8202,10 @@ button.pp-list-row[aria-selected="true"],
   justify-content: center;
   cursor: pointer;
   transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-engine-search-clear-anchor > .pp-engine-search-clear {
+  position: static;
 }
 
 .pp-engine-search-clear:hover {

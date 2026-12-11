@@ -11,7 +11,7 @@ import {
   type SetStateAction,
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { QuickAction, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
 import {
   agentMonogram,
@@ -1027,20 +1027,23 @@ export function AgentComposer({
           <span className="agent-composer-notice-dot" aria-hidden="true" />
           <span className="agent-composer-notice-text">{activeNoticeText}</span>
           {error && (
-            <button
-              type="button"
-              className="kl-perm-dismiss"
-              aria-label="关闭提示"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setError("");
-                voice.clearError();
-              }}
-            >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-              </svg>
-            </button>
+            <Tooltip content="关闭提示" placement="up" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="kl-perm-dismiss"
+                aria-label="关闭提示"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setError("");
+                  voice.clearError();
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+                </svg>
+              </button>
+            )} />
           )}
         </div>
       ) : null}
@@ -1104,15 +1107,18 @@ export function AgentComposer({
                   }}
                 />
                 {plusQuery && (
-                  <button
-                    type="button"
-                    className="agent-cmd-search-clear"
-                    aria-label="清空搜索"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => setPlusQuery("")}
-                  >
-                    ×
-                  </button>
+                  <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="agent-cmd-search-clear"
+                      aria-label="清空搜索"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => setPlusQuery("")}
+                    >
+                      ×
+                    </button>
+                  )} />
                 )}
               </div>
             )}
@@ -1424,18 +1430,21 @@ export function AgentComposer({
                   <strong>继续任务</strong>
                   <span>{draft.task.title}</span>
                 </button>
-                <Button
-                  variant="text"
-                  size="small"
-                  iconOnly
-                  disabled={pending}
-                  aria-label="移除任务"
-                  onClick={() =>
-                    onDraftChange((current) => ({ ...current, task: undefined, requestId: crypto.randomUUID() }))
-                  }
-                >
-                  ×
-                </Button>
+                <Tooltip content="移除任务" placement="up" renderAnchor={(props) => (
+                  <Button
+                    {...props}
+                    variant="text"
+                    size="small"
+                    iconOnly
+                    disabled={pending}
+                    aria-label="移除任务"
+                    onClick={() =>
+                      onDraftChange((current) => ({ ...current, task: undefined, requestId: crypto.randomUUID() }))
+                    }
+                  >
+                    ×
+                  </Button>
+                )} />
               </div>
             )}
             {draft.replyTo && (
@@ -1448,18 +1457,21 @@ export function AgentComposer({
                   <strong>引用{draft.replyTo.role === "user" ? "你的消息" : " Agent"}</strong>
                   <span>{draft.replyTo.excerpt}</span>
                 </button>
-                <Button
-                  variant="text"
-                  size="small"
-                  iconOnly
-                  disabled={pending}
-                  aria-label="移除引用"
-                  onClick={() =>
-                    onDraftChange((current) => ({ ...current, replyTo: undefined, requestId: crypto.randomUUID() }))
-                  }
-                >
-                  ×
-                </Button>
+                <Tooltip content="移除引用" placement="up" renderAnchor={(props) => (
+                  <Button
+                    {...props}
+                    variant="text"
+                    size="small"
+                    iconOnly
+                    disabled={pending}
+                    aria-label="移除引用"
+                    onClick={() =>
+                      onDraftChange((current) => ({ ...current, replyTo: undefined, requestId: crypto.randomUUID() }))
+                    }
+                  >
+                    ×
+                  </Button>
+                )} />
               </div>
             )}
           </div>
@@ -1471,21 +1483,24 @@ export function AgentComposer({
               <span className="agent-composer-chip" data-kind="command" title={draft.command.title}>
                 <span className="agent-composer-chip-token">{draft.command.label}</span>
                 <span className="agent-composer-chip-label">{draft.command.title}</span>
-                <button
-                  type="button"
-                  className="agent-composer-chip-remove"
-                  disabled={pending}
-                  aria-label={`移除指令 ${draft.command.label}`}
-                  onClick={() =>
-                    onDraftChange((current) => ({
-                      ...current,
-                      command: undefined,
-                      requestId: crypto.randomUUID(),
-                    }))
-                  }
-                >
-                  ×
-                </button>
+                <Tooltip content="移除指令" placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="agent-composer-chip-remove"
+                    disabled={pending}
+                    aria-label={`移除指令 ${draft.command!.label}`}
+                    onClick={() =>
+                      onDraftChange((current) => ({
+                        ...current,
+                        command: undefined,
+                        requestId: crypto.randomUUID(),
+                      }))
+                    }
+                  >
+                    ×
+                  </button>
+                )} />
               </span>
             )}
             {(draft.skills ?? []).map((skill) => (
@@ -1499,21 +1514,24 @@ export function AgentComposer({
                   <SkillSparkleGlyph />
                 </span>
                 <span className="agent-composer-chip-label">{skill.name}</span>
-                <button
-                  type="button"
-                  className="agent-composer-chip-remove"
-                  disabled={pending}
-                  aria-label={`移除技能 ${skill.name}`}
-                  onClick={() =>
-                    onDraftChange((current) => ({
-                      ...current,
-                      skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
-                      requestId: crypto.randomUUID(),
-                    }))
-                  }
-                >
-                  ×
-                </button>
+                <Tooltip content="移除技能" placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="agent-composer-chip-remove"
+                    disabled={pending}
+                    aria-label={`移除技能 ${skill.name}`}
+                    onClick={() =>
+                      onDraftChange((current) => ({
+                        ...current,
+                        skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
+                        requestId: crypto.randomUUID(),
+                      }))
+                    }
+                  >
+                    ×
+                  </button>
+                )} />
               </span>
             ))}
             {(draft.contextRefs ?? []).map((ref) => (
@@ -1531,21 +1549,24 @@ export function AgentComposer({
                   )}
                 </span>
                 <span className="agent-composer-chip-label">{ref.label}</span>
-                <button
-                  type="button"
-                  className="agent-composer-chip-remove"
-                  disabled={pending}
-                  aria-label={`移除引用 ${ref.label}`}
-                  onClick={() =>
-                    onDraftChange((current) => ({
-                      ...current,
-                      contextRefs: (current.contextRefs ?? []).filter((item) => item.id !== ref.id),
-                      requestId: crypto.randomUUID(),
-                    }))
-                  }
-                >
-                  ×
-                </button>
+                <Tooltip content="移除引用" placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="agent-composer-chip-remove"
+                    disabled={pending}
+                    aria-label={`移除引用 ${ref.label}`}
+                    onClick={() =>
+                      onDraftChange((current) => ({
+                        ...current,
+                        contextRefs: (current.contextRefs ?? []).filter((item) => item.id !== ref.id),
+                        requestId: crypto.randomUUID(),
+                      }))
+                    }
+                  >
+                    ×
+                  </button>
+                )} />
               </span>
             ))}
           </div>
@@ -1555,22 +1576,25 @@ export function AgentComposer({
           {draft.attachments.map((attachment) => (
             <span key={attachment.id}>
               <b title={attachment.name}>{attachment.name}</b>
-              <Button
-                variant="text"
-                size="small"
-                iconOnly
-                disabled={pending}
-                aria-label={`移除 ${attachment.name}`}
-                onClick={() =>
-                  onDraftChange((current) => ({
-                    ...current,
-                    requestId: crypto.randomUUID(),
-                    attachments: current.attachments.filter((item) => item.id !== attachment.id),
-                  }))
-                }
-              >
-                ×
-              </Button>
+              <Tooltip content="移除附件" placement="up" renderAnchor={(props) => (
+                <Button
+                  {...props}
+                  variant="text"
+                  size="small"
+                  iconOnly
+                  disabled={pending}
+                  aria-label={`移除 ${attachment.name}`}
+                  onClick={() =>
+                    onDraftChange((current) => ({
+                      ...current,
+                      requestId: crypto.randomUUID(),
+                      attachments: current.attachments.filter((item) => item.id !== attachment.id),
+                    }))
+                  }
+                >
+                  ×
+                </Button>
+              )} />
             </span>
           ))}
         </div>
@@ -1677,108 +1701,118 @@ export function AgentComposer({
         <div className="agent-composer-footer">
           {hasPlusResourcePicker ? (
             <div className="agent-plus-wrap" ref={plusTriggerRef}>
+              <Tooltip content="添加文件、引用资源或快捷指令" placement="up" renderAnchor={(props) => (
+                <Button
+                  {...props}
+                  variant="text"
+                  iconOnly
+                  className="agent-composer-attach"
+                  data-active={plusPickerOpen || undefined}
+                  aria-label="添加文件、引用资源或快捷指令"
+                  aria-haspopup="listbox"
+                  aria-expanded={plusPickerOpen}
+                  disabled={pending || picking}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (inlineTriggerActive && triggerKey) {
+                      setDismissedKey(triggerKey);
+                    }
+                    setPlusPickerOpen((open) => {
+                      const next = !open;
+                      if (next) {
+                        setPlusQuery("");
+                        setActiveTab("all");
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+                    <path d="M8 3.25v9.5M3.25 8h9.5" />
+                  </svg>
+                </Button>
+              )} />
+            </div>
+          ) : (
+            <Tooltip content="添加附件" placement="up" renderAnchor={(props) => (
               <Button
+                {...props}
                 variant="text"
                 iconOnly
                 className="agent-composer-attach"
-                data-active={plusPickerOpen || undefined}
-                aria-label="添加文件、引用资源或快捷指令"
-                title="添加文件、引用资源或快捷指令"
-                aria-haspopup="listbox"
-                aria-expanded={plusPickerOpen}
-                disabled={pending || picking}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  if (inlineTriggerActive && triggerKey) {
-                    setDismissedKey(triggerKey);
-                  }
-                  setPlusPickerOpen((open) => {
-                    const next = !open;
-                    if (next) {
-                      setPlusQuery("");
-                      setActiveTab("all");
-                    }
-                    return next;
-                  });
-                }}
+                aria-label="添加附件"
+                disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
+                onClick={() => void pickFiles()}
               >
                 <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
                   <path d="M8 3.25v9.5M3.25 8h9.5" />
                 </svg>
               </Button>
-            </div>
-          ) : (
-            <Button
-              variant="text"
-              iconOnly
-              className="agent-composer-attach"
-              aria-label="添加附件"
-              title="添加附件"
-              disabled={pending || picking || draft.attachments.length >= MAX_ATTACHMENTS}
-              onClick={() => void pickFiles()}
-            >
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-                <path d="M8 3.25v9.5M3.25 8h9.5" />
-              </svg>
-            </Button>
+            )} />
           )}
           {leadingAction}
           <div className="agent-composer-submit">
             {runActions}
             {!showStop && (
               <>
-                <Button
-                  variant="text"
-                  iconOnly
-                  className="agent-composer-attach agent-composer-voice-btn"
-                  data-listening={voice.listening || undefined}
-                  aria-label={voice.listening ? "停止语音输入" : "语音输入"}
-                  title={voice.listening ? "点击停止语音输入" : "语音输入"}
-                  aria-pressed={voice.listening}
-                  disabled={pending}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => voice.toggle()}
-                >
-                  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
-                    <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
-                  </svg>
-                </Button>
-                {submitLabel ? (
+                <Tooltip content={voice.listening ? "点击停止语音输入" : "语音输入"} placement="up" renderAnchor={(props) => (
                   <Button
-                    variant="filled"
-                    type="submit"
-                    className="agent-composer-submit-label"
-                    disabled={!canSend}
-                    title="回车提交 · Shift+回车换行"
-                    aria-keyshortcuts="Enter"
-                  >
-                    {submitLabel}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="filled"
+                    {...props}
+                    variant="text"
                     iconOnly
-                    type="submit"
-                    disabled={!canSend}
-                    aria-label="发送"
-                    title="回车发送 · Shift+回车换行"
-                    aria-keyshortcuts="Enter"
+                    className="agent-composer-attach agent-composer-voice-btn"
+                    data-listening={voice.listening || undefined}
+                    aria-label={voice.listening ? "停止语音输入" : "语音输入"}
+                    aria-pressed={voice.listening}
+                    disabled={pending}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => voice.toggle()}
                   >
-                    <svg
-                      aria-hidden="true"
-                      width="16"
-                      height="16"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
+                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+                      <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
                     </svg>
                   </Button>
+                )} />
+                {submitLabel ? (
+                  <Tooltip content="回车提交 · Shift+回车换行" placement="up" delay="slow" renderAnchor={(props) => (
+                    <Button
+                      {...props}
+                      variant="filled"
+                      type="submit"
+                      className="agent-composer-submit-label"
+                      disabled={!canSend}
+                      aria-keyshortcuts="Enter"
+                    >
+                      {submitLabel}
+                    </Button>
+                  )} />
+                ) : (
+                  <Tooltip content="回车发送 · Shift+回车换行" placement="up" renderAnchor={(props) => (
+                    <Button
+                      {...props}
+                      variant="filled"
+                      iconOnly
+                      type="submit"
+                      disabled={!canSend}
+                      aria-label="发送"
+                      aria-keyshortcuts="Enter"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
+                      </svg>
+                    </Button>
+                  )} />
                 )}
               </>
             )}

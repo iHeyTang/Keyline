@@ -853,14 +853,17 @@ export function TasksView({
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
               {searchQuery && (
-                <button
-                  type="button"
-                  className="pp-chat-search-clear"
-                  aria-label="清空搜索"
-                  onClick={() => setSearchQuery("")}
-                >
-                  ×
-                </button>
+                <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-chat-search-clear"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    ×
+                  </button>
+                )} />
               )}
             </label>
           )}
@@ -1700,26 +1703,34 @@ export function TasksView({
                           </button>
 
                           {hasSubtasks && (
-                            <button
-                              type="button"
-                              className="pp-subtask-expand-pill"
-                              data-expanded={isExpanded || undefined}
-                              aria-expanded={isExpanded}
-                              aria-label={isExpanded ? `收起 ${matter.task.title} 的子任务` : `展开 ${matter.task.title} 的 ${subtasksPreview.length} 项子任务`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleMatterExpanded(matter.task.id);
-                              }}
-                            >
-                              <svg className="pp-subtask-expand-chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                              </svg>
-                              <span>
-                                {matter.progressTotal > 1
-                                  ? `${matter.progressDone}/${matter.progressTotal}`
-                                  : `${subtasksPreview.length} 项`}
-                              </span>
-                            </button>
+                            <Tooltip
+                              content={isExpanded ? "收起子任务" : "展开子任务"}
+                              placement="down"
+                              delay="slow"
+                              renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="pp-subtask-expand-pill"
+                                  data-expanded={isExpanded || undefined}
+                                  aria-expanded={isExpanded}
+                                  aria-label={isExpanded ? `收起 ${matter.task.title} 的子任务` : `展开 ${matter.task.title} 的 ${subtasksPreview.length} 项子任务`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleMatterExpanded(matter.task.id);
+                                  }}
+                                >
+                                  <svg className="pp-subtask-expand-chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                                  </svg>
+                                  <span>
+                                    {matter.progressTotal > 1
+                                      ? `${matter.progressDone}/${matter.progressTotal}`
+                                      : `${subtasksPreview.length} 项`}
+                                  </span>
+                                </button>
+                              )}
+                            />
                           )}
 
                           <button
@@ -2003,17 +2014,20 @@ export function TeamOrgView({
                   {selectedState !== "ready" ? ` · ${selectedBusy ? "工作中" : "引擎未就绪"}` : ""}
                 </div>
               </div>
-              <button
-                type="button"
-                className="pp-icon-close-btn"
-                aria-label="关闭详情"
-                onClick={() => {
-                  setSelectedAgentId("");
-                  setConfirmDeleteId(null);
-                }}
-              >
-                ×
-              </button>
+              <Tooltip content="关闭详情" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-icon-close-btn"
+                  aria-label="关闭详情"
+                  onClick={() => {
+                    setSelectedAgentId("");
+                    setConfirmDeleteId(null);
+                  }}
+                >
+                  ×
+                </button>
+              )} />
             </div>
 
             <p className="pp-insp-desc">

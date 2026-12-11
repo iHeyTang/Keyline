@@ -8,7 +8,7 @@ import type {
   SkillSyncLocalConflict,
   SkillUpdateCheckResult,
 } from "../../packages/agent/protocol";
-import { Button, ConfirmModal, Modal, Switch } from "../../packages/ui/index.js";
+import { Button, ConfirmModal, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { SkillPackageModal, type SkillPackageInfo } from "./SkillPackageModal";
 import "../../packages/ui/modal.css";
 import "./skills-manager.css";
@@ -602,17 +602,19 @@ export function SkillsManagerPanel({
               handleToggleSkill(skill, event.target.checked);
             }}
           />
-          <button
-            type="button"
-            className="skm-detail-btn"
-            aria-label={`查看「${displayName}」详情`}
-            title="查看技能详情"
-            onClick={() => setInspectSkillId(skill.id)}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m6.2 3.8 4.2 4.2-4.2 4.2" />
-            </svg>
-          </button>
+          <Tooltip content="查看技能详情" placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="skm-detail-btn"
+              aria-label={`查看「${displayName}」详情`}
+              onClick={() => setInspectSkillId(skill.id)}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m6.2 3.8 4.2 4.2-4.2 4.2" />
+              </svg>
+            </button>
+          )} />
         </div>
       </div>
     );
@@ -678,19 +680,23 @@ export function SkillsManagerPanel({
             </button>
           )}
           <div className="skm-more-wrap" ref={moreMenuRef}>
-            <button
-              type="button"
-              className="skm-icon-btn"
-              aria-label="更多技能操作"
-              aria-expanded={moreMenuOpen}
-              onClick={() => setMoreMenuOpen((prev) => !prev)}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                <circle cx="3.2" cy="8" r="1.25" />
-                <circle cx="8" cy="8" r="1.25" />
-                <circle cx="12.8" cy="8" r="1.25" />
-              </svg>
-            </button>
+            <Tooltip content="更多技能操作" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="skm-icon-btn"
+                aria-label="更多技能操作"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="3.2" cy="8" r="1.25" />
+                  <circle cx="8" cy="8" r="1.25" />
+                  <circle cx="12.8" cy="8" r="1.25" />
+                </svg>
+              </button>
+            )} />
             {moreMenuOpen && (
               <div className="skm-more-menu" role="menu">
                 <button type="button" role="menuitem" onClick={() => { void handleReloadDisk(); }}>

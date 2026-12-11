@@ -16,6 +16,7 @@ export function SettingsInfoTip({
     <Tooltip
       content={content}
       placement={placement}
+      delay="instant"
       className="settings-info-tip"
       renderAnchor={(props) => (
         <button

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Modal } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
 import { ORG_COLORS } from "./OnboardingFlow";
 
@@ -227,18 +227,20 @@ export function ProjectEditorModal({
           </div>
           <div className="pp-onboard-swatches" role="radiogroup" aria-label="项目色标">
             {ORG_COLORS.map((swatch) => (
-              <button
-                key={swatch.hex}
-                type="button"
-                role="radio"
-                aria-checked={color === swatch.hex}
-                aria-label={swatch.label}
-                className="pp-swatch-dot"
-                data-selected={color === swatch.hex || undefined}
-                onClick={() => setColor(swatch.hex)}
-              >
-                <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
-              </button>
+              <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  role="radio"
+                  aria-checked={color === swatch.hex}
+                  aria-label={swatch.label}
+                  className="pp-swatch-dot"
+                  data-selected={color === swatch.hex || undefined}
+                  onClick={() => setColor(swatch.hex)}
+                >
+                  <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                </button>
+              )} />
             ))}
           </div>
         </div>

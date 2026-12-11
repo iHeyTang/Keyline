@@ -905,14 +905,17 @@ function ArtifactVideoPlayer({
           tone="overlay"
         />
         <div className="agent-video-controls-row">
-          <button
-            type="button"
-            className="agent-video-ctl-btn"
-            aria-label={playing ? "暂停" : "播放"}
-            onClick={togglePlay}
-          >
-            {playing ? <PauseGlyph size={12} /> : <PlayGlyph size={12} />}
-          </button>
+          <Tooltip content={playing ? "暂停" : "播放"} placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="agent-video-ctl-btn"
+              aria-label={playing ? "暂停" : "播放"}
+              onClick={togglePlay}
+            >
+              {playing ? <PauseGlyph size={12} /> : <PlayGlyph size={12} />}
+            </button>
+          )} />
 
           <span className="agent-video-time">
             {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
@@ -921,25 +924,30 @@ function ArtifactVideoPlayer({
           <span className="agent-video-spacer" />
 
           {expandedControls && (
-            <button
-              type="button"
-              className="agent-video-rate-btn"
-              aria-label={`倍速 ${playbackRate}x`}
-              title="切换倍速"
-              onClick={cycleRate}
-            >
-              {playbackRate}×
-            </button>
+            <Tooltip content="切换倍速" placement="up" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="agent-video-rate-btn"
+                aria-label={`倍速 ${playbackRate}x`}
+                onClick={cycleRate}
+              >
+                {playbackRate}×
+              </button>
+            )} />
           )}
 
-          <button
-            type="button"
-            className="agent-video-ctl-btn"
-            aria-label={effectiveMuted ? "取消静音" : "静音"}
-            onClick={toggleMute}
-          >
-            <VolumeGlyph muted={effectiveMuted} size={13} />
-          </button>
+          <Tooltip content={effectiveMuted ? "取消静音" : "静音"} placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="agent-video-ctl-btn"
+              aria-label={effectiveMuted ? "取消静音" : "静音"}
+              onClick={toggleMute}
+            >
+              <VolumeGlyph muted={effectiveMuted} size={13} />
+            </button>
+          )} />
 
           {expandedControls && (
             <input
@@ -954,15 +962,17 @@ function ArtifactVideoPlayer({
             />
           )}
 
-          <button
-            type="button"
-            className="agent-video-ctl-btn"
-            aria-label={isFullscreen ? "退出全屏" : "全屏播放"}
-            title={isFullscreen ? "退出全屏 (Esc)" : "全屏播放"}
-            onClick={toggleFullscreen}
-          >
-            {isFullscreen ? <FullscreenExitGlyph size={13} /> : <FullscreenGlyph size={13} />}
-          </button>
+          <Tooltip content={isFullscreen ? "退出全屏 (Esc)" : "全屏播放"} placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="agent-video-ctl-btn"
+              aria-label={isFullscreen ? "退出全屏" : "全屏播放"}
+              onClick={toggleFullscreen}
+            >
+              {isFullscreen ? <FullscreenExitGlyph size={13} /> : <FullscreenGlyph size={13} />}
+            </button>
+          )} />
         </div>
       </div>
     </div>
@@ -1042,14 +1052,17 @@ function ArtifactAudioPlayer({
         onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
         onError={onError}
       />
-      <button
-        type="button"
-        className="agent-audio-play-btn"
-        aria-label={playing ? "暂停音频" : "播放音频"}
-        onClick={togglePlay}
-      >
-        {playing ? <PauseGlyph size={11} /> : <PlayGlyph size={11} />}
-      </button>
+      <Tooltip content={playing ? "暂停" : "播放"} placement="up" renderAnchor={(props) => (
+        <button
+          {...props}
+          type="button"
+          className="agent-audio-play-btn"
+          aria-label={playing ? "暂停音频" : "播放音频"}
+          onClick={togglePlay}
+        >
+          {playing ? <PauseGlyph size={11} /> : <PlayGlyph size={11} />}
+        </button>
+      )} />
       <MediaScrubber
         currentTime={currentTime}
         duration={duration}
@@ -1060,14 +1073,17 @@ function ArtifactAudioPlayer({
       <span className="agent-audio-time">
         {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
       </span>
-      <button
-        type="button"
-        className="agent-audio-mute-btn"
-        aria-label={muted ? "取消静音" : "静音"}
-        onClick={toggleMute}
-      >
-        <VolumeGlyph muted={muted} size={13} />
-      </button>
+      <Tooltip content={muted ? "取消静音" : "静音"} placement="up" renderAnchor={(props) => (
+        <button
+          {...props}
+          type="button"
+          className="agent-audio-mute-btn"
+          aria-label={muted ? "取消静音" : "静音"}
+          onClick={toggleMute}
+        >
+          <VolumeGlyph muted={muted} size={13} />
+        </button>
+      )} />
     </div>
   );
 }
@@ -1246,6 +1262,7 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
   return (
     <Tooltip
       content={`使用 0-Token 微工具「${handoff.label}」打开`}
+      delay="slow"
       renderAnchor={(anchorProps) => (
         <Button
           {...anchorProps}

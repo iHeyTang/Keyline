@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Tooltip } from "../../packages/ui/index.js";
 import {
   fetchSystemPermissions,
   openSystemPermissionSettings,
@@ -128,18 +129,20 @@ export function PermissionPromptBanner({
           </svg>
         </button>
         {onDismiss && (
-          <button
-            type="button"
-            className="kl-perm-dismiss"
-            aria-label="关闭提示"
-            title="关闭提示"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onDismiss}
-          >
-            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-              <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-            </svg>
-          </button>
+          <Tooltip content="关闭提示" placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="kl-perm-dismiss"
+              aria-label="关闭提示"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onDismiss}
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+              </svg>
+            </button>
+          )} />
         )}
       </div>
     );
@@ -168,18 +171,20 @@ export function PermissionPromptBanner({
           </svg>
         </button>
         {onDismiss && (
-          <button
-            type="button"
-            className="kl-perm-dismiss"
-            aria-label="关闭提示"
-            title="关闭提示"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onDismiss}
-          >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-              <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-            </svg>
-          </button>
+          <Tooltip content="关闭提示" placement="up" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="kl-perm-dismiss"
+              aria-label="关闭提示"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onDismiss}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+              </svg>
+            </button>
+          )} />
         )}
       </div>
     </div>

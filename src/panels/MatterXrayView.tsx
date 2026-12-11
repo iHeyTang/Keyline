@@ -497,14 +497,17 @@ export function MatterXrayView({
         <div className="pp-xray-embedded">
           {onBack && (
             <header className="pp-xray-embedded-head">
-              <button
-                type="button"
-                className="pp-ws-preview-back"
-                aria-label="返回任务列表"
-                onClick={onBack}
-              >
-                ←
-              </button>
+              <Tooltip content="返回任务列表" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-ws-preview-back"
+                  aria-label="返回任务列表"
+                  onClick={onBack}
+                >
+                  ←
+                </button>
+              )} />
               <span className="pp-xray-embedded-title">任务详情</span>
             </header>
           )}
@@ -1108,16 +1111,18 @@ export function MatterXrayView({
             <div className="pp-user-foot">
               {matter.task.text.trim() && (
                 <div className="pp-user-actions">
-                  <button
-                    type="button"
-                    className="pp-msg-action-btn pp-msg-icon-btn"
-                    data-copied={copiedId === "task-brief" || undefined}
-                    aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
-                    title={copiedId === "task-brief" ? "已复制" : "复制"}
-                    onClick={() => { void handleCopyText("task-brief", matter.task.text); }}
-                  >
-                    <CopyActionIcon copied={copiedId === "task-brief"} />
-                  </button>
+                  <Tooltip content={copiedId === "task-brief" ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-msg-action-btn pp-msg-icon-btn"
+                      data-copied={copiedId === "task-brief" || undefined}
+                      aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
+                      onClick={() => { void handleCopyText("task-brief", matter.task.text); }}
+                    >
+                      <CopyActionIcon copied={copiedId === "task-brief"} />
+                    </button>
+                  )} />
                 </div>
               )}
               <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
@@ -1260,16 +1265,18 @@ export function MatterXrayView({
                   )}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
-                      <button
-                        type="button"
-                        className="pp-msg-action-btn pp-msg-icon-btn"
-                        data-copied={copiedId === "final-report" || undefined}
-                        aria-label={copiedId === "final-report" ? "已复制" : "复制正文"}
-                        title={copiedId === "final-report" ? "已复制" : "复制正文"}
-                        onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
-                      >
-                        <CopyActionIcon copied={copiedId === "final-report"} />
-                      </button>
+                      <Tooltip content={copiedId === "final-report" ? "已复制" : "复制正文"} placement="up" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          data-copied={copiedId === "final-report" || undefined}
+                          aria-label={copiedId === "final-report" ? "已复制" : "复制正文"}
+                          onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
+                        >
+                          <CopyActionIcon copied={copiedId === "final-report"} />
+                        </button>
+                      )} />
                     </div>
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
@@ -1295,16 +1302,18 @@ export function MatterXrayView({
                   <div className="pp-user-foot">
                     {bossText.trim() && (
                       <div className="pp-user-actions">
-                        <button
-                          type="button"
-                          className="pp-msg-action-btn pp-msg-icon-btn"
-                          data-copied={copiedId === ev.id || undefined}
-                          aria-label={copiedId === ev.id ? "已复制" : "复制"}
-                          title={copiedId === ev.id ? "已复制" : "复制"}
-                          onClick={() => { void handleCopyText(ev.id, bossText); }}
-                        >
-                          <CopyActionIcon copied={copiedId === ev.id} />
-                        </button>
+                        <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            data-copied={copiedId === ev.id || undefined}
+                            aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                            onClick={() => { void handleCopyText(ev.id, bossText); }}
+                          >
+                            <CopyActionIcon copied={copiedId === ev.id} />
+                          </button>
+                        )} />
                       </div>
                     )}
                     <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
@@ -1439,16 +1448,18 @@ export function MatterXrayView({
                     <div className="pp-assistant-foot">
                       <div className="pp-assistant-actions">
                         {followupBody && (
-                          <button
-                            type="button"
-                            className="pp-msg-action-btn pp-msg-icon-btn"
-                            data-copied={copiedId === ev.id || undefined}
-                            aria-label={copiedId === ev.id ? "已复制" : "复制正文"}
-                            title={copiedId === ev.id ? "已复制" : "复制正文"}
-                            onClick={() => { void handleCopyText(ev.id, ev.body); }}
-                          >
-                            <CopyActionIcon copied={copiedId === ev.id} />
-                          </button>
+                          <Tooltip content={copiedId === ev.id ? "已复制" : "复制正文"} placement="up" renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              className="pp-msg-action-btn pp-msg-icon-btn"
+                              data-copied={copiedId === ev.id || undefined}
+                              aria-label={copiedId === ev.id ? "已复制" : "复制正文"}
+                              onClick={() => { void handleCopyText(ev.id, ev.body); }}
+                            >
+                              <CopyActionIcon copied={copiedId === ev.id} />
+                            </button>
+                          )} />
                         )}
                         {isFollowupIncompleteTerminal && ev.taskId && (
                           <button
@@ -1533,16 +1544,18 @@ export function MatterXrayView({
                 )}
                 <div className="pp-assistant-foot">
                   <div className="pp-assistant-actions">
-                    <button
-                      type="button"
-                      className="pp-msg-action-btn pp-msg-icon-btn"
-                      data-copied={copiedId === ev.id || undefined}
-                      aria-label={copiedId === ev.id ? "已复制" : "复制"}
-                      title={copiedId === ev.id ? "已复制" : "复制"}
-                      onClick={() => { void handleCopyText(ev.id, bodyText); }}
-                    >
-                      <CopyActionIcon copied={copiedId === ev.id} />
-                    </button>
+                    <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-msg-action-btn pp-msg-icon-btn"
+                        data-copied={copiedId === ev.id || undefined}
+                        aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                        onClick={() => { void handleCopyText(ev.id, bodyText); }}
+                      >
+                        <CopyActionIcon copied={copiedId === ev.id} />
+                      </button>
+                    )} />
                   </div>
                   <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
                 </div>
@@ -1552,17 +1565,24 @@ export function MatterXrayView({
           </div>
         </div>
         {threadScroll.showLatest && (
-          <Button
-            variant="glass"
-            size="large"
-            iconOnly
-            className="agent-latest"
-            aria-label="回到底部"
-            title="回到底部"
-            onClick={() => threadScroll.scrollToBottom("smooth")}
-          >
-            ↓
-          </Button>
+          <Tooltip
+            className="agent-latest-anchor"
+            content="回到底部"
+            placement="up"
+            renderAnchor={(props) => (
+              <Button
+                {...props}
+                variant="glass"
+                size="large"
+                iconOnly
+                className="agent-latest"
+                aria-label="回到底部"
+                onClick={() => threadScroll.scrollToBottom("smooth")}
+              >
+                ↓
+              </Button>
+            )}
+          />
         )}
       </div>
 
@@ -1641,18 +1661,24 @@ export function MatterXrayView({
           available={!instructing}
           showStop={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0}
           runActions={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0 ? (
-            <Button
-              variant="filled"
-              iconOnly
-              disabled={isStoppingRoot}
-              aria-label={isStoppingRoot ? "正在停止任务" : "停止任务"}
-              title={isStoppingRoot ? "正在停止任务" : "停止任务"}
-              onClick={() => { void handleStopTask(matter.task.id); }}
-            >
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="4" y="4" width="8" height="8" rx="1.5" />
-              </svg>
-            </Button>
+            <Tooltip
+              content={isStoppingRoot ? "正在停止任务" : "停止任务"}
+              placement="up"
+              renderAnchor={(props) => (
+                <Button
+                  {...props}
+                  variant="filled"
+                  iconOnly
+                  disabled={isStoppingRoot}
+                  aria-label={isStoppingRoot ? "正在停止任务" : "停止任务"}
+                  onClick={() => { void handleStopTask(matter.task.id); }}
+                >
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="4" y="4" width="8" height="8" rx="1.5" />
+                  </svg>
+                </Button>
+              )}
+            />
           ) : undefined}
           onSubmit={handleInstructionSubmit}
           onOpenTask={() => {}}
@@ -1995,9 +2021,11 @@ export function MatterXrayView({
     <div className="pp-view-shell">
       <DeskHeader
         leading={onBack ? (
-          <Button variant="glass" onClick={onBack} title="返回任务列表 (Esc)">
-            ← 任务
-          </Button>
+          <Tooltip content="返回任务列表 (Esc)" placement="down" delay="slow" renderAnchor={(props) => (
+            <Button {...props} variant="glass" onClick={onBack}>
+              ← 任务
+            </Button>
+          )} />
         ) : undefined}
         title={matter.task.title}
         badge={(

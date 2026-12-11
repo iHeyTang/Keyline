@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, CapsuleSelect, SegmentedCapsule, TextField } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, SegmentedCapsule, TextField, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
 } from "../../packages/agent/protocol.ts";
@@ -379,7 +379,9 @@ export function DocumentSidebar({
                 <Button variant="glass" size="small" onClick={startNewDoc}>+ 新建</Button>
               )}
               {onClose && (
-                <Button variant="text" size="small" aria-label="关闭文档侧栏" onClick={onClose}>×</Button>
+                <Tooltip content="关闭文档侧栏" placement="down" renderAnchor={(props) => (
+                  <Button {...props} variant="text" size="small" aria-label="关闭文档侧栏" onClick={onClose}>×</Button>
+                )} />
               )}
             </div>
           )}

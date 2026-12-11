@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentContextResource,
   AgentMcpPolicy,
@@ -1417,25 +1417,27 @@ export function PartnerSettingsView({
         </div>
         {!creating && selectedAgent && (
           <div className="pp-header-more" ref={moreMenuRef}>
-            <button
-              type="button"
-              className="pp-topbar-icon-btn pp-partner-nav-more-btn"
-              data-active={moreMenuOpen || undefined}
-              aria-label="更多伙伴操作"
-              title="更多操作"
-              aria-haspopup="menu"
-              aria-expanded={moreMenuOpen}
-              onClick={() => {
-                setMoreMenuOpen((open) => !open);
-                setConfirmRemove(false);
-              }}
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                <circle cx="8" cy="4.25" r="1.05" />
-                <circle cx="8" cy="8" r="1.05" />
-                <circle cx="8" cy="11.75" r="1.05" />
-              </svg>
-            </button>
+            <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="pp-topbar-icon-btn pp-partner-nav-more-btn"
+                data-active={moreMenuOpen || undefined}
+                aria-label="更多伙伴操作"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                onClick={() => {
+                  setMoreMenuOpen((open) => !open);
+                  setConfirmRemove(false);
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="8" cy="4.25" r="1.05" />
+                  <circle cx="8" cy="8" r="1.05" />
+                  <circle cx="8" cy="11.75" r="1.05" />
+                </svg>
+              </button>
+            )} />
             {moreMenuOpen && (
               <div className="pp-header-menu pp-partner-more-menu pp-partner-nav-menu" role="menu" aria-label="伙伴操作">
                 {confirmRemove ? (

@@ -414,6 +414,13 @@
   display: inline-flex;
 }
 
+.a2ui-search-clear-anchor {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 .a2ui-search-clear {
   position: absolute;
   right: 5px;
@@ -429,6 +436,11 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+.a2ui-search-clear-anchor > .a2ui-search-clear {
+  position: static;
+  transform: none;
 }
 
 .a2ui-search-clear:hover {

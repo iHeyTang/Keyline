@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import "../shared/panel.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
+import "../../packages/ui/tooltip.css";
 import { ContextPanel } from "../panels/ContextPanel";
 import { Launcher } from "../panels/Launcher";
 import { ScreenshotOverlay } from "../panels/ScreenshotOverlay";

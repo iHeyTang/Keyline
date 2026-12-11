@@ -232,6 +232,12 @@ import "@keyline/ui/styles.css";
 
 `Tooltip` 在鼠标悬停或键盘聚焦时显示简短说明，按 Esc 可收起。通过 `renderAnchor` 把描述关联到可聚焦的元素。默认优先显示在触发元素下方，可用 `placement="up"` 改为优先显示在上方。空间不足时会尝试在另一侧显示。
 
+悬停触发延迟通过 `delay` 控制：
+- `"default"`（默认，380ms）：纯图标操作按钮；从一个已打开的提示连续滑向相邻图标时实时衔接。
+- `"instant"`（0ms）：说明图标（`i`）、色块等以悬停阅读为主的触发器。
+- `"slow"`（550ms）：已有文字标签的按钮或引用胶囊的补充说明。
+- 也可传入毫秒数字自定义延迟。
+
 ```tsx
 import { Button, Tooltip } from "@keyline/ui";
 import "@keyline/ui/styles.css";

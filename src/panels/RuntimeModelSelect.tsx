@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Modal } from "../../packages/ui/index.js";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   RuntimeModelCatalog,
   RuntimeModelOption,
@@ -148,17 +148,20 @@ function RuntimeModelPickerModal({
               }}
             />
             {query && (
-              <button
-                type="button"
-                className="pp-engine-search-clear"
-                aria-label="清空搜索"
-                onClick={() => {
-                  setQuery("");
-                  searchRef.current?.focus();
-                }}
-              >
-                ×
-              </button>
+              <Tooltip className="pp-engine-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-engine-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => {
+                    setQuery("");
+                    searchRef.current?.focus();
+                  }}
+                >
+                  ×
+                </button>
+              )} />
             )}
           </div>
           <button
@@ -680,17 +683,20 @@ function RuntimeEngineModelModal({
                 }}
               />
               {query && (
-                <button
-                  type="button"
-                  className="pp-engine-search-clear"
-                  aria-label="清空搜索"
-                  onClick={() => {
-                    setQuery("");
-                    searchRef.current?.focus();
-                  }}
-                >
-                  ×
-                </button>
+                <Tooltip className="pp-engine-search-clear-anchor" content="清空搜索" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-engine-search-clear"
+                    aria-label="清空搜索"
+                    onClick={() => {
+                      setQuery("");
+                      searchRef.current?.focus();
+                    }}
+                  >
+                    ×
+                  </button>
+                )} />
               )}
             </div>
             <button

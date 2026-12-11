@@ -1,22 +1,177 @@
+const DELAY_PRESETS = {
+  instant: 0,
+  default: 380,
+  slow: 550,
+};
+
+const WARMUP_MAX_DELAY_MS = 450;
+const WARMUP_WINDOW_MS = 320;
+
+const docStates = new WeakMap();
+
+function getDocState(doc) {
+  let state = docStates.get(doc);
+  if (!state) {
+    state = { activeHide: null, activeWarmsPeer: false, lastClosedAt: 0 };
+    docStates.set(doc, state);
+  }
+  return state;
+}
+
+export function resolveTooltipDelayMs(value) {
+  if (value === undefined || value === null || value === "" || value === "default") {
+    return DELAY_PRESETS.default;
+  }
+  if (value === "instant") return DELAY_PRESETS.instant;
+  if (value === "slow") return DELAY_PRESETS.slow;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DELAY_PRESETS.default;
+}
+
+function isFocusVisible(target) {
+  if (!target || typeof target.matches !== "function") return false;
+  try {
+    return target.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
+function hasExpandedPopup(anchor) {
+  return Boolean(anchor.querySelector('[aria-haspopup][aria-expanded="true"]'));
+}
+
+function hasTooltipContent(tooltip) {
+  return Boolean(tooltip.textContent?.trim() || tooltip.childElementCount > 0);
+}
+
 export function attachTooltip(anchor) {
   const tooltip = anchor.querySelector(":scope > .keyline-tooltip");
   if (!tooltip) return () => {};
 
   const document = anchor.ownerDocument;
   const viewport = document.defaultView;
+  const docState = getDocState(document);
   const listeners = new AbortController();
   const { signal } = listeners;
   const viewportInset = 8;
   const clippingParents = [];
-  const resize = new ResizeObserver(position);
+  const ResizeObserverCtor = viewport?.ResizeObserver ?? globalThis.ResizeObserver;
+  const resize = ResizeObserverCtor ? new ResizeObserverCtor(position) : null;
+  const supportsPopover = typeof tooltip.showPopover === "function" && typeof tooltip.hidePopover === "function";
+
+  if (supportsPopover && !tooltip.hasAttribute("popover")) {
+    tooltip.setAttribute("popover", "manual");
+  }
+
   let hovered = false;
-  let focused = anchor.matches(":focus-within");
+  let focused = isFocusVisible(document.activeElement) && anchor.contains(document.activeElement);
   let dismissed = false;
+  let openTimer = null;
+
+  function cancelTimer() {
+    if (openTimer !== null) {
+      viewport.clearTimeout(openTimer);
+      openTimer = null;
+    }
+  }
+
+  function isVisible() {
+    return anchor.hasAttribute("data-tooltip-visible");
+  }
+
+  function isPopoverOpen() {
+    if (!supportsPopover) return false;
+    try {
+      return tooltip.matches(":popover-open");
+    } catch {
+      return false;
+    }
+  }
+
+  function hideNow({ recordWarmup = false } = {}) {
+    cancelTimer();
+    const wasVisible = isVisible();
+    if (!wasVisible) return;
+
+    const delayMs = resolveTooltipDelayMs(anchor.dataset.tooltipDelay);
+    anchor.removeAttribute("data-tooltip-visible");
+    if (supportsPopover) {
+      try {
+        if (isPopoverOpen()) tooltip.hidePopover();
+      } catch {
+        // Ignore if element is already disconnected or closed.
+      }
+    }
+    resize?.disconnect();
+    clippingParents.length = 0;
+
+    if (docState.activeHide === hideFromPeer) {
+      docState.activeHide = null;
+      docState.activeWarmsPeer = false;
+    }
+    if (recordWarmup && delayMs > 0 && delayMs <= WARMUP_MAX_DELAY_MS) {
+      docState.lastClosedAt = Date.now();
+    }
+  }
+
+  function hideFromPeer() {
+    hovered = false;
+    focused = false;
+    hideNow({ recordWarmup: false });
+  }
 
   function position() {
-    if (anchor.hidden || !anchor.hasAttribute("data-tooltip-visible")) return;
-    const { top, bottom, left, width } = anchor.getBoundingClientRect();
+    if (anchor.hidden || !isVisible()) return;
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      hideNow({ recordWarmup: false });
+      return;
+    }
+
     const bounds = document.documentElement;
+    const computedAnchor = viewport.getComputedStyle(anchor);
+    const gap = Number.parseFloat(computedAnchor.getPropertyValue("--keyline-tooltip-gap")) || 5;
+    const useTopLayer = supportsPopover && isPopoverOpen();
+
+    if (useTopLayer) {
+      if (
+        rect.bottom <= 0 || rect.top >= bounds.clientHeight
+        || rect.right <= 0 || rect.left >= bounds.clientWidth
+      ) {
+        hideNow({ recordWarmup: false });
+        return;
+      }
+      for (const parent of clippingParents) {
+        const pr = parent.getBoundingClientRect();
+        if (
+          rect.bottom <= pr.top || rect.top >= pr.bottom
+          || rect.right <= pr.left || rect.left >= pr.right
+        ) {
+          hideNow({ recordWarmup: false });
+          return;
+        }
+      }
+
+      const minX = viewportInset;
+      const maxX = Math.max(minX, bounds.clientWidth - viewportInset);
+      tooltip.style.setProperty("--keyline-tooltip-available-width", `${Math.max(0, maxX - minX)}px`);
+      const hint = tooltip.getBoundingClientRect();
+      const fitsAbove = rect.top >= hint.height + gap + viewportInset;
+      const fitsBelow = bounds.clientHeight - rect.bottom >= hint.height + gap + viewportInset;
+      const above = anchor.dataset.placement === "up" ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove;
+      const center = rect.left + (rect.width - hint.width) / 2;
+      const clampedX = Math.max(minX, Math.min(center, maxX - hint.width));
+      const rawY = above ? rect.top - hint.height - gap : rect.bottom + gap;
+      const maxY = Math.max(viewportInset, bounds.clientHeight - hint.height - viewportInset);
+      const clampedY = Math.max(viewportInset, Math.min(rawY, maxY));
+
+      anchor.dataset.tooltipSide = above ? "up" : "down";
+      tooltip.style.setProperty("--keyline-tooltip-x", `${clampedX}px`);
+      tooltip.style.setProperty("--keyline-tooltip-y", `${clampedY}px`);
+      return;
+    }
+
     let minX = 0;
     let maxX = bounds.clientWidth;
     for (const parent of clippingParents) {
@@ -28,72 +183,148 @@ export function attachTooltip(anchor) {
     maxX -= viewportInset;
     tooltip.style.setProperty("--keyline-tooltip-available-width", `${Math.max(0, maxX - minX)}px`);
     const hint = tooltip.getBoundingClientRect();
-    const fitsAbove = top >= hint.height + viewportInset;
-    const fitsBelow = bounds.clientHeight - bottom >= hint.height + viewportInset;
+    const fitsAbove = rect.top >= hint.height + gap + viewportInset;
+    const fitsBelow = bounds.clientHeight - rect.bottom >= hint.height + gap + viewportInset;
     const above = anchor.dataset.placement === "up" ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove;
-    const center = left + (width - hint.width) / 2;
+    const center = rect.left + (rect.width - hint.width) / 2;
     const clamped = Math.max(minX, Math.min(center, maxX - hint.width));
     anchor.dataset.tooltipSide = above ? "up" : "down";
-    tooltip.style.setProperty("--keyline-tooltip-x", `${clamped - left}px`);
+    tooltip.style.setProperty("--keyline-tooltip-x", `${clamped - rect.left}px`);
   }
 
-  function update() {
-    const visible = (hovered || focused) && !dismissed;
-    if (visible === anchor.hasAttribute("data-tooltip-visible")) return;
-    anchor.toggleAttribute("data-tooltip-visible", visible);
-    resize.disconnect();
-    clippingParents.length = 0;
-    if (!visible) return;
-
-    for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
-      if (viewport.getComputedStyle(parent).overflowX === "visible") continue;
-      clippingParents.push(parent);
-      resize.observe(parent);
+  function showNow() {
+    cancelTimer();
+    if (dismissed || anchor.hidden || !anchor.isConnected || !hasTooltipContent(tooltip) || hasExpandedPopup(anchor)) {
+      return;
     }
-    resize.observe(anchor);
-    resize.observe(tooltip);
+    if (isVisible()) {
+      position();
+      return;
+    }
+
+    if (docState.activeHide && docState.activeHide !== hideFromPeer) {
+      docState.activeHide();
+    }
+    const delayMs = resolveTooltipDelayMs(anchor.dataset.tooltipDelay);
+    docState.activeHide = hideFromPeer;
+    docState.activeWarmsPeer = delayMs > 0 && delayMs <= WARMUP_MAX_DELAY_MS;
+
+    anchor.setAttribute("data-tooltip-visible", "");
+    if (supportsPopover) {
+      try {
+        if (!isPopoverOpen()) tooltip.showPopover();
+      } catch {
+        // Fall back to absolute positioning if showPopover fails.
+      }
+    }
+
+    resize?.disconnect();
+    clippingParents.length = 0;
+    for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
+      const style = viewport.getComputedStyle(parent);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      clippingParents.push(parent);
+      resize?.observe(parent);
+    }
+    resize?.observe(anchor);
+    resize?.observe(tooltip);
     position();
+  }
+
+  function scheduleShow() {
+    if (dismissed || anchor.hidden || !hasTooltipContent(tooltip) || hasExpandedPopup(anchor)) return;
+    if (isVisible()) {
+      position();
+      return;
+    }
+
+    const baseDelay = resolveTooltipDelayMs(anchor.dataset.tooltipDelay);
+    const warmedUp = baseDelay > 0
+      && baseDelay <= WARMUP_MAX_DELAY_MS
+      && (docState.activeWarmsPeer || Date.now() - docState.lastClosedAt <= WARMUP_WINDOW_MS);
+    const effectiveDelay = warmedUp ? 0 : baseDelay;
+
+    if (effectiveDelay <= 0) {
+      showNow();
+      return;
+    }
+
+    cancelTimer();
+    openTimer = viewport.setTimeout(() => {
+      openTimer = null;
+      if ((hovered || focused) && !dismissed) {
+        showNow();
+      }
+    }, effectiveDelay);
   }
 
   anchor.addEventListener("pointerenter", (event) => {
     if (event.pointerType === "touch") return;
     hovered = true;
     dismissed = false;
-    update();
+    scheduleShow();
   }, { signal });
+
   anchor.addEventListener("pointerleave", () => {
     hovered = false;
-    update();
+    cancelTimer();
+    if (!focused) {
+      hideNow({ recordWarmup: true });
+    }
   }, { signal });
-  anchor.addEventListener("focusin", () => {
+
+  anchor.addEventListener("pointerdown", () => {
+    cancelTimer();
+    const opensPopup = Boolean(anchor.querySelector("[aria-haspopup]"));
+    if (opensPopup || !isVisible()) {
+      dismissed = true;
+      hideNow({ recordWarmup: false });
+    }
+  }, { signal });
+
+  anchor.addEventListener("focusin", (event) => {
+    if (!isFocusVisible(event.target)) return;
     focused = true;
     dismissed = false;
-    update();
+    showNow();
   }, { signal });
+
   anchor.addEventListener("focusout", (event) => {
-    focused = anchor.contains(event.relatedTarget);
-    update();
+    focused = anchor.contains(event.relatedTarget) && isFocusVisible(event.relatedTarget);
+    if (!focused && !hovered) {
+      hideNow({ recordWarmup: false });
+    }
   }, { signal });
+
   document.addEventListener("keydown", (event) => {
     const dialog = event.target?.closest?.("dialog[open]");
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat
-        || anchor.hidden || !anchor.hasAttribute("data-tooltip-visible")
-        || anchor.getClientRects().length === 0 || (dialog && !dialog.contains(anchor))) return;
+    if (
+      event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat
+      || anchor.hidden || !isVisible()
+      || anchor.getClientRects().length === 0 || (dialog && !dialog.contains(anchor))
+    ) return;
     dismissed = true;
-    update();
+    hideNow({ recordWarmup: false });
     event.preventDefault();
     event.stopPropagation();
   }, { signal });
+
   viewport.addEventListener("resize", position, { signal });
   viewport.addEventListener("scroll", position, { signal, capture: true });
-  update();
+  viewport.addEventListener("blur", () => {
+    hovered = false;
+    focused = false;
+    hideNow({ recordWarmup: false });
+  }, { signal });
+
+  if (focused) showNow();
 
   return () => {
     listeners.abort();
-    resize.disconnect();
-    delete anchor.dataset.tooltipVisible;
+    hideNow({ recordWarmup: false });
     delete anchor.dataset.tooltipSide;
     tooltip.style.removeProperty("--keyline-tooltip-available-width");
     tooltip.style.removeProperty("--keyline-tooltip-x");
+    tooltip.style.removeProperty("--keyline-tooltip-y");
   };
 }
