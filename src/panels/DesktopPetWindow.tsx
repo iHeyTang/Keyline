@@ -32,6 +32,7 @@ import {
   resolveApprovalDisplayOptions,
   resolvePetBubbleActionHint,
   resolvePetBubbleAutoDismissMs,
+  resolvePetBubbleWindowSize,
   type DesktopPetNotificationPayload,
 } from "./desktop-pet-bubble";
 import "./desktop-pet.css";
@@ -82,8 +83,6 @@ interface DroppedFeedState {
 }
 
 const IDLE_SIZE = { width: 132, height: 142 };
-const BUBBLE_SIZE = { width: 344, height: 268 };
-const BUBBLE_ACTION_SIZE = { width: 356, height: 312 };
 const EXPANDED_SIZE = { width: 396, height: 488 };
 
 type PetWindowMode = "idle" | "bubble" | "expanded";
@@ -159,6 +158,7 @@ export function DesktopPetWindow() {
   const [recentCompletions, setRecentCompletions] = useState<RecentCompletion[]>([]);
   const [bubbleQueue, setBubbleQueue] = useState<DesktopPetNotificationPayload[]>([]);
   const [bubbleHovered, setBubbleHovered] = useState(false);
+  const [bubbleStackFanned, setBubbleStackFanned] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [petLayout, setPetLayout] = useState<PetResizeLayout>({
     mode: "idle",
@@ -537,6 +537,9 @@ export function DesktopPetWindow() {
       if (expanded) {
         e.preventDefault();
         setExpanded(false);
+      } else if (bubbleStackFanned) {
+        e.preventDefault();
+        setBubbleStackFanned(false);
       } else if (activeBubble) {
         e.preventDefault();
         setBubbleQueue((prev) => dismissPetBubble(prev, activeBubble.id));
@@ -544,7 +547,7 @@ export function DesktopPetWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeBubble, expanded]);
+  }, [activeBubble, bubbleStackFanned, expanded]);
 
   const petMofli = useMemo(
     () => resolveDesktopPetMofli(petSettings.mofli),
@@ -991,10 +994,14 @@ export function DesktopPetWindow() {
     if (expanded) {
       setBubbleQueue([]);
       setBubbleHovered(false);
+      setBubbleStackFanned(false);
     }
   }, [expanded]);
 
   useEffect(() => {
+    if (bubbleQueue.length <= 1) {
+      setBubbleStackFanned(false);
+    }
     if (bubbleQueue.length === 0) {
       setBubbleHovered(false);
     }
@@ -1004,6 +1011,13 @@ export function DesktopPetWindow() {
     if (!activeBubble || activeBubble.kind !== "approval" || !activeBubble.approvalId) return null;
     return pendingApprovals.find((ap) => ap.id === activeBubble.approvalId) ?? null;
   }, [activeBubble, pendingApprovals]);
+
+  const anyBubbleHasInlineActions = useMemo(
+    () => bubbleQueue.some(
+      (b) => b.kind === "approval" && Boolean(b.approvalId) && pendingApprovals.some((ap) => ap.id === b.approvalId),
+    ),
+    [bubbleQueue, pendingApprovals],
+  );
 
   const activeBubbleAutoDismissMs = useMemo(
     () => (activeBubble ? resolvePetBubbleAutoDismissMs(activeBubble) : null),
@@ -1022,7 +1036,7 @@ export function DesktopPetWindow() {
         remainingMs: activeBubbleAutoDismissMs,
       };
     }
-    if (bubbleHovered || resolvingApprovalId !== null) return;
+    if (bubbleHovered || bubbleStackFanned || resolvingApprovalId !== null) return;
     const remaining = Math.max(120, bubbleRemainingMsRef.current.remainingMs);
     const startedAt = Date.now();
     const activeId = activeBubble.id;
@@ -1039,14 +1053,25 @@ export function DesktopPetWindow() {
         };
       }
     };
-  }, [activeBubble, activeBubbleAutoDismissMs, bubbleHovered, resolvingApprovalId]);
+  }, [activeBubble, activeBubbleAutoDismissMs, bubbleHovered, bubbleStackFanned, resolvingApprovalId]);
 
   const petWindowMode: PetWindowMode = expanded
     ? "expanded"
     : activeBubble
       ? "bubble"
       : "idle";
-  const bubbleHasInlineActions = Boolean(activeBubbleApproval);
+  const bubbleHasInlineActions = bubbleStackFanned ? anyBubbleHasInlineActions : Boolean(activeBubbleApproval);
+  const targetWindowSize = useMemo(() => {
+    if (petWindowMode === "expanded") return EXPANDED_SIZE;
+    if (petWindowMode === "bubble") {
+      return resolvePetBubbleWindowSize({
+        queueLength: bubbleQueue.length,
+        hasInlineActions: bubbleHasInlineActions,
+        fanned: bubbleStackFanned,
+      });
+    }
+    return IDLE_SIZE;
+  }, [bubbleHasInlineActions, bubbleQueue.length, bubbleStackFanned, petWindowMode]);
 
   // Keep the compact desktop pet pinned at its exact screen coordinates across idle ↔ bubble ↔ expanded
   useEffect(() => {
@@ -1054,11 +1079,7 @@ export function DesktopPetWindow() {
     let rafId: number | null = null;
     let focusTimer: number | null = null;
     const prevMode = prevPetModeRef.current;
-    const dims = petWindowMode === "expanded"
-      ? EXPANDED_SIZE
-      : petWindowMode === "bubble"
-        ? (bubbleHasInlineActions ? BUBBLE_ACTION_SIZE : BUBBLE_SIZE)
-        : IDLE_SIZE;
+    const dims = targetWindowSize;
 
     const commitLayout = (layout: PetResizeLayoutPayload, mode: PetWindowMode) => {
       const offsetX = Number.isFinite(layout.petOffsetX) ? layout.petOffsetX : 0;
@@ -1120,7 +1141,7 @@ export function DesktopPetWindow() {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (focusTimer !== null) window.clearTimeout(focusTimer);
     };
-  }, [bubbleHasInlineActions, petWindowMode]);
+  }, [petWindowMode, targetWindowSize]);
 
   // Combine recent completions (live chat replies + completed tasks) without duplicates
   const mergedRecentCompletions = useMemo(() => {
@@ -1180,148 +1201,222 @@ export function DesktopPetWindow() {
       {/* Unified Adaptive Popover Host (shared positioning for Notification Bubble & Mini Hub) */}
       {popoverVisible && (
         <div className="dp-popover-slot" data-kind={petWindowMode}>
-          {/* Compact Floating Notification Bubble (Pet-First Alert Without Stealing Focus) */}
+          {/* Compact Floating Notification Bubble Stack (macOS-style layered deck + fan-out) */}
           {!expanded && activeBubble && (() => {
+            const isFanned = bubbleStackFanned && bubbleQueue.length > 1;
+            const visibleBubbles = isFanned ? bubbleQueue : bubbleQueue.slice(0, 3);
             const queuedExtra = bubbleQueue.length - 1;
-            const ap = activeBubbleApproval;
-            const busyAp = ap ? resolvingApprovalId === ap.id : false;
-            const approvalOpts: DecisionOption[] = ap ? resolveApprovalDisplayOptions(ap) : [];
-            const bodyExcerpt = cleanPlainExcerpt(activeBubble.body, 96) || activeBubble.body;
-            const openBubbleTarget = () => {
-              setBubbleQueue((prev) => dismissPetBubble(prev, activeBubble.id));
-              openWorkspace(activeBubble.target ?? undefined);
+
+            const renderBubbleCard = (
+              bubble: DesktopPetNotificationPayload,
+              stackIndex: number,
+            ) => {
+              const isFront = isFanned || stackIndex === 0;
+              const ap = bubble.kind === "approval" && bubble.approvalId
+                ? (pendingApprovals.find((item) => item.id === bubble.approvalId) ?? null)
+                : null;
+              const busyAp = ap ? resolvingApprovalId === ap.id : false;
+              const approvalOpts: DecisionOption[] = ap ? resolveApprovalDisplayOptions(ap) : [];
+              const bodyExcerpt = cleanPlainExcerpt(bubble.body, 96) || bubble.body;
+              const openBubbleTarget = () => {
+                setBubbleQueue((prev) => dismissPetBubble(prev, bubble.id));
+                openWorkspace(bubble.target ?? undefined);
+              };
+
+              if (!isFront) {
+                return (
+                  <button
+                    key={bubble.id}
+                    type="button"
+                    className="dp-bubble-card dp-bubble-card-behind"
+                    data-tone={bubble.tone}
+                    data-stack-index={stackIndex}
+                    aria-label={`展开其余 ${queuedExtra} 条提醒`}
+                    onClick={() => setBubbleStackFanned(true)}
+                  >
+                    <div className="dp-bubble-behind-ghost" aria-hidden="true">
+                      <span className="dp-status-dot" data-tone={bubble.tone} />
+                      <span className="dp-bubble-title">{bubble.title}</span>
+                    </div>
+                  </button>
+                );
+              }
+
+              return (
+                <section
+                  key={bubble.id}
+                  className="dp-bubble-card"
+                  data-tone={bubble.tone}
+                  data-stack-index={isFanned ? undefined : 0}
+                  data-has-actions={ap ? "true" : undefined}
+                  role={bubble.tone === "error" || bubble.tone === "warn" ? "alert" : "status"}
+                  aria-label={bubble.title}
+                >
+                  <div className="dp-bubble-head">
+                    <span className="dp-status-dot" data-tone={bubble.tone} />
+                    <strong className="dp-bubble-title">{bubble.title}</strong>
+                    {!isFanned && queuedExtra > 0 && (
+                      <button
+                        type="button"
+                        className="dp-bubble-queue-pill"
+                        title={`点击展开全部 ${bubbleQueue.length} 条提醒`}
+                        aria-label={`展开全部 ${bubbleQueue.length} 条提醒`}
+                        onClick={() => setBubbleStackFanned(true)}
+                      >
+                        +{queuedExtra}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="dp-bubble-close"
+                      aria-label="关闭提醒"
+                      onClick={() => setBubbleQueue((prev) => dismissPetBubble(prev, bubble.id))}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                        <path d="M3 3 9 9M9 3 3 9" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  {ap ? (
+                    <div className="dp-bubble-body-static">
+                      {bubble.subtitle && (
+                        <div className="dp-bubble-subtitle">{bubble.subtitle}</div>
+                      )}
+                      <p className="dp-bubble-text">{bodyExcerpt}</p>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dp-bubble-body-btn"
+                      onClick={openBubbleTarget}
+                    >
+                      {bubble.subtitle && (
+                        <div className="dp-bubble-subtitle">{bubble.subtitle}</div>
+                      )}
+                      {bodyExcerpt && <p className="dp-bubble-text">{bodyExcerpt}</p>}
+                    </button>
+                  )}
+
+                  {ap ? (
+                    <div className="dp-bubble-actions">
+                      {approvalOpts.length > 0 ? (
+                        approvalOpts.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`dp-inline-btn${opt.tone === "primary" ? " is-primary" : opt.tone === "destructive" ? " is-danger" : ""}`}
+                            disabled={busyAp}
+                            onClick={() => {
+                              void handleResolveApprovalInline(
+                                ap,
+                                opt.tone === "destructive" ? "rejected" : "approved",
+                                opt.id,
+                              );
+                            }}
+                          >
+                            {busyAp ? "处理中…" : opt.label}
+                          </button>
+                        ))
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="dp-inline-btn is-primary"
+                            disabled={busyAp}
+                            onClick={() => { void handleResolveApprovalInline(ap, "approved"); }}
+                          >
+                            {busyAp ? "处理中…" : "批准"}
+                          </button>
+                          <button
+                            type="button"
+                            className="dp-inline-btn is-danger"
+                            disabled={busyAp}
+                            onClick={() => { void handleResolveApprovalInline(ap, "rejected"); }}
+                          >
+                            拒绝
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="dp-inline-link"
+                        onClick={openBubbleTarget}
+                      >
+                        详情 →
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="dp-bubble-foot">
+                      <button
+                        type="button"
+                        className="dp-bubble-foot-action"
+                        onClick={openBubbleTarget}
+                      >
+                        {resolvePetBubbleActionHint(bubble)}
+                      </button>
+                      <button
+                        type="button"
+                        className="dp-bubble-foot-muted"
+                        onClick={() => setExpanded(true)}
+                      >
+                        展开面板
+                      </button>
+                    </div>
+                  )}
+
+                  {!isFanned && stackIndex === 0 && activeBubbleAutoDismissMs !== null && (
+                    <div className="dp-bubble-timer" aria-hidden="true">
+                      <span
+                        key={bubble.id}
+                        className="dp-bubble-timer-bar"
+                        style={{
+                          animationDuration: `${activeBubbleAutoDismissMs}ms`,
+                          animationPlayState: bubbleHovered || resolvingApprovalId !== null ? "paused" : "running",
+                        }}
+                      />
+                    </div>
+                  )}
+                </section>
+              );
             };
+
             return (
-              <section
-                key={activeBubble.id}
-                className="dp-bubble-card"
-                data-tone={activeBubble.tone}
-                data-has-actions={ap ? "true" : undefined}
-                role={activeBubble.tone === "error" || activeBubble.tone === "warn" ? "alert" : "status"}
-                aria-label={activeBubble.title}
+              <div
+                className="dp-bubble-stack"
+                data-stack-depth={visibleBubbles.length}
+                data-fanned={isFanned ? "true" : "false"}
                 onMouseEnter={() => setBubbleHovered(true)}
                 onMouseLeave={() => setBubbleHovered(false)}
               >
-                <div className="dp-bubble-head">
-                  <span className="dp-status-dot" data-tone={activeBubble.tone} />
-                  <strong className="dp-bubble-title">{activeBubble.title}</strong>
-                  {queuedExtra > 0 && (
-                    <span className="dp-bubble-queue-pill" title={`还有 ${queuedExtra} 条提醒`}>
-                      +{queuedExtra}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    className="dp-bubble-close"
-                    aria-label="关闭提醒"
-                    onClick={() => setBubbleQueue((prev) => dismissPetBubble(prev, activeBubble.id))}
-                  >
-                    <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                      <path d="M3 3 9 9M9 3 3 9" />
-                    </svg>
-                  </button>
+                {isFanned && (
+                  <div className="dp-bubble-stack-bar">
+                    <span className="dp-bubble-stack-count">{bubbleQueue.length} 条提醒</span>
+                    <div className="dp-bubble-stack-bar-actions">
+                      <button
+                        type="button"
+                        className="dp-bubble-stack-btn"
+                        onClick={() => setBubbleStackFanned(false)}
+                      >
+                        收起堆叠
+                      </button>
+                      <button
+                        type="button"
+                        className="dp-bubble-stack-btn"
+                        onClick={() => {
+                          setBubbleStackFanned(false);
+                          setBubbleQueue([]);
+                        }}
+                      >
+                        全部清除
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="dp-bubble-stack-deck">
+                  {visibleBubbles.map((bubble, idx) => renderBubbleCard(bubble, idx))}
                 </div>
-
-                {ap ? (
-                  <div className="dp-bubble-body-static">
-                    {activeBubble.subtitle && (
-                      <div className="dp-bubble-subtitle">{activeBubble.subtitle}</div>
-                    )}
-                    <p className="dp-bubble-text">{bodyExcerpt}</p>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="dp-bubble-body-btn"
-                    onClick={openBubbleTarget}
-                  >
-                    {activeBubble.subtitle && (
-                      <div className="dp-bubble-subtitle">{activeBubble.subtitle}</div>
-                    )}
-                    {bodyExcerpt && <p className="dp-bubble-text">{bodyExcerpt}</p>}
-                  </button>
-                )}
-
-                {ap ? (
-                  <div className="dp-bubble-actions">
-                    {approvalOpts.length > 0 ? (
-                      approvalOpts.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={`dp-inline-btn${opt.tone === "primary" ? " is-primary" : opt.tone === "destructive" ? " is-danger" : ""}`}
-                          disabled={busyAp}
-                          onClick={() => {
-                            void handleResolveApprovalInline(
-                              ap,
-                              opt.tone === "destructive" ? "rejected" : "approved",
-                              opt.id,
-                            );
-                          }}
-                        >
-                          {busyAp ? "处理中…" : opt.label}
-                        </button>
-                      ))
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="dp-inline-btn is-primary"
-                          disabled={busyAp}
-                          onClick={() => { void handleResolveApprovalInline(ap, "approved"); }}
-                        >
-                          {busyAp ? "处理中…" : "批准"}
-                        </button>
-                        <button
-                          type="button"
-                          className="dp-inline-btn is-danger"
-                          disabled={busyAp}
-                          onClick={() => { void handleResolveApprovalInline(ap, "rejected"); }}
-                        >
-                          拒绝
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      className="dp-inline-link"
-                      onClick={openBubbleTarget}
-                    >
-                      详情 →
-                    </button>
-                  </div>
-                ) : (
-                  <div className="dp-bubble-foot">
-                    <button
-                      type="button"
-                      className="dp-bubble-foot-action"
-                      onClick={openBubbleTarget}
-                    >
-                      {resolvePetBubbleActionHint(activeBubble)}
-                    </button>
-                    <button
-                      type="button"
-                      className="dp-bubble-foot-muted"
-                      onClick={() => setExpanded(true)}
-                    >
-                      展开面板
-                    </button>
-                  </div>
-                )}
-
-                {activeBubbleAutoDismissMs !== null && (
-                  <div className="dp-bubble-timer" aria-hidden="true">
-                    <span
-                      key={activeBubble.id}
-                      className="dp-bubble-timer-bar"
-                      style={{
-                        animationDuration: `${activeBubbleAutoDismissMs}ms`,
-                        animationPlayState: bubbleHovered || resolvingApprovalId !== null ? "paused" : "running",
-                      }}
-                    />
-                  </div>
-                )}
-              </section>
+              </div>
             );
           })()}
 
