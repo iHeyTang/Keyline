@@ -586,18 +586,31 @@ export async function testMicroToolDraft(options: {
   slug: string;
   title: string;
   description?: string;
+  ui?: "schema" | "a2ui";
   inputSchema?: Record<string, unknown>;
   permissions?: string[];
   code: string;
   input: Record<string, unknown>;
+  testAction?: {
+    actionName: string;
+    sourceComponentId?: string;
+    context?: Record<string, unknown>;
+    dataModel?: Record<string, unknown>;
+  };
   timeoutMs?: number;
-}): Promise<MicroToolExecutionOutput> {
+}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse }> {
+  const isA2UI = options.ui === "a2ui" || (
+    options.ui !== "schema"
+    && /\bexport\s+(?:async\s+)?function\s+init\b|\bexport\s+const\s+init\b/.test(options.code)
+    && /\bexport\s+(?:async\s+)?function\s+onAction\b|\bexport\s+const\s+onAction\b/.test(options.code)
+  );
   const manifest = validateMicroToolManifest({
     slug: options.slug || "draft-preview",
     title: options.title || "草稿试跑",
     description: options.description ?? "",
     version: "1.0.0",
     entry: "command.mjs",
+    ui: isA2UI ? "a2ui" : "schema",
     inputSchema: options.inputSchema ?? { type: "object", properties: {} },
     outputSchema: {},
     permissions: (options.permissions ?? []).filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)),
@@ -615,7 +628,7 @@ export async function testMicroToolDraft(options: {
       sourceKind: "agent_authored",
       version: manifest.version,
       packageDir: stagingDir,
-      hasCustomView: false,
+      hasCustomView: isA2UI,
       inputSchema: manifest.inputSchema,
       outputSchema: {},
       permissions: manifest.permissions,
@@ -626,6 +639,37 @@ export async function testMicroToolDraft(options: {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    if (isA2UI) {
+      const started = Date.now();
+      const sessions = new MicroToolA2UISessionManager();
+      try {
+        const initRes = await sessions.initSession(mockTool, options.input);
+        let actionResult: A2UIResponse | undefined;
+        if (options.testAction?.actionName && initRes.sessionId) {
+          actionResult = await sessions.dispatchAction(initRes.sessionId, {
+            surfaceId: initRes.sessionId,
+            actionName: options.testAction.actionName,
+            sourceComponentId: options.testAction.sourceComponentId ?? "test",
+            context: options.testAction.context ?? {},
+            dataModel: options.testAction.dataModel ?? {},
+          });
+        }
+        return {
+          output: {
+            ok: true,
+            ui: "a2ui",
+            initMessages: initRes.messages.length,
+            ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
+          },
+          artifacts: [],
+          a2ui: initRes,
+          ...(actionResult ? { actionResult } : {}),
+          durationMs: Date.now() - started,
+        };
+      } finally {
+        sessions.closeAll();
+      }
+    }
     return await runMicroToolSandbox(mockTool, options.input, {
       actor: "human",
       timeoutMs: options.timeoutMs ?? 10_000,
@@ -798,10 +842,14 @@ try {
 
 const renderFn = typeof mod.render === "function"
   ? mod.render
-  : (typeof mod.onInit === "function" ? mod.onInit : (typeof mod.default === "function" ? mod.default : null));
+  : (typeof mod.init === "function"
+    ? mod.init
+    : (typeof mod.onInit === "function"
+      ? mod.onInit
+      : (typeof mod.default === "function" ? mod.default : null)));
 const actionFn = typeof mod.onAction === "function" ? mod.onAction : null;
 if (!renderFn) {
-  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: "A2UI 微工具必须导出 render / default 函数。" }) + "\\n");
+  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: "A2UI 微工具必须导出 init / render / default 函数。" }) + "\\n");
   process.exit(1);
 }
 

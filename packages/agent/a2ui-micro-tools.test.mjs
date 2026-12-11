@@ -14,7 +14,9 @@ import {
 import { BUILTIN_A2UI_TOOLS, runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { AgentEngine } from "./engine.ts";
 import { transformJson } from "./json-tools.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage } from "./micro-tool-runner.ts";
+import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
 import { computeTextDiff } from "./text-diff.ts";
 
@@ -230,6 +232,96 @@ export default render;
       store.close();
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Partners can sandbox-test and save interactive A2UI micro-tools via MCP and ACP classifies them safely", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-mcp-author-tool-"));
+  const store = new AgentStore(dir);
+  let matterChangedCount = 0;
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    onMatterChanged: () => { matterChangedCount += 1; },
+    listRunningAgentCounts: () => ({}),
+  });
+  try {
+    const agent = store.workspace.listAgents()[0];
+    const issued = await bridge.issueToken({
+      runId: "run:author-1",
+      channelId: "channel:general",
+      agentId: agent.id,
+      role: "owner",
+      agent,
+      taskDir: dir,
+      cwd: dir,
+    });
+    const callMcp = async (name, args) => {
+      const res = await fetch(issued.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${issued.token}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const json = await res.json();
+      assert.equal(json.error, undefined, `MCP error for ${name}: ${JSON.stringify(json.error)}`);
+      assert.equal(json.result?.isError, undefined);
+      return JSON.parse(json.result.content[0].text);
+    };
+
+    const code = `
+function render(val) {
+  return {
+    rootId: "root",
+    components: [
+      { id: "root", type: "Column", children: ["t", "b"] },
+      { id: "t", type: "Text", text: { path: "/out" } },
+      { id: "b", type: "Button", label: "Flip", action: "flip" },
+    ],
+    data: { out: String(val).toUpperCase() },
+  };
+}
+export async function init(input) { return render(input?.text || "ok"); }
+export async function onAction(action) { return render(action.actionName); }
+`;
+
+    const tested = await callMcp("keyline_test_micro_tool", {
+      slug: "upper-panel",
+      title: "大写面板",
+      ui: "a2ui",
+      code,
+      input: { text: "hello" },
+      testAction: { actionName: "flip" },
+    });
+    assert.equal(tested.output.ok, true);
+    assert.equal(tested.output.ui, "a2ui");
+    assert.ok(tested.a2ui.messages.length >= 2);
+    assert.ok(tested.actionResult.messages.length >= 2);
+
+    const saved = await callMcp("keyline_save_micro_tool", {
+      slug: "upper-panel",
+      title: "大写面板",
+      description: "测试自动上架 A2UI 工具",
+      ui: "a2ui",
+      code,
+    });
+    assert.equal(saved.saved, true);
+    assert.equal(saved.tool.hasCustomView, true);
+    assert.equal(matterChangedCount, 1);
+    assert.equal(store.workspace.getTool("upper-panel").title, "大写面板");
+
+    assert.equal(classifyAcpPermissionRequest("mcp__keyline__keyline_test_micro_tool", {}, "workspace_write").decision, "allow");
+    assert.equal(classifyAcpPermissionRequest("mcp__keyline__keyline_save_micro_tool", {}, "workspace_write").decision, "allow");
+    assert.equal(classifyAcpPermissionRequest("mcp__keyline__keyline_save_micro_tool", {}, "readonly").decision, "reject");
+  } finally {
+    await bridge.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

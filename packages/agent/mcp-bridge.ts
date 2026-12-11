@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
-import { runMicroToolSandbox } from "./micro-tool-runner.ts";
+import { runMicroToolSandbox, testMicroToolDraft } from "./micro-tool-runner.ts";
+import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ChannelRole,
@@ -817,6 +818,67 @@ export class LocalMcpBridge {
               input: { type: "object" },
             },
             required: ["toolId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "keyline_test_micro_tool",
+          description: "Test a draft Keyline 0-Token Micro-Tool inside Node --permission sandbox before saving it. Supports both `schema` tools (`export default async function run(input)`) and interactive `a2ui` panel tools (`export async function init(input)` + `export async function onAction(action)`).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              slug: { type: "string", description: "Lowercase identifier, e.g. 'csv-to-markdown'" },
+              title: { type: "string" },
+              description: { type: "string" },
+              ui: { type: "string", enum: ["schema", "a2ui"] },
+              inputSchema: { type: "object" },
+              permissions: {
+                type: "array",
+                items: { type: "string", enum: ["fs:read", "fs:write", "net:read", "clipboard:write", "env:read"] },
+              },
+              code: { type: "string", description: "ESM JavaScript source for command.mjs" },
+              input: { type: "object", description: "Sample JSON input passed to run(input) or init(input)" },
+              testAction: {
+                type: "object",
+                description: "Optional A2UI userAction to verify onAction(action) when ui='a2ui'",
+                properties: {
+                  actionName: { type: "string" },
+                  dataModel: { type: "object" },
+                  context: { type: "object" },
+                },
+                required: ["actionName"],
+              },
+            },
+            required: ["slug", "title", "code"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "keyline_save_micro_tool",
+          description: [
+            "Save or update a verified Keyline 0-Token Micro-Tool so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
+            "Always run keyline_test_micro_tool first to verify zero errors.",
+            "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input)` and `onAction(action)` returning `{ rootId, components, data, effects? }` or `{ messages, effects? }`.",
+            "Supported Keyline A2UI components: Column, Row, SplitPane, Card, Toolbar, Tabs, Divider, Text, Badge, KeyValue, CodeBlock, JsonTree, DiffView, ImageView, List, Callout, EmptyState, TextField, TextArea, Select, Switch, Button, FileDrop. Action specs use `{ name: 'action_name' }` (`action` on Button/Tabs/FileDrop/Callout, `changeAction` on TextField/TextArea/Select/Switch, `selectAction`/`activateAction` on List).",
+            "Supported effects: `{ type: 'copy_text', text }`, `{ type: 'save_file', filename, text?, base64? }`, `{ type: 'toast', text, tone? }`, `{ type: 'open_tool', toolId, initialInput? }`.",
+            "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input) { return { output }; }` is also supported.",
+          ].join(" "),
+          inputSchema: {
+            type: "object",
+            properties: {
+              slug: { type: "string", description: "Stable lowercase slug (re-saving with the same slug updates the tool in place)" },
+              title: { type: "string", description: "Short clear tool title" },
+              description: { type: "string", description: "One-line purpose summary" },
+              ui: { type: "string", enum: ["schema", "a2ui"] },
+              inputSchema: { type: "object" },
+              permissions: {
+                type: "array",
+                items: { type: "string", enum: ["fs:read", "fs:write", "net:read", "clipboard:write", "env:read"] },
+              },
+              code: { type: "string", description: "Self-contained ESM JavaScript source for command.mjs (Node 22 built-ins only, zero external npm packages)" },
+              showInLauncher: { type: "boolean", default: true },
+            },
+            required: ["slug", "title", "code"],
             additionalProperties: false,
           },
         },
@@ -2061,6 +2123,91 @@ export class LocalMcpBridge {
           }
         }
         throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
+      }
+
+      case "keyline_test_micro_tool": {
+        const slug = String(args.slug ?? "draft-preview").trim().slice(0, 64) || "draft-preview";
+        const title = String(args.title ?? "草稿试跑").trim().slice(0, 120) || "草稿试跑";
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
+        const code = String(args.code ?? "").trim();
+        if (!code) throw new Error("请提供微工具脚本代码（code）。");
+        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
+          ? args.inputSchema as Record<string, unknown>
+          : { type: "object", properties: {} };
+        const permissions = Array.isArray(args.permissions)
+          ? args.permissions.filter((p): p is string => typeof p === "string")
+          : [];
+        const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? args.input : {}) as Record<string, unknown>;
+        const rawTestAction = args.testAction && typeof args.testAction === "object" && !Array.isArray(args.testAction)
+          ? args.testAction as Record<string, unknown>
+          : undefined;
+        const testAction = rawTestAction && typeof rawTestAction.actionName === "string" && rawTestAction.actionName.trim()
+          ? {
+              actionName: rawTestAction.actionName.trim(),
+              dataModel: (rawTestAction.dataModel && typeof rawTestAction.dataModel === "object" && !Array.isArray(rawTestAction.dataModel)
+                ? rawTestAction.dataModel : {}) as Record<string, unknown>,
+              context: (rawTestAction.context && typeof rawTestAction.context === "object" && !Array.isArray(rawTestAction.context)
+                ? rawTestAction.context : {}) as Record<string, unknown>,
+            }
+          : undefined;
+        return await testMicroToolDraft({
+          slug,
+          title,
+          description,
+          ui,
+          inputSchema,
+          permissions,
+          code,
+          input,
+          testAction,
+        });
+      }
+
+      case "keyline_save_micro_tool": {
+        const slug = String(args.slug ?? "").trim();
+        const title = String(args.title ?? "").trim();
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
+        const code = String(args.code ?? "").trim();
+        if (!slug || !title || !code) {
+          throw new Error("保存微工具需要提供 slug、title 和 code。");
+        }
+        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
+          ? args.inputSchema as Record<string, unknown>
+          : { type: "object", properties: {} };
+        const permissions = Array.isArray(args.permissions)
+          ? args.permissions.filter((p): p is string => typeof p === "string")
+          : [];
+        const showInLauncher = args.showInLauncher !== false;
+        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const toolInput = publishVibeMicroTool({
+          rootToolsDir,
+          slug,
+          title,
+          description,
+          ui,
+          inputSchema,
+          permissions,
+          code,
+          authorAgentId: grant.agent.id,
+          showInLauncher,
+        });
+        const saved = ws.upsertTool(toolInput);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          saved: true,
+          tool: {
+            id: saved.id,
+            slug: saved.slug,
+            title: saved.title,
+            description: saved.description,
+            hasCustomView: saved.hasCustomView,
+            showInLauncher: saved.showInLauncher,
+            permissions: saved.permissions,
+          },
+        };
       }
 
       case "skill_list": {

@@ -2,7 +2,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   A2UIComponent,
   A2UIEffect,
-  A2UIKeyValueItem,
   A2UIListItem,
   A2UIMessage,
   A2UIResponse,
@@ -60,6 +59,18 @@ function looksLikeJson(text: string): boolean {
 function looksLikeUrl(text: string): boolean {
   const t = text.trim();
   return /^https?:\/\/\S+$/i.test(t);
+}
+
+function hasNestedJsonString(value: unknown, depth = 0): boolean {
+  if (depth > 5 || value == null) return false;
+  if (typeof value === "string") return looksLikeJson(value);
+  if (Array.isArray(value)) return value.slice(0, 40).some((item) => hasNestedJsonString(item, depth + 1));
+  if (typeof value === "object") {
+    return Object.values(value as Record<string, unknown>)
+      .slice(0, 40)
+      .some((v) => hasNestedJsonString(v, depth + 1));
+  }
+  return false;
 }
 
 async function readHostClipboardText(): Promise<string> {
@@ -160,8 +171,6 @@ function buildClipboardSurface(
   },
 ): A2UIMessage[] {
   const allItems = snap.items;
-  const textCount = allItems.filter((it) => it.kind === "text").length;
-  const imageCount = allItems.filter((it) => it.kind === "image").length;
   const visible = state.filterKind === "all"
     ? allItems
     : allItems.filter((it) => it.kind === state.filterKind);
@@ -169,285 +178,233 @@ function buildClipboardSurface(
   const selected = visible.find((it) => it.id === state.selectedId) ?? visible[0] ?? null;
   const selectedId = selected?.id ?? "";
 
-  const listItems: A2UIListItem[] = visible.map((it) => {
+  const listItems: A2UIListItem[] = visible.map((it): A2UIListItem => {
     if (it.kind === "image") {
-      const dim = it.width && it.height ? `${it.width} × ${it.height}` : "图片";
-      const sizeStr = it.bytes ? formatBytes(it.bytes) : "PNG";
+      const dim = it.width && it.height ? `${it.width}×${it.height}` : "图片";
       return {
         id: it.id,
-        title: `屏幕截图 / 图片 (${dim})`,
-        subtitle: sizeStr,
+        title: `图片 · ${dim}`,
+        subtitle: it.bytes ? formatBytes(it.bytes) : "PNG",
         meta: formatRelativeTime(it.createdAt),
         icon: "image",
       };
     }
     const raw = (it.text ?? "").trim();
-    const firstLine = raw.replace(/\s+/g, " ").slice(0, 120) || "（空白文本）";
-    const isJson = looksLikeJson(raw);
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const title = (lines[0] || "(空白文本)").slice(0, 72);
+    const subtitle = lines.length > 1 ? `${lines.length} 行 · ${raw.length} 字` : `${raw.length} 字`;
     return {
       id: it.id,
-      title: firstLine,
-      subtitle: `${raw.length} 字符${isJson ? " · JSON" : ""}`,
+      title,
+      subtitle,
       meta: formatRelativeTime(it.createdAt),
-      icon: isJson ? "code" : "text",
+      icon: looksLikeJson(raw) ? "code" : looksLikeUrl(raw) ? "link" : "text",
     };
   });
 
-  const detailMeta: A2UIKeyValueItem[] = [];
-  let detailIsText = false;
-  let detailIsImage = false;
-  let detailIsJson = false;
-  let detailText = "";
-  let detailImageSrc = "";
-  let detailImageBase64 = "";
+  const selectedText = selected?.kind === "text" ? (selected.text ?? "") : "";
+  const isImage = selected?.kind === "image";
+  const isJson = !isImage && looksLikeJson(selectedText);
+  const isUrl = !isImage && !isJson && looksLikeUrl(selectedText);
+  const imageSrc = isImage && state.selectedImageBase64
+    ? `data:image/png;base64,${state.selectedImageBase64}`
+    : "";
 
-  if (selected) {
-    if (selected.kind === "text") {
-      detailIsText = true;
-      detailText = selected.text ?? "";
-      detailIsJson = looksLikeJson(detailText);
-      const lines = detailText ? detailText.split(/\r?\n/).length : 0;
-      detailMeta.push(
-        { label: "类型", value: detailIsJson ? "JSON 文本" : "纯文本" },
-        { label: "字数", value: `${detailText.length} 字符`, mono: true },
-        { label: "行数", value: `${lines} 行`, mono: true },
-        { label: "时间", value: formatRelativeTime(selected.createdAt) },
-      );
-    } else {
-      detailIsImage = true;
-      detailImageBase64 = state.selectedImageBase64 ?? "";
-      detailImageSrc = detailImageBase64 ? `data:image/png;base64,${detailImageBase64}` : "";
-      detailMeta.push(
-        { label: "类型", value: "PNG 图片" },
-        ...(selected.width && selected.height
-          ? [{ label: "分辨率", value: `${selected.width} × ${selected.height}`, mono: true }]
-          : []),
-        ...(selected.bytes ? [{ label: "体积", value: formatBytes(selected.bytes), mono: true }] : []),
-        { label: "时间", value: formatRelativeTime(selected.createdAt) },
-      );
-    }
-  }
+  const caption = selected
+    ? isImage
+      ? [
+          formatRelativeTime(selected.createdAt),
+          selected.width && selected.height ? `${selected.width} × ${selected.height}` : "",
+          selected.bytes ? formatBytes(selected.bytes) : "",
+        ].filter(Boolean).join(" · ")
+      : `${formatRelativeTime(selected.createdAt)} · ${selectedText.length} 字`
+    : "";
 
   const components: A2UIComponent[] = [
-    { id: "root", type: "Column", gap: "none", grow: true, children: ["toolbar", "split"] },
     {
-      id: "toolbar",
-      type: "Toolbar",
-      border: "bottom",
-      leftIds: ["search", "filterTabs"],
-      rightIds: ["recordingSwitch", "refreshBtn", "clearBtn", "confirmClearBtn", "cancelClearBtn"],
+      id: "root",
+      type: "SplitPane",
+      direction: "horizontal",
+      ratio: 0.38,
+      leftId: "left_col",
+      rightId: "right_col",
     },
     {
-      id: "search",
+      id: "left_col",
+      type: "Column",
+      gap: "sm",
+      grow: true,
+      children: ["search_input", "filter_tabs", "history_list", "left_footer"],
+    },
+    {
+      id: "search_input",
       type: "TextField",
-      inputType: "search",
-      placeholder: "搜索剪贴板历史…",
       value: { path: "/query" },
-      autoFocus: true,
+      inputType: "search",
+      placeholder: "搜索剪贴板…",
       clearable: true,
-      debounceMs: 100,
+      debounceMs: 140,
       changeAction: { name: "search" },
     },
     {
-      id: "filterTabs",
+      id: "filter_tabs",
       type: "Tabs",
       value: { path: "/filterKind" },
-      options: [
-        { value: "all", label: "全部", count: allItems.length },
-        { value: "text", label: "文本", count: textCount },
-        { value: "image", label: "图片", count: imageCount },
-      ],
       action: { name: "filter" },
+      options: [
+        { value: "all", label: "全部" },
+        { value: "text", label: "文本" },
+        { value: "image", label: "图片" },
+      ],
     },
     {
-      id: "recordingSwitch",
+      id: "history_list",
+      type: "List",
+      items: { path: "/items" },
+      selectedId: { path: "/selectedId" },
+      selectAction: { name: "select" },
+      activateAction: { name: "copy_selected" },
+      keyboardNav: true,
+      emptyTitle: state.query.trim() ? "未找到匹配记录" : "暂无剪贴板记录",
+      emptyDescription: state.query.trim() ? undefined : "复制文本或截图后会自动记录在这里",
+    },
+    {
+      id: "left_footer",
+      type: "Toolbar",
+      border: "top",
+      leftIds: ["rec_switch"],
+      rightIds: ["clear_btn", "clear_confirm_btn", "clear_cancel_btn"],
+    },
+    {
+      id: "rec_switch",
       type: "Switch",
+      label: "自动记录",
       checked: { path: "/recording" },
-      label: snap.recording ? "正在记录" : "已暂停",
       changeAction: { name: "toggle_recording" },
     },
     {
-      id: "refreshBtn",
-      type: "Button",
-      label: "刷新",
-      variant: "glass",
-      action: { name: "refresh" },
-    },
-    {
-      id: "clearBtn",
+      id: "clear_btn",
       type: "Button",
       label: "清空",
       variant: "text",
-      tone: "danger",
-      visible: { path: "/showClearBtn" },
-      disabled: allItems.length === 0,
+      size: "small",
       action: { name: "ask_clear" },
+      visible: { path: "/canAskClear" },
     },
     {
-      id: "confirmClearBtn",
+      id: "clear_confirm_btn",
       type: "Button",
       label: "确认清空",
       variant: "filled",
       tone: "danger",
-      visible: { path: "/confirmClear" },
+      size: "small",
       action: { name: "confirm_clear" },
+      visible: { path: "/confirmClear" },
     },
     {
-      id: "cancelClearBtn",
+      id: "clear_cancel_btn",
       type: "Button",
       label: "取消",
       variant: "text",
-      visible: { path: "/confirmClear" },
+      size: "small",
       action: { name: "cancel_clear" },
+      visible: { path: "/confirmClear" },
     },
+
+    /* Right Detail Pane — quiet preview + 2~3 essential actions */
     {
-      id: "split",
-      type: "SplitPane",
-      ratio: 0.4,
-      leftId: "listPane",
-      rightId: "detailPane",
-    },
-    {
-      id: "listPane",
+      id: "right_col",
       type: "Column",
-      gap: "none",
+      gap: "sm",
       grow: true,
-      children: ["historyList"],
+      children: ["detail_empty", "detail_text", "detail_image", "detail_bar"],
     },
     {
-      id: "historyList",
-      type: "List",
-      items: { path: "/listItems" },
-      selectedId: { path: "/selectedId" },
-      keyboardNav: true,
-      emptyTitle: state.query ? "没有匹配的剪贴板记录" : "剪贴板历史还是空的",
-      emptyDescription: snap.recording
-        ? "在系统任意位置复制文本或图片，这里会自动记录（0 Token 本地存储）。"
-        : "后台记录已暂停，开启右上角开关即可自动记录复制内容。",
-      selectAction: { name: "select" },
-      activateAction: { name: "copy_selected" },
-    },
-    {
-      id: "detailPane",
-      type: "Column",
-      gap: "md",
-      padding: "md",
-      grow: true,
-      children: selected
-        ? ["detailMeta", "detailTextBlock", "detailImageView", "detailActions"]
-        : ["detailEmpty"],
-    },
-    {
-      id: "detailEmpty",
+      id: "detail_empty",
       type: "EmptyState",
       icon: "clipboard",
-      title: "选择左侧任意记录查看详情",
-      description: "支持 ↑ / ↓ 快速切换，按 Enter 或双击立即回填到系统剪贴板。",
+      title: "选择左侧记录预览",
+      visible: { path: "/hasNoSelection" },
     },
     {
-      id: "detailMeta",
-      type: "KeyValue",
-      items: { path: "/detail/meta" },
-      layout: "inline",
-    },
-    {
-      id: "detailTextBlock",
+      id: "detail_text",
       type: "CodeBlock",
-      visible: { path: "/detail/isText" },
       code: { path: "/detail/text" },
-      language: detailIsJson ? "json" : "text",
-      title: detailIsJson ? "JSON 文本预览" : "文本预览",
-      copyable: true,
+      language: isJson ? "json" : "plain",
+      copyable: false,
       grow: true,
-    },
-    {
-      id: "detailImageView",
-      type: "ImageView",
-      visible: { path: "/detail/isImage" },
-      src: { path: "/detail/imageSrc" },
-      alt: "剪贴板图片",
-      maxHeight: 360,
-      emptyText: "正在加载图片预览…",
-    },
-    {
-      id: "detailActions",
-      type: "Row",
-      gap: "sm",
-      wrap: true,
-      justify: "between",
-      children: ["detailPrimaryActions", "detailDangerActions"],
-    },
-    {
-      id: "detailPrimaryActions",
-      type: "Row",
-      gap: "sm",
-      wrap: true,
-      children: [
-        "copySelectedBtn",
-        "saveNoteBtn",
-        "openJsonBtn",
-        "decodeQrBtn",
-        "saveImageBtn",
-      ],
-    },
-    {
-      id: "detailDangerActions",
-      type: "Row",
-      gap: "sm",
-      children: ["deleteSelectedBtn"],
-    },
-    {
-      id: "copySelectedBtn",
-      type: "Button",
-      label: detailIsImage ? "复制图片 (↵)" : "复制到剪贴板 (↵)",
-      variant: "filled",
-      action: { name: "copy_selected" },
-    },
-    {
-      id: "saveNoteBtn",
-      type: "Button",
-      label: "存为笔记",
-      variant: "glass",
       visible: { path: "/detail/isText" },
-      action: { name: "save_note" },
     },
     {
-      id: "openJsonBtn",
-      type: "Button",
-      label: "用 JSON 工具打开 ↗",
-      variant: "capsule",
-      visible: { path: "/detail/isJson" },
-      action: { name: "open_in_json" },
-    },
-    {
-      id: "decodeQrBtn",
-      type: "Button",
-      label: "识别二维码 ↗",
-      variant: "capsule",
+      id: "detail_image",
+      type: "ImageView",
+      src: { path: "/detail/imageSrc" },
+      maxHeight: 380,
       visible: { path: "/detail/isImage" },
-      action: { name: "open_in_qr" },
     },
     {
-      id: "saveImageBtn",
+      id: "detail_bar",
+      type: "Toolbar",
+      border: "top",
+      leftIds: ["detail_caption"],
+      rightIds: ["btn_handoff_json", "btn_handoff_qr_gen", "btn_handoff_qr_decode", "btn_delete", "btn_copy"],
+      visible: { path: "/hasSelection" },
+    },
+    {
+      id: "detail_caption",
+      type: "Text",
+      text: { path: "/detail/caption" },
+      variant: "caption",
+    },
+    {
+      id: "btn_handoff_json",
       type: "Button",
-      label: "保存 PNG",
+      label: "JSON 工具",
       variant: "glass",
-      visible: { path: "/detail/isImage" },
-      action: { name: "save_image" },
+      size: "small",
+      action: { name: "open_in_json" },
+      visible: { path: "/detail/isJson" },
     },
     {
-      id: "deleteSelectedBtn",
+      id: "btn_handoff_qr_gen",
+      type: "Button",
+      label: "生成二维码",
+      variant: "glass",
+      size: "small",
+      action: { name: "open_in_qr_generate" },
+      visible: { path: "/detail/isUrl" },
+    },
+    {
+      id: "btn_handoff_qr_decode",
+      type: "Button",
+      label: "识别二维码",
+      variant: "glass",
+      size: "small",
+      action: { name: "open_in_qr_decode" },
+      visible: { path: "/detail/isImage" },
+    },
+    {
+      id: "btn_delete",
       type: "Button",
       label: "删除",
       variant: "text",
       tone: "danger",
+      size: "small",
       action: { name: "delete_selected" },
+    },
+    {
+      id: "btn_copy",
+      type: "Button",
+      label: "复制",
+      variant: "filled",
+      size: "small",
+      action: { name: "copy_selected" },
     },
   ];
 
   return [
     { createSurface: { surfaceId: CLIPBOARD_SURFACE, rootId: "root", title: "剪贴板历史", layout: "split" } },
-    { updateComponents: { surfaceId: CLIPBOARD_SURFACE, components, replace: true } },
+    { updateComponents: { surfaceId: CLIPBOARD_SURFACE, components } },
     {
       updateDataModel: {
         surfaceId: CLIPBOARD_SURFACE,
@@ -455,19 +412,21 @@ function buildClipboardSurface(
           query: state.query,
           filterKind: state.filterKind,
           recording: snap.recording,
+          items: listItems,
           selectedId,
           confirmClear: state.confirmClear,
-          showClearBtn: !state.confirmClear,
-          listItems,
-          rawItems: visible,
+          canAskClear: !state.confirmClear && snap.totalCount > 0,
+          hasSelection: Boolean(selected),
+          hasNoSelection: !selected,
           detail: {
-            isText: detailIsText,
-            isImage: detailIsImage,
-            isJson: detailIsJson,
-            text: detailText,
-            imageSrc: detailImageSrc,
-            imageBase64: detailImageBase64,
-            meta: detailMeta,
+            isText: Boolean(selected && !isImage),
+            isImage: Boolean(selected && isImage),
+            isJson,
+            isUrl,
+            text: selectedText,
+            imageSrc,
+            imageBase64: state.selectedImageBase64 ?? "",
+            caption,
           },
         },
       },
@@ -527,16 +486,16 @@ export const clipboardHistoryController: BuiltinA2UIController = {
       clipboardImageCache.clear();
       confirmClear = false;
       selectedId = "";
-      effects.push({ type: "toast", tone: "ok", text: `已清空 ${removed} 条剪贴板历史` });
+      effects.push({ type: "toast", tone: "ok", text: `已清空 ${removed} 条记录` });
     } else if (action.actionName === "toggle_recording") {
       const next = Boolean(action.context.checked);
       await invoke("clipboard_set_capture", { enabled: next });
-      effects.push({ type: "toast", tone: "info", text: next ? "已开启后台剪贴板记录" : "已暂停后台剪贴板记录" });
+      effects.push({ type: "toast", tone: "info", text: next ? "已开启自动记录" : "已暂停自动记录" });
     } else if (action.actionName === "copy_selected") {
       const targetId = String(action.context.id ?? selectedId);
       if (targetId) {
         const copiedKind = await invoke<string>("clipboard_history_copy", { recordId: targetId });
-        effects.push({ type: "toast", tone: "ok", text: copiedKind === "image" ? "已复制图片到剪贴板" : "已复制文本到剪贴板" });
+        effects.push({ type: "toast", tone: "ok", text: copiedKind === "image" ? "已复制图片" : "已复制" });
       }
       return { messages: [], effects };
     } else if (action.actionName === "delete_selected") {
@@ -544,18 +503,7 @@ export const clipboardHistoryController: BuiltinA2UIController = {
         await invoke("clipboard_history_delete", { recordId: selectedId });
         clipboardImageCache.delete(selectedId);
         selectedId = "";
-        effects.push({ type: "toast", tone: "ok", text: "已删除该条记录" });
       }
-    } else if (action.actionName === "save_note") {
-      const detail = dm.detail as { text?: string } | undefined;
-      if (detail?.text?.trim()) {
-        effects.push({
-          type: "save_note",
-          text: detail.text.trim(),
-          tags: ["剪贴板"],
-        });
-      }
-      return { messages: [], effects };
     } else if (action.actionName === "open_in_json") {
       const detail = dm.detail as { text?: string } | undefined;
       if (detail?.text) {
@@ -566,23 +514,23 @@ export const clipboardHistoryController: BuiltinA2UIController = {
         });
       }
       return { messages: [], effects };
-    } else if (action.actionName === "open_in_qr") {
+    } else if (action.actionName === "open_in_qr_generate") {
+      const detail = dm.detail as { text?: string } | undefined;
+      if (detail?.text) {
+        effects.push({
+          type: "open_tool",
+          toolId: "keyline.qr-code",
+          initialInput: { mode: "generate", text: detail.text.trim() },
+        });
+      }
+      return { messages: [], effects };
+    } else if (action.actionName === "open_in_qr_decode") {
       const detail = dm.detail as { imageBase64?: string } | undefined;
       if (detail?.imageBase64) {
         effects.push({
           type: "open_tool",
           toolId: "keyline.qr-code",
           initialInput: { mode: "decode", imageBase64: detail.imageBase64, imageName: "clipboard.png" },
-        });
-      }
-      return { messages: [], effects };
-    } else if (action.actionName === "save_image") {
-      const detail = dm.detail as { imageBase64?: string } | undefined;
-      if (detail?.imageBase64) {
-        effects.push({
-          type: "save_file",
-          filename: `clipboard-${Date.now()}.png`,
-          base64: detail.imageBase64,
         });
       }
       return { messages: [], effects };
@@ -611,192 +559,155 @@ export const clipboardHistoryController: BuiltinA2UIController = {
    ============================================================================ */
 
 const JSON_SURFACE = "keyline.json-viewer";
-const JSON_SAMPLE = `{
-  "product": "Keyline",
-  "engine": "0-Token A2UI Micro-Tool",
-  "features": ["实时格式化", "嵌套字符串展开", "语法容错修复", "树形路径复制"],
-  "nestedPayload": "{\\"status\\":\\"ready\\",\\"latencyMs\\":2}",
-  "meta": { "version": "1.0", "zeroToken": true }
-}`;
 
 function buildJsonSurface(state: {
   source: string;
-  mode: "format" | "minify" | "expand" | "tree";
-  indent: "2" | "4" | "tab";
+  mode: "format" | "minify" | "tree";
+  expanded?: boolean;
   autoRepair?: boolean;
 }): A2UIMessage[] {
-  const op: JsonOperation = state.mode === "minify" ? "minify" : state.mode === "expand" ? "expand" : "format";
-  const analysis = transformJson(state.source, {
-    operation: op,
-    indent: state.indent,
-    autoRepair: state.autoRepair,
-  });
+  const hasSource = state.source.trim().length > 0;
+  const op: JsonOperation = state.expanded
+    ? "expand"
+    : state.mode === "minify"
+      ? "minify"
+      : "format";
+  const result = hasSource
+    ? transformJson(state.source, { operation: op, indent: "2", autoRepair: Boolean(state.autoRepair) })
+    : null;
 
-  const inputBytes = new TextEncoder().encode(state.source).length;
-  const inputLines = state.source ? state.source.split(/\r?\n/).length : 0;
+  const isValid = Boolean(result?.ok);
+  const hasError = Boolean(hasSource && result && !result.ok);
+  const canExpandNested = Boolean(isValid && !state.expanded && hasNestedJsonString(result?.parsed));
 
-  const statsItems: A2UIKeyValueItem[] = analysis.stats
-    ? [
-        { label: "结构", value: `${analysis.stats.rootType}${analysis.stats.entryCount ? ` (${analysis.stats.entryCount} 项)` : ""}` },
-        { label: "深度", value: `${analysis.stats.depth} 层`, mono: true },
-        { label: "行数", value: `${analysis.stats.lines} 行`, mono: true },
-        { label: "体积", value: formatBytes(analysis.stats.bytes), mono: true },
-      ]
-    : [];
-
-  const hasError = !analysis.ok && Boolean(analysis.error);
-  const errorMessage = analysis.error
-    ? (analysis.error.line
-        ? `第 ${analysis.error.line} 行、第 ${analysis.error.column ?? 1} 列：${analysis.error.message}`
-        : analysis.error.message)
+  const errorText = result?.error
+    ? `${result.error.line ? `第 ${result.error.line} 行第 ${result.error.column ?? 1} 列：` : ""}${result.error.message}`
     : "";
-  const hasRepairNotice = Boolean(analysis.repaired && analysis.repairNotes?.length);
-  const isTreeMode = state.mode === "tree" && analysis.ok && state.source.trim().length > 0;
-  const showCodeOutput = !hasError && !isTreeMode;
 
   const components: A2UIComponent[] = [
-    { id: "root", type: "Column", gap: "none", grow: true, children: ["toolbar", "split"] },
+    {
+      id: "root",
+      type: "Column",
+      gap: "sm",
+      grow: true,
+      children: ["toolbar", "split"],
+    },
     {
       id: "toolbar",
       type: "Toolbar",
-      border: "bottom",
-      leftIds: ["modeTabs", "indentSelect"],
-      rightIds: ["pasteBtn", "sampleBtn", "clearBtn"],
+      border: "none",
+      leftIds: ["mode_tabs"],
+      rightIds: ["btn_expand", "btn_repair", "btn_clear"],
     },
     {
-      id: "modeTabs",
+      id: "mode_tabs",
       type: "Tabs",
       value: { path: "/mode" },
+      action: { name: "update" },
       options: [
         { value: "format", label: "美化" },
         { value: "minify", label: "压缩" },
-        { value: "expand", label: "展开嵌套" },
         { value: "tree", label: "树形" },
       ],
-      action: { name: "recompute" },
     },
     {
-      id: "indentSelect",
-      type: "Select",
-      label: "缩进",
-      value: { path: "/indent" },
-      options: [
-        { value: "2", label: "2 空格" },
-        { value: "4", label: "4 空格" },
-        { value: "tab", label: "Tab" },
-      ],
-      changeAction: { name: "recompute" },
-    },
-    { id: "pasteBtn", type: "Button", label: "粘贴", variant: "glass", action: { name: "paste" } },
-    { id: "sampleBtn", type: "Button", label: "示例", variant: "text", action: { name: "sample" } },
-    { id: "clearBtn", type: "Button", label: "清空", variant: "text", action: { name: "clear" } },
-    { id: "split", type: "SplitPane", ratio: 0.46, leftId: "leftPane", rightId: "rightPane" },
-    {
-      id: "leftPane",
-      type: "Column",
-      gap: "sm",
-      padding: "md",
-      grow: true,
-      children: ["sourceInput"],
+      id: "btn_expand",
+      type: "Button",
+      label: "展开嵌套 JSON",
+      variant: "glass",
+      size: "small",
+      action: { name: "expand_nested" },
+      visible: { path: "/canExpandNested" },
     },
     {
-      id: "sourceInput",
+      id: "btn_repair",
+      type: "Button",
+      label: "一键修复",
+      variant: "filled",
+      size: "small",
+      action: { name: "repair" },
+      visible: { path: "/hasError" },
+    },
+    {
+      id: "btn_clear",
+      type: "Button",
+      label: "清空",
+      variant: "text",
+      size: "small",
+      action: { name: "clear" },
+      visible: { path: "/hasSource" },
+    },
+    {
+      id: "split",
+      type: "SplitPane",
+      direction: "horizontal",
+      ratio: 0.45,
+      leftId: "source_input",
+      rightId: "output_pane",
+    },
+    {
+      id: "source_input",
       type: "TextArea",
-      label: "原始输入",
-      meta: { path: "/inputMeta" },
       value: { path: "/source" },
-      placeholder: "粘贴或输入 JSON / JSONC / 带注释对象，实时 0 Token 解析…",
+      placeholder: "粘贴或输入 JSON…",
       mono: true,
       grow: true,
-      debounceMs: 80,
-      changeAction: { name: "recompute" },
+      debounceMs: 120,
+      changeAction: { name: "update" },
     },
     {
-      id: "rightPane",
+      id: "output_pane",
       type: "Column",
       gap: "sm",
-      padding: "md",
       grow: true,
-      children: ["statsRow", "repairCallout", "errorCallout", "outputCode", "outputTree", "outputActions"],
+      children: ["error_callout", "tree_view", "code_view"],
     },
     {
-      id: "statsRow",
-      type: "KeyValue",
-      visible: { path: "/hasStats" },
-      items: { path: "/stats" },
-      layout: "inline",
-    },
-    {
-      id: "repairCallout",
+      id: "error_callout",
       type: "Callout",
-      visible: { path: "/hasRepairNotice" },
-      tone: "ok",
-      title: "已自动容错修复",
-      message: { path: "/repairSummary" },
-    },
-    {
-      id: "errorCallout",
-      type: "Callout",
-      visible: { path: "/hasError" },
       tone: "danger",
-      title: "JSON 语法错误",
-      message: { path: "/errorMessage" },
-      actionLabel: "尝试容错修复",
+      title: "语法错误",
+      message: { path: "/errorText" },
+      actionLabel: "一键修复",
       action: { name: "repair" },
+      visible: { path: "/hasError" },
     },
     {
-      id: "outputCode",
-      type: "CodeBlock",
-      visible: { path: "/showCodeOutput" },
-      code: { path: "/formatted" },
-      language: "json",
-      title: state.mode === "minify" ? "压缩结果" : state.mode === "expand" ? "展开嵌套结果" : "格式化结果",
-      copyable: true,
-      grow: true,
-      emptyText: "在左侧输入或粘贴 JSON，右侧实时输出",
-    },
-    {
-      id: "outputTree",
+      id: "tree_view",
       type: "JsonTree",
-      visible: { path: "/isTreeMode" },
       data: { path: "/parsed" },
       rootLabel: "$",
+      visible: { path: "/showTree" },
     },
     {
-      id: "outputActions",
-      type: "Row",
-      gap: "sm",
-      justify: "end",
-      visible: { path: "/hasOutput" },
-      children: ["copyOutputBtn", "saveJsonBtn", "sendDiffBtn"],
+      id: "code_view",
+      type: "CodeBlock",
+      code: { path: "/formatted" },
+      language: "json",
+      copyable: true,
+      grow: true,
+      emptyText: "在左侧粘贴 JSON，右侧实时输出",
+      visible: { path: "/showCode" },
     },
-    { id: "copyOutputBtn", type: "Button", label: "复制结果", variant: "filled", action: { name: "copy_output" } },
-    { id: "saveJsonBtn", type: "Button", label: "保存 .json", variant: "glass", action: { name: "save_json" } },
-    { id: "sendDiffBtn", type: "Button", label: "发往文本对比 ↗", variant: "capsule", action: { name: "send_diff" } },
   ];
 
   return [
     { createSurface: { surfaceId: JSON_SURFACE, rootId: "root", title: "JSON 工具", layout: "split" } },
-    { updateComponents: { surfaceId: JSON_SURFACE, components, replace: true } },
+    { updateComponents: { surfaceId: JSON_SURFACE, components } },
     {
       updateDataModel: {
         surfaceId: JSON_SURFACE,
         value: {
           source: state.source,
           mode: state.mode,
-          indent: state.indent,
-          inputMeta: state.source ? `${inputLines} 行 · ${formatBytes(inputBytes)}` : "等待输入",
-          formatted: analysis.formatted,
-          parsed: analysis.parsed,
-          stats: statsItems,
-          hasStats: statsItems.length > 0,
-          hasOutput: Boolean(analysis.ok && analysis.formatted),
+          hasSource,
           hasError,
-          errorMessage,
-          hasRepairNotice,
-          repairSummary: (analysis.repairNotes ?? []).join("；"),
-          isTreeMode,
-          showCodeOutput,
+          canExpandNested,
+          errorText,
+          formatted: result?.formatted ?? "",
+          parsed: isValid ? result?.parsed : undefined,
+          showTree: isValid && state.mode === "tree",
+          showCode: !hasError && !(isValid && state.mode === "tree"),
         },
       },
     },
@@ -811,61 +722,37 @@ export const jsonToolController: BuiltinA2UIController = {
       const clip = await readHostClipboardText();
       if (looksLikeJson(clip)) source = clip;
     }
-    const mode = initialInput.operation === "minify" || initialInput.operation === "expand"
-      ? initialInput.operation
-      : "format";
+    const mode = initialInput.operation === "minify" ? "minify" : "format";
     return {
-      messages: buildJsonSurface({ source, mode, indent: "2" }),
+      messages: buildJsonSurface({ source, mode }),
     };
   },
   async onAction(action) {
     const dm = action.dataModel;
     let source = typeof dm.source === "string" ? dm.source : "";
-    const mode = (dm.mode === "minify" || dm.mode === "expand" || dm.mode === "tree" ? dm.mode : "format") as "format" | "minify" | "expand" | "tree";
-    const indent = (dm.indent === "4" || dm.indent === "tab" ? dm.indent : "2") as "2" | "4" | "tab";
-    let autoRepair = false;
+    const mode = (dm.mode === "minify" || dm.mode === "tree" ? dm.mode : "format") as "format" | "minify" | "tree";
     const effects: A2UIEffect[] = [];
 
-    if (action.actionName === "paste") {
-      const clip = await readHostClipboardText();
-      if (clip) {
-        source = clip;
-      } else {
-        effects.push({ type: "toast", tone: "warn", text: "剪贴板中没有文本内容" });
-      }
-    } else if (action.actionName === "sample") {
-      source = JSON_SAMPLE;
-    } else if (action.actionName === "clear") {
+    if (action.actionName === "clear") {
       source = "";
+    } else if (action.actionName === "expand_nested") {
+      const expanded = transformJson(source, { operation: "expand", indent: "2" });
+      if (expanded.ok && expanded.formatted) {
+        source = expanded.formatted;
+        effects.push({ type: "toast", tone: "ok", text: "已展开嵌套 JSON" });
+      }
     } else if (action.actionName === "repair") {
-      autoRepair = true;
-      const repaired = transformJson(source, { operation: "format", indent, autoRepair: true });
+      const repaired = transformJson(source, { operation: "format", indent: "2", autoRepair: true });
       if (repaired.ok && repaired.formatted) {
         source = repaired.formatted;
-        effects.push({ type: "toast", tone: "ok", text: "已修复并格式化 JSON" });
+        effects.push({ type: "toast", tone: "ok", text: "已修复并格式化" });
       } else {
-        effects.push({ type: "toast", tone: "error", text: "未能自动修复该段内容，请检查语法" });
+        effects.push({ type: "toast", tone: "error", text: "未能自动修复，请检查语法" });
       }
-    } else if (action.actionName === "copy_output") {
-      const formatted = typeof dm.formatted === "string" ? dm.formatted : "";
-      if (formatted) effects.push({ type: "copy_text", text: formatted });
-      return { messages: [], effects };
-    } else if (action.actionName === "save_json") {
-      const formatted = typeof dm.formatted === "string" ? dm.formatted : "";
-      if (formatted) effects.push({ type: "save_file", filename: "formatted.json", text: formatted });
-      return { messages: [], effects };
-    } else if (action.actionName === "send_diff") {
-      const formatted = typeof dm.formatted === "string" ? dm.formatted : "";
-      effects.push({
-        type: "open_tool",
-        toolId: "keyline.diff",
-        initialInput: { before: source, after: formatted },
-      });
-      return { messages: [], effects };
     }
 
     return {
-      messages: buildJsonSurface({ source, mode, indent, autoRepair }),
+      messages: buildJsonSurface({ source, mode }),
       effects,
     };
   },
@@ -877,6 +764,7 @@ export const jsonToolController: BuiltinA2UIController = {
 
 const QR_SURFACE = "keyline.qr-code";
 const QR_MAX_BYTES = 669;
+const QR_DEFAULT_PNG_SIZE = 512;
 
 async function decodeQrImageBase64(base64: string): Promise<{ results: string[]; error?: string }> {
   try {
@@ -890,7 +778,6 @@ async function decodeQrImageBase64(base64: string): Promise<{ results: string[];
 function buildQrSurface(state: {
   mode: "generate" | "decode";
   text: string;
-  size: "256" | "512" | "1024";
   decodeImageBase64: string;
   decodeImageMime: string;
   decodeImageName: string;
@@ -899,279 +786,245 @@ function buildQrSurface(state: {
   decodeAttempted: boolean;
 }): A2UIMessage[] {
   const bytes = new TextEncoder().encode(state.text).length;
-  let qrSvg = "";
   let qrSrc = "";
   let qrError = "";
   if (state.mode === "generate" && state.text.trim()) {
     if (bytes > QR_MAX_BYTES) {
-      qrError = `内容长度为 ${bytes} 字节，超出离线二维码单码上限（${QR_MAX_BYTES} 字节）。`;
+      qrError = `内容超出离线二维码上限（${bytes} / ${QR_MAX_BYTES} 字节）。`;
     } else {
       try {
-        qrSvg = encodeQrSvg(state.text);
-        qrSrc = svgToDataUrl(qrSvg);
+        qrSrc = svgToDataUrl(encodeQrSvg(state.text));
       } catch (err) {
         qrError = err instanceof Error ? err.message : "生成二维码失败。";
       }
     }
   }
 
-  const decodedPrimary = state.decodedItems[0] ?? "";
-  const decodedCombined = state.decodedItems.length > 1
-    ? state.decodedItems.map((item, i) => `#${i + 1}\n${item}`).join("\n\n")
-    : decodedPrimary;
-  const decodePreviewSrc = state.decodeImageBase64
+  const decodeImgSrc = state.decodeImageBase64
     ? `data:${state.decodeImageMime || "image/png"};base64,${state.decodeImageBase64}`
     : "";
-
-  const isGenerate = state.mode === "generate";
-  const isDecode = !isGenerate;
+  const decodedCombined = state.decodedItems.join("\n\n");
+  const decodedPrimary = state.decodedItems[0] ?? "";
+  const decodedIsUrl = looksLikeUrl(decodedPrimary);
+  const decodedIsJson = looksLikeJson(decodedPrimary);
 
   const components: A2UIComponent[] = [
-    { id: "root", type: "Column", gap: "none", grow: true, children: ["toolbar", "genSplit", "decSplit"] },
     {
-      id: "toolbar",
-      type: "Toolbar",
-      border: "bottom",
-      leftIds: ["modeTabs"],
-      rightIds: ["sizeSelect", "pasteTextBtn", "clearTextBtn", "decodeClipImgBtn"],
-    },
-    {
-      id: "modeTabs",
-      type: "Tabs",
-      value: { path: "/mode" },
-      options: [
-        { value: "generate", label: "生成二维码" },
-        { value: "decode", label: "识别二维码" },
-      ],
-      action: { name: "switch_mode" },
-    },
-    {
-      id: "sizeSelect",
-      type: "Select",
-      label: "导出尺寸",
-      visible: { path: "/isGenerate" },
-      value: { path: "/size" },
-      options: [
-        { value: "256", label: "256 × 256" },
-        { value: "512", label: "512 × 512" },
-        { value: "1024", label: "1024 × 1024" },
-      ],
-      changeAction: { name: "update_text" },
-    },
-    {
-      id: "pasteTextBtn",
-      type: "Button",
-      label: "粘贴剪贴板",
-      variant: "glass",
-      visible: { path: "/isGenerate" },
-      action: { name: "paste_text" },
-    },
-    {
-      id: "clearTextBtn",
-      type: "Button",
-      label: "清空",
-      variant: "text",
-      visible: { path: "/isGenerate" },
-      action: { name: "clear_text" },
-    },
-    {
-      id: "decodeClipImgBtn",
-      type: "Button",
-      label: "识别最新剪贴板图片",
-      variant: "glass",
-      visible: { path: "/isDecode" },
-      action: { name: "decode_latest_clipboard" },
-    },
-
-    // --- Generate Mode ---
-    {
-      id: "genSplit",
-      type: "SplitPane",
-      visible: { path: "/isGenerate" },
-      ratio: 0.48,
-      leftId: "genLeft",
-      rightId: "genRight",
-    },
-    {
-      id: "genLeft",
+      id: "root",
       type: "Column",
       gap: "sm",
-      padding: "md",
       grow: true,
-      children: ["qrInput", "qrErrorBox"],
+      children: ["mode_bar", "gen_split", "dec_split"],
     },
     {
-      id: "qrInput",
+      id: "mode_bar",
+      type: "Toolbar",
+      border: "none",
+      leftIds: ["qr_tabs"],
+    },
+    {
+      id: "qr_tabs",
+      type: "Tabs",
+      value: { path: "/mode" },
+      action: { name: "switch_mode" },
+      options: [
+        { value: "generate", label: "生成" },
+        { value: "decode", label: "识别" },
+      ],
+    },
+
+    /* Generate Tab */
+    {
+      id: "gen_split",
+      type: "SplitPane",
+      direction: "horizontal",
+      ratio: 0.48,
+      leftId: "qr_text_input",
+      rightId: "gen_right",
+      visible: { path: "/isGenerate" },
+    },
+    {
+      id: "qr_text_input",
       type: "TextArea",
-      label: "编码内容（纯本地生成，绝不上传网络）",
-      meta: { path: "/byteMeta" },
       value: { path: "/text" },
-      placeholder: "输入网址、Wi-Fi 配置或任意文本，右侧即时生成高清二维码…",
+      placeholder: "输入链接或文字，实时生成二维码…",
       grow: true,
-      debounceMs: 60,
-      changeAction: { name: "update_text" },
+      debounceMs: 90,
+      changeAction: { name: "update" },
     },
     {
-      id: "qrErrorBox",
-      type: "Callout",
-      visible: { path: "/hasQrError" },
-      tone: "danger",
-      message: { path: "/qrError" },
-    },
-    {
-      id: "genRight",
+      id: "gen_right",
       type: "Column",
       gap: "md",
-      padding: "md",
+      align: "center",
+      justify: "center",
       grow: true,
-      children: ["qrPreview", "genActions"],
+      children: ["qr_error", "qr_image", "qr_actions"],
     },
     {
-      id: "qrPreview",
+      id: "qr_error",
+      type: "Callout",
+      tone: "danger",
+      message: { path: "/qrError" },
+      visible: { path: "/hasQrError" },
+    },
+    {
+      id: "qr_image",
       type: "ImageView",
       src: { path: "/qrSrc" },
       frame: "qr",
-      alt: "生成的二维码",
-      caption: { path: "/qrCaption" },
-      emptyText: "在左侧输入文本或链接即可离线生成二维码",
+      alt: "二维码预览",
+      emptyText: "在左侧输入内容即可生成",
     },
     {
-      id: "genActions",
+      id: "qr_actions",
       type: "Row",
       gap: "sm",
       justify: "center",
+      children: ["btn_copy_png", "btn_save_png"],
       visible: { path: "/hasQr" },
-      children: ["copyPngBtn", "savePngBtn", "saveSvgBtn"],
     },
-    { id: "copyPngBtn", type: "Button", label: "复制图片", variant: "filled", action: { name: "copy_png" } },
-    { id: "savePngBtn", type: "Button", label: "保存 PNG", variant: "glass", action: { name: "save_png" } },
-    { id: "saveSvgBtn", type: "Button", label: "保存 SVG", variant: "capsule", action: { name: "save_svg" } },
+    {
+      id: "btn_copy_png",
+      type: "Button",
+      label: "复制图片",
+      variant: "filled",
+      size: "small",
+      action: { name: "copy_png" },
+    },
+    {
+      id: "btn_save_png",
+      type: "Button",
+      label: "保存 PNG",
+      variant: "glass",
+      size: "small",
+      action: { name: "save_png" },
+    },
 
-    // --- Decode Mode ---
+    /* Decode Tab */
     {
-      id: "decSplit",
+      id: "dec_split",
       type: "SplitPane",
+      direction: "horizontal",
+      ratio: 0.48,
+      leftId: "dec_left",
+      rightId: "dec_right",
       visible: { path: "/isDecode" },
-      ratio: 0.46,
-      leftId: "decLeft",
-      rightId: "decRight",
     },
     {
-      id: "decLeft",
+      id: "dec_left",
       type: "Column",
       gap: "sm",
-      padding: "md",
       grow: true,
-      children: ["qrDrop"],
+      children: ["dec_drop", "dec_clip_btn"],
     },
     {
-      id: "qrDrop",
+      id: "dec_drop",
       type: "FileDrop",
+      label: "拖入图片、点击选图或 ⌘V 粘贴",
       accept: "image",
       pickNativeImage: true,
-      label: state.decodeImageName ? `已加载：${state.decodeImageName}` : "拖入图片、点击选择，或按 ⌘V 粘贴截图",
-      hint: "使用本机 CoreImage 引擎离线解码，支持倾斜与反色二维码",
-      previewSrc: { path: "/decodePreviewSrc" },
+      previewSrc: { path: "/decodeImgSrc" },
       action: { name: "decode_image" },
     },
     {
-      id: "decRight",
+      id: "dec_clip_btn",
+      type: "Button",
+      label: "读取剪贴板图片",
+      variant: "text",
+      size: "small",
+      action: { name: "decode_latest_clipboard" },
+    },
+    {
+      id: "dec_right",
       type: "Column",
-      gap: "md",
-      padding: "md",
+      gap: "sm",
       grow: true,
-      children: ["decErrorCallout", "decEmptyCallout", "decWaiting", "decResultBlock", "decActions"],
+      children: ["dec_err", "dec_none", "dec_wait", "dec_result_code", "dec_result_actions"],
     },
     {
-      id: "decErrorCallout",
+      id: "dec_err",
       type: "Callout",
-      visible: { path: "/hasDecodeError" },
       tone: "danger",
-      title: "识别失败",
       message: { path: "/decodeError" },
+      visible: { path: "/hasDecodeError" },
     },
     {
-      id: "decEmptyCallout",
-      type: "Callout",
-      visible: { path: "/hasNoQrFound" },
-      tone: "warn",
-      title: "未检测到二维码",
-      message: "请尝试更清晰的截图或确保二维码区域完整无遮挡。",
-    },
-    {
-      id: "decWaiting",
+      id: "dec_none",
       type: "EmptyState",
-      visible: { path: "/isDecodeWaiting" },
       icon: "qr",
-      title: "等待图片输入",
-      description: "拖入二维码图片、按 ⌘V 粘贴截图，或点右上角直接识别最近复制的剪贴板图片。",
+      title: "未识别到二维码",
+      visible: { path: "/hasNoQrFound" },
     },
     {
-      id: "decResultBlock",
+      id: "dec_wait",
+      type: "EmptyState",
+      icon: "qr",
+      title: "识别结果将显示在这里",
+      visible: { path: "/isDecodeWaiting" },
+    },
+    {
+      id: "dec_result_code",
       type: "CodeBlock",
-      visible: { path: "/hasDecoded" },
       code: { path: "/decodedCombined" },
-      language: looksLikeJson(decodedPrimary) ? "json" : "text",
-      title: state.decodedItems.length > 1 ? `识别结果（共 ${state.decodedItems.length} 个）` : "识别结果",
+      language: decodedIsJson ? "json" : "plain",
       copyable: true,
       grow: true,
+      visible: { path: "/hasDecoded" },
     },
     {
-      id: "decActions",
+      id: "dec_result_actions",
       type: "Row",
       gap: "sm",
-      wrap: true,
-      visible: { path: "/hasDecoded" },
-      children: ["copyDecodedBtn", "openDecodedUrlBtn", "openDecodedJsonBtn"],
+      children: ["btn_open_url", "btn_open_json"],
+      visible: { path: "/hasDecodedExtra" },
     },
-    { id: "copyDecodedBtn", type: "Button", label: "复制识别内容", variant: "filled", action: { name: "copy_decoded" } },
     {
-      id: "openDecodedUrlBtn",
+      id: "btn_open_url",
       type: "Button",
-      label: "在浏览器打开 ↗",
-      variant: "capsule",
-      visible: { path: "/decodedIsUrl" },
+      label: "打开链接 ↗",
+      variant: "glass",
+      size: "small",
       action: { name: "open_decoded_url" },
+      visible: { path: "/decodedIsUrl" },
     },
     {
-      id: "openDecodedJsonBtn",
+      id: "btn_open_json",
       type: "Button",
-      label: "用 JSON 工具打开 ↗",
-      variant: "capsule",
-      visible: { path: "/decodedIsJson" },
+      label: "在 JSON 工具打开",
+      variant: "glass",
+      size: "small",
       action: { name: "open_decoded_json" },
+      visible: { path: "/decodedIsJson" },
     },
   ];
 
   return [
     { createSurface: { surfaceId: QR_SURFACE, rootId: "root", title: "二维码", layout: "split" } },
-    { updateComponents: { surfaceId: QR_SURFACE, components, replace: true } },
+    { updateComponents: { surfaceId: QR_SURFACE, components } },
     {
       updateDataModel: {
         surfaceId: QR_SURFACE,
         value: {
           mode: state.mode,
-          isGenerate,
-          isDecode,
+          isGenerate: state.mode === "generate",
+          isDecode: state.mode === "decode",
           text: state.text,
-          size: state.size,
-          byteMeta: `${bytes} / ${QR_MAX_BYTES} B`,
-          qrSvg,
           qrSrc,
-          qrCaption: qrSrc ? `ECC-M · 导出尺寸 ${state.size}×${state.size}px` : "",
-          hasQr: Boolean(qrSrc),
           qrError,
+          hasQr: Boolean(qrSrc),
           hasQrError: Boolean(qrError),
           decodeImageBase64: state.decodeImageBase64,
           decodeImageMime: state.decodeImageMime,
           decodeImageName: state.decodeImageName,
-          decodePreviewSrc,
+          decodeImgSrc,
           decodedItems: state.decodedItems,
           decodedCombined,
           decodedPrimary,
           hasDecoded: state.decodedItems.length > 0,
-          decodedIsUrl: looksLikeUrl(decodedPrimary),
-          decodedIsJson: looksLikeJson(decodedPrimary),
+          hasDecodedExtra: state.decodedItems.length > 0 && (decodedIsUrl || decodedIsJson),
+          decodedIsUrl,
+          decodedIsJson,
           decodeError: state.decodeError,
           hasDecodeError: Boolean(state.decodeError),
           hasNoQrFound: state.decodeAttempted && !state.decodeError && state.decodedItems.length === 0,
@@ -1205,7 +1058,6 @@ export const qrCodeController: BuiltinA2UIController = {
       messages: buildQrSurface({
         mode,
         text,
-        size: "512",
         decodeImageBase64: imageBase64,
         decodeImageMime: imageMime,
         decodeImageName: imageName,
@@ -1218,8 +1070,7 @@ export const qrCodeController: BuiltinA2UIController = {
   async onAction(action) {
     const dm = action.dataModel;
     let mode = (dm.mode === "decode" ? "decode" : "generate") as "generate" | "decode";
-    let text = typeof dm.text === "string" ? dm.text : "";
-    const size = (dm.size === "256" || dm.size === "1024" ? dm.size : "512") as "256" | "512" | "1024";
+    const text = typeof dm.text === "string" ? dm.text : "";
     let decodeImageBase64 = typeof dm.decodeImageBase64 === "string" ? dm.decodeImageBase64 : "";
     let decodeImageMime = typeof dm.decodeImageMime === "string" ? dm.decodeImageMime : "image/png";
     let decodeImageName = typeof dm.decodeImageName === "string" ? dm.decodeImageName : "";
@@ -1228,27 +1079,17 @@ export const qrCodeController: BuiltinA2UIController = {
     let decodeAttempted = Boolean(decodeImageBase64);
     const effects: A2UIEffect[] = [];
 
-    if (action.actionName === "paste_text") {
-      const clip = await readHostClipboardText();
-      if (clip) text = clip;
-      else effects.push({ type: "toast", tone: "warn", text: "剪贴板中没有文本内容" });
-    } else if (action.actionName === "clear_text") {
-      text = "";
-    } else if (action.actionName === "copy_png") {
+    if (action.actionName === "copy_png") {
       if (text.trim()) {
-        const pngBase64 = await renderQrPngBase64(text, Number(size));
+        const pngBase64 = await renderQrPngBase64(text, QR_DEFAULT_PNG_SIZE);
         effects.push({ type: "copy_image", base64: pngBase64 });
       }
       return { messages: [], effects };
     } else if (action.actionName === "save_png") {
       if (text.trim()) {
-        const pngBase64 = await renderQrPngBase64(text, Number(size));
-        effects.push({ type: "save_file", filename: `qrcode-${size}px.png`, base64: pngBase64 });
+        const pngBase64 = await renderQrPngBase64(text, QR_DEFAULT_PNG_SIZE);
+        effects.push({ type: "save_file", filename: "qrcode.png", base64: pngBase64 });
       }
-      return { messages: [], effects };
-    } else if (action.actionName === "save_svg") {
-      const svg = typeof dm.qrSvg === "string" ? dm.qrSvg : "";
-      if (svg) effects.push({ type: "save_file", filename: "qrcode.svg", text: svg });
       return { messages: [], effects };
     } else if (action.actionName === "decode_image") {
       mode = "decode";
@@ -1260,35 +1101,25 @@ export const qrCodeController: BuiltinA2UIController = {
         const res = await decodeQrImageBase64(decodeImageBase64);
         decodedItems = res.results;
         decodeError = res.error ?? "";
-        if (decodedItems.length > 0) {
-          effects.push({ type: "toast", tone: "ok", text: `成功识别 ${decodedItems.length} 个二维码` });
-        }
       }
     } else if (action.actionName === "decode_latest_clipboard") {
       mode = "decode";
       const snap = await fetchClipboardSnapshot("");
       const latestImg = snap.items.find((it) => it.kind === "image");
       if (!latestImg) {
-        effects.push({ type: "toast", tone: "warn", text: "剪贴板历史中没有图片记录" });
+        effects.push({ type: "toast", tone: "warn", text: "剪贴板中没有图片" });
       } else {
         const b64 = await loadClipboardImageBase64(latestImg.id);
         if (b64) {
           decodeImageBase64 = b64;
           decodeImageMime = "image/png";
-          decodeImageName = "最新剪贴板图片.png";
+          decodeImageName = "剪贴板图片.png";
           decodeAttempted = true;
           const res = await decodeQrImageBase64(b64);
           decodedItems = res.results;
           decodeError = res.error ?? "";
-          if (decodedItems.length > 0) {
-            effects.push({ type: "toast", tone: "ok", text: `成功识别 ${decodedItems.length} 个二维码` });
-          }
         }
       }
-    } else if (action.actionName === "copy_decoded") {
-      const combined = typeof dm.decodedCombined === "string" ? dm.decodedCombined : "";
-      if (combined) effects.push({ type: "copy_text", text: combined });
-      return { messages: [], effects };
     } else if (action.actionName === "open_decoded_url") {
       const primary = typeof dm.decodedPrimary === "string" ? dm.decodedPrimary : "";
       if (primary) effects.push({ type: "open_url", url: primary });
@@ -1305,7 +1136,6 @@ export const qrCodeController: BuiltinA2UIController = {
       messages: buildQrSurface({
         mode,
         text,
-        size,
         decodeImageBase64,
         decodeImageMime,
         decodeImageName,
@@ -1328,193 +1158,142 @@ function buildDiffSurface(state: {
   before: string;
   after: string;
   viewMode: "edit" | "side-by-side" | "unified";
-  ignoreWhitespace: boolean;
-  changesOnly: boolean;
 }): A2UIMessage[] {
-  const result = computeTextDiff(state.before, state.after, {
-    ignoreWhitespace: state.ignoreWhitespace,
-  });
-  const hasAnyText = Boolean(state.before || state.after);
-  const { added, removed, modified, identical, totalBeforeLines, totalAfterLines } = result.stats;
-
-  const isEdit = state.viewMode === "edit";
-  const isFullDiff = !isEdit;
-  const diffDisplayMode = state.viewMode === "unified" ? "unified" : "side-by-side";
+  const hasContent = Boolean(state.before || state.after);
+  const diff = computeTextDiff(state.before, state.after);
+  const summaryLabel = !hasContent
+    ? ""
+    : diff.stats.identical
+      ? "完全一致"
+      : `+${diff.stats.added + diff.stats.modified}  -${diff.stats.removed + diff.stats.modified}`;
 
   const components: A2UIComponent[] = [
-    { id: "root", type: "Column", gap: "none", grow: true, children: ["toolbar", "editSplit", "fullDiffWrap"] },
+    {
+      id: "root",
+      type: "Column",
+      gap: "sm",
+      grow: true,
+      children: ["toolbar", "inputs_only", "edit_split", "diff_full"],
+    },
     {
       id: "toolbar",
       type: "Toolbar",
-      border: "bottom",
-      leftIds: ["viewTabs", "ignoreWsSwitch", "changesOnlySwitch"],
-      rightIds: ["statIdentical", "statAdded", "statRemoved", "statMod", "swapBtn", "clearBtn", "copyPatchBtn"],
+      border: "none",
+      leftIds: ["view_tabs"],
+      rightIds: ["summary_badge", "btn_swap", "btn_clear"],
     },
     {
-      id: "viewTabs",
+      id: "view_tabs",
       type: "Tabs",
       value: { path: "/viewMode" },
+      action: { name: "update" },
       options: [
-        { value: "edit", label: "对照编辑" },
-        { value: "side-by-side", label: "并排差异" },
-        { value: "unified", label: "统一补丁" },
+        { value: "edit", label: "输入" },
+        { value: "side-by-side", label: "并排对比" },
+        { value: "unified", label: "统一视图" },
       ],
-      action: { name: "recompute" },
     },
     {
-      id: "ignoreWsSwitch",
-      type: "Switch",
-      checked: { path: "/ignoreWhitespace" },
-      label: "忽略空白",
-      changeAction: { name: "recompute" },
-    },
-    {
-      id: "changesOnlySwitch",
-      type: "Switch",
-      checked: { path: "/changesOnly" },
-      label: "仅看变更",
-      changeAction: { name: "recompute" },
-    },
-    {
-      id: "statIdentical",
+      id: "summary_badge",
       type: "Badge",
-      visible: { path: "/showIdenticalBadge" },
-      label: "完全一致",
-      tone: "ok",
+      label: { path: "/summaryLabel" },
+      tone: diff.stats.identical ? "ok" : "accent",
+      visible: { path: "/hasContent" },
     },
     {
-      id: "statAdded",
-      type: "Badge",
-      visible: { path: "/showAddedBadge" },
-      label: { path: "/addedLabel" },
-      tone: "ok",
-    },
-    {
-      id: "statRemoved",
-      type: "Badge",
-      visible: { path: "/showRemovedBadge" },
-      label: { path: "/removedLabel" },
-      tone: "danger",
-    },
-    {
-      id: "statMod",
-      type: "Badge",
-      visible: { path: "/showModBadge" },
-      label: { path: "/modLabel" },
-      tone: "accent",
-    },
-    { id: "swapBtn", type: "Button", label: "交换", variant: "glass", action: { name: "swap" } },
-    { id: "clearBtn", type: "Button", label: "清空", variant: "text", action: { name: "clear" } },
-    {
-      id: "copyPatchBtn",
+      id: "btn_swap",
       type: "Button",
-      label: "复制 Diff",
-      variant: "capsule",
-      disabled: !result.unified,
-      action: { name: "copy_patch" },
+      label: "互换",
+      variant: "text",
+      size: "small",
+      action: { name: "swap" },
+      visible: { path: "/hasContent" },
     },
-    // Contained Edit + Live Diff Split
     {
-      id: "editSplit",
+      id: "btn_clear",
+      type: "Button",
+      label: "清空",
+      variant: "text",
+      size: "small",
+      action: { name: "clear" },
+      visible: { path: "/hasContent" },
+    },
+
+    /* Clean full-height inputs when empty */
+    {
+      id: "inputs_only",
       type: "SplitPane",
-      visible: { path: "/isEdit" },
+      direction: "horizontal",
+      ratio: 0.5,
+      leftId: "before_input",
+      rightId: "after_input",
+      visible: { path: "/isEditEmpty" },
+    },
+
+    /* Input View with live diff below once content is present */
+    {
+      id: "edit_split",
+      type: "SplitPane",
       direction: "vertical",
       ratio: 0.44,
-      leftId: "inputsSplit",
-      rightId: "liveDiffWrap",
+      leftId: "inputs_split",
+      rightId: "diff_inline",
+      visible: { path: "/isEditWithDiff" },
     },
     {
-      id: "inputsSplit",
+      id: "inputs_split",
       type: "SplitPane",
+      direction: "horizontal",
       ratio: 0.5,
-      leftId: "beforePane",
-      rightId: "afterPane",
+      leftId: "before_input",
+      rightId: "after_input",
     },
     {
-      id: "beforePane",
-      type: "Column",
-      gap: "xs",
-      padding: "sm",
-      grow: true,
-      children: ["beforeInput"],
-    },
-    {
-      id: "beforeInput",
+      id: "before_input",
       type: "TextArea",
-      label: "原文本 (Before)",
-      meta: { path: "/beforeMeta" },
       value: { path: "/before" },
-      placeholder: "粘贴修改前的文本…",
+      placeholder: "原文本…",
       mono: true,
       grow: true,
-      debounceMs: 90,
-      changeAction: { name: "recompute" },
+      debounceMs: 140,
+      changeAction: { name: "update" },
     },
     {
-      id: "afterPane",
-      type: "Column",
-      gap: "xs",
-      padding: "sm",
-      grow: true,
-      children: ["afterInput"],
-    },
-    {
-      id: "afterInput",
+      id: "after_input",
       type: "TextArea",
-      label: "新文本 (After)",
-      meta: { path: "/afterMeta" },
       value: { path: "/after" },
-      placeholder: "粘贴修改后的文本…",
+      placeholder: "新文本…",
       mono: true,
       grow: true,
-      debounceMs: 90,
-      changeAction: { name: "recompute" },
+      debounceMs: 140,
+      changeAction: { name: "update" },
     },
     {
-      id: "liveDiffWrap",
-      type: "Column",
-      gap: "none",
-      padding: "sm",
-      grow: true,
-      children: ["liveDiffView"],
-    },
-    {
-      id: "liveDiffView",
+      id: "diff_inline",
       type: "DiffView",
       before: { path: "/before" },
       after: { path: "/after" },
       mode: "side-by-side",
-      ignoreWhitespace: { path: "/ignoreWhitespace" },
-      changesOnly: { path: "/changesOnly" },
       beforeLabel: "原文本",
       afterLabel: "新文本",
     },
-    // Full-screen Diff mode
+
+    /* Fullscreen Diff View */
     {
-      id: "fullDiffWrap",
-      type: "Column",
-      visible: { path: "/isFullDiff" },
-      gap: "none",
-      padding: "sm",
-      grow: true,
-      children: ["fullDiffView"],
-    },
-    {
-      id: "fullDiffView",
+      id: "diff_full",
       type: "DiffView",
       before: { path: "/before" },
       after: { path: "/after" },
-      mode: { path: "/diffDisplayMode" },
-      ignoreWhitespace: { path: "/ignoreWhitespace" },
-      changesOnly: { path: "/changesOnly" },
+      mode: { path: "/diffRenderMode" },
       beforeLabel: "原文本",
       afterLabel: "新文本",
+      visible: { path: "/isDiffOnly" },
     },
   ];
 
   return [
     { createSurface: { surfaceId: DIFF_SURFACE, rootId: "root", title: "文本对比", layout: "split" } },
-    { updateComponents: { surfaceId: DIFF_SURFACE, components, replace: true } },
+    { updateComponents: { surfaceId: DIFF_SURFACE, components } },
     {
       updateDataModel: {
         surfaceId: DIFF_SURFACE,
@@ -1522,21 +1301,12 @@ function buildDiffSurface(state: {
           before: state.before,
           after: state.after,
           viewMode: state.viewMode,
-          diffDisplayMode,
-          isEdit,
-          isFullDiff,
-          ignoreWhitespace: state.ignoreWhitespace,
-          changesOnly: state.changesOnly,
-          beforeMeta: `${totalBeforeLines} 行`,
-          afterMeta: `${totalAfterLines} 行`,
-          unified: result.unified,
-          showIdenticalBadge: hasAnyText && identical,
-          showAddedBadge: added > 0,
-          addedLabel: `+${added} 新增`,
-          showRemovedBadge: removed > 0,
-          removedLabel: `-${removed} 删除`,
-          showModBadge: modified > 0,
-          modLabel: `~${modified} 修改`,
+          diffRenderMode: state.viewMode === "unified" ? "unified" : "side-by-side",
+          isEditEmpty: state.viewMode === "edit" && !hasContent,
+          isEditWithDiff: state.viewMode === "edit" && hasContent,
+          isDiffOnly: state.viewMode !== "edit",
+          hasContent,
+          summaryLabel,
         },
       },
     },
@@ -1548,15 +1318,9 @@ export const diffToolController: BuiltinA2UIController = {
   async init(initialInput = {}) {
     const before = typeof initialInput.before === "string" ? initialInput.before : "";
     const after = typeof initialInput.after === "string" ? initialInput.after : "";
-    const viewMode = before && after ? "side-by-side" : "edit";
+    const viewMode: "edit" | "side-by-side" = before && after ? "side-by-side" : "edit";
     return {
-      messages: buildDiffSurface({
-        before,
-        after,
-        viewMode,
-        ignoreWhitespace: Boolean(initialInput.ignoreWhitespace),
-        changesOnly: false,
-      }),
+      messages: buildDiffSurface({ before, after, viewMode }),
     };
   },
   async onAction(action) {
@@ -1564,25 +1328,18 @@ export const diffToolController: BuiltinA2UIController = {
     let before = typeof dm.before === "string" ? dm.before : "";
     let after = typeof dm.after === "string" ? dm.after : "";
     const viewMode = (dm.viewMode === "side-by-side" || dm.viewMode === "unified" ? dm.viewMode : "edit") as "edit" | "side-by-side" | "unified";
-    const ignoreWhitespace = Boolean(dm.ignoreWhitespace);
-    const changesOnly = Boolean(dm.changesOnly);
-    const effects: A2UIEffect[] = [];
 
     if (action.actionName === "swap") {
-      [before, after] = [after, before];
-      effects.push({ type: "toast", tone: "info", text: "已交换左右文本" });
+      const tmp = before;
+      before = after;
+      after = tmp;
     } else if (action.actionName === "clear") {
       before = "";
       after = "";
-    } else if (action.actionName === "copy_patch") {
-      const unified = typeof dm.unified === "string" ? dm.unified : "";
-      if (unified) effects.push({ type: "copy_text", text: unified });
-      return { messages: [], effects };
     }
 
     return {
-      messages: buildDiffSurface({ before, after, viewMode, ignoreWhitespace, changesOnly }),
-      effects,
+      messages: buildDiffSurface({ before, after, viewMode }),
     };
   },
 };

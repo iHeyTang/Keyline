@@ -55,9 +55,8 @@ export function PinnedToolWindow() {
       <header className="pinned-tool-header" data-tauri-drag-region>
         <div className="pinned-tool-title-group" data-tauri-drag-region>
           <span className="pinned-tool-title" data-tauri-drag-region>
-            {boot?.title || "Keyline 小工具"}
+            {boot?.title || "Keyline 工具"}
           </span>
-          <span className="a2ui-badge" data-tone="accent">0 Token · A2UI</span>
         </div>
         <div className="pinned-tool-actions">
           <Tooltip

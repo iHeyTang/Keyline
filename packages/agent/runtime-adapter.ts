@@ -2426,6 +2426,17 @@ export function classifyAcpPermissionRequest(
     return { decision: "allow", actionKind: "external_send" };
   }
 
+  // Native Keyline micro-tool discovery, sandboxed test, and registration tools
+  if (/(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool)(?:$|[^a-z0-9_])/.test(titleLower)) {
+    return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (/(?:^|__|[^a-z0-9_])(keyline_save_micro_tool)(?:$|[^a-z0-9_])/.test(titleLower)) {
+    return {
+      decision: safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "extension_write",
+    };
+  }
+
   // Native Keyline connector onboarding & diagnostic MCP tools manage local connector bindings
   // (already gated by partnerAdmin on the local MCP server) and do not send messages externally.
   if (/(?:^|__|[^a-z0-9_])(connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test)(?:$|[^a-z0-9_])/.test(titleLower)) {
