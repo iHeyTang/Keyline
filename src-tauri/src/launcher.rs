@@ -2578,7 +2578,9 @@ pub fn run() {
             records::clipboard_history_delete,
             records::clipboard_history_clear,
             records::copy_image_base64,
-            crate::browser::browser_viewport_sync
+            crate::browser::browser_viewport_sync,
+            crate::browser_import::browser_chrome_list_profiles,
+            crate::browser_import::browser_chrome_import
         ])
         .setup(|app| {
             let initial_yielding = crate::coexistence::initialize(app.handle());

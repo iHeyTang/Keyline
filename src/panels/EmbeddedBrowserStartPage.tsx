@@ -1,7 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import type { BrowserTabSnapshot, BrowserTakeoverReason } from "../../packages/agent/protocol.ts";
+import {
+  addQuickSiteItem,
+  displayBrowserHost,
+  getBrowserLibrarySnapshot,
+  hashBrowserColorIndex,
+  isBlankBrowserUrl,
+  MAX_QUICK_SITES,
+  queryOmniboxSuggestions,
+  removeQuickSiteItem,
+  resetQuickSitesToDefault,
+  subscribeBrowserLibrary,
+  type BrowserLibraryState,
+  type BrowserOmniboxSuggestion,
+  type QuickSiteItem,
+} from "../shared/browser-library";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
@@ -11,29 +34,14 @@ import {
 } from "./mofli-partner";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 
+export type { QuickSiteItem };
+
 const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettingsRecord = {
   name: "Keyline",
   showOnStartup: false,
   mofli: undefined,
 };
 let cachedDesktopPetSettings: DesktopPetSettingsRecord = DEFAULT_DESKTOP_PET_SETTINGS;
-
-export interface QuickSiteItem {
-  id: string;
-  label: string;
-  url: string;
-  preset?: "github" | "feishu" | "google" | "bing" | "notion";
-}
-
-const QUICK_SITES_STORAGE_KEY = "keyline.embeddedBrowser.quickSites.v1";
-
-const DEFAULT_QUICK_SITES: QuickSiteItem[] = [
-  { id: "preset:github", label: "GitHub", url: "https://github.com", preset: "github" },
-  { id: "preset:feishu", label: "飞书", url: "https://www.feishu.cn", preset: "feishu" },
-  { id: "preset:google", label: "Google", url: "https://www.google.com", preset: "google" },
-  { id: "preset:bing", label: "Bing", url: "https://www.bing.com", preset: "bing" },
-  { id: "preset:notion", label: "Notion", url: "https://www.notion.so", preset: "notion" },
-];
 
 const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
   login: "登录",
@@ -58,106 +66,10 @@ function detectAddressIntent(raw: string): "empty" | "url" | "search" {
   return "search";
 }
 
-function normalizeBookmarkUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const candidate = LOCAL_HOST_PORT_RE.test(trimmed)
-    ? `http://${trimmed}`
-    : /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
-      ? trimmed
-      : `https://${trimmed}`;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-
-function isBlankUrl(url?: string): boolean {
-  const trimmed = (url ?? "").trim();
-  return !trimmed || trimmed === "about:blank";
-}
-
-function displayHost(url?: string): string {
-  if (isBlankUrl(url)) return "";
-  try {
-    return new URL(url!).hostname.replace(/^www\./, "");
-  } catch {
-    return url ?? "";
-  }
-}
-
 function displayTabTitle(tab: BrowserTabSnapshot): string {
   if (tab.title && tab.title.trim()) return tab.title.trim();
-  if (isBlankUrl(tab.url)) return "新标签页";
-  return displayHost(tab.url) || tab.url;
-}
-
-function deriveLabelFromUrl(url: string): string {
-  const host = displayHost(url);
-  if (!host) return "网页";
-  const first = host.split(".")[0] || host;
-  return first.charAt(0).toUpperCase() + first.slice(1);
-}
-
-function inferPresetFromUrl(url: string): QuickSiteItem["preset"] | undefined {
-  const host = displayHost(url).toLowerCase();
-  if (host === "github.com" || host.endsWith(".github.com")) return "github";
-  if (host === "feishu.cn" || host.endsWith(".feishu.cn") || host === "larkoffice.com" || host.endsWith(".larkoffice.com")) return "feishu";
-  if (host === "google.com" || host.endsWith(".google.com")) return "google";
-  if (host === "bing.com" || host.endsWith(".bing.com")) return "bing";
-  if (host === "notion.so" || host.endsWith(".notion.so") || host === "notion.site") return "notion";
-  return undefined;
-}
-
-function hashColorIndex(seed: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash) % 8;
-}
-
-function loadQuickSites(): { items: QuickSiteItem[]; customized: boolean } {
-  try {
-    const raw = window.localStorage.getItem(QUICK_SITES_STORAGE_KEY);
-    if (!raw) return { items: DEFAULT_QUICK_SITES, customized: false };
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return { items: DEFAULT_QUICK_SITES, customized: false };
-    const clean: QuickSiteItem[] = [];
-    for (const entry of parsed) {
-      if (!entry || typeof entry !== "object") continue;
-      const url = typeof entry.url === "string" ? normalizeBookmarkUrl(entry.url) : null;
-      const label = typeof entry.label === "string" ? entry.label.trim() : "";
-      const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : "";
-      if (!url || !id) continue;
-      const preset = inferPresetFromUrl(url);
-      clean.push({
-        id,
-        label: label || deriveLabelFromUrl(url),
-        url,
-        ...(preset ? { preset } : {}),
-      });
-    }
-    return { items: clean, customized: true };
-  } catch {
-    return { items: DEFAULT_QUICK_SITES, customized: false };
-  }
-}
-
-function saveQuickSites(items: QuickSiteItem[]) {
-  try {
-    window.localStorage.setItem(QUICK_SITES_STORAGE_KEY, JSON.stringify(items));
-  } catch { /* ignore storage quota errors */ }
-}
-
-function resetQuickSitesStorage() {
-  try {
-    window.localStorage.removeItem(QUICK_SITES_STORAGE_KEY);
-  } catch { /* ignore */ }
+  if (isBlankBrowserUrl(tab.url)) return "新标签页";
+  return displayBrowserHost(tab.url) || tab.url;
 }
 
 function SiteBrandGlyph({ site }: { site: QuickSiteItem }) {
@@ -204,7 +116,7 @@ function SiteBrandGlyph({ site }: { site: QuickSiteItem }) {
         </svg>
       );
     default: {
-      const initial = (site.label.trim() || displayHost(site.url) || "W").slice(0, 1).toUpperCase();
+      const initial = (site.label.trim() || displayBrowserHost(site.url) || "W").slice(0, 1).toUpperCase();
       return <span className="eb-site-monogram" aria-hidden="true">{initial}</span>;
     }
   }
@@ -218,6 +130,8 @@ export interface EmbeddedBrowserStartPageProps {
   onNavigateUrl: (url: string, openInNewTab?: boolean) => void;
   onActivateTab: (tabId: string) => void;
   onOpenGroupsDrawer?: () => void;
+  onOpenBookmarksDrawer?: () => void;
+  onOpenChromeImport?: () => void;
 }
 
 export function EmbeddedBrowserStartPage({
@@ -228,19 +142,25 @@ export function EmbeddedBrowserStartPage({
   onNavigateUrl,
   onActivateTab,
   onOpenGroupsDrawer,
+  onOpenBookmarksDrawer,
+  onOpenChromeImport,
 }: EmbeddedBrowserStartPageProps) {
   const ime = useImeCompositionGuard();
   const pageRef = useRef<HTMLDivElement | null>(null);
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>(
     () => cachedDesktopPetSettings,
   );
+  const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
   const [draft, setDraft] = useState("");
-  const [quickSitesState, setQuickSitesState] = useState(() => loadQuickSites());
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(-1);
   const [addingOpen, setAddingOpen] = useState(false);
   const [addUrl, setAddUrl] = useState("");
   const [addLabel, setAddLabel] = useState("");
   const [addError, setAddError] = useState("");
   const addUrlRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => subscribeBrowserLibrary(setLibrary), []);
 
   useEffect(() => {
     let mounted = true;
@@ -286,7 +206,7 @@ export function EmbeddedBrowserStartPage({
 
   const intent = useMemo(() => detectAddressIntent(draft), [draft]);
   const openNonBlankTabs = useMemo(
-    () => allTabs.filter((t) => !isBlankUrl(t.url)),
+    () => allTabs.filter((t) => !isBlankBrowserUrl(t.url)),
     [allTabs],
   );
   const activeAgentTabs = useMemo(
@@ -299,13 +219,73 @@ export function EmbeddedBrowserStartPage({
       ? "tooling"
       : "idle";
 
+  const suggestions = useMemo<BrowserOmniboxSuggestion[]>(() => {
+    if (!searchFocused || !draft.trim()) return [];
+    return queryOmniboxSuggestions(draft, {
+      tabs: openNonBlankTabs.map((t) => ({
+        tabId: t.tabId,
+        url: t.url,
+        title: displayTabTitle(t),
+        ownerLabel: t.owner.kind === "agent" ? (t.owner.agentName || "伙伴") : "我的页签",
+      })),
+      bookmarks: library.bookmarks,
+      quickSites: library.quickSites,
+      history: library.history,
+      limit: 6,
+    });
+  }, [searchFocused, draft, openNonBlankTabs, library.bookmarks, library.quickSites, library.history]);
+
+  useEffect(() => {
+    setSelectedSuggestionIdx(-1);
+  }, [draft, suggestions.length]);
+
+  const selectSuggestion = (item: BrowserOmniboxSuggestion, openInNewTab = false) => {
+    setDraft("");
+    setSearchFocused(false);
+    setSelectedSuggestionIdx(-1);
+    if (item.kind === "tab" && item.tabId && !openInNewTab) {
+      onActivateTab(item.tabId);
+      return;
+    }
+    onNavigateUrl(item.url, openInNewTab);
+  };
+
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (ime.isComposing()) return;
+    if (selectedSuggestionIdx >= 0 && selectedSuggestionIdx < suggestions.length) {
+      selectSuggestion(suggestions[selectedSuggestionIdx]!, false);
+      return;
+    }
     const trimmed = draft.trim();
     if (!trimmed) return;
     setDraft("");
+    setSearchFocused(false);
     onNavigateUrl(trimmed, false);
+  };
+
+  const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (ime.shouldIgnoreKeyDown(e)) {
+      if (e.key === "Enter") e.preventDefault();
+      return;
+    }
+    if (suggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedSuggestionIdx((prev) => (prev + 1) % suggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedSuggestionIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSearchFocused(false);
+        setSelectedSuggestionIdx(-1);
+      }
+    }
   };
 
   const handleSiteClick = (e: MouseEvent, url: string) => {
@@ -314,16 +294,11 @@ export function EmbeddedBrowserStartPage({
   };
 
   const handleRemoveSite = (id: string) => {
-    setQuickSitesState((prev) => {
-      const next = prev.items.filter((item) => item.id !== id);
-      saveQuickSites(next);
-      return { items: next, customized: true };
-    });
+    removeQuickSiteItem(id);
   };
 
   const handleResetSites = () => {
-    resetQuickSitesStorage();
-    setQuickSitesState({ items: DEFAULT_QUICK_SITES, customized: false });
+    resetQuickSitesToDefault();
     setAddingOpen(false);
     setAddError("");
   };
@@ -331,24 +306,11 @@ export function EmbeddedBrowserStartPage({
   const handleAddSiteSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (ime.isComposing()) return;
-    const normalized = normalizeBookmarkUrl(addUrl);
-    if (!normalized) {
-      setAddError("请输入有效的网址（如 linear.app 或 https://...）");
+    const res = addQuickSiteItem(addUrl, addLabel);
+    if (!res.ok) {
+      setAddError(res.error ?? "请输入有效的网址");
       return;
     }
-    const label = addLabel.trim() || deriveLabelFromUrl(normalized);
-    const preset = inferPresetFromUrl(normalized);
-    const newItem: QuickSiteItem = {
-      id: `custom:${Date.now().toString(36)}`,
-      label,
-      url: normalized,
-      ...(preset ? { preset } : {}),
-    };
-    setQuickSitesState((prev) => {
-      const next = [...prev.items, newItem];
-      saveQuickSites(next);
-      return { items: next, customized: true };
-    });
     setAddUrl("");
     setAddLabel("");
     setAddError("");
@@ -408,74 +370,143 @@ export function EmbeddedBrowserStartPage({
           )}
         </header>
 
-        {/* Elevated Spotlight-style Omnibox */}
-        <form className="eb-start-form" data-intent={intent} onSubmit={handleSearchSubmit}>
-          <span className="eb-start-form-icon" aria-hidden="true">
-            {intent === "url" ? (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="8" cy="8" r="5.75" />
-                <path d="M2.4 8h11.2M8 2.25c1.55 1.55 2.4 3.55 2.4 5.75s-.85 4.2-2.4 5.75C6.45 12.2 5.6 10.2 5.6 8s.85-4.2 2.4-5.75Z" />
-              </svg>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="7.25" cy="7.25" r="4.75" />
-                <path d="m10.9 10.9 2.75 2.75" />
-              </svg>
-            )}
-          </span>
-          <input
-            type="text"
-            className="eb-start-input"
-            value={draft}
-            placeholder="输入网址（如 github.com）或关键词搜索…"
-            onCompositionStart={ime.onCompositionStart}
-            onCompositionEnd={ime.onCompositionEnd}
-            onBlur={ime.onBlur}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && ime.shouldIgnoreKeyDown(e)) {
-                e.preventDefault();
-              }
-            }}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          {intent === "empty" ? (
-            <span className="eb-start-form-hint" aria-hidden="true">
-              <kbd className="eb-start-kbd">↵</kbd>
+        {/* Elevated Spotlight-style Omnibox + Autocomplete Dropdown */}
+        <div className="eb-start-search-wrap">
+          <form className="eb-start-form" data-intent={intent} onSubmit={handleSearchSubmit}>
+            <span className="eb-start-form-icon" aria-hidden="true">
+              {intent === "url" ? (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="8" cy="8" r="5.75" />
+                  <path d="M2.4 8h11.2M8 2.25c1.55 1.55 2.4 3.55 2.4 5.75s-.85 4.2-2.4 5.75C6.45 12.2 5.6 10.2 5.6 8s.85-4.2 2.4-5.75Z" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="7.25" cy="7.25" r="4.75" />
+                  <path d="m10.9 10.9 2.75 2.75" />
+                </svg>
+              )}
             </span>
-          ) : (
-            <button type="submit" className="eb-start-go" disabled={busy}>
-              <span>{intent === "url" ? "访问" : "搜索"}</span>
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2.5 6h7M6.5 3l3 3-3 3" />
-              </svg>
-            </button>
+            <input
+              type="text"
+              className="eb-start-input"
+              value={draft}
+              placeholder="输入网址（如 github.com）、书签或历史关键词…"
+              onFocus={() => setSearchFocused(true)}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
+              onBlur={() => {
+                ime.onBlur();
+                setSearchFocused(false);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            {intent === "empty" ? (
+              <span className="eb-start-form-hint" aria-hidden="true">
+                <kbd className="eb-start-kbd">↵</kbd>
+              </span>
+            ) : (
+              <button type="submit" className="eb-start-go" disabled={busy}>
+                <span>{intent === "url" ? "访问" : "搜索"}</span>
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2.5 6h7M6.5 3l3 3-3 3" />
+                </svg>
+              </button>
+            )}
+          </form>
+
+          {suggestions.length > 0 && (
+            <div className="eb-start-suggest-list" role="listbox" aria-label="匹配建议">
+              {suggestions.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === selectedSuggestionIdx}
+                  className="eb-suggest-row"
+                  data-selected={idx === selectedSuggestionIdx ? "true" : undefined}
+                  onMouseEnter={() => setSelectedSuggestionIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    selectSuggestion(item, e.metaKey || e.ctrlKey);
+                  }}
+                >
+                  <span className="eb-suggest-kind-icon" data-kind={item.kind} aria-hidden="true">
+                    {item.kind === "bookmark" ? (
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M8 2.2 9.8 5.9l4.1.6-3 2.9.7 4.1L8 11.5l-3.6 2 .7-4.1-3-2.9 4.1-.6L8 2.2Z" />
+                      </svg>
+                    ) : item.kind === "tab" ? (
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="2.5" y="3" width="11" height="10" rx="2" />
+                        <path d="M2.5 6.5h11" />
+                      </svg>
+                    ) : (
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <circle cx="8" cy="8" r="5.5" />
+                        <path d="M8 5v3l2 1.2" />
+                      </svg>
+                    )}
+                  </span>
+                  <span className="eb-suggest-copy">
+                    <span className="eb-suggest-title">{item.title}</span>
+                    <span className="eb-suggest-url">{item.host || item.url}</span>
+                  </span>
+                  <span className="eb-suggest-badge">{item.subtitle}</span>
+                </button>
+              ))}
+            </div>
           )}
-        </form>
+        </div>
 
         {/* Safari-Style Favorites Tile Grid */}
         <section className="eb-start-section" aria-label="常用网站">
           <div className="eb-start-section-head">
             <span className="eb-start-section-label">常用网站</span>
-            {quickSitesState.customized && (
-              <button
-                type="button"
-                className="eb-start-section-action"
-                onClick={handleResetSites}
-              >
-                恢复默认
-              </button>
-            )}
+            <div className="eb-start-section-actions">
+              {mode === "main" && onOpenBookmarksDrawer && library.bookmarks.length > 0 && (
+                <button
+                  type="button"
+                  className="eb-start-section-action"
+                  onClick={onOpenBookmarksDrawer}
+                >
+                  书签 ({library.bookmarks.length})
+                </button>
+              )}
+              {onOpenChromeImport && (
+                <button
+                  type="button"
+                  className="eb-start-section-action eb-start-import-action"
+                  onClick={onOpenChromeImport}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 2.5v7M5.2 7l2.8 2.8L10.8 7" />
+                    <path d="M3 11.5v1a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5v-1" />
+                  </svg>
+                  <span>从 Chrome 导入</span>
+                </button>
+              )}
+              {library.quickSitesCustomized && (
+                <button
+                  type="button"
+                  className="eb-start-section-action"
+                  onClick={handleResetSites}
+                >
+                  恢复默认
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="eb-site-grid">
-            {quickSitesState.items.map((site) => {
-              const colorIdx = hashColorIndex(displayHost(site.url) || site.label);
+            {library.quickSites.map((site) => {
+              const colorIdx = hashBrowserColorIndex(displayBrowserHost(site.url) || site.label);
               return (
                 <div key={site.id} className="eb-site-tile-wrap">
                   <button
                     type="button"
                     className="eb-site-tile"
-                    title={`${site.label}\n${displayHost(site.url)}\n点击打开 · ⌘ 点击新建页签`}
+                    title={`${site.label}\n${displayBrowserHost(site.url)}\n点击打开 · ⌘ 点击新建页签`}
                     onClick={(e) => handleSiteClick(e, site.url)}
                   >
                     <span
@@ -505,7 +536,7 @@ export function EmbeddedBrowserStartPage({
               );
             })}
 
-            {quickSitesState.items.length < 11 && (
+            {library.quickSites.length < MAX_QUICK_SITES && (
               <button
                 type="button"
                 className="eb-site-tile eb-site-tile-add"
@@ -679,7 +710,7 @@ export function EmbeddedBrowserStartPage({
                       <span className="eb-open-tab-meta">
                         {isAgent
                           ? `${tab.owner.taskTitle || "对话"} · ${tab.owner.agentName || "伙伴"}`
-                          : displayHost(tab.url)}
+                          : displayBrowserHost(tab.url)}
                       </span>
                     </span>
                     <svg className="eb-open-tab-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
