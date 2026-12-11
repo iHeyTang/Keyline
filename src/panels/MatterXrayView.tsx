@@ -1602,17 +1602,19 @@ export function MatterXrayView({
       </div>
 
       {/* Pinned Thread Composer */}
-      <WorkspaceDiffPanel
-        taskId={matter.task.id}
-        refreshSeq={workspaceRefreshSeq}
-        compact={embedded}
-        onApplied={() => {
-          setWorkspaceRefreshSeq((n) => n + 1);
-          onRefresh(matter.task.id);
-        }}
-      />
-
       <div className="pp-task-thread-composer">
+        <WorkspaceDiffPanel
+          className="pp-matter-diff-panel"
+          taskId={matter.task.id}
+          refreshSeq={workspaceRefreshSeq}
+          compact={embedded}
+          collapsible
+          defaultCollapsed
+          onApplied={() => {
+            setWorkspaceRefreshSeq((n) => n + 1);
+            onRefresh(matter.task.id);
+          }}
+        />
         {pendingDecisions.length > 0 && (
           <ComposerApprovalDock
             className="pp-matter-approval-dock"

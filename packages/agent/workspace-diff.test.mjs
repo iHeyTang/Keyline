@@ -46,6 +46,7 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
     const summary = inspectWorkspaceDiff(wtDir, repoDir);
     assert.equal(summary.isGitWorktree, true);
     assert.equal(summary.canApply, true);
+    assert.equal(summary.canDiscard, true);
     assert.equal(summary.files.length, 3);
     const byPath = new Map(summary.files.map((f) => [f.path, f]));
     assert.equal(byPath.get("hello.ts")?.status, "modified");
@@ -132,6 +133,38 @@ test("prepareExecutionWorkspace snapshots small non-Git directories into isolate
     assert.notEqual(prepared.cwd, projectDir);
     assert.equal(existsSync(join(prepared.cwd, "notes", "spec.md")), true);
     assert.equal(readFileSync(join(prepared.cwd, "notes", "spec.md"), "utf8"), "# Spec\nHello\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectWorkspaceDiff marks standalone isolated scratch and shared git repo as non-applicable and non-discardable", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-diff-scope-"));
+  const scratchDir = join(root, "scratch");
+  const sharedRepo = join(root, "shared-repo");
+  try {
+    // 1. Standalone task directory without an external targetDir
+    mkdirSync(join(scratchDir, "templates"), { recursive: true });
+    writeFileSync(join(scratchDir, "templates", "handoff.md"), "# Handoff\n", "utf8");
+    const scratchSummary = inspectWorkspaceDiff(scratchDir, undefined);
+    assert.equal(scratchSummary.isGitWorktree, false);
+    assert.equal(scratchSummary.canApply, false);
+    assert.equal(scratchSummary.canDiscard, false);
+
+    // 2. Shared live Git repository (workspaceDir === targetDir)
+    mkdirSync(sharedRepo, { recursive: true });
+    execFileSync("git", ["-C", sharedRepo, "init"], { stdio: "ignore" });
+    execFileSync("git", ["-C", sharedRepo, "config", "user.email", "test@keyline.local"], { stdio: "ignore" });
+    execFileSync("git", ["-C", sharedRepo, "config", "user.name", "Keyline Test"], { stdio: "ignore" });
+    writeFileSync(join(sharedRepo, "index.ts"), "export const a = 1;\n", "utf8");
+    execFileSync("git", ["-C", sharedRepo, "add", "."], { stdio: "ignore" });
+    execFileSync("git", ["-C", sharedRepo, "commit", "-m", "init"], { stdio: "ignore" });
+    writeFileSync(join(sharedRepo, "index.ts"), "export const a = 2;\n", "utf8");
+
+    const sharedSummary = inspectWorkspaceDiff(sharedRepo, sharedRepo);
+    assert.equal(sharedSummary.isGitWorktree, false);
+    assert.equal(sharedSummary.canApply, false);
+    assert.equal(sharedSummary.canDiscard, false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
