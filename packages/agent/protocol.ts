@@ -1354,6 +1354,8 @@ export interface BackgroundTask {
   bossSummary?: string;
   workspaceMode?: WorkspacePolicy;
   workspacePath?: string;
+  /** Optional per-task override; when omitted, execution inherits the assignee/owner partner's executionSafetyMode. */
+  executionSafetyMode?: ExecutionSafetyMode;
   reviewRound?: number;
   maxReviewRounds?: number;
   priority?: number;

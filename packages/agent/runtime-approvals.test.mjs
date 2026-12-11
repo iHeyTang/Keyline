@@ -730,3 +730,79 @@ console.log(JSON.stringify({ type: "result", status: "success" }));
   assert.ok(completed, "Should fall back to standard CLI and complete");
   assert.ok(completed.finalText.includes("FALLBACK_CLI_OK"));
 });
+
+test("matter executionSafetyMode persists in SQLite across restart, propagates to subtasks/followups, and clears to inherit partner default", async (t) => {
+  const dir = tempDir(t);
+  let store = new AgentStore(dir);
+  let engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  // Partner without a bound external runtime provider so tasks stay queued cleanly for deterministic DB assertions
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:task-safety-owner",
+    slug: "task-safety-owner",
+    name: "任务负责人",
+    executionSafetyMode: "approve_high_risk",
+  });
+
+  const created = await engine.handle("matter_create", {
+    requestId: "matter-safety-persist-1",
+    title: "任务级审批策略持久化验证",
+    text: "请整理文档并输出结论",
+    ownerAgentId: agent.id,
+    executionSafetyMode: "auto_approve",
+  });
+  assert.equal(created.task.executionSafetyMode, "auto_approve");
+
+  const subtask = store.createBackgroundTask({
+    requestId: "subtask-safety-inherit-1",
+    title: "子任务自动继承",
+    text: "执行子步骤",
+    parentTaskId: created.task.id,
+    rootTaskId: created.task.id,
+    channelId: created.task.channelId,
+    assigneeAgentId: agent.id,
+    taskKind: "subtask",
+  });
+  assert.equal(subtask.executionSafetyMode, "auto_approve");
+
+  // Simulate app restart against the same SQLite directory
+  engine.close();
+  store.close();
+  store = new AgentStore(dir);
+  engine = new AgentEngine(store, async () => ({}), () => {});
+
+  const reloadedXray = engine.handle("matter_xray", { taskId: created.task.id });
+  assert.equal(reloadedXray.matter.task.executionSafetyMode, "auto_approve");
+  assert.equal(store.background.findTask(subtask.id)?.executionSafetyMode, "auto_approve");
+
+  // Immediate RPC update propagates to root task and subtasks
+  const escalated = engine.handle("matter_set_safety_mode", {
+    taskId: created.task.id,
+    executionSafetyMode: "full_auto",
+  });
+  assert.equal(escalated.task.executionSafetyMode, "full_auto");
+  assert.equal(store.background.findTask(subtask.id)?.executionSafetyMode, "full_auto");
+
+  // Follow-up instruction without explicit executionSafetyMode inherits current persisted override
+  const instructedXray = engine.handle("matter_instruct", {
+    taskId: created.task.id,
+    instruction: "继续补充第二部分",
+  });
+  assert.equal(instructedXray.matter.task.executionSafetyMode, "full_auto");
+  const followups = store.background.listFollowupsForMatter(created.task.id);
+  assert.equal(followups.length, 1);
+  assert.equal(followups[0].executionSafetyMode, "full_auto");
+
+  // Clearing override (null) resets root + children to undefined so they inherit partner default
+  const cleared = engine.handle("matter_set_safety_mode", {
+    taskId: created.task.id,
+    executionSafetyMode: null,
+  });
+  assert.equal(cleared.task.executionSafetyMode, undefined);
+  assert.equal(store.background.findTask(subtask.id)?.executionSafetyMode, undefined);
+  assert.equal(store.background.findTask(followups[0].id)?.executionSafetyMode, undefined);
+});
