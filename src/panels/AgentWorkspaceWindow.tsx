@@ -10,7 +10,7 @@ import {
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
-  MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
+  MailboxMessage, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
@@ -1976,6 +1976,7 @@ export function AgentWorkspaceWindow({
     rootTaskId: string,
     instruction: string,
     attachments: AgentDraftAttachment[] = [],
+    deliveryMode?: MatterInstructionDeliveryMode,
   ) => {
     try {
       const encoded = attachments.length > 0 ? await encodeDraftAttachments(attachments) : [];
@@ -1983,6 +1984,7 @@ export function AgentWorkspaceWindow({
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
         taskId: rootTaskId,
         instruction,
+        ...(deliveryMode ? { deliveryMode } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
       });
@@ -1991,6 +1993,30 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
       throw failure;
+    }
+  };
+
+  const handlePrioritizeFollowup = async (followupTaskId: string, rootTaskId: string) => {
+    try {
+      const xray = await workspaceRpc<MatterXray>("matter_prioritize_followup", {
+        taskId: followupTaskId,
+      });
+      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const handleCancelFollowup = async (followupTaskId: string, rootTaskId: string) => {
+    try {
+      const xray = await workspaceRpc<MatterXray>("matter_cancel_followup", {
+        taskId: followupTaskId,
+      });
+      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
     }
   };
 
@@ -3362,6 +3388,8 @@ export function AgentWorkspaceWindow({
             }}
             onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
             onInstructMatter={handleInstructMatter}
+            onPrioritizeFollowup={handlePrioritizeFollowup}
+            onCancelFollowup={handleCancelFollowup}
             onStopTask={(taskId) => (
               invoke("agent_task_stop", { taskId })
                 .then(() => Promise.all([loadBundle(), loadMatterXray(xrayMatterId)]))
@@ -4968,6 +4996,8 @@ export function AgentWorkspaceWindow({
                       }}
                       onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
                       onInstructMatter={handleInstructMatter}
+                      onPrioritizeFollowup={handlePrioritizeFollowup}
+                      onCancelFollowup={handleCancelFollowup}
                       onStopTask={(id) => (
                         invoke("agent_task_stop", { taskId: id })
                           .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))

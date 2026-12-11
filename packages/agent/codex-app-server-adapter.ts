@@ -22,6 +22,7 @@ import type {
   CliProcessConfig,
   RuntimeEvent,
   RuntimeLaunchRequest,
+  RuntimeSteerHandler,
 } from "./runtime-adapter.ts";
 
 const MAX_LOG_LINE_BYTES = 4_096;
@@ -330,6 +331,7 @@ export async function runCodexViaAppServer(
   let stderrTail = "";
   let lastTurnError = "";
   let turnFinished = false;
+  let steerPublished = false;
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
 
@@ -350,6 +352,47 @@ export async function runCodexViaAppServer(
       sendFrame({ jsonrpc: "2.0", id, method, params });
     });
 
+  const clearSteerHandler = () => {
+    if (!steerPublished) return;
+    steerPublished = false;
+    request.onSteerReady?.(null);
+  };
+
+  const steerHandler: RuntimeSteerHandler = async ({ text, inlineImages }) => {
+    if (!alive || turnFinished || request.signal.aborted || !activeThreadId || !activeTurnId) {
+      return false;
+    }
+    const clean = text.trim();
+    const steerInputs: Record<string, unknown>[] = [];
+    if (clean) {
+      steerInputs.push({ type: "text", text: clean, text_elements: [] });
+    }
+    for (const img of inlineImages ?? []) {
+      if (img.filePath && existsSync(img.filePath)) {
+        steerInputs.push({ type: "localImage", path: img.filePath });
+      }
+    }
+    if (steerInputs.length === 0) return false;
+    try {
+      await rpc("turn/steer", {
+        threadId: activeThreadId,
+        expectedTurnId: activeTurnId,
+        input: steerInputs,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const publishSteerHandler = () => {
+    if (steerPublished || !alive || turnFinished || request.signal.aborted || !activeThreadId || !activeTurnId) {
+      return;
+    }
+    steerPublished = true;
+    request.onSteerReady?.(steerHandler);
+  };
+
   const flushThought = () => {
     const clean = bufferedThought.trim();
     bufferedThought = "";
@@ -366,6 +409,7 @@ export async function runCodexViaAppServer(
 
   const pauseableTimeout = new PauseableTimeout(request.timeoutMs, () => {
     timedOut = true;
+    clearSteerHandler();
     if (activeThreadId && activeTurnId) {
       sendFrame({
         jsonrpc: "2.0",
@@ -379,6 +423,7 @@ export async function runCodexViaAppServer(
   });
 
   const onAbort = () => {
+    clearSteerHandler();
     if (activeThreadId && activeTurnId) {
       sendFrame({
         jsonrpc: "2.0",
@@ -818,6 +863,16 @@ export async function runCodexViaAppServer(
       return;
     }
 
+    if (method === "turn/started") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      const turn = asRecord(params.turn);
+      if (typeof turn?.id === "string" && turn.id.trim()) {
+        activeTurnId = turn.id.trim();
+        publishSteerHandler();
+      }
+      return;
+    }
+
     if (method === "turn/completed") {
       emit({ type: "cli_log", stream: "stdout", line });
       const turn = asRecord(params.turn);
@@ -827,6 +882,7 @@ export async function runCodexViaAppServer(
       const errObj = asRecord(turn?.error);
       const errMsg = errObj && typeof errObj.message === "string" ? errObj.message : lastTurnError;
       turnFinished = true;
+      clearSteerHandler();
       resolveTurn?.({ status, ...(errMsg ? { error: errMsg } : {}) });
     }
   });
@@ -968,6 +1024,7 @@ export async function runCodexViaAppServer(
     if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
       activeTurnId = startedTurn.id.trim();
     }
+    publishSteerHandler();
 
     const outcome = await turnDone;
     flushThought();
@@ -1009,6 +1066,7 @@ export async function runCodexViaAppServer(
       });
     }
   } finally {
+    clearSteerHandler();
     pauseableTimeout.dispose();
     request.signal.removeEventListener("abort", onAbort);
     alive = false;

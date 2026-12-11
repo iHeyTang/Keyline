@@ -806,3 +806,244 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
   assert.equal(store.background.findTask(subtask.id)?.executionSafetyMode, undefined);
   assert.equal(store.background.findTask(followups[0].id)?.executionSafetyMode, undefined);
 });
+
+test("Codex App Server supports live mid-turn turn/steer via matter_instruct without queueing a duplicate followup", async (t) => {
+  const dir = tempDir(t);
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const threadId = "thr-steer-live-1";
+const turnId = "turn-steer-1";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex-steer/1.0" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        thread: { id: threadId },
+        model: "gpt-5.4",
+        approvalPolicy: msg.params.approvalPolicy,
+        sandbox: { type: "workspaceWrite", networkAccess: true, writableRoots: [] },
+      },
+    });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
+    // Stay in-progress waiting for turn/steer from Keyline!
+  } else if (msg.method === "turn/steer") {
+    if (msg.params.threadId !== threadId || msg.params.expectedTurnId !== turnId) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "turn mismatch" } });
+      return;
+    }
+    const textInput = (msg.params.input || []).find((i) => i.type === "text")?.text || "";
+    send({ jsonrpc: "2.0", id: msg.id, result: { turnId } });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId, turnId, itemId: "msg-steer", delta: "STEER_RECEIVED:" + textInput },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-steer",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:codex-steer",
+    slug: "codex-steer",
+    name: "开发工程师",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+
+  const created = await engine.handle("matter_create", {
+    requestId: "matter-steer-1",
+    title: "实时插话验证",
+    text: "开始长时间分析任务",
+    ownerAgentId: agent.id,
+  });
+
+  // Wait until Codex turn/start has bound and registered the live steer handler
+  await waitUntil(() => {
+    const xray = engine.handle("matter_xray", { taskId: created.task.id });
+    return xray.hasActiveLeadTurn && xray.canSteerActiveTurn ? xray : null;
+  });
+
+  // Send mid-run steer instruction
+  const steeredXray = await engine.handle("matter_instruct", {
+    taskId: created.task.id,
+    instruction: "等一下！不要往 macbuild 提代码",
+    deliveryMode: "steer",
+  });
+  assert.equal(store.background.listFollowupsForMatter(created.task.id).length, 0, "steer must not enqueue a duplicate followup task");
+  const steerMail = steeredXray.timeline.find((ev) => ev.kind === "mail" && ev.subKind === "boss_instruction");
+  assert.ok(steerMail, "steer instruction should be recorded on timeline");
+  assert.equal(steerMail.metadata?.deliveryMode, "steer");
+
+  // Wait for the steered root turn to finish and confirm it received our steer message
+  const finished = await waitUntil(() => {
+    const task = store.backgroundDetail(created.task.id, false).task;
+    return task.status === "completed" ? task : null;
+  });
+  assert.match(finished.result?.text || "", /STEER_RECEIVED:/);
+  assert.match(finished.result?.text || "", /不要往 macbuild 提代码/);
+});
+
+test("matter_cancel_followup cancels only the queued item and matter_prioritize_followup interrupts active turn to run immediately", async (t) => {
+  const dir = tempDir(t);
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const threadId = "thr-interrupt-1";
+let turnId = "turn-int-1";
+let resumed = false;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex-int/1.0" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId }, model: "gpt-5.4" } });
+  } else if (msg.method === "thread/resume") {
+    resumed = true;
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params.threadId || threadId }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    const textInput = (msg.params.input || []).find((i) => i.type === "text")?.text || "";
+    turnId = textInput.includes("立刻切过来核查") ? "turn-int-2" : "turn-int-1";
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
+    if (textInput.includes("立刻切过来核查")) {
+      send({
+        jsonrpc: "2.0",
+        method: "item/agentMessage/delta",
+        params: { threadId, turnId, itemId: "msg-2", delta: JSON.stringify({ ok: true, resumed }) },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } },
+      });
+    }
+    // Otherwise hold open until interrupted!
+  } else if (msg.method === "turn/interrupt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId, turnId, turn: { id: turnId, status: "interrupted", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-int",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:codex-int",
+    slug: "codex-int",
+    name: "开发工程师",
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "打断与插队测试",
+    primaryAgentId: agent.id,
+  });
+
+  const rootTask = store.createBackgroundTask({
+    requestId: "matter-int-1",
+    title: "打断与插队验证",
+    text: "长耗时分析任务",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    taskKind: "matter",
+    matterPhase: "running",
+    workspaceMode: "shared",
+  });
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const xray = engine.handle("matter_xray", { taskId: rootTask.id });
+    return xray.hasActiveLeadTurn && xray.canSteerActiveTurn ? xray : null;
+  });
+
+  // Explicitly queue two followups behind the running root turn
+  engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "第一条可取消的排队消息",
+    deliveryMode: "queue",
+  });
+  engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "第二条需要立刻切过来核查",
+    deliveryMode: "queue",
+  });
+
+  const queuedFollowups = store.background.listFollowupsForMatter(rootTask.id);
+  assert.equal(queuedFollowups.length, 2);
+  assert.equal(queuedFollowups[0].status, "queued");
+  assert.equal(queuedFollowups[1].status, "queued");
+
+  // 1. Cancel ONLY the first queued followup — root must stay running!
+  engine.handle("matter_cancel_followup", { taskId: queuedFollowups[0].id });
+  const cancelledFirst = store.background.findTask(queuedFollowups[0].id);
+  assert.equal(cancelledFirst?.status, "stopped");
+  assert.equal(cancelledFirst?.error, "已取消排队");
+  assert.equal(store.background.findTask(rootTask.id)?.status, "running");
+
+  // 2. Prioritize the second queued followup — interrupts root turn and launches followup #2 immediately!
+  engine.handle("matter_prioritize_followup", { taskId: queuedFollowups[1].id });
+
+  const doneSecond = await waitUntil(() => {
+    const f = store.backgroundDetail(queuedFollowups[1].id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(rootTask.id)?.status, "stopped");
+  const payload = JSON.parse(doneSecond.result?.text || "{}");
+  assert.equal(payload.ok, true);
+  assert.equal(payload.resumed, true, "prioritized followup should seamlessly resume the same Codex thread");
+});

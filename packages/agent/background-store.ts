@@ -708,6 +708,23 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId));
   }
 
+  listRunningLeadTaskIds(rootTaskId: string): string[] {
+    const rows = this.db.prepare(`SELECT id FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+        AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
+    return rows.map((r) => r.id);
+  }
+
+  boostTaskPriority(taskId: string, rootTaskId: string, at: number): void {
+    const maxRow = this.db.prepare(`SELECT COALESCE(MAX(priority), 0) AS maxPriority
+      FROM background_tasks
+      WHERE id = ? OR root_task_id = ?`).get(rootTaskId, rootTaskId) as { maxPriority?: number } | undefined;
+    const nextPriority = Number(maxRow?.maxPriority ?? 0) + 10;
+    this.db.prepare(`UPDATE background_tasks SET priority = ?, updated_at = ? WHERE id = ?`)
+      .run(nextPriority, at, taskId);
+  }
+
   hasActiveFollowupOrRecovery(rootTaskId: string): boolean {
     return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
       WHERE root_task_id = ? AND id != ?
