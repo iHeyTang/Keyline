@@ -205,7 +205,7 @@
   grid-template-columns: minmax(0, 1fr) clamp(142px, 54%, 212px);
 }
 .settings-row-copy, .settings-row-control { min-width: 0; }
-.settings-row-label { display: block; font-weight: 500; }
+.settings-row-label { display: block; font-weight: 500; white-space: nowrap; }
 .settings-row-label-wrap,
 .pp-set-label-wrap {
   display: inline-flex;
@@ -213,6 +213,11 @@
   gap: 5px;
   min-width: 0;
   max-width: 100%;
+}
+.settings-row-label-wrap > .settings-row-label,
+.pp-set-label-wrap > .pp-set-label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .settings-info-tip {
   --keyline-tooltip-z-index: 40;
