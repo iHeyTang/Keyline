@@ -1,0 +1,42 @@
+---
+name: keyline-micro-tools
+description: 开发、自测、安装、升级、导出与管理 Keyline 0-Token 微工具及 `.kltool` v2 多文件插件包的标准流程。
+metadata:
+  display-name: 微工具开发与管理
+---
+
+# Keyline 微工具开发与管理
+
+当用户要求制作、改造、调试、导出或管理 Keyline 小工具 / 微工具 / `.kltool` 插件包时，严格遵循本规范。完整清单/运行时参数见 `references/manifest-and-runtime.md`，A2UI 组件目录见 `references/a2ui-components.md`。
+
+## 1. 目录分工与红线
+
+- **全局统一源码目录（可读写、每个工具独立 Git 仓）**：`{{micro_tool_sources_dir}}/<slug>/`
+  - 所有新建或迭代的自定义小工具源码，除非用户明确指定外部仓库路径，**一律建在 `{{micro_tool_sources_dir}}/<slug>/` 下**。
+  - **每个小工具各自维护一个独立的 Git 仓库**（`<slug>/.git`），由你自行管理（Keyline 宿主不参与任何 Git 操作）：新建时在 `<slug>/` 内自行 `git init` 并配置 `.gitignore`（忽略 `.DS_Store`、`__pycache__/`、`.pytest_cache/`、`.venv/`、`*.kltool` 等），每次自测通过安装/升级后自行提交；**切勿**在父目录 `{{micro_tool_sources_dir}}` 初始化单一总仓库。
+  - 可在 `<slug>/` 内自由编写单元测试或附属脚本；Keyline 导入与导出会自动忽略 `.git`、`__pycache__`、`.pytest_cache`、`.venv`、`.DS_Store`（但**禁止** `node_modules`）。
+  - **严禁**把私人或自定义小工具源码写进无关业务仓库、用户项目仓库或 Keyline 本体源码仓库。
+- **托管持久化数据目录（升级保留、卸载可选清理）**：`{{micro_tool_data_dir}}/<slug>/`
+  - Node 入口通过 `ctx.storage`（KV，8 MiB 上限）或 `ctx.dataDir` 读写文件 / `node:sqlite`。
+  - Python / 脚本子进程通过环境变量 `KEYLINE_TOOL_DATA_DIR`（子进程默认 `cwd` 即此目录）读写 SQLite、缓存与状态文件。
+  - **严禁**私自在 `~/Library/Application Support/<自造目录>` 或宿主任意路径创建数据库或配置文件，否则 Keyline 工具面板无法统一统计、打开与清理数据。
+- **已安装运行槽（只读产物，禁止手改）**：`{{micro_tool_packages_dir}}/<slug>/`
+  - 由 `keyline_save_micro_tool` 或 `keyline_import_tool_package` 自动原子同步；切勿直接修改此目录。
+
+## 2. 标准 6 步开发闭环
+
+1. **查重与定位**：先调 `keyline_list_tools(includeDisabled: true)` 检查是否已有同名工具。迭代已有工具时直接查看返回中的 `sourceDir` 在原目录修改并递增 `version`；也可以调用 `keyline_get_micro_tool_guide(slug)` 快速核对目标目录是否存在及当前已安装状态。
+2. **选择形态**：
+   - **单文件纯 Node 22 工具**（零外部依赖、无需 `process:exec`）：优先使用 `ui: "a2ui"` 构建极简原生交互面板（1～2 个高频主操作，禁止输出原始 HTML），简单单次转换用 `ui: "schema"`。可直接在 `{{micro_tool_sources_dir}}/<slug>/` 编写，或直接调 `keyline_test_micro_tool` + `keyline_save_micro_tool`（保存时会自动同步源码至 `{{micro_tool_sources_dir}}/<slug>/`）。
+   - **多文件插件包 / Python / 外部命令白名单 / 自定义图标**：必须在 `{{micro_tool_sources_dir}}/<slug>/` 内按 `.kltool` v2 规范组织 `manifest.json`、`command.mjs` 及附属脚本。A2UI 工具建议同时导出 `export default async function run(input, ctx)` 以支持伙伴无头调用。
+3. **编写清单与实现**：参照 `references/manifest-and-runtime.md` 写好 `manifest.json`（`schemaVersion: 2`、最小权限与 `exec` 白名单）和 `command.mjs`；需要交互面板时参照 `references/a2ui-components.md`。
+4. **沙箱自测**：
+   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
+   - 单文件草稿：传 `slug`、`title`、`code` 调用 `keyline_test_micro_tool`。
+5. **校验、原生安装/升级与提交**：
+   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir })` 原生安装或升级（含 `process:exec` / `fs:write` / `net:write` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
+   - 单文件包：调 `keyline_save_micro_tool` 直接上架。
+   - 在 `{{micro_tool_sources_dir}}/<slug>/` 内做好该版本的 Git 提交。
+6. **交付与日常管理**：
+   - 导出可分享 `.kltool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示或卸载调 `keyline_manage_tool`。
+   - 回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。

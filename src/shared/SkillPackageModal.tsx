@@ -419,6 +419,9 @@ export function SkillPackageModal({
           {upstream?.localModified && (
             <span className="skill-pkg-pill skill-pkg-pill-warn">本地已修改</span>
           )}
+          {skill.source === "builtin" && !onToggleEnabled && (
+            <span className="skill-pkg-pill">默认对全部伙伴开启 · 只读</span>
+          )}
           {onToggleEnabled && (
             <label className="skill-pkg-enable-toggle">
               <span>{enabledLabel ?? (enabled ? "已启用" : "未启用")}</span>

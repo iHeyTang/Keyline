@@ -1,0 +1,47 @@
+# Keyline A2UI 声明式组件速查
+
+Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CSS**。设计保持极简克制：主操作控制在 1～2 个按钮，避免冗余嵌套与视觉噪音。所有动态属性均支持 JSON Pointer 绑定 `{ "path": "/field" }`。
+
+## 1. 布局容器组件
+
+- `Column`: `{ id, type: "Column", children: string[], gap?: "none"|"xs"|"sm"|"md"|"lg", padding?: "none"|"sm"|"md"|"lg", align?: "start"|"center"|"end"|"stretch", justify?: "start"|"center"|"end"|"between", grow?: boolean, scroll?: boolean }`
+- `Row`: `{ id, type: "Row", children: string[], gap?, padding?, align?, justify?, wrap?: boolean, grow?: boolean }`
+- `SplitPane`: `{ id, type: "SplitPane", leftId: string, rightId: string, ratio?: number, direction?: "horizontal"|"vertical", minLeftPx?: number, minRightPx?: number }`
+- `Card`: `{ id, type: "Card", title?, subtitle?, children: string[], padding?: "none"|"sm"|"md", layer?: "base"|"raised", grow?: boolean, scroll?: boolean }`
+- `Toolbar`: `{ id, type: "Toolbar", leftIds?: string[], centerIds?: string[], rightIds?: string[], border?: "bottom"|"top"|"none" }`
+- `Tabs`: `{ id, type: "Tabs", value, options: [{ value, label, count? }], action? }`
+- `Divider`: `{ id, type: "Divider", orientation?: "horizontal"|"vertical" }`
+
+## 2. 展示组件
+
+- `Text`: `{ id, type: "Text", text, variant?: "title"|"subtitle"|"body"|"caption"|"mono"|"muted", clamp?: number, selectable?: boolean }`
+- `Badge`: `{ id, type: "Badge", label, tone?: "neutral"|"accent"|"ok"|"warn"|"danger" }`
+- `KeyValue`: `{ id, type: "KeyValue", items: [{ label, value, mono? }], layout?: "inline"|"grid" }`
+- `CodeBlock`: `{ id, type: "CodeBlock", code, language?: "json"|"text"|"diff"|"plain", title?, meta?, copyable?: boolean, maxHeight?: number, grow?: boolean, emptyText? }`
+- `JsonTree`: `{ id, type: "JsonTree", data, rootLabel?, emptyText? }`
+- `DiffView`: `{ id, type: "DiffView", before, after, mode?: "side-by-side"|"unified", ignoreWhitespace?, changesOnly?, beforeLabel?, afterLabel? }`
+- `ImageView`: `{ id, type: "ImageView", src, alt?, caption?, fit?: "contain"|"cover", frame?: "default"|"qr"|"checkerboard", maxHeight?, emptyText?, footerIds? }`
+- `List`: `{ id, type: "List", items: [{ id, title, subtitle?, meta?, badge?, badgeTone?, icon?, thumbnailSrc?, active? }], selectedId?, emptyTitle?, emptyDescription?, selectAction?, activateAction?, keyboardNav?: boolean }`
+- `Callout`: `{ id, type: "Callout", tone: "info"|"ok"|"warn"|"danger", title?, message, actionLabel?, action? }`
+- `EmptyState`: `{ id, type: "EmptyState", icon?: "clipboard"|"json"|"qr"|"diff"|"tool"|"search", title, description?, actionLabel?, action? }`
+
+## 3. 交互输入组件
+
+- `TextField`: `{ id, type: "TextField", value, label?, placeholder?, inputType?: "text"|"search"|"number", mono?, autoFocus?, clearable?, grow?, changeAction?, submitAction?, debounceMs? }`
+- `TextArea`: `{ id, type: "TextArea", value, label?, meta?, placeholder?, rows?, mono?, grow?, readOnly?, changeAction?, debounceMs? }`
+- `Select`: `{ id, type: "Select", value, label?, options: [{ value, label, count? }], changeAction? }`
+- `Switch`: `{ id, type: "Switch", checked, label?, changeAction? }`
+- `Button`: `{ id, type: "Button", label, variant?: "filled"|"capsule"|"glass"|"text", size?: "small"|"regular", tone?: "default"|"danger", disabled?, action }`
+- `FileDrop`: `{ id, type: "FileDrop", accept?: "image"|"text"|"any", label?, hint?, previewSrc?, pickNativeImage?, clearLabel?, clearAction?, footerIds?, action }`
+
+## 4. Action 与 Effects
+
+- **Action 写法**：`{ "name": "action_name", "context": { "key": "literal", "bound": { "path": "/field" } } }`
+- **全部 7 种 Effects**：
+  - `{ type: "toast", text, tone?: "ok"|"info"|"warn"|"error" }`
+  - `{ type: "copy_text", text }`
+  - `{ type: "copy_image", base64 }`
+  - `{ type: "save_file", filename, text?, base64? }`
+  - `{ type: "open_tool", toolId, initialInput?, pinned? }`
+  - `{ type: "open_url", url }`
+  - `{ type: "save_note", title?, text, tags? }`

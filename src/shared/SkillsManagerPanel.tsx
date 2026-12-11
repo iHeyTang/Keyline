@@ -56,8 +56,8 @@ function errorText(err: unknown): string {
   return "操作失败，请稍后重试。";
 }
 
-function isBuiltinGroupSkill(skill: Skill): boolean {
-  return skill.source === "builtin" || Boolean(skill.upstream?.bundledPreset);
+function isCuratedPresetSkill(skill: Skill): boolean {
+  return skill.source === "custom" && Boolean(skill.upstream?.bundledPreset);
 }
 
 export function SkillsManagerPanel({
@@ -70,6 +70,7 @@ export function SkillsManagerPanel({
 }: SkillsManagerPanelProps) {
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
@@ -492,19 +493,27 @@ export function SkillsManagerPanel({
     ));
   }, [visibleSkills, searchQuery]);
 
-  const builtinSkills = useMemo(
-    () => filteredSkills.filter(isBuiltinGroupSkill),
+  const curatedSkills = useMemo(
+    () => filteredSkills.filter(isCuratedPresetSkill),
     [filteredSkills],
   );
   const customSkills = useMemo(
-    () => filteredSkills.filter((s) => !isBuiltinGroupSkill(s)),
+    () => filteredSkills.filter((s) => s.source === "custom" && !s.upstream?.bundledPreset),
     [filteredSkills],
+  );
+  const systemBuiltinSkills = useMemo(
+    () => filteredSkills.filter((s) => s.source === "builtin"),
+    [filteredSkills],
+  );
+  const selectableVisibleSkills = useMemo(
+    () => visibleSkills.filter((s) => s.source !== "builtin"),
+    [visibleSkills],
   );
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedVisibleCount = useMemo(
-    () => visibleSkills.filter((s) => selectedSet.has(s.id)).length,
-    [visibleSkills, selectedSet],
+    () => selectableVisibleSkills.filter((s) => selectedSet.has(s.id)).length,
+    [selectableVisibleSkills, selectedSet],
   );
 
   const installedIds = useMemo(() => new Set((skills ?? []).map((s) => s.id)), [skills]);
@@ -533,6 +542,7 @@ export function SkillsManagerPanel({
   );
 
   const handleToggleSkill = (skill: Skill, nextEnabled: boolean) => {
+    if (skill.source === "builtin") return;
     if (mode === "partner") {
       onToggleSelect?.(skill.id);
     } else {
@@ -543,8 +553,9 @@ export function SkillsManagerPanel({
     }
   };
 
-  const renderRow = (skill: Skill) => {
-    const checked = mode === "partner" ? selectedSet.has(skill.id) : skill.enabled;
+  const renderRow = (skill: Skill, readOnly = false) => {
+    const isSystemBuiltin = readOnly || skill.source === "builtin";
+    const checked = isSystemBuiltin ? true : (mode === "partner" ? selectedSet.has(skill.id) : skill.enabled);
     const upstream = skill.upstream;
     const isSyncing = syncingId === skill.id;
     const hasMultiFiles = (skill.fileCount ?? 1) > 1;
@@ -593,15 +604,21 @@ export function SkillsManagerPanel({
               {isSyncing ? "更新中…" : "更新"}
             </button>
           )}
-          <Switch
-            id={`skm-switch-${mode}-${skill.id}`}
-            aria-label={mode === "partner" ? `为伙伴启用${displayName}` : `启用${displayName}`}
-            checked={checked}
-            disabled={busy}
-            onChange={(event) => {
-              handleToggleSkill(skill, event.target.checked);
-            }}
-          />
+          {isSystemBuiltin ? (
+            <span className="skm-pill skm-pill-locked" title="系统内置技能默认对所有伙伴开启，不可关闭或修改">
+              默认开启
+            </span>
+          ) : (
+            <Switch
+              id={`skm-switch-${mode}-${skill.id}`}
+              aria-label={mode === "partner" ? `为伙伴启用${displayName}` : `启用${displayName}`}
+              checked={checked}
+              disabled={busy}
+              onChange={(event) => {
+                handleToggleSkill(skill, event.target.checked);
+              }}
+            />
+          )}
           <Tooltip content="查看技能详情" placement="down" renderAnchor={(props) => (
             <button
               {...props}
@@ -647,7 +664,7 @@ export function SkillsManagerPanel({
           {mode === "partner" && (
             <div className="skm-partner-stat">
               <span className="skm-stat-text">
-                已启用 {selectedVisibleCount} / {visibleSkills.length}
+                已启用 {selectedVisibleCount} / {selectableVisibleSkills.length}
               </span>
               {selectedVisibleCount > 0 && onClearSelected && (
                 <button type="button" className="skm-link-btn" onClick={onClearSelected}>
@@ -722,14 +739,14 @@ export function SkillsManagerPanel({
       {error && <p className="skm-error" role="alert">{error}</p>}
       {notice && !error && <p className="skm-notice" role="status">{notice}</p>}
 
-      {builtinSkills.length > 0 && (
+      {curatedSkills.length > 0 && (
         <section className="skm-section">
           <div className="skm-section-head">
-            <h3>内置技能</h3>
-            <span className="skm-section-count">{builtinSkills.length}</span>
+            <h3>精选技能</h3>
+            <span className="skm-section-count">{curatedSkills.length}</span>
           </div>
           <div className="skm-card">
-            {builtinSkills.map(renderRow)}
+            {curatedSkills.map((skill) => renderRow(skill))}
           </div>
         </section>
       )}
@@ -743,7 +760,7 @@ export function SkillsManagerPanel({
         </div>
         <div className="skm-card">
           {customSkills.length > 0 ? (
-            customSkills.map(renderRow)
+            customSkills.map((skill) => renderRow(skill))
           ) : searchQuery.trim() ? (
             <div className="skm-empty">没有匹配「{searchQuery.trim()}」的自定义技能。</div>
           ) : (
@@ -754,20 +771,62 @@ export function SkillsManagerPanel({
         </div>
       </section>
 
+      {systemBuiltinSkills.length > 0 && (
+        <section className="skm-section skm-advanced-section">
+          <button
+            type="button"
+            className="skm-advanced-toggle"
+            aria-expanded={advancedOpen || Boolean(searchQuery.trim())}
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+          >
+            <svg
+              className={advancedOpen || Boolean(searchQuery.trim()) ? "skm-advanced-chevron is-open" : "skm-advanced-chevron"}
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 3.5 4.5 4.5L6 12.5" />
+            </svg>
+            <span className="skm-advanced-title">高级</span>
+            <span className="skm-section-count">{systemBuiltinSkills.length}</span>
+            <span className="skm-advanced-hint">系统内置技能 · 默认对所有伙伴开启（只读预览）</span>
+          </button>
+          {(advancedOpen || Boolean(searchQuery.trim())) && (
+            <div className="skm-card">
+              {systemBuiltinSkills.map((skill) => renderRow(skill, true))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Detail / Package Inspector Modal */}
       <SkillPackageModal
         skill={inspectedSkill}
         busy={busy || checkingUpdates || Boolean(syncingId)}
-        enabled={inspectedSkill ? (mode === "partner" ? selectedSet.has(inspectedSkill.id) : inspectedSkill.enabled) : false}
+        enabled={
+          inspectedSkill
+            ? (inspectedSkill.source === "builtin"
+              ? true
+              : (mode === "partner" ? selectedSet.has(inspectedSkill.id) : inspectedSkill.enabled))
+            : false
+        }
         enabledLabel={
           inspectedSkill
-            ? (mode === "partner"
-              ? (selectedSet.has(inspectedSkill.id) ? "已为伙伴启用" : "未为伙伴启用")
-              : (inspectedSkill.enabled ? "已启用" : "未启用"))
+            ? (inspectedSkill.source === "builtin"
+              ? "默认全员开启"
+              : (mode === "partner"
+                ? (selectedSet.has(inspectedSkill.id) ? "已为伙伴启用" : "未为伙伴启用")
+                : (inspectedSkill.enabled ? "已启用" : "未启用")))
             : undefined
         }
         onToggleEnabled={
-          inspectedSkill
+          inspectedSkill && inspectedSkill.source !== "builtin"
             ? (nextEnabled) => { handleToggleSkill(inspectedSkill, nextEnabled); }
             : undefined
         }

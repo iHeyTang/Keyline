@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MAX_UPLOAD_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
-import { formatSkillAsMarkdown, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
+import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown",
@@ -235,6 +235,8 @@ export interface SyncedWorkspaceSkill {
 export interface SyncAgentSkillsOptions {
   /** Instance identifier (e.g. `dev.keyline.launcher` vs `dev.keyline.launcher.dev`) owning these managed skill directories. */
   ownerId?: string;
+  /** Runtime template variables (e.g. `micro_tool_sources_dir`) interpolated into mirrored markdown docs. */
+  templateVars?: Record<string, string>;
 }
 
 function resolveSkillOwnerId(explicitOwner?: string): string {
@@ -332,6 +334,8 @@ export function syncAgentSkillsToWorkspace(
     const supportingFiles: string[] = [];
 
     let mirroredFromPackage = false;
+    const templateVars = options?.templateVars;
+    const renderedInstructions = renderSkillTemplateVars(skill.instructions, templateVars);
     if (skill.packageDir && existsSync(skill.packageDir)) {
       try {
         const scanned = scanSkillPackageDirectory(skill.packageDir);
@@ -342,7 +346,13 @@ export function syncAgentSkillsToWorkspace(
             const destRel = file.kind === "skill_doc" ? "SKILL.md" : file.relativePath;
             const destFile = join(skillDir, destRel);
             mkdirSync(dirname(destFile), { recursive: true, mode: 0o700 });
-            copyFileSync(srcFile, destFile);
+            const lowerExt = extname(destRel).toLowerCase();
+            if (templateVars && (lowerExt === ".md" || lowerExt === ".markdown" || lowerExt === ".txt")) {
+              const rawText = readFileSync(srcFile, "utf8");
+              writeFileSync(destFile, renderSkillTemplateVars(rawText, templateVars), { encoding: "utf8", mode: 0o600 });
+            } else {
+              copyFileSync(srcFile, destFile);
+            }
             try {
               chmodSync(destFile, file.executable ? 0o700 : 0o600);
             } catch { /* ignore on filesystems without chmod */ }
@@ -358,7 +368,11 @@ export function syncAgentSkillsToWorkspace(
     }
 
     if (!mirroredFromPackage) {
-      writeFileSync(skillFile, formatSkillAsMarkdown(skill), { encoding: "utf8", mode: 0o600 });
+      writeFileSync(
+        skillFile,
+        formatSkillAsMarkdown({ ...skill, instructions: renderedInstructions }),
+        { encoding: "utf8", mode: 0o600 },
+      );
     }
     writeFileSync(join(skillDir, KEYLINE_SKILL_MARKER), `${KEYLINE_SKILL_OWNER_PREFIX}${ownerId}\n`, { encoding: "utf8", mode: 0o600 });
     synced.push({
@@ -367,7 +381,7 @@ export function syncAgentSkillsToWorkspace(
       description: skill.description,
       dirPath: skillDir,
       path: skillFile,
-      instructions: skill.instructions,
+      instructions: renderedInstructions,
       supportingFiles,
     });
   }

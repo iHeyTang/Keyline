@@ -328,7 +328,7 @@ export function normalizeAgentMcpServers(raw: unknown): AgentMcpServerConfig[] {
   return out;
 }
 
-export const FIRST_AGENT_DEFAULT_SKILL_IDS = ["data-charts", "mermaid-diagrams"] as const;
+export const FIRST_AGENT_DEFAULT_SKILL_IDS = [] as const;
 export const FIRST_AGENT_DEFAULT_EXTENSION_IDS = ["*"] as const;
 
 function normalizeMcpPolicy(input?: Partial<AgentMcpPolicy>, fallbackPartnerAdmin = false): AgentMcpPolicy {
@@ -1652,7 +1652,7 @@ export class WorkspaceStore {
         description: "你的初始伙伴，可随时自定义名称、人格与专长。",
         systemPrompt: "你是用户的个人 AI 伙伴（@general）。沟通直接自然，擅长思考梳理、方案执行与多伙伴团队协作。",
         avatar: { icon: "sparkles", color: "#5E6AD2" },
-        workspacePolicy: "isolated_dir", skillIds: ["data-charts", "mermaid-diagrams"],
+        workspacePolicy: "isolated_dir", skillIds: [],
         extensionIds: ["*"], memoryMode: "shared_global",
       },
     ];

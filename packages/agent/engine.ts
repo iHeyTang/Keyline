@@ -2,7 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { buildSkillMarkdown, discoverLocalFilesystemSkills, type AgentSkill } from "./skills.ts";
+import {
+  buildSkillMarkdown,
+  discoverLocalFilesystemSkills,
+  renderSkillTemplateVars,
+  resolveEffectiveAgentSkills,
+  type AgentSkill,
+} from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
@@ -816,15 +822,16 @@ export class AgentEngine {
     });
   }
 
+  private skillTemplateVars(): Record<string, string> {
+    return {
+      micro_tool_sources_dir: ensureToolSourcesRoot(this.store.dataDir),
+      micro_tool_packages_dir: join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME),
+      micro_tool_data_dir: join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME),
+    };
+  }
+
   private resolveAgentBoundSkills(agent: AgentProfile): AgentSkill[] {
-    if (!agent.skillIds.length) return [];
-    const byId = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
-    const out: AgentSkill[] = [];
-    for (const skillId of agent.skillIds) {
-      const found = byId.get(skillId);
-      if (found) out.push(found);
-    }
-    return out;
+    return resolveEffectiveAgentSkills(this.store.skills.list(), agent);
   }
 
   private syncAgentPersistentSkills(agent: AgentProfile) {
@@ -833,7 +840,9 @@ export class AgentEngine {
       const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       const targetDir = agent.defaultCwd?.trim() || dirs?.workspaceDir;
       if (targetDir) {
-        syncAgentSkillsToWorkspace(targetDir, this.resolveAgentBoundSkills(agent));
+        syncAgentSkillsToWorkspace(targetDir, this.resolveAgentBoundSkills(agent), {
+          templateVars: this.skillTemplateVars(),
+        });
       }
     } catch { /* non-fatal workspace sync */ }
   }
@@ -859,27 +868,35 @@ export class AgentEngine {
       instructions: string;
     }[],
     resolvedMcpServers: readonly AgentMcpServerConfig[] = [],
+    requestText = "",
   ): string[] {
     const sections: string[] = [];
     if (syncedSkills.length > 0) {
       const MAX_INLINE_SKILL_CHARS = 18_000;
       let usedChars = 0;
+      const requestLower = requestText.toLowerCase();
       const lines: string[] = [
-        "【已绑定的专属技能（Skills）】以下技能包（含 SKILL.md 及附属 scripts/references/assets）已完整同步至当前工作区 `.agents/skills/`，请在相关任务中严格遵循：",
+        "【可用技能（Skills）】以下系统内置技能与专属技能包（含 SKILL.md 及附属 scripts/references/assets）已完整同步至当前工作区 `.agents/skills/`。标为「按需读取」的技能在遇到对应任务时，务必先直接读取其 `SKILL.md`（或调用 `skill_read(id)`）再执行，不要凭猜测行事：",
       ];
       for (const skill of syncedSkills) {
         const extraFiles = skill.supportingFiles ?? [];
+        const isOnDemandHostSkill = skill.id.startsWith("keyline-") || skill.id === "feishu-liaison";
+        const explicitlyInvoked = requestLower.includes(`$${skill.id.toLowerCase()}`)
+          || requestLower.includes(`skillid: ${skill.id.toLowerCase()}`)
+          || requestLower.includes(skill.id.toLowerCase());
         lines.push(`- ${skill.name} (${skill.id}): ${skill.description}\n  目录：${skill.dirPath ?? skill.path}\n  入口：${skill.path}`);
         if (extraFiles.length > 0) {
           const preview = extraFiles.slice(0, 12).join("、");
           const suffix = extraFiles.length > 12 ? ` 等共 ${extraFiles.length} 个附属文件` : "";
           lines.push(`  附属资源：${preview}${suffix}`);
         }
-        if (usedChars + skill.instructions.length <= MAX_INLINE_SKILL_CHARS) {
+        if (isOnDemandHostSkill && !explicitlyInvoked) {
+          lines.push(`  （按需读取：涉及相关任务时，请先读取上述 SKILL.md 或调用 \`skill_read(id="${skill.id}")\`）`);
+        } else if (usedChars + skill.instructions.length <= MAX_INLINE_SKILL_CHARS) {
           lines.push(`  <skill id="${skill.id}">\n${skill.instructions}\n  </skill>`);
           usedChars += skill.instructions.length;
         } else {
-          lines.push(`  （完整规范较长，请直接读取上述 SKILL.md 文件）`);
+          lines.push("  （完整规范较长，请直接读取上述 SKILL.md 文件或调用 `skill_read`）");
         }
       }
       sections.push(lines.join("\n"));
@@ -894,8 +911,8 @@ export class AgentEngine {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
-            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（可通过 `keyline_get_micro_tool_guide` 获取开发规范与目录，通过 `keyline_list_tools` / `keyline_run_tool` 查看并调用，通过 `keyline_test_micro_tool` 沙箱自测单文件或多文件 `sourceDir`，通过 `keyline_save_micro_tool` / `keyline_inspect_tool_package` / `keyline_import_tool_package` / `keyline_export_tool_package` / `keyline_manage_tool` 安装、升级、导出和管理工具）。"
-            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用，亦可按需使用 keyline_get_micro_tool_guide / keyline_test_micro_tool / keyline_inspect_tool_package / keyline_import_tool_package / keyline_save_micro_tool 构建或导入工具）。`,
+            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（完整开发、自测、安装与管理规范见内置技能 `keyline-micro-tools`）。"
+            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建或导入工具请先阅读内置技能 \`keyline-micro-tools\`）。`,
         );
       }
       if (enabledMcpServers.length > 0) {
@@ -912,13 +929,10 @@ export class AgentEngine {
 
     sections.push(
       [
-        "【Keyline 原生宿主能力与操作红线】所有涉及 Keyline 自身资源与配置的操作，必须且只能通过 Keyline 原生 MCP 工具完成：",
-        `- 微工具与 \`.kltool\` 插件包开发规范：动手制作或迭代任何 Keyline 小工具前，**必须先调用 \`keyline_get_micro_tool_guide\`** 获取完整规范与路径（迭代已有工具前先用 \`keyline_list_tools\` 查其 \`sourceDir\`）。自定义小工具源码全局统一存放在 \`${toolSourcesRoot}/<slug>/\`（除非用户显式指定外部仓库；每个小工具在 \`<slug>/\` 内作为独立 Git 仓库由你自行初始化、配置 \`.gitignore\` 并按版本提交，宿主不介入 Git，切勿在父目录建总仓；**严禁将小工具源码写进无关业务仓库或 Keyline 本体源码仓**）。工具持久化状态必须使用 \`ctx.storage\` / \`ctx.dataDir\` / \`KEYLINE_TOOL_DATA_DIR\`（严禁私自在宿主其他路径建库）。开发后必须先调 \`keyline_test_micro_tool\`（支持单文件与多文件 \`sourceDir\`）自测通过；单文件用 \`keyline_save_micro_tool\` 上架（会自动同步源码至 \`${toolSourcesRoot}/<slug>/\`），多文件或含 \`process:exec\` / \`.kltool\` 包用 \`keyline_inspect_tool_package\` 校验后再调 \`keyline_import_tool_package\` 原生安装/升级（含敏感权限时会自动触发 Keyline 原生审批卡），最后回复附上 \`cardSnippet\` 或 \`[工具名](keyline://tool/<id>)\`；导出与启停/删除用 \`keyline_export_tool_package\` / \`keyline_manage_tool\`。`,
-        "- 自动化、快捷指令与项目：管理定时任务用 `schedule_list` / `schedule_upsert` / `schedule_manage`（支持直接绑定 0-Token 微工具 `toolId`），管理文件夹监听用 `watcher_list` / `watcher_upsert` / `watcher_manage`，管理闪派快捷指令/Playbook 用 `quick_action_list` / `quick_action_upsert` / `quick_action_delete`，管理项目用 `project_list` / `project_upsert`。",
-        `- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、\`cua_repl\`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、\`osascript\` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面；除上述授权的自定义小工具源码目录 \`${toolSourcesRoot}/\` 外，严禁直接读写 \`agent.sqlite\`、\`micro-tools/\` 已安装运行槽或绕过接口手动修改 Keyline 内部运行态目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。`,
+        "【Keyline 宿主边界与安全红线】",
+        "- 所有涉及 Keyline 自身资源与配置的操作（微工具、伙伴装配、外部渠道接入、技能安装同步、定时任务/监听/项目、内置浏览器、交互卡片），必须且只能通过 Keyline 原生 MCP 工具并严格遵循对应 `keyline-*` 内置技能完成；动手前先读取对应技能的 `SKILL.md`（或调用 `skill_read`）。",
+        `- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、\`cua_repl\`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、\`osascript\` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面；除自定义小工具源码统一目录 \`${toolSourcesRoot}/\` 外，严禁直接读写 \`agent.sqlite\`、\`micro-tools/\` 已安装运行槽或绕过接口手动修改 Keyline 内部运行态目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。`,
       ].join("\n"),
-      "【技能接入与更新】若用户要求搜索、安装、绑定或更新 Skill（包括直接转发 SkillHub 安装提示词如 `@namespace/slug` / `skillhub.cn`，或贴出 GitHub 技能链接），请直接调用 Keyline MCP 工具 `skill_search_remote` / `skill_install` / `skill_bind` / `skill_check_updates` / `skill_sync` 将技能接入 Keyline 技能库并同步到你的 `.agents/skills/` 工作区，无需执行外部 `curl | bash` 安装第三方 CLI。",
-      "【内置浏览器与人工接管】需要代办网页操作（如填表、查询、后台操作）时，可调用 Keyline MCP 工具 `browser_open` / `browser_list_tabs` / `browser_switch_tab` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_navigate` / `browser_screenshot` / `browser_close`。每个任务与伙伴会自动分配独立的内置浏览器页签，互不干扰。凡遇到扫码登录、密码登录、人机验证码、支付或最终高风险提交确认，必须调用 `browser_request_takeover` 将当前页签交由用户手动接管，待用户点击「已完成，交还伙伴继续」后再继续推进。",
     );
     return sections;
   }
@@ -1076,7 +1090,15 @@ export class AgentEngine {
         const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
           ? args.offset
           : 0;
-        return this.store.skills.readPackageFile(id, relativePath, offset);
+        const file = this.store.skills.readPackageFile(id, relativePath, offset);
+        const skill = this.store.skills.get(id);
+        if (!file.isBinary && skill?.source === "builtin") {
+          return {
+            ...file,
+            content: renderSkillTemplateVars(file.content, this.skillTemplateVars()),
+          };
+        }
+        return file;
       }
       case "skill_write_file": {
         const id = validation(args.id, "技能标识", 64);
@@ -3882,8 +3904,10 @@ export class AgentEngine {
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
 
-      const syncedSkills = syncAgentSkillsToWorkspace(executionWorkspace.cwd, boundSkills);
-      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers);
+      const syncedSkills = syncAgentSkillsToWorkspace(executionWorkspace.cwd, boundSkills, {
+        templateVars: this.skillTemplateVars(),
+      });
+      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers, request.text);
       const extMeta = this.externalRunMeta.get(runId);
       const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
       const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
@@ -4367,36 +4391,10 @@ export class AgentEngine {
       return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
     });
 
-    const snippetProtocol = [
-      "【自定义交互片段与内部跳转语法】Keyline 会把以下标准 Markdown 语法渲染为可点击的原生交互卡片与行内跳转胶囊，用于引导用户一键跳转或在对话流内完成扫码等可视化交互：",
-      "- 行内跳转：`[伙伴名](keyline://agent/<agentId>)`（直达该伙伴对话，可附 `?prefill=预填内容`）、`[配置](keyline://agent/<agentId>/config)`、`[任务名](keyline://task/<taskId>)`、`[工具名](keyline://tool/<toolId>)`、`[工具台](keyline://tools)`、`[文件名](keyline://artifact/<artifactId>)`、`[收件箱](keyline://inbox)`。",
-      "- 交互卡片块（使用 ```keyline-card 代码块输出单条 JSON 对象或数组，支持 `partner` / `task` / `action` / `connector_qr` 四种类型）：",
-      "  ```keyline-card",
-      '  {"type":"partner","agentId":"<agentId>","summary":"一句话说明适合交给 Ta 做什么","actionLabel":"开始对话","prefill":"可选：点击后预填的开场指令"}',
-      "  ```",
-      "- 当需要用户扫码接入外部渠道（微信 / 飞书 / 钉钉）时，先调用 `connector_qr_begin`，然后直接把工具返回的 `cardSnippet`（`type: \"connector_qr\"`）原样输出在回复里；Keyline 会在对话流内直接渲染高清二维码并自动轮询授权结果、完成后自动绑定并启动连接。",
-      "- 当你创建、更新或向用户推荐其他伙伴、安装/升级 Keyline 工具（或引导查看某个任务）时，优先在回复中附上对应的 `keyline-card` 卡片或 `keyline://agent/<agentId>` / `keyline://tool/<toolId>` 链接，方便用户一键跳转，而不要只写纯文字路径（如「去伙伴里找某某」或「自己去工具页导入」）。",
-    ];
-
-    const provisionProtocol = agentProfile.mcpPolicy.partnerAdmin
-      ? [
-        "【创建与装配伙伴协议】你拥有伙伴、共享技能库与外部 MCP 目录的管理权限。当用户要求创建、招募或升级专业伙伴时，不要只写一段空泛提示词，而应通过共享能力目录完整装配：",
-        "1. 调用 skill_list 查看已有共享技能（可传 includeLocal=true 发现本机 ~/.agents/skills 等目录技能）与 mcp_server_list / keyline_list_tools 查看已注册的通用工具和外部 MCP 服务；",
-        "2. 若缺少所需领域规范或外部 MCP，调用 skill_upsert 沉淀可复用的共享 SKILL.md（含标准工作流 SOP、技术栈/命令选型、代码模板与验收标准），调用 mcp_server_upsert 注册通用外部 MCP 服务（stdio/http）；",
-        "3. 调用 team_upsert_agent 创建或更新伙伴，从共享目录按需勾选 skillIds、extensionIds（Keyline 工具白名单）与 mcpServerIds（外部 MCP 服务 ID 列表），并可通过 seedFiles 在该伙伴的持久化工作区预置脚手架、模板或脚本；编写伙伴 systemPrompt 时切勿硬编码当前组织名称（组织可随时改名，运行时已自动注入【所属组织】并支持动态变量 {{org_name}} / {{org_mission}}），如需指代所属组织请统一写 {{org_name}} 或「本组织」；",
-        "4. 检查本机运行所需 CLI 依赖（如 ffmpeg / node 等），最后向用户清楚列出该伙伴已绑定的技能、工具、MCP 与预置工作区内容，并在回复末尾附上 `team_upsert_agent` 返回的 `keyline-card`（`type: \"partner\"`）交互卡片，让用户点击即可直接跳转到新伙伴对话。",
-        "5. 【外部渠道接入原则（原生工具 + 对话流交互）】当需要为伙伴接入微信（个人微信 iLink）、企业微信（智能机器人长连接）、飞书 / Lark、钉钉、Reddit 或 Webhook，或调整私聊/群聊范围与自动回复策略时，必须且只能通过原生连接器 MCP 工具完成（`connector_list`、`connector_qr_begin`、`connector_qr_poll`、`connector_upsert`、`connector_test`、`connector_update_binding`、`connector_delete`、`connector_list_chats`），严禁翻找 Keyline 源码、直接查改 `agent.sqlite`，更严禁使用桌面操控工具（如 `cua_repl` / 模拟鼠标点击）去点 Keyline 设置界面！",
-        "   - 扫码接入渠道（`wechat` 个人微信、`feishu` 飞书/Lark、`dingtalk` 钉钉）：在当前对话直接调用 `connector_qr_begin(platform, agentId)`（无需后台立项），把返回的 `cardSnippet`（`type: \"connector_qr\"`）原样贴进对话回复即可在聊天气泡内渲染可扫二维码并自动轮询绑好；切勿只贴原始链接或让用户去点菜单。",
-        "   - 凭证配置渠道（如 `wecom` 企业微信智能机器人需要 Bot ID 与 Secret，或手动填 Token/Webhook）：在当前对话中简洁引导用户提供对应凭证（例如企业微信管理后台 → 智能机器人 → API 模式 → 长连接获取 Bot ID 与 Secret），拿到后直接调用 `connector_upsert` 保存并调用 `connector_test` 验证连通性。",
-      ]
-      : [];
-
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
       const canTeam = agentProfile.mcpPolicy.team !== false;
       return [
         ...orgPrefix,
-        ...snippetProtocol,
-        ...provisionProtocol,
         "【对话中主动识别并立项协议】你可以在当前对话中直接解答轻量问题；当用户提出的是需要后台执行、多步骤生产、渲染/编译/运行脚本或产出正式交付物的工作时，必须主动调用 matter_create 创建 1 个顶层任务在后台推进，不要在当前聊天里长时间阻塞执行。",
         "判断规则：",
         "1. 轻量问答、即时讨论、澄清需求或几秒内可完成的简短文字整理：直接在当前对话回答，无需立项。",
@@ -4420,8 +4418,6 @@ export class AgentEngine {
         return [
           ...orgPrefix,
           ...projectPrefix,
-          ...snippetProtocol,
-          ...provisionProtocol,
           `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
           "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
           "1. 若凭你自身能力即可高质量独立完成，直接执行并输出最终结果，无需强行拆分；",
@@ -4440,8 +4436,6 @@ export class AgentEngine {
         return [
           ...orgPrefix,
           ...projectPrefix,
-          ...snippetProtocol,
-          ...provisionProtocol,
           `【任务跟进协议】你是任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）的负责人，用户刚刚在该任务下发来新的跟进消息或补充要求。`,
           "请基于该任务的原始目标、上一轮进展、工作区文件与关联文档，直接响应用户的最新要求并输出清晰的跟进回复：",
           "1. 若凭你自身能力即可直接完成，请执行并直接输出更新后的结论或交付结果；",
@@ -4462,7 +4456,7 @@ export class AgentEngine {
       }
     }
 
-    return [...orgPrefix, ...projectPrefix, ...snippetProtocol, ...provisionProtocol];
+    return [...orgPrefix, ...projectPrefix];
   }
 
   private async executeRegisteredTool(params: {

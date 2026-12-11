@@ -277,6 +277,32 @@ export function resolveDefaultCuratedSkillsDir(): string | undefined {
   return undefined;
 }
 
+/**
+ * Resolves the bundled built-in skills directory relative to the current module
+ * (checks `builtin-skills/` in bundled desktop runtime first, then `skills/` in source/test mode).
+ */
+export function resolveDefaultBuiltinSkillsDir(): string | undefined {
+  try {
+    const base = dirname(fileURLToPath(import.meta.url));
+    for (const folder of ["builtin-skills", "skills"]) {
+      const candidate = join(base, folder);
+      if (existsSync(join(candidate, "data-charts", "SKILL.md"))) return candidate;
+    }
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+/**
+ * Safely interpolates `{{var_name}}` runtime path placeholders inside built-in skill markdown
+ * without touching unknown placeholders such as `{{org_name}}` or `{{input}}`.
+ */
+export function renderSkillTemplateVars(text: string, vars?: Readonly<Record<string, string>>): string {
+  if (!vars || !text.includes("{{")) return text;
+  return text.replace(/\{\{([a-z0-9_]+)\}\}/gi, (match, key: string) => (
+    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key]! : match
+  ));
+}
+
 function resolveSafeSkillSubpath(packageDir: string, rawRelativePath: string): { canonicalRoot: string; targetPath: string; relativePath: string } {
   const canonicalRoot = realpathSync(packageDir);
   const trimmed = rawRelativePath.trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
@@ -468,14 +494,99 @@ export function parseSkillFrontmatterPreview(
   }
 }
 
-// The desktop bundler embeds the documents. Source-level Node tests read the same files.
-export const BUILTIN_SKILL_IDS = ["data-charts", "mermaid-diagrams", "feishu-liaison", "micro-tool-dev"] as const;
+// The desktop bundler embeds the documents and mirrors `packages/agent/skills/` to `builtin-skills/`.
+export const BUILTIN_DOMAIN_SKILL_IDS = [
+  "data-charts",
+  "mermaid-diagrams",
+  "feishu-liaison",
+] as const;
+
+export const BUILTIN_HOST_SKILL_IDS = [
+  "keyline-micro-tools",
+  "keyline-partner-admin",
+  "keyline-connectors",
+  "keyline-automations",
+  "keyline-browser",
+  "keyline-skills-ops",
+  "keyline-ui-cards",
+] as const;
+
+export const BUILTIN_ADMIN_HOST_SKILL_IDS = [
+  "keyline-partner-admin",
+  "keyline-connectors",
+] as const;
+
+export const BUILTIN_SKILL_IDS = [
+  ...BUILTIN_DOMAIN_SKILL_IDS,
+  ...BUILTIN_HOST_SKILL_IDS,
+] as const;
+
+const BUILTIN_ADMIN_HOST_SKILL_SET = new Set<string>(BUILTIN_ADMIN_HOST_SKILL_IDS);
+
+export function isBuiltinAdminOnlySkill(id: string): boolean {
+  return BUILTIN_ADMIN_HOST_SKILL_SET.has(id);
+}
+
+/**
+ * Resolves the effective active skills for a partner:
+ * all applicable built-in skills (always enabled for every partner; admin-only host skills
+ * included when `partnerAdmin` is enabled) plus any enabled custom/curated skills in `agent.skillIds`.
+ */
+export function resolveEffectiveAgentSkills(
+  allSkills: readonly AgentSkill[],
+  agent: { skillIds: readonly string[]; mcpPolicy?: { partnerAdmin?: boolean } },
+): AgentSkill[] {
+  const isAdmin = Boolean(agent.mcpPolicy?.partnerAdmin);
+  const byId = new Map<string, AgentSkill>();
+  const out: AgentSkill[] = [];
+  const seen = new Set<string>();
+  for (const skill of allSkills) {
+    if (!skill.enabled) continue;
+    byId.set(skill.id, skill);
+    if (skill.source === "builtin") {
+      if (isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
+      if (!seen.has(skill.id)) {
+        seen.add(skill.id);
+        out.push(skill);
+      }
+    }
+  }
+  for (const skillId of agent.skillIds) {
+    if (seen.has(skillId)) continue;
+    const found = byId.get(skillId);
+    if (found) {
+      seen.add(skillId);
+      out.push(found);
+    }
+  }
+  return out;
+}
+
 declare const KEYLINE_BUILTIN_SKILLS: string[];
+const builtinSkillsDir = resolveDefaultBuiltinSkillsDir();
 const documents = typeof KEYLINE_BUILTIN_SKILLS !== "undefined" ? KEYLINE_BUILTIN_SKILLS :
   BUILTIN_SKILL_IDS.map((id) => readFileSync(new URL(`./skills/${id}/SKILL.md`, import.meta.url), "utf8"));
 const builtins = new Map(documents.map((text) => {
-  const skill = parseSkill(text, "builtin");
-  return [skill.id, skill] as const;
+  const base = parseSkill(text, "builtin");
+  let hydrated = base;
+  if (builtinSkillsDir) {
+    const dir = join(builtinSkillsDir, base.id);
+    if (existsSync(dir)) {
+      try {
+        const scanned = scanSkillPackageDirectory(dir);
+        hydrated = {
+          ...base,
+          packageDir: scanned.canonicalRoot,
+          fileCount: Math.max(1, scanned.files.length),
+          resourceSummary: summarizeSkillFiles(scanned.files),
+          files: scanned.files,
+        };
+      } catch {
+        // fall back to inline single-doc metadata
+      }
+    }
+  }
+  return [hydrated.id, hydrated] as const;
 }));
 
 type SkillRow = { id: string; name: string | null; description: string | null; instructions: string | null; enabled: number };
@@ -582,10 +693,9 @@ export class SkillStore {
       seeded_at INTEGER NOT NULL
     ) STRICT`);
 
-    // If a previously custom skill was promoted to a bundled built-in skill,
-    // convert its DB row to a pure preference record while preserving `enabled`.
+    // Built-in skills are read-only and always enabled for every partner.
     const clearPromotedDoc = this.db.prepare(
-      "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL WHERE id = ? AND instructions IS NOT NULL",
+      "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
     );
     const deletePromotedSource = this.db.prepare("DELETE FROM agent_skill_sources WHERE skill_id = ?");
     for (const builtinId of builtins.keys()) {
@@ -1022,17 +1132,16 @@ export class SkillStore {
 
   list(): AgentSkill[] {
     const rows = this.db.prepare("SELECT * FROM agent_skills ORDER BY name, id").all() as unknown as SkillRow[];
-    const states = new Map(rows.map(({ id, enabled }) => [id, Boolean(enabled)]));
     return [
-      ...[...builtins.values()].map((skill) => ({ ...skill, enabled: states.get(skill.id) ?? true })),
+      ...[...builtins.values()].map((skill) => ({ ...skill, enabled: true })),
       ...rows.filter((row) => row.instructions !== null && !builtins.has(row.id)).map((row) => this.hydrateCustomSkill(row)),
     ];
   }
 
   get(id: string): AgentSkill | undefined {
-    const row = this.db.prepare("SELECT * FROM agent_skills WHERE id = ?").get(id) as SkillRow | undefined;
     const builtin = builtins.get(id);
-    if (builtin) return { ...builtin, enabled: row ? Boolean(row.enabled) : true };
+    if (builtin) return { ...builtin, enabled: true };
+    const row = this.db.prepare("SELECT * FROM agent_skills WHERE id = ?").get(id) as SkillRow | undefined;
     return row?.instructions ? this.hydrateCustomSkill(row) : undefined;
   }
 
@@ -1040,9 +1149,10 @@ export class SkillStore {
     if (typeof enabled !== "boolean") throw new Error("技能开关无效。");
     const builtin = builtins.get(id);
     if (builtin) {
-      this.db.prepare(`INSERT INTO agent_skills (id, enabled) VALUES (?, ?)
-        ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(enabled));
-      return { ...builtin, enabled };
+      if (!enabled) {
+        throw new Error("内置技能默认对所有伙伴开启，不可关闭。");
+      }
+      return { ...builtin, enabled: true };
     }
     const row = this.db.prepare("UPDATE agent_skills SET enabled=? WHERE id=? AND instructions IS NOT NULL RETURNING *")
       .get(Number(enabled), id) as SkillRow | undefined;
@@ -1188,7 +1298,7 @@ export class SkillStore {
     if (!skill) throw new Error("没有找到这个技能。");
     const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
 
-    if (skill.source === "builtin" || !skill.packageDir || !existsSync(skill.packageDir)) {
+    if (!skill.packageDir || !existsSync(skill.packageDir)) {
       const normalized = relativePath.trim().replaceAll("\\", "/");
       if (normalized.toLowerCase() !== "skill.md") {
         throw new Error("找不到该技能附属文件。");
@@ -1381,7 +1491,7 @@ export class SkillStore {
   }
 
   remove(id: string): { id: string } {
-    if (builtins.has(id)) throw new Error("内置技能可以关闭。");
+    if (builtins.has(id)) throw new Error("内置技能默认对所有伙伴开启，不可删除。");
     if (!this.db.prepare("DELETE FROM agent_skills WHERE id=? AND instructions IS NOT NULL").run(id).changes) {
       throw new Error("没有找到这个技能。");
     }

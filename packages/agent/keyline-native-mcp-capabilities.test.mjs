@@ -525,6 +525,7 @@ test("Runtime and ACP permission classifiers handle all native Keyline MCP tools
     "mcp__keyline__keyline_get_micro_tool_guide",
     "mcp__keyline__keyline_inspect_tool_package",
     "mcp__keyline__keyline_export_tool_package",
+    "mcp__keyline__skill_read",
     "mcp__keyline__schedule_list",
     "mcp__keyline__watcher_list",
     "mcp__keyline__quick_action_list",
@@ -557,7 +558,7 @@ test("Runtime and ACP permission classifiers handle all native Keyline MCP tools
   assert.equal(classifyAcpPermissionRequest("Send WeChat message", {}, "full_auto").decision, "ask");
 });
 
-test("All partners (including non-partnerAdmin) receive global Keyline native tool guidance and anti-computer-use rule", () => {
+test("All partners automatically receive built-in skills with progressive disclosure and minimal host safety red-lines", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-prompt-guard-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -571,19 +572,52 @@ test("All partners (including non-partnerAdmin) receive global Keyline native to
       extensionIds: ["*"],
       mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: false },
     });
-    const sections = engine.buildBoundCapabilitiesPrompt(rdAgent, [], []);
-    const joined = sections.join("\n");
-    assert.match(joined, /keyline_get_micro_tool_guide/);
-    assert.match(joined, /micro-tool-sources/);
-    assert.match(joined, /独立 Git 仓库/);
-    assert.match(joined, /KEYLINE_TOOL_DATA_DIR/);
-    assert.match(joined, /keyline_inspect_tool_package/);
-    assert.match(joined, /keyline_import_tool_package/);
-    assert.match(joined, /schedule_upsert/);
-    assert.match(joined, /watcher_upsert/);
-    assert.match(joined, /quick_action_upsert/);
-    assert.match(joined, /严禁使用任何桌面操控/);
-    assert.match(joined, /Computer Use/);
+    const adminAgent = store.workspace.upsertAgent({
+      orgId: org?.id,
+      name: "团队主管",
+      description: "负责团队装配",
+      systemPrompt: "你是团队主管。",
+      extensionIds: ["*"],
+      mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: true },
+    });
+
+    const rdBound = engine.resolveAgentBoundSkills(rdAgent);
+    const rdIds = new Set(rdBound.map((s) => s.id));
+    for (const id of ["data-charts", "mermaid-diagrams", "feishu-liaison", "keyline-micro-tools", "keyline-automations", "keyline-browser", "keyline-skills-ops", "keyline-ui-cards"]) {
+      assert.ok(rdIds.has(id), `expected non-admin agent to automatically include built-in skill ${id}`);
+    }
+    assert.equal(rdIds.has("keyline-partner-admin"), false);
+    assert.equal(rdIds.has("keyline-connectors"), false);
+
+    const adminIds = new Set(engine.resolveAgentBoundSkills(adminAgent).map((s) => s.id));
+    assert.ok(adminIds.has("keyline-partner-admin"));
+    assert.ok(adminIds.has("keyline-connectors"));
+
+    const syncedStubs = rdBound.map((s) => ({
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      path: join(dir, ".agents", "skills", s.id, "SKILL.md"),
+      dirPath: join(dir, ".agents", "skills", s.id),
+      supportingFiles: s.files.filter((f) => f.kind !== "skill_doc").map((f) => f.relativePath),
+      instructions: s.instructions,
+    }));
+
+    // Normal turn: keyline-* host skills appear as compact on-demand entries without full inlining
+    const normalPrompt = engine.buildBoundCapabilitiesPrompt(rdAgent, syncedStubs, [], "帮我看一下今天日程").join("\n");
+    assert.match(normalPrompt, /keyline-micro-tools/);
+    assert.match(normalPrompt, /keyline-automations/);
+    assert.match(normalPrompt, /keyline-browser/);
+    assert.match(normalPrompt, /按需读取/);
+    assert.match(normalPrompt, /skill_read\(id="keyline-micro-tools"\)/);
+    assert.doesNotMatch(normalPrompt, /<skill id="keyline-micro-tools">/);
+    assert.match(normalPrompt, /micro-tool-sources/);
+    assert.match(normalPrompt, /严禁使用任何桌面操控/);
+    assert.match(normalPrompt, /Computer Use/);
+
+    // Explicit invocation: inlines the referenced keyline-* skill immediately
+    const invokedPrompt = engine.buildBoundCapabilitiesPrompt(rdAgent, syncedStubs, [], "按 keyline-micro-tools 制作一个工具").join("\n");
+    assert.match(invokedPrompt, /<skill id="keyline-micro-tools">/);
   } finally {
     engine.close();
     store.close();
@@ -628,6 +662,34 @@ test("Unified micro-tool source directory, dev guide, multi-file sandbox testing
     assert.match(guideRes.guide, /micro-tool-sources\/branch-board/);
     assert.match(guideRes.guide, /独立的 Git 仓库/);
     assert.match(guideRes.guide, /KEYLINE_TOOL_DATA_DIR/);
+
+    // 1b. skill_read reads built-in SKILL.md (with live template vars) and references/* directly
+    const skillMain = await callMcpTool(issued.url, issued.token, "skill_read", {
+      id: "keyline-micro-tools",
+    });
+    assert.equal(skillMain.source, "builtin");
+    assert.ok(skillMain.content.includes(guideRes.sourcesRootDir));
+    assert.ok(skillMain.files.includes("references/a2ui-components.md"));
+
+    const skillRef = await callMcpTool(issued.url, issued.token, "skill_read", {
+      id: "keyline-micro-tools",
+      filePath: "references/a2ui-components.md",
+    });
+    assert.match(skillRef.content, /Keyline A2UI/);
+
+    // Engine UI preview RPC also interpolates live paths on built-in markdown
+    const uiPreview = engine.handle("skill_read_file", {
+      id: "keyline-micro-tools",
+      relativePath: "SKILL.md",
+    });
+    assert.ok(uiPreview.content.includes(guideRes.sourcesRootDir));
+
+    // Built-in skills cannot be unbound or disabled via MCP
+    const unbindRes = await mcpRpc(issued.url, issued.token, "tools/call", {
+      name: "skill_bind",
+      arguments: { skillId: "keyline-micro-tools", enabled: false },
+    });
+    assert.match(unbindRes.error?.message ?? "", /不可解绑|不可关闭/);
 
     // 2. Author a multi-file A2UI + headless package inside the unified source dir, including .git and __pycache__
     const pkgDir = guideRes.targetSourceDir;

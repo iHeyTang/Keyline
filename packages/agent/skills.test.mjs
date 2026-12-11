@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { SkillStore, discoverLocalFilesystemSkills, skillFilePage, skillGuidance, skillPage } from "./skills.ts";
+import { BUILTIN_SKILL_IDS, SkillStore, discoverLocalFilesystemSkills, skillFilePage, skillGuidance, skillPage } from "./skills.ts";
 
 function tempDir(t, prefix = "keyline-skills-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -26,7 +26,14 @@ function document(id, body = "Use approved facts.") {
 
 test("reads Agent Skills frontmatter and protects built-ins, existing imports and preferences", (t) => {
   const skills = registry(t);
-  assert.deepEqual(skills.list().map(({ id }) => id), ["data-charts", "mermaid-diagrams", "feishu-liaison", "micro-tool-dev"]);
+  assert.deepEqual(skills.list().map(({ id }) => id), [...BUILTIN_SKILL_IDS]);
+  const microToolSkill = skills.get("keyline-micro-tools");
+  assert.ok(microToolSkill);
+  assert.equal(microToolSkill.source, "builtin");
+  assert.equal(microToolSkill.enabled, true);
+  assert.ok(microToolSkill.files.some((f) => f.relativePath === "references/manifest-and-runtime.md"));
+  assert.ok(microToolSkill.files.some((f) => f.relativePath === "references/a2ui-components.md"));
+  assert.match(skills.readPackageFile("keyline-micro-tools", "references/a2ui-components.md").content, /Keyline A2UI/);
   const body = "a".repeat(4095) + "😀结束";
   const added = skills.import("\uFEFF" + document("reconcile", body).replaceAll("\n", "\r\n"));
   assert.equal(added.name, "财务核对");
@@ -43,6 +50,9 @@ test("reads Agent Skills frontmatter and protects built-ins, existing imports an
   assert.equal(skills.get("reconcile").instructions, "updated");
   assert.throws(() => skills.import(document("data-charts"), true), /内置/);
   assert.throws(() => skills.remove("data-charts"), /内置/);
+  assert.throws(() => skills.setEnabled("data-charts", false), /不可关闭/);
+  assert.throws(() => skills.setEnabled("keyline-micro-tools", false), /不可关闭/);
+  assert.equal(skills.get("data-charts").enabled, true);
   assert.equal(skills.remove("reconcile").id, "reconcile");
   assert.equal(skills.get("reconcile"), undefined);
 });
@@ -68,8 +78,8 @@ test("loads only the relevant enabled visual instructions and advertises other s
   const quiet = skillGuidance(skills.list(), "你好", true);
   assert.match(quiet, /reconcile/);
   assert.doesNotMatch(quiet, /private instruction|Active built-in/);
-  skills.setEnabled("data-charts", false);
-  assert.doesNotMatch(skillGuidance(skills.list(), "画一张走势图", true), /data-charts|vega-lite/);
+  const withoutCharts = skills.list().map((s) => (s.id === "data-charts" ? { ...s, enabled: false } : s));
+  assert.doesNotMatch(skillGuidance(withoutCharts, "画一张走势图", true), /data-charts|vega-lite/);
 });
 
 test("imports full directory skill packages, preserves scripts/references/assets, enforces security, and supports reload/remove", (t) => {
@@ -200,7 +210,7 @@ test("auto-migrates legacy DB-only custom skills to disk directories and scaffol
   assert.ok(existsSync(join(managedDir, "code-reviewer", "assets")));
 });
 
-test("promotes a previously custom skill to built-in cleanly while preserving enabled preference", (t) => {
+test("promotes a previously custom skill to built-in cleanly and enforces always-enabled state", (t) => {
   const root = tempDir(t);
   const managedDir = join(root, "skills");
   const db = new DatabaseSync(":memory:");
@@ -219,8 +229,8 @@ test("promotes a previously custom skill to built-in cleanly while preserving en
   assert.equal(list.length, 1);
   assert.equal(list[0].source, "builtin");
   assert.equal(list[0].name, "飞书联络与代办");
-  assert.equal(list[0].enabled, false);
+  assert.equal(list[0].enabled, true);
   const rawRow = db.prepare("SELECT name, description, instructions, enabled FROM agent_skills WHERE id = ?")
     .get("feishu-liaison");
-  assert.deepEqual({ ...rawRow }, { name: null, description: null, instructions: null, enabled: 0 });
+  assert.deepEqual({ ...rawRow }, { name: null, description: null, instructions: null, enabled: 1 });
 });
