@@ -205,7 +205,7 @@
   grid-template-columns: minmax(0, 1fr) clamp(142px, 54%, 212px);
 }
 .settings-row-copy, .settings-row-control { min-width: 0; }
-.settings-row-label { display: block; font-weight: 500; }
+.settings-row-label { display: block; font-weight: 500; white-space: nowrap; }
 .settings-row-label-wrap,
 .pp-set-label-wrap {
   display: inline-flex;
