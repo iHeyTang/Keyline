@@ -14262,6 +14262,299 @@ button.pp-list-row[aria-selected="true"],
 }
 
 /* ============================================================================
+   Composer Bottom Approval / Execution Safety Mode Picker
+   ============================================================================ */
+
+.pp-safety-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.pp-safety-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pp-safety-trigger:hover:not(:disabled),
+.pp-safety-trigger[data-open="true"] {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-safety-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pp-safety-trigger[data-tone="auto"] {
+  color: #1d4ed8;
+  background: rgb(59 130 246 / 9%);
+}
+
+.pp-safety-trigger[data-tone="auto"]:hover:not(:disabled),
+.pp-safety-trigger[data-tone="auto"][data-open="true"] {
+  background: rgb(59 130 246 / 15%);
+  color: #1d4ed8;
+}
+
+.pp-safety-trigger[data-tone="danger"] {
+  color: #b45309;
+  background: rgb(245 158 11 / 12%);
+}
+
+.pp-safety-trigger[data-tone="danger"]:hover:not(:disabled),
+.pp-safety-trigger[data-tone="danger"][data-open="true"] {
+  background: rgb(245 158 11 / 18%);
+  color: #b45309;
+}
+
+.pp-safety-trigger[data-tone="readonly"] {
+  color: var(--keyline-text-secondary);
+  background: var(--pp-surface-subtle);
+}
+
+.pp-safety-trigger-label {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-safety-override-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.72;
+  flex: none;
+}
+
+.pp-safety-trigger-chevron {
+  opacity: 0.65;
+  transition: transform 130ms ease;
+}
+
+.pp-safety-trigger[data-open="true"] .pp-safety-trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.pp-safety-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 64;
+  width: 318px;
+  max-width: min(318px, calc(100vw - 32px));
+  border-radius: 13px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-strong, var(--pp-paper-bg));
+  box-shadow: var(--keyline-shadow-popover, 0 12px 32px rgb(15 23 42 / 14%));
+  backdrop-filter: blur(18px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-safety-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px 7px;
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.pp-safety-popover-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-safety-popover-engine {
+  font-size: 10.5px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-safety-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+}
+
+.pp-safety-option {
+  appearance: none;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 16px;
+  align-items: start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.pp-safety-option:hover {
+  background: var(--pp-row-hover);
+}
+
+.pp-safety-option[data-selected="true"] {
+  background: var(--pp-row-selected);
+}
+
+.pp-safety-option-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  margin-top: 1px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-safety-option-icon[data-tone="auto"] {
+  background: rgb(59 130 246 / 12%);
+  color: #1d4ed8;
+}
+
+.pp-safety-option-icon[data-tone="danger"] {
+  background: rgb(245 158 11 / 14%);
+  color: #b45309;
+}
+
+.pp-safety-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pp-safety-option-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pp-safety-option-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+}
+
+.pp-safety-default-tag {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-safety-option-desc {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-safety-option-hint {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--pp-ink-faint);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.pp-safety-option-check {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  color: var(--keyline-text-primary);
+}
+
+.pp-safety-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-top: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+}
+
+.pp-safety-popover-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pp-ink-faint);
+}
+
+.pp-safety-save-default-btn {
+  appearance: none;
+  margin-left: auto;
+  padding: 4px 9px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 7px;
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pp-safety-save-default-btn:hover:not(:disabled) {
+  background: var(--pp-row-hover);
+}
+
+.pp-safety-save-default-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (prefers-color-scheme: dark) {
+  .pp-safety-trigger[data-tone="auto"],
+  .pp-safety-option-icon[data-tone="auto"] {
+    color: #93c5fd;
+    background: rgb(96 165 250 / 16%);
+  }
+
+  .pp-safety-trigger[data-tone="danger"],
+  .pp-safety-option-icon[data-tone="danger"] {
+    color: #fcd34d;
+    background: rgb(251 191 36 / 18%);
+  }
+
+  .pp-safety-popover {
+    box-shadow: 0 14px 36px rgb(0 0 0 / 45%);
+  }
+}
+
+/* ============================================================================
    Tasks Project / Space Collapsible Sidebar & Context Strip
    ============================================================================ */
 

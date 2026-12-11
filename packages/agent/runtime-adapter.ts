@@ -15,6 +15,7 @@ import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catal
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   buildRuntimePermissionOptions,
+  isHighRiskDestructiveCommand,
   isSessionApprovalChoice,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -69,6 +70,7 @@ export interface RuntimeLaunchRequest {
   taskDir: string;
   timeoutMs: number;
   signal: AbortSignal;
+  executionSafetyMode?: ExecutionSafetyMode;
   onPermissionRequest?: RuntimePermissionCallback;
 }
 
@@ -1449,6 +1451,13 @@ export function buildCliProcessArgs(params: {
           if (!hasNetworkOverride) {
             codexOptions.push("-c", "sandbox_workspace_write.network_access=true");
           }
+        } else if (safetyMode === "auto_approve") {
+          codexOptions.push(
+            ...(isResumeExec ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"]),
+            ...(!hasNetworkOverride ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
+            "-c", 'approval_policy="on-request"',
+            "-c", 'approvals_reviewer="auto_review"',
+          );
         } else if (safetyMode === "approve_high_risk") {
           codexOptions.push(
             ...(isResumeExec ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"]),
@@ -1461,7 +1470,7 @@ export function buildCliProcessArgs(params: {
             "-c", 'approval_policy="never"',
           );
         }
-      } else if (!hasNetworkOverride && (safetyMode === "workspace_write" || safetyMode === "approve_high_risk")) {
+      } else if (!hasNetworkOverride && (safetyMode === "workspace_write" || safetyMode === "approve_high_risk" || safetyMode === "auto_approve")) {
         codexOptions.push("-c", "sandbox_workspace_write.network_access=true");
       }
     }
@@ -1568,6 +1577,11 @@ export function buildCliProcessArgs(params: {
           args.push("--dangerously-skip-permissions");
         } else if (safetyMode === "readonly") {
           args.push("--permission-mode", "plan", "--allowedTools", ["Read", "Glob", "Grep", "WebFetch", "WebSearch", ...mcpAllowList].join(","));
+        } else if (safetyMode === "auto_approve") {
+          args.push(
+            "--permission-mode", "auto",
+            "--allowedTools", ["Read", "Edit", "Write", "Glob", "Grep", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", ...mcpAllowList].join(","),
+          );
         } else if (safetyMode === "workspace_write") {
           args.push(
             "--permission-mode", "acceptEdits",
@@ -1601,6 +1615,8 @@ export function buildCliProcessArgs(params: {
         args.push("--dangerously-skip-permissions");
       } else if (safetyMode === "readonly") {
         args.push("--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep,WebFetch,WebSearch");
+      } else if (safetyMode === "auto_approve") {
+        args.push("--permission-mode", "auto", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "workspace_write") {
         args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "approve_high_risk") {
@@ -1634,7 +1650,11 @@ export function buildCliProcessArgs(params: {
       || provider.preset === "qwen" || exeName === "qwen";
     const isDroid = provider.preset === "droid" || exeName === "droid";
     if (isDroid) {
-      const autoLevel = safetyMode === "full_auto" ? "high" : safetyMode === "workspace_write" ? "medium" : "low";
+      const autoLevel = safetyMode === "full_auto"
+        ? "high"
+        : (safetyMode === "workspace_write" || safetyMode === "auto_approve")
+          ? "medium"
+          : "low";
       setFlagValue(args, "--auto", autoLevel);
     } else if (safetyMode === "readonly" || safetyMode === "approve_high_risk") {
       stripFlag(args, "--yolo");
@@ -1888,7 +1908,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
-    const safetyMode: ExecutionSafetyMode = request.agent.executionSafetyMode ?? "workspace_write";
+    const safetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
     const fullPrompt = composeCliPrompt(request);
     const envExtra: Record<string, string> = {
       ...(cfg.env ?? {}),
@@ -2471,6 +2491,12 @@ export function classifyAcpPermissionRequest(
   if (isReadOnlyOp) return { decision: "allow", actionKind };
   if (safetyMode === "readonly") return { decision: "reject", actionKind };
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
+  if (safetyMode === "auto_approve") {
+    if (isExtensionWrite || isCrossChannel || isHighRiskDestructiveCommand(haystack)) {
+      return { decision: "ask", actionKind };
+    }
+    return { decision: "allow", actionKind };
+  }
   if (safetyMode === "workspace_write" && isEditOp && !isExtensionWrite) {
     return { decision: "allow", actionKind };
   }
@@ -2721,7 +2747,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const options = Array.isArray(params.options)
           ? params.options as { optionId?: string; kind?: string; name?: string }[]
           : [];
-        const classified = classifyAcpPermissionRequest(title, params, turn.request.agent.executionSafetyMode ?? "workspace_write");
+        const classified = classifyAcpPermissionRequest(
+          title,
+          params,
+          turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write",
+        );
         const sessionKey = turn.sessionId() || "__default__";
         const permGroupKey = `${classified.actionKind}:${(kindRaw || title).toLowerCase().slice(0, 64)}`;
         const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);

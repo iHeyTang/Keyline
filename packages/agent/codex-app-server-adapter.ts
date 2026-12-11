@@ -78,7 +78,7 @@ export function mapSafetyModeToCodexAppServerPolicy(
 ): {
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
   approvalPolicy: "never" | "on-request" | "untrusted";
-  approvalsReviewer?: "user";
+  approvalsReviewer?: "user" | "auto_review";
   sandboxPolicy: Record<string, unknown>;
 } {
   if (safetyMode === "readonly") {
@@ -97,6 +97,20 @@ export function mapSafetyModeToCodexAppServerPolicy(
       approvalPolicy: "never",
       sandboxPolicy: {
         type: "dangerFullAccess",
+      },
+    };
+  }
+  if (safetyMode === "auto_approve") {
+    return {
+      sandbox: "workspace-write",
+      approvalPolicy: "on-request",
+      approvalsReviewer: "auto_review",
+      sandboxPolicy: {
+        type: "workspaceWrite",
+        writableRoots: [...extraWritableDirs],
+        networkAccess: true,
+        excludeTmpdirEnvVar: false,
+        excludeSlashTmp: false,
       },
     };
   }
@@ -857,16 +871,39 @@ export async function runCodexViaAppServer(
       "sandbox_workspace_write.network_access": true,
     };
 
+    let activeApprovalsReviewer = policy.approvalsReviewer;
+    const isReviewerRejection = (err: unknown): boolean => {
+      const msg = errorMessage(err).toLowerCase();
+      return msg.includes("approvalsreviewer")
+        || msg.includes("approvals_reviewer")
+        || msg.includes("auto_review")
+        || msg.includes("guardian");
+    };
+    const rpcWithReviewerFallback = async (
+      method: "thread/resume" | "thread/start" | "turn/start",
+      paramsBuilder: (reviewer: "user" | "auto_review" | undefined) => Record<string, unknown>,
+    ): Promise<Record<string, unknown> | undefined> => {
+      try {
+        return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer)));
+      } catch (err) {
+        if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
+          activeApprovalsReviewer = "user";
+          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer)));
+        }
+        throw err;
+      }
+    };
+
     let threadResult: Record<string, unknown> | undefined;
     if (request.resumeSessionId) {
       try {
-        threadResult = asRecord(await rpc("thread/resume", {
+        threadResult = await rpcWithReviewerFallback("thread/resume", (reviewer) => ({
           threadId: request.resumeSessionId,
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
-          ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+          ...(reviewer ? { approvalsReviewer: reviewer } : {}),
           config: threadConfig,
           excludeTurns: true,
         }));
@@ -876,12 +913,12 @@ export async function runCodexViaAppServer(
       }
     }
     if (!threadResult) {
-      threadResult = asRecord(await rpc("thread/start", {
+      threadResult = await rpcWithReviewerFallback("thread/start", (reviewer) => ({
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
         sandbox: policy.sandbox,
         approvalPolicy: policy.approvalPolicy,
-        ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+        ...(reviewer ? { approvalsReviewer: reviewer } : {}),
         config: threadConfig,
       }));
     }
@@ -918,13 +955,13 @@ export async function runCodexViaAppServer(
       rejectTurn = reject;
     });
 
-    const turnStartRes = asRecord(await rpc("turn/start", {
+    const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer) => ({
       threadId: activeThreadId,
       input: turnInputs,
       cwd: request.cwd,
       ...(modelOverride ? { model: modelOverride } : {}),
       approvalPolicy: policy.approvalPolicy,
-      ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+      ...(reviewer ? { approvalsReviewer: reviewer } : {}),
       sandboxPolicy: policy.sandboxPolicy,
     }));
     const startedTurn = asRecord(turnStartRes?.turn);

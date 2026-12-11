@@ -6,7 +6,7 @@ import { buildSkillMarkdown, discoverLocalFilesystemSkills, type AgentSkill } fr
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
-  type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExtensionHandoff, type HostToolResult,
+  type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterPhase, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
@@ -371,6 +371,22 @@ function inferWatchFileMime(fileName: string): string {
   return map[ext] ?? "application/octet-stream";
 }
 
+const EXECUTION_SAFETY_MODES = new Set<ExecutionSafetyMode>([
+  "readonly",
+  "workspace_write",
+  "approve_high_risk",
+  "auto_approve",
+  "full_auto",
+]);
+
+function parseOptionalSafetyMode(raw: unknown): ExecutionSafetyMode | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw === "string" && EXECUTION_SAFETY_MODES.has(raw as ExecutionSafetyMode)) {
+    return raw as ExecutionSafetyMode;
+  }
+  throw new Error("审批方式参数无效。");
+}
+
 export class AgentEngine {
   private readonly store: AgentStore;
   private readonly host: HostCall;
@@ -380,6 +396,7 @@ export class AgentEngine {
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
+  private readonly taskSafetyModeOverrides = new Map<string, ExecutionSafetyMode>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
@@ -1933,6 +1950,7 @@ export class AgentEngine {
         const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
           ? args.reviewerAgentId.trim() : undefined;
         if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
+        const requestedSafetyMode = parseOptionalSafetyMode(args.executionSafetyMode);
 
         const finalizeMatter = (decision: TaskRoutingDecision) => {
           const owner = decision.owner;
@@ -1970,6 +1988,9 @@ export class AgentEngine {
             body: `${decision.reason}\n\n${text}`,
             metadata: { collaboratorIds, routingMethod: decision.method },
           });
+          if (requestedSafetyMode) {
+            this.taskSafetyModeOverrides.set(task.id, requestedSafetyMode);
+          }
           this.publish(this.snapshot(undefined, channelId));
           this.tickBackground();
           return this.store.getMatterXray(task.id).matter;
@@ -2021,8 +2042,17 @@ export class AgentEngine {
         if (!rawInstruction.trim() && attachments.length === 0) {
           throw new Error("请输入补充指示或添加附件。");
         }
+        const matterTaskId = validation(args.taskId, "事项标识", 64);
+        if (args.executionSafetyMode === null) {
+          this.taskSafetyModeOverrides.delete(matterTaskId);
+        } else {
+          const overrideMode = parseOptionalSafetyMode(args.executionSafetyMode);
+          if (overrideMode) {
+            this.taskSafetyModeOverrides.set(matterTaskId, overrideMode);
+          }
+        }
         return this.orchestrator.instructMatter(
-          validation(args.taskId, "事项标识", 64),
+          matterTaskId,
           rawInstruction,
           attachments,
         );
@@ -2041,6 +2071,7 @@ export class AgentEngine {
           }
         }
         this.orchestrator.cancelPendingApprovalsForMatter(id);
+        this.taskSafetyModeOverrides.delete(id);
         const result = this.store.deleteBackgroundTask(id);
         if (result.deleted) {
           this.publish(this.snapshot(undefined, result.channelId));
@@ -2929,6 +2960,8 @@ export class AgentEngine {
       }
 
       try {
+        const overrideSafetyMode = this.taskSafetyModeOverrides.get(task.id)
+          ?? (task.rootTaskId ? this.taskSafetyModeOverrides.get(task.rootTaskId) : undefined);
         this.startExternalRun({
           requestId: `background:${task.id}:${crypto.randomUUID()}`,
           text: task.text,
@@ -2936,6 +2969,7 @@ export class AgentEngine {
           connection: { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
           channelId,
           agentId,
+          ...(overrideSafetyMode ? { executionSafetyMode: overrideSafetyMode } : {}),
         }, agent, provider, task.id);
       } catch (error) {
         this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
@@ -2957,6 +2991,7 @@ export class AgentEngine {
     if (request.replyTo !== undefined) validation(request.replyTo, "引用消息", 64);
     if (request.taskId !== undefined) validation(request.taskId, "话题标识", 64);
     if (request.topicAnchorId !== undefined) validation(request.topicAnchorId, "话题原消息", 64);
+    if (request.executionSafetyMode !== undefined) parseOptionalSafetyMode(request.executionSafetyMode);
 
     let resolvedAgentId = request.agentId;
     if (!resolvedAgentId && Array.isArray(request.mentions) && request.mentions.length > 0) {
@@ -3440,6 +3475,9 @@ export class AgentEngine {
         ? candidateResumeSession
         : undefined;
 
+      const effectiveSafetyMode = parseOptionalSafetyMode(request.executionSafetyMode)
+        ?? agent.executionSafetyMode;
+
       await adapter.run({
         runId,
         channelId: channel.id,
@@ -3464,6 +3502,7 @@ export class AgentEngine {
         taskDir: executionWorkspace.taskDir,
         timeoutMs: channel.guardrails.taskTimeoutMs,
         signal: active.externalAbort!.signal,
+        ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
         onPermissionRequest: (perm) => this.orchestrator.requestApprovalDecision({
           channelId: channel.id,
           taskId: backgroundTaskId,

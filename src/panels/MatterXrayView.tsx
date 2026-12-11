@@ -5,9 +5,9 @@ import {
 } from "react";
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
-  AgentProfile, ApprovalRequest, Artifact, BackgroundTask,
+  AgentProfile, ApprovalRequest, Artifact, BackgroundTask, ExecutionSafetyMode,
   MatterDocument, MatterRunSummary, MatterSummary, MatterXray,
-  QuickAction, Run, TaskProject, WorkspaceFileEntry, WorkspaceFileSearchResult,
+  QuickAction, Run, RuntimeProviderRecord, TaskProject, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -39,6 +39,7 @@ import {
   MATTER_PHASE_META, type CliLogEntry,
 } from "./PaperclipViews";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { selectMatterPendingApprovals } from "../shared/approval-presentation";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -137,6 +138,12 @@ export function MatterXrayView({
   onConsumeFocusedApproval,
   initialDocumentId,
   onConsumeInitialDocument,
+  ownerProvider,
+  safetyOverrideMode,
+  savingPartnerSafetyMode = false,
+  onSelectSafetyMode,
+  onResetSafetyMode,
+  onSetPartnerDefaultSafetyMode,
 }: {
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
@@ -171,6 +178,12 @@ export function MatterXrayView({
   onConsumeFocusedApproval?: () => void;
   initialDocumentId?: string | null;
   onConsumeInitialDocument?: () => void;
+  ownerProvider?: RuntimeProviderRecord | null;
+  safetyOverrideMode?: ExecutionSafetyMode | null;
+  savingPartnerSafetyMode?: boolean;
+  onSelectSafetyMode?: (mode: ExecutionSafetyMode) => void;
+  onResetSafetyMode?: () => void;
+  onSetPartnerDefaultSafetyMode?: (agent: AgentProfile, mode: ExecutionSafetyMode) => Promise<void> | void;
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [instructing, setInstructing] = useState(false);
@@ -1581,6 +1594,23 @@ export function MatterXrayView({
           composer={composerRef}
           draft={instructionDraft}
           onDraftChange={setInstructionDraft}
+          leadingAction={onSelectSafetyMode ? (
+            <ExecutionSafetyModePicker
+              partnerName={owner?.name}
+              partnerDefaultMode={owner?.executionSafetyMode}
+              sessionOverrideMode={safetyOverrideMode}
+              provider={ownerProvider}
+              disabled={instructing}
+              savingDefault={savingPartnerSafetyMode}
+              onSelectMode={onSelectSafetyMode}
+              onResetToDefault={onResetSafetyMode}
+              onSetAsPartnerDefault={
+                owner && onSetPartnerDefaultSafetyMode
+                  ? (mode) => onSetPartnerDefaultSafetyMode(owner, mode)
+                  : undefined
+              }
+            />
+          ) : undefined}
           mentionAgents={activeMentionAgents}
           mentionPartnerMap={agentsById}
           slashCommands={matterSlashCommands}

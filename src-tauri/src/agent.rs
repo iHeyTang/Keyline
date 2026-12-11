@@ -121,6 +121,7 @@ pub(crate) struct SendRequest {
     agent_id: Option<String>,
     #[serde(default)]
     mentions: Vec<String>,
+    execution_safety_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1756,6 +1757,9 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         if !request.mentions.is_empty() {
             args["mentions"] = json!(request.mentions);
+        }
+        if let Some(execution_safety_mode) = request.execution_safety_mode {
+            args["executionSafetyMode"] = json!(execution_safety_mode);
         }
         let response = agent.call(&app, "send", args)?;
         agent.consume_attachments(&request.attachments);

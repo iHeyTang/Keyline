@@ -9,7 +9,7 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
-  BackgroundTask, Channel, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
+  BackgroundTask, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterSummary, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
@@ -66,10 +66,12 @@ import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
   countPendingChatApprovalsByChannel,
   selectChannelPendingApprovals,
 } from "../shared/approval-presentation";
+import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
@@ -454,6 +456,52 @@ export function AgentWorkspaceWindow({
   const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
   const [focusedApprovalId, setFocusedApprovalId] = useState<string | null>(null);
   const [focusedMatterDocId, setFocusedMatterDocId] = useState<string | null>(null);
+  const [savingPartnerSafetyMode, setSavingPartnerSafetyMode] = useState(false);
+  const [newTaskSafetyOverride, setNewTaskSafetyOverride] = useState<ExecutionSafetyMode | null>(null);
+  const [channelSafetyOverrides, setChannelSafetyOverrides] = useState<Record<string, ExecutionSafetyMode>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("keyline.agent.channelSafetyOverrides") || "{}") as Record<string, unknown>;
+      const valid: Record<string, ExecutionSafetyMode> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (isExecutionSafetyMode(v)) valid[k] = v;
+      }
+      return valid;
+    } catch {
+      return {};
+    }
+  });
+  const [taskSafetyOverrides, setTaskSafetyOverrides] = useState<Record<string, ExecutionSafetyMode>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("keyline.agent.taskSafetyOverrides") || "{}") as Record<string, unknown>;
+      const valid: Record<string, ExecutionSafetyMode> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (isExecutionSafetyMode(v)) valid[k] = v;
+      }
+      return valid;
+    } catch {
+      return {};
+    }
+  });
+
+  const setChannelSafetyOverride = useCallback((targetChannelId: string, mode: ExecutionSafetyMode | null) => {
+    setChannelSafetyOverrides((prev) => {
+      const next = { ...prev };
+      if (mode) next[targetChannelId] = mode;
+      else delete next[targetChannelId];
+      try { localStorage.setItem("keyline.agent.channelSafetyOverrides", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const setTaskSafetyOverride = useCallback((targetTaskId: string, mode: ExecutionSafetyMode | null) => {
+    setTaskSafetyOverrides((prev) => {
+      const next = { ...prev };
+      if (mode) next[targetTaskId] = mode;
+      else delete next[targetTaskId];
+      try { localStorage.setItem("keyline.agent.taskSafetyOverrides", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
 
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
@@ -1092,6 +1140,7 @@ export function AgentWorkspaceWindow({
     const mentions = knownAgents.length > 0
       ? rawMentions.filter((token) => Boolean(resolveMentionToken(knownAgents, token)))
       : rawMentions;
+    const channelOverrideSafetyMode = channelSafetyOverrides[targetChannelId];
     try {
       const attachments = await encodeDraftAttachments(payload.attachments);
       await invoke("agent_send", {
@@ -1101,6 +1150,7 @@ export function AgentWorkspaceWindow({
           attachments,
           channelId: targetChannelId,
           mentions,
+          ...(channelOverrideSafetyMode ? { executionSafetyMode: channelOverrideSafetyMode } : {}),
         },
       });
       chatScroll.scrollToBottom("instant");
@@ -1112,7 +1162,7 @@ export function AgentWorkspaceWindow({
     } finally {
       setSending(false);
     }
-  }, [bundle?.agents, chatScroll.scrollToBottom, loadBundle]);
+  }, [bundle?.agents, channelSafetyOverrides, chatScroll.scrollToBottom, loadBundle]);
 
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
@@ -1808,6 +1858,49 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  const handleSetPartnerDefaultSafetyMode = useCallback(async (
+    agent: AgentProfile,
+    mode: ExecutionSafetyMode,
+    scope?: { channelId?: string; taskId?: string },
+  ) => {
+    if (savingPartnerSafetyMode) return;
+    setSavingPartnerSafetyMode(true);
+    setError("");
+    try {
+      await workspaceRpc<AgentProfile>("agent_upsert", {
+        id: agent.id,
+        slug: agent.slug,
+        ...(agent.orgId ? { orgId: agent.orgId } : {}),
+        name: agent.name,
+        roleTitle: agent.roleTitle,
+        ...(agent.reportsToAgentId ? { reportsToAgentId: agent.reportsToAgentId } : {}),
+        description: agent.description,
+        runtimeProviderId: agent.runtimeProviderId,
+        ...(agent.runtimeOverride ? { runtimeOverride: agent.runtimeOverride } : {}),
+        ...(agent.defaultCwd ? { defaultCwd: agent.defaultCwd } : {}),
+        workspacePolicy: agent.workspacePolicy,
+        executionSafetyMode: mode,
+        ...(agent.monthlyBudgetUsd !== undefined ? { monthlyBudgetUsd: agent.monthlyBudgetUsd } : {}),
+        memoryMode: agent.memoryMode,
+        systemPrompt: agent.systemPrompt,
+        ...(agent.contextRules ? { contextRules: agent.contextRules } : {}),
+        skillIds: agent.skillIds,
+        extensionIds: agent.extensionIds,
+        mcpPolicy: agent.mcpPolicy,
+        avatar: agent.avatar,
+        maxConcurrency: agent.maxConcurrency,
+        isSecretary: Boolean(agent.isSecretary),
+      });
+      if (scope?.channelId) setChannelSafetyOverride(scope.channelId, null);
+      if (scope?.taskId) setTaskSafetyOverride(scope.taskId, null);
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSavingPartnerSafetyMode(false);
+    }
+  }, [loadBundle, savingPartnerSafetyMode, setChannelSafetyOverride, setTaskSafetyOverride]);
+
   const handleInstructMatter = async (
     rootTaskId: string,
     instruction: string,
@@ -1815,10 +1908,12 @@ export function AgentWorkspaceWindow({
   ) => {
     try {
       const encoded = attachments.length > 0 ? await encodeDraftAttachments(attachments) : [];
+      const overrideSafetyMode = taskSafetyOverrides[rootTaskId];
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
         taskId: rootTaskId,
         instruction,
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
+        executionSafetyMode: overrideSafetyMode ?? null,
       });
       setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
       await loadBundle();
@@ -2302,7 +2397,11 @@ export function AgentWorkspaceWindow({
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
+        ...(newTaskSafetyOverride ? { executionSafetyMode: newTaskSafetyOverride } : {}),
       });
+      if (newTaskSafetyOverride) {
+        setTaskSafetyOverride(created.task.id, newTaskSafetyOverride);
+      }
       if (taskModalCloseTimerRef.current !== null) {
         window.clearTimeout(taskModalCloseTimerRef.current);
         taskModalCloseTimerRef.current = null;
@@ -2313,6 +2412,7 @@ export function AgentWorkspaceWindow({
       setTaskDraft(emptyAgentDraft());
       setTaskAssigneeId("");
       setTaskProjectId("");
+      setNewTaskSafetyOverride(null);
       setModal(null);
       setSelectedTaskId(created.task.id);
       setXrayMatterId(created.task.id);
@@ -3017,7 +3117,11 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && xrayMatterId && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && xrayMatterId && (() => {
+          const activeMatterSummary = xrayByMatter[xrayMatterId]?.matter ?? matters.find((m) => m.task.id === xrayMatterId);
+          const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
+          const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
+          return (
           <MatterXrayView
             xray={xrayByMatter[xrayMatterId]}
             fallbackMatter={matters.find((m) => m.task.id === xrayMatterId)}
@@ -3029,6 +3133,12 @@ export function AgentWorkspaceWindow({
             onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
             initialDocumentId={focusedMatterDocId}
             onConsumeInitialDocument={() => setFocusedMatterDocId(null)}
+            ownerProvider={matterOwnerProvider}
+            safetyOverrideMode={taskSafetyOverrides[xrayMatterId] ?? null}
+            savingPartnerSafetyMode={savingPartnerSafetyMode}
+            onSelectSafetyMode={(mode) => setTaskSafetyOverride(xrayMatterId, mode)}
+            onResetSafetyMode={() => setTaskSafetyOverride(xrayMatterId, null)}
+            onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: xrayMatterId })}
             onChangeProject={handleMoveMatterToProject}
             onBack={() => setXrayMatterId(null)}
             onRefresh={(rootTaskId) => {
@@ -3055,7 +3165,8 @@ export function AgentWorkspaceWindow({
             availableSkills={availableComposerSkills}
             playbooks={agentPlaybooks}
           />
-        )}
+          );
+        })()}
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && !xrayMatterId && (
           <TasksView
@@ -4379,6 +4490,19 @@ export function AgentWorkspaceWindow({
                 composer={composerRef}
                 draft={activeDraft}
                 onDraftChange={updateDraft}
+                leadingAction={currentChannel && primaryAgent ? (
+                  <ExecutionSafetyModePicker
+                    partnerName={primaryAgent.name}
+                    partnerDefaultMode={primaryAgent.executionSafetyMode}
+                    sessionOverrideMode={channelSafetyOverrides[currentChannel.id] ?? null}
+                    provider={providersById.get(primaryAgent.runtimeProviderId)}
+                    disabled={sending}
+                    savingDefault={savingPartnerSafetyMode}
+                    onSelectMode={(mode) => setChannelSafetyOverride(currentChannel.id, mode)}
+                    onResetToDefault={() => setChannelSafetyOverride(currentChannel.id, null)}
+                    onSetAsPartnerDefault={(mode) => handleSetPartnerDefaultSafetyMode(primaryAgent, mode, { channelId: currentChannel.id })}
+                  />
+                ) : undefined}
                 mentionAgents={activeAgents}
                 mentionPartnerMap={agentsById}
                 slashCommands={BUILTIN_SLASH_COMMANDS}
@@ -4455,7 +4579,11 @@ export function AgentWorkspaceWindow({
                   }}
                   onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
                   onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
-                  renderTaskDetail={(taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => (
+                  renderTaskDetail={(taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => {
+                    const embeddedMatterSummary = xrayByMatter[taskId]?.matter ?? matters.find((m) => m.task.id === taskId);
+                    const embeddedOwner = embeddedMatterSummary ? agentsById.get(embeddedMatterSummary.ownerAgentId) : undefined;
+                    const embeddedOwnerProvider = embeddedOwner ? providersById.get(embeddedOwner.runtimeProviderId) : undefined;
+                    return (
                     <MatterXrayView
                       embedded
                       viewerAgentId={primaryAgent?.id}
@@ -4468,6 +4596,12 @@ export function AgentWorkspaceWindow({
                       projects={projects}
                       approvals={pendingApprovals}
                       logsByRun={logsByRun}
+                      ownerProvider={embeddedOwnerProvider}
+                      safetyOverrideMode={taskSafetyOverrides[taskId] ?? null}
+                      savingPartnerSafetyMode={savingPartnerSafetyMode}
+                      onSelectSafetyMode={(mode) => setTaskSafetyOverride(taskId, mode)}
+                      onResetSafetyMode={() => setTaskSafetyOverride(taskId, null)}
+                      onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId })}
                       onChangeProject={handleMoveMatterToProject}
                       onBack={onBack}
                       onOpenFullPage={(rootId) => {
@@ -4497,7 +4631,8 @@ export function AgentWorkspaceWindow({
                       availableSkills={availableComposerSkills}
                       playbooks={agentPlaybooks}
                     />
-                  )}
+                    );
+                  }}
                   width={chatPaneLayout.rightWidth}
                   minWidth={280}
                   maxWidth={chatPaneLayout.maxRight}
@@ -4584,7 +4719,7 @@ export function AgentWorkspaceWindow({
             onSubmit={submitTaskDraft}
             onOpenTask={() => setSection("tasks")}
             onOpenMessage={() => {}}
-            leadingAction={(activeAgents.length > 1 || activeProjects.length > 0) ? (
+            leadingAction={(
               <div className="pp-quick-task-chips">
                 {activeAgents.length > 1 && (
                   <CapsuleSelect
@@ -4632,8 +4767,22 @@ export function AgentWorkspaceWindow({
                     ))}
                   </CapsuleSelect>
                 )}
+                {(() => {
+                  const targetTaskAgent = selectedTaskAssignee ?? secretaryAgent ?? activeAgents[0];
+                  return (
+                    <ExecutionSafetyModePicker
+                      partnerName={targetTaskAgent?.name}
+                      partnerDefaultMode={targetTaskAgent?.executionSafetyMode}
+                      sessionOverrideMode={newTaskSafetyOverride}
+                      provider={targetTaskAgent ? providersById.get(targetTaskAgent.runtimeProviderId) : undefined}
+                      disabled={submittingTask}
+                      onSelectMode={(mode) => setNewTaskSafetyOverride(mode)}
+                      onResetToDefault={() => setNewTaskSafetyOverride(null)}
+                    />
+                  );
+                })()}
               </div>
-            ) : undefined}
+            )}
           />
         </Modal>
       )}

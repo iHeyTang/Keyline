@@ -75,6 +75,18 @@ export function buildRuntimePermissionOptions(opts?: {
   ];
 }
 
+export function isHighRiskDestructiveCommand(haystack: string): boolean {
+  return (
+    /\brm\s+-[a-z]*[rf][a-z]*\b/.test(haystack)
+    || /\b(sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout))\b/.test(haystack)
+    || /\b(chmod\s+-r|chown\s+-r)\b/.test(haystack)
+    || /\bgit\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f)\b/.test(haystack)
+    || /\b(drop\s+(?:table|database)|truncate\s+table)\b/.test(haystack)
+    || /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z)?sh\b/.test(haystack)
+    || /(?:^|[\s"'=])(?:\/etc\/|\/system\/|\/library\/launch|\/usr\/local\/bin\/|~\/\.ssh\/)/.test(haystack)
+  );
+}
+
 export function classifyRuntimePermissionAction(
   title: string,
   kindRaw = "",
@@ -118,6 +130,12 @@ export function classifyRuntimePermissionAction(
   if (isReadOnlyOp) return { decision: "allow", actionKind };
   if (safetyMode === "readonly") return { decision: "reject", actionKind };
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
+  if (safetyMode === "auto_approve") {
+    if (isExtensionWrite || isCrossChannel || isHighRiskDestructiveCommand(haystack)) {
+      return { decision: "ask", actionKind };
+    }
+    return { decision: "allow", actionKind };
+  }
   if (safetyMode === "workspace_write" && isEditOp && !isExtensionWrite) {
     return { decision: "allow", actionKind };
   }
