@@ -2,13 +2,18 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, CapsuleSelect, Modal, TextField } from "../../packages/ui/index.js";
 import type {
+  AgentMofliConfig,
   AgentProfile,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { resolvePartnerMofliConfig } from "./mofli-partner";
+import {
+  describePartnerAppearance,
+  randomizePartnerMofli,
+  resolvePartnerMofliConfig,
+} from "./mofli-partner";
 import {
   isExternalRuntimeProvider,
   sortRuntimeProvidersByReadiness,
@@ -73,6 +78,7 @@ export function QuickCreatePartnerModal({
   const [error, setError] = useState<string | null>(null);
   const [generated, setGenerated] = useState<PartnerArchitectDraft | null>(null);
   const [customName, setCustomName] = useState("");
+  const [customMofli, setCustomMofli] = useState<AgentMofliConfig | null>(null);
   const [providerId, setProviderId] = useState(defaultProviderId);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const ime = useImeCompositionGuard();
@@ -85,6 +91,7 @@ export function QuickCreatePartnerModal({
     setError(null);
     setGenerated(null);
     setCustomName("");
+    setCustomMofli(null);
     setProviderId(defaultProviderId);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, [open, defaultProviderId]);
@@ -102,8 +109,12 @@ export function QuickCreatePartnerModal({
   }), [customName, generated, isFirstPartner]);
 
   const previewMofli = useMemo(
-    () => resolvePartnerMofliConfig(previewIdentity),
-    [previewIdentity],
+    () => resolvePartnerMofliConfig(previewIdentity, customMofli ?? generated?.avatarMofli),
+    [customMofli, generated?.avatarMofli, previewIdentity],
+  );
+  const previewAppearanceSummary = useMemo(
+    () => describePartnerAppearance(previewMofli),
+    [previewMofli],
   );
 
   const handleGenerate = async (overrideBrief?: string) => {
@@ -116,6 +127,7 @@ export function QuickCreatePartnerModal({
       const draft = await workspaceRpc<PartnerArchitectDraft>("partner_architect_draft", { brief: text });
       setGenerated(draft);
       setCustomName(draft.name);
+      setCustomMofli(draft.avatarMofli ?? null);
       if (!providerId && defaultProviderId) setProviderId(defaultProviderId);
     } catch (failure) {
       setError(errorMessageText(failure));
@@ -141,6 +153,7 @@ export function QuickCreatePartnerModal({
           name: finalName,
           roleTitle: generated.roleTitle,
           description: generated.description,
+          avatarMofli: previewMofli as unknown as AgentMofliConfig,
           runtimeProviderId: effectiveProviderId,
           defaultCwd: generated.defaultCwd.trim() || undefined,
           workspacePolicy: generated.workspacePolicy,
@@ -175,7 +188,11 @@ export function QuickCreatePartnerModal({
 
   const handleOpenDetailed = () => {
     const editedDraft = generated
-      ? { ...generated, name: customName.trim() || generated.name }
+      ? {
+          ...generated,
+          name: customName.trim() || generated.name,
+          avatarMofli: previewMofli as unknown as AgentMofliConfig,
+        }
       : undefined;
     onClose();
     onOpenDetailedConfig(editedDraft, providerId || defaultProviderId);
@@ -303,9 +320,28 @@ export function QuickCreatePartnerModal({
                   <span className="pp-quick-partner-role">{generated.roleTitle}</span>
                 )}
               </div>
+              <Button
+                type="button"
+                variant="text"
+                size="small"
+                disabled={saving}
+                onClick={() => setCustomMofli(randomizePartnerMofli(previewMofli) as unknown as AgentMofliConfig)}
+              >
+                换个造型
+              </Button>
             </div>
             <p className="pp-quick-partner-desc">{generated.description}</p>
             <div className="pp-quick-partner-tags">
+              {previewAppearanceSummary && (
+                <span className="pp-quick-partner-tag is-appearance">
+                  <span
+                    className="pp-quick-partner-swatch"
+                    style={{ background: previewAppearanceSummary.colorHex }}
+                    aria-hidden="true"
+                  />
+                  形象 · {previewAppearanceSummary.summary}
+                </span>
+              )}
               {generated.matchedSkillNames.map((skillName) => (
                 <span key={skillName} className="pp-quick-partner-tag">技能 · {skillName}</span>
               ))}

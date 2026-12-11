@@ -520,7 +520,7 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.equal(listedServers[0].id, "ffmpeg-helper");
   assert.equal("env" in listedServers[0], false);
 
-  // Create specialist partner with bound skill, extension whitelist, shared MCP, and scaffold seedFiles
+  // Create specialist partner with bound skill, extension whitelist, shared MCP, appearance design, and scaffold seedFiles
   const upsertRes = await mcpPost(adminGrant.url, adminGrant.token, {
     jsonrpc: "2.0", id: 13, method: "tools/call",
     params: {
@@ -530,6 +530,14 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
         roleTitle: "Motion Director",
         description: "纯代码动效视频生成与剪辑专家",
         systemPrompt: "遵循 motion-video-director 技能规范交付 MP4 与工程源码。",
+        appearance: {
+          color: "orange",
+          material: "vinyl",
+          skin: "mofli-bean",
+          eyes: "solid",
+          temperament: "spry",
+          accessories: ["beret", "round-glasses"],
+        },
         skillIds: ["motion-video-director"],
         extensionIds: ["keyline.calculator"],
         mcpServerIds: ["ffmpeg-helper"],
@@ -541,6 +549,13 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   });
   const provisioned = JSON.parse(upsertRes.json.result.content[0].text);
   assert.equal(provisioned.agent.name, "动效导演");
+  assert.equal(provisioned.agent.avatar.color, "#f08a24");
+  assert.equal(provisioned.agent.avatar.mofli?.skin?.colors?.body, "#f08a24");
+  assert.equal(provisioned.agent.avatar.mofli?.skin?.variants?.material, "vinyl");
+  assert.equal(provisioned.agent.avatar.mofli?.skin?.id, "mofli-bean");
+  assert.ok(provisioned.agent.avatar.mofli?.attachments?.some((a) => a.type === "beret"));
+  assert.equal(provisioned.appearance?.colorId, "orange");
+  assert.equal(provisioned.appearance?.material, "vinyl");
   assert.deepEqual(provisioned.agent.skillIds, ["motion-video-director"]);
   assert.deepEqual(provisioned.agent.extensionIds, ["keyline.calculator"]);
   assert.deepEqual(provisioned.agent.mcpPolicy.serverIds, ["ffmpeg-helper"]);
@@ -557,6 +572,53 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.match(provisioned.cardSnippet, /^```keyline-card\n/);
   assert.ok(provisioned.cardSnippet.includes(provisioned.agent.id));
   assert.ok(matterChangedCount >= 3);
+
+  // Creating another new partner without explicit appearance still auto-designs a distinct non-monochrome color & material
+  const autoRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 1301, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        name: "superun 运维工程师",
+        roleTitle: "SRE Engineer",
+        description: "负责集群监控、部署与告警排查",
+        systemPrompt: "保障本组织线上服务稳定与快速排障。",
+      },
+    },
+  });
+  const autoProvisioned = JSON.parse(autoRes.json.result.content[0].text);
+  assert.ok(autoProvisioned.agent.avatar.mofli, "expected auto-designed Mofli config");
+  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.colors.body, "#20231f");
+  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.colors.body, "#f08a24");
+  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.variants?.material, "matte");
+  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.variants?.material, "vinyl");
+
+  // team_list_agents exposes teammates' color & material so designers avoid colliding
+  const rosterRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 1302, method: "tools/call",
+    params: { name: "team_list_agents", arguments: {} },
+  });
+  const roster = JSON.parse(rosterRes.json.result.content[0].text);
+  const motionRow = roster.find((row) => row.id === provisioned.agent.id);
+  assert.equal(motionRow?.color, "orange");
+  assert.equal(motionRow?.material, "vinyl");
+
+  // Updating an existing partner without passing appearance preserves its designed Mofli avatar
+  const preserveRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 1303, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        id: provisioned.agent.id,
+        name: "动效导演",
+        description: "更新后的简介",
+        systemPrompt: "更新后的说明。",
+      },
+    },
+  });
+  const preserved = JSON.parse(preserveRes.json.result.content[0].text);
+  assert.equal(preserved.agent.avatar.mofli?.skin?.colors?.body, "#f08a24");
+  assert.equal(preserved.agent.avatar.mofli?.skin?.variants?.material, "vinyl");
 
   // Path traversal in seedFiles is rejected
   const badSeed = await mcpPost(adminGrant.url, adminGrant.token, {

@@ -62,6 +62,11 @@ import {
 } from "./micro-tool-runner.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
+import {
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  type PartnerPaletteUsage,
+} from "./mofli-appearance.ts";
 import { resolveOrgPromptVariables } from "./org-prompt.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
@@ -4958,22 +4963,38 @@ export class AgentEngine {
 
   private async handlePartnerArchitectDraft(args: Record<string, unknown>) {
     const brief = validation(args.brief, "伙伴描述", 2_000, true);
+    const orgId = typeof args.orgId === "string" && args.orgId.trim()
+      ? args.orgId.trim()
+      : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+    const existingPalette = this.store.workspace
+      .listAgents(false, orgId)
+      .map((agent) => {
+        const mofli = agent.avatar?.mofli ?? designDistinctPartnerAppearance({
+          id: agent.id,
+          name: agent.name,
+          roleTitle: agent.roleTitle,
+          description: agent.description,
+          isSecretary: agent.isSecretary,
+        }).mofli;
+        return extractMofliPaletteUsage(mofli, agent.name);
+      })
+      .filter((entry): entry is PartnerPaletteUsage => Boolean(entry));
     const installedSkills = this.store.skills
       .list()
       .filter((s) => s.enabled)
       .map((s) => ({ id: s.id, name: s.name, description: s.description }));
-    const fallback = draftPartnerLocally(brief, installedSkills);
+    const fallback = draftPartnerLocally(brief, installedSkills, existingPalette);
     if (!this.pickLightExternalRuntime()) {
       return fallback;
     }
     try {
       const rawText = (await this.completeLightExternalText(
-        "你是 Keyline 伙伴配置架构师。严格输出合法 JSON 对象，不输出 Markdown 代码块和多余文字。",
-        buildPartnerArchitectPrompt(brief, installedSkills),
+        "你是 Keyline 伙伴配置与形象设计师。严格输出合法 JSON 对象，不输出 Markdown 代码块和多余文字。",
+        buildPartnerArchitectPrompt(brief, installedSkills, existingPalette),
         AbortSignal.timeout(12_000),
       ))?.trim();
       if (rawText) {
-        return mergeArchitectAiOutput(rawText, fallback, installedSkills);
+        return mergeArchitectAiOutput(rawText, fallback, installedSkills, existingPalette);
       }
     } catch {
       // Gracefully fall back to deterministic local partner architect draft

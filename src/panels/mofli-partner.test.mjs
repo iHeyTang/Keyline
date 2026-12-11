@@ -16,7 +16,7 @@ import {
   toggleMofliAccessory,
 } from "./mofli-partner.ts";
 
-test("resolvePartnerMofliConfig picks role-matched presets and deterministic defaults", () => {
+test("resolvePartnerMofliConfig picks role-matched presets with rich colors, tactile materials, and deterministic defaults", () => {
   const chief = resolvePartnerMofliConfig({ id: "agent:chief", name: "幕僚长", isSecretary: true });
   const artist = resolvePartnerMofliConfig({ id: "agent:motion", name: "动效导演", description: "纯代码视频动效" });
   const a1 = resolvePartnerMofliConfig({ id: "agent:custom-1", name: "运营专员" });
@@ -26,6 +26,12 @@ test("resolvePartnerMofliConfig picks role-matched presets and deterministic def
   assert.equal(artist.version, 1);
   assert.ok(chief.attachments.some((a) => a.type === "hat"));
   assert.ok(artist.attachments.some((a) => a.type === "beret"));
+  assert.notEqual(chief.skin.colors.body, "#20231f");
+  assert.ok(chief.skin.variants?.material && chief.skin.variants.material !== "matte");
+  assert.notEqual(artist.skin.colors.body, "#20231f");
+  assert.ok(artist.skin.variants?.material && artist.skin.variants.material !== "matte");
+  assert.notEqual(a1.skin.colors.body, "#20231f");
+  assert.ok(a1.skin.variants?.material && a1.skin.variants.material !== "matte");
   assert.deepEqual(a1, a2);
 
   // Static snapshot samples cleanly and caches
@@ -68,6 +74,9 @@ test("Mofli customizer mutators swap exclusive accessory slots cleanly and round
 
   const randomized = randomizePartnerMofli(cfg, 42);
   assert.equal(randomized.version, 1);
+  assert.notEqual(randomized.skin.colors.body, cfg.skin.colors.body);
+  assert.notEqual(randomized.skin.variants?.material, cfg.skin.variants?.material);
+  assert.ok(randomized.skin.variants?.material);
   assert.ok(MOFLI_ACCESSORY_GROUPS.length === 8);
 });
 

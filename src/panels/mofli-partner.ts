@@ -26,7 +26,26 @@ import {
 } from "@mofli/grove/rigs/bloub";
 import type { AgentMofliConfig, AgentProfile, Run } from "../../packages/agent/protocol.ts";
 import { buildRunExecutionTrace, type ExecutionStep } from "../../packages/agent/execution-trace.ts";
+import {
+  TACTILE_MATERIALS,
+  VIBRANT_COLOR_IDS,
+  compilePartnerAppearance,
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  type PartnerAppearanceSummary,
+  type PartnerPaletteUsage,
+} from "../../packages/agent/mofli-appearance.ts";
 import type { CliLogEntry } from "./PaperclipViews";
+
+export {
+  compilePartnerAppearance,
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  type PartnerAppearanceSummary,
+  type PartnerPaletteUsage,
+};
 
 /* --------------------------------------------------------------------------
    Singleton Mofli Registry & Static Frame Cache
@@ -299,48 +318,30 @@ export const MOFLI_ACCESSORY_GROUPS: readonly MofliAccessoryGroup[] = MOUNT_GROU
    Deterministic Partner Default Resolution
    -------------------------------------------------------------------------- */
 
-function hashSeed(input: string): number {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h || 1;
-}
-
 export type PartnerIdentityLike = Pick<
   AgentProfile,
   "id" | "name" | "roleTitle" | "description" | "isSecretary" | "avatar"
 >;
 
-function pickPresetIdForPartner(agent: Partial<PartnerIdentityLike>): string | null {
-  const haystack = `${agent.name ?? ""} ${agent.roleTitle ?? ""} ${agent.description ?? ""}`.toLowerCase();
-  if (agent.isSecretary || /幕僚|chief of staff|统筹|总管|秘书/.test(haystack)) return "gentleman";
-  if (/动效|视频|剪辑|设计|美术|画|ui|ux|artist|motion|video|design/.test(haystack)) return "artist";
-  if (/音乐|音频|配乐|播客|dj|audio|music|sound/.test(haystack)) return "dj";
-  if (/代码|研发|工程|程序|架构|开发|code|engineer|dev|tech/.test(haystack)) return "scholar";
-  if (/写作|文案|策略|研究|调研|editorial|writer|research|strategy/.test(haystack)) return "wizard";
-  if (/厨|美食|生活|食谱|chef|cook/.test(haystack)) return "chef";
-  return null;
-}
-
-export function defaultMofliConfigForPartner(agent?: Partial<PartnerIdentityLike> | null): PetConfig {
+export function defaultMofliConfigForPartner(
+  agent?: Partial<PartnerIdentityLike> | null,
+  existingPalette?: readonly PartnerPaletteUsage[],
+): PetConfig {
   if (!agent) {
-    return structuredClone(MOFLI_PRESET_OPTIONS[0]!.config);
+    return designDistinctPartnerAppearance({
+      name: "Keyline",
+      isSecretary: true,
+      existingPalette,
+    }).mofli as unknown as PetConfig;
   }
-  const presetId = pickPresetIdForPartner(agent);
-  if (presetId) {
-    const preset = PRESET_BY_ID.get(presetId);
-    if (preset) return structuredClone(preset.config);
-  }
-  const key = agent.id?.trim() || agent.name?.trim() || "keyline-partner";
-  const seed = hashSeed(key);
-  // Alternate between curated presets and deterministic generated combinations for visual variety
-  const presetIndex = seed % MOFLI_PRESET_OPTIONS.length;
-  if ((seed & 1) === 0) {
-    return structuredClone(MOFLI_PRESET_OPTIONS[presetIndex]!.config);
-  }
-  return generateMonochromePetConfig({ seed });
+  return designDistinctPartnerAppearance({
+    id: agent.id,
+    name: agent.name,
+    roleTitle: agent.roleTitle,
+    description: agent.description,
+    isSecretary: agent.isSecretary,
+    existingPalette,
+  }).mofli as unknown as PetConfig;
 }
 
 export function resolvePartnerMofliConfig(
@@ -499,17 +500,41 @@ export function clearMofliAccessorySlot(config: PetConfig, mount: string): PetCo
 
 export function randomizePartnerMofli(current?: PetConfig | null, seed?: number): PetConfig {
   const currentSig = current ? mofliConfigKey(current) : "";
-  for (let attempt = 0; attempt < 6; attempt += 1) {
+  const currentBody = current?.skin?.colors?.body?.toLowerCase() ?? "";
+  const currentMaterial = current?.skin?.variants?.material ?? "";
+  const colorPool = [...VIBRANT_COLOR_IDS, "gris", "creme"];
+  const materialPool = [...TACTILE_MATERIALS, "matte"] as const;
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
     const nextSeed = seed !== undefined
       ? ((seed + attempt * 2654435761) >>> 0)
       : (Math.floor(Math.random() * 0xffffffff) >>> 0);
-    const candidate = generateMonochromePetConfig({ seed: nextSeed });
-    // Keep crisp monochrome ink or occasionally introduce subtle tasteful palette accent
-    if (!currentSig || mofliConfigKey(candidate) !== currentSig) {
-      return finalizeConfig(candidate);
+    const base = generateMonochromePetConfig({ seed: nextSeed });
+    const colorChoices = colorPool.filter((id) => {
+      const matched = MOFLI_COLOR_OPTIONS.find((opt) => opt.id === id);
+      return !matched || matched.hex.toLowerCase() !== currentBody;
+    });
+    const pickedColor = (colorChoices.length > 0 ? colorChoices : colorPool)[
+      (nextSeed >>> 3) % (colorChoices.length > 0 ? colorChoices.length : colorPool.length)
+    ]!;
+    const materialChoices = materialPool.filter((m) => m !== currentMaterial);
+    const pickedMaterial = (materialChoices.length > 0 ? materialChoices : materialPool)[
+      (nextSeed >>> 7) % (materialChoices.length > 0 ? materialChoices.length : materialPool.length)
+    ]!;
+    const styled = compilePartnerAppearance(
+      { color: pickedColor, material: pickedMaterial },
+      base,
+    ) as unknown as PetConfig;
+    if (!currentSig || mofliConfigKey(styled) !== currentSig) {
+      return finalizeConfig(styled);
     }
   }
-  return finalizeConfig(generateMonochromePetConfig());
+  return finalizeConfig(
+    compilePartnerAppearance(
+      { color: VIBRANT_COLOR_IDS[0], material: TACTILE_MATERIALS[0] },
+      generateMonochromePetConfig(),
+    ) as unknown as PetConfig,
+  );
 }
 
 export function parseMofliStudioJson(
