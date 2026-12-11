@@ -368,7 +368,7 @@ pub fn set_desktop_pet_frame_atomic(
     next_w_logical: f64,
     next_h_logical: f64,
 ) -> tauri::Result<()> {
-    let apply = |win: &tauri::WebviewWindow| -> tauri::Result<()> {
+    let apply = move |win: &tauri::WebviewWindow| -> tauri::Result<()> {
         let pointer = win.ns_window()?;
         unsafe {
             let ns_window = &*pointer.cast::<NSWindow>();
