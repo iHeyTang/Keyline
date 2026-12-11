@@ -30,7 +30,7 @@ const agent = new AgentEngine(new AgentStore(directory), (method, args) => new P
 function receive(line: string) {
   let packet: Record<string, unknown>;
   try {
-    if (Buffer.byteLength(line) > 24 * 1024 * 1024) throw new Error("Agent frame is too large.");
+    if (Buffer.byteLength(line) > 48 * 1024 * 1024) throw new Error("Agent frame is too large.");
     packet = JSON.parse(line) as Record<string, unknown>;
     if (!packet || typeof packet !== "object") return;
   } catch {

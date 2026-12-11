@@ -32,11 +32,16 @@ import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import {
+  clearToolDataDir,
+  ensureToolDataDir,
   exportMicroToolPackage,
-  importMicroToolBundleJson,
+  importMicroToolArchive,
   importMicroToolPackage,
+  inspectMicroToolImport,
+  inspectToolDataDir,
   MicroToolA2UISessionManager,
   readMicroToolViewHtml,
+  removeToolPackageDir,
   runMicroToolSandbox,
   testMicroToolDraft,
 } from "./micro-tool-runner.ts";
@@ -380,7 +385,7 @@ export class AgentEngine {
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
-  private readonly a2uiSessions = new MicroToolA2UISessionManager();
+  private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   private readonly runtimeLifecycle: RuntimeLifecycleService;
@@ -402,6 +407,7 @@ export class AgentEngine {
     this.host = host;
     this.publish = publish;
     this.emitCustomEvent = emitCustomEvent;
+    this.a2uiSessions = new MicroToolA2UISessionManager(process.execPath, join(store.dataDir, "micro-tools-data"));
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,
       onProviderUpsert: (input) => store.workspace.upsertProvider(input),
@@ -1601,7 +1607,11 @@ export class AgentEngine {
       }
       case "tool_set_enabled": {
         if (typeof args.enabled !== "boolean") throw new Error("工具启停状态无效。");
-        const saved = this.store.workspace.setToolEnabled(validation(args.id, "工具标识", 120), args.enabled);
+        const id = validation(args.id, "工具标识", 120);
+        if (!args.enabled) {
+          this.a2uiSessions.closeSessionsForTool(id);
+        }
+        const saved = this.store.workspace.setToolEnabled(id, args.enabled);
         this.publish(this.snapshot());
         return saved;
       }
@@ -1612,26 +1622,63 @@ export class AgentEngine {
         return saved;
       }
       case "tool_delete": {
-        const res = this.store.workspace.deleteTool(validation(args.id, "工具标识", 120));
+        const id = validation(args.id, "工具标识", 120);
+        const purgeData = args.purgeData === true;
+        const existing = this.store.workspace.findTool(id);
+        if (existing) {
+          this.a2uiSessions.closeSessionsForTool(existing.id);
+        }
+        const res = this.store.workspace.deleteTool(id);
+        if (res.deleted && existing && existing.sourceKind !== "builtin") {
+          removeToolPackageDir(join(this.store.dataDir, "micro-tools"), existing.slug);
+          if (purgeData) {
+            clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), existing.id, existing.slug);
+          }
+        }
         this.publish(this.snapshot());
-        return res;
+        return { ...res, purgedData: Boolean(res.deleted && purgeData) };
       }
       case "tools_sync_builtins": {
         const items = Array.isArray(args.items) ? args.items as BuiltinToolSyncItem[] : [];
         return this.store.workspace.syncBuiltinTools(items);
       }
+      case "tool_inspect_import": {
+        const existingTools = this.store.workspace.listTools();
+        if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
+          const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
+          return inspectMicroToolImport({ kind: "directory", sourceDir }, existingTools);
+        }
+        if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+          const b64 = validation(args.archiveBase64, ".kltool 工具包内容", 48 * 1024 * 1024);
+          const data = Buffer.from(b64, "base64");
+          return inspectMicroToolImport({ kind: "archive", data }, existingTools);
+        }
+        if (typeof args.rawJson === "string" && args.rawJson.trim()) {
+          const rawJson = validation(args.rawJson, ".kltool 工具包内容", 32 * 1024 * 1024);
+          return inspectMicroToolImport({ kind: "archive", data: Buffer.from(rawJson, "utf8") }, existingTools);
+        }
+        throw new Error("请提供要预览的 .kltool 包内容或本地工具文件夹路径。");
+      }
       case "tool_import_package": {
         const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         const input = importMicroToolPackage(sourceDir, rootToolsDir, "community_package");
+        if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
         return saved;
       }
       case "tool_import_kltool": {
-        const rawJson = validation(args.rawJson, ".kltool 工具包内容", 8 * 1024 * 1024);
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
-        const input = importMicroToolBundleJson(rawJson, rootToolsDir, "community_package");
+        let payload: Buffer | string;
+        if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+          const b64 = validation(args.archiveBase64, ".kltool 工具包内容", 48 * 1024 * 1024);
+          payload = Buffer.from(b64, "base64");
+        } else {
+          payload = validation(args.rawJson, ".kltool 工具包内容", 32 * 1024 * 1024);
+        }
+        const input = importMicroToolArchive(payload, rootToolsDir, "community_package");
+        if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
         return saved;
@@ -1643,9 +1690,46 @@ export class AgentEngine {
         return {
           toolId: tool.id,
           slug: tool.slug,
+          format: exported.format,
           filename: exported.filename,
-          json: exported.json,
+          archiveBase64: exported.archiveBase64,
+          fileCount: exported.fileCount,
+          sizeBytes: exported.sizeBytes,
         };
+      }
+      case "tool_data_info": {
+        const toolId = validation(args.toolId ?? args.id, "工具标识", 120);
+        const tool = this.store.workspace.getTool(toolId);
+        if (tool.sourceKind === "builtin") {
+          return {
+            toolId: tool.id,
+            slug: tool.slug,
+            dataDir: "",
+            exists: false,
+            bytes: 0,
+            fileCount: 0,
+            quotaBytes: 0,
+          };
+        }
+        return inspectToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug);
+      }
+      case "tool_data_clear": {
+        const toolId = validation(args.toolId ?? args.id, "工具标识", 120);
+        const tool = this.store.workspace.getTool(toolId);
+        if (tool.sourceKind === "builtin") {
+          throw new Error("内置工具不支持通过此入口清空数据。");
+        }
+        this.a2uiSessions.closeSessionsForTool(tool.id);
+        return clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug);
+      }
+      case "tool_data_resolve_dir": {
+        const toolId = validation(args.toolId ?? args.id, "工具标识", 120);
+        const tool = this.store.workspace.getTool(toolId);
+        if (tool.sourceKind === "builtin") {
+          throw new Error("内置工具没有独立的插件数据目录。");
+        }
+        const path = ensureToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.slug);
+        return { path };
       }
       case "micro_tool_draft": {
         const brief = validation(args.brief, "小工具描述", 4_000).trim();
@@ -3758,7 +3842,10 @@ export class AgentEngine {
     }
     if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
       try {
-        const ran = await runMicroToolSandbox(tool, params.input, { actor: params.actor });
+        const ran = await runMicroToolSandbox(tool, params.input, {
+          actor: params.actor,
+          rootDataDir: join(this.store.dataDir, "micro-tools-data"),
+        });
         const artifacts = ran.artifacts.map((art) => {
           const saved = this.store.putArtifact(
             params.runId ?? null,

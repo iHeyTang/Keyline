@@ -365,3 +365,240 @@
 .tools-ws-hidden-file {
   display: none;
 }
+
+.tools-ws-menu-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 10px 3px;
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+/* .kltool Install Review & Delete Modals */
+.kltool-install-modal {
+  width: min(492px, calc(100vw - 48px));
+}
+
+.kltool-delete-modal {
+  width: min(412px, calc(100vw - 48px));
+}
+
+.kltool-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.kltool-review-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.kltool-review-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.kltool-review-icon,
+.kltool-review-icon-fallback {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border: 1px solid var(--keyline-surface-border);
+  background: var(--keyline-surface-control);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kltool-review-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kltool-review-title {
+  font-size: 15px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kltool-review-ver {
+  font-size: 12px;
+  font-family: var(--keyline-font-mono);
+  color: var(--keyline-text-secondary);
+  flex-shrink: 0;
+}
+
+.kltool-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.kltool-review-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--keyline-surface-control);
+  border: 1px solid var(--keyline-surface-border);
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-tag[data-tone="ok"] {
+  background: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent) 28%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kltool-review-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--keyline-text-primary);
+}
+
+.kltool-review-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.kltool-review-section-title {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-perms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kltool-review-perm {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--keyline-surface-control);
+  border: 1px solid var(--keyline-surface-border);
+  color: var(--keyline-text-primary);
+}
+
+.kltool-review-perm[data-elevated="true"] {
+  background: color-mix(in srgb, #d97706 12%, transparent);
+  border-color: color-mix(in srgb, #d97706 32%, transparent);
+}
+
+.kltool-review-callout {
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kltool-review-callout[data-tone="info"] {
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 24%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kltool-review-callout[data-tone="warn"] {
+  background: color-mix(in srgb, #d97706 10%, transparent);
+  border: 1px solid color-mix(in srgb, #d97706 28%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.kltool-review-callout-title {
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.kltool-review-callout-copy {
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-exec-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.kltool-review-exec-label {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-code {
+  font-family: var(--keyline-font-mono);
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--keyline-surface-control);
+  border: 1px solid var(--keyline-surface-border);
+}
+
+.kltool-review-footnote {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.kltool-review-footnote code {
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+}
+
+.kltool-review-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--keyline-status-destructive) 10%, transparent);
+  color: var(--keyline-status-destructive);
+}
+
+.kltool-delete-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--keyline-text-primary);
+  cursor: pointer;
+}
+
+.kltool-delete-checkbox input {
+  margin-top: 3px;
+}

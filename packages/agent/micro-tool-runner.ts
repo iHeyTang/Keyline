@@ -1,42 +1,100 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { normalizeA2UIResponse, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
-import { boundText, MAX_UPLOAD_BYTES, type ToolRegistryInput, type ToolRegistryRecord } from "./protocol.ts";
+import {
+  buildChecksumsDocument,
+  createZipArchive,
+  extractZipArchive,
+  isZipBuffer,
+  KLTOOL_CHECKSUMS_FILE,
+  verifyArchiveChecksums,
+  type KltoolChecksumsV1,
+  type ZipReadEntry,
+  type ZipWriteEntry,
+} from "./kltool-zip.ts";
+import {
+  boundText,
+  MAX_UPLOAD_BYTES,
+  type KltoolImportPreview,
+  type MicroToolExecPolicy,
+  type ToolDataInfo,
+  type ToolRegistryInput,
+  type ToolRegistryRecord,
+} from "./protocol.ts";
 
 export const MICRO_TOOL_MANIFEST_FILE = "manifest.json";
 export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set([
+  "storage",
   "fs:read",
   "fs:write",
   "net:read",
+  "net:write",
   "clipboard:write",
   "env:read",
+  "process:exec",
 ]);
 
-const MAX_PACKAGE_FILES = 64;
-const MAX_PACKAGE_BYTES = 8 * 1024 * 1024;
-const MAX_PACKAGE_DEPTH = 4;
+export const DEFAULT_TOOL_DATA_QUOTA_BYTES = 100 * 1024 * 1024; // 100 MiB per tool
+
+const MAX_PACKAGE_FILES = 256;
+const MAX_PACKAGE_BYTES = 32 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_PACKAGE_DEPTH = 8;
 const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_ICON_BYTES = 256 * 1024;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
+const MAX_EXEC_OUTPUT_BYTES = 2 * 1024 * 1024;
+const MAX_EXEC_ARGS = 64;
+const MAX_EXEC_ARG_CHARS = 8_192;
+const MAX_EXEC_STDIN_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SAFE_COMMAND_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+const FORBIDDEN_EXEC_COMMANDS = new Set([
+  "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh",
+  "cmd", "cmd.exe", "powershell", "pwsh",
+  "sudo", "su", "doas", "osascript", "eval", "exec",
+]);
+
+const ALLOWED_OS_VALUES = new Set(["macos", "windows", "linux"]);
 
 export interface MicroToolManifest {
+  schemaVersion?: 1 | 2;
   id?: string;
   slug: string;
   title: string;
   description: string;
   version: string;
+  author?: string;
+  icon?: string;
+  keywords?: string[];
+  os?: ("macos" | "windows" | "linux")[];
+  engines?: { keyline?: string };
   entry: string;
   ui?: "a2ui" | "schema";
   view?: string;
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
   permissions: string[];
+  exec?: MicroToolExecPolicy;
   showInLauncher?: boolean;
 }
 
@@ -54,8 +112,16 @@ export interface MicroToolExecutionOutput {
   durationMs: number;
 }
 
+export interface MicroToolExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  durationMs: number;
+}
+
 function safeRelativePath(raw: string): boolean {
-  if (!raw || raw.length > 200 || raw.startsWith("/") || raw.includes("\\") || raw.includes("\0")) {
+  if (!raw || raw.length > 240 || raw.startsWith("/") || raw.includes("\\") || raw.includes("\0")) {
     return false;
   }
   const parts = raw.split("/");
@@ -70,6 +136,64 @@ function safeRelativePath(raw: string): boolean {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function currentPlatformTag(): "macos" | "windows" | "linux" {
+  if (process.platform === "darwin") return "macos";
+  if (process.platform === "win32") return "windows";
+  return "linux";
+}
+
+function validateExecPolicy(raw: unknown): MicroToolExecPolicy | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new Error("微工具 manifest.exec 必须是 JSON 对象。");
+  }
+  const scripts: string[] = [];
+  if (raw.scripts !== undefined) {
+    if (!Array.isArray(raw.scripts)) throw new Error("manifest.exec.scripts 必须是数组。");
+    for (const item of raw.scripts.slice(0, 16)) {
+      if (typeof item !== "string") continue;
+      const rel = item.trim();
+      if (!rel) continue;
+      if (!safeRelativePath(rel)) {
+        throw new Error(`manifest.exec.scripts 包含非法相对路径：${rel}`);
+      }
+      if (!scripts.includes(rel)) scripts.push(rel);
+    }
+  }
+  const commands: string[] = [];
+  if (raw.commands !== undefined) {
+    if (!Array.isArray(raw.commands)) throw new Error("manifest.exec.commands 必须是数组。");
+    for (const item of raw.commands.slice(0, 16)) {
+      if (typeof item !== "string") continue;
+      const cmd = item.trim();
+      if (!cmd) continue;
+      if (!SAFE_COMMAND_NAME_RE.test(cmd)) {
+        throw new Error(`manifest.exec.commands 仅支持纯命令名，不允许路径或参数：${cmd}`);
+      }
+      if (FORBIDDEN_EXEC_COMMANDS.has(cmd.toLowerCase())) {
+        throw new Error(`安全策略禁止在 exec.commands 中直接声明通用 Shell 或提权命令：${cmd}（请改用包内脚本并在 exec.scripts 中声明）。`);
+      }
+      if (!commands.includes(cmd)) commands.push(cmd);
+    }
+  }
+  let timeoutMs: number | undefined;
+  if (raw.timeoutMs !== undefined) {
+    const num = Number(raw.timeoutMs);
+    if (!Number.isFinite(num) || num < 1_000 || num > 60_000) {
+      throw new Error("manifest.exec.timeoutMs 必须在 1000~60000 毫秒之间。");
+    }
+    timeoutMs = Math.round(num);
+  }
+  if (scripts.length === 0 && commands.length === 0 && timeoutMs === undefined) {
+    return undefined;
+  }
+  return {
+    ...(scripts.length > 0 ? { scripts } : {}),
+    ...(commands.length > 0 ? { commands } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
 }
 
 export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
@@ -88,6 +212,58 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
   const version = typeof raw.version === "string" && raw.version.trim()
     ? boundText(raw.version.trim(), 32)
     : "1.0.0";
+  const schemaVersion: 1 | 2 | undefined = raw.schemaVersion === 2
+    ? 2
+    : raw.schemaVersion === 1
+      ? 1
+      : undefined;
+
+  let author: string | undefined;
+  if (typeof raw.author === "string" && raw.author.trim()) {
+    author = boundText(raw.author.trim(), 120);
+  } else if (isPlainObject(raw.author) && typeof raw.author.name === "string" && raw.author.name.trim()) {
+    author = boundText(raw.author.name.trim(), 120);
+  }
+
+  let icon: string | undefined;
+  if (typeof raw.icon === "string" && raw.icon.trim()) {
+    const candidate = raw.icon.trim();
+    if (!safeRelativePath(candidate) || !/\.(?:png|svg|webp|jpg|jpeg)$/i.test(candidate)) {
+      throw new Error("微工具 icon 必须是包内相对 .png/.svg/.webp/.jpg 路径。");
+    }
+    icon = candidate;
+  }
+
+  let keywords: string[] | undefined;
+  if (Array.isArray(raw.keywords)) {
+    const list = [...new Set(
+      raw.keywords
+        .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+        .map((k) => boundText(k.trim(), 40)),
+    )].slice(0, 16);
+    if (list.length > 0) keywords = list;
+  }
+
+  let os: ("macos" | "windows" | "linux")[] | undefined;
+  if (Array.isArray(raw.os)) {
+    const list: ("macos" | "windows" | "linux")[] = [];
+    for (const item of raw.os) {
+      if (typeof item !== "string") continue;
+      const tag = item.trim().toLowerCase();
+      if (!ALLOWED_OS_VALUES.has(tag)) {
+        throw new Error(`微工具 manifest.os 包含不支持的平台：${item}`);
+      }
+      const typed = tag as "macos" | "windows" | "linux";
+      if (!list.includes(typed)) list.push(typed);
+    }
+    if (list.length > 0) os = list;
+  }
+
+  let engines: { keyline?: string } | undefined;
+  if (isPlainObject(raw.engines) && typeof raw.engines.keyline === "string" && raw.engines.keyline.trim()) {
+    engines = { keyline: boundText(raw.engines.keyline.trim(), 32) };
+  }
+
   const entry = typeof raw.entry === "string" && raw.entry.trim() ? raw.entry.trim() : "command.mjs";
   if (!safeRelativePath(entry) || !/\.(?:mjs|js|cjs)$/i.test(entry)) {
     throw new Error("微工具 entry 必须是包内相对 .mjs/.js 路径。");
@@ -112,21 +288,30 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     }
     if (!permissions.includes(perm)) permissions.push(perm);
   }
+  const exec = validateExecPolicy(raw.exec);
   const id = typeof raw.id === "string" && raw.id.trim()
     ? boundText(raw.id.trim(), 100)
     : `tool:${slug}`;
+
   return {
+    ...(schemaVersion ? { schemaVersion } : {}),
     id,
     slug,
     title,
     description,
     version,
+    ...(author ? { author } : {}),
+    ...(icon ? { icon } : {}),
+    ...(keywords ? { keywords } : {}),
+    ...(os ? { os } : {}),
+    ...(engines ? { engines } : {}),
     entry,
     ...(ui ? { ui } : {}),
     ...(view ? { view } : {}),
     inputSchema,
     outputSchema,
     permissions,
+    ...(exec ? { exec } : {}),
     ...(typeof raw.showInLauncher === "boolean" ? { showInLauncher: raw.showInLauncher } : {}),
   };
 }
@@ -135,7 +320,7 @@ function inspectPackageDirectory(dir: string) {
   const stats = { files: 0, bytes: 0 };
   const walk = (current: string, depth: number) => {
     if (depth > MAX_PACKAGE_DEPTH) {
-      throw new Error("微工具包目录层级过深（最多 4 层）。");
+      throw new Error(`微工具包目录层级过深（最多 ${MAX_PACKAGE_DEPTH} 层）。`);
     }
     const entries = readdirSync(current, { withFileTypes: true });
     for (const entry of entries) {
@@ -152,13 +337,16 @@ function inspectPackageDirectory(dir: string) {
         }
         walk(fullPath, depth + 1);
       } else if (stat.isFile()) {
+        if (stat.size > MAX_SINGLE_FILE_BYTES) {
+          throw new Error(`微工具包单文件 ${name} 超出 16 MiB 上限。`);
+        }
         stats.files += 1;
         stats.bytes += stat.size;
         if (stats.files > MAX_PACKAGE_FILES) {
           throw new Error(`微工具包文件数量超出上限（最多 ${MAX_PACKAGE_FILES} 个）。`);
         }
         if (stats.bytes > MAX_PACKAGE_BYTES) {
-          throw new Error("微工具包总大小超出 8 MiB 上限。");
+          throw new Error("微工具包总大小超出 32 MiB 上限。");
         }
       } else {
         throw new Error(`微工具包包含不支持的文件类型：${name}`);
@@ -189,8 +377,146 @@ export function readMicroToolManifest(packageDir: string): MicroToolManifest {
   if (!existsSync(entryPath) || lstatSync(entryPath).isSymbolicLink() || !lstatSync(entryPath).isFile()) {
     throw new Error(`微工具缺少入口脚本：${manifest.entry}`);
   }
+  for (const relScript of manifest.exec?.scripts ?? []) {
+    const scriptPath = join(packageDir, relScript);
+    if (!existsSync(scriptPath) || lstatSync(scriptPath).isSymbolicLink() || !lstatSync(scriptPath).isFile()) {
+      throw new Error(`微工具声明的可执行脚本不存在：${relScript}`);
+    }
+  }
   return manifest;
 }
+
+export function readMicroToolIconDataUrl(packageDir: string, manifest?: MicroToolManifest): string | undefined {
+  try {
+    const m = manifest ?? readMicroToolManifest(packageDir);
+    const candidates = m.icon ? [m.icon] : ["icon.png", "icon.svg", "icon.webp"];
+    for (const rel of candidates) {
+      if (!safeRelativePath(rel)) continue;
+      const full = join(packageDir, rel);
+      if (!existsSync(full)) continue;
+      const st = lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_ICON_BYTES) continue;
+      const ext = extname(rel).toLowerCase();
+      const mime = ext === ".svg"
+        ? "image/svg+xml"
+        : ext === ".webp"
+          ? "image/webp"
+          : ext === ".jpg" || ext === ".jpeg"
+            ? "image/jpeg"
+            : "image/png";
+      return `data:${mime};base64,${readFileSync(full).toString("base64")}`;
+    }
+  } catch {
+    // ignore invalid/missing icon
+  }
+  return undefined;
+}
+
+/* ============================================================================
+ * Host-Managed Persistent Data Container (<keylineDataDir>/micro-tools-data/<slug>)
+ * ============================================================================ */
+
+export function resolveToolDataDir(rootDataDir: string, slug: string): string {
+  const cleanSlug = String(slug ?? "").trim().toLowerCase();
+  if (!SLUG_RE.test(cleanSlug)) {
+    throw new Error(`无效的小工具数据目录标识：${slug}`);
+  }
+  mkdirSync(rootDataDir, { recursive: true });
+  const resolvedRoot = realpathSync(rootDataDir);
+  const target = resolve(resolvedRoot, cleanSlug);
+  if (!target.startsWith(resolvedRoot + sep)) {
+    throw new Error("小工具持久化数据路径越界。");
+  }
+  return target;
+}
+
+export function ensureToolDataDir(rootDataDir: string, slug: string): string {
+  const target = resolveToolDataDir(rootDataDir, slug);
+  mkdirSync(target, { recursive: true });
+  return realpathSync(target);
+}
+
+export function inspectToolDataDir(rootDataDir: string, toolId: string, slug: string): ToolDataInfo {
+  const dataDir = resolveToolDataDir(rootDataDir, slug);
+  if (!existsSync(dataDir)) {
+    return {
+      toolId,
+      slug,
+      dataDir,
+      exists: false,
+      bytes: 0,
+      fileCount: 0,
+      quotaBytes: DEFAULT_TOOL_DATA_QUOTA_BYTES,
+    };
+  }
+  let bytes = 0;
+  let fileCount = 0;
+  const walk = (dir: string, depth: number) => {
+    if (depth > 16) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (st.isFile()) {
+        fileCount += 1;
+        bytes += st.size;
+      }
+    }
+  };
+  walk(dataDir, 0);
+  return {
+    toolId,
+    slug,
+    dataDir,
+    exists: true,
+    bytes,
+    fileCount,
+    quotaBytes: DEFAULT_TOOL_DATA_QUOTA_BYTES,
+  };
+}
+
+export function clearToolDataDir(rootDataDir: string, toolId: string, slug: string): ToolDataInfo {
+  const dataDir = resolveToolDataDir(rootDataDir, slug);
+  if (existsSync(dataDir)) {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+  return {
+    toolId,
+    slug,
+    dataDir,
+    exists: false,
+    bytes: 0,
+    fileCount: 0,
+    quotaBytes: DEFAULT_TOOL_DATA_QUOTA_BYTES,
+  };
+}
+
+export function removeToolPackageDir(rootToolsDir: string, slug: string): boolean {
+  const cleanSlug = String(slug ?? "").trim().toLowerCase();
+  if (!SLUG_RE.test(cleanSlug) || !existsSync(rootToolsDir)) return false;
+  const resolvedRoot = realpathSync(rootToolsDir);
+  const target = resolve(resolvedRoot, cleanSlug);
+  if (!target.startsWith(resolvedRoot + sep) || !existsSync(target)) return false;
+  rmSync(target, { recursive: true, force: true });
+  return true;
+}
+
+/* ============================================================================
+ * Package Import / Export / Pre-install Inspection (.kltool ZIP v2 + JSON v1)
+ * ============================================================================ */
 
 export function importMicroToolPackage(
   sourceDir: string,
@@ -210,6 +536,10 @@ export function importMicroToolPackage(
   inspectPackageDirectory(resolvedSource);
   const manifest = readMicroToolManifest(resolvedSource);
 
+  if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
+    throw new Error(`该插件仅支持 ${manifest.os.join(" / ")}，与当前系统不兼容。`);
+  }
+
   mkdirSync(rootToolsDir, { recursive: true });
   const resolvedRoot = realpathSync(rootToolsDir);
   const destDir = resolve(resolvedRoot, manifest.slug);
@@ -217,7 +547,7 @@ export function importMicroToolPackage(
     throw new Error("微工具目标路径校验失败。");
   }
 
-  // Copy cleanly to target slot (unless already importing in-place)
+  // Atomically replace code slot ONLY — host-managed micro-tools-data/<slug> stays untouched across upgrades.
   if (destDir !== resolvedSource) {
     rmSync(destDir, { recursive: true, force: true });
     cpSync(resolvedSource, destDir, {
@@ -245,6 +575,381 @@ export function importMicroToolPackage(
     enabled: true,
   };
 }
+
+function unwrapSingleRootFolder(entries: ZipReadEntry[]): ZipReadEntry[] {
+  if (entries.some((e) => e.name === MICRO_TOOL_MANIFEST_FILE)) {
+    return entries;
+  }
+  if (entries.length === 0) return entries;
+  const firstSlash = entries[0]!.name.indexOf("/");
+  if (firstSlash <= 0) return entries;
+  const prefix = entries[0]!.name.slice(0, firstSlash + 1);
+  if (!entries.every((e) => e.name.startsWith(prefix) && e.name.length > prefix.length)) {
+    return entries;
+  }
+  const stripped = entries.map((e) => ({
+    ...e,
+    name: e.name.slice(prefix.length),
+  }));
+  return stripped.some((e) => e.name === MICRO_TOOL_MANIFEST_FILE) ? stripped : entries;
+}
+
+function stageZipEntriesToDir(rawBuffer: Buffer): {
+  stagingDir: string;
+  manifest: MicroToolManifest;
+  fileCount: number;
+  totalBytes: number;
+  hasChecksums: boolean;
+  checksumVerified: boolean;
+} {
+  if (rawBuffer.length === 0 || rawBuffer.length > MAX_PACKAGE_BYTES) {
+    throw new Error("导入的 .kltool 文件为空或超出 32 MiB 大小限制。");
+  }
+  const rawEntries = extractZipArchive(rawBuffer, {
+    maxFiles: MAX_PACKAGE_FILES,
+    maxTotalBytes: MAX_PACKAGE_BYTES,
+    maxSingleFileBytes: MAX_SINGLE_FILE_BYTES,
+  });
+  const entries = unwrapSingleRootFolder(rawEntries);
+  if (entries.length === 0) {
+    throw new Error(".kltool 压缩包为空。");
+  }
+
+  for (const entry of entries) {
+    if (!safeRelativePath(entry.name)) {
+      throw new Error(`安全校验失败：.kltool 包内包含非法文件路径 ${entry.name}`);
+    }
+    const segs = entry.name.split("/");
+    if (segs.includes("node_modules") || segs.includes(".git")) {
+      throw new Error(`微工具包不允许包含 ${segs.includes("node_modules") ? "node_modules" : ".git"} 目录。`);
+    }
+  }
+
+  const checksumResult = verifyArchiveChecksums(entries);
+
+  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-kltool-zip-"));
+  let totalBytes = 0;
+  try {
+    for (const entry of entries) {
+      if (entry.name === KLTOOL_CHECKSUMS_FILE) continue;
+      const targetPath = resolve(stagingDir, entry.name);
+      if (!targetPath.startsWith(resolve(stagingDir) + sep)) {
+        throw new Error(`安全校验失败：路径越界 ${entry.name}`);
+      }
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, entry.data);
+      if (entry.executable && process.platform !== "win32") {
+        try { chmodSync(targetPath, 0o755); } catch { /* ignore */ }
+      }
+      totalBytes += entry.data.length;
+    }
+    const manifest = readMicroToolManifest(stagingDir);
+    const fileCount = entries.filter((e) => e.name !== KLTOOL_CHECKSUMS_FILE).length;
+    return {
+      stagingDir,
+      manifest,
+      fileCount,
+      totalBytes,
+      hasChecksums: checksumResult.hasChecksums,
+      checksumVerified: checksumResult.verified,
+    };
+  } catch (err) {
+    try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function stageLegacyJsonBundleToDir(rawJson: string): {
+  stagingDir: string;
+  manifest: MicroToolManifest;
+  fileCount: number;
+  totalBytes: number;
+} {
+  if (!rawJson || Buffer.byteLength(rawJson, "utf8") > MAX_PACKAGE_BYTES) {
+    throw new Error("导入的 .kltool 文件为空或超出大小限制。");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("导入内容既不是有效的 .kltool (ZIP) 压缩包，也不是合法的 JSON 格式。");
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.manifest) || !isPlainObject(parsed.files)) {
+    throw new Error(".kltool 包格式无效：缺少 manifest 或 files 字段。");
+  }
+  const manifest = validateMicroToolManifest(parsed.manifest);
+  const rawFiles = parsed.files as Record<string, unknown>;
+  const fileEntries = Object.entries(rawFiles);
+  if (fileEntries.length === 0 || fileEntries.length > MAX_PACKAGE_FILES) {
+    throw new Error(".kltool 包文件数量无效。");
+  }
+  if (typeof rawFiles[manifest.entry] !== "string") {
+    throw new Error(`.kltool 包缺少入口脚本：${manifest.entry}`);
+  }
+
+  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-kltool-json-"));
+  try {
+    const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2), "utf8");
+    writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), manifestBytes);
+    let totalBytes = manifestBytes.length;
+    for (const [relPath, content] of fileEntries) {
+      if (!safeRelativePath(relPath) || typeof content !== "string") {
+        throw new Error(`安全校验失败：非法包内文件路径 ${relPath}`);
+      }
+      const buf = Buffer.from(content, "utf8");
+      totalBytes += buf.length;
+      if (totalBytes > MAX_PACKAGE_BYTES) {
+        throw new Error(".kltool 包内容超出 32 MiB 上限。");
+      }
+      const targetPath = resolve(stagingDir, relPath);
+      if (!targetPath.startsWith(resolve(stagingDir) + sep)) {
+        throw new Error(`安全校验失败：路径越界 ${relPath}`);
+      }
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, buf);
+    }
+    const verifiedManifest = readMicroToolManifest(stagingDir);
+    return {
+      stagingDir,
+      manifest: verifiedManifest,
+      fileCount: fileEntries.length + 1,
+      totalBytes,
+    };
+  } catch (err) {
+    try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+export interface KltoolBundleV1 {
+  format: "keyline.kltool.v1";
+  exportedAt: string;
+  manifest: MicroToolManifest;
+  files: Record<string, string>;
+}
+
+export interface ExportedKltoolPackage {
+  format: "keyline.kltool.v2";
+  filename: string;
+  archiveBuffer: Buffer;
+  archiveBase64: string;
+  manifest: MicroToolManifest;
+  checksums: KltoolChecksumsV1;
+  fileCount: number;
+  sizeBytes: number;
+}
+
+/**
+ * Export a micro-tool's code package directory into a standard `.kltool` ZIP archive
+ * containing `manifest.json`, all package files (including binary icons/assets and
+ * executable script modes), and a generated SHA-256 `checksums.json`.
+ * Never includes host-managed persistent data (`micro-tools-data/<slug>`).
+ */
+export function exportMicroToolPackage(tool: ToolRegistryRecord): ExportedKltoolPackage {
+  if (!tool.packageDir || !existsSync(tool.packageDir)) {
+    throw new Error(`微工具「${tool.title}」没有可导出的本地包目录。`);
+  }
+  const resolvedDir = realpathSync(tool.packageDir);
+  inspectPackageDirectory(resolvedDir);
+  const manifest = readMicroToolManifest(resolvedDir);
+
+  const zipEntries: ZipWriteEntry[] = [];
+  const collect = (dir: string, prefix: string, depth: number) => {
+    if (depth > MAX_PACKAGE_DEPTH) return;
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name === ".DS_Store" || entry.name === KLTOOL_CHECKSUMS_FILE) continue;
+      const full = join(dir, entry.name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (st.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === ".git") continue;
+        collect(full, rel, depth + 1);
+      } else if (st.isFile() && safeRelativePath(rel) && st.size <= MAX_SINGLE_FILE_BYTES) {
+        zipEntries.push({
+          name: rel,
+          data: readFileSync(full),
+          mode: st.mode & 0o777,
+          mtime: st.mtime,
+        });
+      }
+    }
+  };
+  collect(resolvedDir, "", 0);
+
+  const checksums = buildChecksumsDocument(zipEntries);
+  zipEntries.push({
+    name: KLTOOL_CHECKSUMS_FILE,
+    data: Buffer.from(`${JSON.stringify(checksums, null, 2)}\n`, "utf8"),
+    mode: 0o644,
+  });
+
+  const archiveBuffer = createZipArchive(zipEntries);
+  return {
+    format: "keyline.kltool.v2",
+    filename: `${manifest.slug}.kltool`,
+    archiveBuffer,
+    archiveBase64: archiveBuffer.toString("base64"),
+    manifest,
+    checksums,
+    fileCount: zipEntries.length - 1, // excluding checksums.json
+    sizeBytes: archiveBuffer.length,
+  };
+}
+
+export function importMicroToolBundleJson(
+  rawJson: string,
+  rootToolsDir: string,
+  sourceKind: "community_package" | "agent_authored" = "community_package",
+  authorAgentId?: string,
+): ToolRegistryInput {
+  const staged = stageLegacyJsonBundleToDir(rawJson);
+  try {
+    return importMicroToolPackage(staged.stagingDir, rootToolsDir, sourceKind, authorAgentId);
+  } finally {
+    try { rmSync(staged.stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+export function importMicroToolArchive(
+  raw: Buffer | string,
+  rootToolsDir: string,
+  sourceKind: "community_package" | "agent_authored" = "community_package",
+  authorAgentId?: string,
+): ToolRegistryInput {
+  const buffer = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+  if (isZipBuffer(buffer)) {
+    const staged = stageZipEntriesToDir(buffer);
+    try {
+      return importMicroToolPackage(staged.stagingDir, rootToolsDir, sourceKind, authorAgentId);
+    } finally {
+      try { rmSync(staged.stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+  const text = typeof raw === "string" ? raw : raw.toString("utf8");
+  return importMicroToolBundleJson(text, rootToolsDir, sourceKind, authorAgentId);
+}
+
+function buildImportPreview(params: {
+  format: "kltool-zip-v2" | "kltool-json-v1" | "directory";
+  manifest: MicroToolManifest;
+  packageDir: string;
+  fileCount: number;
+  totalBytes: number;
+  hasChecksums: boolean;
+  checksumVerified: boolean;
+  existingTools?: ToolRegistryRecord[];
+}): KltoolImportPreview {
+  const { manifest, existingTools = [] } = params;
+  if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
+    throw new Error(`该插件仅支持 ${manifest.os.join(" / ")}，与当前系统不兼容。`);
+  }
+  const existing = existingTools.find(
+    (t) => t.id === (manifest.id ?? `tool:${manifest.slug}`) || t.slug === manifest.slug,
+  );
+  if (existing && existing.sourceKind === "builtin") {
+    throw new Error(`标识「${manifest.slug}」与 Keyline 内置工具冲突，无法覆盖。`);
+  }
+  const perms = new Set(manifest.permissions);
+  const riskLevel: "standard" | "elevated" = (
+    perms.has("process:exec") || perms.has("fs:write") || perms.has("net:write")
+  )
+    ? "elevated"
+    : "standard";
+  const iconDataUrl = readMicroToolIconDataUrl(params.packageDir, manifest);
+  return {
+    format: params.format,
+    id: manifest.id ?? `tool:${manifest.slug}`,
+    slug: manifest.slug,
+    title: manifest.title,
+    description: manifest.description,
+    version: manifest.version,
+    ...(manifest.author ? { author: manifest.author } : {}),
+    ...(manifest.ui ? { ui: manifest.ui } : {}),
+    entry: manifest.entry,
+    permissions: manifest.permissions,
+    ...(manifest.exec ? { exec: manifest.exec } : {}),
+    ...(manifest.os ? { os: manifest.os } : {}),
+    ...(manifest.keywords ? { keywords: manifest.keywords } : {}),
+    fileCount: params.fileCount,
+    totalBytes: params.totalBytes,
+    hasChecksums: params.hasChecksums,
+    checksumVerified: params.checksumVerified,
+    ...(iconDataUrl ? { iconDataUrl } : {}),
+    isUpgrade: Boolean(existing),
+    ...(existing ? { existingVersion: existing.version } : {}),
+    riskLevel,
+  };
+}
+
+export function inspectMicroToolImport(
+  source: { kind: "archive"; data: Buffer } | { kind: "directory"; sourceDir: string },
+  existingTools: ToolRegistryRecord[] = [],
+): KltoolImportPreview {
+  if (source.kind === "directory") {
+    const trimmed = source.sourceDir.trim();
+    if (!trimmed || !existsSync(trimmed)) {
+      throw new Error("所选微工具文件夹不存在。");
+    }
+    const rootStat = lstatSync(trimmed);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new Error("请选择普通本地文件夹（不支持符号链接）。");
+    }
+    const resolved = realpathSync(trimmed);
+    const stats = inspectPackageDirectory(resolved);
+    const manifest = readMicroToolManifest(resolved);
+    return buildImportPreview({
+      format: "directory",
+      manifest,
+      packageDir: resolved,
+      fileCount: stats.files,
+      totalBytes: stats.bytes,
+      hasChecksums: false,
+      checksumVerified: false,
+      existingTools,
+    });
+  }
+
+  const buffer = source.data;
+  if (isZipBuffer(buffer)) {
+    const staged = stageZipEntriesToDir(buffer);
+    try {
+      return buildImportPreview({
+        format: "kltool-zip-v2",
+        manifest: staged.manifest,
+        packageDir: staged.stagingDir,
+        fileCount: staged.fileCount,
+        totalBytes: staged.totalBytes,
+        hasChecksums: staged.hasChecksums,
+        checksumVerified: staged.checksumVerified,
+        existingTools,
+      });
+    } finally {
+      try { rmSync(staged.stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  const staged = stageLegacyJsonBundleToDir(buffer.toString("utf8"));
+  try {
+    return buildImportPreview({
+      format: "kltool-json-v1",
+      manifest: staged.manifest,
+      packageDir: staged.stagingDir,
+      fileCount: staged.fileCount,
+      totalBytes: staged.totalBytes,
+      hasChecksums: false,
+      checksumVerified: false,
+      existingTools,
+    });
+  } finally {
+    try { rmSync(staged.stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/* ============================================================================
+ * Sandbox Permission Probes, Sensitive Path Guards & Host-Brokered ctx.exec
+ * ============================================================================ */
 
 let cachedSupportsPermission: boolean | null = null;
 
@@ -354,55 +1059,457 @@ function collectInputPaths(value: unknown, out: Set<string>, depth = 0): void {
   }
 }
 
-const HARNESS_CODE = `
-import { pathToFileURL } from "node:url";
+function buildSanitizedChildEnv(
+  declaredPermissions: Set<string>,
+  extras: Record<string, string | undefined> = {},
+  includePath = false,
+): Record<string, string> {
+  const childEnv: Record<string, string> = { NODE_NO_WARNINGS: "1" };
+  if (declaredPermissions.has("env:read")) {
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && !SECRET_ENV_KEY_RE.test(k)) {
+        childEnv[k] = v;
+      }
+    }
+  } else {
+    const basicKeys = includePath
+      ? ["PATH", "HOME", "USERPROFILE", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "SystemRoot"]
+      : ["HOME", "USERPROFILE", "LANG", "TZ"];
+    for (const key of basicKeys) {
+      if (process.env[key]) childEnv[key] = process.env[key]!;
+    }
+  }
+  for (const [k, v] of Object.entries(extras)) {
+    if (v !== undefined) childEnv[k] = v;
+  }
+  return childEnv;
+}
 
-const chunks = [];
-for await (const chunk of process.stdin) chunks.push(chunk);
-const payload = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-const perms = new Set(Array.isArray(payload.permissions) ? payload.permissions : []);
-
-if (!perms.has("net:read")) {
-  const blockedFetch = async () => {
-    throw new Error("此微工具未声明 net:read 权限，禁止发起网络请求。");
+/**
+ * Host-brokered execution for `ctx.exec(...)`.
+ * Sandboxed JS NEVER gets `--allow-child-process`; all script/CLI invocations are
+ * validated against `manifest.permissions` (`process:exec`) and `manifest.exec` whitelist here.
+ */
+async function executeWhitelistedToolCommand(params: {
+  manifest: MicroToolManifest;
+  declaredPermissions: Set<string>;
+  resolvedPackageDir: string;
+  toolDataDir?: string;
+  nodePath: string;
+  request: {
+    target?: unknown;
+    args?: unknown;
+    stdin?: unknown;
+    cwd?: unknown;
+    timeoutMs?: unknown;
   };
+}): Promise<MicroToolExecResult> {
+  const { manifest, declaredPermissions, resolvedPackageDir, toolDataDir, nodePath, request } = params;
+  if (!declaredPermissions.has("process:exec")) {
+    throw new Error("此插件未声明 process:exec 权限，禁止执行脚本或外部命令。");
+  }
+  const policy = manifest.exec;
+  if (!policy || ((policy.scripts?.length ?? 0) === 0 && (policy.commands?.length ?? 0) === 0)) {
+    throw new Error("此插件未在 manifest.json 的 exec 字段中声明允许的脚本或命令白名单。");
+  }
+
+  const target = String(request.target ?? "").trim();
+  if (!target) {
+    throw new Error("ctx.exec 缺少目标脚本或命令名（target）。");
+  }
+
+  const rawArgs = request.args === undefined ? [] : request.args;
+  if (!Array.isArray(rawArgs) || rawArgs.length > MAX_EXEC_ARGS) {
+    throw new Error(`ctx.exec 参数必须是数组且最多 ${MAX_EXEC_ARGS} 项。`);
+  }
+  const argvTail: string[] = [];
+  for (const arg of rawArgs) {
+    const str = String(arg ?? "");
+    if (str.length > MAX_EXEC_ARG_CHARS || str.includes("\0")) {
+      throw new Error("ctx.exec 参数超出长度限制或包含非法空字符。");
+    }
+    argvTail.push(str);
+  }
+
+  let stdinText: string | undefined;
+  if (request.stdin !== undefined && request.stdin !== null) {
+    stdinText = String(request.stdin);
+    if (Buffer.byteLength(stdinText, "utf8") > MAX_EXEC_STDIN_BYTES) {
+      throw new Error("ctx.exec stdin 输入超出 2 MiB 上限。");
+    }
+  }
+
+  let spawnCommand: string;
+  let spawnArgs: string[];
+
+  if (policy.scripts?.includes(target)) {
+    if (!safeRelativePath(target)) {
+      throw new Error(`非法的包内脚本路径：${target}`);
+    }
+    const candidatePath = join(resolvedPackageDir, target);
+    if (!existsSync(candidatePath) || lstatSync(candidatePath).isSymbolicLink()) {
+      throw new Error(`包内脚本不存在或为符号链接：${target}`);
+    }
+    const scriptFull = realpathSync(candidatePath);
+    if (!scriptFull.startsWith(resolvedPackageDir + sep) || !lstatSync(scriptFull).isFile()) {
+      throw new Error(`包内脚本路径越界：${target}`);
+    }
+    const ext = extname(scriptFull).toLowerCase();
+    if (ext === ".mjs" || ext === ".js" || ext === ".cjs") {
+      spawnCommand = nodePath;
+      spawnArgs = [scriptFull, ...argvTail];
+    } else if (ext === ".py") {
+      spawnCommand = process.platform === "win32" ? "python" : "python3";
+      spawnArgs = [scriptFull, ...argvTail];
+    } else if (ext === ".sh") {
+      if (process.platform === "win32") {
+        throw new Error("当前 Windows 环境不支持直接执行 .sh 脚本。");
+      }
+      spawnCommand = "/bin/sh";
+      spawnArgs = [scriptFull, ...argvTail];
+    } else {
+      const mode = lstatSync(scriptFull).mode;
+      if (process.platform !== "win32" && (mode & 0o111) === 0) {
+        throw new Error(`脚本 ${target} 缺少可执行权限且不是已知脚本类型（.mjs/.js/.py/.sh）。`);
+      }
+      spawnCommand = scriptFull;
+      spawnArgs = argvTail;
+    }
+  } else if (policy.commands?.includes(target)) {
+    if (!SAFE_COMMAND_NAME_RE.test(target) || FORBIDDEN_EXEC_COMMANDS.has(target.toLowerCase())) {
+      throw new Error(`安全策略拒绝执行命令：${target}`);
+    }
+    spawnCommand = target;
+    spawnArgs = argvTail;
+  } else {
+    throw new Error(`执行被拒绝：「${target}」未在 manifest.json 的 exec 白名单中声明。`);
+  }
+
+  // Host-controlled CWD: defaults to plugin's managed dataDir; only allows dataDir (or subdirs inside it) or packageDir
+  let execCwd = toolDataDir ?? resolvedPackageDir;
+  if (typeof request.cwd === "string" && request.cwd.trim()) {
+    const requestedCwd = request.cwd.trim();
+    if (requestedCwd === "package") {
+      execCwd = resolvedPackageDir;
+    } else if (requestedCwd === "data") {
+      execCwd = toolDataDir ?? resolvedPackageDir;
+    } else if (toolDataDir && safeRelativePath(requestedCwd)) {
+      const subDir = resolve(toolDataDir, requestedCwd);
+      if (!subDir.startsWith(toolDataDir + sep)) {
+        throw new Error("ctx.exec 的 cwd 越界。");
+      }
+      mkdirSync(subDir, { recursive: true });
+      execCwd = realpathSync(subDir);
+    } else {
+      throw new Error("ctx.exec 的 cwd 只能为 \"data\"、\"package\" 或数据目录内的相对路径。");
+    }
+  }
+
+  const rawTimeout = Number(request.timeoutMs);
+  const timeoutMs = Math.max(
+    1_000,
+    Math.min(
+      Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : (policy.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      60_000,
+    ),
+  );
+
+  const env = buildSanitizedChildEnv(
+    declaredPermissions,
+    {
+      KEYLINE_TOOL_ID: manifest.id ?? `tool:${manifest.slug}`,
+      KEYLINE_TOOL_SLUG: manifest.slug,
+      KEYLINE_TOOL_DIR: resolvedPackageDir,
+      ...(toolDataDir ? { KEYLINE_TOOL_DATA_DIR: toolDataDir } : {}),
+    },
+    true,
+  );
+
+  const startedAt = Date.now();
+  return new Promise<MicroToolExecResult>((resolveExec, rejectExec) => {
+    const child = spawn(spawnCommand, spawnArgs, {
+      cwd: execCwd,
+      env,
+      shell: false,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let timedOut = false;
+    let settled = false;
+
+    const finish = (err: Error | null, res?: MicroToolExecResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectExec(err);
+      else resolveExec(res!);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (outBytes < MAX_EXEC_OUTPUT_BYTES) {
+        const remaining = MAX_EXEC_OUTPUT_BYTES - outBytes;
+        outChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
+        outBytes += Math.min(chunk.length, remaining);
+      }
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (errBytes < MAX_EXEC_OUTPUT_BYTES) {
+        const remaining = MAX_EXEC_OUTPUT_BYTES - errBytes;
+        errChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
+        errBytes += Math.min(chunk.length, remaining);
+      }
+    });
+    child.on("error", (err) => {
+      finish(new Error(`无法执行命令「${target}」：${err.message}`));
+    });
+    child.on("close", (code) => {
+      finish(null, {
+        exitCode: typeof code === "number" ? code : -1,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+        timedOut,
+        durationMs: Math.max(1, Date.now() - startedAt),
+      });
+    });
+
+    if (stdinText !== undefined) {
+      child.stdin.end(stdinText, "utf8");
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+/* ============================================================================
+ * Shared Sandbox Harness Preamble (Host-Managed Storage + ctx.exec RPC + Net Guards)
+ * ============================================================================ */
+
+const SHARED_HARNESS_PREAMBLE = `
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Redirect user console output to stderr so JSONL stdout protocol stays clean
+const __stderrLog = (...args) => {
   try {
-    Object.defineProperty(globalThis, "fetch", { value: blockedFetch, configurable: false, writable: false });
-  } catch {
-    globalThis.fetch = blockedFetch;
+    process.stderr.write(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ") + "\\n");
+  } catch {}
+};
+console.log = __stderrLog;
+console.info = __stderrLog;
+console.warn = __stderrLog;
+console.debug = __stderrLog;
+
+function __installNetGuard(perms) {
+  if (!perms.has("net:read") && !perms.has("net:write")) {
+    const blocked = async () => {
+      throw new Error("此微工具未声明 net:read 权限（或 net:write），禁止发起网络请求。");
+    };
+    try {
+      Object.defineProperty(globalThis, "fetch", { value: blocked, configurable: false, writable: false });
+    } catch {
+      globalThis.fetch = blocked;
+    }
+  } else if (!perms.has("net:write")) {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const method = String((init && init.method) || "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD") {
+        throw new Error("net:read 权限仅允许 GET/HEAD 只读请求（写入请声明 net:write）。");
+      }
+      return realFetch(input, init);
+    };
   }
 }
 
-let clipboardText;
-const ctx = {
-  toolId: payload.toolId,
-  slug: payload.slug,
-  actor: payload.actor,
-  permissions: [...perms],
-  clipboard: {
-    writeText: async (text) => {
-      if (!perms.has("clipboard:write")) {
-        throw new Error("此微工具未声明 clipboard:write 权限，禁止写入剪贴板。");
-      }
-      clipboardText = String(text ?? "").slice(0, 262_144);
+const MAX_KV_BYTES = 8 * 1024 * 1024;
+function __createManagedStorage(dataDir) {
+  const ensureDir = () => {
+    if (!dataDir) throw new Error("当前试跑环境未挂载持久化数据目录。");
+    if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
+    return join(dataDir, "_kv.json");
+  };
+  const readMap = () => {
+    const file = ensureDir();
+    if (!existsSync(file)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const writeMap = (map) => {
+    const file = ensureDir();
+    const serialized = JSON.stringify(map, null, 2);
+    if (Buffer.byteLength(serialized, "utf8") > MAX_KV_BYTES) {
+      throw new Error("ctx.storage 键值存储超出 8 MiB 上限，请改用 ctx.dataDir 下的独立文件或 SQLite。");
+    }
+    const tmpFile = join(dataDir, "._kv." + process.pid + "." + Date.now() + ".tmp");
+    writeFileSync(tmpFile, serialized, "utf8");
+    renameSync(tmpFile, file);
+  };
+  return Object.freeze({
+    async get(key, fallback) {
+      const k = String(key ?? "");
+      if (!k || k.length > 256) throw new Error("storage key 不能为空且不超过 256 字符。");
+      const map = readMap();
+      return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : fallback;
     },
-  },
-};
+    async set(key, value) {
+      const k = String(key ?? "");
+      if (!k || k.length > 256) throw new Error("storage key 不能为空且不超过 256 字符。");
+      const map = readMap();
+      map[k] = value;
+      writeMap(map);
+    },
+    async delete(key) {
+      const k = String(key ?? "");
+      const map = readMap();
+      const existed = Object.prototype.hasOwnProperty.call(map, k);
+      if (existed) {
+        delete map[k];
+        writeMap(map);
+      }
+      return existed;
+    },
+    async keys() {
+      return Object.keys(readMap());
+    },
+    async getAll() {
+      return readMap();
+    },
+    async clear() {
+      writeMap({});
+    },
+  });
+}
 
-const entryUrl = pathToFileURL(payload.entryPath).href;
-const mod = await import(entryUrl);
-const fn = typeof mod.default === "function" ? mod.default : typeof mod.run === "function" ? mod.run : null;
-if (!fn) {
-  throw new Error("Micro-tool entry must export a default function or named run(input, ctx) function.");
+const __hostPending = new Map();
+let __hostSeq = 0;
+function __handleHostRes(msg) {
+  const waiter = __hostPending.get(msg.callId);
+  if (!waiter) return;
+  __hostPending.delete(msg.callId);
+  if (msg.ok) waiter.resolve(msg.result);
+  else waiter.reject(new Error(msg.error || "宿主代理调用失败。"));
 }
-const rawResult = await fn(payload.input ?? {}, ctx);
-let output = rawResult;
-let artifacts = [];
-if (rawResult && typeof rawResult === "object" && !Array.isArray(rawResult) && ("output" in rawResult || "artifacts" in rawResult)) {
-  output = "output" in rawResult ? rawResult.output : null;
-  artifacts = Array.isArray(rawResult.artifacts) ? rawResult.artifacts : [];
+function __callHost(method, params) {
+  const callId = "h-" + (++__hostSeq);
+  return new Promise((resolveCall, rejectCall) => {
+    __hostPending.set(callId, { resolve: resolveCall, reject: rejectCall });
+    process.stdout.write(JSON.stringify({ __hostReq: true, callId, method, params }) + "\\n");
+  });
 }
-process.stdout.write(JSON.stringify({ ok: true, output, artifacts, ...(clipboardText !== undefined ? { clipboardText } : {}) }));
+function __createHostExec(perms) {
+  return async (target, args = [], opts = {}) => {
+    if (!perms.has("process:exec")) {
+      throw new Error("此插件未声明 process:exec 权限，禁止执行脚本或外部命令。");
+    }
+    return await __callHost("exec", {
+      target,
+      args,
+      stdin: opts && opts.stdin !== undefined ? opts.stdin : undefined,
+      cwd: opts && opts.cwd !== undefined ? opts.cwd : undefined,
+      timeoutMs: opts && opts.timeoutMs !== undefined ? opts.timeoutMs : undefined,
+    });
+  };
+}
+`;
+
+const HARNESS_CODE = `
+import { pathToFileURL } from "node:url";
+import { createInterface } from "node:readline";
+${SHARED_HARNESS_PREAMBLE}
+
+const rl = createInterface({ input: process.stdin });
+let started = false;
+
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  if (msg.__hostRes) {
+    __handleHostRes(msg);
+    return;
+  }
+  if (msg.type === "run" && !started) {
+    started = true;
+    void (async () => {
+      try {
+        const payload = msg.payload || {};
+        const perms = new Set(Array.isArray(payload.permissions) ? payload.permissions : []);
+        __installNetGuard(perms);
+
+        let clipboardText;
+        const ctx = Object.freeze({
+          toolId: payload.toolId,
+          slug: payload.slug,
+          actor: payload.actor,
+          permissions: [...perms],
+          packageDir: payload.packageDir,
+          dataDir: payload.dataDir,
+          storage: __createManagedStorage(payload.dataDir),
+          exec: __createHostExec(perms),
+          clipboard: {
+            writeText: async (text) => {
+              if (!perms.has("clipboard:write")) {
+                throw new Error("此微工具未声明 clipboard:write 权限，禁止写入剪贴板。");
+              }
+              clipboardText = String(text ?? "").slice(0, 262_144);
+            },
+          },
+        });
+
+        const entryUrl = pathToFileURL(payload.entryPath).href;
+        const mod = await import(entryUrl);
+        const fn = typeof mod.default === "function" ? mod.default : typeof mod.run === "function" ? mod.run : null;
+        if (!fn) {
+          throw new Error("Micro-tool entry must export a default function or named run(input, ctx) function.");
+        }
+        const rawResult = await fn(payload.input ?? {}, ctx);
+        let output = rawResult;
+        let artifacts = [];
+        if (rawResult && typeof rawResult === "object" && !Array.isArray(rawResult) && ("output" in rawResult || "artifacts" in rawResult)) {
+          output = "output" in rawResult ? rawResult.output : null;
+          artifacts = Array.isArray(rawResult.artifacts) ? rawResult.artifacts : [];
+        }
+        process.stdout.write(JSON.stringify({
+          __final: true,
+          ok: true,
+          output,
+          artifacts,
+          ...(clipboardText !== undefined ? { clipboardText } : {}),
+        }) + "\\n");
+        rl.close();
+        process.exit(0);
+      } catch (err) {
+        const code = err && typeof err.code === "string" ? err.code : "";
+        const msgText = err && err.message ? String(err.message) : String(err);
+        process.stdout.write(JSON.stringify({
+          __final: true,
+          ok: false,
+          error: code && !msgText.includes(code) ? "[" + code + "] " + msgText : msgText,
+        }) + "\\n");
+        rl.close();
+        process.exit(0);
+      }
+    })();
+  }
+});
 `;
 
 export async function runMicroToolSandbox(
@@ -412,6 +1519,7 @@ export async function runMicroToolSandbox(
     actor?: "human" | "agent";
     timeoutMs?: number;
     nodePath?: string;
+    rootDataDir?: string;
     allowReadDirs?: string[];
     allowWriteDirs?: string[];
   } = {},
@@ -437,7 +1545,17 @@ export async function runMicroToolSandbox(
     throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝非隔离执行微工具。");
   }
 
+  // Host-controlled persistent data container: strictly confined to <rootDataDir>/<slug>
+  const toolDataDir = options.rootDataDir
+    ? ensureToolDataDir(options.rootDataDir, tool.slug)
+    : undefined;
+
   const readPaths = new Set<string>([resolvedDir]);
+  const writePaths = new Set<string>();
+  if (toolDataDir) {
+    readPaths.add(toolDataDir);
+    writePaths.add(toolDataDir);
+  }
   if (declaredPermissions.has("fs:read")) {
     collectInputPaths(input, readPaths);
     for (const dir of options.allowReadDirs ?? []) {
@@ -447,7 +1565,6 @@ export async function runMicroToolSandbox(
       }
     }
   }
-  const writePaths = new Set<string>();
   if (declaredPermissions.has("fs:write")) {
     collectInputPaths(input, writePaths);
     for (const dir of options.allowWriteDirs ?? []) {
@@ -470,42 +1587,36 @@ export async function runMicroToolSandbox(
   }
   nodeArgs.push("--input-type=module", "-e", HARNESS_CODE);
 
-  const childEnv: Record<string, string> = { NODE_NO_WARNINGS: "1" };
-  if (declaredPermissions.has("env:read")) {
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined && !SECRET_ENV_KEY_RE.test(k)) {
-        childEnv[k] = v;
-      }
-    }
-  } else {
-    if (process.env.HOME) childEnv.HOME = process.env.HOME;
-    if (process.env.USERPROFILE) childEnv.USERPROFILE = process.env.USERPROFILE;
-    if (process.env.LANG) childEnv.LANG = process.env.LANG;
-    if (process.env.TZ) childEnv.TZ = process.env.TZ;
-  }
+  const childEnv = buildSanitizedChildEnv(declaredPermissions, {
+    KEYLINE_TOOL_ID: tool.id,
+    KEYLINE_TOOL_SLUG: tool.slug,
+    KEYLINE_TOOL_DIR: resolvedDir,
+    ...(toolDataDir ? { KEYLINE_TOOL_DATA_DIR: toolDataDir } : {}),
+  });
 
   const startedAt = Date.now();
-  const payload = JSON.stringify({
+  const payload = {
     entryPath,
+    packageDir: resolvedDir,
+    ...(toolDataDir ? { dataDir: toolDataDir } : {}),
     input,
     toolId: tool.id,
     slug: tool.slug,
     actor: options.actor ?? "human",
     permissions: [...declaredPermissions],
-  });
+  };
 
   return new Promise<MicroToolExecutionOutput>((resolveRun, rejectRun) => {
     const child = spawn(nodePath, nodeArgs, {
-      cwd: resolvedDir,
+      cwd: toolDataDir ?? resolvedDir,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
     let stderrBytes = 0;
     let settled = false;
+    let finalReceived = false;
 
     const finish = (err: Error | null, res?: MicroToolExecutionOutput) => {
       if (settled) return;
@@ -520,14 +1631,74 @@ export async function runMicroToolSandbox(
       finish(new Error(`微工具「${tool.title}」执行超时（>${Math.round(timeoutMs / 1000)}s）。`));
     }, timeoutMs);
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdoutBytes += chunk.length;
-      if (stdoutBytes > MAX_STDOUT_BYTES) {
+    const rl = createInterface({ input: child.stdout });
+    rl.on("line", (line) => {
+      if (settled) return;
+      if (line.length > MAX_STDOUT_BYTES) {
         try { child.kill("SIGKILL"); } catch { /* ignore */ }
         finish(new Error("微工具输出超过 4 MiB 上限。"));
         return;
       }
-      stdoutChunks.push(chunk);
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.__hostReq === true && typeof msg.callId === "string") {
+        const callId = msg.callId;
+        void (async () => {
+          try {
+            if (msg.method !== "exec") {
+              throw new Error(`不支持的宿主代理方法：${String(msg.method ?? "")}`);
+            }
+            const res = await executeWhitelistedToolCommand({
+              manifest,
+              declaredPermissions,
+              resolvedPackageDir: resolvedDir,
+              toolDataDir,
+              nodePath,
+              request: isPlainObject(msg.params) ? msg.params : {},
+            });
+            if (!settled && !child.killed) {
+              child.stdin.write(`${JSON.stringify({ __hostRes: true, callId, ok: true, result: res })}\n`);
+            }
+          } catch (err) {
+            if (!settled && !child.killed) {
+              child.stdin.write(`${JSON.stringify({
+                __hostRes: true,
+                callId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              })}\n`);
+            }
+          }
+        })();
+        return;
+      }
+
+      if (msg.__final === true) {
+        finalReceived = true;
+        const durationMs = Math.max(1, Date.now() - startedAt);
+        if (!msg.ok || typeof msg.error === "string") {
+          const rawErr = typeof msg.error === "string" && msg.error.trim() ? msg.error.trim() : "未知错误";
+          const formatted = rawErr.startsWith("微工具执行失败") ? rawErr : `微工具执行失败：${rawErr}`;
+          finish(new Error(formatted));
+          return;
+        }
+        try {
+          const artifacts = validateArtifacts(msg.artifacts);
+          finish(null, {
+            output: msg.output ?? null,
+            artifacts,
+            ...(typeof msg.clipboardText === "string" ? { clipboardText: msg.clipboardText } : {}),
+            durationMs,
+          });
+        } catch (err) {
+          finish(new Error(`微工具返回结果解析失败：${err instanceof Error ? err.message : String(err)}`));
+        }
+      }
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
@@ -542,6 +1713,7 @@ export async function runMicroToolSandbox(
     });
 
     child.on("close", (code) => {
+      if (finalReceived || settled) return;
       const durationMs = Math.max(1, Date.now() - startedAt);
       const stderrText = Buffer.concat(stderrChunks).toString("utf8").trim();
       if (code !== 0) {
@@ -549,36 +1721,10 @@ export async function runMicroToolSandbox(
         finish(new Error(`微工具执行失败：${detail}`));
         return;
       }
-      const rawOut = Buffer.concat(stdoutChunks).toString("utf8").trim();
-      if (!rawOut) {
-        finish(null, { output: null, artifacts: [], durationMs });
-        return;
-      }
-      try {
-        const parsed = JSON.parse(rawOut) as {
-          ok?: boolean;
-          output?: unknown;
-          artifacts?: unknown;
-          clipboardText?: unknown;
-          error?: string;
-        };
-        if (parsed.error) {
-          finish(new Error(parsed.error));
-          return;
-        }
-        const artifacts = validateArtifacts(parsed.artifacts);
-        finish(null, {
-          output: parsed.output ?? null,
-          artifacts,
-          ...(typeof parsed.clipboardText === "string" ? { clipboardText: parsed.clipboardText } : {}),
-          durationMs,
-        });
-      } catch (err) {
-        finish(new Error(`微工具返回结果解析失败：${err instanceof Error ? err.message : String(err)}`));
-      }
+      finish(null, { output: null, artifacts: [], durationMs });
     });
 
-    child.stdin.end(payload);
+    child.stdin.write(`${JSON.stringify({ type: "run", payload })}\n`);
   });
 }
 
@@ -616,12 +1762,16 @@ export async function testMicroToolDraft(options: {
     permissions: (options.permissions ?? []).filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)),
     showInLauncher: false,
   });
-  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-vibe-test-"));
+  const stagingRoot = mkdtempSync(join(tmpdir(), "keyline-vibe-test-"));
+  const stagingDir = join(stagingRoot, "pkg");
+  const stagingDataRoot = join(stagingRoot, "data");
+  mkdirSync(stagingDir, { recursive: true });
+  mkdirSync(stagingDataRoot, { recursive: true });
   try {
     writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), JSON.stringify(manifest, null, 2), "utf8");
-    writeFileSync(join(stagingDir, "command.mjs"), `${options.code.trim()}\n`, "utf8");
+    writeFileSync(join(stagingDir, "command.mjs"), options.code, "utf8");
     const mockTool: ToolRegistryRecord = {
-      id: `draft:${manifest.slug}`,
+      id: manifest.id ?? `tool:${manifest.slug}`,
       slug: manifest.slug,
       title: manifest.title,
       description: manifest.description,
@@ -630,7 +1780,7 @@ export async function testMicroToolDraft(options: {
       packageDir: stagingDir,
       hasCustomView: isA2UI,
       inputSchema: manifest.inputSchema,
-      outputSchema: {},
+      outputSchema: manifest.outputSchema,
       permissions: manifest.permissions,
       showInLauncher: false,
       enabled: true,
@@ -641,7 +1791,7 @@ export async function testMicroToolDraft(options: {
     };
     if (isA2UI) {
       const started = Date.now();
-      const sessions = new MicroToolA2UISessionManager();
+      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot);
       try {
         const initRes = await sessions.initSession(mockTool, options.input);
         let actionResult: A2UIResponse | undefined;
@@ -672,22 +1822,16 @@ export async function testMicroToolDraft(options: {
     }
     return await runMicroToolSandbox(mockTool, options.input, {
       actor: "human",
-      timeoutMs: options.timeoutMs ?? 10_000,
+      rootDataDir: stagingDataRoot,
+      timeoutMs: options.timeoutMs ?? 8_000,
     });
   } finally {
-    try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
 export function buildMicroToolPreviewUrl(packageDir: string, viewRelativePath: string): string {
   return pathToFileURL(join(packageDir, viewRelativePath)).href;
-}
-
-export interface KltoolBundleV1 {
-  format: "keyline.kltool.v1";
-  exportedAt: string;
-  manifest: MicroToolManifest;
-  files: Record<string, string>;
 }
 
 const MAX_VIEW_HTML_BYTES = 512 * 1024;
@@ -707,164 +1851,23 @@ export function readMicroToolViewHtml(tool: ToolRegistryRecord): string | undefi
   }
 }
 
-export function exportMicroToolPackage(tool: ToolRegistryRecord): { filename: string; bundle: KltoolBundleV1; json: string } {
-  if (!tool.packageDir || !existsSync(tool.packageDir)) {
-    throw new Error(`微工具「${tool.title}」没有可导出的本地包目录。`);
-  }
-  const resolvedDir = realpathSync(tool.packageDir);
-  inspectPackageDirectory(resolvedDir);
-  const manifest = readMicroToolManifest(resolvedDir);
-  const files: Record<string, string> = {};
-  const collect = (dir: string, prefix: string, depth: number) => {
-    if (depth > MAX_PACKAGE_DEPTH) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === ".DS_Store" || entry.name === MICRO_TOOL_MANIFEST_FILE) continue;
-      const full = join(dir, entry.name);
-      const st = lstatSync(full);
-      if (st.isSymbolicLink()) continue;
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (st.isDirectory()) {
-        collect(full, rel, depth + 1);
-      } else if (st.isFile() && safeRelativePath(rel) && st.size <= 512 * 1024) {
-        files[rel] = readFileSync(full, "utf8");
-      }
-    }
-  };
-  collect(resolvedDir, "", 0);
-  const bundle: KltoolBundleV1 = {
-    format: "keyline.kltool.v1",
-    exportedAt: new Date().toISOString(),
-    manifest,
-    files,
-  };
-  return {
-    filename: `${manifest.slug}.kltool.json`,
-    bundle,
-    json: JSON.stringify(bundle, null, 2),
-  };
-}
-
-export function importMicroToolBundleJson(
-  rawJson: string,
-  rootToolsDir: string,
-  sourceKind: "community_package" | "agent_authored" = "community_package",
-  authorAgentId?: string,
-): ToolRegistryInput {
-  if (!rawJson || rawJson.length > MAX_PACKAGE_BYTES) {
-    throw new Error("导入的 .kltool 文件为空或超出大小限制。");
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    throw new Error("导入内容不是合法的 JSON（.kltool）格式。");
-  }
-  if (!isPlainObject(parsed) || !isPlainObject(parsed.manifest) || !isPlainObject(parsed.files)) {
-    throw new Error(".kltool 包格式无效：缺少 manifest 或 files 字段。");
-  }
-  const manifest = validateMicroToolManifest(parsed.manifest);
-  const rawFiles = parsed.files as Record<string, unknown>;
-  const fileEntries = Object.entries(rawFiles);
-  if (fileEntries.length === 0 || fileEntries.length > MAX_PACKAGE_FILES) {
-    throw new Error(".kltool 包文件数量无效。");
-  }
-  if (typeof rawFiles[manifest.entry] !== "string") {
-    throw new Error(`.kltool 包缺少入口脚本：${manifest.entry}`);
-  }
-
-  const stagingDir = mkdtempSync(join(tmpdir(), "keyline-kltool-import-"));
-  try {
-    writeFileSync(join(stagingDir, MICRO_TOOL_MANIFEST_FILE), JSON.stringify(manifest, null, 2), "utf8");
-    let totalBytes = 0;
-    for (const [relPath, content] of fileEntries) {
-      if (!safeRelativePath(relPath) || typeof content !== "string") {
-        throw new Error(`安全校验失败：非法包内文件路径 ${relPath}`);
-      }
-      totalBytes += Buffer.byteLength(content, "utf8");
-      if (totalBytes > MAX_PACKAGE_BYTES) {
-        throw new Error(".kltool 包内容超出 8 MiB 上限。");
-      }
-      const targetPath = resolve(stagingDir, relPath);
-      if (!targetPath.startsWith(resolve(stagingDir) + sep)) {
-        throw new Error(`安全校验失败：路径越界 ${relPath}`);
-      }
-      mkdirSync(dirname(targetPath), { recursive: true });
-      writeFileSync(targetPath, content, "utf8");
-    }
-    return importMicroToolPackage(stagingDir, rootToolsDir, sourceKind, authorAgentId);
-  } finally {
-    try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
-  }
-}
+/* ============================================================================
+ * Interactive A2UI Session Sandbox (Long-Lived Stateful Session + Storage + ctx.exec)
+ * ============================================================================ */
 
 const A2UI_SESSION_HARNESS = `
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
-
-const initLine = await new Promise((resolve) => {
-  const rl0 = createInterface({ input: process.stdin });
-  rl0.once("line", (line) => {
-    rl0.close();
-    resolve(line);
-  });
-});
-
-let boot;
-try {
-  boot = JSON.parse(String(initLine || "{}"));
-} catch (err) {
-  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: "Invalid boot payload" }) + "\\n");
-  process.exit(1);
-}
-
-const perms = new Set(Array.isArray(boot.permissions) ? boot.permissions : []);
-if (!perms.has("net:read")) {
-  const blocked = async () => { throw new Error("该微工具未声明 net:read 权限，已拦截网络请求。"); };
-  try { globalThis.fetch = blocked; } catch {}
-} else {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const method = String((init && init.method) || "GET").toUpperCase();
-    if (method !== "GET" && method !== "HEAD") {
-      throw new Error("net:read 权限仅允许 GET/HEAD 只读请求。");
-    }
-    return realFetch(input, init);
-  };
-}
-
-let mod;
-try {
-  mod = await import(pathToFileURL(boot.entryPath).href);
-} catch (err) {
-  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: err && err.message ? err.message : String(err) }) + "\\n");
-  process.exit(1);
-}
-
-const renderFn = typeof mod.render === "function"
-  ? mod.render
-  : (typeof mod.init === "function"
-    ? mod.init
-    : (typeof mod.onInit === "function"
-      ? mod.onInit
-      : (typeof mod.default === "function" ? mod.default : null)));
-const actionFn = typeof mod.onAction === "function" ? mod.onAction : null;
-if (!renderFn) {
-  process.stdout.write(JSON.stringify({ id: "__boot__", ok: false, error: "A2UI 微工具必须导出 init / render / default 函数。" }) + "\\n");
-  process.exit(1);
-}
-
-const ctx = Object.freeze({
-  toolId: boot.toolId,
-  slug: boot.slug,
-  actor: "human",
-  permissions: [...perms],
-});
-
-let sessionState = {};
-process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
+${SHARED_HARNESS_PREAMBLE}
 
 const rl = createInterface({ input: process.stdin });
-rl.on("line", async (line) => {
+let booted = false;
+let renderFn = null;
+let actionFn = null;
+let ctx = null;
+let sessionState = {};
+
+rl.on("line", (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   let req;
@@ -873,38 +1876,86 @@ rl.on("line", async (line) => {
   } catch {
     return;
   }
-  const reqId = req.id;
-  try {
-    let raw;
-    if (req.type === "init") {
-      raw = await renderFn(req.input ?? {}, ctx);
-    } else if (req.type === "action") {
-      const action = req.action ?? {};
-      sessionState = { ...sessionState, ...(action.dataModel ?? {}) };
-      if (actionFn) {
-        raw = await actionFn(action, sessionState, ctx);
-      } else {
-        raw = await renderFn(sessionState, ctx);
-      }
-    } else if (req.type === "close") {
-      process.stdout.write(JSON.stringify({ id: reqId, ok: true }) + "\\n");
-      process.exit(0);
-    } else {
-      throw new Error("Unsupported A2UI session command");
-    }
-    let response = raw;
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      if ("__a2ui" in raw) response = raw.__a2ui;
-      else if (raw.output && typeof raw.output === "object" && "__a2ui" in raw.output) response = raw.output.__a2ui;
-    }
-    process.stdout.write(JSON.stringify({ id: reqId, ok: true, response }) + "\\n");
-  } catch (err) {
-    process.stdout.write(JSON.stringify({
-      id: reqId,
-      ok: false,
-      error: err && err.message ? String(err.message) : String(err),
-    }) + "\\n");
+  if (req.__hostRes) {
+    __handleHostRes(req);
+    return;
   }
+  if (!booted) {
+    booted = true;
+    void (async () => {
+      try {
+        const perms = new Set(Array.isArray(req.permissions) ? req.permissions : []);
+        __installNetGuard(perms);
+        const mod = await import(pathToFileURL(req.entryPath).href);
+        renderFn = typeof mod.render === "function"
+          ? mod.render
+          : (typeof mod.init === "function"
+            ? mod.init
+            : (typeof mod.onInit === "function"
+              ? mod.onInit
+              : (typeof mod.default === "function" ? mod.default : null)));
+        actionFn = typeof mod.onAction === "function" ? mod.onAction : null;
+        if (!renderFn) {
+          throw new Error("A2UI 微工具必须导出 init / render / default 函数。");
+        }
+        ctx = Object.freeze({
+          toolId: req.toolId,
+          slug: req.slug,
+          actor: "human",
+          permissions: [...perms],
+          packageDir: req.packageDir,
+          dataDir: req.dataDir,
+          storage: __createManagedStorage(req.dataDir),
+          exec: __createHostExec(perms),
+        });
+        process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
+      } catch (err) {
+        process.stdout.write(JSON.stringify({
+          id: "__boot__",
+          ok: false,
+          error: err && err.message ? err.message : String(err),
+        }) + "\\n");
+        process.exit(1);
+      }
+    })();
+    return;
+  }
+
+  const reqId = req.id;
+  void (async () => {
+    try {
+      let raw;
+      if (req.type === "init") {
+        raw = await renderFn(req.input ?? {}, ctx);
+      } else if (req.type === "action") {
+        const action = req.action ?? {};
+        sessionState = { ...sessionState, ...(action.dataModel ?? {}) };
+        if (actionFn) {
+          raw = await actionFn(action, sessionState, ctx);
+        } else {
+          raw = await renderFn(sessionState, ctx);
+        }
+      } else if (req.type === "close") {
+        process.stdout.write(JSON.stringify({ id: reqId, ok: true }) + "\\n");
+        rl.close();
+        process.exit(0);
+      } else {
+        throw new Error("Unsupported A2UI session command");
+      }
+      let response = raw;
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        if ("__a2ui" in raw) response = raw.__a2ui;
+        else if (raw.output && typeof raw.output === "object" && "__a2ui" in raw.output) response = raw.output.__a2ui;
+      }
+      process.stdout.write(JSON.stringify({ id: reqId, ok: true, response }) + "\\n");
+    } catch (err) {
+      process.stdout.write(JSON.stringify({
+        id: reqId,
+        ok: false,
+        error: err && err.message ? String(err.message) : String(err),
+      }) + "\\n");
+    }
+  })();
 });
 `;
 
@@ -919,15 +1970,17 @@ interface LiveA2UISession {
 
 const MAX_A2UI_SESSIONS = 12;
 const A2UI_SESSION_IDLE_MS = 10 * 60 * 1000;
-const A2UI_ACTION_TIMEOUT_MS = 12_000;
+const A2UI_ACTION_TIMEOUT_MS = 30_000;
 
 export class MicroToolA2UISessionManager {
   private readonly sessions = new Map<string, LiveA2UISession>();
   private readonly nodePath: string;
+  private readonly rootDataDir?: string;
   private reqCounter = 0;
 
-  constructor(nodePath = process.execPath) {
+  constructor(nodePath = process.execPath, rootDataDir?: string) {
     this.nodePath = nodePath;
+    this.rootDataDir = rootDataDir;
   }
 
   private pruneIdle() {
@@ -968,7 +2021,7 @@ export class MicroToolA2UISessionManager {
   async initSession(
     tool: ToolRegistryRecord,
     initialInput: Record<string, unknown> = {},
-    options: { allowReadDirs?: string[]; allowWriteDirs?: string[] } = {},
+    options: { rootDataDir?: string; allowReadDirs?: string[]; allowWriteDirs?: string[] } = {},
   ): Promise<A2UIResponse> {
     this.pruneIdle();
     if (!tool.packageDir || !existsSync(tool.packageDir)) {
@@ -985,7 +2038,19 @@ export class MicroToolA2UISessionManager {
       throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝启动微工具会话。");
     }
     const declaredPermissions = new Set<string>(manifest.permissions.filter((p) => MICRO_TOOL_ALLOWED_PERMISSIONS.has(p)));
+
+    // Host-managed persistent data directory strictly owned by Keyline
+    const effectiveRootDataDir = options.rootDataDir ?? this.rootDataDir;
+    const toolDataDir = effectiveRootDataDir
+      ? ensureToolDataDir(effectiveRootDataDir, tool.slug)
+      : undefined;
+
     const readPaths = new Set<string>([resolvedDir]);
+    const writePaths = new Set<string>();
+    if (toolDataDir) {
+      readPaths.add(toolDataDir);
+      writePaths.add(toolDataDir);
+    }
     if (declaredPermissions.has("fs:read")) {
       collectInputPaths(initialInput, readPaths);
       for (const dir of options.allowReadDirs ?? []) {
@@ -995,7 +2060,6 @@ export class MicroToolA2UISessionManager {
         }
       }
     }
-    const writePaths = new Set<string>();
     if (declaredPermissions.has("fs:write")) {
       collectInputPaths(initialInput, writePaths);
       for (const dir of options.allowWriteDirs ?? []) {
@@ -1011,20 +2075,16 @@ export class MicroToolA2UISessionManager {
     for (const dir of writePaths) nodeArgs.push(`--allow-fs-write=${dir}`);
     nodeArgs.push("--input-type=module", "-e", A2UI_SESSION_HARNESS);
 
-    const childEnv: Record<string, string> = { NODE_NO_WARNINGS: "1" };
-    if (declaredPermissions.has("env:read")) {
-      for (const [k, v] of Object.entries(process.env)) {
-        if (v !== undefined && !SECRET_ENV_KEY_RE.test(k)) childEnv[k] = v;
-      }
-    } else {
-      if (process.env.HOME) childEnv.HOME = process.env.HOME;
-      if (process.env.LANG) childEnv.LANG = process.env.LANG;
-      if (process.env.TZ) childEnv.TZ = process.env.TZ;
-    }
+    const childEnv = buildSanitizedChildEnv(declaredPermissions, {
+      KEYLINE_TOOL_ID: tool.id,
+      KEYLINE_TOOL_SLUG: tool.slug,
+      KEYLINE_TOOL_DIR: resolvedDir,
+      ...(toolDataDir ? { KEYLINE_TOOL_DATA_DIR: toolDataDir } : {}),
+    });
 
     const startedAt = Date.now();
     const child = spawn(this.nodePath, nodeArgs, {
-      cwd: resolvedDir,
+      cwd: toolDataDir ?? resolvedDir,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -1065,19 +2125,53 @@ export class MicroToolA2UISessionManager {
     const rl = createInterface({ input: child.stdout });
     rl.on("line", (line) => {
       if (line.length > MAX_STDOUT_BYTES) return;
-      let msg: { id?: string; ok?: boolean; response?: unknown; error?: string };
+      let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(line) as { id?: string; ok?: boolean; response?: unknown; error?: string };
+        msg = JSON.parse(line) as Record<string, unknown>;
       } catch {
         return;
       }
-      if (!msg.id) return;
+
+      if (msg.__hostReq === true && typeof msg.callId === "string") {
+        const callId = msg.callId;
+        session.lastUsedAt = Date.now();
+        void (async () => {
+          try {
+            if (msg.method !== "exec") {
+              throw new Error(`不支持的宿主代理方法：${String(msg.method ?? "")}`);
+            }
+            const res = await executeWhitelistedToolCommand({
+              manifest,
+              declaredPermissions,
+              resolvedPackageDir: resolvedDir,
+              toolDataDir,
+              nodePath: this.nodePath,
+              request: isPlainObject(msg.params) ? msg.params : {},
+            });
+            if (!session.closed && !child.killed) {
+              child.stdin.write(`${JSON.stringify({ __hostRes: true, callId, ok: true, result: res })}\n`);
+            }
+          } catch (err) {
+            if (!session.closed && !child.killed) {
+              child.stdin.write(`${JSON.stringify({
+                __hostRes: true,
+                callId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              })}\n`);
+            }
+          }
+        })();
+        return;
+      }
+
+      if (typeof msg.id !== "string") return;
       const waiter = session.pending.get(msg.id);
       if (!waiter) return;
       session.pending.delete(msg.id);
       clearTimeout(waiter.timer);
       if (msg.ok) waiter.resolve(msg.response);
-      else waiter.reject(new Error(msg.error || "微工具执行失败。"));
+      else waiter.reject(new Error(typeof msg.error === "string" ? msg.error : "微工具执行失败。"));
     });
 
     child.on("error", (err) => failAll(`无法启动微工具沙盒：${err.message}`));
@@ -1086,6 +2180,8 @@ export class MicroToolA2UISessionManager {
     this.sessions.set(sessionId, session);
     child.stdin.write(`${JSON.stringify({
       entryPath,
+      packageDir: resolvedDir,
+      ...(toolDataDir ? { dataDir: toolDataDir } : {}),
       toolId: tool.id,
       slug: tool.slug,
       permissions: [...declaredPermissions],
@@ -1137,6 +2233,14 @@ export class MicroToolA2UISessionManager {
       session.child.kill("SIGKILL");
     } catch {
       /* ignore */
+    }
+  }
+
+  closeSessionsForTool(toolId: string) {
+    for (const [id, session] of [...this.sessions.entries()]) {
+      if (session.toolId === toolId) {
+        this.closeSession(id);
+      }
     }
   }
 

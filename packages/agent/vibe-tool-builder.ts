@@ -212,10 +212,11 @@ export async function draftVibeMicroTool(options: {
       "严格只输出一个合法 JSON 对象，字段如下：",
       '{"slug":"lowercase-slug","title":"简短中文名(<=18字)","description":"一句话说明","permissions":[],"inputSchema":{"type":"object","properties":{},"required":[]},"code":"export default async function run(input) { ... return { output }; }"}',
       "规则：",
-      "1. permissions 只能从 [\"fs:read\", \"fs:write\", \"net:read\", \"clipboard:write\", \"env:read\"] 选择最小必要权限；纯文本/计算留空数组 []。",
-      "2. code 必须是标准 ESM，导出 `export default async function run(input)`，仅可使用 Node 内置模块（如 node:fs、node:path、node:os、node:crypto），禁止任何第三方 npm 包或 shell exec。",
-      "3. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。若需要定制交互展示，可在 `output.__a2ui` 返回 Keyline A2UI 声明 `{ rootId, components, dataModel }`（组件类型支持 Column/Row/SplitPane/Card/Toolbar/Tabs/Text/Badge/KeyValue/CodeBlock/JsonTree/DiffView/ImageView/List/Callout/EmptyState/TextField/TextArea/Select/Switch/Button），禁止返回原始 HTML。",
-      "4. inputSchema 的 properties 每项都提供清晰的中文 title 和 description，便于自动生成易用表单。",
+      "1. permissions 只能从 [\"storage\", \"fs:read\", \"fs:write\", \"net:read\", \"net:write\", \"clipboard:write\", \"env:read\"] 选择最小必要权限；纯文本/计算留空数组 []。",
+      "2. code 必须是标准 ESM，导出 `export default async function run(input, ctx)`（或 A2UI 交互工具导出 `init(input, ctx)` 与 `onAction(action, state, ctx)`），仅可使用 Node 内置模块（如 node:fs、node:path、node:os、node:crypto、node:sqlite），禁止任何第三方 npm 包或 shell exec。",
+      "3. 如需本地持久化数据，优先使用宿主托管的 `ctx.storage`（`await ctx.storage.get/set/delete/keys/clear`）或在专属目录 `ctx.dataDir` 内自由读写文件/SQLite，绝不往宿主任意路径写数据。",
+      "4. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。若需要定制交互展示，可在 `output.__a2ui` 返回 Keyline A2UI 声明 `{ rootId, components, dataModel }`（组件类型支持 Column/Row/SplitPane/Card/Toolbar/Tabs/Text/Badge/KeyValue/CodeBlock/JsonTree/DiffView/ImageView/List/Callout/EmptyState/TextField/TextArea/Select/Switch/Button），禁止返回原始 HTML。",
+      "5. inputSchema 的 properties 每项都提供清晰的中文 title 和 description，便于自动生成易用表单。",
     ].join("\n");
 
     const userPrompt = [

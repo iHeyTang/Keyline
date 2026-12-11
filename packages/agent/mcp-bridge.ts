@@ -2083,7 +2083,10 @@ export class LocalMcpBridge {
           ? args.input : {}) as Record<string, unknown>;
         if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
           try {
-            const ran = await runMicroToolSandbox(tool, input, { actor: "agent" });
+            const ran = await runMicroToolSandbox(tool, input, {
+              actor: "agent",
+              rootDataDir: join(this.store.dataDir, "micro-tools-data"),
+            });
             const artifacts = ran.artifacts.map((art) =>
               this.store.putArtifact(
                 grant.runId,

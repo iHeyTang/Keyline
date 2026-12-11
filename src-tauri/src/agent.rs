@@ -39,7 +39,7 @@ const NETWORK_SKILL_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_PENDING_RPC_REQUESTS: usize = 64;
 const RPC_WRITE_QUEUE_CAPACITY: usize = 64;
 const RPC_WRITE_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_RPC_LINE: usize = 24 * 1024 * 1024;
+const MAX_RPC_LINE: usize = 48 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 6;
 const MAX_CONTEXT_GRANTS: usize = 12;
 const MAX_TOTAL_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
@@ -1006,9 +1006,13 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_set_launcher",
     "tool_delete",
     "tools_sync_builtins",
+    "tool_inspect_import",
     "tool_import_package",
     "tool_import_kltool",
     "tool_export_package",
+    "tool_data_info",
+    "tool_data_clear",
+    "tool_data_resolve_dir",
     "tool_run",
     "tool_a2ui_init",
     "tool_a2ui_action",
@@ -1179,6 +1183,7 @@ pub(crate) async fn agent_workspace_rpc(
                     | "tool_record_human_run"
                     | "tool_set_launcher"
                     | "tool_export_package"
+                    | "tool_data_info"
             ));
     if !allowed_window {
         return Err("当前窗口无权调用工作台接口。".into());
@@ -2328,6 +2333,46 @@ pub(crate) async fn agent_skill_reveal(
         opened
             .then_some(())
             .ok_or_else(|| "无法在访达中打开该技能目录。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_tool_data_reveal(
+    window: WebviewWindow,
+    tool_id: String,
+) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    let trimmed = tool_id.trim().to_owned();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return Err("工具标识无效。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = app.state::<AgentState>().call(
+            &app,
+            "tool_data_resolve_dir",
+            json!({ "toolId": trimmed }),
+        )?;
+        let target_str = raw
+            .get("path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+        let target = std::fs::canonicalize(target_str)
+            .map_err(|_| "找不到对应的小工具数据目录。".to_owned())?;
+        if !target.is_dir() {
+            return Err("目标路径不是有效目录。".into());
+        }
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened
+            .then_some(())
+            .ok_or_else(|| "无法在访达中打开该小工具数据目录。".into())
     })
     .await
     .map_err(|_| WORKER_ERROR.to_owned())?
