@@ -1464,8 +1464,10 @@ export function TasksView({
                 <div className="pp-task-table-head" aria-hidden="true">
                   <span>任务</span>
                   <div className="pp-task-table-head-right">
-                    <span>负责人</span>
-                    <span style={{ minWidth: 34, textAlign: "right" }}>更新</span>
+                    <span className="pp-task-table-head-meta">
+                      <span>负责人</span>
+                      <span style={{ minWidth: 34, textAlign: "right" }}>更新</span>
+                    </span>
                     {onMoveMatterToProject && (activeProjects.length > 0 || filteredMatters.some((m) => Boolean(m.task.projectId))) && (
                       <span className="pp-matter-delete-head-spacer" />
                     )}
@@ -1484,7 +1486,11 @@ export function TasksView({
                     const canAssignProject = Boolean(onMoveMatterToProject && (activeProjects.length > 0 || matterProject));
 
                     return (
-                      <div key={matter.task.id} className="pp-matter-tree-group">
+                      <div
+                        key={matter.task.id}
+                        className="pp-matter-tree-group"
+                        data-expanded={isExpanded || undefined}
+                      >
                         <div
                           className="pp-matter-row-wrap"
                           data-dragging={draggingMatterId === matter.task.id || undefined}
@@ -1495,47 +1501,55 @@ export function TasksView({
                             setDropTargetKey(null);
                           }}
                         >
-                          {hasSubtasks ? (
-                            <button
-                              type="button"
-                              className="pp-tree-chevron"
-                              aria-expanded={isExpanded}
-                              aria-label={isExpanded ? `收起 ${matter.task.title} 的子任务` : `展开 ${matter.task.title} 的 ${subtasksPreview.length} 项子任务`}
-                              onClick={() => toggleMatterExpanded(matter.task.id)}
-                            >
-                              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                {isExpanded ? <path d="M2.5 4.3 6 7.8l3.5-3.5" /> : <path d="M4.3 2.5 7.8 6 4.3 9.5" />}
-                              </svg>
-                            </button>
-                          ) : (
-                            <span className="pp-tree-chevron-spacer" aria-hidden="true" />
-                          )}
                           <button
                             type="button"
                             className="pp-matter-row"
                             onClick={() => onOpenMatterXray(matter.task.id)}
                           >
                             <MatterStatusGlyph phase={matter.matterPhase} />
-                            <div className="pp-matter-copy">
-                              <div className="pp-matter-top">
-                                <span className="pp-matter-title">{matter.task.title}</span>
-                                {showProjectChip && matterProject && (
-                                  <span className="pp-matter-project-pill">
-                                    <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
-                                    <span>{matterProject.name}</span>
-                                  </span>
-                                )}
-                              </div>
-                              <div className="pp-matter-meta">
-                                {matter.progressTotal > 1 && (
-                                  <span className="pp-matter-progress-pill">
-                                    {matter.progressDone}/{matter.progressTotal}
-                                  </span>
-                                )}
-                                <span className="pp-matter-owner">{owner?.name ?? "自动指派"}</span>
-                                <span className="pp-matter-time">{formatShortTime(matter.task.updatedAt)}</span>
-                              </div>
-                            </div>
+                            <span className="pp-matter-top">
+                              <span className="pp-matter-title">{matter.task.title}</span>
+                              {showProjectChip && matterProject && (
+                                <span className="pp-matter-project-pill">
+                                  <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
+                                  <span>{matterProject.name}</span>
+                                </span>
+                              )}
+                            </span>
+                          </button>
+
+                          {hasSubtasks && (
+                            <button
+                              type="button"
+                              className="pp-subtask-expand-pill"
+                              data-expanded={isExpanded || undefined}
+                              aria-expanded={isExpanded}
+                              aria-label={isExpanded ? `收起 ${matter.task.title} 的子任务` : `展开 ${matter.task.title} 的 ${subtasksPreview.length} 项子任务`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleMatterExpanded(matter.task.id);
+                              }}
+                            >
+                              <svg className="pp-subtask-expand-chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                              </svg>
+                              <span>
+                                {matter.progressTotal > 1
+                                  ? `${matter.progressDone}/${matter.progressTotal}`
+                                  : `${subtasksPreview.length} 项`}
+                              </span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="pp-matter-meta-btn"
+                            tabIndex={-1}
+                            aria-hidden="true"
+                            onClick={() => onOpenMatterXray(matter.task.id)}
+                          >
+                            <span className="pp-matter-owner">{owner?.name ?? "自动指派"}</span>
+                            <span className="pp-matter-time">{formatShortTime(matter.task.updatedAt)}</span>
                           </button>
 
                           {canAssignProject && (
