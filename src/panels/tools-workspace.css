@@ -1,0 +1,368 @@
+/* ============================================================================
+   Keyline Tools Workspace (`工具`, ⌘4) — Master-Detail Embedded A2UI Stage
+   Matches Keyline's exact paper rail + hairline + DeskHeader visual system.
+   ============================================================================ */
+
+.tools-ws-layout {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--pp-chat-rail-width, 224px) minmax(0, 1fr);
+  gap: 0;
+  border-top: 1px solid var(--pp-hairline, var(--keyline-border-subtle));
+}
+
+.tools-ws-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  border-right: 1px solid var(--pp-hairline, var(--keyline-border-subtle));
+  background: var(--pp-paper-rail-bg, var(--keyline-bg-surface));
+  overflow: hidden;
+  user-select: none;
+}
+
+.tools-ws-rail-search {
+  padding: 10px 10px 6px;
+  flex-shrink: 0;
+}
+
+.tools-ws-search-input {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pp-hairline, var(--keyline-border-subtle));
+  background: var(--keyline-bg-canvas);
+  color: var(--keyline-fg);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.tools-ws-search-input::placeholder {
+  color: var(--keyline-fg-tertiary);
+}
+
+.tools-ws-search-input:focus {
+  border-color: var(--keyline-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent) 16%, transparent);
+}
+
+.tools-ws-rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong, var(--keyline-border)) transparent;
+  padding: 6px 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tools-ws-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tools-ws-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 4px;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-fg-tertiary);
+  letter-spacing: 0.02em;
+}
+
+.tools-ws-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--keyline-fg-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.tools-ws-nav-item:hover {
+  background: var(--keyline-bg-hover, rgba(0, 0, 0, 0.04));
+  color: var(--keyline-fg);
+}
+
+.tools-ws-nav-item[aria-current="page"] {
+  background: var(--keyline-bg-active, rgba(0, 0, 0, 0.065));
+  color: var(--keyline-fg);
+  font-weight: 550;
+}
+
+.tools-ws-nav-item[data-disabled="true"] {
+  opacity: 0.56;
+}
+
+.tools-ws-nav-glyph {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--keyline-bg-canvas);
+  border: 1px solid var(--pp-hairline, var(--keyline-border-subtle));
+  color: var(--keyline-fg-secondary);
+}
+
+.tools-ws-nav-item[aria-current="page"] .tools-ws-nav-glyph {
+  border-color: color-mix(in srgb, var(--keyline-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 10%, var(--keyline-bg-canvas));
+  color: var(--keyline-accent);
+}
+
+.tools-ws-nav-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools-ws-nav-off {
+  font-size: 10.5px;
+  color: var(--keyline-fg-tertiary);
+  flex-shrink: 0;
+}
+
+.tools-ws-rail-cta {
+  margin-top: 2px;
+  padding: 7px 10px;
+  border: 1px dashed var(--pp-hairline-strong, var(--keyline-border));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--keyline-fg-tertiary);
+  font-size: 12px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.tools-ws-rail-cta:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent) 45%, transparent);
+  color: var(--keyline-fg);
+  background: color-mix(in srgb, var(--keyline-accent) 5%, transparent);
+}
+
+.tools-ws-rail-empty {
+  padding: 14px 10px;
+  font-size: 12px;
+  color: var(--keyline-fg-tertiary);
+  text-align: center;
+}
+
+/* Right Stage */
+.tools-ws-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--keyline-bg-canvas);
+  overflow: hidden;
+}
+
+.tools-ws-stage-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--pp-hairline, var(--keyline-border-subtle));
+  background: var(--keyline-bg-canvas);
+}
+
+.tools-ws-stage-lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tools-ws-stage-glyph {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--keyline-accent) 10%, var(--keyline-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 22%, transparent);
+  color: var(--keyline-accent);
+}
+
+.tools-ws-stage-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tools-ws-stage-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.tools-ws-stage-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--keyline-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tools-ws-pill {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--keyline-accent);
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+}
+
+.tools-ws-stage-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--keyline-fg-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tools-ws-stage-controls {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tools-ws-toggle-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--keyline-fg-tertiary);
+  user-select: none;
+  cursor: pointer;
+}
+
+.tools-ws-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--pp-hairline, var(--keyline-border-subtle));
+}
+
+.tools-ws-banner {
+  flex-shrink: 0;
+  margin: 8px 18px 0;
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.tools-ws-banner[data-tone="ok"] {
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  color: var(--keyline-fg);
+}
+
+.tools-ws-banner[data-tone="error"] {
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+  color: #dc2626;
+}
+
+.tools-ws-stage-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tools-ws-a2ui-frame {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px 16px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.tools-ws-schema-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 22px 24px;
+}
+
+.tools-ws-schema-inner {
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tools-ws-empty-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  text-align: center;
+  color: var(--keyline-fg-tertiary);
+}
+
+.tools-ws-empty-title {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--keyline-fg);
+}
+
+.tools-ws-empty-desc {
+  font-size: 12.5px;
+  max-width: 360px;
+  line-height: 1.55;
+}
+
+.tools-ws-hidden-file {
+  display: none;
+}

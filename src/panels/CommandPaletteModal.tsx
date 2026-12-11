@@ -114,7 +114,7 @@ export function CommandPaletteModal({
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
   onNewMicroTool?: () => void;
-  onNavigate: (section: "chat" | "inbox" | "tasks" | "settings", settingsPage?: SettingsPageId) => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -251,6 +251,15 @@ export function CommandPaletteModal({
         keywords: ["chat", "partner", "huoban", "对话", "伙伴"],
         onSelect: () => onNavigate("chat"),
       },
+      {
+        id: "cmd:tools",
+        group: "快捷操作",
+        title: "打开工具工作台",
+        subtitle: "直接使用 0-Token A2UI 微工具、导入 .kltool 或管理自建工具",
+        shortcut: `${modKey}4`,
+        keywords: ["tool", "micro", "a2ui", "微工具", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
+        onSelect: () => onNavigate("tools"),
+      },
       ...(onOpenOrgSwitcher
         ? [{
             id: "cmd:org-switch",
@@ -287,14 +296,6 @@ export function CommandPaletteModal({
         subtitle: "安装、登录或检测 Codex、Claude Code、Gemini CLI 等外部引擎",
         keywords: ["runtime", "cli", "acp", "codex", "claude", "engine", "执行引擎", "引擎"],
         onSelect: () => onNavigate("settings", "runtimes"),
-      },
-      {
-        id: "cmd:tools",
-        group: "快捷操作",
-        title: "管理 0-Token 微工具",
-        subtitle: "查看官方内置 A2UI 工具、导入 .kltool 或管理自建微工具",
-        keywords: ["tool", "micro", "a2ui", "微工具", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
-        onSelect: () => onNavigate("settings", "tools"),
       },
       {
         id: "cmd:notifications",

@@ -21,9 +21,6 @@ import { readAgentModelOverride } from "./runtime-provider-picker";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
-const MicroToolsManager = lazy(() =>
-  import("../settings/MicroToolsManager").then(({ MicroToolsManager }) => ({ default: MicroToolsManager })),
-);
 const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
 );
@@ -31,7 +28,6 @@ const DesktopPetSettings = lazy(() =>
 export type SettingsPageId =
   | "runtimes"
   | "skills"
-  | "tools"
   | "shortcuts"
   | "context"
   | "notifications"
@@ -1294,7 +1290,6 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
-      { id: "tools", label: "微工具", summary: "管理官方内置与自定义的 0-Token 微工具及 A2UI 交互面板。" },
     ],
   },
   {
@@ -1442,15 +1437,6 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M2.5 10.9 8 13.8l5.5-2.9" />
         </svg>
       );
-    case "tools":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-          <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-          <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-          <path d="M11.25 9v4.5M9 11.25h4.5" />
-        </svg>
-      );
     case "shortcuts":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1496,13 +1482,11 @@ export function SettingsView({
   onChangePage,
   backLabel,
   onBack,
-  onToolsChanged,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
   backLabel?: string;
   onBack?: () => void;
-  onToolsChanged?: () => void;
 }) {
   const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
@@ -1557,13 +1541,6 @@ export function SettingsView({
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在读取技能…</p>}>
                     <AgentSkills />
-                  </Suspense>
-                </section>
-              )}
-              {activePage === "tools" && (
-                <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">正在读取微工具…</p>}>
-                    <MicroToolsManager onToolsChanged={onToolsChanged} />
                   </Suspense>
                 </section>
               )}
