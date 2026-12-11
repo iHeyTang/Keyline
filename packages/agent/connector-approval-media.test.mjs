@@ -1180,13 +1180,13 @@ describe("Part B: Platform media parsing, download, and Feishu multipart upload"
 });
 
 describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks", () => {
-  it("builds Feishu Card JSON 2.0 with fenced command block, clickable callback buttons, and resolved audit state", () => {
+  it("builds compact Feishu Card JSON 2.0 with collapsed detail panel, small callback buttons, and 1-line resolved strip", () => {
     const approval = {
       id: "apr-card-1",
       channelId: "ch:1",
       agentId: "agent:chief",
       actionKind: "destructive_command",
-      title: "允许 Codex 执行命令：pwd && ls -A",
+      title: '允许 Codex 执行命令：/bin/zsh -lc "pwd && ls -A"',
       summary: "Codex 请求在沙箱外或以更高权限执行此命令。",
       options: [
         { id: "allow_once", label: "允许本次", description: "仅放行这一次操作", tone: "primary" },
@@ -1195,6 +1195,7 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
       ],
       detail: {
         command: '/bin/zsh -lc "pwd\nls -A /tmp\ncommand -v git"',
+        cwd: "/Users/zhangdehui/Documents/uxarts/CodeRepo/superun",
       },
       status: "pending",
       createdAt: Date.now(),
@@ -1212,36 +1213,84 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     assert.equal(pendingCard.config.update_multi, true);
     assert.equal(pendingCard.header.template, "orange");
     assert.equal(pendingCard.header.title.content, "待拍板 · 幕僚长");
+    assert.equal(pendingCard.header.subtitle, undefined, "single pending item omits redundant subtitle");
     assert.equal(pendingCard.header.text_tag_list[0].text.content, "#A1");
 
+    // Compact 2-line preview strips shell wrapper, shortens cwd, and drops boilerplate option prose
     const mdBlock = pendingCard.body.elements[0].content;
-    assert.ok(mdBlock.includes("```sh\n/bin/zsh -lc"));
+    assert.ok(mdBlock.includes("**Codex 执行命令**"));
+    assert.ok(mdBlock.includes("~/…/CodeRepo/superun"));
+    assert.ok(mdBlock.includes("`pwd`"));
+    assert.ok(mdBlock.includes("(+2 行)"));
+    assert.ok(!mdBlock.includes("/bin/zsh -lc"));
+    assert.ok(!mdBlock.includes("仅放行这一次操作"));
+    assert.equal(pendingCard.body.elements.find((el) => el.tag === "hr"), undefined);
+
+    // Full multiline command & directory are tucked inside a collapsed Feishu 2.0 collapsible_panel
+    const detailPanel = pendingCard.body.elements.find((el) => el.tag === "collapsible_panel");
+    assert.ok(detailPanel);
+    assert.equal(detailPanel.expanded, false);
+    assert.equal(detailPanel.header.icon.token, "down-small-ccm_outlined");
+    assert.ok(detailPanel.header.title.content.includes("共 3 行"));
+    assert.ok(detailPanel.elements[0].content.includes("```sh\n/bin/zsh -lc"));
+    assert.ok(detailPanel.elements[0].content.includes("~/Documents/uxarts/CodeRepo/superun"));
+
+    // Multi-pending indicator appears in header subtitle only when > 1 pending
+    const multiPendingCard = buildFeishuApprovalCard({
+      shortCode: "#A2",
+      approval,
+      agentName: "幕僚长",
+      totalPendingCount: 3,
+      state: "pending",
+    });
+    assert.equal(multiPendingCard.header.subtitle?.content, "另有 2 条待确认");
+
+    // Short single-line command without cwd omits collapsible panel completely
+    const tinyCard = buildFeishuApprovalCard({
+      shortCode: "#A3",
+      approval: {
+        ...approval,
+        detail: { command: "git status" },
+      },
+      agentName: "幕僚长",
+      totalPendingCount: 1,
+      state: "pending",
+    });
+    assert.equal(tinyCard.body.elements.find((el) => el.tag === "collapsible_panel"), undefined);
 
     const buttonSet = pendingCard.body.elements.find((el) => el.tag === "column_set");
     assert.ok(buttonSet);
     assert.equal(buttonSet.columns.length, 3);
     const buttons = buttonSet.columns.map((c) => c.elements[0]);
+    assert.equal(buttons[0].size, "small");
     assert.equal(buttons[0].type, "primary");
     assert.equal(buttons[0].behaviors[0].type, "callback");
     assert.equal(buttons[0].behaviors[0].value.kl_action, FEISHU_APPROVAL_CARD_ACTION);
     assert.equal(buttons[0].behaviors[0].value.approval_id, "apr-card-1");
     assert.equal(buttons[0].behaviors[0].value.option_id, "allow_once");
     assert.equal(buttons[0].behaviors[0].value.status, "approved");
+    assert.equal(buttons[1].size, "small");
     assert.equal(buttons[1].type, "default");
     assert.equal(buttons[1].behaviors[0].value.option_id, "allow_session");
+    assert.equal(buttons[2].size, "small");
     assert.equal(buttons[2].type, "danger");
     assert.equal(buttons[2].behaviors[0].value.status, "rejected");
 
     const resolvedCard = buildFeishuApprovalCard({
       shortCode: "#A1",
-      approval: { ...approval, status: "approved", chosenOptionId: "allow_session" },
+      approval: { ...approval, status: "approved", chosenOptionId: "allow_session", decisionNote: "已核对" },
       agentName: "幕僚长",
       state: "resolved",
       source: "mobile",
     });
     assert.equal(resolvedCard.header.template, "green");
-    assert.ok(resolvedCard.header.subtitle.content.includes("本会话同类放行"));
+    assert.equal(resolvedCard.header.subtitle, undefined);
+    assert.equal(resolvedCard.body.elements.length, 1);
+    assert.ok(resolvedCard.body.elements[0].content.includes("✅ **本会话同类放行**（手机）"));
+    assert.ok(resolvedCard.body.elements[0].content.includes("`pwd` (+2行)"));
+    assert.ok(resolvedCard.body.elements[0].content.includes("已核对"));
     assert.equal(resolvedCard.body.elements.find((el) => el.tag === "column_set"), undefined);
+    assert.equal(resolvedCard.body.elements.find((el) => el.tag === "collapsible_panel"), undefined);
   });
 
   it("parses Feishu card.action.trigger callback and resolves via ConnectorManager with owner guard & in-place PATCH", async () => {
