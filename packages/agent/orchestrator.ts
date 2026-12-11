@@ -611,8 +611,8 @@ export class TeamOrchestrator {
         } else if (updated.matterPhase !== "needs_boss" && updated.matterPhase !== "interrupted") {
           this.store.updateMatterMeta(rootTaskId, {
             matterPhase: "completed",
-            ...(updated.status !== "completed" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
-            error: null,
+            ...(updated.status === "queued" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
+            ...(updated.status === "completed" || updated.status === "queued" ? { error: null } : {}),
             bossSummary: updated.matterPhase === "completed" && updated.bossSummary
               ? updated.bossSummary
               : boundText(latestNote || `已完成 ${done}/${total} 项步骤并收尾`, 140),
@@ -919,8 +919,7 @@ export class TeamOrchestrator {
         if (!hasLiveWork) {
           this.store.updateMatterMeta(rootId, {
             matterPhase: "completed",
-            ...(matter.status !== "completed" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
-            error: null,
+            ...(matter.status === "completed" ? { error: null } : {}),
             bossSummary: summaryLine,
           });
         } else {
@@ -963,8 +962,8 @@ export class TeamOrchestrator {
           } else {
             this.store.updateMatterMeta(rootId, {
               matterPhase: "completed",
-              ...(matter.status !== "completed" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
-              error: null,
+              ...(matter.status === "queued" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
+              ...(matter.status === "completed" || matter.status === "queued" ? { error: null } : {}),
               bossSummary: summaryLine,
             });
           }

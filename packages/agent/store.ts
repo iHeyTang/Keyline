@@ -993,13 +993,18 @@ export class AgentStore {
 
   private resolveIdleMatterPhase(task: BackgroundTask, pendingDecisionCount: number): MatterPhase {
     if (pendingDecisionCount > 0 && task.matterPhase !== "cancelled") return "needs_boss";
-    if (task.status === "stopped") return "cancelled";
-    if (task.status === "interrupted") return "interrupted";
-    if (task.status === "failed") return "needs_boss";
     const blocked = this.background.hasBlockedQueuedSubtask(task.id);
     if (blocked.blocked) {
       return !blocked.hasFailed && blocked.hasInterrupted ? "interrupted" : "needs_boss";
     }
+    if (task.status === "completed") return "completed";
+    const hasCompletedFollowup = Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'followup' AND status = 'completed'
+      LIMIT 1`).get(task.id, task.id));
+    if (hasCompletedFollowup) return "completed";
+    if (task.status === "stopped") return "cancelled";
+    if (task.status === "interrupted") return "interrupted";
+    if (task.status === "failed") return "needs_boss";
     return "completed";
   }
 
@@ -1025,7 +1030,7 @@ export class AgentStore {
       const nextPhase = this.resolveIdleMatterPhase(matter, pendingDecisionCount);
       return this.background.updateMatterMeta(matter.id, {
         matterPhase: nextPhase,
-        ...(nextPhase === "completed" ? { error: null } : {}),
+        ...(nextPhase === "completed" && matter.status === "completed" ? { error: null } : {}),
       }, Date.now());
     });
   }
@@ -1050,7 +1055,7 @@ export class AgentStore {
           WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(matter.id, matter.id) as { n: number };
         const pendingDecisionCount = Number(pendingRow?.n ?? 0);
         const nextPhase = this.resolveIdleMatterPhase(matter, pendingDecisionCount);
-        if (nextPhase === "completed") {
+        if (nextPhase === "completed" && matter.status === "completed") {
           this.db.prepare(`UPDATE background_tasks
             SET matter_phase = ?, error = NULL
             WHERE id = ?`).run(nextPhase, matter.id);
