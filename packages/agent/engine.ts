@@ -1686,6 +1686,8 @@ export class AgentEngine {
       }
       case "runtime_install_status":
         return this.runtimeLifecycle.getInstallJob(validation(args.jobId, "安装任务标识", 64));
+      case "runtime_install_list":
+        return this.runtimeLifecycle.listInstallJobs({ activeOnly: Boolean(args.activeOnly) });
       case "runtime_install_cancel":
         return this.runtimeLifecycle.cancelInstallJob(validation(args.jobId, "安装任务标识", 64));
       case "runtime_login_start": {

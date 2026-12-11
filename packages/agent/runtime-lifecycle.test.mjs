@@ -246,6 +246,10 @@ echo "Installed cursor-agent successfully"
   assert.equal(started.manager, "script");
   assert.equal(started.status, "running");
 
+  const activeJobs = svc.listInstallJobs({ activeOnly: true });
+  assert.equal(activeJobs.length, 1);
+  assert.equal(activeJobs[0].jobId, started.jobId);
+
   let latest = started;
   for (let i = 0; i < 60 && latest.status === "running"; i += 1) {
     await new Promise((r) => setTimeout(r, 50));
@@ -253,6 +257,10 @@ echo "Installed cursor-agent successfully"
   }
 
   assert.equal(latest.status, "succeeded", latest.error);
+  assert.equal(svc.listInstallJobs({ activeOnly: true }).length, 0);
+  const allJobs = svc.listInstallJobs();
+  assert.equal(allJobs.length, 1);
+  assert.equal(allJobs[0].status, "succeeded");
   assert.equal(existsSync(targetBin), true);
   assert.equal(latest.detectedVersion, "cursor-agent 1.4.2");
   assert.equal(upserted.length, 1);

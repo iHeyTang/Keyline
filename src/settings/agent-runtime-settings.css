@@ -38,6 +38,13 @@
   color: var(--keyline-accent, var(--system-accent, #2563eb));
 }
 
+.rt-header-link-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .rt-header-link:disabled {
   opacity: 0.5;
   cursor: default;
@@ -566,6 +573,38 @@
   background: rgb(245 158 11 / 17%);
 }
 
+.rt-pill-btn[data-tone="danger"] {
+  border-color: rgb(239 68 68 / 36%);
+  color: #dc2626;
+  background: rgb(239 68 68 / 9%);
+}
+
+.rt-pill-btn[data-tone="danger"]:hover:not(:disabled) {
+  background: rgb(239 68 68 / 16%);
+}
+
+.rt-pill-btn-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rt-pill-btn-queued {
+  color: var(--settings-muted, var(--keyline-text-secondary));
+  border-style: dashed;
+}
+
+.rt-mini-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  flex: none;
+  animation: rt-spin 780ms linear infinite;
+}
+
 .rt-pill-btn:disabled {
   opacity: 0.5;
   cursor: default;
@@ -1044,10 +1083,121 @@
   background: rgb(37 99 235 / 11%);
 }
 
+.rt-install-chip[data-tone="error"] {
+  color: #dc2626;
+  background: rgb(239 68 68 / 11%);
+}
+
 .rt-install-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Next-up Queue Hint inside Running Modal */
+.rt-install-queue-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 8%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2%, transparent);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.rt-install-queue-label {
+  flex: none;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-install-queue-names {
+  min-width: 0;
+  color: var(--keyline-text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Multi-Item Batch Completion Summary List */
+.rt-install-batch-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 9%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2.5%, transparent);
+  overflow: hidden;
+}
+
+.rt-install-batch-row {
+  appearance: none;
+  border: 0;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 12px;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.rt-install-batch-row + .rt-install-batch-row {
+  border-top: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 7%));
+}
+
+.rt-install-batch-row:hover {
+  background: var(--keyline-state-hover, rgb(0 0 0 / 4%));
+}
+
+.rt-install-batch-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 8%, transparent);
+}
+
+.rt-install-batch-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 520;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-install-batch-meta {
+  flex: none;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-install-batch-row[data-status="failed"] .rt-install-batch-meta {
+  color: #dc2626;
+  font-family: inherit;
+  font-weight: 520;
+}
+
+.rt-install-batch-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  flex: none;
+  background: #9ca3af;
+}
+
+.rt-install-batch-dot[data-status="succeeded"] {
+  background: #22c55e;
+}
+
+.rt-install-batch-dot[data-status="failed"] {
+  background: #ef4444;
 }
 
 /* Running Progress Card */
@@ -1382,6 +1532,170 @@
   gap: 8px;
 }
 
+/* Global Sidebar Footer Background Update Pill Card */
+.rt-bg-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+  border-radius: 9px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 10%));
+  background: color-mix(in srgb, var(--keyline-surface-dialog, #fff) 72%, transparent);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+  overflow: hidden;
+  animation: rt-bg-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rt-bg-card:hover {
+  background: color-mix(in srgb, var(--keyline-surface-dialog, #fff) 90%, transparent);
+}
+
+.rt-bg-card[data-state="failed"] {
+  border-color: rgb(239 68 68 / 26%);
+  background: rgb(239 68 68 / 6%);
+}
+
+.rt-bg-card[data-state="failed"]:hover {
+  background: rgb(239 68 68 / 10%);
+}
+
+@keyframes rt-bg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rt-bg-card-main {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rt-bg-card-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.rt-bg-card-icon[data-state="succeeded"] {
+  color: #16a34a;
+}
+
+.rt-bg-card-icon[data-state="failed"] {
+  color: #dc2626;
+}
+
+.rt-bg-spinner {
+  display: block;
+}
+
+.rt-bg-spinner-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--keyline-accent, #2563eb) 22%, transparent);
+  stroke-width: 1.75;
+}
+
+.rt-bg-spinner-arc {
+  fill: none;
+  stroke: var(--keyline-accent, #2563eb);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-dasharray: 14 26;
+  transform-origin: 8px 8px;
+  animation: rt-orbit-spin 0.95s linear infinite;
+}
+
+.rt-bg-card-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.rt-bg-card-title {
+  font-size: 11.5px;
+  font-weight: 560;
+  line-height: 1.25;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-bg-card-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-bg-card-dismiss {
+  appearance: none;
+  border: 0;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-right: 5px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  opacity: 0.65;
+  cursor: pointer;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.rt-bg-card-dismiss:hover {
+  opacity: 1;
+  background: var(--keyline-state-hover, rgb(0 0 0 / 7%));
+  color: var(--keyline-text-primary);
+}
+
+.rt-bg-card-bar {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 12%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rt-bg-card-bar-fill {
+  position: absolute;
+  inset-block: 0;
+  width: 44%;
+  border-radius: 999px;
+  background: var(--keyline-accent, #2563eb);
+  animation: rt-progress-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rt-sheet-modal.keyline-modal[open],
   .rt-install-orbit-arc,
@@ -1389,6 +1703,10 @@
   .rt-install-progress-fill,
   .rt-install-live-dot,
   .rt-install-terminal,
+  .rt-bg-card,
+  .rt-bg-spinner-arc,
+  .rt-bg-card-bar-fill,
+  .rt-mini-spinner,
   .rt-spin {
     animation: none !important;
   }
@@ -1629,6 +1947,33 @@
     color: #93c5fd;
     background: rgb(59 130 246 / 20%);
   }
+  :root:not([data-keyline-appearance="light"]) .rt-install-chip[data-tone="error"],
+  :root:not([data-keyline-appearance="light"]) .rt-pill-btn[data-tone="danger"] {
+    color: #fca5a5;
+    background: rgb(248 113 113 / 18%);
+    border-color: rgb(248 113 113 / 34%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-install-batch-row[data-status="failed"] .rt-install-batch-meta {
+    color: #fca5a5;
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-bg-card {
+    background: rgb(255 255 255 / 6%);
+    border-color: rgb(255 255 255 / 11%);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 26%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-bg-card:hover {
+    background: rgb(255 255 255 / 10%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-bg-card[data-state="failed"] {
+    border-color: rgb(248 113 113 / 30%);
+    background: rgb(248 113 113 / 12%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-bg-card-icon[data-state="succeeded"] {
+    color: #4ade80;
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-bg-card-icon[data-state="failed"] {
+    color: #f87171;
+  }
   :root:not([data-keyline-appearance="light"]) .rt-install-callout[data-tone="error"] {
     color: #fca5a5;
     background: rgb(248 113 113 / 14%);
@@ -1662,6 +2007,33 @@
 :root[data-keyline-appearance="dark"] .rt-install-chip[data-tone="accent"] {
   color: #93c5fd;
   background: rgb(59 130 246 / 20%);
+}
+:root[data-keyline-appearance="dark"] .rt-install-chip[data-tone="error"],
+:root[data-keyline-appearance="dark"] .rt-pill-btn[data-tone="danger"] {
+  color: #fca5a5;
+  background: rgb(248 113 113 / 18%);
+  border-color: rgb(248 113 113 / 34%);
+}
+:root[data-keyline-appearance="dark"] .rt-install-batch-row[data-status="failed"] .rt-install-batch-meta {
+  color: #fca5a5;
+}
+:root[data-keyline-appearance="dark"] .rt-bg-card {
+  background: rgb(255 255 255 / 6%);
+  border-color: rgb(255 255 255 / 11%);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 26%);
+}
+:root[data-keyline-appearance="dark"] .rt-bg-card:hover {
+  background: rgb(255 255 255 / 10%);
+}
+:root[data-keyline-appearance="dark"] .rt-bg-card[data-state="failed"] {
+  border-color: rgb(248 113 113 / 30%);
+  background: rgb(248 113 113 / 12%);
+}
+:root[data-keyline-appearance="dark"] .rt-bg-card-icon[data-state="succeeded"] {
+  color: #4ade80;
+}
+:root[data-keyline-appearance="dark"] .rt-bg-card-icon[data-state="failed"] {
+  color: #f87171;
 }
 :root[data-keyline-appearance="dark"] .rt-install-callout[data-tone="error"] {
   color: #fca5a5;

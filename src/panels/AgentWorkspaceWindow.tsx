@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type FormEvent,
 } from "react";
 import {
@@ -11,7 +11,7 @@ import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
   MailboxMessage, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterXray, Organization,
-  QuickAction, QuickActionRunMode, Run, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
+  QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -88,6 +88,8 @@ import {
   type PlaybookInitialDraft,
 } from "./PlaybookModal";
 import { ChatConversationStage } from "./CompanionStageTransition";
+import { runtimeInstallManager } from "../settings/runtime-install-manager";
+import { RuntimeBackgroundUpdateCard, RuntimeInstallModal } from "../settings/RuntimeInstallModal";
 import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
@@ -171,6 +173,7 @@ interface WorkspaceBundle {
 interface WorkspaceOpenTarget {
   section?: DeskSection | "team" | "dashboard" | "capabilities";
   settingsPage?: SettingsPageId;
+  openRuntimeInstallModal?: boolean;
   channelId?: string;
   agentId?: string;
   taskId?: string;
@@ -419,6 +422,16 @@ export function AgentWorkspaceWindow({
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
+  const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
+  const runtimeInstallState = useSyncExternalStore(
+    runtimeInstallManager.subscribe,
+    runtimeInstallManager.getSnapshot,
+    runtimeInstallManager.getSnapshot,
+  );
+  const runtimeInstallModalOpen = Boolean(
+    runtimeInstallState.modalOpen && runtimeInstallState.activeJob && runtimeInstallState.activeEntry,
+  );
+  const runtimeInstallCompletionSeqRef = useRef(runtimeInstallState.completionSeq);
   const convSearchRef = useRef<HTMLInputElement | null>(null);
   const [convQuery, setConvQuery] = useState("");
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
@@ -790,6 +803,19 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     void loadBundle(channelId);
   }, [channelId, loadBundle]);
+
+  // Re-attach to any still-running background runtime install/upgrade job in sidecar on startup
+  useEffect(() => {
+    if (!bundle) return;
+    void runtimeInstallManager.hydrateFromBackend();
+  }, [bundle]);
+
+  // Keep workspace providers fresh whenever a background runtime install/upgrade finishes
+  useEffect(() => {
+    if (runtimeInstallState.completionSeq === runtimeInstallCompletionSeqRef.current) return;
+    runtimeInstallCompletionSeqRef.current = runtimeInstallState.completionSeq;
+    void loadBundle();
+  }, [runtimeInstallState.completionSeq, loadBundle]);
 
   useEffect(() => {
     let mounted = true;
@@ -1287,6 +1313,9 @@ export function AgentWorkspaceWindow({
       if (target.settingsPage) {
         setSettingsPage(target.settingsPage);
         setSection("settings");
+        if (target.openRuntimeInstallModal) {
+          runtimeInstallManager.openModal();
+        }
         return;
       }
       if (target.section) {
@@ -3398,8 +3427,9 @@ export function AgentWorkspaceWindow({
           </button>
         </nav>
 
-        {/* Bottom App Controls: System Settings */}
+        {/* Bottom App Controls: Background Runtime Updates + System Settings */}
         <div className="pp-sidebar-foot">
+          <RuntimeBackgroundUpdateCard />
           <button
             type="button"
             className="pp-nav-item"
@@ -3529,7 +3559,7 @@ export function AgentWorkspaceWindow({
             onBrowserSnapshotChange={setBrowserSnapshot}
             onExpandFullBrowser={(tabId) => openEmbeddedBrowser({ tabId })}
             preferredBrowserTabId={preferredBrowserTabId}
-            browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal)}
+            browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal) || runtimeInstallModalOpen}
           />
           );
         })()}
@@ -3653,6 +3683,8 @@ export function AgentWorkspaceWindow({
             onChangePage={setSettingsPage}
             backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加伙伴" : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
+            pendingRuntimeLoginRequest={pendingRuntimeLoginRequest}
+            onConsumePendingRuntimeLogin={() => setPendingRuntimeLoginRequest(null)}
           />
         )}
 
@@ -3671,7 +3703,7 @@ export function AgentWorkspaceWindow({
             mode="main"
             snapshot={browserSnapshot}
             onSnapshotChange={setBrowserSnapshot}
-            occluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal)}
+            occluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal) || runtimeInstallModalOpen}
             preferredTabId={preferredBrowserTabId}
           />
         )}
@@ -5068,7 +5100,7 @@ export function AgentWorkspaceWindow({
                   onBrowserSnapshotChange={setBrowserSnapshot}
                   onExpandFullBrowser={(tabId) => openEmbeddedBrowser({ tabId })}
                   preferredBrowserTabId={preferredBrowserTabId}
-                  browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal)}
+                  browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal) || runtimeInstallModalOpen}
                   matters={matters}
                   activeTaskId={sidebarTaskId}
                   taskOpenSeq={sidebarTaskOpenSeq}
@@ -6079,6 +6111,14 @@ export function AgentWorkspaceWindow({
           </div>
         </Modal>
       )}
+
+      <RuntimeInstallModal
+        onRequestLogin={(entry) => {
+          setPendingRuntimeLoginRequest({ preset: entry.preset, nonce: Date.now() });
+          setSettingsPage("runtimes");
+          setSection("settings");
+        }}
+      />
 
       {pendingDeleteMatter && (
         <ConfirmModal
