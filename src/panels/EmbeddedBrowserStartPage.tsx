@@ -26,6 +26,7 @@ import {
   type QuickSiteItem,
 } from "../shared/browser-library";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   resolveDesktopPetMofli,
@@ -120,6 +121,77 @@ function SiteBrandGlyph({ site }: { site: QuickSiteItem }) {
       return <span className="eb-site-monogram" aria-hidden="true">{initial}</span>;
     }
   }
+}
+
+function QuickSiteIconBadge({ site, colorIdx }: { site: QuickSiteItem; colorIdx: number }) {
+  const favicon = useBrowserFavicon(site.preset ? undefined : site.url);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const hasFavicon = Boolean(!site.preset && favicon && failedSrc !== favicon);
+
+  return (
+    <span
+      className="eb-site-icon"
+      data-brand={site.preset ?? "custom"}
+      data-color={site.preset || hasFavicon ? undefined : String(colorIdx)}
+      data-has-favicon={hasFavicon ? "true" : undefined}
+    >
+      {hasFavicon ? (
+        <img
+          src={favicon!}
+          width={22}
+          height={22}
+          alt=""
+          draggable={false}
+          aria-hidden="true"
+          className="eb-site-favicon"
+          onError={() => setFailedSrc(favicon)}
+        />
+      ) : (
+        <SiteBrandGlyph site={site} />
+      )}
+    </span>
+  );
+}
+
+function StartSuggestLeadingIcon({ item }: { item: BrowserOmniboxSuggestion }) {
+  const favicon = useBrowserFavicon(item.url);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const hasFavicon = Boolean(favicon && failedSrc !== favicon);
+
+  return (
+    <span
+      className="eb-suggest-kind-icon"
+      data-kind={item.kind}
+      data-has-favicon={hasFavicon ? "true" : undefined}
+      aria-hidden="true"
+    >
+      {hasFavicon ? (
+        <img
+          src={favicon!}
+          width={14}
+          height={14}
+          alt=""
+          draggable={false}
+          className="eb-suggest-favicon"
+          onError={() => setFailedSrc(favicon)}
+        />
+      ) : item.kind === "bookmark" ? (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 2.2 9.8 5.9l4.1.6-3 2.9.7 4.1L8 11.5l-3.6 2 .7-4.1-3-2.9 4.1-.6L8 2.2Z" />
+        </svg>
+      ) : item.kind === "tab" ? (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="2.5" y="3" width="11" height="10" rx="2" />
+          <path d="M2.5 6.5h11" />
+        </svg>
+      ) : (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 5v3l2 1.2" />
+        </svg>
+      )}
+    </span>
+  );
 }
 
 export interface EmbeddedBrowserStartPageProps {
@@ -428,23 +500,7 @@ export function EmbeddedBrowserStartPage({
                     selectSuggestion(item, e.metaKey || e.ctrlKey);
                   }}
                 >
-                  <span className="eb-suggest-kind-icon" data-kind={item.kind} aria-hidden="true">
-                    {item.kind === "bookmark" ? (
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                        <path d="M8 2.2 9.8 5.9l4.1.6-3 2.9.7 4.1L8 11.5l-3.6 2 .7-4.1-3-2.9 4.1-.6L8 2.2Z" />
-                      </svg>
-                    ) : item.kind === "tab" ? (
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                        <rect x="2.5" y="3" width="11" height="10" rx="2" />
-                        <path d="M2.5 6.5h11" />
-                      </svg>
-                    ) : (
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                        <circle cx="8" cy="8" r="5.5" />
-                        <path d="M8 5v3l2 1.2" />
-                      </svg>
-                    )}
-                  </span>
+                  <StartSuggestLeadingIcon item={item} />
                   <span className="eb-suggest-copy">
                     <span className="eb-suggest-title">{item.title}</span>
                     <span className="eb-suggest-url">{item.host || item.url}</span>
@@ -498,13 +554,7 @@ export function EmbeddedBrowserStartPage({
                     title={`${site.label}\n${displayBrowserHost(site.url)}\n点击打开 · ⌘ 点击新建页签`}
                     onClick={(e) => handleSiteClick(e, site.url)}
                   >
-                    <span
-                      className="eb-site-icon"
-                      data-brand={site.preset ?? "custom"}
-                      data-color={site.preset ? undefined : String(colorIdx)}
-                    >
-                      <SiteBrandGlyph site={site} />
-                    </span>
+                    <QuickSiteIconBadge site={site} colorIdx={colorIdx} />
                     <span className="eb-site-label">{site.label}</span>
                   </button>
                   <button
@@ -685,10 +735,17 @@ export function EmbeddedBrowserStartPage({
                       {isAgent ? (
                         <span className="eb-tab-agent-badge" aria-hidden="true">{agentInitial}</span>
                       ) : (
-                        <svg className="eb-tab-globe" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-                          <circle cx="8" cy="8" r="5.5" />
-                          <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
-                        </svg>
+                        <BrowserFavicon
+                          url={isBlankBrowserUrl(tab.url) ? undefined : tab.url}
+                          size={14}
+                          className="eb-tab-favicon"
+                          fallback={(
+                            <svg className="eb-tab-globe" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                              <circle cx="8" cy="8" r="5.5" />
+                              <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
+                            </svg>
+                          )}
+                        />
                       )}
                       {showDot && <span className="eb-tab-state-dot" data-state={tab.controlState} />}
                     </span>

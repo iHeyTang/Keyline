@@ -2585,6 +2585,7 @@ pub fn run() {
             records::copy_image_base64,
             crate::browser::browser_viewport_sync,
             crate::browser::browser_popup_bookmark_menu,
+            crate::browser_favicons::browser_favicons_resolve,
             crate::browser_import::browser_chrome_list_profiles,
             crate::browser_import::browser_chrome_import
         ])

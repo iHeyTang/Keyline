@@ -198,6 +198,32 @@ pub(crate) fn initialize(app: &AppHandle) {
                     "new_tab" | "user_interact" => {
                         crate::agent::notify_browser_native_event(&handle, event);
                     }
+                    "favicon_hint" => {
+                        let page_url = event
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        let candidates: Vec<String> = event
+                            .get("candidates")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(|s| s.trim().to_owned())
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !page_url.is_empty() {
+                            crate::browser_favicons::ingest_from_page_hints(
+                                &handle,
+                                page_url,
+                                candidates,
+                            );
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -545,7 +571,7 @@ pub(crate) async fn browser_popup_bookmark_menu(
     app: AppHandle,
     x: f64,
     y: f64,
-    folder: Value,
+    mut folder: Value,
 ) -> Result<Option<BookmarkMenuSelection>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -553,6 +579,7 @@ pub(crate) async fn browser_popup_bookmark_menu(
             let workspace = app
                 .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
                 .ok_or_else(|| "Keyline 主工作台窗口未初始化。".to_owned())?;
+            crate::browser_favicons::attach_menu_icon_paths(&app, &mut folder);
             let serialized = serde_json::to_string(&folder)
                 .map_err(|e| format!("序列化书签菜单失败：{e}"))?;
             let c_folder = CString::new(serialized)

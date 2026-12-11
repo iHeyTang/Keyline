@@ -205,6 +205,258 @@ int keyline_chrome_read_top_sites_json(
     }
 }
 
+static NSString * _Nullable keyline_extract_favicon_row(
+    sqlite3_stmt *stmt,
+    NSMutableDictionary<NSString *, NSString *> *iconsById
+) {
+    if (sqlite3_step(stmt) != SQLITE_ROW) {
+        return nil;
+    }
+    int64_t iconId = sqlite3_column_int64(stmt, 0);
+    const void *blobPtr = sqlite3_column_blob(stmt, 1);
+    int blobLen = sqlite3_column_bytes(stmt, 1);
+    if (blobPtr == NULL || blobLen <= 0 || blobLen > 524288) {
+        return nil;
+    }
+    NSString *key = [NSString stringWithFormat:@"%lld", (long long)iconId];
+    if (iconsById[key] == nil) {
+        NSData *data = [NSData dataWithBytes:blobPtr length:(NSUInteger)blobLen];
+        NSString *b64 = [data base64EncodedStringWithOptions:0];
+        if (b64.length == 0) {
+            return nil;
+        }
+        iconsById[key] = b64;
+    }
+    return key;
+}
+
+int keyline_chrome_read_favicons_json(
+    const char *db_path_utf8,
+    const char *targets_json_utf8,
+    char **out_json,
+    char **out_error
+) {
+    @autoreleasepool {
+        if (targets_json_utf8 == NULL) {
+            keyline_set_error(out_error, @"Favicon targets JSON is null");
+            return -1;
+        }
+        NSData *targetsData = [NSData dataWithBytes:targets_json_utf8 length:strlen(targets_json_utf8)];
+        id parsedTargets = [NSJSONSerialization JSONObjectWithData:targetsData options:0 error:nil];
+        if (![parsedTargets isKindOfClass:[NSArray class]]) {
+            keyline_set_error(out_error, @"Favicon targets JSON must be an array");
+            return -1;
+        }
+        NSArray *targets = (NSArray *)parsedTargets;
+        if (targets.count == 0) {
+            return keyline_serialize_json_out(@{ @"icons": @{}, @"matches": @[] }, out_json, out_error);
+        }
+
+        sqlite3 *db = NULL;
+        if (keyline_open_sqlite_copy(db_path_utf8, &db, out_error) != 0) {
+            return -1;
+        }
+
+        BOOL hasIconType = NO;
+        {
+            sqlite3_stmt *colStmt = NULL;
+            if (sqlite3_prepare_v2(db, "PRAGMA table_info(favicons);", -1, &colStmt, NULL) == SQLITE_OK) {
+                while (sqlite3_step(colStmt) == SQLITE_ROW) {
+                    NSString *colName = keyline_col_string(colStmt, 1).lowercaseString;
+                    if ([colName isEqualToString:@"icon_type"]) {
+                        hasIconType = YES;
+                        break;
+                    }
+                }
+                sqlite3_finalize(colStmt);
+            }
+        }
+
+        NSString *iconTypeOrder = hasIconType
+            ? @"CASE WHEN f.icon_type = 1 THEN 0 ELSE 1 END ASC,"
+            : @"";
+
+        NSString *exactSql = [NSString stringWithFormat:
+            @"SELECT f.id, b.image_data "
+            @"FROM icon_mapping m "
+            @"JOIN favicons f ON m.icon_id = f.id "
+            @"JOIN favicon_bitmaps b ON f.id = b.icon_id "
+            @"WHERE m.page_url IN (?1, ?2, ?3, ?4) "
+            @"AND b.image_data IS NOT NULL AND length(b.image_data) > 0 "
+            @"ORDER BY %@ "
+            @"CASE WHEN b.width BETWEEN 32 AND 64 THEN 0 WHEN b.width > 64 THEN 1 WHEN b.width >= 16 THEN 2 ELSE 3 END ASC, "
+            @"b.width DESC, b.last_updated DESC "
+            @"LIMIT 1;",
+            iconTypeOrder
+        ];
+
+        NSString *mappingPrefixSql = [NSString stringWithFormat:
+            @"SELECT f.id, b.image_data "
+            @"FROM (SELECT icon_id FROM icon_mapping WHERE page_url >= ?1 AND page_url < ?2 LIMIT 48) m "
+            @"JOIN favicons f ON m.icon_id = f.id "
+            @"JOIN favicon_bitmaps b ON f.id = b.icon_id "
+            @"WHERE b.image_data IS NOT NULL AND length(b.image_data) > 0 "
+            @"ORDER BY %@ "
+            @"CASE WHEN b.width BETWEEN 32 AND 64 THEN 0 WHEN b.width > 64 THEN 1 WHEN b.width >= 16 THEN 2 ELSE 3 END ASC, "
+            @"b.width DESC, b.last_updated DESC "
+            @"LIMIT 1;",
+            iconTypeOrder
+        ];
+
+        NSString *faviconUrlPrefixSql = [NSString stringWithFormat:
+            @"SELECT f.id, b.image_data "
+            @"FROM (SELECT id%@ FROM favicons WHERE url >= ?1 AND url < ?2 LIMIT 24) f "
+            @"JOIN favicon_bitmaps b ON f.id = b.icon_id "
+            @"WHERE b.image_data IS NOT NULL AND length(b.image_data) > 0 "
+            @"ORDER BY %@ "
+            @"CASE WHEN b.width BETWEEN 32 AND 64 THEN 0 WHEN b.width > 64 THEN 1 WHEN b.width >= 16 THEN 2 ELSE 3 END ASC, "
+            @"b.width DESC, b.last_updated DESC "
+            @"LIMIT 1;",
+            hasIconType ? @", icon_type" : @"",
+            iconTypeOrder
+        ];
+
+        sqlite3_stmt *exactStmt = NULL;
+        sqlite3_stmt *mappingPrefixStmt = NULL;
+        sqlite3_stmt *faviconPrefixStmt = NULL;
+
+        if (sqlite3_prepare_v2(db, exactSql.UTF8String, -1, &exactStmt, NULL) != SQLITE_OK
+            || sqlite3_prepare_v2(db, mappingPrefixSql.UTF8String, -1, &mappingPrefixStmt, NULL) != SQLITE_OK
+            || sqlite3_prepare_v2(db, faviconUrlPrefixSql.UTF8String, -1, &faviconPrefixStmt, NULL) != SQLITE_OK) {
+            NSString *msg = [NSString stringWithFormat:@"读取 Favicons 数据库失败：%s", sqlite3_errmsg(db)];
+            if (exactStmt != NULL) sqlite3_finalize(exactStmt);
+            if (mappingPrefixStmt != NULL) sqlite3_finalize(mappingPrefixStmt);
+            if (faviconPrefixStmt != NULL) sqlite3_finalize(faviconPrefixStmt);
+            sqlite3_close(db);
+            keyline_set_error(out_error, msg);
+            return -1;
+        }
+
+        NSMutableDictionary<NSString *, NSString *> *iconsById = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, id> *originCache = [NSMutableDictionary dictionary];
+        NSMutableArray<NSDictionary *> *matches = [NSMutableArray array];
+
+        for (id obj in targets) {
+            if (![obj isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary *entry = (NSDictionary *)obj;
+            NSString *rawUrl = [entry[@"url"] isKindOfClass:[NSString class]] ? entry[@"url"] : @"";
+            NSString *canonicalUrl = [entry[@"canonicalUrl"] isKindOfClass:[NSString class]] ? entry[@"canonicalUrl"] : @"";
+            NSString *origin = [entry[@"origin"] isKindOfClass:[NSString class]] ? entry[@"origin"] : @"";
+            NSArray *originVariants = [entry[@"originVariants"] isKindOfClass:[NSArray class]] ? entry[@"originVariants"] : @[];
+            if (canonicalUrl.length == 0 || origin.length == 0) {
+                continue;
+            }
+
+            // 1. Exact page_url match (try raw, canonical, with/without trailing slash).
+            NSString *withSlash = [canonicalUrl hasSuffix:@"/"] ? canonicalUrl : [canonicalUrl stringByAppendingString:@"/"];
+            NSString *withoutSlash = ([canonicalUrl hasSuffix:@"/"] && canonicalUrl.length > 1)
+                ? [canonicalUrl substringToIndex:canonicalUrl.length - 1]
+                : canonicalUrl;
+
+            sqlite3_reset(exactStmt);
+            sqlite3_clear_bindings(exactStmt);
+            sqlite3_bind_text(exactStmt, 1, rawUrl.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(exactStmt, 2, canonicalUrl.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(exactStmt, 3, withSlash.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(exactStmt, 4, withoutSlash.UTF8String, -1, SQLITE_TRANSIENT);
+
+            NSString *matchedIconId = keyline_extract_favicon_row(exactStmt, iconsById);
+            if (matchedIconId != nil) {
+                [matches addObject:@{
+                    @"canonicalUrl": canonicalUrl,
+                    @"origin": origin,
+                    @"iconId": matchedIconId,
+                    @"exact": @YES,
+                }];
+                continue;
+            }
+
+            // 2. Origin-level lookup (cached across targets sharing the same origin).
+            id cachedOrigin = originCache[origin];
+            if (cachedOrigin != nil) {
+                if ([cachedOrigin isKindOfClass:[NSString class]]) {
+                    [matches addObject:@{
+                        @"canonicalUrl": canonicalUrl,
+                        @"origin": origin,
+                        @"iconId": cachedOrigin,
+                        @"exact": @NO,
+                    }];
+                }
+                continue;
+            }
+
+            NSString *originMatchedId = nil;
+            for (id variantObj in originVariants) {
+                if (![variantObj isKindOfClass:[NSString class]]) {
+                    continue;
+                }
+                NSString *variant = (NSString *)variantObj;
+                if (variant.length == 0) {
+                    continue;
+                }
+                NSString *rootSlash = [variant stringByAppendingString:@"/"];
+                NSString *upperBound = [variant stringByAppendingString:@"0"];
+
+                // 2a. Exact root page_url first.
+                sqlite3_reset(exactStmt);
+                sqlite3_clear_bindings(exactStmt);
+                sqlite3_bind_text(exactStmt, 1, rootSlash.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(exactStmt, 2, variant.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(exactStmt, 3, rootSlash.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(exactStmt, 4, variant.UTF8String, -1, SQLITE_TRANSIENT);
+                originMatchedId = keyline_extract_favicon_row(exactStmt, iconsById);
+                if (originMatchedId != nil) {
+                    break;
+                }
+
+                // 2b. Indexed prefix scan in icon_mapping.
+                sqlite3_reset(mappingPrefixStmt);
+                sqlite3_clear_bindings(mappingPrefixStmt);
+                sqlite3_bind_text(mappingPrefixStmt, 1, rootSlash.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(mappingPrefixStmt, 2, upperBound.UTF8String, -1, SQLITE_TRANSIENT);
+                originMatchedId = keyline_extract_favicon_row(mappingPrefixStmt, iconsById);
+                if (originMatchedId != nil) {
+                    break;
+                }
+
+                // 2c. Indexed prefix scan in favicons.url.
+                sqlite3_reset(faviconPrefixStmt);
+                sqlite3_clear_bindings(faviconPrefixStmt);
+                sqlite3_bind_text(faviconPrefixStmt, 1, rootSlash.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(faviconPrefixStmt, 2, upperBound.UTF8String, -1, SQLITE_TRANSIENT);
+                originMatchedId = keyline_extract_favicon_row(faviconPrefixStmt, iconsById);
+                if (originMatchedId != nil) {
+                    break;
+                }
+            }
+
+            if (originMatchedId != nil) {
+                originCache[origin] = originMatchedId;
+                [matches addObject:@{
+                    @"canonicalUrl": canonicalUrl,
+                    @"origin": origin,
+                    @"iconId": originMatchedId,
+                    @"exact": @NO,
+                }];
+            } else {
+                originCache[origin] = [NSNull null];
+            }
+        }
+
+        sqlite3_finalize(exactStmt);
+        sqlite3_finalize(mappingPrefixStmt);
+        sqlite3_finalize(faviconPrefixStmt);
+        sqlite3_close(db);
+
+        return keyline_serialize_json_out(@{
+            @"icons": iconsById,
+            @"matches": matches,
+        }, out_json, out_error);
+    }
+}
+
 int keyline_chrome_read_cookies_json(
     const char *db_path_utf8,
     int limit,
