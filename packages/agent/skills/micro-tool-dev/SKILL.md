@@ -20,7 +20,7 @@ metadata:
 
 ## 2. 目录边界与数据托管红线
 
-- **源码统一存放**：除非用户明确指定外部仓库路径，所有新建或修改的自定义小工具源码一律放在 `sourcesRootDir/<slug>/` 内（可在该目录内自由 `git init` 和编写测试；打包/导入会自动忽略 `.git`、`__pycache__`、`.pytest_cache`、`.venv`，但禁止 `node_modules`）。**严禁**将自定义小工具源码写进无关业务仓库或 Keyline 本体代码仓。
+- **源码统一存放与独立 Git 仓**：除非用户明确指定外部仓库路径，所有新建或修改的自定义小工具源码一律放在 `sourcesRootDir/<slug>/` 内。**每个小工具各自作为一个独立的 Git 仓库（`<slug>/.git`）由你自行管理**（Keyline 宿主不介入 Git 操作）：新建时在 `<slug>/` 内自行 `git init` 与配置 `.gitignore`（忽略 `.DS_Store`、`__pycache__/`、`.pytest_cache/`、`.venv/`、`*.kltool`），每次自测通过并安装/升级后自行提交版本记录；切勿在父目录 `sourcesRootDir` 建总仓。打包/导入会自动忽略 `.git`、`__pycache__`、`.pytest_cache`、`.venv`，但禁止 `node_modules`。**严禁**将自定义小工具源码写进无关业务仓库或 Keyline 本体代码仓。
 - **数据统一托管**：工具需要持久化配置、历史记录、缓存或 SQLite 时，Node 代码必须使用 `ctx.storage` 或 `ctx.dataDir`，Python/外部脚本子进程必须使用环境变量 `KEYLINE_TOOL_DATA_DIR`（默认工作目录即为该目录）。**严禁**在 `~/Library/Application Support/<自造目录>` 或其他宿主任意路径建库。
 - **运行槽只读**：严禁直接手动修改 `packagesRootDir/<slug>/`（`micro-tools/<slug>`）或 `agent.sqlite`，安装与升级必须通过 Keyline MCP 工具完成。
 

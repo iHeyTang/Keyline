@@ -575,6 +575,7 @@ test("All partners (including non-partnerAdmin) receive global Keyline native to
     const joined = sections.join("\n");
     assert.match(joined, /keyline_get_micro_tool_guide/);
     assert.match(joined, /micro-tool-sources/);
+    assert.match(joined, /独立 Git 仓库/);
     assert.match(joined, /KEYLINE_TOOL_DATA_DIR/);
     assert.match(joined, /keyline_inspect_tool_package/);
     assert.match(joined, /keyline_import_tool_package/);
@@ -625,6 +626,7 @@ test("Unified micro-tool source directory, dev guide, multi-file sandbox testing
     assert.equal(guideRes.targetSourceDir, join(guideRes.sourcesRootDir, "branch-board"));
     assert.equal(guideRes.targetSourceExists, false);
     assert.match(guideRes.guide, /micro-tool-sources\/branch-board/);
+    assert.match(guideRes.guide, /独立的 Git 仓库/);
     assert.match(guideRes.guide, /KEYLINE_TOOL_DATA_DIR/);
 
     // 2. Author a multi-file A2UI + headless package inside the unified source dir, including .git and __pycache__
