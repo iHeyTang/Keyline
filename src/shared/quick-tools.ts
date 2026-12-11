@@ -298,7 +298,7 @@ export function inspectClipboardPreview(preview: ClipboardPreview | null | undef
           copyText: pretty,
           copyLabel: "格式化复制",
           openExtensionId: "keyline.json-viewer",
-          openExtensionLabel: "JSON 查看器",
+          openExtensionLabel: "JSON 工具",
           agentId: "agent:coder",
           agentLabel: "让 @coder 分析",
           agentPrompt: `请帮我解析并检查这段 JSON 数据：\n\n\`\`\`json\n${pretty.slice(0, 10_000)}\n\`\`\``,

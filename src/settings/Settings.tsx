@@ -1,13 +1,11 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { ManagementWindow } from "./ManagementWindow";
-import { MicroToolsManager } from "./MicroToolsManager";
 import { ContextPreferences } from "./Preferences";
 import { ShortcutPreferences } from "./ShortcutPreferences";
 import { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";
 
 const pages = [
-  ["tools", "微工具", MicroToolsManager],
   ["shortcuts", "快捷键", ShortcutPreferences],
   ["context", "随境面板", ContextPreferences],
   ["permissions", "系统权限", SystemPermissionsPreferences],
@@ -16,15 +14,14 @@ const pages = [
 type Page = typeof pages[number][0];
 
 const navigationIcons: Record<Page, string> = {
-  tools: "m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z",
   shortcuts: "M3.5 4h9A1.5 1.5 0 0 1 14 5.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 10.5v-5A1.5 1.5 0 0 1 3.5 4Zm1 3h.1m3.35 0h.1m3.35 0h.1M5.5 9.5h5",
   context: "M6 3H4a1 1 0 0 0-1 1v2m7-3h2a1 1 0 0 1 1 1v2m0 4v2a1 1 0 0 1-1 1h-2m-4 0H4a1 1 0 0 1-1-1v-2m5-4v4M6 8h4",
   permissions: "M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Zm-2.2 5.9 1.5 1.5 3-3.1",
 };
 
 export function Settings() {
-  const [page, setPage] = useState<Page>("tools");
-  const PageContent = pages.find(([id]) => id === page)?.[2] ?? MicroToolsManager;
+  const [page, setPage] = useState<Page>("shortcuts");
+  const PageContent = pages.find(([id]) => id === page)?.[2] ?? ShortcutPreferences;
 
   useEffect(() => {
     let mounted = true;

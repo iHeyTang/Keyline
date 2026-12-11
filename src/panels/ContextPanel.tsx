@@ -11,6 +11,8 @@ import {
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
 import { inspectClipboardPreview } from "../shared/quick-tools";
+import { bytesToBase64, openPinnedToolWindow } from "../shared/tool-launcher";
+import { matchBuiltinContextToolTriggers, type BuiltinContextToolTrigger } from "../shared/tool-triggers";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -244,7 +246,7 @@ export function ContextPanel() {
         if (Array.isArray(agentList)) setAgents(agentList);
         if (Array.isArray(channelList)) setChannels(channelList);
         if (Array.isArray(quickActionList)) setPlaybooks(quickActionList);
-        if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled && t.sourceKind !== "builtin"));
+        if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled));
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
       } catch (failure) {
@@ -319,14 +321,29 @@ export function ContextPanel() {
     return null;
   }, [snapshot?.selectedText]);
 
+  // 0-Token Official Built-in A2UI Triggers (content-aware: JSON / URL / QR screenshot / Diff)
+  const builtinToolTriggers = useMemo(() => {
+    if (!snapshot) return [];
+    const enabledBuiltinIds = new Set(
+      microTools.filter((t) => t.enabled && t.sourceKind === "builtin").map((t) => t.id),
+    );
+    return matchBuiltinContextToolTriggers({
+      selectedText: snapshot.selectedText,
+      hasImage: Boolean(snapshot.selectedImage),
+      enabledBuiltinIds,
+    });
+  }, [microTools, snapshot]);
+
   // 0-Token Vibe Micro-Tools compatible with highlighted text or selected files
   const matchedMicroTools = useMemo(() => {
     if (!snapshot || microTools.length === 0) return [];
+    const customTools = microTools.filter((t) => t.sourceKind !== "builtin");
+    if (customTools.length === 0) return [];
     const hasText = Boolean(snapshot.selectedText?.trim());
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
     if (!hasText && !hasFiles) return [];
     const textLower = (snapshot.selectedText ?? "").toLowerCase();
-    return microTools.filter((tool) => {
+    return customTools.filter((tool) => {
       if (tool.contextRules?.enabled === false) return false;
       if (tool.contextRules?.resources?.length) {
         if (!tool.contextRules.resources.some((r) => detected.resources.includes(r))) return false;
@@ -425,7 +442,7 @@ export function ContextPanel() {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, matches.length, inlineActions.length, matchedMicroTools.length, instantSuggestion?.title, loading, inlineRun?.status, inlineRun?.output.length]);
+  }, [snapshot, busy, matches.length, inlineActions.length, builtinToolTriggers.length, matchedMicroTools.length, instantSuggestion?.title, loading, inlineRun?.status, inlineRun?.output.length]);
 
   function setPassiveHoverTarget(next: HTMLElement | null) {
     if (passiveHoverEl.current === next) return;
@@ -507,6 +524,36 @@ export function ContextPanel() {
         setBusy(false);
       }
     });
+  }
+
+  async function runBuiltinContextTrigger(trigger: BuiltinContextToolTrigger) {
+    if (!snapshot) return;
+    setError("");
+    try {
+      if (trigger.kind === "qr_decode") {
+        const img = snapshot.selectedImage;
+        if (!img) return;
+        const raw = await invoke<ArrayBuffer>("context_image", { id: img.id });
+        const bytes = new Uint8Array(raw).slice(0, 12 * 1024 * 1024);
+        await openPinnedToolWindow({
+          toolId: "keyline.qr-code",
+          initialInput: {
+            mode: "decode",
+            imageBase64: bytesToBase64(bytes),
+            imageMime: img.type || "image/png",
+            imageName: img.name || "随境截图.png",
+          },
+        });
+      } else {
+        await openPinnedToolWindow({
+          toolId: trigger.toolId,
+          initialInput: trigger.initialInput,
+        });
+      }
+      dismiss();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
   }
 
   async function runContextMicroTool(tool: ToolRegistryRecord) {
@@ -1103,7 +1150,7 @@ export function ContextPanel() {
             )}
           </header>
 
-          {(instantSuggestion || matchedMicroTools.length > 0) && (
+          {(instantSuggestion || builtinToolTriggers.length > 0 || matchedMicroTools.length > 0) && (
             <div ref={instantStrip} style={{ padding: "4px 10px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
               {instantSuggestion && (
                 <div
@@ -1156,8 +1203,24 @@ export function ContextPanel() {
                   </button>
                 </div>
               )}
-              {matchedMicroTools.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="toolbar" aria-label="本地微工具">
+              {(builtinToolTriggers.length > 0 || matchedMicroTools.length > 0) && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="toolbar" aria-label="0 Token 本地微工具">
+                  {builtinToolTriggers.map((trigger) => (
+                    <button
+                      key={trigger.id}
+                      type="button"
+                      className="context-quick-tile"
+                      style={{ flex: "0 1 auto", padding: "5px 9px", fontSize: 12 }}
+                      data-quick-id={trigger.id}
+                      data-hovered={hoveredQuickId === trigger.id ? "true" : undefined}
+                      disabled={busy}
+                      title={trigger.title}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { void runBuiltinContextTrigger(trigger); }}
+                    >
+                      ✦ {trigger.label}
+                    </button>
+                  ))}
                   {matchedMicroTools.map((tool) => {
                     const qid = `microtool:${tool.id}`;
                     return (

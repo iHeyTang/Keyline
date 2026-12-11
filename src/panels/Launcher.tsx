@@ -130,7 +130,7 @@ interface QuickChipSpec {
   id: string;
   label: string;
   actionId: string;
-  kind: "peek" | "save_note";
+  kind: "peek" | "save_note" | "tool_qr_decode";
 }
 
 type DrawerKind = "partners" | "playbooks" | "tools";
@@ -656,24 +656,40 @@ export function Launcher() {
 
   const toolsStripOpen = !pickerOpen && !playbooksDrawerOpen && toolMatches.length > 0;
 
-  // 0-Token Instant Local Layer: instant math / timestamp / color / JSON on typed input OR clipboard preview when empty
-  const instantLocalResult = useMemo<{ source: "typed" | "clipboard"; item: ClipboardQuickSuggestion } | null>(() => {
+  const enabledBuiltinIds = useMemo(() => new Set(
+    (overview?.tools ?? [])
+      .filter((t) => t.enabled && t.sourceKind === "builtin")
+      .map((t) => t.id),
+  ), [overview?.tools]);
+
+  // 0-Token Instant Local Layer: instant math / timestamp / color / JSON / URL on typed input OR clipboard preview when empty
+  const instantLocalResult = useMemo<{ source: "typed" | "clipboard"; rawText: string; item: ClipboardQuickSuggestion } | null>(() => {
     if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || attachments.length > 0) {
       return null;
     }
+    const matchesInstant = (hit: ClipboardQuickSuggestion | null): hit is ClipboardQuickSuggestion => {
+      if (!hit) return false;
+      if ((hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
+        return true;
+      }
+      if (hit.kind === "url" && enabledBuiltinIds.has("keyline.qr-code")) {
+        return true;
+      }
+      return false;
+    };
     const clean = text.trim();
     if (clean) {
       if (clean.startsWith("@") || clean.startsWith("/")) return null;
       const hit = inspectClipboardPreview({ sequence: 0, kind: "text", text: clean });
-      if (hit && (hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
-        return { source: "typed", item: hit };
+      if (matchesInstant(hit)) {
+        return { source: "typed", rawText: clean, item: hit };
       }
       return null;
     }
     if (clipboardPreview && clipboardPreview.sequence !== dismissedClipboardSeq) {
       const hit = inspectClipboardPreview(clipboardPreview);
-      if (hit && (hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
-        return { source: "clipboard", item: hit };
+      if (matchesInstant(hit)) {
+        return { source: "clipboard", rawText: clipboardPreview.text ?? "", item: hit };
       }
     }
     return null;
@@ -681,6 +697,7 @@ export function Launcher() {
     attachments.length,
     clipboardPreview,
     dismissedClipboardSeq,
+    enabledBuiltinIds,
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
@@ -707,6 +724,9 @@ export function Launcher() {
     const hasOnlyImages = attachments.every((a) => a.isImage);
     if (hasOnlyImages) {
       return [
+        ...(enabledBuiltinIds.has("keyline.qr-code")
+          ? [{ id: "qr-decode", label: "识别二维码", actionId: "qr_decode", kind: "tool_qr_decode" as const }]
+          : []),
         { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
         { id: "translate-img", label: "翻译图文", actionId: "translate_image", kind: "peek" },
         { id: "explain-img", label: "解释界面", actionId: "explain_image", kind: "peek" },
@@ -718,7 +738,7 @@ export function Launcher() {
       { id: "explain-file", label: "解释问题", actionId: "explain_error", kind: "peek" },
       { id: "save-note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
     ];
-  }, [attachments, pendingPlaybookVars, quickPeek]);
+  }, [attachments, enabledBuiltinIds, pendingPlaybookVars, quickPeek]);
 
   useEffect(() => {
     setMentionIdx(0);
@@ -939,6 +959,30 @@ export function Launcher() {
     void invoke("dismiss_launcher").catch(() => {});
   }, [abortQuickPeekStream]);
 
+  const handleOpenInstantTool = useCallback(async () => {
+    if (!instantLocalResult) return;
+    const { item, rawText } = instantLocalResult;
+    try {
+      if (item.kind === "json" && enabledBuiltinIds.has("keyline.json-viewer")) {
+        await openPinnedToolWindow({
+          toolId: "keyline.json-viewer",
+          initialInput: { text: rawText || item.copyText || "" },
+        });
+        setText("");
+        dismiss();
+      } else if (item.kind === "url" && enabledBuiltinIds.has("keyline.qr-code")) {
+        await openPinnedToolWindow({
+          toolId: "keyline.qr-code",
+          initialInput: { mode: "generate", text: rawText.trim() },
+        });
+        setText("");
+        dismiss();
+      }
+    } catch {
+      setFeedback({ tone: "error", text: "无法打开微工具窗口。" });
+    }
+  }, [dismiss, enabledBuiltinIds, instantLocalResult]);
+
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
       if (toolSupportsA2UIPanel(tool)) {
@@ -1122,6 +1166,27 @@ export function Launcher() {
 
   const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
     if (busy || attachments.length === 0) return;
+    if (chip.kind === "tool_qr_decode") {
+      const firstImg = attachments.find((a) => a.isImage);
+      if (!firstImg) return;
+      try {
+        await openPinnedToolWindow({
+          toolId: "keyline.qr-code",
+          initialInput: {
+            mode: "decode",
+            imageBase64: firstImg.base64,
+            imageMime: firstImg.mime || "image/png",
+            imageName: firstImg.name || "截图.png",
+          },
+        });
+        setText("");
+        setAttachments([]);
+        dismiss();
+      } catch {
+        setFeedback({ tone: "error", text: "无法打开二维码识别窗口。" });
+      }
+      return;
+    }
     if (chip.kind === "save_note") {
       const firstImg = attachments.find((a) => a.isImage);
       const fileSummary = attachments
@@ -1776,14 +1841,27 @@ export function Launcher() {
             </span>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="dispatch-zero-chip"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { void handleCopyInstantResult(); }}
-            >
-              {instantCopied ? "✓ 已复制" : (instantLocalResult.item.copyLabel || "复制结果")}
-            </button>
+            {((instantLocalResult.item.kind === "json" && enabledBuiltinIds.has("keyline.json-viewer"))
+              || (instantLocalResult.item.kind === "url" && enabledBuiltinIds.has("keyline.qr-code"))) && (
+              <button
+                type="button"
+                className="dispatch-zero-chip"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void handleOpenInstantTool(); }}
+              >
+                {instantLocalResult.item.kind === "json" ? "JSON 工具 ↗" : "生成二维码 ↗"}
+              </button>
+            )}
+            {instantLocalResult.item.copyText && (
+              <button
+                type="button"
+                className="dispatch-zero-chip"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void handleCopyInstantResult(); }}
+              >
+                {instantCopied ? "✓ 已复制" : (instantLocalResult.item.copyLabel || "复制结果")}
+              </button>
+            )}
             {instantLocalResult.source === "clipboard" && clipboardPreview && (
               <button
                 type="button"

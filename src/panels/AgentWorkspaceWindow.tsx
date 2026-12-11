@@ -89,6 +89,7 @@ import {
   type WorkspaceSidebarTab,
 } from "./WorkspaceSidebar";
 import { InboxView } from "./InboxView";
+import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -115,7 +116,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "inbox" | "tasks" | "settings";
+export type DeskSection = "chat" | "inbox" | "tasks" | "tools" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -225,7 +226,7 @@ function deriveTaskTitleFromText(raw: string): string {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "tools" || raw === "settings") {
     return raw;
   }
   if (raw === "team") return "chat";
@@ -375,6 +376,15 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <path d="M6.8 10.1 9 12.3l4.4-4.6" />
         </svg>
       );
+    case "tools":
+      return (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="5.8" height="5.8" rx="1.4" />
+          <rect x="11.2" y="3" width="5.8" height="5.8" rx="1.4" />
+          <rect x="3" y="11.2" width="5.8" height="5.8" rx="1.4" />
+          <path d="M14.1 11.4v5.2M11.5 14h5.2" />
+        </svg>
+      );
   }
 }
 
@@ -385,6 +395,7 @@ export function AgentWorkspaceWindow({
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
+  const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
   const convSearchRef = useRef<HTMLInputElement | null>(null);
@@ -912,7 +923,7 @@ export function AgentWorkspaceWindow({
   const needsFirstAgent = Boolean(bundle && !needsFirstOrg && activeOrg && activeAgents.length === 0);
   const showOrgOnboarding = Boolean(bundle && (needsFirstOrg || creatingOrg) && section !== "settings");
   const showFirstAgentOnboarding = Boolean(
-    bundle && !showOrgOnboarding && needsFirstAgent && section !== "settings",
+    bundle && !showOrgOnboarding && needsFirstAgent && section !== "settings" && section !== "tools",
   );
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
@@ -2577,6 +2588,9 @@ export function AgentWorkspaceWindow({
       } else if (key === "3") {
         event.preventDefault();
         setSection("chat");
+      } else if (key === "4") {
+        event.preventDefault();
+        setSection("tools");
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -2678,6 +2692,21 @@ export function AgentWorkspaceWindow({
           >
             <NavIcon kind="chat" />
             <span className="pp-nav-label">伙伴</span>
+          </button>
+
+          <button
+            type="button"
+            className="pp-nav-item"
+            title={`工具 (${macShortcut}4)`}
+            aria-current={section === "tools" ? "page" : undefined}
+            onClick={() => {
+              setXrayMatterId(null);
+              setPartnerConfigMode(null);
+              setSection("tools");
+            }}
+          >
+            <NavIcon kind="tools" />
+            <span className="pp-nav-label">工具</span>
           </button>
         </nav>
 
@@ -2885,9 +2914,17 @@ export function AgentWorkspaceWindow({
           <SettingsView
             page={settingsPage}
             onChangePage={setSettingsPage}
-            onToolsChanged={() => { void loadBundle(); }}
             backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加智能体" : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
+          />
+        )}
+
+        {section === "tools" && !showOrgOnboarding && (
+          <ToolsWorkspaceView
+            tools={bundle?.tools}
+            launchRequest={toolsLaunchRequest}
+            onToolsChanged={() => { void loadBundle(); }}
+            onOpenLink={openExternalLink}
           />
         )}
 
@@ -4885,7 +4922,13 @@ export function AgentWorkspaceWindow({
           setXrayMatterId(null);
           setSection("tasks");
         }}
-        onRunTool={(tool) => setActiveMicroToolId(tool.id)}
+        onRunTool={(tool) => {
+          if (section === "tools") {
+            setToolsLaunchRequest({ toolId: tool.id, nonce: Date.now() });
+          } else {
+            setActiveMicroToolId(tool.id);
+          }
+        }}
         onSelectMessage={(hit) => {
           setSection("chat");
           setPartnerConfigMode(null);

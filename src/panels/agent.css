@@ -231,6 +231,57 @@
 }
 .agent-markdown pre { margin-bottom: 10px; }
 .agent-markdown pre code { font: inherit; }
+.agent-code-block {
+  position: relative;
+  margin-bottom: 10px;
+}
+.agent-code-block > pre {
+  margin-bottom: 0;
+}
+.agent-code-actions {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.agent-code-block:hover .agent-code-actions,
+.agent-code-block:focus-within .agent-code-actions,
+.agent-code-block[data-has-tool="true"] .agent-code-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.agent-code-action-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--glass-separator, rgba(128, 128, 128, 0.22));
+  background: color-mix(in srgb, var(--keyline-bg-canvas, #ffffff) 90%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--keyline-fg-secondary, #52525b);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+.agent-code-action-btn:hover {
+  color: var(--keyline-fg, #18181b);
+  border-color: var(--keyline-border, rgba(128, 128, 128, 0.36));
+}
+.agent-code-action-btn.is-tool {
+  color: var(--keyline-accent, #5e6ad2);
+  border-color: color-mix(in srgb, var(--keyline-accent, #5e6ad2) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #5e6ad2) 8%, var(--keyline-bg-canvas, #ffffff));
+}
+.agent-code-action-btn.is-tool:hover {
+  background: color-mix(in srgb, var(--keyline-accent, #5e6ad2) 14%, var(--keyline-bg-canvas, #ffffff));
+}
 .agent-markdown-table {
   overflow-x: auto;
   max-width: 100%;
