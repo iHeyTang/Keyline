@@ -214,6 +214,11 @@
   min-width: 0;
   max-width: 100%;
 }
+.settings-row-label-wrap > .settings-row-label,
+.pp-set-label-wrap > .pp-set-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .settings-info-tip {
   --keyline-tooltip-z-index: 40;
   --keyline-tooltip-max-width: 280px;

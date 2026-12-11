@@ -9110,6 +9110,9 @@ button.pp-list-row[aria-selected="true"],
   font-weight: 450;
   color: var(--keyline-text-primary);
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pp-set-desc {
