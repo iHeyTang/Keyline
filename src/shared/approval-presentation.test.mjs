@@ -4,6 +4,8 @@ import {
   countPendingChatApprovalsByChannel,
   extractApprovalDetailSummary,
   formatApprovalTabLabel,
+  formatInboxItemCompactLabel,
+  groupPendingInboxItems,
   resolveApprovalOptions,
   resolveInboxItemSource,
   selectChannelPendingApprovals,
@@ -132,3 +134,129 @@ test("resolveInboxItemSource accurately resolves task, partner chat, external ch
   assert.equal(topicSource.fullLabel, "独立对话 · 审批交互梳理");
   assert.deepEqual(topicSource.target, { type: "channel", channelId: "channel:topic:abc", agentId: "agent:chief", documentId: "doc-1" });
 });
+
+test("groupPendingInboxItems collapses same-channel and same-task pending items and keeps stable ordering", () => {
+  const agentsById = new Map([
+    ["agent:chief", { id: "agent:chief", name: "幕僚长" }],
+  ]);
+  const channelsById = new Map([
+    ["channel:direct:chief", { id: "channel:direct:chief", kind: "direct", title: "幕僚长", primaryAgentId: "agent:chief" }],
+    ["ext:feishu:group1", { id: "ext:feishu:group1", kind: "direct", title: "[飞书] 产品群", primaryAgentId: "agent:chief" }],
+  ]);
+  const externalChannelLinksById = new Map([
+    ["ext:feishu:group1", { channelId: "ext:feishu:group1", platform: "feishu", sourceKind: "group", externalTitle: "产品群" }],
+  ]);
+  const mattersById = new Map([
+    ["matter-1", { task: { id: "matter-1", title: "发布前巡检" }, ownerAgentId: "agent:chief" }],
+  ]);
+  const ctx = { channelsById, externalChannelLinksById, mattersById, agentsById };
+
+  const items = [
+    {
+      id: "inbox:decision:ap-2",
+      kind: "decision",
+      title: '允许 Codex 执行命令：/bin/zsh -lc "swift -e print(1)"',
+      summary: "Codex 请求执行",
+      status: "pending",
+      channelId: "channel:direct:chief",
+      agentId: "agent:chief",
+      approval: makeApproval({
+        id: "ap-2",
+        channelId: "channel:direct:chief",
+        createdAt: 2000,
+        detail: { command: '/bin/zsh -lc "swift -e print(1)"' },
+      }),
+      createdAt: 2000,
+      updatedAt: 2000,
+    },
+    {
+      id: "inbox:decision:ap-1",
+      kind: "decision",
+      title: '允许 Codex 执行命令：/bin/zsh -lc "date +%F"',
+      summary: "Codex 请求执行",
+      status: "pending",
+      channelId: "channel:direct:chief",
+      agentId: "agent:chief",
+      approval: makeApproval({
+        id: "ap-1",
+        channelId: "channel:direct:chief",
+        createdAt: 1000,
+        detail: { command: '/bin/zsh -lc "date +%F"' },
+      }),
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    {
+      id: "inbox:plan:doc-1:v1",
+      kind: "plan_review",
+      title: "审阅计划：发布前巡检方案",
+      summary: "请审阅计划",
+      status: "pending",
+      channelId: "channel:direct:chief",
+      rootTaskId: "matter-1",
+      agentId: "agent:chief",
+      document: { id: "doc-1", title: "发布前巡检方案" },
+      createdAt: 1500,
+      updatedAt: 1500,
+    },
+    {
+      id: "inbox:decision:ap-task",
+      kind: "decision",
+      title: "允许写入外部配置",
+      summary: "需要写入配置",
+      status: "pending",
+      channelId: "channel:direct:chief",
+      rootTaskId: "matter-1",
+      agentId: "agent:chief",
+      approval: makeApproval({
+        id: "ap-task",
+        channelId: "channel:direct:chief",
+        rootTaskId: "matter-1",
+        actionKind: "outside_cwd_write",
+        createdAt: 1200,
+        detail: { paths: ["/etc/foo.conf"] },
+      }),
+      createdAt: 1200,
+      updatedAt: 1200,
+    },
+    {
+      id: "inbox:decision:ap-ext",
+      kind: "decision",
+      title: "外部发送确认",
+      summary: "即将发送到飞书群",
+      status: "pending",
+      channelId: "ext:feishu:group1",
+      agentId: "agent:chief",
+      approval: makeApproval({
+        id: "ap-ext",
+        channelId: "ext:feishu:group1",
+        actionKind: "external_send",
+        createdAt: 900,
+        detail: { endpointId: "ep-1", externalChatId: "oc_1", text: "收到" },
+      }),
+      createdAt: 900,
+      updatedAt: 900,
+    },
+  ];
+
+  const groups = groupPendingInboxItems(items, ctx);
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.map((g) => g.id), [
+    "channel:channel:direct:chief",
+    "task:matter-1",
+    "channel:ext:feishu:group1",
+  ]);
+
+  const chiefGroup = groups[0];
+  assert.equal(chiefGroup.decisionCount, 2);
+  assert.deepEqual(chiefGroup.items.map((i) => i.id), ["inbox:decision:ap-1", "inbox:decision:ap-2"]);
+  assert.match(formatInboxItemCompactLabel(chiefGroup.items[0]), /^命令 · date/);
+
+  const taskGroup = groups[1];
+  assert.equal(taskGroup.decisionCount, 1);
+  assert.equal(taskGroup.planReviewCount, 1);
+  assert.deepEqual(taskGroup.items.map((i) => i.kind), ["decision", "plan_review"]);
+  assert.equal(taskGroup.source.kind, "task");
+  assert.equal(taskGroup.source.target.approvalId, "ap-task");
+});
+

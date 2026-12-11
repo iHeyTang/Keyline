@@ -7,7 +7,10 @@ import type {
 import { extractReadableSummary, stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
+  formatInboxItemCompactLabel,
+  groupPendingInboxItems,
   resolveInboxItemSource,
+  type InboxPendingGroup,
   type InboxSourceKind,
   type InboxSourceMeta,
 } from "../shared/approval-presentation";
@@ -131,6 +134,7 @@ export function InboxView({
   const [searchQuery, setSearchQuery] = useState("");
   const [allItems, setAllItems] = useState<InboxItem[]>(pendingItems);
   const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedGroupId, setSelectedGroupId] = useState<string>("");
   const [dismissing, setDismissing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
@@ -222,13 +226,39 @@ export function InboxView({
     });
   }, [tabItems, searchQuery, agentsById, resolveSource]);
 
-  const selected = useMemo(
-    () => filteredItems.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null,
-    [filteredItems, selectedId],
+  const pendingGroups = useMemo<InboxPendingGroup[]>(() => {
+    if (filter !== "pending") return [];
+    return groupPendingInboxItems(filteredItems, {
+      channelsById,
+      externalChannelLinksById,
+      mattersById,
+      agentsById,
+    });
+  }, [filter, filteredItems, channelsById, externalChannelLinksById, mattersById, agentsById]);
+
+  const selectedGroup = useMemo<InboxPendingGroup | null>(
+    () => (filter === "pending"
+      ? (pendingGroups.find((g) => g.id === selectedGroupId) ?? pendingGroups[0] ?? null)
+      : null),
+    [filter, pendingGroups, selectedGroupId],
   );
+
+  const selected = useMemo<InboxItem | null>(() => {
+    if (filter === "pending") {
+      return selectedGroup?.items[0] ?? null;
+    }
+    return filteredItems.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null;
+  }, [filter, filteredItems, selectedGroup, selectedId]);
+
+  const isMultiItemPendingGroup = Boolean(
+    filter === "pending" && selectedGroup && selectedGroup.items.length > 1,
+  );
+
   const selectedSource = useMemo(
-    () => (selected ? resolveSource(selected) : null),
-    [selected, resolveSource],
+    () => (filter === "pending"
+      ? (selectedGroup?.source ?? null)
+      : (selected ? resolveSource(selected) : null)),
+    [filter, selected, selectedGroup, resolveSource],
   );
 
   const unreadDeliveries = useMemo(
@@ -237,11 +267,15 @@ export function InboxView({
   );
 
   // If a completed matter has subtask artifacts not present directly on the root task result, load them via matter_xray.
-  const selectedMatterId = selected?.kind === "matter_completed" ? selected.matter?.task.id : undefined;
-  const selectedMatterArtifactCount = selected?.kind === "matter_completed" ? (selected.matter?.artifactCount ?? 0) : 0;
-  const selectedDirectArtifacts = selected?.kind === "matter_completed"
-    ? (selected.matter?.task.result?.artifacts ?? [])
-    : [];
+  const activeDeliveryItem = useMemo(() => {
+    if (isMultiItemPendingGroup && selectedGroup) {
+      return selectedGroup.items.find((i) => i.kind === "matter_completed") ?? null;
+    }
+    return selected?.kind === "matter_completed" ? selected : null;
+  }, [isMultiItemPendingGroup, selected, selectedGroup]);
+  const selectedMatterId = activeDeliveryItem?.matter?.task.id;
+  const selectedMatterArtifactCount = activeDeliveryItem?.matter?.artifactCount ?? 0;
+  const selectedDirectArtifacts = activeDeliveryItem?.matter?.task.result?.artifacts ?? [];
 
   useEffect(() => {
     if (!selectedMatterId) return;
@@ -455,13 +489,134 @@ export function InboxView({
             <div className="pp-inbox-rail-summary">{pendingBreakdown}</div>
           ) : undefined}
         >
-          {filteredItems.length === 0 ? (
+          {filter === "pending" ? (
+            pendingGroups.length === 0 ? (
+              <div className="pp-inbox-rail-empty">
+                {searchQuery.trim() ? "未找到匹配的事项" : "暂无待处理事项"}
+              </div>
+            ) : (
+              <div className="pp-inbox-rail-list">
+                {pendingGroups.map((group) => {
+                  const isSelected = selectedGroup?.id === group.id;
+                  const meta = KIND_META[group.primaryKind];
+                  const agent = group.agentId ? agentsById.get(group.agentId) : undefined;
+                  const source = group.source;
+                  const isMulti = group.items.length > 1;
+
+                  if (!isMulti) {
+                    const item = group.items[0]!;
+                    const sourceShortLabel = source.kind === "partner_chat" && agent && source.name === agent.name
+                      ? source.typeLabel
+                      : source.fullLabel;
+                    const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
+                    const cleanSummary = extractReadableSummary(item.summary, 96);
+                    return (
+                      <button
+                        key={group.id}
+                        type="button"
+                        className="pp-inbox-row"
+                        aria-current={isSelected ? "true" : undefined}
+                        onClick={() => setSelectedGroupId(group.id)}
+                      >
+                        <div className="pp-inbox-row-head">
+                          <span className="pp-inbox-row-status" data-tone={meta.tone}>
+                            <span className="pp-dot" data-state={meta.tone} />
+                            <span>{meta.pendingLabel}</span>
+                          </span>
+                          <span className="pp-inbox-row-time">{formatRelativeDay(group.latestUpdatedAt)}</span>
+                        </div>
+                        <div className="pp-inbox-row-title">{cleanTitle}</div>
+                        {cleanSummary && (
+                          <div className="pp-inbox-row-excerpt">{cleanSummary}</div>
+                        )}
+                        <div className="pp-inbox-row-foot">
+                          {agent && (
+                            <span className="pp-inbox-row-agent">
+                              <PartnerAvatar agent={agent} size="xs" fallbackLabel={agent.name.slice(0, 1)} />
+                              <span>{agent.name}</span>
+                            </span>
+                          )}
+                          <span
+                            className="pp-inbox-row-source"
+                            data-kind={source.kind}
+                            title={`来源：${source.fullLabel}`}
+                          >
+                            <InboxSourceIcon kind={source.kind} />
+                            <span>{sourceShortLabel}</span>
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  }
+
+                  const groupBadgeText = group.decisionCount === group.items.length
+                    ? "待拍板"
+                    : group.planReviewCount === group.items.length
+                      ? "待审方案"
+                      : group.deliveryCount === group.items.length
+                        ? "待验收"
+                        : "待处理";
+                  const rowTitle = source.name || agent?.name || source.fullLabel;
+                  const sourceTypeTag = source.typeLabel;
+                  const visiblePreviews = group.items.slice(0, 2);
+                  const hiddenCount = group.items.length - visiblePreviews.length;
+
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      className="pp-inbox-row pp-inbox-row-group"
+                      aria-current={isSelected ? "true" : undefined}
+                      onClick={() => setSelectedGroupId(group.id)}
+                    >
+                      <div className="pp-inbox-row-head">
+                        <span className="pp-inbox-row-status" data-tone={meta.tone}>
+                          <span className="pp-dot" data-state={meta.tone} />
+                          <span>{groupBadgeText}</span>
+                          <span className="pp-inbox-row-count" data-tone={meta.tone}>
+                            {group.items.length}
+                          </span>
+                        </span>
+                        <span className="pp-inbox-row-time">{formatRelativeDay(group.latestUpdatedAt)}</span>
+                      </div>
+                      <div className="pp-inbox-row-title">{rowTitle}</div>
+                      <div className="pp-inbox-group-previews">
+                        {visiblePreviews.map((item, idx) => (
+                          <div key={item.id} className="pp-inbox-group-preview-line">
+                            <span className="pp-inbox-group-preview-idx">{idx + 1}.</span>
+                            <span>{formatInboxItemCompactLabel(item)}</span>
+                          </div>
+                        ))}
+                        {hiddenCount > 0 && (
+                          <div className="pp-inbox-group-preview-more">另有 {hiddenCount} 项待处理</div>
+                        )}
+                      </div>
+                      <div className="pp-inbox-row-foot">
+                        {agent && (
+                          <span className="pp-inbox-row-agent">
+                            <PartnerAvatar agent={agent} size="xs" fallbackLabel={agent.name.slice(0, 1)} />
+                            <span>{agent.name}</span>
+                          </span>
+                        )}
+                        <span
+                          className="pp-inbox-row-source"
+                          data-kind={source.kind}
+                          title={`来源：${source.fullLabel}`}
+                        >
+                          <InboxSourceIcon kind={source.kind} />
+                          <span>{sourceTypeTag}</span>
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : filteredItems.length === 0 ? (
             <div className="pp-inbox-rail-empty">
               {searchQuery.trim()
                 ? "未找到匹配的事项"
-                : filter === "history"
-                  ? "暂无已处理记录"
-                  : "暂无待处理事项"}
+                : "暂无已处理记录"}
             </div>
           ) : (
             <div className="pp-inbox-rail-list">
@@ -546,7 +701,207 @@ export function InboxView({
                 </p>
               </div>
             </div>
-          ) : selected.kind === "plan_review" && selected.document ? (() => {
+          ) : isMultiItemPendingGroup && selectedGroup ? (() => {
+            const groupAgent = selectedGroup.agentId ? agentsById.get(selectedGroup.agentId) : undefined;
+            const groupSource = selectedGroup.source;
+            const leadItem = selectedGroup.items[0]!;
+            const decisionItems = selectedGroup.items.filter((i) => i.kind === "decision" && i.approval);
+            const planItems = selectedGroup.items.filter((i) => i.kind === "plan_review" && i.document);
+            const deliveryItems = selectedGroup.items.filter((i) => i.kind === "matter_completed" && i.matter);
+
+            return (
+              <div className="pp-inbox-scroll">
+                <div className="pp-inbox-article pp-inbox-group-article">
+                  <header className="pp-inbox-doc-header">
+                    <div className="pp-inbox-doc-eyebrow">
+                      {selectedGroup.decisionCount > 0 && (
+                        <span className="pp-inbox-kind-pill" data-tone="warn">
+                          {selectedGroup.decisionCount} 项待拍板
+                        </span>
+                      )}
+                      {selectedGroup.planReviewCount > 0 && (
+                        <span className="pp-inbox-kind-pill" data-tone="busy">
+                          {selectedGroup.planReviewCount} 份待审方案
+                        </span>
+                      )}
+                      {selectedGroup.deliveryCount > 0 && (
+                        <span className="pp-inbox-kind-pill" data-tone="ready">
+                          {selectedGroup.deliveryCount} 项待验收
+                        </span>
+                      )}
+                      <span className="pp-inbox-source-chip" data-kind={groupSource.kind} title={`来源：${groupSource.fullLabel}`}>
+                        <InboxSourceIcon kind={groupSource.kind} />
+                        <span>来源：{groupSource.fullLabel}</span>
+                      </span>
+                      {groupSource.target && (
+                        <div className="pp-inbox-eyebrow-actions">
+                          <Button
+                            type="button"
+                            variant="glass"
+                            size="small"
+                            onClick={() => handleJumpToSource(leadItem, groupSource)}
+                          >
+                            {groupSource.actionLabel} →
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pp-inbox-group-title-row">
+                      {groupAgent && (
+                        <PartnerAvatar agent={groupAgent} size="sm" fallbackLabel={groupAgent.name.slice(0, 1)} />
+                      )}
+                      <div className="pp-inbox-group-title-copy">
+                        <h2 className="pp-inbox-doc-title pp-inbox-group-title">{groupSource.name}</h2>
+                        <div className="pp-inbox-group-sub">
+                          同一会话共有 {selectedGroup.items.length} 项待处理，可在此逐条处理或前往原地查看上下文
+                        </div>
+                      </div>
+                    </div>
+                  </header>
+
+                  {decisionItems.length > 0 && (
+                    <div className="pp-inbox-group-stack" role="list" aria-label="同会话待拍板审批">
+                      {decisionItems.map((item, idx) => {
+                        const ap = item.approval!;
+                        const apAgent = agentsById.get(ap.agentId);
+                        const itemSource = resolveSource(item);
+                        return (
+                          <div key={item.id} className="pp-inbox-group-card-wrap" role="listitem">
+                            <div className="pp-inbox-group-card-index-row">
+                              <span className="pp-inbox-group-ordinal pp-mono">#{idx + 1}</span>
+                              <span className="pp-inbox-group-card-stamp">{formatClockStamp(ap.createdAt)}</span>
+                              {itemSource.target && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link pp-inbox-group-card-locate"
+                                  onClick={() => handleJumpToSource(item, itemSource)}
+                                >
+                                  原地定位此条 →
+                                </button>
+                              )}
+                            </div>
+                            <DecisionCard
+                              approval={ap}
+                              agent={apAgent}
+                              onResolve={(id, status, chosenOptionId, note) => onResolveApproval(id, status, chosenOptionId, note)}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {planItems.length > 0 && (
+                    <div className="pp-inbox-group-stack" aria-label="同会话待审方案">
+                      {planItems.map((item) => {
+                        const doc = item.document!;
+                        const itemSource = resolveSource(item);
+                        return (
+                          <div key={item.id} className="pp-inbox-group-plan-card">
+                            <div className="pp-inbox-group-plan-head">
+                              <span className="pp-inbox-kind-pill" data-tone="busy">待审方案</span>
+                              <span className="pp-inbox-group-plan-title">{doc.title}</span>
+                              {itemSource.target && (
+                                <button
+                                  type="button"
+                                  className="pp-text-link pp-inbox-group-card-locate"
+                                  onClick={() => handleJumpToSource(item, itemSource)}
+                                >
+                                  原地查看方案 →
+                                </button>
+                              )}
+                            </div>
+                            <DocumentSidebar
+                              documents={[doc]}
+                              activeDocId={doc.id}
+                              agentsById={agentsById}
+                              defaultChannelId={item.channelId}
+                              defaultRootTaskId={item.rootTaskId}
+                              embedded
+                              onSelectDoc={() => {}}
+                              onDocumentChanged={async (_doc: MatterDocument) => {
+                                await onRefresh();
+                              }}
+                              onOpenLink={onOpenLink}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {deliveryItems.length > 0 && (
+                    <div className="pp-inbox-group-stack" aria-label="同会话待验收交付">
+                      {deliveryItems.map((item) => {
+                        const matter = item.matter!;
+                        const owner = agentsById.get(matter.ownerAgentId);
+                        const ownerName = owner?.name ?? "伙伴";
+                        const rawReport = matter.task.result?.text?.trim()
+                          ? stripAgentDirectives(matter.task.result.text)
+                          : "";
+                        const reportMarkdown = rawReport || extractReadableSummary(matter.bossSummary, 400) || "伙伴已完成该任务。";
+                        const deliveryArtifacts = matter.task.id === selectedMatterId
+                          ? selectedArtifacts
+                          : (matter.task.result?.artifacts ?? []);
+                        return (
+                          <article key={item.id} className="pp-inbox-group-delivery-card">
+                            <div className="pp-inbox-group-plan-head">
+                              <span className="pp-inbox-kind-pill" data-tone="ready">待验收</span>
+                              <span className="pp-inbox-group-plan-title">{matter.task.title}</span>
+                              <span className="pp-inbox-group-card-stamp">由 {ownerName} 交付</span>
+                            </div>
+                            <div className="pp-inbox-doc-body">
+                              <AgentMarkdown text={reportMarkdown} incomplete={false} onOpenLink={onOpenLink} />
+                            </div>
+                            {deliveryArtifacts.length > 0 && (
+                              <div className="agent-artifacts">
+                                {deliveryArtifacts.map((art) => (
+                                  <AgentArtifactCard
+                                    key={art.id}
+                                    artifact={art}
+                                    inlineMedia
+                                    onOpenPreview={setPreviewArtifact}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                            <WorkspaceDiffPanel taskId={matter.task.id} compact />
+                            <div className="pp-inbox-action-btns" style={{ justifyContent: "flex-end" }}>
+                              {reportMarkdown.trim() && (
+                                <Button
+                                  variant="glass"
+                                  size="small"
+                                  onClick={() => { void handleSaveReportToNote(item.id, matter.task.title, reportMarkdown); }}
+                                >
+                                  {savedNoteId === item.id ? "已存笔记" : "存入笔记"}
+                                </Button>
+                              )}
+                              <Button
+                                variant="glass"
+                                size="small"
+                                disabled={dismissing}
+                                onClick={() => { void handleDismiss(item.id); }}
+                              >
+                                确认已阅
+                              </Button>
+                              <button
+                                type="button"
+                                className="pp-btn-primary"
+                                onClick={() => handleOpenCompletedMatter(item, matter.task.id)}
+                              >
+                                进入任务继续沟通 →
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })() : selected.kind === "plan_review" && selected.document ? (() => {
             const planAgent = selected.agentId ? agentsById.get(selected.agentId) : undefined;
             const isPendingPlan = selected.status === "pending";
             return (
