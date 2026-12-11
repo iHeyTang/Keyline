@@ -25,7 +25,7 @@ metadata:
 
 ## 2. 标准 6 步开发闭环
 
-1. **查重与定位**：先调 `keyline_list_tools(includeDisabled: true)` 检查是否已有同名工具。迭代已有工具时直接查看返回中的 `sourceDir` 在原目录修改并递增 `version`；也可以调用 `keyline_get_micro_tool_guide(slug)` 快速核对目标目录是否存在及当前已安装状态。
+1. **查重与定位**：先调 `keyline_list_tools(includeDisabled: true)` 检查是否已有同名工具，并获取全局 `sourcesRootDir` / `dataRootDir` 及各工具当前 `sourceDir` / `dataDir`。迭代已有工具时直接在其 `sourceDir` 修改并递增 `version`。
 2. **选择形态**：
    - **单文件纯 Node 22 工具**（零外部依赖、无需 `process:exec`）：优先使用 `ui: "a2ui"` 构建极简原生交互面板（1～2 个高频主操作，禁止输出原始 HTML），简单单次转换用 `ui: "schema"`。可直接在 `{{micro_tool_sources_dir}}/<slug>/` 编写，或直接调 `keyline_test_micro_tool` + `keyline_save_micro_tool`（保存时会自动同步源码至 `{{micro_tool_sources_dir}}/<slug>/`）。
    - **多文件插件包 / Python / 外部命令白名单 / 自定义图标**：必须在 `{{micro_tool_sources_dir}}/<slug>/` 内按 `.kltool` v2 规范组织 `manifest.json`、`command.mjs` 及附属脚本。A2UI 工具建议同时导出 `export default async function run(input, ctx)` 以支持伙伴无头调用。

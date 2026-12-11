@@ -13,12 +13,12 @@ metadata:
 
 - `skill_list`：查看当前 Keyline 技能库中已安装的共享技能及上游状态（传 `includeLocal: true` 可同时发现本机 `~/.agents/skills` 等本地技能）。
 - `skill_search_remote`：按关键词搜索 SkillHub（`skillhub.cn`）技能，或浏览指定 GitHub / Git 仓库中的技能目录。
-- `skill_install`：直接从 SkillHub（`slug`、`@namespace/slug` 或 `skillhub.cn` URL）、GitHub/Git 链接或本地目录安装完整技能包（含 `SKILL.md` 及附属 `scripts/`、`references/`、`assets/`）。会自动记录上游来源、默认绑定给当前伙伴并立即同步至 `.agents/skills/`。
+- `skill_install`：直接从 SkillHub（`slug`、`@namespace/slug` 或 `skillhub.cn` URL）、GitHub/Git 链接或本地目录安装完整技能包（含 `SKILL.md` 及附属 `scripts/`、`references/`、`assets/`）。会自动记录上游来源、默认绑定给当前伙伴并立即刷新其托管只读技能目录。
 
 ## 2. 读取、绑定与更新
 
 - `skill_read`：按技能 `id`（及可选 `filePath`）读取已启用技能的 `SKILL.md` 或附属参考文档内容。
-- `skill_bind`：为当前伙伴（或有 `partnerAdmin` 权限时为其他伙伴）开启或关闭某项已安装技能，并立即同步工作区 `.agents/skills/`。
+- `skill_bind`：为当前伙伴（或有 `partnerAdmin` 权限时为其他伙伴）开启或关闭某项已安装技能，并立即刷新其托管只读技能目录。
 - `skill_check_updates`：检查所有已追踪上游的 GitHub / SkillHub 技能是否有新版本。
 - `skill_sync`：按 `id` 更新单个技能或传 `syncAll: true` 批量同步到最新上游版本，并自动刷新已绑定伙伴的工作区。
 

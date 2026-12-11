@@ -9,6 +9,9 @@ import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import { AgentStore } from "./store.ts";
 import {
+  cleanupLegacyManagedWorkspaceSkills,
+  resolveAgentRuntimeSkillsDir,
+  syncAgentRuntimeSkills,
   syncAgentSkillsToWorkspace,
   writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
@@ -307,6 +310,39 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(existsSync(join(sharedRepo, ".agents", "skills", "dev-only-skill")), false);
   assert.ok(existsSync(join(sharedRepo, ".agents", "skills", "common-skill", "SKILL.md")));
 
+  // syncAgentRuntimeSkills materializes read-only skills into Keyline-managed runtime dir and prunes cleanly
+  const runtimeDir = resolveAgentRuntimeSkillsDir(dir, "agent:rd-1");
+  const rtSync1 = syncAgentRuntimeSkills(runtimeDir, [skillA, pkgSkill], {
+    templateVars: { micro_tool_sources_dir: "/tmp/tools-root" },
+    readOnly: true,
+  });
+  assert.equal(rtSync1.length, 2);
+  const rtSkillDoc = join(runtimeDir, "motion-director", "SKILL.md");
+  const rtScript = join(runtimeDir, "full-pkg", "scripts", "check.sh");
+  assert.ok(existsSync(rtSkillDoc));
+  assert.equal(statSync(rtSkillDoc).mode & 0o222, 0, "runtime SKILL.md should be read-only");
+  assert.ok((statSync(rtScript).mode & 0o100) !== 0, "runtime script should remain executable");
+  assert.equal(statSync(rtScript).mode & 0o222, 0, "runtime script should be read-only");
+  // Re-syncing and pruning previously read-only directories succeeds without EACCES
+  const rtSync2 = syncAgentRuntimeSkills(runtimeDir, [skillA], { readOnly: true });
+  assert.equal(rtSync2.length, 1);
+  assert.equal(existsSync(join(runtimeDir, "full-pkg")), false);
+
+  // cleanupLegacyManagedWorkspaceSkills removes only this instance's old .keyline-managed folders and preserves user skills
+  const legacyRepo = tempDir(t, "keyline-legacy-cleanup-");
+  syncAgentSkillsToWorkspace(legacyRepo, [skillA], { ownerId: "dev.keyline.launcher" });
+  const handWritten = join(legacyRepo, ".agents", "skills", "user-own");
+  mkdirSync(handWritten, { recursive: true });
+  writeFileSync(join(handWritten, "SKILL.md"), "# Mine\n");
+  cleanupLegacyManagedWorkspaceSkills(legacyRepo, { ownerId: "dev.keyline.launcher" });
+  assert.equal(existsSync(join(legacyRepo, ".agents", "skills", "motion-director")), false);
+  assert.equal(existsSync(join(handWritten, "SKILL.md")), true);
+
+  const emptyAfterCleanup = tempDir(t, "keyline-legacy-empty-");
+  syncAgentSkillsToWorkspace(emptyAfterCleanup, [skillA], { ownerId: "dev.keyline.launcher" });
+  cleanupLegacyManagedWorkspaceSkills(emptyAfterCleanup, { ownerId: "dev.keyline.launcher" });
+  assert.equal(existsSync(join(emptyAfterCleanup, ".agents")), false, "empty .agents folder should be removed cleanly");
+
   // writeWorkspaceMcpConfig merges keyline + resolved external stdio & http MCP servers
   const mcpPath = join(dir, "state", "mcp.json");
   writeWorkspaceMcpConfig(
@@ -409,7 +445,13 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.equal(installPayload.installed, true);
   assert.equal(installPayload.boundAgentId, workerAgent.id);
   assert.ok(store.workspace.getAgent(workerAgent.id).skillIds.includes("chat-installed-skill"));
-  assert.ok(existsSync(join(cwd, ".agents", "skills", "chat-installed-skill", "SKILL.md")));
+  assert.ok(installPayload.runtimeSkillPath);
+  assert.ok(existsSync(installPayload.runtimeSkillPath));
+  assert.equal(
+    installPayload.runtimeSkillPath,
+    join(resolveAgentRuntimeSkillsDir(dir, workerAgent.id), "chat-installed-skill", "SKILL.md"),
+  );
+  assert.equal(existsSync(join(cwd, ".agents")), false, "skill_install must not pollute user cwd with .agents/skills");
 
   const deniedUpsert = await mcpPost(workerGrant.url, workerGrant.token, {
     jsonrpc: "2.0", id: 2, method: "tools/call",

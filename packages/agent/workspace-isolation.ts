@@ -221,6 +221,172 @@ function isGitRepository(dir: string): boolean {
 const KEYLINE_SKILL_MARKER = ".keyline-managed";
 const KEYLINE_SKILL_OWNER_PREFIX = "managed-by:";
 const DEFAULT_SKILL_OWNER_ID = "dev.keyline.launcher";
+export const RUNTIME_SKILLS_DIR_NAME = "runtime-skills";
+
+export function resolveAgentRuntimeSkillsDir(dataDir: string, agentId: string): string {
+  const safeAgent = agentId.trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96) || "default";
+  return join(dataDir, RUNTIME_SKILLS_DIR_NAME, safeAgent);
+}
+
+function makeTreeWritable(targetPath: string): void {
+  let stat;
+  try {
+    stat = lstatSync(targetPath);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    try { chmodSync(targetPath, 0o700); } catch { /* ignore */ }
+    let entries;
+    try {
+      entries = readdirSync(targetPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      makeTreeWritable(join(targetPath, entry.name));
+    }
+    return;
+  }
+  try { chmodSync(targetPath, 0o600); } catch { /* ignore */ }
+}
+
+/**
+ * Materialize an agent's effective Keyline skills directly into a Keyline-managed
+ * read-only directory (`<dataDir>/runtime-skills/<safeAgentId>/<skill-id>/`) so
+ * external runtimes can read `SKILL.md` / `references/` and execute `scripts/`
+ * via `--add-dir` or direct read without ever polluting user Git repositories.
+ */
+export function syncAgentRuntimeSkills(
+  skillsRootDir: string,
+  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir">[],
+  options?: { templateVars?: Record<string, string>; readOnly?: boolean },
+): SyncedWorkspaceSkill[] {
+  if (!skillsRootDir) return [];
+  const readOnly = options?.readOnly !== false;
+  const templateVars = options?.templateVars;
+  const wantedIds = new Set(
+    skills.map((s) => s.id.replace(/[^a-z0-9-]/gi, "").slice(0, 64)).filter(Boolean),
+  );
+
+  if (existsSync(skillsRootDir)) {
+    try {
+      for (const entry of readdirSync(skillsRootDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || wantedIds.has(entry.name)) continue;
+        const staleDir = join(skillsRootDir, entry.name);
+        makeTreeWritable(staleDir);
+        rmSync(staleDir, { recursive: true, force: true });
+      }
+    } catch { /* non-fatal cleanup */ }
+  }
+
+  if (skills.length === 0) return [];
+  mkdirSync(skillsRootDir, { recursive: true, mode: 0o700 });
+
+  const synced: SyncedWorkspaceSkill[] = [];
+  for (const skill of skills) {
+    const safeId = skill.id.replace(/[^a-z0-9-]/gi, "").slice(0, 64);
+    if (!safeId) continue;
+    const skillDir = join(skillsRootDir, safeId);
+    if (existsSync(skillDir)) {
+      makeTreeWritable(skillDir);
+      rmSync(skillDir, { recursive: true, force: true });
+    }
+    mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+    const skillFile = join(skillDir, "SKILL.md");
+    const supportingFiles: string[] = [];
+
+    let mirroredFromPackage = false;
+    const renderedInstructions = renderSkillTemplateVars(skill.instructions, templateVars);
+    if (skill.packageDir && existsSync(skill.packageDir)) {
+      try {
+        const scanned = scanSkillPackageDirectory(skill.packageDir);
+        const targetReal = realpathSync(skillDir);
+        if (scanned.canonicalRoot !== targetReal) {
+          for (const file of scanned.files) {
+            const srcFile = join(scanned.canonicalRoot, file.relativePath);
+            const destRel = file.kind === "skill_doc" ? "SKILL.md" : file.relativePath;
+            const destFile = join(skillDir, destRel);
+            mkdirSync(dirname(destFile), { recursive: true, mode: 0o700 });
+            const lowerExt = extname(destRel).toLowerCase();
+            if (templateVars && (lowerExt === ".md" || lowerExt === ".markdown" || lowerExt === ".txt")) {
+              const rawText = readFileSync(srcFile, "utf8");
+              writeFileSync(destFile, renderSkillTemplateVars(rawText, templateVars), { encoding: "utf8", mode: 0o600 });
+            } else {
+              copyFileSync(srcFile, destFile);
+            }
+            const mode = readOnly
+              ? (file.executable ? 0o555 : 0o444)
+              : (file.executable ? 0o700 : 0o600);
+            try { chmodSync(destFile, mode); } catch { /* ignore on filesystems without chmod */ }
+            if (file.kind !== "skill_doc") {
+              supportingFiles.push(file.relativePath);
+            }
+          }
+          mirroredFromPackage = existsSync(skillFile);
+        }
+      } catch {
+        mirroredFromPackage = false;
+      }
+    }
+
+    if (!mirroredFromPackage) {
+      writeFileSync(
+        skillFile,
+        formatSkillAsMarkdown({ ...skill, instructions: renderedInstructions }),
+        { encoding: "utf8", mode: 0o600 },
+      );
+      if (readOnly) {
+        try { chmodSync(skillFile, 0o444); } catch { /* ignore */ }
+      }
+    }
+
+    synced.push({
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      dirPath: skillDir,
+      path: skillFile,
+      instructions: renderedInstructions,
+      supportingFiles,
+    });
+  }
+  return synced;
+}
+
+/**
+ * Clean up legacy Keyline-managed `.agents/skills/<id>/` folders previously synced into
+ * a user workspace by older Keyline versions, strictly preserving any user-authored skills
+ * or sibling Keyline instance directories.
+ */
+export function cleanupLegacyManagedWorkspaceSkills(
+  workspaceDir: string,
+  options?: { ownerId?: string },
+): void {
+  if (!workspaceDir || !existsSync(workspaceDir)) return;
+  const skillsRoot = join(workspaceDir, ".agents", "skills");
+  if (!existsSync(skillsRoot)) return;
+  const ownerId = resolveSkillOwnerId(options?.ownerId);
+  try {
+    for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const candidateDir = join(skillsRoot, entry.name);
+      const marker = readManagedSkillMarker(candidateDir);
+      if (marker.managed && !isForeignManagedSkill(marker, ownerId)) {
+        makeTreeWritable(candidateDir);
+        rmSync(candidateDir, { recursive: true, force: true });
+      }
+    }
+    if (readdirSync(skillsRoot).length === 0) {
+      rmSync(skillsRoot, { recursive: true, force: true });
+      const dotAgentsDir = join(workspaceDir, ".agents");
+      if (existsSync(dotAgentsDir) && readdirSync(dotAgentsDir).length === 0) {
+        rmSync(dotAgentsDir, { recursive: true, force: true });
+      }
+    }
+  } catch { /* non-fatal cleanup */ }
+}
 
 export interface SyncedWorkspaceSkill {
   id: string;

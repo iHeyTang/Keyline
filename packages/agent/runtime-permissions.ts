@@ -88,7 +88,7 @@ export function isHighRiskDestructiveCommand(haystack: string): boolean {
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_get_micro_tool_guide|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|schedule_list|watcher_list|quick_action_list|project_list|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|schedule_list|watcher_list|quick_action_list|project_list|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_TOOL_WRITE_RE =
   /(?:^|__|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;

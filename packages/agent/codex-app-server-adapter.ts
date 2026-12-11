@@ -32,6 +32,11 @@ export interface CodexAppServerLaunchOptions {
   executable: string;
   cfg: CliProcessConfig;
   request: RuntimeLaunchRequest;
+  /** Session-level developer/system instructions passed via thread/start & thread/resume `developerInstructions`. */
+  systemInstructions?: string;
+  /** Per-turn user prompt sent in `turn/start` (without duplicating systemInstructions). */
+  turnPrompt?: string;
+  /** Fallback full prompt used only if an older Codex binary rejects `developerInstructions`. */
   fullPrompt: string;
   extraMcpServers: readonly AgentMcpServerConfig[];
   extraWritableDirs: readonly string[];
@@ -287,6 +292,8 @@ export async function runCodexViaAppServer(
     executable,
     cfg,
     request,
+    systemInstructions,
+    turnPrompt,
     fullPrompt,
     extraMcpServers,
     extraWritableDirs,
@@ -928,6 +935,8 @@ export async function runCodexViaAppServer(
     };
 
     let activeApprovalsReviewer = policy.approvalsReviewer;
+    const trimmedSystemInstructions = systemInstructions?.trim() || "";
+    let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
     const isReviewerRejection = (err: unknown): boolean => {
       const msg = errorMessage(err).toLowerCase();
       return msg.includes("approvalsreviewer")
@@ -935,46 +944,60 @@ export async function runCodexViaAppServer(
         || msg.includes("auto_review")
         || msg.includes("guardian");
     };
+    const isDeveloperInstructionsRejection = (err: unknown): boolean => {
+      const msg = errorMessage(err).toLowerCase();
+      return msg.includes("developerinstructions")
+        || msg.includes("developer_instructions")
+        || (msg.includes("unknown field") && msg.includes("instructions"));
+    };
     const rpcWithReviewerFallback = async (
       method: "thread/resume" | "thread/start" | "turn/start",
-      paramsBuilder: (reviewer: "user" | "auto_review" | undefined) => Record<string, unknown>,
+      paramsBuilder: (reviewer: "user" | "auto_review" | undefined, withDevInstructions: boolean) => Record<string, unknown>,
     ): Promise<Record<string, unknown> | undefined> => {
       try {
-        return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer)));
+        return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions)));
       } catch (err) {
         if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
           activeApprovalsReviewer = "user";
-          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer)));
+          return rpcWithReviewerFallback(method, paramsBuilder);
+        }
+        if (useDeveloperInstructions && method !== "turn/start" && isDeveloperInstructionsRejection(err)) {
+          useDeveloperInstructions = false;
+          return rpcWithReviewerFallback(method, paramsBuilder);
         }
         throw err;
       }
     };
 
     let threadResult: Record<string, unknown> | undefined;
+    let resumedExistingThread = false;
     if (request.resumeSessionId) {
       try {
-        threadResult = await rpcWithReviewerFallback("thread/resume", (reviewer) => ({
+        threadResult = await rpcWithReviewerFallback("thread/resume", (reviewer, withDevInstructions) => ({
           threadId: request.resumeSessionId,
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
           ...(reviewer ? { approvalsReviewer: reviewer } : {}),
+          ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
           config: threadConfig,
           excludeTurns: true,
         }));
+        resumedExistingThread = Boolean(threadResult);
       } catch {
         // Fallback to starting a fresh thread if the saved session cannot be resumed.
         threadResult = undefined;
       }
     }
     if (!threadResult) {
-      threadResult = await rpcWithReviewerFallback("thread/start", (reviewer) => ({
+      threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
         sandbox: policy.sandbox,
         approvalPolicy: policy.approvalPolicy,
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
+        ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
         config: threadConfig,
       }));
     }
@@ -996,9 +1019,14 @@ export async function runCodexViaAppServer(
       emit({ type: "usage", usage: { model: resolvedModel } });
     }
 
-    // 3. Start turn and wait for turn/completed notification
+    // 3. Start turn and wait for turn/completed notification.
+    // When native `developerInstructions` is active (or resuming an existing thread on a legacy binary),
+    // send only the clean per-turn user prompt without re-pasting the system prompt wall.
+    const effectiveTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
+      ? turnPrompt
+      : fullPrompt;
     const turnInputs: Record<string, unknown>[] = [
-      { type: "text", text: fullPrompt, text_elements: [] },
+      { type: "text", text: effectiveTurnText, text_elements: [] },
     ];
     for (const img of request.inlineImages ?? []) {
       if (img.filePath && existsSync(img.filePath)) {

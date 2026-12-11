@@ -19,7 +19,6 @@ import {
   MICRO_TOOL_PACKAGES_DIR_NAME,
   removeToolPackageDir,
   resolveToolDataDir,
-  resolveToolSourceDir,
   runMicroToolSandbox,
   testMicroToolDraft,
   testMicroToolPackageDir,
@@ -61,7 +60,7 @@ import {
 } from "./unified-memory.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
-  syncAgentSkillsToWorkspace,
+  resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
 } from "./workspace-isolation.ts";
 
 export interface McpRunGrant {
@@ -197,7 +196,6 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "partner_list_channel_threads",
   "partner_search_channel_history",
   "keyline_list_tools",
-  "keyline_get_micro_tool_guide",
   "keyline_inspect_tool_package",
   "schedule_list",
   "watcher_list",
@@ -1021,17 +1019,6 @@ export class LocalMcpBridge {
       if (trustScope === "owner") {
         tools.push(
           {
-            name: "keyline_get_micro_tool_guide",
-            description: "Read Keyline's official Micro-Tool / `.kltool` v2 development specification and live managed directory paths (global unified `sourcesRootDir`, read-only installed `packagesRootDir`, host-managed `dataRootDir`). ALWAYS call this before creating or modifying any Keyline micro-tool or `.kltool` package.",
-            inputSchema: {
-              type: "object",
-              properties: {
-                slug: { type: "string", description: "Optional target lowercase tool slug (e.g. 'superun-branches') to resolve its exact sourceDir/dataDir and inspect any existing installation." },
-              },
-              additionalProperties: false,
-            },
-          },
-          {
             name: "keyline_test_micro_tool",
             description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`.",
             inputSchema: {
@@ -1070,7 +1057,7 @@ export class LocalMcpBridge {
             name: "keyline_save_micro_tool",
             description: [
               "Save or update a verified single-file Keyline 0-Token Micro-Tool (also persists its source files to Keyline's global unified `micro-tool-sources/<slug>/`) so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
-              "Call `keyline_get_micro_tool_guide` first for the full spec, and always run `keyline_test_micro_tool` to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, author the package inside `sourcesRootDir/<slug>/` and install it via `keyline_inspect_tool_package` + `keyline_import_tool_package` instead.",
+              "Read built-in skill `keyline-micro-tools` (its `SKILL.md` or `skill_read(id=\"keyline-micro-tools\")`) first for the full spec, and always run `keyline_test_micro_tool` to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, author the package inside `sourcesRootDir/<slug>/` and install it via `keyline_inspect_tool_package` + `keyline_import_tool_package` instead.",
               "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input, ctx)` and `onAction(action, state, ctx)` returning `{ rootId, components, dataModel, effects? }` or `{ messages, effects? }`.",
               "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input, ctx) { return { output }; }` is also supported.",
             ].join(" "),
@@ -1220,7 +1207,7 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "skill_install",
-          description: "Install a full Agent Skill directory package into Keyline from SkillHub (slug, @namespace/slug, or skillhub.cn URL), GitHub/Git URL, or local directory. Automatically records upstream provenance for future update tracking, binds to this partner by default, and syncs `.agents/skills/` immediately. Prefer this tool whenever the user asks to install a skill (including SkillHub install prompts) instead of running external shell install scripts.",
+          description: "Install a full Agent Skill directory package into Keyline from SkillHub (slug, @namespace/slug, or skillhub.cn URL), GitHub/Git URL, or local directory. Automatically records upstream provenance for future update tracking, binds to this partner by default, and refreshes the partner's managed read-only runtime skills directory immediately. Prefer this tool whenever the user asks to install a skill (including SkillHub install prompts) instead of running external shell install scripts.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1238,7 +1225,7 @@ export class LocalMcpBridge {
         },
         {
           name: "skill_bind",
-          description: "Enable or disable an installed Keyline skill for this partner (or another partner if partnerAdmin) and immediately sync `.agents/skills/`.",
+          description: "Enable or disable an installed Keyline skill for this partner (or another partner if partnerAdmin) and immediately refresh the partner's managed read-only runtime skills directory.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1988,9 +1975,13 @@ export class LocalMcpBridge {
     };
   }
 
-  private syncPartnerSkills(targetDir: string, partner: AgentProfile) {
+  private syncPartnerSkills(partner: AgentProfile) {
     const effective = resolveEffectiveAgentSkills(this.store.skills.list(), partner);
-    return syncAgentSkillsToWorkspace(targetDir, effective, { templateVars: this.skillTemplateVars() });
+    const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, partner.id);
+    return syncAgentRuntimeSkills(runtimeSkillsDir, effective, {
+      templateVars: this.skillTemplateVars(),
+      readOnly: true,
+    });
   }
 
   private async executeTool(grant: McpRunGrant, name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -2791,69 +2782,6 @@ export class LocalMcpBridge {
         };
       }
 
-      case "keyline_get_micro_tool_guide": {
-        const sourcesRootDir = ensureToolSourcesRoot(this.store.dataDir);
-        const packagesRootDir = join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
-        const dataRootDir = join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME);
-        const rawSlug = typeof args.slug === "string" ? args.slug.trim().toLowerCase() : "";
-        let targetSourceDir: string | undefined;
-        let targetDataDir: string | undefined;
-        let targetSourceExists: boolean | undefined;
-        let installedTool: Record<string, unknown> | undefined;
-        if (rawSlug) {
-          targetSourceDir = resolveToolSourceDir(sourcesRootDir, rawSlug);
-          targetDataDir = resolveToolDataDir(dataRootDir, rawSlug);
-          targetSourceExists = existsSync(targetSourceDir);
-          const existing = ws.findTool(rawSlug);
-          if (existing) {
-            const existingSourceDir = existing.sourceRef && existsSync(existing.sourceRef) ? existing.sourceRef : undefined;
-            installedTool = {
-              id: existing.id,
-              slug: existing.slug,
-              title: existing.title,
-              version: existing.version,
-              sourceKind: existing.sourceKind,
-              enabled: existing.enabled,
-              ...(existingSourceDir ? { sourceDir: existingSourceDir } : {}),
-              ...(existing.packageDir ? { packageDir: existing.packageDir } : {}),
-              toolUrl: `keyline://tool/${existing.id}`,
-            };
-          }
-        }
-        const templateVars = {
-          micro_tool_sources_dir: sourcesRootDir,
-          micro_tool_packages_dir: packagesRootDir,
-          micro_tool_data_dir: dataRootDir,
-        };
-        const readSkillDoc = (relPath: string): string => {
-          try {
-            const file = this.store.skills.readPackageFile("keyline-micro-tools", relPath, 0);
-            return renderSkillTemplateVars(file.content, templateVars).trim();
-          } catch {
-            return "";
-          }
-        };
-        const guideSections = [
-          readSkillDoc("SKILL.md"),
-          readSkillDoc("references/manifest-and-runtime.md"),
-          readSkillDoc("references/a2ui-components.md"),
-        ].filter(Boolean);
-        let guide = guideSections.join("\n\n---\n\n");
-        if (rawSlug) {
-          guide = guide.replaceAll("<slug>", rawSlug);
-        }
-        return {
-          sourcesRootDir,
-          packagesRootDir,
-          dataRootDir,
-          ...(targetSourceDir ? { targetSourceDir, targetSourceExists } : {}),
-          ...(targetDataDir ? { targetDataDir } : {}),
-          ...(installedTool ? { installedTool } : {}),
-          skillId: "keyline-micro-tools",
-          guide,
-        };
-      }
-
       case "keyline_run_tool": {
         const toolId = String(args.toolId ?? "").trim();
         if (!toolId) throw new Error("请提供小工具标识（toolId 或 slug）。");
@@ -3399,6 +3327,7 @@ export class LocalMcpBridge {
 
         const targetAgentId = requestedAgentId ?? (args.bindToSelf !== false ? grant.agentId : undefined);
         let boundAgentId: string | undefined;
+        let runtimeSkillPath: string | undefined;
         if (targetAgentId) {
           const targetAgent = ws.getAgent(targetAgentId);
           if (targetAgent) {
@@ -3412,20 +3341,15 @@ export class LocalMcpBridge {
               skillIds: nextSkillIds,
             });
             boundAgentId = updatedAgent.id;
-            const org = updatedAgent.orgId ? ws.findOrganization(updatedAgent.orgId) : undefined;
-            const dirs = org ? ws.ensureAgentDirectories(org, updatedAgent) : undefined;
-            const persistentDir = updatedAgent.defaultCwd?.trim() || dirs?.workspaceDir;
-            if (persistentDir) this.syncPartnerSkills(persistentDir, updatedAgent);
-            if (updatedAgent.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
-              this.syncPartnerSkills(grant.cwd, updatedAgent);
-            }
+            const synced = this.syncPartnerSkills(updatedAgent);
+            runtimeSkillPath = synced.find((s) => s.id === installed.id)?.path;
           }
         }
         this.callbacks.onMatterChanged?.(grant.channelId);
         return {
           installed: true,
           boundAgentId,
-          workspaceSkillPath: grant.cwd ? `${grant.cwd}/.agents/skills/${installed.id}/SKILL.md` : undefined,
+          ...(runtimeSkillPath ? { runtimeSkillPath } : {}),
           skill: {
             id: installed.id,
             name: installed.name,
@@ -3478,13 +3402,7 @@ export class LocalMcpBridge {
           name: targetAgent.name,
           skillIds: nextSkillIds,
         });
-        const org = updatedAgent.orgId ? ws.findOrganization(updatedAgent.orgId) : undefined;
-        const dirs = org ? ws.ensureAgentDirectories(org, updatedAgent) : undefined;
-        const persistentDir = updatedAgent.defaultCwd?.trim() || dirs?.workspaceDir;
-        if (persistentDir) this.syncPartnerSkills(persistentDir, updatedAgent);
-        if (updatedAgent.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
-          this.syncPartnerSkills(grant.cwd, updatedAgent);
-        }
+        this.syncPartnerSkills(updatedAgent);
         this.callbacks.onMatterChanged?.(grant.channelId);
         return {
           agentId: updatedAgent.id,
@@ -3531,13 +3449,7 @@ export class LocalMcpBridge {
           const updatedSet = new Set(updatedIds);
           for (const partner of ws.listAgents(false, grant.agent.orgId)) {
             if (!partner.skillIds.some((sid) => updatedSet.has(sid))) continue;
-            const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
-            const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
-            const persistentDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
-            if (persistentDir) this.syncPartnerSkills(persistentDir, partner);
-            if (partner.id === grant.agentId && grant.cwd && grant.cwd !== persistentDir) {
-              this.syncPartnerSkills(grant.cwd, partner);
-            }
+            this.syncPartnerSkills(partner);
           }
         };
 
@@ -3997,12 +3909,7 @@ export class LocalMcpBridge {
         const syncBoundWorkspacesForSkill = () => {
           for (const partner of ws.listAgents(false, grant.agent.orgId)) {
             if (!partner.skillIds.includes(id)) continue;
-            const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
-            const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
-            const targetDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
-            if (targetDir) {
-              this.syncPartnerSkills(targetDir, partner);
-            }
+            this.syncPartnerSkills(partner);
           }
         };
         if (action === "enable" || action === "disable") {
@@ -4065,15 +3972,10 @@ export class LocalMcpBridge {
             }
           }
         }
-        // Refresh persistent `.agents/skills` for any active partner already binding this skill.
+        // Refresh managed read-only runtime skills for any active partner already binding this skill.
         for (const partner of ws.listAgents(false, grant.agent.orgId)) {
           if (!partner.skillIds.includes(saved.id)) continue;
-          const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
-          const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
-          const targetDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
-          if (targetDir) {
-            this.syncPartnerSkills(targetDir, partner);
-          }
+          this.syncPartnerSkills(partner);
         }
         this.callbacks.onMatterChanged?.(grant.channelId);
         return {
@@ -4270,7 +4172,7 @@ export class LocalMcpBridge {
         const dirs = org ? ws.ensureAgentDirectories(org, saved) : undefined;
         const targetDir = saved.defaultCwd?.trim() || dirs?.workspaceDir || this.store.orgWorkspaceRoot(saved.orgId);
 
-        const syncedSkills = this.syncPartnerSkills(targetDir, saved);
+        const syncedSkills = this.syncPartnerSkills(saved);
 
         const seededFiles: { relativePath: string; path: string; size: number }[] = [];
         if (Array.isArray(args.seedFiles) && args.seedFiles.length > 0) {
