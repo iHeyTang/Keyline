@@ -1027,6 +1027,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_quota_status",
     "runtime_install_start",
     "runtime_install_status",
+    "runtime_install_list",
     "runtime_install_cancel",
     "runtime_login_start",
     "runtime_login_status",

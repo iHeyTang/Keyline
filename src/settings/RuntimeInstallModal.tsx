@@ -1,0 +1,765 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Button, Modal } from "../../packages/ui/index.js";
+import type { RuntimeAuthStateInfo } from "../../packages/agent/protocol.ts";
+import type { RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
+import {
+  isBackgroundBannerVisible,
+  runtimeInstallManager,
+  summarizeBatchResults,
+  type RuntimeInstallResultItem,
+} from "./runtime-install-manager";
+import {
+  channelShortLabel,
+  deriveInstallStageLabel,
+  extractLatestActivityLine,
+  formatElapsedClock,
+  formatInstallDuration,
+  formatShortVersion,
+  shortenHomePath,
+} from "./runtime-install-presentation";
+import "../../packages/ui/modal.css";
+import "./agent-runtime-settings.css";
+
+function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
+  return invoke<T>("agent_workspace_rpc", { method, args });
+}
+
+export interface RuntimeInstallModalProps {
+  onRequestLogin?: (entry: RuntimeCatalogEntry, providerId: string) => void;
+}
+
+export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps) {
+  const snapshot = useSyncExternalStore(
+    runtimeInstallManager.subscribe,
+    runtimeInstallManager.getSnapshot,
+    runtimeInstallManager.getSnapshot,
+  );
+
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const [copiedKey, setCopiedKey] = useState("");
+  const [selectedBatchJobId, setSelectedBatchJobId] = useState<string | null>(null);
+  const [needsLoginForJobId, setNeedsLoginForJobId] = useState<string | null>(null);
+
+  const userToggledLogsRef = useRef(false);
+  const backdropDownRef = useRef(false);
+  const logsRef = useRef<HTMLPreElement>(null);
+
+  const job = snapshot.activeJob;
+  const entry = snapshot.activeEntry;
+  const open = Boolean(snapshot.modalOpen && job && entry);
+  const isRunning = job?.status === "running";
+  const batchSummary = summarizeBatchResults(snapshot);
+  const showBatchCompletedView = Boolean(
+    open && !isRunning && snapshot.results.length > 1,
+  );
+
+  const selectedBatchItem: RuntimeInstallResultItem | undefined = showBatchCompletedView
+    ? (snapshot.results.find((item) => item.job.jobId === selectedBatchJobId)
+      ?? batchSummary.failedItems[0]
+      ?? snapshot.results[snapshot.results.length - 1])
+    : undefined;
+
+  const displayedJob = selectedBatchItem?.job ?? job;
+  const displayedEntry = selectedBatchItem?.entry ?? entry;
+
+  // Reset log toggle state when switching to a brand new job or opening batch summary
+  useEffect(() => {
+    if (!open) return;
+    userToggledLogsRef.current = false;
+    setSelectedBatchJobId(null);
+  }, [open, job?.jobId]);
+
+  // Smooth elapsed timer while modal is open and job is running
+  useEffect(() => {
+    if (!open || !isRunning) return;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => {
+      setClockNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [open, isRunning, job?.jobId]);
+
+  // Auto-expand terminal logs on failure unless user manually toggled
+  useEffect(() => {
+    if (!open || userToggledLogsRef.current) return;
+    if (showBatchCompletedView) {
+      if (batchSummary.failed > 0) {
+        setLogsOpen(true);
+      } else {
+        setLogsOpen(false);
+      }
+      return;
+    }
+    if (!job) return;
+    if (job.status === "failed") {
+      setLogsOpen(true);
+    } else if (job.status === "succeeded" || job.status === "running") {
+      setLogsOpen(false);
+    }
+  }, [open, job?.jobId, job?.status, showBatchCompletedView, batchSummary.failed]);
+
+  // Auto-scroll live logs
+  useEffect(() => {
+    if (!logsOpen) return;
+    const el = logsRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [displayedJob?.logs.length, logsOpen]);
+
+  // Check whether a newly installed/updated single engine still needs login authorization
+  useEffect(() => {
+    if (!open || showBatchCompletedView || !job || !entry) {
+      setNeedsLoginForJobId(null);
+      return;
+    }
+    if (job.status !== "succeeded" || !entry.authSpec) {
+      setNeedsLoginForJobId(null);
+      return;
+    }
+    let cancelled = false;
+    void workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { force: false })
+      .then((auths) => {
+        if (cancelled) return;
+        const found = auths.find((item) => item.providerId === job.providerId);
+        setNeedsLoginForJobId(found?.status === "authenticated" ? null : job.jobId);
+      })
+      .catch(() => {
+        if (!cancelled) setNeedsLoginForJobId(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, showBatchCompletedView, job?.jobId, job?.status, job?.providerId, entry]);
+
+  function copyText(key: string, text: string) {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((cur) => (cur === key ? "" : cur));
+      }, 1600);
+    }).catch(() => {});
+  }
+
+  const isUpgrade = job?.action === "upgrade";
+  const detectedShort = formatShortVersion(job?.detectedVersion);
+  const fromVer = formatShortVersion(snapshot.activeFromVersion);
+  const targetVer = formatShortVersion(snapshot.activeTargetVersion);
+  const finalVer = detectedShort ?? (job?.status === "succeeded" ? targetVer : undefined);
+  const showVersionArrow = Boolean(
+    fromVer
+    && ((job?.status === "running" && targetVer && targetVer !== fromVer)
+      || (job?.status === "succeeded" && finalVer && finalVer !== fromVer)),
+  );
+  const versionDisplayTo = job?.status === "succeeded" ? finalVer : targetVer;
+  const singleVersion = finalVer ?? targetVer ?? fromVer;
+  const elapsedMs = job
+    ? Math.max(0, (job.finishedAt ?? clockNow) - job.startedAt)
+    : 0;
+  const latestActivity = job ? extractLatestActivityLine(job.logs) : undefined;
+  const stageLabel = job ? deriveInstallStageLabel(job) : "";
+  const channelLabel = job ? channelShortLabel(job.manager) : "";
+  const shortPath = job?.installedPath ? shortenHomePath(job.installedPath) : "";
+  const batchTotal = snapshot.batchTotal;
+  const batchIndex = snapshot.batchIndex;
+  const fullLogsText = displayedJob && displayedJob.logs.length > 0
+    ? displayedJob.logs.join("\n")
+    : "";
+  const logLineCount = displayedJob?.logs.length ?? 0;
+  const installCanLoginNext = Boolean(
+    !showBatchCompletedView
+    && job?.status === "succeeded"
+    && entry?.authSpec
+    && needsLoginForJobId === job.jobId
+    && onRequestLogin,
+  );
+
+  const batchTotalElapsedMs = showBatchCompletedView && snapshot.results.length > 0
+    ? Math.max(
+      0,
+      Math.max(...snapshot.results.map((r) => r.job.finishedAt ?? r.job.startedAt))
+        - Math.min(...snapshot.results.map((r) => r.job.startedAt)),
+    )
+    : 0;
+
+  const batchVerb = batchSummary.allInstalls ? "安装" : "更新";
+  const batchHeroStatus: "succeeded" | "failed" | "cancelled" = batchSummary.failed > 0
+    ? "failed"
+    : batchSummary.succeeded > 0
+      ? "succeeded"
+      : "cancelled";
+
+  return (
+    <Modal
+      open={open}
+      className="rt-sheet-modal rt-install-modal"
+      onPointerDown={(event) => {
+        backdropDownRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (backdropDownRef.current && event.target === event.currentTarget) {
+          runtimeInstallManager.closeModal();
+        }
+        backdropDownRef.current = false;
+      }}
+      title={job && entry ? (
+        showBatchCompletedView ? (
+          <span className="rt-install-hero">
+            <span className="rt-install-hero-icon" data-status={batchHeroStatus}>
+              {batchHeroStatus === "succeeded" ? (
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#16a34a" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4.5 10.4 8.3 14.2 15.6 6.4" />
+                </svg>
+              ) : batchHeroStatus === "failed" ? (
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#dc2626" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M10 6.2v4.6M10 14h.01" />
+                </svg>
+              ) : (
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6 10h8" />
+                </svg>
+              )}
+            </span>
+            <span className="rt-install-hero-copy">
+              <span className="rt-install-hero-title">
+                {batchSummary.failed === 0
+                  ? `已${batchVerb} ${batchSummary.succeeded} 款引擎`
+                  : batchSummary.succeeded > 0
+                    ? `引擎${batchVerb}完成（${batchSummary.failed} 项失败）`
+                    : `${batchSummary.failed} 款引擎${batchVerb}失败`}
+              </span>
+              <span className="rt-install-hero-meta">
+                {batchSummary.succeeded > 0 && (
+                  <span className="rt-install-chip" data-tone="ok">
+                    {batchSummary.succeeded} 项成功
+                  </span>
+                )}
+                {batchSummary.failed > 0 && (
+                  <span className="rt-install-chip" data-tone="error">
+                    {batchSummary.failed} 项失败
+                  </span>
+                )}
+                {batchTotalElapsedMs > 0 && (
+                  <span className="rt-install-chip rt-install-chip-mono">
+                    耗时 {formatInstallDuration(batchTotalElapsedMs)}
+                  </span>
+                )}
+              </span>
+            </span>
+          </span>
+        ) : (
+          <span className="rt-install-hero">
+            <span className="rt-install-hero-icon" data-status={job.status}>
+              {job.status === "running" && (
+                <svg className="rt-install-orbit" viewBox="0 0 44 44" aria-hidden="true">
+                  <circle className="rt-install-orbit-track" cx="22" cy="22" r="20.5" />
+                  <circle className="rt-install-orbit-arc" cx="22" cy="22" r="20.5" />
+                </svg>
+              )}
+              <RuntimeEngineIcon
+                provider={{
+                  id: entry.id,
+                  preset: entry.preset,
+                  kind: entry.kind,
+                  name: entry.name,
+                  command: entry.command,
+                }}
+                size={22}
+              />
+              {job.status === "succeeded" && (
+                <span className="rt-install-hero-badge" data-tone="ok" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.5 6.3 5 8.8 9.7 3.6" />
+                  </svg>
+                </span>
+              )}
+              {job.status === "failed" && (
+                <span className="rt-install-hero-badge" data-tone="error" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M6 3.2v3.3M6 8.8h.01" />
+                  </svg>
+                </span>
+              )}
+              {job.status === "cancelled" && (
+                <span className="rt-install-hero-badge" data-tone="muted" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M3.5 6h5" />
+                  </svg>
+                </span>
+              )}
+            </span>
+            <span className="rt-install-hero-copy">
+              <span className="rt-install-hero-title">
+                {job.status === "running"
+                  ? `${isUpgrade ? "正在更新" : "正在安装"} ${entry.shortName}`
+                  : job.status === "succeeded"
+                    ? `${entry.shortName} ${isUpgrade ? "已更新" : "安装完成"}`
+                    : job.status === "cancelled"
+                      ? `已取消 ${entry.shortName} ${isUpgrade ? "更新" : "安装"}`
+                      : `${entry.shortName} ${isUpgrade ? "更新失败" : "安装失败"}`}
+              </span>
+              <span className="rt-install-hero-meta">
+                {showVersionArrow && fromVer && versionDisplayTo ? (
+                  <span
+                    className="rt-install-chip rt-install-chip-mono"
+                    data-tone={job.status === "succeeded" ? "ok" : "accent"}
+                  >
+                    v{fromVer} → v{versionDisplayTo}
+                  </span>
+                ) : singleVersion ? (
+                  <span
+                    className="rt-install-chip rt-install-chip-mono"
+                    data-tone={job.status === "succeeded" ? "ok" : undefined}
+                  >
+                    v{singleVersion}
+                  </span>
+                ) : null}
+                <span
+                  className="rt-install-chip"
+                  title={job.manager === "script" ? entry.packageSpec?.scriptUrl : undefined}
+                >
+                  {channelLabel}
+                </span>
+                {job.installScope === "managed" && (
+                  <span className="rt-install-chip" title="全局目录无写入权限，已自动安装到 Keyline 托管目录（免 sudo）">
+                    托管目录
+                  </span>
+                )}
+                {batchTotal > 1 && (
+                  <span className="rt-install-chip" data-tone="accent">
+                    第 {Math.min(batchIndex, batchTotal)} / {batchTotal} 项
+                  </span>
+                )}
+              </span>
+            </span>
+          </span>
+        )
+      ) : ""}
+      onCancel={() => runtimeInstallManager.closeModal()}
+      actions={job && entry ? (
+        <>
+          <button
+            type="button"
+            className="rt-install-log-toggle"
+            aria-expanded={logsOpen}
+            data-open={logsOpen || undefined}
+            onClick={() => {
+              userToggledLogsRef.current = true;
+              setLogsOpen((prev) => !prev);
+            }}
+          >
+            <svg className="rt-install-log-chev" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
+            </svg>
+            <span>
+              {logsOpen
+                ? "收起输出"
+                : showBatchCompletedView && displayedEntry
+                  ? `终端输出 · ${displayedEntry.shortName}`
+                  : "终端输出"}
+            </span>
+            {logLineCount > 1 && (
+              <span className="rt-install-log-count">{logLineCount}</span>
+            )}
+          </button>
+          <div className="rt-path-modal-spacer" />
+          {job.status === "running" ? (
+            <>
+              <Button
+                variant="text"
+                onClick={() => { void runtimeInstallManager.cancelCurrent(); }}
+              >
+                取消
+              </Button>
+              <Button
+                variant="filled"
+                className="rt-sheet-primary-btn"
+                onClick={() => runtimeInstallManager.minimizeToBackground()}
+              >
+                {isUpgrade ? "后台更新" : "后台安装"}
+              </Button>
+            </>
+          ) : showBatchCompletedView ? (
+            batchSummary.failed > 0 ? (
+              <>
+                <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
+                  关闭
+                </Button>
+                <Button
+                  variant="filled"
+                  className="rt-sheet-primary-btn"
+                  onClick={() => { void runtimeInstallManager.retryFailed(); }}
+                >
+                  {batchSummary.failed === 1 ? "重试失败项" : `重试失败项 (${batchSummary.failed})`}
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="filled"
+                className="rt-sheet-primary-btn"
+                onClick={() => runtimeInstallManager.closeModal()}
+              >
+                完成
+              </Button>
+            )
+          ) : job.status === "succeeded" ? (
+            installCanLoginNext ? (
+              <>
+                <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
+                  稍后
+                </Button>
+                <Button
+                  variant="filled"
+                  className="rt-sheet-primary-btn"
+                  onClick={() => {
+                    const entryToLogin = entry;
+                    const providerId = job.providerId;
+                    runtimeInstallManager.closeModal();
+                    onRequestLogin?.(entryToLogin, providerId);
+                  }}
+                >
+                  立即登录
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="filled"
+                className="rt-sheet-primary-btn"
+                onClick={() => runtimeInstallManager.closeModal()}
+              >
+                完成
+              </Button>
+            )
+          ) : (
+            <>
+              <Button variant="text" onClick={() => runtimeInstallManager.closeModal()}>
+                关闭
+              </Button>
+              <Button
+                variant="filled"
+                className="rt-sheet-primary-btn"
+                onClick={() => { void runtimeInstallManager.retryFailed(); }}
+              >
+                重试
+              </Button>
+            </>
+          )}
+        </>
+      ) : undefined}
+    >
+      {job && displayedJob && (
+        <div className="rt-install-body">
+          {job.status === "running" && (
+            <>
+              <div className="rt-install-progress-card">
+                <div className="rt-install-progress-head">
+                  <span className="rt-install-stage">{stageLabel}</span>
+                  <span className="rt-install-elapsed" aria-label="已用时间">
+                    {formatElapsedClock(elapsedMs)}
+                  </span>
+                </div>
+                <div className="rt-install-progress-track" role="progressbar" aria-label={stageLabel}>
+                  <div className="rt-install-progress-fill" />
+                </div>
+                {latestActivity && (
+                  <div className="rt-install-live-line" title={latestActivity}>
+                    <span className="rt-install-live-dot" aria-hidden="true" />
+                    <span className="rt-install-live-text">{latestActivity}</span>
+                  </div>
+                )}
+              </div>
+              {snapshot.queue.length > 0 && (
+                <div className="rt-install-queue-note">
+                  <span className="rt-install-queue-label">接下来</span>
+                  <span className="rt-install-queue-names">
+                    {snapshot.queue.map((item) => item.entry.shortName).join("、")}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+
+          {showBatchCompletedView && (
+            <>
+              <div className="rt-install-batch-list" role="listbox" aria-label="批量更新结果">
+                {snapshot.results.map((item) => {
+                  const isSelected = selectedBatchItem?.job.jobId === item.job.jobId;
+                  const itemFrom = formatShortVersion(item.fromVersion);
+                  const itemTo = formatShortVersion(item.job.detectedVersion)
+                    ?? (item.job.status === "succeeded" ? formatShortVersion(item.targetVersion) : undefined);
+                  const itemVerText = item.job.status === "succeeded"
+                    ? (itemFrom && itemTo && itemFrom !== itemTo
+                      ? `v${itemFrom} → v${itemTo}`
+                      : itemTo
+                        ? `v${itemTo}`
+                        : item.job.action === "upgrade" ? "已更新" : "已安装")
+                    : item.job.status === "failed"
+                      ? "失败"
+                      : "已取消";
+                  return (
+                    <button
+                      key={item.job.jobId}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className="rt-install-batch-row"
+                      data-selected={isSelected || undefined}
+                      data-status={item.job.status}
+                      onClick={() => setSelectedBatchJobId(item.job.jobId)}
+                    >
+                      <RuntimeEngineIcon
+                        provider={{
+                          id: item.entry.id,
+                          preset: item.entry.preset,
+                          kind: item.entry.kind,
+                          name: item.entry.name,
+                          command: item.entry.command,
+                        }}
+                        size={16}
+                      />
+                      <span className="rt-install-batch-name">{item.entry.shortName}</span>
+                      <span className="rt-install-batch-meta">{itemVerText}</span>
+                      <span className="rt-install-batch-dot" data-status={item.job.status} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedBatchItem?.job.status === "failed" && selectedBatchItem.job.error && (
+                <div className="rt-install-callout" data-tone="error" role="alert">
+                  <svg className="rt-install-callout-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6.2" />
+                    <path d="M8 5.1v3.3M8 10.9h.01" />
+                  </svg>
+                  <span>{selectedBatchItem.job.error}</span>
+                </div>
+              )}
+            </>
+          )}
+
+          {!showBatchCompletedView && job.status === "succeeded" && (
+            <div className="rt-install-summary-card">
+              <div className="rt-install-kv">
+                <span className="rt-install-k">状态</span>
+                <span className="rt-install-v rt-install-v-status">
+                  <span className="rt-ready-dot" aria-hidden="true" />
+                  <span>{installCanLoginNext ? "已安装，等待登录授权" : "已就绪"}</span>
+                </span>
+              </div>
+              {(showVersionArrow || singleVersion) && (
+                <div className="rt-install-kv">
+                  <span className="rt-install-k">版本</span>
+                  <span className="rt-install-v rt-install-v-mono">
+                    {showVersionArrow && fromVer && finalVer ? (
+                      <>
+                        <span className="rt-install-ver-old">v{fromVer}</span>
+                        <span className="rt-install-ver-arrow" aria-hidden="true">→</span>
+                        <span className="rt-install-ver-new">v{finalVer}</span>
+                      </>
+                    ) : (
+                      <span className="rt-install-ver-new">v{singleVersion}</span>
+                    )}
+                  </span>
+                </div>
+              )}
+              <div className="rt-install-kv">
+                <span className="rt-install-k">方式</span>
+                <span className="rt-install-v">
+                  {channelLabel}
+                  {job.installScope === "managed" ? " · Keyline 托管目录（免 sudo）" : ""}
+                </span>
+              </div>
+              {shortPath && (
+                <div className="rt-install-kv">
+                  <span className="rt-install-k">位置</span>
+                  <span className="rt-install-v rt-install-v-path">
+                    <span className="rt-install-path-text" title={job.installedPath}>
+                      {shortPath}
+                    </span>
+                    <button
+                      type="button"
+                      className="rt-install-copy-chip"
+                      onClick={() => copyText("install-path", job.installedPath!)}
+                    >
+                      {copiedKey === "install-path" ? "已复制" : "复制"}
+                    </button>
+                  </span>
+                </div>
+              )}
+              {job.finishedAt && (
+                <div className="rt-install-kv">
+                  <span className="rt-install-k">耗时</span>
+                  <span className="rt-install-v rt-install-v-mono">
+                    {formatInstallDuration(elapsedMs)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!showBatchCompletedView && job.status === "failed" && job.error && (
+            <div className="rt-install-callout" data-tone="error" role="alert">
+              <svg className="rt-install-callout-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.2" />
+                <path d="M8 5.1v3.3M8 10.9h.01" />
+              </svg>
+              <span>{job.error}</span>
+            </div>
+          )}
+
+          {!showBatchCompletedView && job.status === "cancelled" && (
+            <div className="rt-install-callout" data-tone="muted" role="status">
+              <svg className="rt-install-callout-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.2" />
+                <path d="M5.4 8h5.2" />
+              </svg>
+              <span>已中止本次{isUpgrade ? "更新" : "安装"}，当前本机环境保持不变。</span>
+            </div>
+          )}
+
+          {logsOpen && (
+            <div className="rt-install-terminal">
+              <div className="rt-install-terminal-head">
+                <span className="rt-install-terminal-cmd" title={displayedJob.commandLine}>
+                  $ {displayedJob.commandLine}
+                </span>
+                {fullLogsText && (
+                  <button
+                    type="button"
+                    className="rt-install-copy-chip"
+                    onClick={() => copyText("install-logs", fullLogsText)}
+                  >
+                    {copiedKey === "install-logs" ? "已复制" : "复制"}
+                  </button>
+                )}
+              </div>
+              <pre ref={logsRef} className="rt-install-terminal-body">
+                {fullLogsText || "正在准备安装环境…"}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+export function RuntimeBackgroundUpdateCard() {
+  const snapshot = useSyncExternalStore(
+    runtimeInstallManager.subscribe,
+    runtimeInstallManager.getSnapshot,
+    runtimeInstallManager.getSnapshot,
+  );
+  const [clockNow, setClockNow] = useState(() => Date.now());
+
+  const visible = isBackgroundBannerVisible(snapshot);
+  const isRunning = snapshot.activeJob?.status === "running";
+
+  useEffect(() => {
+    if (!visible || !isRunning) return;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => {
+      setClockNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [visible, isRunning, snapshot.activeJob?.jobId]);
+
+  if (!visible || !snapshot.activeJob || !snapshot.activeEntry) return null;
+
+  const job = snapshot.activeJob;
+  const entry = snapshot.activeEntry;
+  const batchSummary = summarizeBatchResults(snapshot);
+  const isUpgrade = job.action === "upgrade";
+  const elapsedMs = Math.max(0, (job.finishedAt ?? clockNow) - job.startedAt);
+  const elapsedClock = formatElapsedClock(elapsedMs);
+  const batchVerb = batchSummary.allInstalls ? "安装" : "更新";
+
+  const visualState: "running" | "succeeded" | "failed" = isRunning
+    ? "running"
+    : (batchSummary.isBatch ? batchSummary.failed > 0 : job.status === "failed")
+      ? "failed"
+      : "succeeded";
+
+  let title = "";
+  let subtitle = "";
+
+  if (visualState === "running") {
+    title = `${isUpgrade ? "正在更新" : "正在安装"} ${entry.shortName}`;
+    subtitle = snapshot.batchTotal > 1
+      ? `第 ${Math.min(snapshot.batchIndex, snapshot.batchTotal)}/${snapshot.batchTotal} 项 · ${elapsedClock}`
+      : `后台${isUpgrade ? "更新" : "安装"}中 · ${elapsedClock}`;
+  } else if (visualState === "failed") {
+    title = batchSummary.isBatch
+      ? `引擎${batchVerb}失败 (${batchSummary.failed})`
+      : `${entry.shortName} ${isUpgrade ? "更新失败" : "安装失败"}`;
+    subtitle = "点击查看输出并重试";
+  } else if (batchSummary.isBatch) {
+    title = `已${batchVerb} ${batchSummary.succeeded} 款引擎`;
+    subtitle = "后台已完成 · 点击查看";
+  } else {
+    const finalVer = formatShortVersion(job.detectedVersion)
+      ?? formatShortVersion(snapshot.activeTargetVersion);
+    title = `${entry.shortName} ${isUpgrade ? "已更新" : "已安装"}`;
+    subtitle = finalVer ? `v${finalVer} · 点击查看` : "后台已完成 · 点击查看";
+  }
+
+  return (
+    <div
+      className="rt-bg-card"
+      data-state={visualState}
+      role="status"
+      aria-live="polite"
+    >
+      <button
+        type="button"
+        className="rt-bg-card-main"
+        title={visualState === "running" ? "点击查看更新进度与终端输出" : "点击查看详情"}
+        onClick={() => runtimeInstallManager.openModal()}
+      >
+        <span className="rt-bg-card-icon" data-state={visualState} aria-hidden="true">
+          {visualState === "running" ? (
+            <svg className="rt-bg-spinner" width="15" height="15" viewBox="0 0 16 16">
+              <circle className="rt-bg-spinner-track" cx="8" cy="8" r="6" />
+              <circle className="rt-bg-spinner-arc" cx="8" cy="8" r="6" />
+            </svg>
+          ) : visualState === "succeeded" ? (
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="8" cy="8" r="6.2" strokeWidth="1.4" />
+              <path d="m5.3 8.2 1.8 1.8 3.6-3.8" />
+            </svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="8" cy="8" r="6.2" strokeWidth="1.4" />
+              <path d="M8 5v3.4M8 10.9h.01" />
+            </svg>
+          )}
+        </span>
+        <span className="rt-bg-card-copy">
+          <span className="rt-bg-card-title">{title}</span>
+          <span className="rt-bg-card-sub">{subtitle}</span>
+        </span>
+      </button>
+      {visualState !== "running" && (
+        <button
+          type="button"
+          className="rt-bg-card-dismiss"
+          aria-label="关闭引擎更新提示"
+          title="关闭提示"
+          onClick={(event) => {
+            event.stopPropagation();
+            runtimeInstallManager.dismissBackgroundSummary();
+          }}
+        >
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <path d="m3 3 6 6M9 3 3 9" />
+          </svg>
+        </button>
+      )}
+      {visualState === "running" && (
+        <span className="rt-bg-card-bar" aria-hidden="true">
+          <span className="rt-bg-card-bar-fill" />
+        </span>
+      )}
+    </div>
+  );
+}

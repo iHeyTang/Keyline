@@ -5,6 +5,13 @@ export function shortenHomePath(raw?: string): string {
   return raw.trim().replace(/^\/(?:Users|home)\/[^/]+/, "~");
 }
 
+export function formatShortVersion(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const match = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(trimmed);
+  return match?.[1] ?? trimmed;
+}
+
 export function formatInstallDuration(ms: number): string {
   const safeMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
   if (safeMs < 1000) return "< 1 秒";

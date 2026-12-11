@@ -739,6 +739,20 @@ export class RuntimeLifecycleService {
     return { ...job.record, logs: [...job.record.logs] };
   }
 
+  listInstallJobs(options?: { activeOnly?: boolean }): RuntimeInstallJob[] {
+    const activeOnly = Boolean(options?.activeOnly);
+    const items: RuntimeInstallJob[] = [];
+    for (const job of this.installJobs.values()) {
+      if (activeOnly && job.record.status !== "running") continue;
+      items.push({ ...job.record, logs: [...job.record.logs] });
+    }
+    return items.sort((a, b) => {
+      if (a.status === "running" && b.status !== "running") return -1;
+      if (b.status === "running" && a.status !== "running") return 1;
+      return b.startedAt - a.startedAt;
+    });
+  }
+
   cancelInstallJob(jobId: string): RuntimeInstallJob | null {
     const job = this.installJobs.get(jobId);
     if (!job) return null;

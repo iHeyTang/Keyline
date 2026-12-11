@@ -6,7 +6,7 @@ import { extractPlaybookVariables, playbookSlashLabel } from "../../packages/age
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, DecisionOption, FolderWatcher,
-  MatterPhase, MatterSummary, QuickAction, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
+  MatterPhase, MatterSummary, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -2257,11 +2257,15 @@ export function SettingsView({
   onChangePage,
   backLabel,
   onBack,
+  pendingRuntimeLoginRequest,
+  onConsumePendingRuntimeLogin,
 }: {
   page: SettingsPageId;
   onChangePage: (next: SettingsPageId) => void;
   backLabel?: string;
   onBack?: () => void;
+  pendingRuntimeLoginRequest?: { preset: RuntimePreset; nonce: number } | null;
+  onConsumePendingRuntimeLogin?: () => void;
 }) {
   const activePage: SettingsPageId = ALL_SETTINGS_ITEMS.some((item) => item.id === page) ? page : "runtimes";
   const activeMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activePage) ?? ALL_SETTINGS_ITEMS[0]!;
@@ -2308,7 +2312,10 @@ export function SettingsView({
               {activePage === "runtimes" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在读取执行引擎…</p>}>
-                    <AgentRuntimeSettings />
+                    <AgentRuntimeSettings
+                      pendingLoginRequest={pendingRuntimeLoginRequest}
+                      onConsumePendingLogin={onConsumePendingRuntimeLogin}
+                    />
                   </Suspense>
                 </section>
               )}
