@@ -350,7 +350,8 @@ export function compilePartnerAppearance(
   }
 
   if (spec.skin) {
-    const template = SKIN_BY_ID.get(spec.skin);
+    const resolvedSkinId = resolveMofliSkinId(spec.skin);
+    const template = resolvedSkinId ? SKIN_BY_ID.get(resolvedSkinId) : undefined;
     if (template) {
       const prevColors = next.skin.colors;
       const prevVariants = next.skin.variants;
@@ -370,7 +371,7 @@ export function compilePartnerAppearance(
   }
 
   if (spec.shape) {
-    const shapeIndex = SHAPE_INDEX_BY_ID.get(spec.shape.toLowerCase());
+    const shapeIndex = SHAPE_INDEX_BY_ID.get(spec.shape.trim().toLowerCase());
     if (shapeIndex !== undefined) {
       next.rigConfig = { ...next.rigConfig, shape: shapeIndex };
     }
@@ -388,20 +389,28 @@ export function compilePartnerAppearance(
   }
 
   if (spec.material) {
-    next.skin = {
-      ...next.skin,
-      variants: { ...(next.skin.variants ?? {}), material: spec.material },
-    };
+    const resolvedMaterial = resolveMofliMaterial(spec.material);
+    if (resolvedMaterial) {
+      next.skin = {
+        ...next.skin,
+        variants: { ...(next.skin.variants ?? {}), material: resolvedMaterial },
+      };
+    }
   }
 
-  if (spec.eyes) {
+  if (spec.eyes === "solid" || spec.eyes === "socket") {
     next.skin = {
       ...next.skin,
       variants: { ...(next.skin.variants ?? {}), eyes: spec.eyes },
     };
   }
 
-  if (spec.temperament) {
+  if (
+    spec.temperament === "mellow"
+    || spec.temperament === "spry"
+    || spec.temperament === "steady"
+    || spec.temperament === "classic"
+  ) {
     next.skin = {
       ...next.skin,
       variants: { ...(next.skin.variants ?? {}), temperament: spec.temperament },
