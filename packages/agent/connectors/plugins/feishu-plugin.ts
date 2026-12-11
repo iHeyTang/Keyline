@@ -17,6 +17,8 @@ import {
 import { renderFeishuPayloads } from "../outbound-renderer.ts";
 import {
   isExternalMessageInThread,
+  type ConnectorCardActionEvent,
+  type ConnectorCardActionResult,
   type ConnectorPlugin,
   type ConnectorPluginContext,
   type ConnectorReplyMode,
@@ -562,6 +564,106 @@ async function enrichFeishuInboundEvent(
   }
 }
 
+export function parseFeishuCardActionEvent(
+  endpointId: string,
+  envelope: Record<string, unknown>,
+): ConnectorCardActionEvent | null {
+  const header = (envelope.header && typeof envelope.header === "object"
+    ? envelope.header
+    : {}) as Record<string, unknown>;
+  const eventType = typeof header.event_type === "string" ? header.event_type : "";
+  const isV2Card = eventType === "card.action.trigger";
+  const event = (envelope.event && typeof envelope.event === "object"
+    ? envelope.event
+    : null) as Record<string, unknown> | null;
+
+  // Support standard v2 `card.action.trigger` as well as flat legacy card callbacks
+  const actionObj = (event?.action && typeof event.action === "object"
+    ? event.action
+    : envelope.action && typeof envelope.action === "object"
+      ? envelope.action
+      : null) as Record<string, unknown> | null;
+  if (!actionObj) return null;
+  if (!isV2Card && typeof envelope.open_message_id !== "string" && !event) return null;
+
+  const rawValue = actionObj.value;
+  let actionValue: Record<string, unknown> | null = null;
+  if (rawValue && typeof rawValue === "object" && !Array.isArray(rawValue)) {
+    actionValue = rawValue as Record<string, unknown>;
+  } else if (typeof rawValue === "string" && rawValue.trim()) {
+    try {
+      const parsed = JSON.parse(rawValue);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        actionValue = parsed as Record<string, unknown>;
+      }
+    } catch {
+      actionValue = { value: rawValue.trim() };
+    }
+  }
+  if (!actionValue) return null;
+
+  const operator = (event?.operator && typeof event.operator === "object"
+    ? event.operator
+    : {}) as Record<string, unknown>;
+  const context = (event?.context && typeof event.context === "object"
+    ? event.context
+    : {}) as Record<string, unknown>;
+
+  const operatorOpenId = typeof operator.open_id === "string" && operator.open_id.trim()
+    ? operator.open_id.trim()
+    : typeof envelope.open_id === "string" && envelope.open_id.trim()
+      ? envelope.open_id.trim()
+      : undefined;
+  const operatorUnionId = typeof operator.union_id === "string" && operator.union_id.trim()
+    ? operator.union_id.trim()
+    : undefined;
+  const operatorUserId = typeof operator.user_id === "string" && operator.user_id.trim()
+    ? operator.user_id.trim()
+    : typeof envelope.user_id === "string" && envelope.user_id.trim()
+      ? envelope.user_id.trim()
+      : undefined;
+  const externalChatId = typeof context.open_chat_id === "string" && context.open_chat_id.trim()
+    ? context.open_chat_id.trim()
+    : typeof envelope.open_chat_id === "string" && envelope.open_chat_id.trim()
+      ? envelope.open_chat_id.trim()
+      : undefined;
+  const externalMessageId = typeof context.open_message_id === "string" && context.open_message_id.trim()
+    ? context.open_message_id.trim()
+    : typeof envelope.open_message_id === "string" && envelope.open_message_id.trim()
+      ? envelope.open_message_id.trim()
+      : undefined;
+  const formValue = actionObj.form_value && typeof actionObj.form_value === "object" && !Array.isArray(actionObj.form_value)
+    ? actionObj.form_value as Record<string, unknown>
+    : undefined;
+  const token = typeof event?.token === "string" && event.token.trim()
+    ? event.token.trim()
+    : typeof envelope.token === "string" && envelope.token.trim()
+      ? envelope.token.trim()
+      : undefined;
+  const eventId = typeof header.event_id === "string" && header.event_id.trim()
+    ? header.event_id.trim()
+    : undefined;
+  const actionTag = typeof actionObj.tag === "string" && actionObj.tag.trim()
+    ? actionObj.tag.trim()
+    : undefined;
+
+  return {
+    platform: "feishu",
+    endpointId,
+    ...(eventId ? { eventId } : {}),
+    ...(actionTag ? { actionTag } : {}),
+    actionValue,
+    ...(formValue ? { formValue } : {}),
+    ...(operatorOpenId ? { operatorOpenId } : {}),
+    ...(operatorUnionId ? { operatorUnionId } : {}),
+    ...(operatorUserId ? { operatorUserId } : {}),
+    ...(externalChatId ? { externalChatId } : {}),
+    ...(externalMessageId ? { externalMessageId } : {}),
+    ...(token ? { token } : {}),
+    timestamp: Date.now(),
+  };
+}
+
 export const feishuPlugin: ConnectorPlugin = {
   platform: "feishu",
   label: "飞书 / Lark",
@@ -731,23 +833,73 @@ export const feishuPlugin: ConnectorPlugin = {
             const seq = Number(getPbbp2Header(frame, "seq") ?? "0") || 0;
             const assembled = assembler.push(messageId, sum, seq, frame.payload ?? new Uint8Array(0));
 
-            // Immediately acknowledge receipt within Feishu's 3-second SLA
-            const rt = Math.max(1, Date.now() - receivedAt);
-            const ackFrame: Pbbp2Frame = {
-              seqId: frame.seqId,
-              logId: frame.logId,
-              service: frame.service,
-              method: frame.method,
-              headers: [...frame.headers, { key: "biz_rt", value: String(rt) }],
-              payload: Buffer.from(JSON.stringify({ code: 200 }), "utf8"),
-              ...(frame.logIdNew ? { logIdNew: frame.logIdNew } : {}),
+            const sendAck = (responseObj: { code: number; headers?: Record<string, string>; data?: string }) => {
+              const rt = Math.max(1, Date.now() - receivedAt);
+              const ackFrame: Pbbp2Frame = {
+                seqId: frame.seqId,
+                logId: frame.logId,
+                service: frame.service,
+                method: frame.method,
+                headers: [...frame.headers, { key: "biz_rt", value: String(rt) }],
+                payload: Buffer.from(JSON.stringify(responseObj), "utf8"),
+                ...(frame.logIdNew ? { logIdNew: frame.logIdNew } : {}),
+              };
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(encodePbbp2Frame(ackFrame));
+              }
             };
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(encodePbbp2Frame(ackFrame));
+
+            if (!assembled) {
+              // Intermediate chunk of a multi-part frame: acknowledge immediately
+              sendAck({ code: 200 });
+              return;
             }
 
-            if (assembled && msgType === "event") {
+            if (msgType === "card") {
+              let cardResult: ConnectorCardActionResult | void = undefined;
+              try {
+                const envelope = JSON.parse(Buffer.from(assembled).toString("utf8")) as Record<string, unknown>;
+                const cardAction = parseFeishuCardActionEvent(ctx.endpoint.id, envelope);
+                if (cardAction && ctx.onCardAction) {
+                  cardResult = await Promise.race([
+                    Promise.resolve(ctx.onCardAction(cardAction)).catch((err) => {
+                      console.error("[feishu-plugin] onCardAction failed:", err);
+                      return { toast: { type: "error" as const, content: "处理失败，请在桌面端查看" } };
+                    }),
+                    new Promise<ConnectorCardActionResult>((resolveTimeout) => {
+                      setTimeout(() => resolveTimeout({
+                        toast: { type: "info", content: "已收到指令，正在处理中…" },
+                      }), 2_400);
+                    }),
+                  ]);
+                }
+              } catch (err) {
+                console.error("[feishu-plugin] card callback parse error:", err);
+              }
+              if (cardResult && cardResult.toast) {
+                sendAck({
+                  code: 200,
+                  headers: { "content-type": "application/json; charset=utf-8" },
+                  data: Buffer.from(JSON.stringify({ toast: cardResult.toast }), "utf8").toString("base64"),
+                });
+              } else {
+                sendAck({ code: 200 });
+              }
+              return;
+            }
+
+            // Standard event frames: acknowledge immediately within Feishu's 3-second SLA
+            sendAck({ code: 200 });
+
+            if (msgType === "event") {
               const envelope = JSON.parse(Buffer.from(assembled).toString("utf8")) as Record<string, unknown>;
+              const cardActionFallback = parseFeishuCardActionEvent(ctx.endpoint.id, envelope);
+              if (cardActionFallback && ctx.onCardAction) {
+                void Promise.resolve(ctx.onCardAction(cardActionFallback)).catch((err) => {
+                  console.error("[feishu-plugin] fallback onCardAction failed:", err);
+                });
+                return;
+              }
               const normalized = parseFeishuReceiveEvent(
                 ctx.endpoint.id,
                 ctx.endpoint.externalActorId,
@@ -957,6 +1109,29 @@ export const feishuPlugin: ConnectorPlugin = {
     }
 
     return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent };
+  },
+
+  async updateMessage(ctx: ConnectorPluginContext, externalMessageId: string, message: OutboundMessage) {
+    const cleanId = externalMessageId.trim();
+    if (!cleanId) return;
+    const { domain } = getAppCredentials(ctx);
+    const token = await fetchTenantAccessToken(ctx);
+    const payloads = renderFeishuPayloads(message);
+    const first = payloads[0];
+    if (!first) return;
+    const res = await fetch(`${domain}/open-apis/im/v1/messages/${encodeURIComponent(cleanId)}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json; charset=utf-8",
+      },
+      body: JSON.stringify({ content: first.content }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = await res.json().catch(() => ({})) as { code?: number; msg?: string };
+    if (!res.ok || (data.code !== undefined && data.code !== 0)) {
+      throw new Error(`飞书更新交互卡片失败：${data.msg || res.statusText}`);
+    }
   },
 
   async downloadAttachment(

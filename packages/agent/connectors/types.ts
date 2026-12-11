@@ -334,8 +334,33 @@ export interface OutboundMessage {
   text: string;
   title?: string;
   format?: "text" | "markdown" | "card";
+  /** Optional platform-native interactive card JSON payload (e.g. Feishu Card JSON 2.0). */
+  cardPayload?: Record<string, unknown>;
   mentions?: OutboundMention[];
   attachments?: OutboundAttachment[];
+}
+
+export interface ConnectorCardActionEvent {
+  platform: ConnectorPlatform;
+  endpointId: string;
+  eventId?: string;
+  actionTag?: string;
+  actionValue: Record<string, unknown>;
+  formValue?: Record<string, unknown>;
+  operatorOpenId?: string;
+  operatorUnionId?: string;
+  operatorUserId?: string;
+  externalChatId?: string;
+  externalMessageId?: string;
+  token?: string;
+  timestamp: number;
+}
+
+export interface ConnectorCardActionResult {
+  toast?: {
+    type: "success" | "info" | "warning" | "error";
+    content: string;
+  };
 }
 
 export interface ConnectorVerifyResult {
@@ -372,6 +397,7 @@ export interface ConnectorPluginContext {
   setCursor: (cursorKey: string, value: string) => void;
   onStatus?: (status: ConnectorEndpointStatus, detail?: string) => void;
   onChatDiscovered?: (chat: DiscoveredExternalChat) => Promise<void> | void;
+  onCardAction?: (action: ConnectorCardActionEvent) => Promise<ConnectorCardActionResult | void>;
 }
 
 export interface ConnectorPlugin {
@@ -393,6 +419,11 @@ export interface ConnectorPlugin {
     target: OutboundTarget,
     message: OutboundMessage,
   ): Promise<{ externalMessageId: string; chunksSent: number }>;
+  updateMessage?(
+    ctx: ConnectorPluginContext,
+    externalMessageId: string,
+    message: OutboundMessage,
+  ): Promise<void>;
   downloadAttachment?(
     ctx: ConnectorPluginContext,
     attachment: InboundAttachment,
