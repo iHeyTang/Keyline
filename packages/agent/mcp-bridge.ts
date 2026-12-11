@@ -1180,7 +1180,7 @@ export class LocalMcpBridge {
         inputSchema: {
           type: "object",
           properties: {
-            id: { type: "string", description: "Skill identifier (e.g. 'keyline-micro-tools', 'keyline-partner-admin', 'keyline-connectors', 'keyline-browser')." },
+            id: { type: "string", description: "Skill identifier (e.g. 'keyline-micro-tools', 'keyline-partner-admin', 'keyline-connectors', 'keyline-ui-cards')." },
             filePath: { type: "string", description: "Optional relative file path inside the skill package (defaults to 'SKILL.md')." },
             offset: { type: "integer", description: "Optional character offset for paginated reads (default 0)." },
           },
@@ -1453,7 +1453,7 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "skill_upsert",
-          description: "Create, update, or import a reusable shared Agent Skill folder package (SKILL.md + optional scripts/, references/, assets/) in Keyline's skill catalog so any partner can bind it via skillIds. Pass sourceDir to import a complete local skill folder, or pass id + description + instructions (+ optional files map) to create/update a skill package.",
+          description: "Create, update, or import a reusable shared Agent Skill folder package (SKILL.md + optional scripts/, references/, assets/) in Keyline's skill catalog so any partner can bind it via skillIds. Pass sourceDir to import a complete local skill folder, or pass id + description + instructions (+ optional files map) to create/update a skill package. Follow progressive disclosure: write a clear trigger-oriented description for L1 discovery, keep SKILL.md concise (core SOP & red lines), and put long specs/templates/scripts in references/, assets/, or scripts/.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1792,7 +1792,7 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "browser_open",
-          description: "Open a webpage inside Keyline's embedded multi-tab browser. Automatically isolates tabs per task and agent so concurrent tasks/agents never overwrite each other. Returns tabId, url, title, and isNewTab.",
+          description: "Open a webpage inside Keyline's embedded multi-tab browser (prefer Keyline's embedded browser tools over desktop Computer Use for webpage operations). Automatically isolates tabs per task and agent so concurrent tasks/agents never overwrite each other. Returns tabId, url, title, and isNewTab.",
           inputSchema: {
             type: "object",
             properties: {

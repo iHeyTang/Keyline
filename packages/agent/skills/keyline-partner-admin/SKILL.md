@@ -18,13 +18,13 @@ metadata:
 
 ## 2. 沉淀缺失的共享技能与外部 MCP
 
-- 若缺少所需领域规范或标准作业流程，先调 `skill_upsert` 沉淀可复用的共享技能包（含完整 SOP、技术栈/命令选型、代码模板与验收标准）。
+- 若缺少所需领域规范或标准作业流程，先调 `skill_upsert` 沉淀可复用的共享技能包（`description` 写清触发场景、`SKILL.md` 保持精炼、长参考与脚本按渐进披露放入 `references/` / `scripts/` / `assets/`）。
 - 若需要通用外部 MCP 服务（stdio / http），先调 `mcp_server_upsert` 注册，必要时调 `mcp_server_test` 验证连通性；清理无效服务用 `mcp_server_delete`。
 
 ## 3. 创建或更新伙伴
 
 调用 `team_upsert_agent` 创建或更新伙伴：
-- 按角色职责从共享目录精准勾选 `skillIds`（含所需业务技能及适用的 `keyline-*` 内置能力技能）、`extensionIds`（Keyline 工具白名单）与 `mcpServerIds`（外部 MCP 服务 ID 列表）。
+- 按角色职责从共享目录精准勾选 `skillIds`（只需勾选所需自定义业务技能；系统内置技能已自动默认开启，无需写入 `skillIds`）、`extensionIds`（Keyline 工具白名单）与 `mcpServerIds`（外部 MCP 服务 ID 列表）。
 - 可通过 `seedFiles` 在该伙伴的持久化工作区预置脚手架、模板或脚本。
 - **动态组织变量规范**：编写 `systemPrompt` 时切勿硬编码当前组织名称（组织可随时改名，运行时已自动注入所属组织并支持动态变量 `{{org_name}}` / `{{org_mission}}`）；如需指代所属组织，统一写 `{{org_name}}` 或「本组织」。
 

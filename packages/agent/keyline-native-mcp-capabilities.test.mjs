@@ -582,11 +582,14 @@ test("All partners automatically receive built-in skills with progressive disclo
 
     const rdBound = engine.resolveAgentBoundSkills(rdAgent);
     const rdIds = new Set(rdBound.map((s) => s.id));
-    for (const id of ["data-charts", "mermaid-diagrams", "feishu-liaison", "keyline-micro-tools", "keyline-automations", "keyline-browser", "keyline-skills-ops", "keyline-ui-cards"]) {
+    for (const id of ["data-charts", "mermaid-diagrams", "feishu-liaison", "keyline-micro-tools", "keyline-ui-cards"]) {
       assert.ok(rdIds.has(id), `expected non-admin agent to automatically include built-in skill ${id}`);
     }
     assert.equal(rdIds.has("keyline-partner-admin"), false);
     assert.equal(rdIds.has("keyline-connectors"), false);
+    assert.equal(rdIds.has("keyline-automations"), false);
+    assert.equal(rdIds.has("keyline-browser"), false);
+    assert.equal(rdIds.has("keyline-skills-ops"), false);
 
     const adminIds = new Set(engine.resolveAgentBoundSkills(adminAgent).map((s) => s.id));
     assert.ok(adminIds.has("keyline-partner-admin"));
@@ -620,8 +623,7 @@ test("All partners automatically receive built-in skills with progressive disclo
     assert.match(l1Prompt, /<available_skills>/);
     assert.match(l1Prompt, /data-charts/);
     assert.match(l1Prompt, /keyline-micro-tools/);
-    assert.match(l1Prompt, /keyline-automations/);
-    assert.match(l1Prompt, /keyline-browser/);
+    assert.match(l1Prompt, /keyline-ui-cards/);
     assert.match(l1Prompt, /my-personal-skill/);
     assert.match(l1Prompt, /runtime-skills\/agent_rd\/keyline-micro-tools\/SKILL\.md/);
     assert.doesNotMatch(l1Prompt, /<skill id=/, "L1 system prompt must never inline full skill bodies");
