@@ -39,13 +39,17 @@
 .eb-tab[data-group-color="7"] { --eb-group-color: #ac8e68; }
 
 /* ─── Top Tab Strip (Main Mode: inside DeskHeader 42px slot) ─── */
+.pp-shell-header:has(.eb-header-strip) {
+  padding-left: 0;
+}
+
 .eb-header-strip {
   display: flex;
   align-items: center;
   gap: 4px;
   width: 100%;
   height: 100%;
-  padding: 0 10px 0 8px;
+  padding: 0 10px;
   min-width: 0;
   -webkit-app-region: drag;
 }
@@ -231,19 +235,32 @@
 }
 
 .eb-tab-close {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 5px;
   border: 0;
   background: transparent;
-  color: var(--pp-ink-faint);
+  color: var(--pp-glass-ink-muted);
   cursor: pointer;
   flex-shrink: 0;
   opacity: 0;
   transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.eb-tab-close svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.eb-split-tabbar .eb-tab-close {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
 }
 
 .eb-tab:hover .eb-tab-close,
@@ -258,11 +275,13 @@
 }
 
 .eb-icon-btn {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 26px;
   height: 26px;
+  padding: 0;
   border-radius: 6px;
   border: 0;
   background: transparent;
@@ -271,6 +290,11 @@
   flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease;
   -webkit-app-region: no-drag;
+}
+
+.eb-icon-btn svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .eb-icon-btn:hover:not(:disabled) {
@@ -888,15 +912,23 @@
 }
 
 .eb-group-row-close {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border: 0;
   background: transparent;
-  color: var(--pp-ink-faint);
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
+  color: var(--pp-glass-ink-muted);
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
   opacity: 0;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
 }
 
 .eb-group-row:hover .eb-group-row-close {

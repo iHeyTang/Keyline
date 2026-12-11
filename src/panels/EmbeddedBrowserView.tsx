@@ -585,7 +585,7 @@ export function EmbeddedBrowserView({
             void handleCloseTab(tab.tabId);
           }}
         >
-          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
             <path d="M3 3 9 9M9 3 3 9" />
           </svg>
         </button>
