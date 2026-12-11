@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   RuntimeAuthStateInfo,
   RuntimeInstallJob,
@@ -802,10 +802,9 @@ export default function AgentRuntimeSettings() {
 
   return (
     <div className="settings-form">
-      <SettingsGroup
-        title={`已接入（${providers.length}）`}
-        className="rt-group-card"
-        actions={(
+      <section className="settings-section">
+        <div className="settings-section-heading">
+          <h2>已接入（{providers.length}）</h2>
           <div className="rt-section-actions">
             {outdatedEntries.length > 1 && (
               <button
@@ -827,13 +826,16 @@ export default function AgentRuntimeSettings() {
               {scanning ? "检查中…" : "扫描与检查"}
             </button>
           </div>
-        )}
-      >
+        </div>
         {sortedProviders.length === 0 ? (
-          <div className="rt-empty-state">
-            <span>尚未检测到本地执行引擎，点击右上角「扫描与检查」或从下方直接一键安装。</span>
-          </div>
-        ) : sortedProviders.map((provider) => {
+          <Card className="settings-group rt-group-card">
+            <div className="rt-empty-state">
+              <span>尚未检测到本地执行引擎，点击右上角「扫描与检查」或从下方直接一键安装。</span>
+            </div>
+          </Card>
+        ) : (
+          <div className="rt-installed-cards">
+            {sortedProviders.map((provider) => {
           const catalogEntry = findCatalogForProvider(provider);
           const displayTitle = catalogEntry?.shortName ?? providerDisplayLabel(provider);
           const updateInfo = updatesById[provider.id];
@@ -914,7 +916,8 @@ export default function AgentRuntimeSettings() {
           );
 
           return (
-            <div key={provider.id} className="rt-installed-row">
+            <Card key={provider.id} className="settings-group rt-engine-card">
+              <div className="rt-installed-row">
               <div className="rt-installed-main">
                 <div className="rt-installed-icon" data-muted={!provider.available || undefined}>
                   <RuntimeEngineIcon provider={provider} size={18} monochrome={!provider.available} />
@@ -1159,7 +1162,7 @@ export default function AgentRuntimeSettings() {
                       )}
 
                       {(hasMetrics || !hasWindows) && (
-                        <div className="rt-quota-footer" data-separated={hasWindows || hasAlert || undefined}>
+                        <div className="rt-quota-footer">
                           <div className="rt-quota-metrics">
                             {metrics.map((item) => (
                               <span key={item.key} className="rt-metric-item" data-emphasis={item.emphasis || undefined}>
@@ -1195,10 +1198,13 @@ export default function AgentRuntimeSettings() {
                   )}
                 </div>
               )}
-            </div>
+              </div>
+            </Card>
           );
         })}
-      </SettingsGroup>
+          </div>
+        )}
+      </section>
 
       {availableToAddCatalog.length > 0 && (
         <SettingsGroup title={`可添加的引擎（${availableToAddCatalog.length}）`} className="rt-group-card">
