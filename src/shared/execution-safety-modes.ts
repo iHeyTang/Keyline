@@ -13,12 +13,13 @@ export interface ExecutionSafetyModeMeta {
   };
 }
 
+// Ordered strictly by autonomy from lowest (most restricted) to highest (full access).
 export const EXECUTION_SAFETY_MODE_ORDER: readonly ExecutionSafetyMode[] = [
+  "readonly",
   "approve_high_risk",
   "workspace_write",
   "auto_approve",
   "full_auto",
-  "readonly",
 ];
 
 export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSafetyModeMeta> = {
