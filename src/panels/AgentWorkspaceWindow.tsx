@@ -3892,6 +3892,11 @@ export function AgentWorkspaceWindow({
                     setPartnerConfigMode(null);
                     openPartnerTasks(agentId);
                   }}
+                  onOpenRemoteApprovalSettings={() => {
+                    setPartnerConfigMode(null);
+                    setSettingsPage("notifications");
+                    setSection("settings");
+                  }}
                 />
               ) : (
               <>

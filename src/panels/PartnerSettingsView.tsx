@@ -525,6 +525,7 @@ export interface PartnerSettingsViewProps {
   onOpenChannel?: (channelId: string) => void;
   onOpenNewTask: (agentId: string) => void;
   onViewPartnerTasks: (agentId: string) => void;
+  onOpenRemoteApprovalSettings?: () => void;
 }
 
 export function PartnerSettingsView({
@@ -549,6 +550,7 @@ export function PartnerSettingsView({
   onOpenChannel,
   onOpenNewTask,
   onViewPartnerTasks,
+  onOpenRemoteApprovalSettings,
 }: PartnerSettingsViewProps) {
   const externalProviders = useMemo(
     () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
@@ -2238,6 +2240,7 @@ export function PartnerSettingsView({
                   agentName={draft.name.trim() || selectedAgent?.name || "伙伴"}
                   onOpenChannel={onOpenChannel}
                   onCountChange={setConnectorCount}
+                  onOpenRemoteApprovalSettings={onOpenRemoteApprovalSettings}
                 />
               )}
 

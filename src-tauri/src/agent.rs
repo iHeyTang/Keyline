@@ -1137,6 +1137,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "context_quick_abort",
     "quick_action_routing_get",
     "quick_action_routing_update",
+    "remote_approval_settings_get",
+    "remote_approval_settings_update",
     "workspace_fulltext_search",
     "micro_tool_draft",
     "micro_tool_test",

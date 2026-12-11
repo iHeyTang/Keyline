@@ -19,8 +19,10 @@ import {
 } from "./remote-approval.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
+  DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS,
   MAX_HARD_GROUP_RELAY_HOPS,
   isExternalMessageInThread,
+  normalizeRemoteApprovalDeliverySettings,
   resolveGroupReplyMode,
   type ConnectorCardActionEvent,
   type ConnectorCardActionResult,
@@ -47,6 +49,9 @@ import {
   type PartnerConnectorUpsertInput,
   type PlatformEndpoint,
   type RelayRuntimeContext,
+  type RemoteApprovalCandidate,
+  type RemoteApprovalDeliverySettings,
+  type RemoteApprovalSettingsSnapshot,
   type TriageLevel,
 } from "./types.ts";
 
@@ -134,6 +139,18 @@ export interface ConnectorManagerDeps {
    * Reads artifact bytes by artifactId when hydrating deferred outbound attachments (e.g. after approval).
    */
   readOutboundAttachmentBytes?: (artifactId: string) => Buffer | null;
+  /**
+   * Reads the global remote-approval forwarding settings (single designated channel + delay).
+   */
+  getRemoteApprovalSettings?: () => RemoteApprovalDeliverySettings;
+  /**
+   * Reads the latest persisted approval state so delayed forwarding skips approvals already decided on desktop.
+   */
+  getApproval?: (approvalId: string) => ApprovalRequest | null;
+  /**
+   * Milliseconds per configured delay second (defaults to 1000; overridable in unit tests).
+   */
+  remoteApprovalDelayUnitMs?: number;
   onNotifyUser?: (notice: {
     kind: "connector_status" | "connector_alert" | "connector_digest";
     agentId?: string;
@@ -202,6 +219,7 @@ export class ConnectorManager {
   private readonly identityRetryAt = new Map<string, number>();
   private readonly chatTitleCache = new Map<string, { title?: string; checkedAt: number }>();
   private readonly remoteApprovalsById = new Map<string, RemoteApprovalDelivery[]>();
+  private readonly pendingApprovalTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private nextRemoteApprovalSeq = 1;
   private closed = false;
 
@@ -626,6 +644,10 @@ export class ConnectorManager {
 
   close() {
     this.closed = true;
+    for (const timer of this.pendingApprovalTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingApprovalTimers.clear();
     for (const id of [...this.running.keys()]) {
       this.stopEndpoint(id);
     }
@@ -1458,147 +1480,296 @@ export class ConnectorManager {
     return pending;
   }
 
-  private resolveOwnerDmTargetsForApproval(approval: ApprovalRequest): Array<{
+  private readRemoteApprovalSettings(): RemoteApprovalDeliverySettings {
+    const raw = this.deps.getRemoteApprovalSettings?.();
+    return raw
+      ? normalizeRemoteApprovalDeliverySettings(raw)
+      : { ...DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS };
+  }
+
+  private collectRemoteApprovalEntries(): Array<{
+    candidate: RemoteApprovalCandidate;
+    binding: PartnerBinding;
     endpoint: PlatformEndpoint;
-    link: ExternalChannelLink;
+    link?: ExternalChannelLink;
   }> {
     const connectors = this.store.listPartnerConnectors();
-    const approvalOrgId = this.deps.getAgentOrgId(approval.agentId);
-
-    const eligible: Array<{
+    const entries: Array<{
+      candidate: RemoteApprovalCandidate;
       binding: PartnerBinding;
       endpoint: PlatformEndpoint;
-      link: ExternalChannelLink;
+      link?: ExternalChannelLink;
     }> = [];
 
     for (const rec of connectors) {
-      if (!rec.binding.enabled) continue;
       if (!REMOTE_APPROVAL_PLATFORMS.has(rec.endpoint.platform)) continue;
-      if (rec.binding.triagePolicy?.syncApprovalsToOwnerDm === false) continue;
-
       const endpointLinks = this.store.listChannelLinksForEndpoint(rec.endpoint.id);
       const ownerLink = endpointLinks.find(
         (l) => l.sourceKind === "owner_dm" && l.agentId === rec.binding.agentId,
       ) ?? endpointLinks.find((l) => l.sourceKind === "owner_dm");
-      if (!ownerLink) continue;
 
-      eligible.push({ binding: rec.binding, endpoint: rec.endpoint, link: ownerLink });
+      const agentName = this.deps.getAgentName(rec.binding.agentId);
+      const candidate: RemoteApprovalCandidate = {
+        bindingId: rec.binding.id,
+        endpointId: rec.endpoint.id,
+        agentId: rec.binding.agentId,
+        agentName,
+        platform: rec.endpoint.platform,
+        label: rec.endpoint.label || platformDisplayName(rec.endpoint.platform),
+        enabled: rec.binding.enabled,
+        hasOwnerDm: Boolean(ownerLink),
+        ...(ownerLink?.externalTitle ? { ownerChatTitle: ownerLink.externalTitle } : {}),
+      };
+      entries.push({ candidate, binding: rec.binding, endpoint: rec.endpoint, link: ownerLink });
     }
 
-    if (eligible.length === 0) return [];
+    return entries;
+  }
 
-    // Prefer exact matching agentId; fall back to any active owner_dm link in the same org
-    let selected = eligible.filter((item) => item.binding.agentId === approval.agentId);
-    if (selected.length === 0) {
-      selected = approvalOrgId
-        ? eligible.filter((item) => this.deps.getAgentOrgId(item.binding.agentId) === approvalOrgId)
-        : eligible;
-      if (selected.length === 0) selected = eligible;
+  private resolveDesignatedOwnerDmTarget(settings: RemoteApprovalDeliverySettings): {
+    target: {
+      candidate: RemoteApprovalCandidate;
+      binding: PartnerBinding;
+      endpoint: PlatformEndpoint;
+      link: ExternalChannelLink;
+    } | null;
+    requiresExplicitSelection: boolean;
+    candidates: RemoteApprovalCandidate[];
+  } {
+    const entries = this.collectRemoteApprovalEntries();
+    const candidates = entries.map((e) => e.candidate);
+
+    if (settings.mode === "disabled") {
+      return { target: null, requiresExplicitSelection: false, candidates };
     }
 
-    const dedup = new Map<string, { endpoint: PlatformEndpoint; link: ExternalChannelLink }>();
-    for (const item of selected) {
-      const key = `${item.endpoint.id}::${item.link.externalChatId}`;
-      if (!dedup.has(key)) {
-        dedup.set(key, { endpoint: item.endpoint, link: item.link });
+    if (settings.mode === "connector") {
+      const matched = (settings.bindingId
+        ? entries.find((e) => e.binding.id === settings.bindingId)
+        : undefined)
+        ?? (settings.endpointId
+          ? entries.find((e) => e.endpoint.id === settings.endpointId && e.binding.enabled && Boolean(e.link))
+            ?? entries.find((e) => e.endpoint.id === settings.endpointId)
+          : undefined);
+      if (matched && matched.binding.enabled && matched.link) {
+        return {
+          target: {
+            candidate: matched.candidate,
+            binding: matched.binding,
+            endpoint: matched.endpoint,
+            link: matched.link,
+          },
+          requiresExplicitSelection: false,
+          candidates,
+        };
+      }
+      return { target: null, requiresExplicitSelection: false, candidates };
+    }
+
+    // mode === "auto": forward ONLY when there is a single unambiguous ready owner_dm channel.
+    // Never broadcast across 2+ distinct bots/chats when the user hasn't picked one explicitly.
+    const readyByChat = new Map<string, {
+      candidate: RemoteApprovalCandidate;
+      binding: PartnerBinding;
+      endpoint: PlatformEndpoint;
+      link: ExternalChannelLink;
+    }>();
+    for (const entry of entries) {
+      if (!entry.binding.enabled || !entry.link) continue;
+      if (entry.binding.triagePolicy?.syncApprovalsToOwnerDm === false) continue;
+      const key = `${entry.endpoint.id}::${entry.link.externalChatId}`;
+      if (!readyByChat.has(key)) {
+        readyByChat.set(key, {
+          candidate: entry.candidate,
+          binding: entry.binding,
+          endpoint: entry.endpoint,
+          link: entry.link,
+        });
       }
     }
-    return [...dedup.values()];
+
+    if (readyByChat.size === 1) {
+      const single = [...readyByChat.values()][0]!;
+      return { target: single, requiresExplicitSelection: false, candidates };
+    }
+    return {
+      target: null,
+      requiresExplicitSelection: readyByChat.size > 1,
+      candidates,
+    };
+  }
+
+  getRemoteApprovalSettingsSnapshot(): RemoteApprovalSettingsSnapshot {
+    const settings = this.readRemoteApprovalSettings();
+    const resolved = this.resolveDesignatedOwnerDmTarget(settings);
+    return {
+      settings,
+      effectiveCandidate: resolved.target?.candidate ?? null,
+      requiresExplicitSelection: resolved.requiresExplicitSelection,
+      candidates: resolved.candidates,
+    };
+  }
+
+  private cancelPendingApprovalTimer(approvalId: string): void {
+    const timer = this.pendingApprovalTimers.get(approvalId);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingApprovalTimers.delete(approvalId);
+    }
   }
 
   /**
-   * Pushes a pending Keyline approval / Boss Decision Card directly to the owner's active
-   * mobile IM 1:1 DM(s) so the owner can approve/reject remotely from their phone.
+   * Schedules remote forwarding for a pending Keyline approval.
+   * Desktop always notifies first; if the approval remains unresolved after the configured delay,
+   * it is pushed to the single designated mobile IM channel.
    */
   async notifyApprovalCreated(approval: ApprovalRequest): Promise<void> {
+    if (this.closed || approval.status !== "pending") return;
+    if (this.remoteApprovalsById.has(approval.id) || this.pendingApprovalTimers.has(approval.id)) return;
+    this.pruneStaleRemoteApprovals();
+
+    const settings = this.readRemoteApprovalSettings();
+    if (settings.mode === "disabled") return;
+
+    const { target } = this.resolveDesignatedOwnerDmTarget(settings);
+    if (!target) return;
+
+    const unitMs = typeof this.deps.remoteApprovalDelayUnitMs === "number" && this.deps.remoteApprovalDelayUnitMs > 0
+      ? this.deps.remoteApprovalDelayUnitMs
+      : 1000;
+    const delayMs = Math.max(0, Math.round(settings.delaySeconds * unitMs));
+
+    if (delayMs === 0) {
+      await this.dispatchRemoteApprovalNow(approval, target);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      this.pendingApprovalTimers.delete(approval.id);
+      void this.dispatchScheduledRemoteApproval(approval.id, approval);
+    }, delayMs);
+    timer.unref?.();
+    this.pendingApprovalTimers.set(approval.id, timer);
+  }
+
+  private async dispatchScheduledRemoteApproval(approvalId: string, fallbackApproval: ApprovalRequest): Promise<void> {
+    if (this.closed) return;
+    if (this.remoteApprovalsById.has(approvalId)) return;
+
+    // Re-check live persisted approval state: skip immediately if already resolved on desktop!
+    const liveApproval = this.deps.getApproval ? this.deps.getApproval(approvalId) : fallbackApproval;
+    if (!liveApproval || liveApproval.status !== "pending") return;
+
+    // Re-evaluate live designated channel at fire time in case the user changed settings during the delay window
+    const settings = this.readRemoteApprovalSettings();
+    const { target } = this.resolveDesignatedOwnerDmTarget(settings);
+    if (!target) return;
+
+    await this.dispatchRemoteApprovalNow(liveApproval, target);
+  }
+
+  private async dispatchRemoteApprovalNow(
+    approval: ApprovalRequest,
+    target: { endpoint: PlatformEndpoint; link: ExternalChannelLink },
+  ): Promise<void> {
     if (this.closed || approval.status !== "pending") return;
     if (this.remoteApprovalsById.has(approval.id)) return;
     this.pruneStaleRemoteApprovals();
 
-    const targets = this.resolveOwnerDmTargetsForApproval(approval);
-    if (targets.length === 0) return;
-
+    const { endpoint, link } = target;
     const shortCode = `#A${this.nextRemoteApprovalSeq++}`;
     const agentName = this.deps.getAgentName(approval.agentId);
     const createdAt = Date.now();
-    const pendingItems = targets.map(({ endpoint, link }) => {
-      const existingCount = this.listPendingRemoteApprovalsForChat(endpoint.id, link.externalChatId).length;
-      const replyContext = this.buildProactiveReplyContext(endpoint.platform, link.metadata);
-      const delivery: RemoteApprovalDelivery = {
-        approvalId: approval.id,
-        shortCode,
-        approval,
-        agentName,
-        endpointId: endpoint.id,
-        platform: endpoint.platform,
-        externalChatId: link.externalChatId,
-        ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
-        ...(replyContext ? { replyContext } : {}),
-        createdAt,
-      };
-      return { endpoint, link, replyContext, delivery, totalPendingCount: existingCount + 1 };
-    });
+    const existingCount = this.listPendingRemoteApprovalsForChat(endpoint.id, link.externalChatId).length;
+    const totalPendingCount = existingCount + 1;
+    const replyContext = this.buildProactiveReplyContext(endpoint.platform, link.metadata);
+    const delivery: RemoteApprovalDelivery = {
+      approvalId: approval.id,
+      shortCode,
+      approval,
+      agentName,
+      endpointId: endpoint.id,
+      platform: endpoint.platform,
+      externalChatId: link.externalChatId,
+      ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
+      ...(replyContext ? { replyContext } : {}),
+      createdAt,
+    };
 
-    const deliveries = pendingItems.map((item) => item.delivery);
+    const deliveries = [delivery];
     this.remoteApprovalsById.set(approval.id, deliveries);
 
-    for (const { endpoint, link, replyContext, delivery, totalPendingCount } of pendingItems) {
-      const promptText = formatRemoteApprovalPrompt({
-        shortCode,
-        approval,
-        agentName,
-        totalPendingCount,
-      });
-      const useFeishuCard = endpoint.platform === "feishu";
-      const cardPayload = useFeishuCard
-        ? buildFeishuApprovalCard({
-            shortCode,
-            approval,
-            agentName,
-            totalPendingCount,
-            state: "pending",
-          })
-        : undefined;
+    const promptText = formatRemoteApprovalPrompt({
+      shortCode,
+      approval,
+      agentName,
+      totalPendingCount,
+    });
+    const useFeishuCard = endpoint.platform === "feishu";
+    const cardPayload = useFeishuCard
+      ? buildFeishuApprovalCard({
+          shortCode,
+          approval,
+          agentName,
+          totalPendingCount,
+          state: "pending",
+        })
+      : undefined;
 
-      try {
-        const sent = await this.sendViaEndpoint(
-          endpoint.id,
-          {
-            externalChatId: link.externalChatId,
-            ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
-            sourceKind: "owner_dm",
-            ...(replyContext ? { replyContext } : {}),
-          },
-          useFeishuCard
-            ? { text: promptText, title: approval.title, format: "card", cardPayload }
-            : { text: promptText, format: "markdown" },
-        );
-        if (sent.externalMessageId && !sent.externalMessageId.startsWith("feishu-")) {
-          delivery.externalMessageId = sent.externalMessageId;
-        }
-        if (useFeishuCard) {
-          delivery.isInteractiveCard = true;
-        }
-      } catch (err) {
-        const idx = deliveries.indexOf(delivery);
-        if (idx >= 0) deliveries.splice(idx, 1);
-        console.warn(`[connectors] remote approval push failed (${endpoint.id}):`, err);
+    try {
+      const sent = await this.sendViaEndpoint(
+        endpoint.id,
+        {
+          externalChatId: link.externalChatId,
+          ...(link.externalThreadId ? { externalThreadId: link.externalThreadId } : {}),
+          sourceKind: "owner_dm",
+          ...(replyContext ? { replyContext } : {}),
+        },
+        useFeishuCard
+          ? { text: promptText, title: approval.title, format: "card", cardPayload }
+          : { text: promptText, format: "markdown" },
+      );
+      if (sent.externalMessageId && !sent.externalMessageId.startsWith("feishu-")) {
+        delivery.externalMessageId = sent.externalMessageId;
       }
-    }
-
-    if (deliveries.length === 0) {
+      if (useFeishuCard) {
+        delivery.isInteractiveCard = true;
+      }
+      // Race guard: if the approval was already resolved while the IM send was in-flight, immediately patch the Feishu card so stale buttons disappear.
+      if (!this.remoteApprovalsById.has(approval.id) && useFeishuCard && delivery.externalMessageId && this.plugins.get(endpoint.platform)?.updateMessage) {
+        const latest = this.deps.getApproval?.(approval.id);
+        if (latest && latest.status !== "pending") {
+          const updatedCard = buildFeishuApprovalCard({
+            shortCode: delivery.shortCode,
+            approval: latest,
+            agentName,
+            state: "resolved",
+            source: "desktop",
+          });
+          await this.updateMessageViaEndpoint(endpoint.id, delivery.externalMessageId, {
+            text: formatRemoteApprovalResolutionNotice({ shortCode: delivery.shortCode, approval: latest, source: "desktop" }),
+            title: latest.title,
+            format: "card",
+            cardPayload: updatedCard,
+          }).catch(() => {});
+        }
+      }
+    } catch (err) {
       this.remoteApprovalsById.delete(approval.id);
+      console.warn(`[connectors] remote approval push failed (${endpoint.id}):`, err);
     }
   }
 
   /**
-   * Cleans up pending remote approval state and updates pushed interactive cards in-place
-   * (or sends a concise status sync confirmation back to non-card IM platforms).
+   * Cancels any pending delay timer, cleans up remote approval state, and updates already-pushed
+   * interactive cards in-place (or sends a concise status sync notice for non-card platforms).
    */
   async notifyApprovalResolved(
     approval: ApprovalRequest,
     source: "desktop" | "mobile" = "desktop",
   ): Promise<void> {
+    this.cancelPendingApprovalTimer(approval.id);
+
     const deliveries = this.remoteApprovalsById.get(approval.id);
     if (!deliveries || deliveries.length === 0) return;
     // Remove synchronously before any await so concurrent notifications never duplicate

@@ -49,8 +49,77 @@ export interface ConnectorTriagePolicy {
   notifyOnUrgency: "P0" | "P1";
   digestScheduleId?: string;
   urgentKeywords?: string[];
-  /** Sync pending approvals / decision cards to the owner's 1:1 IM DM for remote mobile decisions (default: true). */
+  /** @deprecated Global designated channel + delay is now configured via RemoteApprovalDeliverySettings. */
   syncApprovalsToOwnerDm?: boolean;
+}
+
+export type RemoteApprovalDeliveryMode = "auto" | "disabled" | "connector";
+
+export interface RemoteApprovalDeliverySettings {
+  /**
+   * - "auto": default before explicit selection — forwards only when exactly 1 eligible owner_dm connector exists (never broadcasts across 2+ bots).
+   * - "disabled": desktop notifications only; never forward approvals to external IM.
+   * - "connector": forward exclusively to the single selected connector (`bindingId` / `endpointId`).
+   */
+  mode: RemoteApprovalDeliveryMode;
+  bindingId?: string;
+  endpointId?: string;
+  /** Delay in seconds after desktop notification before forwarding unresolved approvals (0..600, default: 15). */
+  delaySeconds: number;
+}
+
+export interface RemoteApprovalCandidate {
+  bindingId: string;
+  endpointId: string;
+  agentId: string;
+  agentName: string;
+  platform: ConnectorPlatform;
+  label: string;
+  enabled: boolean;
+  hasOwnerDm: boolean;
+  ownerChatTitle?: string;
+}
+
+export interface RemoteApprovalSettingsSnapshot {
+  settings: RemoteApprovalDeliverySettings;
+  effectiveCandidate: RemoteApprovalCandidate | null;
+  requiresExplicitSelection: boolean;
+  candidates: RemoteApprovalCandidate[];
+}
+
+export const DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS = 15;
+export const MAX_REMOTE_APPROVAL_DELAY_SECONDS = 600;
+
+export const DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS: RemoteApprovalDeliverySettings = {
+  mode: "auto",
+  delaySeconds: DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS,
+};
+
+export function normalizeRemoteApprovalDeliverySettings(
+  input?: Partial<RemoteApprovalDeliverySettings> | null,
+): RemoteApprovalDeliverySettings {
+  const mode: RemoteApprovalDeliveryMode = input?.mode === "disabled" || input?.mode === "connector"
+    ? input.mode
+    : "auto";
+  const rawDelay = typeof input?.delaySeconds === "number" && Number.isFinite(input.delaySeconds)
+    ? Math.round(input.delaySeconds)
+    : DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS;
+  const delaySeconds = Math.max(0, Math.min(MAX_REMOTE_APPROVAL_DELAY_SECONDS, rawDelay));
+  const bindingId = typeof input?.bindingId === "string" && input.bindingId.trim()
+    ? input.bindingId.trim()
+    : undefined;
+  const endpointId = typeof input?.endpointId === "string" && input.endpointId.trim()
+    ? input.endpointId.trim()
+    : undefined;
+  if (mode === "connector" && !bindingId && !endpointId) {
+    return { mode: "disabled", delaySeconds };
+  }
+  return {
+    mode,
+    delaySeconds,
+    ...(mode === "connector" && bindingId ? { bindingId } : {}),
+    ...(mode === "connector" && endpointId ? { endpointId } : {}),
+  };
 }
 
 export interface ConnectorSecretPayload {

@@ -3214,6 +3214,13 @@ export class WorkspaceStore {
     return approvalFromRow(row);
   }
 
+  getApproval(id: string): ApprovalRequest | null {
+    const approvalId = id.trim();
+    if (!approvalId) return null;
+    const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
+    return row ? approvalFromRow(row) : null;
+  }
+
   resolveApproval(
     id: string,
     status: Exclude<ApprovalStatus, "pending">,
