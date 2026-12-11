@@ -238,6 +238,8 @@ export type A2UIComponentProps =
       hint?: A2UIValue<string>;
       previewSrc?: A2UIValue<string>;
       pickNativeImage?: boolean;
+      clearLabel?: string;
+      clearAction?: A2UIActionSpec;
       footerIds?: string[];
       action: A2UIActionSpec;
     };

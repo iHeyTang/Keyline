@@ -458,6 +458,8 @@ function A2UIFileDropView({
   hint,
   previewSrc,
   pickNativeImage,
+  clearLabel,
+  onClear,
   footer,
   onFileData,
 }: {
@@ -466,6 +468,8 @@ function A2UIFileDropView({
   hint?: string;
   previewSrc?: string;
   pickNativeImage?: boolean;
+  clearLabel?: string;
+  onClear?: () => void;
   footer?: ReactNode;
   onFileData: (payload: { name: string; mime: string; base64?: string; text?: string }) => void;
 }) {
@@ -561,6 +565,7 @@ function A2UIFileDropView({
       tabIndex={0}
       className="a2ui-filedrop"
       data-dragging={dragging ? "true" : undefined}
+      data-has-preview={previewSrc ? "true" : undefined}
       data-has-footer={footer ? "true" : undefined}
       onClick={() => { void handleClick(); }}
       onKeyDown={(e) => {
@@ -568,6 +573,9 @@ function A2UIFileDropView({
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           void handleClick();
+        } else if ((e.key === "Backspace" || e.key === "Delete") && previewSrc && onClear) {
+          e.preventDefault();
+          onClear();
         }
       }}
       onDragEnter={handleDragEnter}
@@ -586,12 +594,30 @@ function A2UIFileDropView({
           if (file) readBrowserFile(file);
         }}
       />
+      {previewSrc && onClear && (
+        <div
+          className="a2ui-filedrop-clear"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <Button
+            variant="glass"
+            size="small"
+            aria-label={clearLabel || "移除图片"}
+            onClick={() => onClear()}
+          >
+            {clearLabel || "移除"}
+          </Button>
+        </div>
+      )}
       {previewSrc ? (
         <img className="a2ui-filedrop-preview" src={previewSrc} alt="已选择图片" />
       ) : (
         <div className="a2ui-empty-icon">{renderGlyph(accept === "image" ? "image" : "text")}</div>
       )}
-      <div className="a2ui-empty-title">{label || "拖入或点击选择文件"}</div>
+      <div className={previewSrc ? "a2ui-empty-desc" : "a2ui-empty-title"}>
+        {label || "拖入或点击选择文件"}
+      </div>
       {hint && <div className="a2ui-empty-desc">{hint}</div>}
       {footer && (
         <div
@@ -1302,6 +1328,8 @@ export function KeylineA2UIRenderer({
             hint={hint}
             previewSrc={previewSrc}
             pickNativeImage={comp.pickNativeImage}
+            clearLabel={comp.clearLabel}
+            onClear={comp.clearAction ? () => triggerAction(comp.id, comp.clearAction!, dm) : undefined}
             footer={footerNodes.length > 0 ? footerNodes : undefined}
             onFileData={(payload) => triggerAction(comp.id, comp.action, dm, payload)}
           />
