@@ -14,6 +14,7 @@ import {
   type ConnectorPluginContext,
   type ConnectorReplyMode,
   type ConnectorVerifyResult,
+  type DiscoveredExternalChat,
   type ExternalMention,
   type NormalizedInboundEvent,
   type OutboundMessage,
@@ -252,6 +253,66 @@ export function parseFeishuReceiveEvent(
     },
     timestamp,
   };
+}
+
+function pickFeishuI18nName(name: unknown, i18nNames: unknown): string | undefined {
+  if (typeof name === "string" && name.trim()) return name.trim();
+  if (i18nNames && typeof i18nNames === "object") {
+    const rec = i18nNames as Record<string, unknown>;
+    for (const key of ["zh_cn", "en_us", "ja_jp"]) {
+      if (typeof rec[key] === "string" && (rec[key] as string).trim()) {
+        return (rec[key] as string).trim();
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses Feishu group membership / metadata lifecycle events so newly joined or renamed
+ * groups register immediately in Keyline without waiting for the first message.
+ */
+export function parseFeishuChatMembershipEvent(
+  envelope: Record<string, unknown>,
+): DiscoveredExternalChat | null {
+  const header = (envelope.header ?? {}) as Record<string, unknown>;
+  const eventType = String(header.event_type ?? "");
+  const event = (envelope.event ?? {}) as Record<string, unknown>;
+
+  if (eventType === "im.chat.member.bot.added_v1") {
+    const chatId = String(event.chat_id ?? "").trim();
+    if (!chatId) return null;
+    const title = pickFeishuI18nName(event.name, event.i18n_names);
+    return {
+      externalChatId: chatId,
+      ...(title ? { title } : {}),
+      sourceKind: "group",
+      metadata: {
+        chatId,
+        chatType: "group",
+        ...(typeof event.external === "boolean" ? { external: event.external } : {}),
+      },
+    };
+  }
+
+  if (eventType === "im.chat.updated_v1") {
+    const chatId = String(event.chat_id ?? "").trim();
+    if (!chatId) return null;
+    const after = (event.after_change ?? {}) as Record<string, unknown>;
+    const title = pickFeishuI18nName(after.name ?? event.name, after.i18n_names ?? event.i18n_names);
+    if (!title) return null;
+    return {
+      externalChatId: chatId,
+      title,
+      sourceKind: "group",
+      metadata: {
+        chatId,
+        chatType: "group",
+      },
+    };
+  }
+
+  return null;
 }
 
 const FEISHU_META_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -608,6 +669,32 @@ export const feishuPlugin: ConnectorPlugin = {
                   .catch((err) => {
                     console.error("[feishu-plugin] handleInboundEvent failed:", err);
                   });
+              } else {
+                const discovered = parseFeishuChatMembershipEvent(envelope);
+                if (discovered) {
+                  void (async () => {
+                    let chat = discovered;
+                    const cacheKey = `${ctx.endpoint.id}:${chat.externalChatId}`;
+                    if (chat.title) {
+                      feishuChatTitleCache.set(cacheKey, {
+                        value: chat.title,
+                        expiresAt: Date.now() + FEISHU_META_CACHE_TTL_MS,
+                      });
+                    } else {
+                      try {
+                        const { domain } = getAppCredentials(ctx);
+                        const token = await fetchTenantAccessToken(ctx);
+                        const resolved = await resolveFeishuChatName(ctx, domain, token, chat.externalChatId);
+                        if (resolved) chat = { ...chat, title: resolved };
+                      } catch {
+                        // Best-effort name lookup; register chat even without resolved title
+                      }
+                    }
+                    await ctx.onChatDiscovered?.(chat);
+                  })().catch((err) => {
+                    console.error("[feishu-plugin] onChatDiscovered failed:", err);
+                  });
+                }
               }
             }
           }
@@ -697,6 +784,75 @@ export const feishuPlugin: ConnectorPlugin = {
     }
 
     return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent: payloads.length };
+  },
+
+  async listChats(ctx) {
+    const { domain } = getAppCredentials(ctx);
+    const token = await fetchTenantAccessToken(ctx);
+    const discovered: DiscoveredExternalChat[] = [];
+    const seen = new Set<string>();
+    let pageToken = "";
+    const MAX_PAGES = 5;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const qs = new URLSearchParams({ page_size: "100" });
+      if (pageToken) qs.set("page_token", pageToken);
+      const data = await fetchFeishuJsonWithTimeout(
+        `${domain}/open-apis/im/v1/chats?${qs.toString()}`,
+        token,
+        5_000,
+      );
+      if (!data || (data.code !== undefined && data.code !== 0)) break;
+      const body = data.data as {
+        items?: Array<{
+          chat_id?: string;
+          name?: string;
+          description?: string;
+          external?: boolean;
+          chat_status?: string;
+        }>;
+        has_more?: boolean;
+        page_token?: string;
+      } | undefined;
+      const items = body?.items;
+      if (!Array.isArray(items)) break;
+
+      const now = Date.now();
+      for (const item of items) {
+        const chatId = typeof item.chat_id === "string" ? item.chat_id.trim() : "";
+        if (!chatId || seen.has(chatId)) continue;
+        if (item.chat_status === "dissolved") continue;
+        seen.add(chatId);
+        const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : undefined;
+        if (name) {
+          feishuChatTitleCache.set(`${ctx.endpoint.id}:${chatId}`, {
+            value: name,
+            expiresAt: now + FEISHU_META_CACHE_TTL_MS,
+          });
+        }
+        const description = typeof item.description === "string" && item.description.trim()
+          ? item.description.trim()
+          : undefined;
+        discovered.push({
+          externalChatId: chatId,
+          ...(name ? { title: name } : {}),
+          sourceKind: "group",
+          metadata: {
+            chatId,
+            chatType: "group",
+            ...(typeof item.external === "boolean" ? { external: item.external } : {}),
+            ...(description ? { description } : {}),
+          },
+        });
+      }
+
+      if (!body?.has_more || typeof body.page_token !== "string" || !body.page_token.trim()) {
+        break;
+      }
+      pageToken = body.page_token.trim();
+    }
+
+    return discovered;
   },
 
   async getChatTitle(ctx, externalChatId: string) {

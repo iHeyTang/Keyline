@@ -424,6 +424,7 @@ export function PartnerConnectorsSection({
   const [modalError, setModalError] = useState<string | null>(null);
   const [digestModal, setDigestModal] = useState<DigestPreview | null>(null);
   const [busyBindingId, setBusyBindingId] = useState<string | null>(null);
+  const [syncingChats, setSyncingChats] = useState(false);
   const [setupMode, setSetupMode] = useState<"qr" | "manual">("qr");
   const [editTab, setEditTab] = useState<"settings" | "sessions">("settings");
   const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
@@ -761,6 +762,25 @@ export function PartnerConnectorsSection({
       setBusyBindingId(null);
     }
   };
+
+  const handleSyncChats = useCallback(async (bindingId?: string) => {
+    if (!agentId && !bindingId) return;
+    setSyncingChats(true);
+    try {
+      await workspaceRpc("connector_sync_chats", bindingId ? { bindingId } : { agentId });
+      await loadData();
+    } catch {
+      // Best-effort refresh
+    } finally {
+      setSyncingChats(false);
+    }
+  }, [agentId, loadData]);
+
+  useEffect(() => {
+    if (modalOpen && editTab === "sessions" && form.bindingId && form.platform === "feishu") {
+      void handleSyncChats(form.bindingId);
+    }
+  }, [modalOpen, editTab, form.bindingId, form.platform, handleSyncChats]);
 
   const handleDigest = async () => {
     if (!agentId) return;
@@ -1154,7 +1174,9 @@ export function PartnerConnectorsSection({
                   <div className="pp-conn-modal-threads-empty">
                     <span className="pp-set-label">暂无外部会话</span>
                     <span className="pp-set-desc">
-                      在{PLATFORM_SHORT[form.platform]}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。
+                      {form.platform === "feishu"
+                        ? "把机器人拉入飞书群或开始私聊后会自动同步到这里；若刚拉群尚未显示，可点击下方「刷新群聊」。"
+                        : `在${PLATFORM_SHORT[form.platform]}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。`}
                     </span>
                   </div>
                 </div>
@@ -1228,6 +1250,15 @@ export function PartnerConnectorsSection({
               )}
 
               <div className="pp-conn-modal-actions pp-conn-modal-actions-end">
+                {form.platform === "feishu" && form.bindingId && (
+                  <Button
+                    variant="text"
+                    disabled={syncingChats}
+                    onClick={() => { void handleSyncChats(form.bindingId); }}
+                  >
+                    {syncingChats ? "刷新中…" : "刷新群聊"}
+                  </Button>
+                )}
                 <Button variant="text" onClick={() => setModalOpen(false)}>关闭</Button>
               </div>
             </div>

@@ -11,7 +11,11 @@ import {
   PBBP2_METHOD_DATA,
   Pbbp2ChunkAssembler,
 } from "./connectors/pbbp2.ts";
-import { parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
+import {
+  feishuPlugin,
+  parseFeishuChatMembershipEvent,
+  parseFeishuReceiveEvent,
+} from "./connectors/plugins/feishu-plugin.ts";
 import { parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
 import { parseRedditAtomFeed } from "./connectors/plugins/reddit-plugin.ts";
 import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
@@ -2743,6 +2747,181 @@ describe("Partner Multi-Platform Connectors", () => {
     } finally {
       manager.close();
       store.close();
+    }
+  });
+
+  it("auto-registers newly joined Feishu groups via bot-added events and paginated listChats sync without waiting for messages", async () => {
+    // 1. Real-time Feishu bot-added & chat-updated event parsers
+    const added = parseFeishuChatMembershipEvent({
+      header: { event_type: "im.chat.member.bot.added_v1", event_id: "ev_add_1" },
+      event: { chat_id: "oc_new_grp_1", name: "项目冲刺群", external: false },
+    });
+    assert.deepEqual(added, {
+      externalChatId: "oc_new_grp_1",
+      title: "项目冲刺群",
+      sourceKind: "group",
+      metadata: { chatId: "oc_new_grp_1", chatType: "group", external: false },
+    });
+
+    const addedI18n = parseFeishuChatMembershipEvent({
+      header: { event_type: "im.chat.member.bot.added_v1" },
+      event: { chat_id: "oc_new_grp_2", i18n_names: { zh_cn: "设计评审群" } },
+    });
+    assert.equal(addedI18n?.title, "设计评审群");
+
+    const renamed = parseFeishuChatMembershipEvent({
+      header: { event_type: "im.chat.updated_v1" },
+      event: { chat_id: "oc_new_grp_1", after_change: { name: "项目冲刺群 V2" } },
+    });
+    assert.equal(renamed?.title, "项目冲刺群 V2");
+
+    // 2. Paginated feishuPlugin.listChats + ConnectorManager.syncJoinedChats
+    let listRequests = 0;
+    const server = await startMockServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t-feishu-sync", expire: 7200 }));
+        return;
+      }
+      if (req.url?.startsWith("/open-apis/im/v1/chats")) {
+        listRequests += 1;
+        if (!req.url.includes("page_token=p2")) {
+          res.end(JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                { chat_id: "oc_sync_1", name: "产品需求群", chat_status: "normal" },
+                { chat_id: "oc_dissolved", name: "已解散旧群", chat_status: "dissolved" },
+              ],
+              has_more: true,
+              page_token: "p2",
+            },
+          }));
+        } else {
+          res.end(JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                { chat_id: "oc_sync_2", name: "研发值班群", chat_status: "normal" },
+              ],
+              has_more: false,
+            },
+          }));
+        }
+        return;
+      }
+      res.end(JSON.stringify({ code: 0, data: {} }));
+    });
+
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const createdChannels = new Map();
+    const notices = [];
+    let triggeredTurns = 0;
+
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: () => "飞书事务助理",
+      getAgentOrgId: () => undefined,
+      ensureChannelRecord: (input) => {
+        createdChannels.set(input.id, input);
+        try {
+          const existing = store.workspace.getChannel(input.id);
+          if (existing.title !== input.title) {
+            store.workspace.updateChannel(input.id, { title: input.title });
+          }
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      onTriggerPartnerTurn: async () => {
+        triggeredTurns += 1;
+        return undefined;
+      },
+      onRequestExternalSendApproval: () => {},
+      onNotifyUser: (notice) => { notices.push(notice); },
+      plugins: [feishuPlugin],
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Feishu Group Sync Org" });
+      const agent = store.workspace.upsertAgent({ orgId: org.id, name: "飞书事务助理", description: "test" });
+
+      const rec = await manager.upsertPartnerConnector({
+        agentId: agent.id,
+        platform: "feishu",
+        label: "飞书机器人",
+        enabled: false, // keep stream stopped so test controls sync deterministically
+        config: { domain: server.baseUrl },
+        secrets: { appId: "cli_sync_test", appSecret: "sec_sync_test" },
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only" },
+      });
+      store.connectors.setBindingEnabled(rec.binding.id, true);
+
+      // Sync discovers both active groups across 2 pages and skips dissolved group
+      const sync1 = await manager.syncJoinedChats(rec.endpoint.id);
+      assert.equal(listRequests, 2);
+      assert.equal(sync1.discoveredCount, 2);
+      assert.equal(sync1.changedCount, 2);
+      assert.equal(triggeredTurns, 0);
+
+      const links1 = store.connectors.listChannelLinksForAgent(agent.id, "feishu");
+      assert.equal(links1.length, 2);
+      assert.deepEqual(
+        links1.map((l) => l.externalTitle).sort(),
+        ["[飞书] 产品需求群", "[飞书] 研发值班群"],
+      );
+      const firstLinkTs = links1.find((l) => l.externalChatId === "oc_sync_1").lastMessageAt;
+      assert.ok(notices.some((n) => n.title === "[飞书] 产品需求群" && n.channelId));
+
+      // Re-syncing unchanged groups reports 0 changes and preserves lastMessageAt
+      const sync2 = await manager.syncJoinedChats(rec.endpoint.id);
+      assert.equal(sync2.discoveredCount, 2);
+      assert.equal(sync2.changedCount, 0);
+      const links2 = store.connectors.listChannelLinksForAgent(agent.id, "feishu");
+      assert.equal(links2.find((l) => l.externalChatId === "oc_sync_1").lastMessageAt, firstLinkTs);
+
+      // Real-time rename event updates both channel title and channel link title
+      const renameChanges = await manager.registerDiscoveredChat(rec.endpoint.id, {
+        externalChatId: "oc_sync_1",
+        title: "产品需求群（已改名）",
+        sourceKind: "group",
+      });
+      assert.equal(renameChanges, 1);
+      const renamedLink = store.connectors.listChannelLinksForAgent(agent.id, "feishu")
+        .find((l) => l.externalChatId === "oc_sync_1");
+      assert.equal(renamedLink?.externalTitle, "[飞书] 产品需求群（已改名）");
+      assert.equal(store.workspace.getChannel(renamedLink.channelId).title, "[飞书] 产品需求群（已改名）");
+
+      // Disabled groupPolicy skips registering newly joined groups
+      store.connectors.upsertPartnerConnector({
+        endpointId: rec.endpoint.id,
+        agentId: agent.id,
+        platform: "feishu",
+        label: "飞书机器人",
+        enabled: true,
+        config: { domain: server.baseUrl },
+        scope: { allowDm: true, dmPolicy: "open", groupPolicy: "disabled" },
+      });
+      const skipped = await manager.registerDiscoveredChat(rec.endpoint.id, {
+        externalChatId: "oc_ignored_when_disabled",
+        title: "禁群测试",
+        sourceKind: "group",
+      });
+      assert.equal(skipped, 0);
+    } finally {
+      manager.close();
+      store.close();
+      await server.close();
     }
   });
 });

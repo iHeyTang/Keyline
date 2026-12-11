@@ -323,12 +323,20 @@ export interface ConnectorCapabilities {
   };
 }
 
+export interface DiscoveredExternalChat {
+  externalChatId: string;
+  title?: string;
+  sourceKind: "group" | "peer_dm" | "owner_dm";
+  metadata?: Record<string, unknown>;
+}
+
 export interface ConnectorPluginContext {
   endpoint: PlatformEndpoint;
   secrets: ConnectorSecretPayload;
   getCursor: (cursorKey: string) => string | null;
   setCursor: (cursorKey: string, value: string) => void;
   onStatus?: (status: ConnectorEndpointStatus, detail?: string) => void;
+  onChatDiscovered?: (chat: DiscoveredExternalChat) => Promise<void> | void;
 }
 
 export interface ConnectorPlugin {
@@ -350,6 +358,9 @@ export interface ConnectorPlugin {
     target: OutboundTarget,
     message: OutboundMessage,
   ): Promise<{ externalMessageId: string; chunksSent: number }>;
+  listChats?(
+    ctx: ConnectorPluginContext,
+  ): Promise<DiscoveredExternalChat[]>;
   syncChatMembers?(
     ctx: ConnectorPluginContext,
     externalChatId: string,

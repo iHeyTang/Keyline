@@ -21,6 +21,7 @@ import {
   type ConnectorSourceKind,
   type ConnectorTrustScope,
   type ConnectorVerifyResult,
+  type DiscoveredExternalChat,
   type ExternalChannelLink,
   type ExternalEventRecord,
   type NormalizedInboundEvent,
@@ -239,6 +240,9 @@ export class ConnectorManager {
       getCursor: (cursorKey) => this.store.getCursor(endpoint.id, cursorKey),
       setCursor: (cursorKey, value) => this.store.setCursor(endpoint.id, cursorKey, value),
       onStatus: (status, detail) => this.setEndpointStatus(endpoint.id, status, detail),
+      onChatDiscovered: (chat) => {
+        void this.registerDiscoveredChat(endpoint.id, chat);
+      },
     };
   }
 
@@ -381,7 +385,7 @@ export class ConnectorManager {
     }
   }
 
-  async syncNow(bindingId: string): Promise<{ ok: boolean; eventsIngested: number; message: string }> {
+  async syncNow(bindingId: string): Promise<{ ok: boolean; eventsIngested: number; chatsSynced?: number; message: string }> {
     const binding = this.store.getBinding(bindingId);
     if (!binding) throw new Error(`未找到连接绑定：${bindingId}`);
     const endpoint = this.store.getEndpoint(binding.endpointId);
@@ -391,8 +395,167 @@ export class ConnectorManager {
       const count = await this.pollEndpointOnce(endpoint.id);
       return { ok: true, eventsIngested: count, message: `已同步拉取 ${count} 条新动态` };
     }
+    let chatsSynced = 0;
+    if (plugin.listChats) {
+      const res = await this.syncJoinedChats(endpoint.id);
+      chatsSynced = res.discoveredCount;
+    }
     await this.restartEndpoint(endpoint.id);
-    return { ok: true, eventsIngested: 0, message: "已触发长连接重连" };
+    return {
+      ok: true,
+      eventsIngested: 0,
+      ...(plugin.listChats ? { chatsSynced } : {}),
+      message: plugin.listChats && chatsSynced > 0
+        ? `已同步 ${chatsSynced} 个群聊并触发长连接重连`
+        : "已触发长连接重连",
+    };
+  }
+
+  /**
+   * Registers a chat discovered via real-time membership events (e.g. Feishu
+   * `im.chat.member.bot.added_v1` / `im.chat.updated_v1`) or via `plugin.listChats`
+   * without waiting for the first message or triggering any partner turn.
+   */
+  async registerDiscoveredChat(endpointId: string, chat: DiscoveredExternalChat): Promise<number> {
+    if (this.closed) return 0;
+    const chatId = chat.externalChatId?.trim();
+    if (!chatId) return 0;
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return 0;
+    const bindings = this.store.listBindingsForEndpoint(endpointId).filter((b) => b.enabled);
+    if (!bindings.length) return 0;
+
+    const platLabel = platformDisplayName(endpoint.platform);
+    const rawName = chat.title?.trim();
+    const formattedFromEvent = rawName
+      ? (rawName.startsWith(`[${platLabel}]`) ? rawName : `[${platLabel}] ${rawName}`)
+      : undefined;
+
+    let changedCount = 0;
+    for (const binding of bindings) {
+      if (chat.sourceKind === "group") {
+        if (binding.scope.groupPolicy === "disabled") continue;
+        if (
+          binding.scope.groupPolicy === "allowlist"
+          && !(binding.scope.allowChatIds ?? []).includes(chatId)
+        ) {
+          continue;
+        }
+      }
+
+      const channelId = stableChannelId(endpoint.platform, endpoint.id, chatId, "");
+      const existingLink = this.store.findChannelLinkByExternal(endpoint.id, chatId, "")
+        ?? this.store.findChannelLinkByChannelId(channelId);
+      const existingTitle = existingLink?.externalTitle?.trim();
+      const title = formattedFromEvent
+        || (existingTitle && !this.isPlaceholderExternalTitle(existingTitle) ? existingTitle : undefined)
+        || `[${platLabel}] 群聊 ${chatId.slice(0, 12)}`;
+
+      const orgId = this.deps.getAgentOrgId(binding.agentId);
+      this.deps.ensureChannelRecord({
+        id: channelId,
+        orgId,
+        title,
+        description: `${platLabel} 外部独立对话 (${endpoint.label})`,
+        primaryAgentId: binding.agentId,
+      });
+
+      const mergedMetadata: Record<string, unknown> = {
+        ...(existingLink?.metadata ?? {}),
+        ...(chat.metadata ?? {}),
+      };
+      const trustScope: ConnectorTrustScope = existingLink?.trustScope
+        ?? (chat.sourceKind === "owner_dm" ? "owner" : "trusted_external");
+      const lastMessageAt = existingLink?.lastMessageAt ?? Date.now();
+
+      this.store.upsertChannelLink({
+        channelId,
+        agentId: binding.agentId,
+        endpointId: endpoint.id,
+        platform: endpoint.platform,
+        externalChatId: chatId,
+        sourceKind: existingLink?.sourceKind ?? chat.sourceKind,
+        trustScope,
+        externalTitle: title,
+        metadata: mergedMetadata,
+        lastMessageAt,
+      });
+
+      if (!existingLink || existingLink.externalTitle !== title) {
+        changedCount += 1;
+        this.deps.onNotifyUser?.({
+          kind: "connector_status",
+          endpointId: endpoint.id,
+          platform: endpoint.platform,
+          agentId: binding.agentId,
+          channelId,
+          title,
+          body: "",
+        });
+      }
+    }
+    return changedCount;
+  }
+
+  /**
+   * Pulls the full list of groups the bot currently belongs to (for platforms exposing
+   * `plugin.listChats`, e.g. Feishu `/open-apis/im/v1/chats`) and registers any missing
+   * or renamed groups immediately.
+   */
+  async syncJoinedChats(endpointId: string): Promise<{ discoveredCount: number; changedCount: number }> {
+    if (this.closed) return { discoveredCount: 0, changedCount: 0 };
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return { discoveredCount: 0, changedCount: 0 };
+    const plugin = this.plugins.get(endpoint.platform);
+    if (!plugin?.listChats) return { discoveredCount: 0, changedCount: 0 };
+    const hasEnabled = this.store.listBindingsForEndpoint(endpointId).some((b) => b.enabled);
+    if (!hasEnabled) return { discoveredCount: 0, changedCount: 0 };
+
+    try {
+      const ctx = await this.buildPluginContext(endpoint);
+      const chats = await plugin.listChats(ctx);
+      let changedCount = 0;
+      for (const chat of chats) {
+        if (this.closed) break;
+        changedCount += await this.registerDiscoveredChat(endpointId, chat);
+      }
+      return { discoveredCount: chats.length, changedCount };
+    } catch {
+      return { discoveredCount: 0, changedCount: 0 };
+    }
+  }
+
+  async syncChatsForTarget(params: {
+    agentId?: string;
+    bindingId?: string;
+    endpointId?: string;
+  }): Promise<{ discoveredCount: number; changedCount: number }> {
+    const endpointIds = new Set<string>();
+    if (params.endpointId?.trim()) {
+      endpointIds.add(params.endpointId.trim());
+    } else if (params.bindingId?.trim()) {
+      const b = this.store.getBinding(params.bindingId.trim());
+      if (b?.enabled) endpointIds.add(b.endpointId);
+    } else if (params.agentId?.trim()) {
+      for (const b of this.store.listBindingsForAgent(params.agentId.trim())) {
+        if (b.enabled) endpointIds.add(b.endpointId);
+      }
+    } else {
+      for (const ep of this.store.listEndpoints()) {
+        if (this.store.listBindingsForEndpoint(ep.id).some((b) => b.enabled)) {
+          endpointIds.add(ep.id);
+        }
+      }
+    }
+
+    let discoveredCount = 0;
+    let changedCount = 0;
+    for (const epId of endpointIds) {
+      const res = await this.syncJoinedChats(epId);
+      discoveredCount += res.discoveredCount;
+      changedCount += res.changedCount;
+    }
+    return { discoveredCount, changedCount };
   }
 
   async restartEndpoint(endpointId: string) {
@@ -454,7 +617,13 @@ export class ConnectorManager {
     if (plugin.poll) {
       void this.runPollLoop(endpointId, state);
     }
-    if (plugin.getChatTitle) {
+    if (plugin.listChats) {
+      void this.syncJoinedChats(endpointId).then(() => {
+        if (plugin.getChatTitle && !this.closed) {
+          void this.backfillPlaceholderGroupTitles(endpointId);
+        }
+      });
+    } else if (plugin.getChatTitle) {
       void this.backfillPlaceholderGroupTitles(endpointId);
     }
   }
@@ -525,7 +694,20 @@ export class ConnectorManager {
     while (!this.closed && !state.abort.signal.aborted && this.running.get(endpointId) === state) {
       const endpoint = this.store.getEndpoint(endpointId);
       if (!endpoint) break;
+      let periodicSyncTimer: NodeJS.Timeout | undefined;
       try {
+        if (attempt > 0 && plugin.listChats) {
+          // Catch up on any groups the bot joined while disconnected or sleeping
+          void this.syncJoinedChats(endpointId);
+        }
+        if (plugin.listChats) {
+          periodicSyncTimer = setInterval(() => {
+            if (!this.closed && !state.abort.signal.aborted) {
+              void this.syncJoinedChats(endpointId);
+            }
+          }, 90_000);
+          periodicSyncTimer.unref?.();
+        }
         const ctx = await this.buildPluginContext(endpoint);
         await plugin.startStream!(ctx, async (event) => {
           await this.handleInboundEvent(event);
@@ -536,6 +718,10 @@ export class ConnectorManager {
         const msg = err instanceof Error ? err.message : String(err);
         attempt += 1;
         this.setEndpointStatus(endpointId, attempt > 3 ? "error" : "reconnecting", msg);
+      } finally {
+        if (periodicSyncTimer) {
+          clearInterval(periodicSyncTimer);
+        }
       }
       if (state.abort.signal.aborted || this.closed) break;
       const delayMs = Math.min(60_000, 1_500 * Math.pow(2, Math.min(attempt, 5)));
