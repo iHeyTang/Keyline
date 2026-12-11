@@ -246,4 +246,18 @@ test("partner sidebar external toggle renders as a consistent capsule with count
     deskCss,
     /\.pp-partner-ext-toggle\s*\{[^}]*border:\s*1px solid var\(--pp-ext-toggle-border\);[^}]*border-radius:\s*999px;/,
   );
+  // Top header capsule lives inside .pp-shell-title-group (which sets pointer-events: none for window dragging)
+  // so interactive controls and .pp-ext-switcher MUST re-enable pointer-events: auto to be clickable.
+  assert.match(
+    deskCss,
+    /\.pp-shell-title-group\s+:is\([^)]*\.pp-ext-switcher[^)]*\)\s*\{[^}]*pointer-events:\s*auto;/,
+  );
+  assert.match(
+    deskCss,
+    /\.pp-ext-switcher\s*\{[^}]*pointer-events:\s*auto;/,
+  );
+  assert.match(
+    deskCss,
+    /\.pp-ext-switcher-menu\s*\{[^}]*pointer-events:\s*auto;/,
+  );
 });

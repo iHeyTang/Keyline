@@ -2912,10 +2912,18 @@ export function AgentWorkspaceWindow({
     return externalChannels.filter((ch) => !ch.primaryAgentId || !visibleAgentIds.has(ch.primaryAgentId));
   }, [externalChannels, directChatAgents]);
 
-  const activePartnerExternalChannels = useMemo(
-    () => (primaryAgent ? (externalChannelsByAgentId.get(primaryAgent.id) ?? []) : []),
-    [primaryAgent, externalChannelsByAgentId],
+  const allExternalChannels = useMemo(
+    () => selectExternalChannels(bundle?.channels ?? [], agentsById, ""),
+    [bundle?.channels, agentsById],
   );
+  const activePartnerExternalChannels = useMemo(
+    () => (primaryAgent ? allExternalChannels.filter((ch) => ch.primaryAgentId === primaryAgent.id) : []),
+    [primaryAgent, allExternalChannels],
+  );
+
+  useEffect(() => {
+    setExtSwitcherOpen(false);
+  }, [primaryAgent?.id, section]);
 
   useEffect(() => {
     if (!extSwitcherOpen) return;
