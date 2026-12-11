@@ -691,6 +691,58 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return updated;
       },
+      onToolChanged: (toolId) => {
+        this.a2uiSessions.closeSessionsForTool(toolId);
+      },
+      onScheduleTriggered: () => {
+        setImmediate(() => {
+          if (!this.closed) this.tickBackground();
+        });
+      },
+      onWatchersChanged: () => {
+        this.folderWatchers.sync();
+      },
+      onWatcherScanNow: (watcherId) => {
+        const triggered = this.folderWatchers.scanWatcherNow(watcherId);
+        if (triggered > 0) this.tickBackground();
+        return triggered;
+      },
+      onMcpServerTest: async (params) => {
+        const nextArgs: Record<string, unknown> = { ...params };
+        const serverId = typeof params.id === "string" && params.id.trim() ? params.id.trim() : undefined;
+        if (serverId) {
+          const envMap = nextArgs.env && typeof nextArgs.env === "object" && !Array.isArray(nextArgs.env)
+            ? nextArgs.env as Record<string, string>
+            : undefined;
+          const headerMap = nextArgs.headers && typeof nextArgs.headers === "object" && !Array.isArray(nextArgs.headers)
+            ? nextArgs.headers as Record<string, string>
+            : undefined;
+          const needsSecrets = Boolean(
+            (envMap && Object.values(envMap).some((v) => v === "__keychain__"))
+            || (headerMap && Object.values(headerMap).some((v) => v === "__keychain__")),
+          );
+          if (needsSecrets) {
+            const secrets = await this.loadMcpServerSecrets(serverId);
+            if (envMap) {
+              nextArgs.env = Object.fromEntries(
+                Object.entries(envMap).map(([k, v]) => [k, v === "__keychain__" ? (secrets.env[k] ?? "") : v]),
+              );
+            }
+            if (headerMap) {
+              nextArgs.headers = Object.fromEntries(
+                Object.entries(headerMap).map(([k, v]) => [k, v === "__keychain__" ? (secrets.headers[k] ?? "") : v]),
+              );
+            }
+          }
+        }
+        return this.testMcpServerConnection(nextArgs);
+      },
+      onMcpServerDelete: async (targetId) => {
+        const res = this.store.workspace.deleteMcpServer(targetId);
+        void this.host("connector.secret_delete", { key: `mcp:${targetId}:secrets` }).catch(() => {});
+        this.publish(this.snapshot());
+        return res;
+      },
     });
     this.folderWatchers = new FolderWatcherService({
       listEnabled: () => this.store.background.listWatchers().filter((w) => w.enabled),
@@ -788,8 +840,8 @@ export class AgentEngine {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
-            ? "- Keyline 0-Token 微工具：已授权全部可用微工具（可通过 MCP 工具 keyline_list_tools / keyline_run_tool 查看并调用）。"
-            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用）。`,
+            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（可通过 MCP 工具 `keyline_list_tools` / `keyline_run_tool` 查看并调用，通过 `keyline_test_micro_tool` / `keyline_save_micro_tool` 构建单文件微工具，通过 `keyline_inspect_tool_package` / `keyline_import_tool_package` / `keyline_export_tool_package` / `keyline_manage_tool` 校验、原生导入、导出和管理多文件目录或 `.kltool` 插件包）。"
+            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用，亦可按需使用 keyline_inspect_tool_package / keyline_import_tool_package / keyline_save_micro_tool 构建或导入工具）。`,
         );
       }
       if (enabledMcpServers.length > 0) {
@@ -805,6 +857,12 @@ export class AgentEngine {
     }
 
     sections.push(
+      [
+        "【Keyline 原生宿主能力与操作红线】所有涉及 Keyline 自身资源与配置的操作，必须且只能通过 Keyline 原生 MCP 工具完成：",
+        "- 微工具与 `.kltool` 插件包：单文件 0-Token 微工具使用 `keyline_test_micro_tool` + `keyline_save_micro_tool`；多文件目录、含 `process:exec` / `exec.scripts` / `exec.commands` 白名单或 `.kltool` 压缩包，必须先调用 `keyline_inspect_tool_package` 校验，再调用 `keyline_import_tool_package` 直接安装/升级（含敏感权限时会自动触发 Keyline 原生审批卡让用户一键确认），最后在回复里附上返回的 `cardSnippet` 或 `[工具名](keyline://tool/<id>)` 链接；导出与启停/删除使用 `keyline_export_tool_package` / `keyline_manage_tool`。",
+        "- 自动化、快捷指令与项目：管理定时任务用 `schedule_list` / `schedule_upsert` / `schedule_manage`（支持直接绑定 0-Token 微工具 `toolId`），管理文件夹监听用 `watcher_list` / `watcher_upsert` / `watcher_manage`，管理闪派快捷指令/Playbook 用 `quick_action_list` / `quick_action_upsert` / `quick_action_delete`，管理项目用 `project_list` / `project_upsert`。",
+        "- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、`cua_repl`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、`osascript` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面，严禁直接读写 `agent.sqlite` 或绕过接口手动修改 Keyline 内部数据目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。",
+      ].join("\n"),
       "【技能接入与更新】若用户要求搜索、安装、绑定或更新 Skill（包括直接转发 SkillHub 安装提示词如 `@namespace/slug` / `skillhub.cn`，或贴出 GitHub 技能链接），请直接调用 Keyline MCP 工具 `skill_search_remote` / `skill_install` / `skill_bind` / `skill_check_updates` / `skill_sync` 将技能接入 Keyline 技能库并同步到你的 `.agents/skills/` 工作区，无需执行外部 `curl | bash` 安装第三方 CLI。",
       "【受控浏览器与人工接管】需要代办网页操作（如填表、查询、后台操作）时，可调用 Keyline MCP 工具 `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_scroll` / `browser_navigate` / `browser_screenshot` / `browser_close`。凡遇到扫码登录、密码登录、人机验证码、支付或最终高风险提交确认，必须调用 `browser_request_takeover` 将受控浏览器交由用户手动接管，待用户点击「已完成，交还伙伴继续」后再继续推进。",
     );
@@ -3993,13 +4051,13 @@ export class AgentEngine {
 
     const snippetProtocol = [
       "【自定义交互片段与内部跳转语法】Keyline 会把以下标准 Markdown 语法渲染为可点击的原生交互卡片与行内跳转胶囊，用于引导用户一键跳转或在对话流内完成扫码等可视化交互：",
-      "- 行内跳转：`[伙伴名](keyline://agent/<agentId>)`（直达该伙伴对话，可附 `?prefill=预填内容`）、`[配置](keyline://agent/<agentId>/config)`、`[任务名](keyline://task/<taskId>)`、`[文件名](keyline://artifact/<artifactId>)`、`[收件箱](keyline://inbox)`。",
+      "- 行内跳转：`[伙伴名](keyline://agent/<agentId>)`（直达该伙伴对话，可附 `?prefill=预填内容`）、`[配置](keyline://agent/<agentId>/config)`、`[任务名](keyline://task/<taskId>)`、`[工具名](keyline://tool/<toolId>)`、`[工具台](keyline://tools)`、`[文件名](keyline://artifact/<artifactId>)`、`[收件箱](keyline://inbox)`。",
       "- 交互卡片块（使用 ```keyline-card 代码块输出单条 JSON 对象或数组，支持 `partner` / `task` / `action` / `connector_qr` 四种类型）：",
       "  ```keyline-card",
       '  {"type":"partner","agentId":"<agentId>","summary":"一句话说明适合交给 Ta 做什么","actionLabel":"开始对话","prefill":"可选：点击后预填的开场指令"}',
       "  ```",
       "- 当需要用户扫码接入外部渠道（微信 / 飞书 / 钉钉）时，先调用 `connector_qr_begin`，然后直接把工具返回的 `cardSnippet`（`type: \"connector_qr\"`）原样输出在回复里；Keyline 会在对话流内直接渲染高清二维码并自动轮询授权结果、完成后自动绑定并启动连接。",
-      "- 当你创建、更新或向用户推荐其他伙伴（或引导查看某个任务）时，优先在回复中附上对应的 `keyline-card` 卡片或 `keyline://agent/<agentId>` 链接，方便用户一键跳转，而不要只写纯文字路径（如「去伙伴里找某某」）。",
+      "- 当你创建、更新或向用户推荐其他伙伴、安装/升级 Keyline 工具（或引导查看某个任务）时，优先在回复中附上对应的 `keyline-card` 卡片或 `keyline://agent/<agentId>` / `keyline://tool/<toolId>` 链接，方便用户一键跳转，而不要只写纯文字路径（如「去伙伴里找某某」或「自己去工具页导入」）。",
     ];
 
     const provisionProtocol = agentProfile.mcpPolicy.partnerAdmin

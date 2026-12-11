@@ -1,20 +1,33 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { computeScheduleStartsAt, resolveValidTimeZone } from "./automation-draft.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
-import { runMicroToolSandbox, testMicroToolDraft } from "./micro-tool-runner.ts";
+import {
+  clearToolDataDir,
+  exportMicroToolPackage,
+  importMicroToolArchive,
+  importMicroToolPackage,
+  inspectMicroToolImport,
+  removeToolPackageDir,
+  runMicroToolSandbox,
+  testMicroToolDraft,
+} from "./micro-tool-runner.ts";
 import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type BrowserBackendPreference,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type ExternalChannelLink, type HostToolResult,
-  type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
-  type McpServerTransport, type RelayRuntimeContext, type ReviewVerdict, type ToolDefinition,
+  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type McpServerTransport, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
+  type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
+  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord,
 } from "./protocol.ts";
 import type { ControlledBrowserManager } from "./browser/browser-manager.ts";
 import type { BrowserNavigateAction, BrowserScrollDirection } from "./browser/types.ts";
@@ -132,6 +145,17 @@ export interface McpBridgeCallbacks {
   }) => Promise<unknown>;
   browser?: ControlledBrowserManager;
   getRunAbortSignal?: (runId: string) => AbortSignal | undefined;
+  onToolChanged?: (toolId: string) => void;
+  onScheduleTriggered?: () => void;
+  onWatchersChanged?: () => void;
+  onWatcherScanNow?: (watcherId: string) => number;
+  onMcpServerTest?: (params: Record<string, unknown>) => Promise<{
+    ok: boolean;
+    latencyMs: number;
+    tools: { name: string; description?: string }[];
+    message: string;
+  }>;
+  onMcpServerDelete?: (id: string) => Promise<{ deleted: boolean }>;
 }
 
 interface McpToolAnnotations {
@@ -161,8 +185,14 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "partner_list_channel_threads",
   "partner_search_channel_history",
   "keyline_list_tools",
+  "keyline_inspect_tool_package",
+  "schedule_list",
+  "watcher_list",
+  "quick_action_list",
+  "project_list",
   "skill_list",
   "mcp_server_list",
+  "mcp_server_test",
   "connector_list",
   "connector_list_chats",
   "connector_test",
@@ -207,6 +237,7 @@ function annotateKeylineMcpTool(tool: McpToolDescriptor): McpToolDescriptor {
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_KLTOOL_ARCHIVE_BYTES = 32 * 1024 * 1024;
 
 function isPathInside(root: string, candidate: string): boolean {
   try {
@@ -216,6 +247,112 @@ function isPathInside(root: string, candidate: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveGrantPath(grant: McpRunGrant, rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "";
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return resolve(homedir(), trimmed.slice(2));
+  }
+  if (isAbsolute(trimmed)) return resolve(trimmed);
+  return resolve(grant.cwd, trimmed);
+}
+
+function resolveToolPackageSource(
+  grant: McpRunGrant,
+  args: Record<string, unknown>,
+): { kind: "directory"; sourceDir: string; displayPath: string } | { kind: "archive"; data: Buffer; displayPath?: string } {
+  if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
+    const resolvedDir = resolveGrantPath(grant, args.sourceDir);
+    if (!existsSync(resolvedDir)) {
+      throw new Error(`找不到指定的微工具文件夹：${resolvedDir}`);
+    }
+    return { kind: "directory", sourceDir: resolvedDir, displayPath: resolvedDir };
+  }
+  if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+    const resolvedFile = resolveGrantPath(grant, args.archivePath);
+    if (!existsSync(resolvedFile)) {
+      throw new Error(`找不到指定的 .kltool 插件包文件：${resolvedFile}`);
+    }
+    const stat = statSync(resolvedFile);
+    if (!stat.isFile()) {
+      throw new Error(`指定路径不是有效的插件包文件：${resolvedFile}`);
+    }
+    if (stat.size <= 0 || stat.size > MAX_KLTOOL_ARCHIVE_BYTES) {
+      throw new Error(".kltool 文件为空或超出 32 MiB 大小限制。");
+    }
+    return { kind: "archive", data: readFileSync(resolvedFile), displayPath: resolvedFile };
+  }
+  if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+    const data = Buffer.from(args.archiveBase64.trim(), "base64");
+    if (data.length === 0 || data.length > MAX_KLTOOL_ARCHIVE_BYTES) {
+      throw new Error(".kltool 包内容为空或超出 32 MiB 大小限制。");
+    }
+    return { kind: "archive", data };
+  }
+  throw new Error("请提供 sourceDir（本地插件目录）、archivePath（.kltool 文件路径）或 archiveBase64。");
+}
+
+function requiresToolImportApproval(
+  preview: KltoolImportPreview,
+  existing: ToolRegistryRecord | undefined,
+  agentId: string,
+): boolean {
+  if (preview.riskLevel === "elevated") return true;
+  if ((preview.exec?.scripts?.length ?? 0) > 0 || (preview.exec?.commands?.length ?? 0) > 0) return true;
+  if (preview.isUpgrade && existing && existing.authorAgentId !== agentId) return true;
+  return false;
+}
+
+function formatToolImportApprovalReason(preview: KltoolImportPreview): string {
+  const parts: string[] = [];
+  parts.push(
+    preview.isUpgrade
+      ? `升级现有工具（v${preview.existingVersion ?? "?"} → v${preview.version}）`
+      : `全新安装工具（v${preview.version}）`,
+  );
+  if (preview.permissions.length > 0) {
+    parts.push(`申请权限：${preview.permissions.join("、")}`);
+  } else {
+    parts.push("申请权限：标准沙盒");
+  }
+  if (preview.exec?.scripts?.length) {
+    parts.push(`包内脚本白名单：${preview.exec.scripts.join("、")}`);
+  }
+  if (preview.exec?.commands?.length) {
+    parts.push(`外部命令白名单：${preview.exec.commands.join("、")}`);
+  }
+  parts.push(`包内文件：${preview.fileCount} 个${preview.checksumVerified ? " · SHA-256 校验通过" : ""}`);
+  return parts.join("；");
+}
+
+function buildToolCardSnippet(tool: Pick<ToolRegistryRecord, "id" | "slug" | "title" | "description" | "version">, actionLabel = "打开工具") {
+  const toolUrl = `keyline://tool/${tool.id}`;
+  const card = {
+    type: "action",
+    title: tool.title,
+    ...(tool.description ? { description: tool.description } : {}),
+    badge: `v${tool.version}`,
+    actions: [
+      { label: actionLabel, href: toolUrl, tone: "primary" },
+    ],
+  };
+  const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify(card)}\n\`\`\``;
+  return { toolUrl, cardSnippet };
+}
+
+function parseTimeOfDay(raw?: string): { hour: number; minute: number } | undefined {
+  if (typeof raw !== "string") return undefined;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+  if (!match) return undefined;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return undefined;
+  }
+  return { hour, minute };
 }
 
 function resolveBridgeScript(): string {
@@ -814,12 +951,13 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "keyline_list_tools",
-          description: "List enabled Keyline Dual-Use Micro-Tools (builtin extensions, community packages, and agent-authored tools) allowed for this agent, including their JSON Schema inputs.",
+          description: "List Keyline Dual-Use Micro-Tools (builtin extensions, community packages, and agent-authored tools) allowed for this agent, including their JSON Schema inputs.",
           inputSchema: {
             type: "object",
             properties: {
               query: { type: "string" },
               sourceKind: { type: "string", enum: ["builtin", "agent_authored", "community_package", "community_mcp"] },
+              includeDisabled: { type: "boolean", description: "When true, also include disabled tools (default false)." },
             },
             additionalProperties: false,
           },
@@ -838,67 +976,128 @@ export class LocalMcpBridge {
           },
         },
         {
-          name: "keyline_test_micro_tool",
-          description: "Test a draft Keyline 0-Token Micro-Tool inside Node --permission sandbox before saving it. Supports both `schema` tools (`export default async function run(input)`) and interactive `a2ui` panel tools (`export async function init(input)` + `export async function onAction(action)`).",
+          name: "keyline_inspect_tool_package",
+          description: "Inspect and validate a multi-file Keyline micro-tool directory or `.kltool` ZIP/JSON package before installing it. Returns manifest metadata, declared permissions, exec script/command whitelists, SHA-256 verification status, upgrade detection, and riskLevel. Never drive the desktop UI or Finder dialogs to inspect or import tools.",
           inputSchema: {
             type: "object",
             properties: {
-              slug: { type: "string", description: "Lowercase identifier, e.g. 'csv-to-markdown'" },
-              title: { type: "string" },
-              description: { type: "string" },
-              ui: { type: "string", enum: ["schema", "a2ui"] },
-              inputSchema: { type: "object" },
-              permissions: {
-                type: "array",
-                items: { type: "string", enum: ["fs:read", "fs:write", "net:read", "clipboard:write", "env:read"] },
-              },
-              code: { type: "string", description: "ESM JavaScript source for command.mjs" },
-              input: { type: "object", description: "Sample JSON input passed to run(input) or init(input)" },
-              testAction: {
-                type: "object",
-                description: "Optional A2UI userAction to verify onAction(action) when ui='a2ui'",
-                properties: {
-                  actionName: { type: "string" },
-                  dataModel: { type: "object" },
-                  context: { type: "object" },
-                },
-                required: ["actionName"],
-              },
+              sourceDir: { type: "string", description: "Local directory path containing manifest.json and tool files (absolute, ~/..., or relative to current workspace)." },
+              archivePath: { type: "string", description: "Local file path to a .kltool (ZIP v2) or .kltool.json (v1) package." },
+              archiveBase64: { type: "string", description: "Optional base64-encoded .kltool archive bytes (prefer sourceDir or archivePath for larger packages)." },
             },
-            required: ["slug", "title", "code"],
-            additionalProperties: false,
-          },
-        },
-        {
-          name: "keyline_save_micro_tool",
-          description: [
-            "Save or update a verified Keyline 0-Token Micro-Tool so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
-            "Always run keyline_test_micro_tool first to verify zero errors.",
-            "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input)` and `onAction(action)` returning `{ rootId, components, data, effects? }` or `{ messages, effects? }`.",
-            "Supported Keyline A2UI components: Column, Row, SplitPane, Card, Toolbar, Tabs, Divider, Text, Badge, KeyValue, CodeBlock, JsonTree, DiffView, ImageView, List, Callout, EmptyState, TextField, TextArea, Select, Switch, Button, FileDrop. Action specs use `{ name: 'action_name' }` (`action` on Button/Tabs/FileDrop/Callout, `changeAction` on TextField/TextArea/Select/Switch, `selectAction`/`activateAction` on List).",
-            "Supported effects: `{ type: 'copy_text', text }`, `{ type: 'save_file', filename, text?, base64? }`, `{ type: 'toast', text, tone? }`, `{ type: 'open_tool', toolId, initialInput? }`.",
-            "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input) { return { output }; }` is also supported.",
-          ].join(" "),
-          inputSchema: {
-            type: "object",
-            properties: {
-              slug: { type: "string", description: "Stable lowercase slug (re-saving with the same slug updates the tool in place)" },
-              title: { type: "string", description: "Short clear tool title" },
-              description: { type: "string", description: "One-line purpose summary" },
-              ui: { type: "string", enum: ["schema", "a2ui"] },
-              inputSchema: { type: "object" },
-              permissions: {
-                type: "array",
-                items: { type: "string", enum: ["fs:read", "fs:write", "net:read", "clipboard:write", "env:read"] },
-              },
-              code: { type: "string", description: "Self-contained ESM JavaScript source for command.mjs (Node 22 built-ins only, zero external npm packages)" },
-              showInLauncher: { type: "boolean", default: true },
-            },
-            required: ["slug", "title", "code"],
             additionalProperties: false,
           },
         },
       );
+      if (trustScope === "owner") {
+        tools.push(
+          {
+            name: "keyline_test_micro_tool",
+            description: "Test a single-file draft Keyline 0-Token Micro-Tool inside Node --permission sandbox before saving it. Supports both `schema` tools (`export default async function run(input)`) and interactive `a2ui` panel tools (`export async function init(input)` + `export async function onAction(action)`).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                slug: { type: "string", description: "Lowercase identifier, e.g. 'csv-to-markdown'" },
+                title: { type: "string" },
+                description: { type: "string" },
+                ui: { type: "string", enum: ["schema", "a2ui"] },
+                inputSchema: { type: "object" },
+                permissions: {
+                  type: "array",
+                  items: { type: "string", enum: ["storage", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
+                },
+                code: { type: "string", description: "ESM JavaScript source for command.mjs" },
+                input: { type: "object", description: "Sample JSON input passed to run(input) or init(input)" },
+                testAction: {
+                  type: "object",
+                  description: "Optional A2UI userAction to verify onAction(action) when ui='a2ui'",
+                  properties: {
+                    actionName: { type: "string" },
+                    dataModel: { type: "object" },
+                    context: { type: "object" },
+                  },
+                  required: ["actionName"],
+                },
+              },
+              required: ["slug", "title", "code"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "keyline_save_micro_tool",
+            description: [
+              "Save or update a verified single-file Keyline 0-Token Micro-Tool so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
+              "Always run keyline_test_micro_tool first to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, build the package folder or `.kltool` archive and install it via `keyline_import_tool_package` instead.",
+              "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input)` and `onAction(action)` returning `{ rootId, components, data, effects? }` or `{ messages, effects? }`.",
+              "Supported Keyline A2UI components: Column, Row, SplitPane, Card, Toolbar, Tabs, Divider, Text, Badge, KeyValue, CodeBlock, JsonTree, DiffView, ImageView, List, Callout, EmptyState, TextField, TextArea, Select, Switch, Button, FileDrop. Action specs use `{ name: 'action_name' }` (`action` on Button/Tabs/FileDrop/Callout, `changeAction` on TextField/TextArea/Select/Switch, `selectAction`/`activateAction` on List).",
+              "Supported effects: `{ type: 'copy_text', text }`, `{ type: 'save_file', filename, text?, base64? }`, `{ type: 'toast', text, tone? }`, `{ type: 'open_tool', toolId, initialInput? }`.",
+              "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input) { return { output }; }` is also supported.",
+            ].join(" "),
+            inputSchema: {
+              type: "object",
+              properties: {
+                slug: { type: "string", description: "Stable lowercase slug (re-saving with the same slug updates the tool in place)" },
+                title: { type: "string", description: "Short clear tool title" },
+                description: { type: "string", description: "One-line purpose summary" },
+                ui: { type: "string", enum: ["schema", "a2ui"] },
+                inputSchema: { type: "object" },
+                permissions: {
+                  type: "array",
+                  items: { type: "string", enum: ["storage", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
+                },
+                code: { type: "string", description: "Self-contained ESM JavaScript source for command.mjs (Node 22 built-ins only, zero external npm packages)" },
+                showInLauncher: { type: "boolean", default: true },
+              },
+              required: ["slug", "title", "code"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "keyline_import_tool_package",
+            description: "Install or upgrade a multi-file Keyline micro-tool directory or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace and Launcher. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                sourceDir: { type: "string", description: "Local directory path containing manifest.json and tool files (absolute, ~/..., or relative to current workspace)." },
+                archivePath: { type: "string", description: "Local file path to a .kltool (ZIP v2) or .kltool.json (v1) package." },
+                archiveBase64: { type: "string", description: "Optional base64-encoded .kltool archive bytes (prefer sourceDir or archivePath)." },
+                sourceKind: { type: "string", enum: ["agent_authored", "community_package"], description: "Optional source classification; defaults to 'agent_authored' for local directories and 'community_package' for archives." },
+                showInLauncher: { type: "boolean", description: "Optional override for Launcher visibility." },
+                enableForSelf: { type: "boolean", description: "When true (default), ensure this partner's tool whitelist includes the newly installed tool if not already '*'." },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "keyline_export_tool_package",
+            description: "Export an installed non-builtin Keyline micro-tool into a verifiable `.kltool` ZIP v2 archive with SHA-256 checksums. Writes to `outputPath` if provided, otherwise saves as a run artifact and returns `artifactId` + `previewLink`.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                toolId: { type: "string", description: "Installed tool ID or slug." },
+                outputPath: { type: "string", description: "Optional destination path (file or directory) to write the .kltool archive." },
+              },
+              required: ["toolId"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "keyline_manage_tool",
+            description: "Enable, disable, toggle Launcher visibility, or delete an installed Keyline micro-tool. Deleting a tool requires owner approval.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                toolId: { type: "string", description: "Tool ID or slug." },
+                action: { type: "string", enum: ["enable", "disable", "set_launcher", "delete"] },
+                showInLauncher: { type: "boolean", description: "Required when action='set_launcher'." },
+                purgeData: { type: "boolean", description: "When action='delete', also purge the tool's managed data directory (default false)." },
+              },
+              required: ["toolId", "action"],
+              additionalProperties: false,
+            },
+          },
+        );
+      }
     }
 
     if (policy.team || policy.extensions || policy.partnerAdmin) {
@@ -910,6 +1109,23 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               enabledOnly: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "mcp_server_test",
+          description: "Test connectivity and discover available tools for a registered external MCP server (by id) or an ad-hoc stdio/http configuration.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Existing registered MCP server ID to test." },
+              transport: { type: "string", enum: ["stdio", "streamable_http", "sse"] },
+              command: { type: "string" },
+              args: { type: "array", items: { type: "string" } },
+              url: { type: "string" },
+              env: { type: "object", additionalProperties: { type: "string" } },
+              headers: { type: "object", additionalProperties: { type: "string" } },
             },
             additionalProperties: false,
           },
@@ -1004,6 +1220,190 @@ export class LocalMcpBridge {
             additionalProperties: false,
           },
         },
+        {
+          name: "schedule_list",
+          description: "List Keyline scheduled automations (both AI partner schedules and 0-Token micro-tool schedules) in the current organization.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              enabledOnly: { type: "boolean" },
+              toolId: { type: "string", description: "Optional filter by bound micro-tool ID or slug." },
+              projectId: { type: "string", description: "Optional filter by project ID." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "schedule_upsert",
+          description: "Create or update a Keyline scheduled automation natively (supports AI prompts, playbooks, and 0-Token micro-tool runs with optional external chat notifications). Provide either `startsAt` (epoch ms) or `timeOfDay` ('HH:mm') + `cadence`.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              scheduleId: { type: "string", description: "Existing schedule ID to update; omit to create a new schedule." },
+              title: { type: "string", description: "Short clear schedule name." },
+              text: { type: "string", description: "Prompt or summary executed on each trigger (optional when toolId or playbookId is provided)." },
+              cadence: { type: "string", enum: ["once", "hourly", "daily", "weekdays", "weekly"] },
+              timeOfDay: { type: "string", description: "Local trigger time in 'HH:mm' format (e.g. '09:00'). Used to compute startsAt when startsAt is omitted." },
+              weekdays: { type: "array", items: { type: "integer" }, description: "Optional weekday list (0=Sun..6=Sat) when cadence='weekly'." },
+              startsAt: { type: "integer", description: "Optional explicit first trigger timestamp in epoch milliseconds." },
+              timeZone: { type: "string", description: "IANA time zone (defaults to local machine time zone)." },
+              targetAgentId: { type: "string", description: "Optional partner ID to execute AI runs; defaults to current partner." },
+              projectId: { type: "string", description: "Optional project ID." },
+              playbookId: { type: "string", description: "Optional quick-action playbook ID." },
+              toolId: { type: "string", description: "Optional Keyline micro-tool ID or slug for 0-Token scheduled execution." },
+              toolInput: { type: "object", description: "Optional structured JSON input passed to the micro-tool on each run." },
+              workflowMode: { type: "string", enum: ["single", "team_pipeline"] },
+              requireApprovalOnWrite: { type: "boolean", description: "Require owner approval before write operations in background runs (default true)." },
+              onlyNotifyOnChange: { type: "boolean", description: "Only push notification when output changes compared to the previous run." },
+              notifyConnectorBindingId: { type: "string", description: "Optional connector binding ID to deliver run results to an external chat." },
+              notifyExternalChatId: { type: "string", description: "Optional target external chat/group ID for delivery." },
+            },
+            required: ["title", "cadence"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "schedule_manage",
+          description: "Enable, disable, trigger immediately (`run_now`), inspect run history (`history`), or delete a Keyline scheduled automation. Deleting a schedule requires owner approval.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              scheduleId: { type: "string" },
+              action: { type: "string", enum: ["enable", "disable", "run_now", "delete", "history"] },
+              limit: { type: "integer", description: "Max history records when action='history' (default 16)." },
+            },
+            required: ["scheduleId", "action"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "watcher_list",
+          description: "List Keyline folder watcher automations in the current organization.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              enabledOnly: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "watcher_upsert",
+          description: "Create or update a Keyline folder watcher that monitors a local directory for new/changed files and triggers a micro-tool or partner prompt automatically.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              watcherId: { type: "string", description: "Existing watcher ID to update; omit to create." },
+              title: { type: "string" },
+              folderPath: { type: "string", description: "Local directory path to watch (absolute, ~/..., or relative to current workspace)." },
+              extensions: { type: "array", items: { type: "string" }, description: "Optional file extensions filter (e.g. ['.pdf', '.md'])." },
+              recursive: { type: "boolean" },
+              globPattern: { type: "string" },
+              promptTemplate: { type: "string", description: "Prompt template executed on matching files (optional when toolId or playbookId is provided)." },
+              toolId: { type: "string", description: "Optional Keyline micro-tool ID or slug to run on matched files." },
+              playbookId: { type: "string" },
+              targetAgentId: { type: "string" },
+              projectId: { type: "string" },
+              notifyConnectorBindingId: { type: "string" },
+              notifyExternalChatId: { type: "string" },
+            },
+            required: ["title", "folderPath"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "watcher_manage",
+          description: "Enable, disable, scan immediately (`scan_now`), or delete a Keyline folder watcher. Deleting a watcher requires owner approval.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              watcherId: { type: "string" },
+              action: { type: "string", enum: ["enable", "disable", "scan_now", "delete"] },
+            },
+            required: ["watcherId", "action"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "quick_action_list",
+          description: "List Keyline Launcher quick actions and Playbooks (slash commands, extension shortcuts, and text transforms).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              surface: { type: "string", enum: ["launcher", "context"] },
+              kind: { type: "string", enum: ["agent_prompt", "extension", "transform_copy"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "quick_action_upsert",
+          description: "Create or update a Keyline Launcher quick action or Playbook (e.g. a slash prompt template or a shortcut launching an installed micro-tool).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Existing quick action ID to update; omit to create." },
+              title: { type: "string" },
+              description: { type: "string" },
+              kind: { type: "string", enum: ["agent_prompt", "extension", "transform_copy"] },
+              slashSlug: { type: "string", description: "Optional slash command slug without leading '/'." },
+              defaultMode: { type: "string", enum: ["chat", "task"] },
+              agentId: { type: "string", description: "Target partner ID for agent_prompt playbooks." },
+              promptTemplate: { type: "string", description: "Prompt template for agent_prompt playbooks." },
+              autoSend: { type: "boolean" },
+              extensionId: { type: "string", description: "Tool/extension ID for kind='extension'." },
+              openInWindow: { type: "boolean" },
+              transform: { type: "string", enum: ["strip_formatting", "json_format", "json_minify", "url_decode", "url_encode"] },
+              showInLauncher: { type: "boolean" },
+              showInContext: { type: "boolean" },
+              acceptsInput: { type: "string", enum: ["any", "text", "image", "none"] },
+              pinned: { type: "boolean" },
+            },
+            required: ["title", "kind"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "quick_action_delete",
+          description: "Delete a custom Keyline quick action / Playbook. Requires owner approval.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+            },
+            required: ["id"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "project_list",
+          description: "List Task Projects / workspaces in the current Keyline organization.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              includeArchived: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "project_upsert",
+          description: "Create or update a Keyline Task Project / workspace in the current organization.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Existing project ID to update; omit to create." },
+              name: { type: "string" },
+              description: { type: "string" },
+              color: { type: "string" },
+              defaultCwd: { type: "string", description: "Optional default repository/directory path for tasks in this project." },
+              defaultAgentId: { type: "string", description: "Optional default owner partner ID for this project." },
+              archived: { type: "boolean" },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
       );
     }
 
@@ -1026,6 +1426,19 @@ export class LocalMcpBridge {
             additionalProperties: false,
           },
         },
+        ...(trustScope === "owner" ? [{
+          name: "skill_manage",
+          description: "Enable, disable, or remove a skill in Keyline's shared skill catalog and refresh bound partner workspaces. Removing a skill requires owner approval.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Installed skill ID." },
+              action: { type: "string", enum: ["enable", "disable", "remove"] },
+            },
+            required: ["id", "action"],
+            additionalProperties: false,
+          },
+        }] : []),
         {
           name: "mcp_server_upsert",
           description: "Register or update a reusable external MCP server (stdio or streamable_http/sse) in Keyline's shared MCP catalog so any partner can bind it via mcpServerIds.",
@@ -1046,6 +1459,18 @@ export class LocalMcpBridge {
             additionalProperties: false,
           },
         },
+        ...(trustScope === "owner" ? [{
+          name: "mcp_server_delete",
+          description: "Delete a registered external MCP server from Keyline's shared catalog and clear its stored secrets. Requires owner approval.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Registered MCP server ID." },
+            },
+            required: ["id"],
+            additionalProperties: false,
+          },
+        }] : []),
         {
           name: "team_upsert_agent",
           description: "Create or update a partner in the current organization, binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles.",
@@ -2174,14 +2599,16 @@ export class LocalMcpBridge {
       }
 
       case "keyline_list_tools": {
-        const allowAll = grant.agent.extensionIds.includes("*");
-        const allowedSet = new Set(grant.agent.extensionIds);
+        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const allowAll = latestAgent.extensionIds.includes("*");
+        const allowedSet = new Set(latestAgent.extensionIds);
         const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
         const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
           || rawSource === "community_package" || rawSource === "community_mcp"
           ? rawSource : undefined;
+        const includeDisabled = args.includeDisabled === true;
         const tools = ws.listTools({
-          enabledOnly: true,
+          enabledOnly: !includeDisabled,
           ...(sourceKind ? { sourceKind } : {}),
           ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
         }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
@@ -2193,11 +2620,14 @@ export class LocalMcpBridge {
             description: tool.description,
             sourceKind: tool.sourceKind,
             version: tool.version,
+            enabled: tool.enabled,
+            showInLauncher: tool.showInLauncher,
             hasCustomView: tool.hasCustomView,
             inputSchema: tool.inputSchema,
             permissions: tool.permissions,
             humanRunCount: tool.humanRunCount,
             agentRunCount: tool.agentRunCount,
+            toolUrl: `keyline://tool/${tool.id}`,
           })),
         };
       }
@@ -2207,8 +2637,9 @@ export class LocalMcpBridge {
         if (!toolId) throw new Error("请提供小工具标识（toolId 或 slug）。");
         const tool = ws.getTool(toolId);
         if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用。`);
-        const allowAll = grant.agent.extensionIds.includes("*");
-        if (!allowAll && !grant.agent.extensionIds.includes(tool.id) && !grant.agent.extensionIds.includes(tool.slug)) {
+        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const allowAll = latestAgent.extensionIds.includes("*");
+        if (!allowAll && !latestAgent.extensionIds.includes(tool.id) && !latestAgent.extensionIds.includes(tool.slug)) {
           throw new Error(`当前伙伴未被授权使用小工具：${tool.title}`);
         }
         const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
@@ -2269,6 +2700,26 @@ export class LocalMcpBridge {
           }
         }
         throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
+      }
+
+      case "keyline_inspect_tool_package": {
+        const source = resolveToolPackageSource(grant, args);
+        const existingTools = ws.listTools();
+        const preview = inspectMicroToolImport(
+          source.kind === "directory"
+            ? { kind: "directory", sourceDir: source.sourceDir }
+            : { kind: "archive", data: source.data },
+          existingTools,
+        );
+        const existing = existingTools.find((t) => t.id === preview.id || t.slug === preview.slug);
+        const needsApproval = requiresToolImportApproval(preview, existing, grant.agent.id);
+        return {
+          ...preview,
+          iconDataUrl: undefined,
+          hasIcon: Boolean(preview.iconDataUrl),
+          requiresApproval: needsApproval,
+          ...(source.displayPath ? { sourcePath: source.displayPath } : {}),
+        };
       }
 
       case "keyline_test_micro_tool": {
@@ -2340,8 +2791,10 @@ export class LocalMcpBridge {
           authorAgentId: grant.agent.id,
           showInLauncher,
         });
+        if (toolInput.id) this.callbacks.onToolChanged?.(toolInput.id);
         const saved = ws.upsertTool(toolInput);
         this.callbacks.onMatterChanged?.(grant.channelId);
+        const { toolUrl, cardSnippet } = buildToolCardSnippet(saved);
         return {
           saved: true,
           tool: {
@@ -2353,7 +2806,215 @@ export class LocalMcpBridge {
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
           },
+          toolUrl,
+          cardSnippet,
         };
+      }
+
+      case "keyline_import_tool_package": {
+        const source = resolveToolPackageSource(grant, args);
+        const existingTools = ws.listTools();
+        const preview = inspectMicroToolImport(
+          source.kind === "directory"
+            ? { kind: "directory", sourceDir: source.sourceDir }
+            : { kind: "archive", data: source.data },
+          existingTools,
+        );
+        const existing = existingTools.find((t) => t.id === preview.id || t.slug === preview.slug);
+        const needsApproval = requiresToolImportApproval(preview, existing, grant.agent.id);
+        if (needsApproval) {
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "tool_publish",
+            title: preview.isUpgrade
+              ? `允许「${grant.agent.name}」升级工具「${preview.title}」(v${preview.version})？`
+              : `允许「${grant.agent.name}」安装工具「${preview.title}」(v${preview.version})？`,
+            detail: {
+              toolName: `${preview.title} (${preview.slug})`,
+              toolId: preview.id,
+              slug: preview.slug,
+              version: preview.version,
+              format: preview.format,
+              isUpgrade: preview.isUpgrade,
+              ...(preview.existingVersion ? { existingVersion: preview.existingVersion } : {}),
+              riskLevel: preview.riskLevel,
+              permissions: preview.permissions,
+              ...(preview.exec?.scripts?.length ? { execScripts: preview.exec.scripts } : {}),
+              ...(preview.exec?.commands?.length ? { execCommands: preview.exec.commands } : {}),
+              ...(source.displayPath ? { paths: [source.displayPath] } : {}),
+              reason: formatToolImportApprovalReason(preview),
+            },
+          });
+          if (decision !== "approved") {
+            return {
+              installed: false,
+              approved: false,
+              preview: {
+                id: preview.id,
+                slug: preview.slug,
+                title: preview.title,
+                version: preview.version,
+                riskLevel: preview.riskLevel,
+                permissions: preview.permissions,
+              },
+              message: "用户未批准安装该工具包，已取消导入。",
+            };
+          }
+        }
+
+        const rootToolsDir = join(this.store.dataDir, "micro-tools");
+        const explicitSourceKind = args.sourceKind === "agent_authored" || args.sourceKind === "community_package"
+          ? args.sourceKind
+          : undefined;
+        const resolvedSourceKind = explicitSourceKind ?? (source.kind === "directory" ? "agent_authored" : "community_package");
+        const authorAgentId = resolvedSourceKind === "agent_authored" ? grant.agent.id : undefined;
+        const toolInput = source.kind === "directory"
+          ? importMicroToolPackage(source.sourceDir, rootToolsDir, resolvedSourceKind, authorAgentId)
+          : importMicroToolArchive(source.data, rootToolsDir, resolvedSourceKind, authorAgentId);
+        if (typeof args.showInLauncher === "boolean") {
+          toolInput.showInLauncher = args.showInLauncher;
+        }
+        if (toolInput.id) this.callbacks.onToolChanged?.(toolInput.id);
+        const saved = ws.upsertTool(toolInput);
+
+        if (args.enableForSelf !== false) {
+          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+          if (!latestAgent.extensionIds.includes("*") && !latestAgent.extensionIds.includes(saved.id) && !latestAgent.extensionIds.includes(saved.slug)) {
+            const nextExtensionIds = [...latestAgent.extensionIds, saved.id];
+            ws.setAgentExtensions(latestAgent.id, nextExtensionIds);
+            grant.agent.extensionIds = nextExtensionIds;
+          }
+        }
+
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        const { toolUrl, cardSnippet } = buildToolCardSnippet(saved, preview.isUpgrade ? "打开已升级工具" : "打开工具");
+        return {
+          installed: true,
+          approved: true,
+          upgraded: preview.isUpgrade,
+          tool: {
+            id: saved.id,
+            slug: saved.slug,
+            title: saved.title,
+            description: saved.description,
+            version: saved.version,
+            sourceKind: saved.sourceKind,
+            hasCustomView: saved.hasCustomView,
+            showInLauncher: saved.showInLauncher,
+            permissions: saved.permissions,
+            packageDir: saved.packageDir,
+          },
+          toolUrl,
+          cardSnippet,
+        };
+      }
+
+      case "keyline_export_tool_package": {
+        const toolId = String(args.toolId ?? "").trim();
+        if (!toolId) throw new Error("请提供要导出的工具标识（toolId 或 slug）。");
+        const tool = ws.getTool(toolId);
+        const exported = exportMicroToolPackage(tool);
+        const rawBytes = Buffer.from(exported.archiveBase64, "base64");
+        if (typeof args.outputPath === "string" && args.outputPath.trim()) {
+          const resolvedTarget = resolveGrantPath(grant, args.outputPath);
+          let destFile = resolvedTarget;
+          if (existsSync(resolvedTarget) && statSync(resolvedTarget).isDirectory()) {
+            destFile = join(resolvedTarget, exported.filename);
+          } else {
+            mkdirSync(dirname(destFile), { recursive: true });
+          }
+          writeFileSync(destFile, rawBytes);
+          return {
+            exported: true,
+            toolId: tool.id,
+            slug: tool.slug,
+            format: exported.format,
+            filename: exported.filename,
+            path: destFile,
+            fileCount: exported.fileCount,
+            sizeBytes: exported.sizeBytes,
+          };
+        }
+        const artifact = this.store.putArtifact(grant.runId, exported.filename, "application/zip", rawBytes);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          exported: true,
+          toolId: tool.id,
+          slug: tool.slug,
+          format: exported.format,
+          filename: exported.filename,
+          fileCount: exported.fileCount,
+          sizeBytes: exported.sizeBytes,
+          artifactId: artifact.id,
+          previewLink: `keyline://artifact/${artifact.id}`,
+        };
+      }
+
+      case "keyline_manage_tool": {
+        const toolId = String(args.toolId ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!toolId) throw new Error("请提供工具标识（toolId 或 slug）。");
+        const existing = ws.getTool(toolId);
+        if (action === "enable" || action === "disable") {
+          const enabled = action === "enable";
+          if (!enabled) this.callbacks.onToolChanged?.(existing.id);
+          const updated = ws.setToolEnabled(existing.id, enabled);
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: { id: updated.id, slug: updated.slug, title: updated.title, enabled: updated.enabled, showInLauncher: updated.showInLauncher },
+          };
+        }
+        if (action === "set_launcher") {
+          if (typeof args.showInLauncher !== "boolean") {
+            throw new Error("action='set_launcher' 时必须提供布尔参数 showInLauncher。");
+          }
+          const updated = ws.setToolLauncherVisibility(existing.id, args.showInLauncher);
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: { id: updated.id, slug: updated.slug, title: updated.title, enabled: updated.enabled, showInLauncher: updated.showInLauncher },
+          };
+        }
+        if (action === "delete") {
+          if (existing.sourceKind === "builtin") {
+            throw new Error(`「${existing.title}」为 Keyline 内置工具，不支持删除（可通过 action='disable' 停用）。`);
+          }
+          const purgeData = args.purgeData === true;
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "tool_publish",
+            title: `允许「${grant.agent.name}」删除工具「${existing.title}」？`,
+            detail: {
+              toolName: `${existing.title} (${existing.slug})`,
+              toolId: existing.id,
+              purgeData,
+              reason: purgeData
+                ? `将卸载工具「${existing.title}」并清空其托管数据目录`
+                : `将卸载工具「${existing.title}」（保留数据目录）`,
+            },
+          });
+          if (decision !== "approved") {
+            return { deleted: false, approved: false, message: "用户未批准删除该工具。" };
+          }
+          this.callbacks.onToolChanged?.(existing.id);
+          const res = ws.deleteTool(existing.id);
+          if (res.deleted) {
+            removeToolPackageDir(join(this.store.dataDir, "micro-tools"), existing.slug);
+            if (purgeData) {
+              clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), existing.id, existing.slug);
+            }
+          }
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { deleted: res.deleted, approved: true, purgedData: Boolean(res.deleted && purgeData) };
+        }
+        throw new Error(`不支持的工具管理动作：${action}`);
       }
 
       case "skill_list": {
@@ -2618,6 +3279,394 @@ export class LocalMcpBridge {
         };
       }
 
+      case "schedule_list": {
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        let items = this.store.background.schedules(undefined, orgId);
+        if (args.enabledOnly === true) {
+          items = items.filter((s) => s.enabled);
+        }
+        if (typeof args.toolId === "string" && args.toolId.trim()) {
+          const rawTool = args.toolId.trim();
+          const resolved = ws.findTool(rawTool);
+          items = items.filter((s) => s.toolId === rawTool || (resolved && s.toolId === resolved.id));
+        }
+        if (typeof args.projectId === "string" && args.projectId.trim()) {
+          const pid = args.projectId.trim();
+          items = items.filter((s) => s.projectId === pid);
+        }
+        return { schedules: items };
+      }
+
+      case "schedule_upsert": {
+        const title = String(args.title ?? "").trim();
+        if (!title) throw new Error("定时任务名称（title）不能为空。");
+        const rawCadence = String(args.cadence ?? "").trim();
+        if (
+          rawCadence !== "once"
+          && rawCadence !== "hourly"
+          && rawCadence !== "daily"
+          && rawCadence !== "weekdays"
+          && rawCadence !== "weekly"
+        ) {
+          throw new Error("重复频率（cadence）必须是 once、hourly、daily、weekdays 或 weekly。");
+        }
+        const cadence = rawCadence as TaskScheduleCadence;
+        const timeZone = resolveValidTimeZone(typeof args.timeZone === "string" ? args.timeZone : undefined);
+        const nowMs = Date.now();
+        let startsAt = typeof args.startsAt === "number" && Number.isSafeInteger(args.startsAt) && args.startsAt > 0
+          ? args.startsAt
+          : 0;
+        if (!startsAt) {
+          const parsedTime = parseTimeOfDay(typeof args.timeOfDay === "string" ? args.timeOfDay : undefined) ?? { hour: 9, minute: 0 };
+          const weekdays = Array.isArray(args.weekdays)
+            ? args.weekdays.filter((w): w is number => typeof w === "number" && Number.isInteger(w) && w >= 0 && w <= 6)
+            : undefined;
+          startsAt = computeScheduleStartsAt({
+            cadence,
+            hour: parsedTime.hour,
+            minute: parsedTime.minute,
+            ...(weekdays?.length ? { weekdays } : {}),
+            timeZone,
+            nowMs,
+          }).startsAt;
+        }
+
+        let resolvedToolId: string | undefined;
+        if (typeof args.toolId === "string" && args.toolId.trim()) {
+          const tool = ws.findTool(args.toolId.trim());
+          if (!tool) throw new Error(`未找到微工具「${args.toolId.trim()}」，请先安装或核对标识。`);
+          resolvedToolId = tool.id;
+        }
+        const toolInputJson = args.toolInput !== undefined && args.toolInput !== null
+          ? boundText(typeof args.toolInput === "string" ? args.toolInput.trim() : JSON.stringify(args.toolInput), 32_000)
+          : undefined;
+
+        const playbookId = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
+        const playbook = playbookId ? ws.listQuickActions().find((q) => q.id === playbookId) : undefined;
+        if (playbookId && !playbook) {
+          throw new Error(`未找到快捷指令（Playbook）：${playbookId}`);
+        }
+
+        const rawText = typeof args.text === "string" ? args.text.trim() : "";
+        const text = rawText || playbook?.promptTemplate?.trim() || (resolvedToolId ? "" : title);
+        if (!text && !resolvedToolId) {
+          throw new Error("请提供定时任务的执行内容（text）、绑定微工具（toolId）或快捷指令（playbookId）。");
+        }
+
+        const targetAgentId = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
+          ? args.targetAgentId.trim()
+          : (playbook?.agentId ?? grant.agentId);
+        ws.getAgent(targetAgentId);
+
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const projectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : undefined;
+        if (projectId) {
+          const found = ws.findProject(projectId);
+          if (!found) throw new Error(`未找到项目：${projectId}`);
+        }
+
+        const workflowMode: ScheduleWorkflowMode = args.workflowMode === "team_pipeline" ? "team_pipeline" : "single";
+        const schedulePayload = {
+          ...(orgId ? { orgId } : {}),
+          ...(projectId ? { projectId } : {}),
+          title,
+          text,
+          startsAt,
+          timeZone,
+          cadence,
+          channelId: grant.channelId,
+          targetAgentId,
+          workflowMode,
+          requireApprovalOnWrite: args.requireApprovalOnWrite !== false,
+          ...(playbookId ? { playbookId } : {}),
+          ...(resolvedToolId ? { toolId: resolvedToolId } : {}),
+          ...(toolInputJson ? { toolInputJson } : {}),
+          ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
+            ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() }
+            : {}),
+          ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
+            ? { notifyExternalChatId: args.notifyExternalChatId.trim() }
+            : {}),
+          ...(typeof args.onlyNotifyOnChange === "boolean" ? { onlyNotifyOnChange: args.onlyNotifyOnChange } : {}),
+        };
+
+        const existingId = typeof args.scheduleId === "string" && args.scheduleId.trim() ? args.scheduleId.trim() : undefined;
+        const saved = existingId
+          ? this.store.updateSchedule(existingId, schedulePayload)
+          : this.store.createSchedule({ requestId: randomUUID(), ...schedulePayload });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { saved: true, updated: Boolean(existingId), schedule: saved };
+      }
+
+      case "schedule_manage": {
+        const scheduleId = String(args.scheduleId ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!scheduleId) throw new Error("请提供定时任务标识（scheduleId）。");
+        const existing = this.store.background.schedule(scheduleId);
+        if (action === "enable" || action === "disable") {
+          this.store.setScheduleEnabled(existing.id, action === "enable");
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { updated: true, schedule: this.store.background.schedule(existing.id) };
+        }
+        if (action === "run_now") {
+          const task = this.store.runScheduleNow(existing.id);
+          this.callbacks.onMatterChanged?.(task.channelId ?? grant.channelId);
+          this.callbacks.onScheduleTriggered?.();
+          return { triggered: true, scheduleId: existing.id, taskId: task.id };
+        }
+        if (action === "history") {
+          const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(50, Math.floor(args.limit)))
+            : 16;
+          return { scheduleId: existing.id, history: this.store.scheduleHistory(existing.id, limit) };
+        }
+        if (action === "delete") {
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "schedule_write",
+            title: `允许「${grant.agent.name}」删除定时任务「${existing.title}」？`,
+            detail: {
+              toolName: "schedule_manage",
+              scheduleId: existing.id,
+              reason: `将删除定时任务「${existing.title}」（${existing.cadence}）`,
+            },
+          });
+          if (decision !== "approved") {
+            return { deleted: false, approved: false, message: "用户未批准删除该定时任务。" };
+          }
+          this.store.deleteSchedule(existing.id);
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { deleted: true, approved: true, scheduleId: existing.id };
+        }
+        throw new Error(`不支持的定时任务操作：${action}`);
+      }
+
+      case "watcher_list": {
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const watchers = this.store.background.listWatchers(orgId, args.enabledOnly === true);
+        return { watchers };
+      }
+
+      case "watcher_upsert": {
+        const title = String(args.title ?? "").trim();
+        const rawFolder = String(args.folderPath ?? "").trim();
+        if (!title || !rawFolder) throw new Error("监听规则名称（title）与监听目录（folderPath）不能为空。");
+        const folderPath = resolveGrantPath(grant, rawFolder);
+        let resolvedToolId: string | undefined;
+        if (typeof args.toolId === "string" && args.toolId.trim()) {
+          const tool = ws.findTool(args.toolId.trim());
+          if (!tool) throw new Error(`未找到微工具「${args.toolId.trim()}」，请先安装或核对标识。`);
+          resolvedToolId = tool.id;
+        }
+        const extensions = Array.isArray(args.extensions)
+          ? args.extensions
+              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+              .map((v) => v.trim().toLowerCase())
+              .slice(0, 24)
+          : [];
+        const targetAgentId = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
+          ? args.targetAgentId.trim()
+          : grant.agentId;
+        ws.getAgent(targetAgentId);
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        if (projectId && !ws.findProject(projectId)) {
+          throw new Error(`未找到项目：${projectId}`);
+        }
+        const watcherPayload = {
+          ...(orgId ? { orgId } : {}),
+          ...(projectId ? { projectId } : {}),
+          title,
+          folderPath,
+          extensions,
+          recursive: args.recursive === true,
+          ...(typeof args.globPattern === "string" && args.globPattern.trim() ? { globPattern: args.globPattern.trim() } : {}),
+          promptTemplate: typeof args.promptTemplate === "string" ? args.promptTemplate.trim() : "",
+          ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
+          ...(resolvedToolId ? { toolId: resolvedToolId } : {}),
+          channelId: grant.channelId,
+          targetAgentId,
+          ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
+            ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() }
+            : {}),
+          ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
+            ? { notifyExternalChatId: args.notifyExternalChatId.trim() }
+            : {}),
+        };
+        const existingId = typeof args.watcherId === "string" && args.watcherId.trim() ? args.watcherId.trim() : undefined;
+        const saved = existingId
+          ? this.store.background.updateWatcher(existingId, watcherPayload, Date.now())
+          : this.store.background.createWatcher(watcherPayload, Date.now());
+        this.callbacks.onWatchersChanged?.();
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { saved: true, updated: Boolean(existingId), watcher: saved };
+      }
+
+      case "watcher_manage": {
+        const watcherId = String(args.watcherId ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!watcherId) throw new Error("请提供监听规则标识（watcherId）。");
+        const existing = this.store.background.watcher(watcherId);
+        if (action === "enable" || action === "disable") {
+          const updated = this.store.background.setWatcherEnabled(existing.id, action === "enable", Date.now());
+          this.callbacks.onWatchersChanged?.();
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { updated: true, watcher: updated };
+        }
+        if (action === "scan_now") {
+          const triggered = this.callbacks.onWatcherScanNow ? this.callbacks.onWatcherScanNow(existing.id) : 0;
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { scanned: true, watcherId: existing.id, triggered };
+        }
+        if (action === "delete") {
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "schedule_write",
+            title: `允许「${grant.agent.name}」删除文件夹监听「${existing.title}」？`,
+            detail: {
+              toolName: "watcher_manage",
+              watcherId: existing.id,
+              paths: [existing.folderPath],
+              reason: `将删除对目录 ${existing.folderPath} 的监听规则「${existing.title}」`,
+            },
+          });
+          if (decision !== "approved") {
+            return { deleted: false, approved: false, message: "用户未批准删除该监听规则。" };
+          }
+          this.store.background.deleteWatcher(existing.id);
+          this.callbacks.onWatchersChanged?.();
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { deleted: true, approved: true, watcherId: existing.id };
+        }
+        throw new Error(`不支持的文件夹监听操作：${action}`);
+      }
+
+      case "quick_action_list": {
+        const surface = args.surface === "launcher" || args.surface === "context" ? args.surface : undefined;
+        let items = ws.listQuickActions(surface ? { surface } : {});
+        if (args.kind === "agent_prompt" || args.kind === "extension" || args.kind === "transform_copy") {
+          items = items.filter((item) => item.kind === args.kind);
+        }
+        return { quickActions: items };
+      }
+
+      case "quick_action_upsert": {
+        const title = String(args.title ?? "").trim();
+        const kind = args.kind === "agent_prompt" || args.kind === "extension" || args.kind === "transform_copy"
+          ? args.kind as QuickActionKind
+          : null;
+        if (!title || !kind) {
+          throw new Error("快捷指令名称（title）与类型（kind: agent_prompt | extension | transform_copy）不能为空。");
+        }
+        let extensionId = typeof args.extensionId === "string" && args.extensionId.trim() ? args.extensionId.trim() : undefined;
+        if (kind === "extension" && extensionId) {
+          const matchedTool = ws.findTool(extensionId);
+          if (matchedTool) extensionId = matchedTool.id;
+        }
+        const agentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? args.agentId.trim()
+          : (kind === "agent_prompt" ? grant.agentId : undefined);
+        if (agentId) ws.getAgent(agentId);
+
+        const defaultMode = args.defaultMode === "chat" || args.defaultMode === "task"
+          ? args.defaultMode as QuickActionRunMode
+          : undefined;
+        const acceptsInput = args.acceptsInput === "any" || args.acceptsInput === "text" || args.acceptsInput === "image" || args.acceptsInput === "none"
+          ? args.acceptsInput as QuickActionAcceptsInput
+          : undefined;
+        const transform = args.transform === "strip_formatting" || args.transform === "json_format"
+          || args.transform === "json_minify" || args.transform === "url_decode" || args.transform === "url_encode"
+          ? args.transform as QuickActionTransform
+          : undefined;
+
+        const saved = ws.upsertQuickAction({
+          ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
+          title,
+          ...(typeof args.description === "string" ? { description: args.description.trim() } : {}),
+          kind,
+          ...(typeof args.slashSlug === "string" && args.slashSlug.trim() ? { slashSlug: args.slashSlug.trim().replace(/^\/+/, "") } : {}),
+          ...(defaultMode ? { defaultMode } : {}),
+          ...(agentId ? { agentId } : {}),
+          ...(typeof args.promptTemplate === "string" ? { promptTemplate: args.promptTemplate } : {}),
+          ...(typeof args.autoSend === "boolean" ? { autoSend: args.autoSend } : {}),
+          ...(extensionId ? { extensionId } : {}),
+          ...(typeof args.openInWindow === "boolean" ? { openInWindow: args.openInWindow } : {}),
+          ...(transform ? { transform } : {}),
+          ...(typeof args.showInLauncher === "boolean" ? { showInLauncher: args.showInLauncher } : {}),
+          ...(typeof args.showInContext === "boolean" ? { showInContext: args.showInContext } : {}),
+          ...(acceptsInput ? { acceptsInput } : {}),
+          ...(typeof args.pinned === "boolean" ? { pinned: args.pinned } : {}),
+        });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { saved: true, quickAction: saved };
+      }
+
+      case "quick_action_delete": {
+        const id = String(args.id ?? "").trim();
+        if (!id) throw new Error("请提供快捷指令标识（id）。");
+        const existing = ws.listQuickActions().find((item) => item.id === id);
+        if (!existing) throw new Error(`未找到快捷指令：${id}`);
+        if (existing.isBuiltin) throw new Error(`「${existing.title}」为内置快捷指令，不支持删除。`);
+        const decision = await this.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "extension_write",
+          title: `允许「${grant.agent.name}」删除快捷指令「${existing.title}」？`,
+          detail: {
+            toolName: "quick_action_delete",
+            quickActionId: existing.id,
+            reason: `将删除自定义快捷指令「${existing.title}」`,
+          },
+        });
+        if (decision !== "approved") {
+          return { deleted: false, approved: false, message: "用户未批准删除该快捷指令。" };
+        }
+        const res = ws.deleteQuickAction(existing.id);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { deleted: res.deleted, approved: true, id: existing.id };
+      }
+
+      case "project_list": {
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const projects = ws.listProjects(args.includeArchived === true, orgId);
+        return { projects };
+      }
+
+      case "project_upsert": {
+        const name = String(args.name ?? "").trim();
+        if (!name) throw new Error("项目名称（name）不能为空。");
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const defaultCwd = typeof args.defaultCwd === "string" && args.defaultCwd.trim()
+          ? resolveGrantPath(grant, args.defaultCwd)
+          : undefined;
+        const defaultAgentId = typeof args.defaultAgentId === "string" && args.defaultAgentId.trim()
+          ? args.defaultAgentId.trim()
+          : undefined;
+        if (defaultAgentId) ws.getAgent(defaultAgentId);
+        const saved = ws.upsertProject({
+          ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
+          ...(orgId ? { orgId } : {}),
+          name,
+          ...(typeof args.description === "string" ? { description: args.description.trim() } : {}),
+          ...(typeof args.color === "string" && args.color.trim() ? { color: args.color.trim() } : {}),
+          ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+          ...(defaultAgentId !== undefined ? { defaultAgentId } : {}),
+          ...(typeof args.archived === "boolean" ? { archived: args.archived } : {}),
+        });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { saved: true, project: saved };
+      }
+
       case "mcp_server_list": {
         const selfIds = new Set(grant.agent.mcpPolicy.serverIds ?? []);
         const servers = ws.listMcpServers(args.enabledOnly === true).map((srv) => ({
@@ -2633,6 +3682,78 @@ export class LocalMcpBridge {
           boundToSelf: selfIds.has(srv.id),
         }));
         return { servers };
+      }
+
+      case "mcp_server_test": {
+        if (!this.callbacks.onMcpServerTest) {
+          throw new Error("当前运行环境未挂载 MCP 连通性测试回调。");
+        }
+        const serverId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        if (serverId) {
+          const existing = ws.getMcpServer(serverId);
+          return this.callbacks.onMcpServerTest({
+            id: existing.id,
+            transport: existing.transport,
+            command: existing.command,
+            args: existing.args,
+            url: existing.url,
+            env: existing.env,
+            headers: existing.headers,
+          });
+        }
+        return this.callbacks.onMcpServerTest(args);
+      }
+
+      case "skill_manage": {
+        const id = String(args.id ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!id) throw new Error("请提供技能标识（id）。");
+        const syncBoundWorkspacesForSkill = () => {
+          const allEnabledSkills = new Map(this.store.skills.list().filter((s) => s.enabled).map((s) => [s.id, s]));
+          for (const partner of ws.listAgents(false, grant.agent.orgId)) {
+            if (!partner.skillIds.includes(id)) continue;
+            const org = partner.orgId ? ws.findOrganization(partner.orgId) : undefined;
+            const dirs = org ? ws.ensureAgentDirectories(org, partner) : undefined;
+            const targetDir = partner.defaultCwd?.trim() || dirs?.workspaceDir;
+            if (targetDir) {
+              const bound = partner.skillIds
+                .map((sid) => allEnabledSkills.get(sid))
+                .filter((item): item is NonNullable<typeof item> => Boolean(item));
+              syncAgentSkillsToWorkspace(targetDir, bound);
+            }
+          }
+        };
+        if (action === "enable" || action === "disable") {
+          const updated = this.store.skills.setEnabled(id, action === "enable");
+          syncBoundWorkspacesForSkill();
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { updated: true, skill: { id: updated.id, name: updated.name, enabled: updated.enabled } };
+        }
+        if (action === "remove") {
+          const existing = this.store.skills.list().find((s) => s.id === id);
+          if (!existing) throw new Error(`未找到技能：${id}`);
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "extension_write",
+            title: `允许「${grant.agent.name}」移除共享技能「${existing.name}」？`,
+            detail: {
+              toolName: "skill_manage",
+              skillId: existing.id,
+              reason: `将从 Keyline 共享技能库移除技能「${existing.name} (${existing.id})」`,
+            },
+          });
+          if (decision !== "approved") {
+            return { removed: false, approved: false, message: "用户未批准移除该技能。" };
+          }
+          const removed = this.store.skills.remove(id);
+          syncBoundWorkspacesForSkill();
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return { removed: true, approved: true, result: removed };
+        }
+        throw new Error(`不支持的技能管理操作：${action}`);
       }
 
       case "skill_upsert": {
@@ -2724,6 +3845,33 @@ export class LocalMcpBridge {
             enabled: saved.enabled,
           },
         };
+      }
+
+      case "mcp_server_delete": {
+        const id = String(args.id ?? "").trim();
+        if (!id) throw new Error("请提供 MCP 服务标识（id）。");
+        const existing = ws.getMcpServer(id);
+        const decision = await this.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "extension_write",
+          title: `允许「${grant.agent.name}」删除外部 MCP 服务「${existing.name}」？`,
+          detail: {
+            toolName: "mcp_server_delete",
+            extensionId: existing.id,
+            reason: `将删除共享外部 MCP 服务「${existing.name} (${existing.id})」并清理关联密钥`,
+          },
+        });
+        if (decision !== "approved") {
+          return { deleted: false, approved: false, message: "用户未批准删除该 MCP 服务。" };
+        }
+        const res = this.callbacks.onMcpServerDelete
+          ? await this.callbacks.onMcpServerDelete(existing.id)
+          : ws.deleteMcpServer(existing.id);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { deleted: res.deleted, approved: true, id: existing.id };
       }
 
       case "team_upsert_agent": {
