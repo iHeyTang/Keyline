@@ -1,14 +1,14 @@
 {
   "fill": {
-    "automatic-gradient": "extended-srgb:0.25,0.85,0.82,1.0"
+    "solid": "extended-srgb:0.98,0.98,0.985,1.0"
   },
   "groups": [
     {
-      "name": "Threshold",
+      "name": "Mallow",
       "layers": [
         {
-          "name": "Threshold",
-          "image-name": "Threshold.svg",
+          "name": "Mallow",
+          "image-name": "Mallow.svg",
           "glass": false,
           "position": {
             "scale": 1,
@@ -22,7 +22,7 @@
       "lighting": "individual",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.16
+        "opacity": 0.22
       },
       "specular": false,
       "translucency": {
@@ -31,38 +31,11 @@
       }
     },
     {
-      "name": "Window",
+      "name": "Background",
       "layers": [
         {
-          "name": "Window",
-          "image-name": "Window.svg",
-          "glass": false,
-          "position": {
-            "scale": 1,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
-        }
-      ],
-      "lighting": "individual",
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.4
-      },
-      "specular": false,
-      "translucency": {
-        "enabled": false,
-        "value": 0.0
-      }
-    },
-    {
-      "name": "Daylight",
-      "layers": [
-        {
-          "name": "Daylight",
-          "image-name": "Ambient.svg",
+          "name": "Background",
+          "image-name": "Background.svg",
           "glass": false,
           "position": {
             "scale": 1,

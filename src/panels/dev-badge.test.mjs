@@ -29,16 +29,26 @@ test("sidebar DEV badge renders frosted capsule with live indicator dot, Tooltip
   );
 });
 
-test("macOS Dev menu bar icon uses clean wireframe silhouette at 36x36 @2x", () => {
+test("macOS menu bar icons use clean winking Mallow silhouettes (solid Release & wireframe Dev) at 36x36 @2x", () => {
   const iconsDir = join(import.meta.dirname, "..", "..", "src-tauri", "icons");
-  const svg = readFileSync(join(iconsDir, "status-dev-template.svg"), "utf8");
-  assert.match(svg, /id="wireframe-pane"/);
-  assert.match(svg, /id="aperture-star"/);
-  assert.match(svg, /id="centered-line"/);
-  assert.doesNotMatch(svg, /dev-indicator-dot/);
+  const releaseSvg = readFileSync(join(iconsDir, "status-template.svg"), "utf8");
+  assert.match(releaseSvg, /id="mallow-silhouette"/);
+  assert.match(releaseSvg, /fill-rule="evenodd"/);
 
-  const png = readFileSync(join(iconsDir, "status-dev-template@2x.png"));
-  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-  assert.equal(png.readUInt32BE(16), 36);
-  assert.equal(png.readUInt32BE(20), 36);
+  const devSvg = readFileSync(join(iconsDir, "status-dev-template.svg"), "utf8");
+  assert.match(devSvg, /id="wireframe-mallow"/);
+  assert.match(devSvg, /id="eye-left"/);
+  assert.match(devSvg, /id="eye-right-wink"/);
+  assert.doesNotMatch(devSvg, /dev-indicator-dot/);
+
+  for (const name of ["status-template@2x.png", "status-dev-template@2x.png"]) {
+    const png = readFileSync(join(iconsDir, name));
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(png.readUInt32BE(16), 36);
+    assert.equal(png.readUInt32BE(20), 36);
+  }
+
+  const sourceSvg = readFileSync(join(iconsDir, "source.svg"), "utf8");
+  assert.doesNotMatch(sourceSvg, /icon-mask|clip-path/);
+  assert.match(sourceSvg, /<rect width="100" height="100" fill="url\(#bg\)"\/>/);
 });
