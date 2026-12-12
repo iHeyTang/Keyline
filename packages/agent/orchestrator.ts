@@ -3,7 +3,7 @@ import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BackgroundTask, type DecisionOption, type MatterHandoffBrief, type MatterInstructionDeliveryMode, type MatterPhase,
-  type ReviewVerdict, type Send, type TaskReview,
+  type MatterSummary, type ReviewVerdict, type Send, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { buildHeuristicHandoffBrief, extractInlineHandoffBrief } from "./handoff-brief.ts";
@@ -14,6 +14,7 @@ export interface OrchestratorCallbacks {
   scheduleTick: () => void;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile" }) => void;
+  onMatterDelivered?: (matter: MatterSummary) => void;
 }
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
@@ -804,6 +805,12 @@ export class TeamOrchestrator {
 
     if (opts.matterPhase === "completed") {
       this.wakeDependentMatters(rootTaskId);
+    }
+    try {
+      const updatedMatter = this.store.getMatterXray(rootTaskId).matter;
+      this.callbacks.onMatterDelivered?.(updatedMatter);
+    } catch {
+      // Non-fatal notification hook
     }
   }
 

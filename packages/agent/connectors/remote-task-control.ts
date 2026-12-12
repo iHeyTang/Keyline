@@ -1,0 +1,371 @@
+import { execFile } from "node:child_process";
+import type { MatterDisposition, MatterHandoffBrief, MatterSuggestedAction, MatterSummary } from "../protocol.ts";
+
+export interface RemoteHandoffOption {
+  index: number;
+  kind: "next_action" | "close" | "wait";
+  actionId?: string;
+  label: string;
+  description?: string;
+}
+
+export interface PendingRemoteMatterHandoffRef {
+  shortCode: string;
+  rootTaskId: string;
+  taskTitle: string;
+  agentName?: string;
+  options: RemoteHandoffOption[];
+  createdAt: number;
+}
+
+export interface ParsedOwnerHandoffReply {
+  shortCode: string;
+  rootTaskId: string;
+  taskTitle: string;
+  kind: "next_action" | "close" | "wait" | "followup";
+  actionId?: string;
+  label?: string;
+  note?: string;
+}
+
+export type ParsedOwnerRemoteCommand =
+  | { kind: "status" }
+  | { kind: "digest" }
+  | { kind: "stop"; query: string }
+  | { kind: "create_task"; text: string };
+
+function truncate(text: string, maxChars: number): string {
+  const clean = text.replace(/\r\n/g, "\n").trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function normalizeFullWidth(input: string): string {
+  return input
+    .replace(/\u3000/g, " ")
+    .replace(/＃/g, "#")
+    .replace(/／/g, "/")
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+export function buildRemoteHandoffOptions(brief?: MatterHandoffBrief | null): RemoteHandoffOption[] {
+  const out: RemoteHandoffOption[] = [];
+  const nextActions: MatterSuggestedAction[] = (brief?.nextActions ?? [])
+    .filter((a) => a.kind === "followup" || a.kind === "review")
+    .slice(0, 2);
+
+  for (const act of nextActions) {
+    out.push({
+      index: out.length + 1,
+      kind: "next_action",
+      actionId: act.id,
+      label: act.label.trim() || "继续下一步",
+      ...(act.description?.trim() ? { description: act.description.trim() } : {}),
+    });
+  }
+  out.push({
+    index: out.length + 1,
+    kind: "close",
+    label: "标记完成",
+  });
+  out.push({
+    index: out.length + 1,
+    kind: "wait",
+    label: "搁置等待",
+  });
+  return out;
+}
+
+export function formatRemoteMatterHandoffPrompt(params: {
+  shortCode: string;
+  matter: MatterSummary;
+  agentName?: string;
+  options?: RemoteHandoffOption[];
+}): string {
+  const { shortCode, matter, agentName } = params;
+  const brief = matter.handoffBrief;
+  const options = params.options ?? buildRemoteHandoffOptions(brief);
+  const stateLine = brief?.currentState?.trim() || matter.bossSummary?.trim() || "本轮处理已结束，等待你查看。";
+  const readinessHint = brief?.readiness === "ready_to_close"
+    ? "（建议：可直接标记完成）"
+    : brief?.readiness === "blocked"
+      ? "（需要你的确认）"
+      : "";
+
+  const lines: string[] = [
+    `[待你处理 ${shortCode}]${agentName?.trim() ? ` ${agentName.trim()}` : ""}${readinessHint}`,
+    `任务：${truncate(matter.task.title, 120)}`,
+    `现况：${truncate(stateLine, 260)}`,
+  ];
+
+  if (brief?.riskFlags?.length) {
+    lines.push(`留意：${truncate(brief.riskFlags.slice(0, 2).join("；"), 180)}`);
+  }
+
+  lines.push("");
+  for (const opt of options) {
+    const icon = opt.kind === "next_action" ? "▶ " : opt.kind === "close" ? "✓ " : "⏸ ";
+    const desc = opt.description ? ` — ${truncate(opt.description, 60)}` : "";
+    lines.push(`${opt.index}. ${icon}${opt.label}${desc}`);
+  }
+  lines.push("");
+  lines.push(`回复序号（如「1」或「${shortCode} 1」）执行对应操作，或回复「${shortCode} 你的补充要求」继续推进。`);
+  return lines.join("\n");
+}
+
+const LEADING_TASK_CODE_RE = /^(?:(#T\d+)(?:\s*[:：,，、\-]\s*|\s+)|(T\d+)(?:\s*[:：,，、\-]\s*|\s+))(.+)$/is;
+const BARE_NUM_RE = /^(?:选\s*|选择\s*|第\s*)?(\d+)(?:\s*(?:个|项))?(?:[。！!.~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
+const CLOSE_RE = /^(?:完成|标记完成|结案|关闭|搞定|结束|done|close)(?:吧|了|啦)?(?:[。！!.~～]*$|(?:\s*[:：,，、\-]\s*|\s+)(.*))$/is;
+const WAIT_RE = /^(?:搁置|先搁置|等待|稍后|晚点再看|暂缓|wait|snooze)(?:吧|了|啦)?(?:[。！!.~～]*$|(?:\s*[:：,，、\-]\s*|\s+)(.*))$/is;
+
+function normalizeTaskCode(raw: string): string {
+  const upper = normalizeFullWidth(raw).trim().toUpperCase();
+  const m = upper.match(/^#?T(\d+)$/);
+  return m ? `#T${Number(m[1])}` : upper;
+}
+
+export function parseOwnerHandoffReply(
+  rawText: string,
+  pending: ReadonlyArray<PendingRemoteMatterHandoffRef>,
+): ParsedOwnerHandoffReply | null {
+  if (!pending.length) return null;
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const normalized = normalizeFullWidth(trimmed);
+
+  let requestedCode: string | undefined;
+  let body = normalized;
+  const codeMatch = normalized.match(LEADING_TASK_CODE_RE);
+  if (codeMatch) {
+    requestedCode = codeMatch[1] || codeMatch[2];
+    body = (codeMatch[3] || "").trim();
+  }
+
+  let target: PendingRemoteMatterHandoffRef | undefined;
+  if (requestedCode) {
+    const normCode = normalizeTaskCode(requestedCode);
+    target = pending.find((p) => normalizeTaskCode(p.shortCode) === normCode);
+    if (!target) return null;
+  } else {
+    // Only allow implicit bare commands when there is an active forwarded handoff; pick the newest one
+    target = [...pending].sort((a, b) => b.createdAt - a.createdAt)[0];
+  }
+  if (!target) return null;
+
+  const numMatch = body.match(BARE_NUM_RE);
+  if (numMatch) {
+    const idx = Number.parseInt(numMatch[1]!, 10);
+    const opt = target.options.find((o) => o.index === idx);
+    if (opt) {
+      const note = (numMatch[2] || "").trim() || undefined;
+      return {
+        shortCode: target.shortCode,
+        rootTaskId: target.rootTaskId,
+        taskTitle: target.taskTitle,
+        kind: opt.kind,
+        ...(opt.actionId ? { actionId: opt.actionId } : {}),
+        label: opt.label,
+        ...(note ? { note } : {}),
+      };
+    }
+  }
+
+  const closeMatch = body.match(CLOSE_RE);
+  if (closeMatch) {
+    const note = (closeMatch[1] || "").trim() || undefined;
+    // Without explicit #T code, do not hijack a long conversational sentence starting with "完成..."
+    if (requestedCode || !note || note.length <= 24) {
+      return {
+        shortCode: target.shortCode,
+        rootTaskId: target.rootTaskId,
+        taskTitle: target.taskTitle,
+        kind: "close",
+        label: "标记完成",
+        ...(note ? { note } : {}),
+      };
+    }
+  }
+
+  const waitMatch = body.match(WAIT_RE);
+  if (waitMatch) {
+    const note = (waitMatch[1] || "").trim() || undefined;
+    if (requestedCode || !note || note.length <= 40) {
+      return {
+        shortCode: target.shortCode,
+        rootTaskId: target.rootTaskId,
+        taskTitle: target.taskTitle,
+        kind: "wait",
+        label: "搁置等待",
+        ...(note ? { note } : {}),
+      };
+    }
+  }
+
+  // Free-text follow-up requires an explicit #T code so normal owner DM chatting is never hijacked
+  if (requestedCode && body.length > 0) {
+    return {
+      shortCode: target.shortCode,
+      rootTaskId: target.rootTaskId,
+      taskTitle: target.taskTitle,
+      kind: "followup",
+      label: "补充跟进",
+      note: body,
+    };
+  }
+
+  return null;
+}
+
+export function parseOwnerRemoteCommand(rawText: string): ParsedOwnerRemoteCommand | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const norm = normalizeFullWidth(trimmed);
+  if (!norm.startsWith("/")) return null;
+
+  if (/^\/(?:盘面|状态|任务|tasks|status)$/i.test(norm)) {
+    return { kind: "status" };
+  }
+  if (/^\/(?:简报|汇总|日报|digest|brief)$/i.test(norm)) {
+    return { kind: "digest" };
+  }
+  const stopMatch = norm.match(/^\/(?:停|停止|终止|stop)\s+(.+)$/is);
+  if (stopMatch && stopMatch[1]?.trim()) {
+    return { kind: "stop", query: stopMatch[1].trim() };
+  }
+  const taskMatch = norm.match(/^\/(?:派|派活|任务|task)\s+(.+)$/is);
+  if (taskMatch && taskMatch[1]?.trim()) {
+    return { kind: "create_task", text: taskMatch[1].trim() };
+  }
+  return null;
+}
+
+function resolveDisposition(matter: MatterSummary): MatterDisposition {
+  if (matter.disposition) return matter.disposition;
+  if (matter.matterPhase === "completed" || matter.matterPhase === "needs_boss" || matter.matterPhase === "interrupted") {
+    return "needs_action";
+  }
+  if (matter.matterPhase === "cancelled") return "closed";
+  return "in_progress";
+}
+
+export function formatRemotePlateSummary(
+  matters: readonly MatterSummary[],
+  getAgentName: (agentId: string) => string,
+  shortCodesByTaskId?: ReadonlyMap<string, string>,
+): string {
+  const needsAction: MatterSummary[] = [];
+  const inProgress: MatterSummary[] = [];
+  const waiting: MatterSummary[] = [];
+
+  for (const m of matters) {
+    const d = resolveDisposition(m);
+    if (d === "needs_action") needsAction.push(m);
+    else if (d === "in_progress") inProgress.push(m);
+    else if (d === "waiting") waiting.push(m);
+  }
+
+  if (needsAction.length === 0 && inProgress.length === 0 && waiting.length === 0) {
+    return "当前没有进行中或待处理的任务。发 `/派 任务内容` 可直接新建后台任务。";
+  }
+
+  const lines: string[] = [
+    `📋 任务概览（待你处理 ${needsAction.length} · 进行中 ${inProgress.length} · 等待中 ${waiting.length}）`,
+  ];
+
+  if (needsAction.length > 0) {
+    lines.push("", "【待你处理】");
+    for (const m of needsAction.slice(0, 6)) {
+      const code = shortCodesByTaskId?.get(m.task.id);
+      const prefix = code ? `[${code}] ` : "• ";
+      const state = truncate(m.handoffBrief?.currentState || m.bossSummary || "等待查看", 60);
+      lines.push(`${prefix}${truncate(m.task.title, 44)}（${getAgentName(m.ownerAgentId)}）— ${state}`);
+    }
+    if (needsAction.length > 6) lines.push(`… 其余 ${needsAction.length - 6} 项`);
+  }
+
+  if (inProgress.length > 0) {
+    lines.push("", "【进行中】");
+    for (const m of inProgress.slice(0, 6)) {
+      lines.push(`• ${truncate(m.task.title, 48)}（${getAgentName(m.ownerAgentId)}）`);
+    }
+    if (inProgress.length > 6) lines.push(`… 其余 ${inProgress.length - 6} 项`);
+  }
+
+  if (waiting.length > 0) {
+    lines.push("", "【等待中】");
+    for (const m of waiting.slice(0, 4)) {
+      const reason = m.waitingMeta?.reason ? `：${truncate(m.waitingMeta.reason, 40)}` : "";
+      lines.push(`• ${truncate(m.task.title, 48)}${reason}`);
+    }
+  }
+
+  lines.push("", "可用指令：`/简报` 查看近期交付 · `/停 关键词` 停止任务 · `/派 内容` 新建任务");
+  return lines.join("\n");
+}
+
+export function formatRemoteDigestSummary(
+  matters: readonly MatterSummary[],
+  getAgentName: (agentId: string) => string,
+): string {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const recent = matters.filter((m) => (m.lastDeliveredAt ?? m.task.updatedAt) >= cutoff);
+  const needs = recent.filter((m) => resolveDisposition(m) === "needs_action");
+  const closed = recent.filter((m) => resolveDisposition(m) === "closed");
+  const active = matters.filter((m) => resolveDisposition(m) === "in_progress");
+
+  const lines: string[] = [
+    `🗞️ 近 24 小时任务简报（待你处理 ${needs.length} · 进行中 ${active.length} · 已完成 ${closed.length}）`,
+  ];
+
+  if (needs.length > 0) {
+    lines.push("", "待你确认/推进：");
+    for (const m of needs.slice(0, 5)) {
+      const summary = truncate(m.handoffBrief?.currentState || m.bossSummary || "已有新进展", 80);
+      lines.push(`- ${truncate(m.task.title, 44)}（${getAgentName(m.ownerAgentId)}）：${summary}`);
+    }
+  }
+
+  if (closed.length > 0) {
+    lines.push("", "近期已完成：");
+    for (const m of closed.slice(0, 5)) {
+      lines.push(`- ✓ ${truncate(m.task.title, 56)}`);
+    }
+  }
+
+  if (active.length > 0) {
+    lines.push("", `仍在后台推进中（${active.length} 项）：${active.slice(0, 4).map((m) => truncate(m.task.title, 28)).join("、")}`);
+  }
+
+  if (needs.length === 0 && closed.length === 0 && active.length === 0) {
+    lines.push("", "近 24 小时暂无任务动态。");
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Queries macOS HID idle duration in seconds via `ioreg` (lightweight, no special permissions).
+ * Returns `null` on non-macOS or if unavailable.
+ */
+export function getDesktopIdleSeconds(): Promise<number | null> {
+  if (process.platform !== "darwin") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(
+      "/usr/sbin/ioreg",
+      ["-c", "IOHIDSystem", "-r", "-d", "1"],
+      { timeout: 1_500, maxBuffer: 256 * 1024 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(null);
+          return;
+        }
+        const match = stdout.match(/"HIDIdleTime"\s*=\s*(\d+)/);
+        if (!match) {
+          resolve(null);
+          return;
+        }
+        const ns = Number(match[1]);
+        resolve(Number.isFinite(ns) && ns >= 0 ? Math.floor(ns / 1_000_000_000) : null);
+      },
+    );
+  });
+}
