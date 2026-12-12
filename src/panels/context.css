@@ -69,12 +69,12 @@
 }
 
 .launcher.context-panel {
-  --context-action-row-height: 36px;
+  --context-action-row-height: 34px;
   position: relative;
   height: auto;
-  max-height: 320px;
-  gap: 6px;
-  padding: 8px;
+  max-height: 396px;
+  gap: 4px;
+  padding: 7px 6px 6px;
   background: var(--ctx-surface);
   color: var(--ctx-ink);
   box-shadow: inset 0 0 0 1px var(--ctx-hairline-strong);
@@ -224,17 +224,17 @@
 
 .context-divider {
   height: 1px;
-  margin: 1px 6px;
+  margin: 4px 8px;
   background: var(--ctx-hairline);
 }
 
-/* ── Partner List ──────────────────────────────────────────────────────────── */
+/* ── Unified Menu List ─────────────────────────────────────────────────────── */
 
 .context-actions {
   position: relative;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(5 * var(--context-action-row-height));
+  max-height: calc(10 * var(--context-action-row-height));
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -242,6 +242,213 @@
 
 .context-actions[data-overlay-scrollbar] > .context-action-items {
   margin-inline-end: var(--keyline-space-12);
+}
+
+.context-action-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.context-menu-row-wrap {
+  display: flex;
+  align-items: center;
+  min-height: var(--context-action-row-height);
+  border-radius: 8px;
+  transition: background-color 110ms ease;
+}
+
+.context-menu-row-wrap[data-sub-row="true"] {
+  padding-left: 16px;
+}
+
+.context-menu-row-wrap[data-active="true"],
+.context-menu-row-wrap:hover {
+  background: var(--ctx-row-hover);
+}
+
+.context-menu-row {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  height: var(--context-action-row-height);
+  padding: 0 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--ctx-ink);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu-row:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.context-menu-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+}
+
+.context-menu-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--ctx-tile-bg);
+  color: var(--ctx-ink-secondary);
+}
+
+.context-menu-badge[data-kind="text"] {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.context-menu-badge[data-kind="image"] {
+  background: color-mix(in srgb, #8b5cf6 12%, transparent);
+  color: #7c3aed;
+}
+
+.context-menu-badge[data-kind="file"] {
+  background: color-mix(in srgb, #0d9488 12%, transparent);
+  color: #0d9488;
+}
+
+.context-menu-badge[data-kind="folder"] {
+  background: color-mix(in srgb, #d97706 12%, transparent);
+  color: #b45309;
+}
+
+.context-menu-badge[data-kind="tool"] {
+  background: color-mix(in srgb, #2563eb 10%, transparent);
+  color: #2563eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="context"]:not([data-keyline-appearance="light"]) .context-menu-badge[data-kind="image"] {
+    background: color-mix(in srgb, #a78bfa 16%, transparent);
+    color: #c4b5fd;
+  }
+  :root[data-window="context"]:not([data-keyline-appearance="light"]) .context-menu-badge[data-kind="file"] {
+    background: color-mix(in srgb, #2dd4bf 16%, transparent);
+    color: #5eead4;
+  }
+  :root[data-window="context"]:not([data-keyline-appearance="light"]) .context-menu-badge[data-kind="folder"] {
+    background: color-mix(in srgb, #f59e0b 16%, transparent);
+    color: #fbbf24;
+  }
+  :root[data-window="context"]:not([data-keyline-appearance="light"]) .context-menu-badge[data-kind="tool"] {
+    background: color-mix(in srgb, #60a5fa 16%, transparent);
+    color: #93c5fd;
+  }
+}
+
+:root[data-window="context"][data-keyline-appearance="dark"] .context-menu-badge[data-kind="image"] {
+  background: color-mix(in srgb, #a78bfa 16%, transparent);
+  color: #c4b5fd;
+}
+
+:root[data-window="context"][data-keyline-appearance="dark"] .context-menu-badge[data-kind="file"] {
+  background: color-mix(in srgb, #2dd4bf 16%, transparent);
+  color: #5eead4;
+}
+
+:root[data-window="context"][data-keyline-appearance="dark"] .context-menu-badge[data-kind="folder"] {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: #fbbf24;
+}
+
+:root[data-window="context"][data-keyline-appearance="dark"] .context-menu-badge[data-kind="tool"] {
+  background: color-mix(in srgb, #60a5fa 16%, transparent);
+  color: #93c5fd;
+}
+
+.context-menu-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--ctx-hairline-strong);
+}
+
+.context-menu-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-menu-trailing {
+  flex: none;
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ctx-ink-faint);
+}
+
+.context-menu-trailing[data-ok="true"] {
+  color: var(--ctx-ok);
+}
+
+.context-menu-kbd {
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+  color: var(--ctx-ink-faint);
+}
+
+.context-partner-toggle {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  margin-right: 5px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ctx-ink-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.context-partner-toggle:hover:not(:disabled),
+.context-partner-toggle[data-passive-hover="true"]:not(:disabled),
+.context-partner-toggle[aria-expanded="true"] {
+  background: var(--ctx-tile-hover);
+  color: var(--ctx-ink);
+}
+
+.context-partner-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .context-action-row {

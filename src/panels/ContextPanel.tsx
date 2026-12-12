@@ -4,8 +4,9 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, 
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
-import type { AgentProfile, Channel, QuickAction, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
-import { matchContextAgents, type MatchedContextAgent } from "../shared/agent-context-routing";
+import type { AgentProfile, QuickAction, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
+import { detectContextResources } from "../shared/agent-context-routing";
+import { partitionContextPartners } from "../shared/context-panel-model";
 import {
   selectInlineContextActions,
   type InlineContextQuickAction,
@@ -17,7 +18,6 @@ import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
-import { ContextActionRow } from "./ContextActionRow";
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { ContextHandoffTarget, ContextSnapshot } from "./context-handoff";
 import "./context.css";
@@ -84,10 +84,125 @@ function renderPlaybookPrompt(template: string, selectedText: string): string {
   return template.replace(/\{\{\s*input\s*\}\}/gi, "").trim();
 }
 
+function ShortcutMenuGlyph({ action }: { action: InlineContextQuickAction }) {
+  const accepts = action.playbook?.acceptsInput;
+  const isImage = accepts === "image"
+    || action.id === "ocr_image"
+    || action.id === "translate_image"
+    || action.id === "explain_image";
+  const isFile = accepts === "file" || action.id === "summarize_file";
+  const isFolder = accepts === "folder" || action.id === "summarize_folder";
+  if (isImage) {
+    return (
+      <span className="context-menu-badge" data-kind="image" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
+          <circle cx="5.8" cy="6.3" r="1.1" />
+          <path d="m2.8 11.4 3.1-2.8 2.4 2.1 2.2-2.2 2.7 2.9" />
+        </svg>
+      </span>
+    );
+  }
+  if (isFile) {
+    return (
+      <span className="context-menu-badge" data-kind="file" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4.2 2.2h4.9l2.9 2.9v8.7a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 13.8V3.4a1.2 1.2 0 0 1 1.2-1.2Z" />
+          <path d="M9 2.2v3h3" />
+          <path d="M5.5 8.5h5M5.5 11.2h3.4" />
+        </svg>
+      </span>
+    );
+  }
+  if (isFolder) {
+    return (
+      <span className="context-menu-badge" data-kind="folder" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.2 4.2a1.4 1.4 0 0 1 1.4-1.4h2.9l1.3 1.4h4.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.2Z" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className="context-menu-badge" data-kind="text" aria-hidden="true">/</span>
+  );
+}
+
+function ToolMenuGlyph() {
+  return (
+    <span className="context-menu-badge" data-kind="tool" aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
+      </svg>
+    </span>
+  );
+}
+
+function BackgroundTaskMenuGlyph() {
+  return (
+    <span className="context-menu-badge" data-kind="task" aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M9.1 2.2 4.3 8.8h3.6l-.9 5 4.7-6.6H8.1l1-5Z" />
+      </svg>
+    </span>
+  );
+}
+
+type UnifiedContextMenuItem =
+  | {
+      id: string;
+      kind: "shortcut";
+      title: string;
+      action: InlineContextQuickAction;
+      shortcutIndex?: number;
+      partnerHint?: string;
+      dividerBefore?: boolean;
+    }
+  | {
+      id: string;
+      kind: "instant_copy";
+      title: string;
+      copyText: string;
+      swatch?: string;
+      dividerBefore?: boolean;
+    }
+  | {
+      id: string;
+      kind: "builtin_tool";
+      title: string;
+      trigger: BuiltinContextToolTrigger;
+      dividerBefore?: boolean;
+    }
+  | {
+      id: string;
+      kind: "micro_tool";
+      title: string;
+      tool: ToolRegistryRecord;
+      dividerBefore?: boolean;
+    }
+  | {
+      id: string;
+      kind: "partner";
+      title: string;
+      agent: AgentProfile;
+      isDefault: boolean;
+      isSubPartner?: boolean;
+      roleHint?: string;
+      dividerBefore?: boolean;
+    }
+  | {
+      id: string;
+      kind: "background_task";
+      title: string;
+      action: InlineContextQuickAction;
+      dividerBefore?: boolean;
+    };
+
 export function ContextPanel() {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
-  const [channels, setChannels] = useState<Channel[]>([]);
+  const [defaultAgentId, setDefaultAgentId] = useState<string>("");
+  const [partnersExpanded, setPartnersExpanded] = useState(false);
   const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
   const [playbooksLoaded, setPlaybooksLoaded] = useState(false);
   const [microTools, setMicroTools] = useState<ToolRegistryRecord[]>([]);
@@ -98,16 +213,11 @@ export function ContextPanel() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
-  const [hoveredQuickId, setHoveredQuickId] = useState<string>();
-  const [draftModeActive, setDraftModeActive] = useState(false);
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
   const [tweakText, setTweakText] = useState("");
 
   const panel = useRef<HTMLElement>(null);
   const panelHeader = useRef<HTMLElement>(null);
-  const quickStrip = useRef<HTMLDivElement>(null);
-  const instantStrip = useRef<HTMLDivElement>(null);
-  const playbookStrip = useRef<HTMLDivElement>(null);
   const actionList = useRef<HTMLDivElement>(null);
   const actionItems = useRef<HTMLDivElement>(null);
   const inlineBodyRef = useRef<HTMLDivElement>(null);
@@ -222,8 +332,7 @@ export function ContextPanel() {
         passiveHoverEl.current = null;
       }
       setActiveId(undefined);
-      setHoveredQuickId(undefined);
-      setDraftModeActive(false);
+      setPartnersExpanded(false);
     };
 
     async function readContext() {
@@ -235,22 +344,21 @@ export function ContextPanel() {
         const next = await invoke<ContextSnapshot | null>("context_snapshot");
         if (!isCurrent() || !next) return;
         setSnapshot(next);
-        const [agentList, channelList, quickActionList, routingSnap, orgList, toolList] = await Promise.all([
+        const [agentList, quickActionList, routingSnap, orgList, toolList] = await Promise.all([
           invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
-          invoke<Channel[]>("agent_workspace_rpc", { method: "channels_list", args: {} }).catch(() => []),
           invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
-          invoke<{ orgName?: string }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
+          invoke<{ orgName?: string; resolvedDefaultAgentId?: string | null }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
           invoke<unknown[]>("agent_workspace_rpc", { method: "organizations_list", args: {} }).catch(() => []),
           invoke<ToolRegistryRecord[]>("agent_workspace_rpc", { method: "tools_list", args: {} }).catch(() => []),
         ]);
         if (!isCurrent()) return;
         if (Array.isArray(agentList)) setAgents(agentList);
-        if (Array.isArray(channelList)) setChannels(channelList);
         if (Array.isArray(quickActionList)) {
           setPlaybooks(quickActionList);
           setPlaybooksLoaded(true);
         }
         if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled));
+        setDefaultAgentId(routingSnap?.resolvedDefaultAgentId?.trim() || "");
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
       } catch (failure) {
@@ -286,10 +394,17 @@ export function ContextPanel() {
     };
   }, []);
 
-  const { detected, matches } = useMemo(() => {
-    if (!snapshot) return { detected: { resources: [], fileExtensions: [], summary: "" }, matches: [] as MatchedContextAgent[] };
-    return matchContextAgents(snapshot, agents, channels);
-  }, [snapshot, agents, channels]);
+  const detected = useMemo(() => {
+    if (!snapshot) return { resources: [], fileExtensions: [], summary: "" };
+    return detectContextResources(snapshot);
+  }, [snapshot]);
+
+  const { defaultAgent, otherAgents } = useMemo(
+    () => partitionContextPartners(agents, defaultAgentId),
+    [agents, defaultAgentId],
+  );
+
+  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   const inlineActions = useMemo(
     () => (snapshot
@@ -304,12 +419,8 @@ export function ContextPanel() {
       : []),
     [detected.fileExtensions, detected.resources, snapshot, playbooks, playbooksLoaded],
   );
-  const quickAiActions = useMemo(
-    () => inlineActions.filter((a) => a.kind === "inline_ai"),
-    [inlineActions],
-  );
-  const userPlaybookActions = useMemo(
-    () => inlineActions.filter((a) => a.kind === "playbook_ai"),
+  const shortcutActions = useMemo(
+    () => inlineActions.filter((a) => a.kind === "inline_ai" || a.kind === "playbook_ai"),
     [inlineActions],
   );
   const backgroundTaskAction = useMemo(
@@ -371,7 +482,115 @@ export function ContextPanel() {
     }).slice(0, 3);
   }, [detected.resources, microTools, snapshot]);
 
-  const choices = useMemo(() => matches.map((m) => m.id), [matches]);
+  const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
+    const items: UnifiedContextMenuItem[] = [];
+
+    // 1) Unified quick shortcuts (built-in + custom matching shortcuts)
+    shortcutActions.forEach((act, idx) => {
+      const boundAgent = act.playbook?.agentId ? agentsById.get(act.playbook.agentId) : undefined;
+      const partnerHint = boundAgent && boundAgent.id !== defaultAgent?.id ? boundAgent.name : undefined;
+      items.push({
+        id: act.id,
+        kind: "shortcut",
+        title: act.label,
+        action: act,
+        ...(idx < 4 ? { shortcutIndex: idx } : {}),
+        ...(partnerHint ? { partnerHint } : {}),
+      });
+    });
+
+    // 2) Instant local copy & matching 0-Token tools
+    let toolSectionStarted = false;
+    const markToolDivider = () => {
+      if (toolSectionStarted) return false;
+      toolSectionStarted = true;
+      return items.length > 0;
+    };
+    if (instantSuggestion?.copyText) {
+      items.push({
+        id: "instant:local-copy",
+        kind: "instant_copy",
+        title: instantSuggestion.title,
+        copyText: instantSuggestion.copyText,
+        ...(instantSuggestion.swatch ? { swatch: instantSuggestion.swatch } : {}),
+        dividerBefore: markToolDivider(),
+      });
+    }
+    for (const trigger of builtinToolTriggers) {
+      items.push({
+        id: trigger.id,
+        kind: "builtin_tool",
+        title: trigger.label,
+        trigger,
+        dividerBefore: markToolDivider(),
+      });
+    }
+    for (const tool of matchedMicroTools) {
+      items.push({
+        id: `microtool:${tool.id}`,
+        kind: "micro_tool",
+        title: tool.title,
+        tool,
+        dividerBefore: markToolDivider(),
+      });
+    }
+
+    // 3) Default partner (collapsible other partners) + Background task
+    let partnerSectionStarted = false;
+    const markPartnerDivider = () => {
+      if (partnerSectionStarted) return false;
+      partnerSectionStarted = true;
+      return items.length > 0;
+    };
+    if (detected.resources.length > 0 && defaultAgent) {
+      items.push({
+        id: `ctx-agent:${defaultAgent.id}`,
+        kind: "partner",
+        title: `交给 ${defaultAgent.name}`,
+        agent: defaultAgent,
+        isDefault: true,
+        dividerBefore: markPartnerDivider(),
+      });
+      if (partnersExpanded) {
+        for (const agent of otherAgents) {
+          const roleHint = agent.roleTitle?.trim();
+          items.push({
+            id: `ctx-agent:${agent.id}`,
+            kind: "partner",
+            title: agent.name,
+            agent,
+            isDefault: false,
+            isSubPartner: true,
+            ...(roleHint && roleHint !== agent.name && roleHint.length <= 14 ? { roleHint } : {}),
+          });
+        }
+      }
+    }
+    if (backgroundTaskAction) {
+      items.push({
+        id: backgroundTaskAction.id,
+        kind: "background_task",
+        title: "转为后台任务",
+        action: backgroundTaskAction,
+        dividerBefore: markPartnerDivider(),
+      });
+    }
+
+    return items;
+  }, [
+    shortcutActions,
+    agentsById,
+    defaultAgent,
+    otherAgents,
+    partnersExpanded,
+    instantSuggestion,
+    builtinToolTriggers,
+    matchedMicroTools,
+    detected.resources.length,
+    backgroundTaskAction,
+  ]);
+
+  const choices = useMemo(() => menuItems.map((m) => m.id), [menuItems]);
   const count = choices.length;
   const active = choices.indexOf(activeId ?? "");
   const enterTarget = Math.max(0, active);
@@ -387,47 +606,17 @@ export function ContextPanel() {
     const fit = () => {
       const list = actionList.current;
       const items = actionItems.current;
-      const strip = quickStrip.current;
       let bounds: number[] | null = null;
       if (inlineRun) {
         bounds = [8, 8, Math.max(0, menu.clientWidth - 16), Math.max(0, menu.clientHeight - 16)];
-      } else {
-        const menuRect = menu.getBoundingClientRect();
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        const includeRect = (el: HTMLElement) => {
-          const r = el.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return;
-          minX = Math.min(minX, r.left - menuRect.left);
-          minY = Math.min(minY, r.top - menuRect.top);
-          maxX = Math.max(maxX, r.right - menuRect.left);
-          maxY = Math.max(maxY, r.bottom - menuRect.top);
-        };
-        const head = panelHeader.current;
-        const instStrip = instantStrip.current;
-        const pbStrip = playbookStrip.current;
-        if (head && head.querySelector("button[data-quick-id]:enabled")) {
-          includeRect(head);
-        }
-        if (instStrip && instStrip.querySelector("button[data-quick-id]:enabled")) {
-          includeRect(instStrip);
-        }
-        if (strip && strip.querySelector("button[data-quick-id]:enabled")) {
-          includeRect(strip);
-        }
-        if (pbStrip && pbStrip.querySelector("button[data-quick-id]:enabled")) {
-          includeRect(pbStrip);
-        }
-        if (list && items) {
-          list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
-          if (items.querySelector("button[data-choice]:enabled")) {
-            includeRect(list);
+      } else if (list && items) {
+        list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
+        if (items.querySelector("button[data-choice]:enabled")) {
+          const menuRect = menu.getBoundingClientRect();
+          const r = list.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            bounds = [r.left - menuRect.left, r.top - menuRect.top, r.width, r.height];
           }
-        }
-        if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
-          bounds = [minX, minY, maxX - minX, maxY - minY];
         }
       }
       if (menu.offsetHeight > 0) resize(menu.offsetHeight, bounds);
@@ -440,16 +629,13 @@ export function ContextPanel() {
     });
     observer.observe(menu);
     if (panelHeader.current) observer.observe(panelHeader.current);
-    if (instantStrip.current) observer.observe(instantStrip.current);
-    if (quickStrip.current) observer.observe(quickStrip.current);
-    if (playbookStrip.current) observer.observe(playbookStrip.current);
     if (actionList.current) observer.observe(actionList.current);
     if (actionItems.current) observer.observe(actionItems.current);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, matches.length, inlineActions.length, builtinToolTriggers.length, matchedMicroTools.length, instantSuggestion?.title, loading, inlineRun?.status, inlineRun?.output.length]);
+  }, [snapshot, busy, menuItems.length, partnersExpanded, loading, inlineRun?.status, inlineRun?.output.length]);
 
   function setPassiveHoverTarget(next: HTMLElement | null) {
     if (passiveHoverEl.current === next) return;
@@ -472,20 +658,20 @@ export function ContextPanel() {
     const hit = pos ? document.elementFromPoint(pos.x, pos.y) : null;
     if (inlineRun) {
       setActiveId(undefined);
-      setHoveredQuickId(undefined);
-      setDraftModeActive(false);
       const btn = hit?.closest<HTMLButtonElement>("button:enabled");
       setPassiveHoverTarget(btn && panel.current.contains(btn) ? btn : null);
       return;
     }
+    const toggleBtn = hit?.closest<HTMLButtonElement>("button.context-partner-toggle:enabled");
+    if (toggleBtn && panel.current.contains(toggleBtn)) {
+      setPassiveHoverTarget(toggleBtn);
+      setActiveId(undefined);
+      return;
+    }
     setPassiveHoverTarget(null);
-    const pill = hit?.closest<HTMLButtonElement>("button[data-quick-id]:enabled");
-    const quickId = pill && panel.current.contains(pill) ? pill.dataset.quickId : undefined;
-    setHoveredQuickId(quickId);
     const row = hit?.closest<HTMLButtonElement>("button[data-choice]:enabled");
     const choice = row && panel.current.contains(row) ? row.dataset.choice : undefined;
     setActiveId(choice);
-    setDraftModeActive(Boolean(choice && row?.dataset.part === "launcher"));
   }
 
   function trackPointer(event: MenuPointer) {
@@ -496,32 +682,33 @@ export function ContextPanel() {
   const refreshPointerChoice = useEffectEvent(syncPointerChoice);
   useLayoutEffect(() => {
     refreshPointerChoice();
-  }, [snapshot, matches, inlineActions, busy, inlineRun]);
+  }, [snapshot, menuItems, partnersExpanded, busy, inlineRun]);
 
-  function focusChoice(id: string, draftOnly = false) {
+  function focusChoice(id: string) {
     pointer.current = null;
     setActiveId(id);
-    setDraftModeActive(draftOnly);
   }
 
   function transfer(target: ContextHandoffTarget) {
     return invoke<void>("open_context_in_launcher", { contextId: snapshot?.contextId, target });
   }
 
-  function activate(index: number, draftOnly = false) {
+  function handoffToAgent(agent: AgentProfile, draftOnly = false) {
     if (pending.current || !snapshot) return;
-    const match = matches[index];
-    if (!match) return;
     pending.current = true;
     const request = generation.current;
     const isCurrent = () => generation.current === request;
     setBusy(true);
     setError("");
+    const customTemplate = agent.contextRules?.promptTemplate?.trim();
+    const cleanText = snapshot.selectedText?.trim() ?? "";
+    const promptText = customTemplate
+      ? renderPlaybookPrompt(customTemplate, cleanText)
+      : undefined;
     void transfer({
       kind: "agent",
-      ...(match.agent ? { agentId: match.agent.id } : {}),
-      ...(match.channel ? { channelId: match.channel.id } : {}),
-      promptText: match.promptText,
+      agentId: agent.id,
+      ...(promptText ? { promptText } : {}),
       sendImmediately: !draftOnly,
     }).catch((failure: unknown) => {
       if (isCurrent()) setError(errorMessage(failure));
@@ -531,6 +718,39 @@ export function ContextPanel() {
         setBusy(false);
       }
     });
+  }
+
+  function executeMenuItem(item: UnifiedContextMenuItem, draftOnly = false) {
+    if (busy || pending.current) return;
+    switch (item.kind) {
+      case "shortcut":
+      case "background_task":
+        void runInlineAction(item.action);
+        break;
+      case "instant_copy":
+        void invoke("copy_text", { text: item.copyText })
+          .then(() => {
+            setInstantCopied(true);
+            window.setTimeout(() => setInstantCopied(false), 1200);
+          })
+          .catch(() => {});
+        break;
+      case "builtin_tool":
+        void runBuiltinContextTrigger(item.trigger);
+        break;
+      case "micro_tool":
+        void runContextMicroTool(item.tool);
+        break;
+      case "partner":
+        handoffToAgent(item.agent, draftOnly);
+        break;
+    }
+  }
+
+  function activate(index: number, draftOnly = false) {
+    const item = menuItems[index];
+    if (!item) return;
+    executeMenuItem(item, draftOnly);
   }
 
   async function runBuiltinContextTrigger(trigger: BuiltinContextToolTrigger) {
@@ -935,7 +1155,7 @@ export function ContextPanel() {
       if (document.hasFocus()) row?.focus({ preventScroll: true });
       row?.scrollIntoView({ block: "nearest" });
     } else if (key === "Enter" && !repeat) {
-      activate(enterTarget, active >= 0 && draftModeActive);
+      activate(enterTarget, false);
     }
     return true;
   }
@@ -953,10 +1173,18 @@ export function ContextPanel() {
     if (inTextInput && key !== "Escape") return;
     if (!inlineRun && !event.metaKey && !event.ctrlKey && !event.altKey && !busy && /^[1-4]$/.test(key)) {
       const quickIdx = Number(key) - 1;
-      const quickAct = quickAiActions[quickIdx];
+      const quickAct = shortcutActions[quickIdx];
       if (quickAct) {
         event.preventDefault();
         void runInlineAction(quickAct);
+        return;
+      }
+    }
+    if (!inlineRun && (key === "ArrowRight" || key === "ArrowLeft") && otherAgents.length > 0) {
+      const current = menuItems[active];
+      if (current?.kind === "partner" && current.isDefault) {
+        event.preventDefault();
+        setPartnersExpanded(key === "ArrowRight");
         return;
       }
     }
@@ -1146,212 +1374,119 @@ export function ContextPanel() {
         <>
           <header ref={panelHeader} className="context-panel-head">
             <span className="context-panel-heading">
-              {detected.summary ? `随境 · ${detected.summary}` : "交给伙伴"}
+              {detected.summary ? `随境 · ${detected.summary}` : "随境"}
               {orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
             </span>
-            {backgroundTaskAction && (
-              <button
-                type="button"
-                className="context-head-action"
-                data-quick-id={backgroundTaskAction.id}
-                data-hovered={hoveredQuickId === backgroundTaskAction.id ? "true" : undefined}
-                disabled={busy}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { void runInlineAction(backgroundTaskAction); }}
-              >
-                + 后台任务
-              </button>
-            )}
           </header>
-
-          {(instantSuggestion || builtinToolTriggers.length > 0 || matchedMicroTools.length > 0) && (
-            <div ref={instantStrip} style={{ padding: "4px 10px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
-              {instantSuggestion && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "6px 8px",
-                    borderRadius: 8,
-                    background: "rgba(99, 102, 241, 0.08)",
-                    fontSize: 12,
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
-                    {instantSuggestion.swatch && (
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: 12,
-                          height: 12,
-                          borderRadius: 3,
-                          flexShrink: 0,
-                          background: instantSuggestion.swatch,
-                          border: "1px solid rgba(128,128,128,0.35)",
-                        }}
-                      />
-                    )}
-                    <span style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {instantSuggestion.title}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="context-head-action"
-                    data-quick-id="instant:local-copy"
-                    data-hovered={hoveredQuickId === "instant:local-copy" ? "true" : undefined}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      if (!instantSuggestion.copyText) return;
-                      void invoke("copy_text", { text: instantSuggestion.copyText })
-                        .then(() => {
-                          setInstantCopied(true);
-                          window.setTimeout(() => setInstantCopied(false), 1200);
-                        })
-                        .catch(() => {});
-                    }}
-                  >
-                    {instantCopied ? "已复制" : "0 Token 复制"}
-                  </button>
-                </div>
-              )}
-              {(builtinToolTriggers.length > 0 || matchedMicroTools.length > 0) && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="toolbar" aria-label="0 Token 本地微工具">
-                  {builtinToolTriggers.map((trigger) => (
-                    <button
-                      key={trigger.id}
-                      type="button"
-                      className="context-quick-tile"
-                      style={{ flex: "0 1 auto", padding: "5px 9px", fontSize: 12 }}
-                      data-quick-id={trigger.id}
-                      data-hovered={hoveredQuickId === trigger.id ? "true" : undefined}
-                      disabled={busy}
-                      title={trigger.title}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => { void runBuiltinContextTrigger(trigger); }}
-                    >
-                      ✦ {trigger.label}
-                    </button>
-                  ))}
-                  {matchedMicroTools.map((tool) => {
-                    const qid = `microtool:${tool.id}`;
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        className="context-quick-tile"
-                        style={{ flex: "0 1 auto", padding: "5px 9px", fontSize: 12 }}
-                        data-quick-id={qid}
-                        data-hovered={hoveredQuickId === qid ? "true" : undefined}
-                        disabled={busy}
-                        title={`${tool.title}（0 Token 本地微工具）`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { void runContextMicroTool(tool); }}
-                      >
-                        ✦ {tool.title}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {quickAiActions.length > 0 && (
-            <div ref={quickStrip} className="context-quick-grid" role="toolbar" aria-label="原地快办">
-              {quickAiActions.map((act, idx) => (
-                <button
-                  key={act.id}
-                  type="button"
-                  className="context-quick-tile"
-                  data-quick-id={act.id}
-                  data-hovered={hoveredQuickId === act.id ? "true" : undefined}
-                  title={idx < 4 ? `${act.label}（按 ${idx + 1}）` : act.label}
-                  disabled={busy}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { void runInlineAction(act); }}
-                >
-                  <span>{act.label}</span>
-                  {idx < 4 && (
-                    <kbd style={{ marginLeft: 4, fontSize: 10, opacity: 0.55 }} aria-hidden="true">
-                      {idx + 1}
-                    </kbd>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {userPlaybookActions.length > 0 && (
-            <div ref={playbookStrip} className="context-playbook-list" role="group" aria-label="我的常用流程">
-              {userPlaybookActions.map((act) => (
-                <button
-                  key={act.id}
-                  type="button"
-                  className="context-playbook-row"
-                  data-quick-id={act.id}
-                  data-hovered={hoveredQuickId === act.id ? "true" : undefined}
-                  disabled={busy}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { void runInlineAction(act); }}
-                >
-                  <span className="context-playbook-glyph" aria-hidden="true">/</span>
-                  <span className="context-playbook-label">{act.label}</span>
-                  {act.playbook?.slashSlug && (
-                    <span className="context-playbook-slug">/{act.playbook.slashSlug}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {(quickAiActions.length > 0 || userPlaybookActions.length > 0) && (
-            <div className="context-divider" aria-hidden="true" />
-          )}
 
           <div ref={actionList} className="context-actions" aria-busy={loading || busy} onScroll={syncPointerChoice}>
             <div ref={actionItems} className="context-action-items">
-              {matches.map((match, index) => {
-                const genericReasons = new Set(["响应文本", "响应图片", "响应文件", "响应代码", "响应链接", "全能助手"]);
-                const roleHint = match.agent?.roleTitle?.trim();
-                const cleanCaption = !genericReasons.has(match.reason)
-                  ? match.reason
-                  : roleHint && roleHint !== match.title && roleHint.length <= 12
-                    ? roleHint
-                    : "";
-                return (
-                  <ContextActionRow
-                    key={match.id}
-                    id={match.id}
-                    index={index}
-                    title={match.title}
-                    detail={match.subtitle}
-                    source={cleanCaption}
-                    active={active === index}
-                    launcherActive={draftModeActive}
-                    disabled={busy}
-                    onFocus={focusChoice}
-                    icon={
-                      <PartnerAvatar
-                        agent={match.agent}
-                        size="xs"
-                        fallbackLabel={match.title.slice(0, 1)}
-                      />
-                    }
-                    onActivate={() => activate(index, false)}
-                    onOpenInLauncher={() => activate(index, true)}
+              {menuItems.map((item, index) => {
+                const isActive = active === index;
+                const isDefaultPartnerWithOthers = item.kind === "partner" && item.isDefault && otherAgents.length > 0;
+
+                const iconNode = item.kind === "shortcut" ? (
+                  <ShortcutMenuGlyph action={item.action} />
+                ) : item.kind === "instant_copy" ? (
+                  item.swatch ? (
+                    <span className="context-menu-swatch" style={{ background: item.swatch }} aria-hidden="true" />
+                  ) : (
+                    <ToolMenuGlyph />
+                  )
+                ) : item.kind === "builtin_tool" || item.kind === "micro_tool" ? (
+                  <ToolMenuGlyph />
+                ) : item.kind === "background_task" ? (
+                  <BackgroundTaskMenuGlyph />
+                ) : (
+                  <PartnerAvatar
+                    agent={item.agent}
+                    size="xs"
+                    fallbackLabel={item.agent.name.slice(0, 1)}
                   />
                 );
+
+                const trailingNode = item.kind === "shortcut" ? (
+                  item.partnerHint ? (
+                    <span className="context-menu-trailing">{item.partnerHint}</span>
+                  ) : item.shortcutIndex !== undefined ? (
+                    <kbd className="context-menu-kbd" aria-hidden="true">{item.shortcutIndex + 1}</kbd>
+                  ) : null
+                ) : item.kind === "instant_copy" ? (
+                  <span className="context-menu-trailing" data-ok={instantCopied || undefined}>
+                    {instantCopied ? "已复制" : "复制"}
+                  </span>
+                ) : item.kind === "builtin_tool" || item.kind === "micro_tool" ? (
+                  <span className="context-menu-trailing">工具</span>
+                ) : item.kind === "partner" && !item.isDefault && item.roleHint ? (
+                  <span className="context-menu-trailing">{item.roleHint}</span>
+                ) : null;
+
+                return (
+                  <div key={item.id}>
+                    {item.dividerBefore && <div className="context-divider" aria-hidden="true" />}
+                    <div
+                      className="context-menu-row-wrap"
+                      data-active={isActive || undefined}
+                      data-sub-row={(item.kind === "partner" && item.isSubPartner) || undefined}
+                    >
+                      <button
+                        id={`context-action-${index}`}
+                        type="button"
+                        className="context-menu-row"
+                        data-choice={item.id}
+                        disabled={busy}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onFocus={() => focusChoice(item.id)}
+                        onClick={() => executeMenuItem(item)}
+                      >
+                        <span className="context-menu-icon">{iconNode}</span>
+                        <span className="context-menu-title">{item.title}</span>
+                        {!isDefaultPartnerWithOthers && trailingNode}
+                      </button>
+                      {isDefaultPartnerWithOthers && (
+                        <button
+                          type="button"
+                          className="context-partner-toggle"
+                          aria-expanded={partnersExpanded}
+                          aria-label={partnersExpanded ? "收起其他伙伴" : `展开其他 ${otherAgents.length} 位伙伴`}
+                          disabled={busy}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPartnersExpanded((v) => !v);
+                          }}
+                        >
+                          <span>{partnersExpanded ? "收起" : `其他 ${otherAgents.length}`}</span>
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            style={{ transform: partnersExpanded ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                            aria-hidden="true"
+                          >
+                            <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
               })}
-              {!loading && matches.length === 0 && (
+              {!loading && menuItems.length === 0 && (
                 agents.some((a) => !a.archived) ? (
                   <div className="context-empty">
                     <span>
                       {detected.resources.length === 0
                         ? "未检测到选中的文本、图片、文件或文件夹"
-                        : "暂无匹配当前内容的伙伴"}
+                        : "暂无可用操作"}
                     </span>
                   </div>
                 ) : (
