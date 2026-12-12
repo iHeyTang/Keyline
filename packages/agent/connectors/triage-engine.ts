@@ -66,7 +66,8 @@ export function triageInboundEvent(params: {
     reason = "简短表情或低信息量发言";
   }
 
-  const shouldNotify = triage.enabled && (
+  // Never fire inbound "外部消息提醒" popups back to the owner for messages the owner just sent themselves.
+  const shouldNotify = !isOwner && event.sourceKind !== "owner_dm" && triage.enabled && (
     level === "P0" || (triage.notifyOnUrgency === "P1" && level === "P1")
   );
 

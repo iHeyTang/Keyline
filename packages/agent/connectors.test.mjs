@@ -16,6 +16,7 @@ import {
   hasRichMarkdownSyntax,
   renderFeishuPayloads,
 } from "./connectors/outbound-renderer.ts";
+import { triageInboundEvent } from "./connectors/triage-engine.ts";
 import {
   feishuPlugin,
   parseFeishuChatMembershipEvent,
@@ -3032,5 +3033,88 @@ describe("Partner Multi-Platform Connectors", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("never triggers inbound connector_alert notifications for the owner's own DM or group messages, while still alerting on external P0/P1 messages", async () => {
+    const baseScope = { allowDm: true, dmPolicy: "owner_only", groupPolicy: "open", groupReplyMode: "mention_only" };
+    const baseTriage = { enabled: true, notifyOnUrgency: "P1", urgentKeywords: [] };
+
+    // 1. Owner DM (even with urgent/action keywords) keeps P0 priority for triage logs, but never self-notifies
+    const ownerDmDecision = triageInboundEvent({
+      event: {
+        externalEventId: "ev_owner_1",
+        externalMessageId: "om_owner_1",
+        platform: "feishu",
+        endpointId: "ep:feishu:1",
+        externalChatId: "oc_dm_owner",
+        sourceKind: "owner_dm",
+        senderOpenId: "ou_owner",
+        senderName: "张德辉",
+        senderType: "user",
+        text: "这个表格也需要你去实时跟进它，紧急处理一下",
+        mentions: [],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      },
+      scope: baseScope,
+      triage: baseTriage,
+      isOwner: true,
+      isLocalPeerBot: false,
+    });
+    assert.equal(ownerDmDecision.drop, false);
+    assert.equal(ownerDmDecision.level, "P0");
+    assert.equal(ownerDmDecision.shouldNotify, false);
+
+    // 2. Owner speaking in a group mentioning the bot never self-notifies either
+    const ownerGroupDecision = triageInboundEvent({
+      event: {
+        externalEventId: "ev_owner_2",
+        externalMessageId: "om_owner_2",
+        platform: "feishu",
+        endpointId: "ep:feishu:1",
+        externalChatId: "oc_group_1",
+        sourceKind: "group",
+        senderOpenId: "ou_owner",
+        senderName: "张德辉",
+        senderType: "user",
+        text: "@飞书事务助理 帮我跟进一下这个需求",
+        mentions: [{ openId: "ou_bot", name: "飞书事务助理", isBotSelf: true, isAll: false }],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      },
+      scope: baseScope,
+      triage: baseTriage,
+      isOwner: true,
+      isLocalPeerBot: false,
+    });
+    assert.equal(ownerGroupDecision.shouldNotify, false);
+
+    // 3. External colleague mentioning the bot in a group STILL notifies the owner!
+    const colleagueGroupDecision = triageInboundEvent({
+      event: {
+        externalEventId: "ev_colleague_1",
+        externalMessageId: "om_colleague_1",
+        platform: "feishu",
+        endpointId: "ep:feishu:1",
+        externalChatId: "oc_group_1",
+        sourceKind: "group",
+        senderOpenId: "ou_colleague",
+        senderName: "产品同学",
+        senderType: "user",
+        text: "@飞书事务助理 请帮忙确认一下发版时间",
+        mentions: [{ openId: "ou_bot", name: "飞书事务助理", isBotSelf: true, isAll: false }],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      },
+      scope: baseScope,
+      triage: baseTriage,
+      isOwner: false,
+      isLocalPeerBot: false,
+    });
+    assert.equal(colleagueGroupDecision.level, "P1");
+    assert.equal(colleagueGroupDecision.shouldNotify, true);
   });
 });

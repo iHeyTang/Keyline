@@ -1272,7 +1272,7 @@ export class ConnectorManager {
         }
       }
 
-      if (triage.shouldNotify && !relayContext) {
+      if (triage.shouldNotify && !relayContext && !isOwner && effectiveSourceKind !== "owner_dm") {
         this.deps.onNotifyUser?.({
           kind: "connector_alert",
           agentId: binding.agentId,
