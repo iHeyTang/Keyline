@@ -26,14 +26,6 @@ export interface PlaybookInitialDraft {
   showInContext?: boolean;
 }
 
-function suggestSlug(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 24);
-}
-
 function displayVarLabel(varName: string): string {
   const normalized = varName.trim().toLowerCase();
   if (normalized === "input" || normalized === "content" || normalized === "text") {
@@ -60,7 +52,6 @@ export function PlaybookEditorModal({
   const isEditing = Boolean(initial?.id);
   const [title, setTitle] = useState("");
   const [slashSlug, setSlashSlug] = useState("");
-  const [description, setDescription] = useState("");
   const [agentId, setAgentId] = useState("");
   const [defaultMode, setDefaultMode] = useState<QuickActionRunMode>("chat");
   const [promptTemplate, setPromptTemplate] = useState("");
@@ -74,8 +65,7 @@ export function PlaybookEditorModal({
   useEffect(() => {
     if (!open) return;
     setTitle(initial?.title ?? "");
-    setSlashSlug(initial?.slashSlug ?? (initial?.title ? suggestSlug(initial.title) : ""));
-    setDescription(initial?.description ?? "");
+    setSlashSlug(initial?.slashSlug ?? "");
     const initialAgentValid = Boolean(
       initial?.agentId && agents.some((a) => !a.archived && a.id === initial.agentId),
     );
@@ -98,14 +88,12 @@ export function PlaybookEditorModal({
 
   const advancedCount = useMemo(() => {
     let count = 0;
-    const autoSlug = suggestSlug(title.trim());
-    if (slashSlug.trim() && slashSlug.trim() !== autoSlug) count += 1;
-    if (description.trim()) count += 1;
+    if (slashSlug.trim()) count += 1;
     if (agentId) count += 1;
     if (defaultMode === "task") count += 1;
     if (!showInContext) count += 1;
     return count;
-  }, [title, slashSlug, description, agentId, defaultMode, showInContext]);
+  }, [slashSlug, agentId, defaultMode, showInContext]);
 
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -116,9 +104,9 @@ export function PlaybookEditorModal({
       const saved = await workspaceRpc<QuickAction>("quick_action_upsert", {
         ...(initial?.id ? { id: initial.id } : {}),
         title: title.trim(),
-        description: description.trim(),
+        description: "",
         kind: "agent_prompt",
-        slashSlug: (slashSlug.trim() || suggestSlug(title.trim())).replace(/^\/+/, ""),
+        slashSlug: slashSlug.trim().replace(/^\/+/, ""),
         defaultMode,
         ...(agentId ? { agentId } : {}),
         promptTemplate: promptTemplate.trim(),
@@ -226,13 +214,7 @@ export function PlaybookEditorModal({
             className="pp-onboard-input"
             value={title}
             placeholder="例如：3 句话提炼要点、翻译并润色"
-            onChange={(e) => {
-              const next = e.target.value;
-              setTitle(next);
-              if (!isEditing && (!slashSlug || slashSlug === suggestSlug(title))) {
-                setSlashSlug(suggestSlug(next));
-              }
-            }}
+            onChange={(e) => setTitle(e.target.value)}
           />
         </div>
 
@@ -284,24 +266,9 @@ export function PlaybookEditorModal({
           {showMore && (
             <div className="pp-project-advanced-body">
               <div className="pp-onboard-field">
-                <label className="pp-onboard-label" htmlFor="pb-desc">
-                  一句话说明
-                  <span className="pp-onboard-optional">选填</span>
-                </label>
-                <input
-                  id="pb-desc"
-                  type="text"
-                  className="pp-onboard-input"
-                  value={description}
-                  placeholder="方便在列表里一眼看懂这条指令的用途"
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-
-              <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pb-slug">
                   触发词
-                  <span className="pp-onboard-optional">对话中输入 / 唤起</span>
+                  <span className="pp-onboard-optional">选填 · 可在对话输入 / 唤起</span>
                 </label>
                 <div className="pp-onboard-prefix-wrap">
                   <span className="pp-onboard-prefix" aria-hidden="true">/</span>
@@ -310,7 +277,7 @@ export function PlaybookEditorModal({
                     type="text"
                     className="pp-onboard-input pp-onboard-input-prefix"
                     value={slashSlug}
-                    placeholder="留空按名称自动生成"
+                    placeholder="例如：sum、tr（留空直接按名称搜索）"
                     onChange={(e) => setSlashSlug(e.target.value.replace(/^\/+/, ""))}
                   />
                 </div>
