@@ -123,18 +123,12 @@ export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "pro
 export type ShortcutCategory = "text" | "image" | "file";
 export type ShortcutCategoryFilter = "all" | ShortcutCategory;
 
-const CODE_SHORTCUT_IDS = new Set(["qa:explain_error", "qa:improve_code"]);
-
 export function classifyShortcutCategory(
   pb: Pick<QuickAction, "acceptsInput">,
 ): ShortcutCategory {
   if (pb.acceptsInput === "image") return "image";
   if (pb.acceptsInput === "file") return "file";
   return "text";
-}
-
-export function isCodeShortcut(pb: Pick<QuickAction, "id">): boolean {
-  return CODE_SHORTCUT_IDS.has(pb.id);
 }
 
 export function isDirectRunnableShortcut(
