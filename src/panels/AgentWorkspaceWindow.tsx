@@ -132,6 +132,15 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import { ProjectEditorModal } from "./ProjectEditorModal";
+import {
+  WATCHER_EXTENSION_PRESETS,
+  countScheduleAdvancedOptions,
+  countWatcherAdvancedOptions,
+  deriveScheduleTitle,
+  deriveWatcherTitle,
+  isPresetWatcherExtensions,
+  normalizeExtensionListKey,
+} from "./automation-view-model";
 import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
@@ -588,6 +597,7 @@ export function AgentWorkspaceWindow({
   const [schedNotifyBindingId, setSchedNotifyBindingId] = useState("");
   const [schedNotifyChatId, setSchedNotifyChatId] = useState("");
   const [schedOnlyOnChange, setSchedOnlyOnChange] = useState(false);
+  const [schedShowMore, setSchedShowMore] = useState(false);
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
 
   // Folder watcher form state
@@ -604,6 +614,7 @@ export function AgentWorkspaceWindow({
   const [watchAgentId, setWatchAgentId] = useState("");
   const [watchNotifyBindingId, setWatchNotifyBindingId] = useState("");
   const [watchNotifyChatId, setWatchNotifyChatId] = useState("");
+  const [watchShowMore, setWatchShowMore] = useState(false);
   const [submittingWatcher, setSubmittingWatcher] = useState(false);
   const [pickingWatchDir, setPickingWatchDir] = useState(false);
 
@@ -2865,6 +2876,7 @@ export function AgentWorkspaceWindow({
     setSchedNotifyBindingId("");
     setSchedNotifyChatId("");
     setSchedOnlyOnChange(false);
+    setSchedShowMore(false);
     setModal("schedule");
   };
 
@@ -2898,6 +2910,7 @@ export function AgentWorkspaceWindow({
     setSchedNotifyBindingId("");
     setSchedNotifyChatId("");
     setSchedOnlyOnChange(false);
+    setSchedShowMore(false);
     setModal("schedule");
   };
 
@@ -2918,6 +2931,7 @@ export function AgentWorkspaceWindow({
     setSchedNotifyBindingId(schedule.notifyConnectorBindingId ?? "");
     setSchedNotifyChatId(schedule.notifyExternalChatId ?? "");
     setSchedOnlyOnChange(Boolean(schedule.onlyNotifyOnChange));
+    setSchedShowMore(false);
     setModal("schedule");
   };
 
@@ -2943,6 +2957,7 @@ export function AgentWorkspaceWindow({
     setWatchAgentId(inheritedProject?.defaultAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId("");
     setWatchNotifyChatId("");
+    setWatchShowMore(false);
     setModal("watcher");
   };
 
@@ -2964,6 +2979,7 @@ export function AgentWorkspaceWindow({
     setWatchAgentId(validTarget ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId(watcher.notifyConnectorBindingId ?? "");
     setWatchNotifyChatId(watcher.notifyExternalChatId ?? "");
+    setWatchShowMore(false);
     setModal("watcher");
   };
 
@@ -2996,6 +3012,7 @@ export function AgentWorkspaceWindow({
       setSchedNotifyBindingId(draft.notifyConnectorBindingId ?? "");
       setSchedNotifyChatId(draft.notifyExternalChatId ?? "");
       setSchedOnlyOnChange(Boolean(s.onlyNotifyOnChange));
+      setSchedShowMore(false);
       setModal("schedule");
       return;
     }
@@ -3015,6 +3032,7 @@ export function AgentWorkspaceWindow({
       setWatchAgentId(validAgentId);
       setWatchNotifyBindingId(draft.notifyConnectorBindingId ?? "");
       setWatchNotifyChatId(draft.notifyExternalChatId ?? "");
+      setWatchShowMore(false);
       setModal("watcher");
     }
   };
@@ -3255,7 +3273,11 @@ export function AgentWorkspaceWindow({
 
   const submitScheduleForm = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!schedTitle.trim() || (!schedText.trim() && !schedToolId) || submittingSchedule) return;
+    const linkedToolTitle = schedToolId
+      ? (bundle?.tools ?? []).find((t) => t.id === schedToolId)?.title
+      : undefined;
+    const effectiveTitle = deriveScheduleTitle(schedTitle, schedText, linkedToolTitle);
+    if (!effectiveTitle || (!schedText.trim() && !schedToolId) || submittingSchedule) return;
     setSubmittingSchedule(true);
     try {
       const startsAt = computeStartsAtFromDraft(schedTiming);
@@ -3263,7 +3285,7 @@ export function AgentWorkspaceWindow({
       const payload = {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         projectId: schedProjectId || null,
-        title: schedTitle.trim(),
+        title: effectiveTitle,
         text: schedText.trim(),
         startsAt,
         timeZone,
@@ -3301,7 +3323,8 @@ export function AgentWorkspaceWindow({
 
   const submitWatcherForm = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!watchTitle.trim() || !watchFolderPath.trim() || submittingWatcher) return;
+    const effectiveTitle = deriveWatcherTitle(watchTitle, watchFolderPath);
+    if (!effectiveTitle || !watchFolderPath.trim() || submittingWatcher) return;
     setSubmittingWatcher(true);
     try {
       const extensions = watchExtensionsText
@@ -3312,7 +3335,7 @@ export function AgentWorkspaceWindow({
       const payload = {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         projectId: watchProjectId || null,
-        title: watchTitle.trim(),
+        title: effectiveTitle,
         folderPath: watchFolderPath.trim(),
         extensions,
         recursive: watchRecursive,
@@ -6000,7 +6023,7 @@ export function AgentWorkspaceWindow({
         </Modal>
       )}
 
-      {/* Scheduled Task Modal (Create & Edit with exact time / weekdays / Playbook / 0-Token Micro-Tool / Connector push / Change-only) */}
+      {/* Scheduled Task Modal — 3 primary fields + flat disclosure for advanced options */}
       {modal === "schedule" && (() => {
         const previewNextAt = computeStartsAtFromDraft(schedTiming);
         const pushConnectors = (bundle?.connectors ?? []).filter(
@@ -6030,282 +6053,370 @@ export function AgentWorkspaceWindow({
                   : platform === "webhook" ? "Webhook"
                     : "Reddit"
         );
+        const advancedCount = countScheduleAdvancedOptions({
+          notifyConnectorBindingId: schedNotifyBindingId,
+          onlyNotifyOnChange: schedOnlyOnChange,
+          playbookId: schedPlaybookId,
+          toolId: schedToolId,
+        });
+        const effectiveSchedTitle = deriveScheduleTitle(schedTitle, schedText, selectedSchedTool?.title);
+        const canSubmitSchedule = Boolean(effectiveSchedTitle && (schedText.trim() || schedToolId) && !submittingSchedule);
+
         return (
-        <Modal open className="agent-form-modal"
-          title={editingScheduleId ? "编辑定时任务" : "新建定时任务"}
-          description="按设定时间自动运行：支持纯 0-Token 本地小工具、混合预处理流水线、动态 Playbook 以及微信 / 企业微信 / 飞书 / 钉钉 / Webhook 推送。"
-          onCancel={() => {
-            setEditingScheduleId(null);
-            setModal(null);
-          }}
-          actions={(
-            <>
-              <Button variant="text" onClick={() => {
-                setEditingScheduleId(null);
-                setModal(null);
-              }}>取消</Button>
-              <Button variant="filled" className="agent-modal-primary"
-                disabled={!schedTitle.trim() || (!schedText.trim() && !schedToolId) || submittingSchedule}
-                onClick={() => { void submitScheduleForm(); }}>
-                {submittingSchedule ? "保存中…" : editingScheduleId ? "保存修改" : "创建定时任务"}
-              </Button>
-            </>
-          )}>
-          <form className="agent-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
-            {agentPlaybooks.length > 0 && (
-              <div className="agent-modal-field">
-                <label htmlFor="sched-playbook">绑定常用流程 /Playbook（可选）</label>
-                <CapsuleSelect
-                  id="sched-playbook"
-                  className="agent-modal-select"
-                  variant="compact"
-                  selectedLabel={selectedSchedPlaybook ? `/${selectedSchedPlaybook.slashSlug || selectedSchedPlaybook.title}` : "不绑定，自定义指令"}
-                  value={schedPlaybookId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setSchedPlaybookId(nextId);
-                    const pb = agentPlaybooks.find((p) => p.id === nextId);
-                    if (pb) {
-                      if (!schedTitle.trim()) setSchedTitle(pb.title);
-                      if (pb.promptTemplate?.trim()) setSchedText(pb.promptTemplate.trim());
-                      if (pb.agentId && agentsById.has(pb.agentId)) setSchedAgentId(pb.agentId);
-                    }
+          <Modal
+            open
+            className="pp-org-modal pp-auto-form-modal"
+            title={editingScheduleId ? "编辑定时执行" : "新建定时执行"}
+            onCancel={() => {
+              setEditingScheduleId(null);
+              setModal(null);
+            }}
+            actions={(
+              <div className="pp-org-modal-footer">
+                <button
+                  type="button"
+                  className="pp-org-ghost-btn"
+                  disabled={submittingSchedule}
+                  onClick={() => {
+                    setEditingScheduleId(null);
+                    setModal(null);
                   }}
                 >
-                  <option value="">不绑定，自定义指令</option>
-                  {agentPlaybooks.map((pb) => (
-                    <option key={pb.id} value={pb.id}>
-                      /{pb.slashSlug || pb.title} · {pb.title}
-                    </option>
-                  ))}
-                </CapsuleSelect>
-              </div>
-            )}
-
-            <div className="agent-modal-field">
-              <label htmlFor="sched-title">任务名称</label>
-              <TextField id="sched-title" required autoFocus value={schedTitle} placeholder="例如：工作日晨报与代码提交汇总"
-                onChange={(e) => setSchedTitle(e.target.value)} />
-            </div>
-            {(activeProjects.length > 0 || selectedSchedProject) && (
-              <div className="agent-modal-field">
-                <label htmlFor="sched-project">所属项目 / 场景（可选）</label>
-                <CapsuleSelect
-                  id="sched-project"
-                  className="agent-modal-select"
-                  variant="compact"
-                  selectedLabel={selectedSchedProject ? selectedSchedProject.name : "未分类"}
-                  value={selectedSchedProject ? schedProjectId : ""}
-                  onChange={(e) => setSchedProjectId(e.target.value)}
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="pp-onboard-primary-btn pp-org-save-btn"
+                  disabled={!canSubmitSchedule}
+                  onClick={() => { void submitScheduleForm(); }}
                 >
-                  <option value="">未分类</option>
-                  {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
-                    <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
-                  ))}
-                </CapsuleSelect>
+                  {submittingSchedule ? "保存中…" : editingScheduleId ? "保存" : "创建"}
+                </button>
               </div>
             )}
-            <div className="agent-modal-grid">
-              <div className="agent-modal-field">
-                <label htmlFor="sched-agent">执行伙伴</label>
-                <CapsuleSelect id="sched-agent" className="agent-modal-select" variant="compact"
-                  selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "选择伙伴"}
-                  value={schedAgentId}
-                  onChange={(e) => setSchedAgentId(e.target.value)}>
-                  {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </CapsuleSelect>
-              </div>
-              <div className="agent-modal-field">
-                <label htmlFor="sched-cadence">重复频率</label>
-                <CapsuleSelect id="sched-cadence" className="agent-modal-select" variant="compact"
-                  selectedLabel={SCHEDULE_CADENCE_LABELS[schedTiming.cadence]}
-                  value={schedTiming.cadence}
-                  onChange={(e) => setSchedTiming((prev) => ({
-                    ...prev,
-                    cadence: e.target.value as TaskScheduleCadence,
-                  }))}>
-                  <option value="daily">每天</option>
-                  <option value="weekdays">工作日（周一至周五）</option>
-                  <option value="weekly">每周</option>
-                  <option value="hourly">每小时</option>
-                  <option value="once">单次</option>
-                </CapsuleSelect>
-              </div>
-            </div>
-
-            <div className="agent-modal-grid">
-              {schedTiming.cadence === "once" && (
-                <div className="agent-modal-field">
-                  <label htmlFor="sched-date">执行日期</label>
-                  <input
-                    id="sched-date"
-                    type="date"
-                    className="keyline-input"
-                    value={schedTiming.dateStr}
-                    onChange={(e) => setSchedTiming((prev) => ({ ...prev, dateStr: e.target.value }))}
-                  />
-                </div>
-              )}
-              <div className="agent-modal-field">
-                <label htmlFor="sched-time">
-                  {schedTiming.cadence === "hourly" ? "每小时触发分钟（取分钟位）" : "触发时间"}
+          >
+            <form className="pp-org-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="sched-title">
+                  名称
+                  <span className="pp-onboard-optional">选填，留空自动生成</span>
                 </label>
                 <input
-                  id="sched-time"
-                  type="time"
-                  className="keyline-input"
-                  value={schedTiming.timeOfDay}
-                  onChange={(e) => setSchedTiming((prev) => ({ ...prev, timeOfDay: e.target.value || "09:00" }))}
+                  id="sched-title"
+                  type="text"
+                  autoFocus
+                  className="pp-onboard-input"
+                  value={schedTitle}
+                  placeholder="例如：工作日晨报"
+                  onChange={(e) => setSchedTitle(e.target.value)}
                 />
               </div>
-            </div>
 
-            {schedTiming.cadence === "weekly" && (
-              <div className="agent-modal-field">
-                <label>执行星期</label>
-                <div className="pp-sched-weekday-row" role="radiogroup" aria-label="选择每周执行日">
-                  {([1, 2, 3, 4, 5, 6, 0] as const).map((dayIdx) => (
-                    <button
-                      key={dayIdx}
-                      type="button"
-                      role="radio"
-                      aria-checked={schedTiming.weekday === dayIdx}
-                      className="pp-sched-weekday-pill"
-                      onClick={() => setSchedTiming((prev) => ({ ...prev, weekday: dayIdx }))}
-                    >
-                      {WEEKDAY_LABELS[dayIdx]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="pp-sched-preview">
-              下次执行：<strong>{formatNextRunLabel(previewNextAt)}</strong>
-            </div>
-
-            {microTools.length > 0 && (
-              <div className="agent-modal-grid">
-                <div className="agent-modal-field">
-                  <label htmlFor="sched-tool">绑定 0-Token 本地小工具（可选）</label>
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="sched-cadence">
+                  执行时间
+                </label>
+                <div className="pp-sched-timing-row">
                   <CapsuleSelect
-                    id="sched-tool"
-                    className="agent-modal-select"
+                    id="sched-cadence"
+                    className="pp-onboard-select pp-sched-cadence-select"
                     variant="compact"
-                    selectedLabel={selectedSchedTool ? `✦ ${selectedSchedTool.title}` : "不绑定（直接由伙伴执行）"}
-                    value={schedToolId}
-                    onChange={(e) => setSchedToolId(e.target.value)}
+                    selectedLabel={SCHEDULE_CADENCE_LABELS[schedTiming.cadence]}
+                    value={schedTiming.cadence}
+                    onChange={(e) => setSchedTiming((prev) => ({
+                      ...prev,
+                      cadence: e.target.value as TaskScheduleCadence,
+                    }))}
                   >
-                    <option value="">不绑定（直接由伙伴执行）</option>
-                    {microTools.map((tool) => (
-                      <option key={tool.id} value={tool.id}>
-                        ✦ {tool.title}
-                      </option>
-                    ))}
+                    <option value="daily">每天</option>
+                    <option value="weekdays">工作日</option>
+                    <option value="weekly">每周</option>
+                    <option value="hourly">每小时</option>
+                    <option value="once">单次</option>
                   </CapsuleSelect>
-                </div>
-                {schedToolId && (
-                  <div className="agent-modal-field">
-                    <label htmlFor="sched-tool-input">小工具输入参数 JSON（可选）</label>
-                    <TextField
-                      id="sched-tool-input"
-                      value={schedToolInputJson}
-                      placeholder='例如 {"path": "~/Documents"}'
-                      onChange={(e) => setSchedToolInputJson(e.target.value)}
+                  {schedTiming.cadence === "once" && (
+                    <input
+                      id="sched-date"
+                      type="date"
+                      aria-label="执行日期"
+                      className="pp-onboard-input pp-sched-date-input"
+                      value={schedTiming.dateStr}
+                      onChange={(e) => setSchedTiming((prev) => ({ ...prev, dateStr: e.target.value }))}
                     />
+                  )}
+                  <input
+                    id="sched-time"
+                    type="time"
+                    aria-label={schedTiming.cadence === "hourly" ? "每小时触发分钟" : "执行时间"}
+                    className="pp-onboard-input pp-sched-time-input"
+                    value={schedTiming.timeOfDay}
+                    onChange={(e) => setSchedTiming((prev) => ({ ...prev, timeOfDay: e.target.value || "09:00" }))}
+                  />
+                </div>
+                {schedTiming.cadence === "weekly" && (
+                  <div className="pp-sched-weekday-row" role="radiogroup" aria-label="选择每周执行日">
+                    {([1, 2, 3, 4, 5, 6, 0] as const).map((dayIdx) => (
+                      <button
+                        key={dayIdx}
+                        type="button"
+                        role="radio"
+                        aria-checked={schedTiming.weekday === dayIdx}
+                        className="pp-sched-weekday-pill"
+                        onClick={() => setSchedTiming((prev) => ({ ...prev, weekday: dayIdx }))}
+                      >
+                        {WEEKDAY_LABELS[dayIdx]}
+                      </button>
+                    ))}
                   </div>
                 )}
+                <span className="pp-sched-next-hint">
+                  下次执行：{formatNextRunLabel(previewNextAt)}
+                  {schedTiming.cadence === "hourly" ? " · 按所选分钟每小时运行" : ""}
+                </span>
               </div>
-            )}
-            {schedToolId && (
-              <div className="agent-modal-field">
-                <label htmlFor="sched-tool-gate">两段式省流（0-Token 预筛唤醒条件）</label>
-                <CapsuleSelect
-                  id="sched-tool-gate"
-                  className="agent-modal-select"
-                  variant="compact"
-                  selectedLabel={
-                    schedToolGateMode === "on_change"
-                      ? "仅小工具输出有变化时唤醒伙伴（省 Token）"
-                      : schedToolGateMode === "on_non_empty"
-                        ? "仅小工具返回非空/命中条件时唤醒伙伴（省 Token）"
-                        : "每次都继续交由伙伴分析"
-                  }
-                  value={schedToolGateMode}
-                  onChange={(e) => setSchedToolGateMode(e.target.value as AutomationToolGateMode)}
+
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="sched-text">
+                  做什么
+                  {(selectedSchedPlaybook || selectedSchedTool) && (
+                    <span className="pp-auto-linked-chip">
+                      已关联：{selectedSchedPlaybook?.title || selectedSchedTool?.title}
+                    </span>
+                  )}
+                </label>
+                <textarea
+                  id="sched-text"
+                  className="pp-onboard-textarea"
+                  rows={3}
+                  required={!schedToolId}
+                  value={schedText}
+                  placeholder={schedToolId
+                    ? "选填：补充需要伙伴进一步分析或整理的要求"
+                    : "例如：汇总昨日重要消息与代码进展，整理成简报"}
+                  onChange={(e) => setSchedText(e.target.value)}
+                />
+              </div>
+
+              <div className="pp-project-advanced-wrap">
+                <button
+                  type="button"
+                  className="pp-project-advanced-toggle"
+                  aria-expanded={schedShowMore}
+                  onClick={() => setSchedShowMore((v) => !v)}
                 >
-                  <option value="always">每次都继续交由伙伴分析</option>
-                  <option value="on_non_empty">仅小工具返回非空/命中条件时唤醒伙伴（省 Token）</option>
-                  <option value="on_change">仅小工具输出有变化时唤醒伙伴（省 Token）</option>
-                </CapsuleSelect>
-              </div>
-            )}
-
-            <div className="agent-modal-field">
-              <label htmlFor="sched-text">
-                {schedToolId ? "后续伙伴分析指令（留空 = 纯 0-Token 执行小工具）" : "任务指令"}
-              </label>
-              <textarea id="sched-text" className="keyline-input agent-modal-textarea" rows={3}
-                required={!schedToolId} value={schedText}
-                placeholder={schedToolId
-                  ? "留空则纯 0-Token 本地执行并推送结果；填写则可引用 {{toolOutput}} 让伙伴二次分析汇总…"
-                  : "说明每次定时运行需要完成与汇总什么内容（可引用 {{date}} / {{time}}）…"}
-                onChange={(e) => setSchedText(e.target.value)} />
-            </div>
-
-            {pushConnectors.length > 0 && (
-              <div className="agent-modal-grid">
-                <div className="agent-modal-field">
-                  <label htmlFor="sched-connector">完成后同步推送（可选）</label>
-                  <CapsuleSelect
-                    id="sched-connector"
-                    className="agent-modal-select"
-                    variant="compact"
-                    selectedLabel={selectedSchedConnector ? `${platformShort(selectedSchedConnector.endpoint.platform)} · ${selectedSchedConnector.endpoint.label}` : "仅保留在工作台"}
-                    value={schedNotifyBindingId}
-                    onChange={(e) => setSchedNotifyBindingId(e.target.value)}
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ transform: schedShowMore ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                    aria-hidden="true"
                   >
-                    <option value="">仅保留在工作台</option>
-                    {pushConnectors.map((c) => (
-                      <option key={c.binding.id} value={c.binding.id}>
-                        {platformShort(c.endpoint.platform)} · {c.endpoint.label}
-                      </option>
-                    ))}
-                  </CapsuleSelect>
-                </div>
-                {schedNotifyBindingId && selectedSchedConnector?.endpoint.platform !== "webhook" && (
-                  <div className="agent-modal-field">
-                    <label htmlFor="sched-chat-id">指定群 / 会话 ID（留空默认发给最近会话）</label>
-                    <TextField
-                      id="sched-chat-id"
-                      value={schedNotifyChatId}
-                      placeholder="可选，例如 oc_xxxx"
-                      onChange={(e) => setSchedNotifyChatId(e.target.value)}
-                    />
+                    <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                  </svg>
+                  <span>更多设置</span>
+                  {!schedShowMore && advancedCount > 0 && (
+                    <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+                  )}
+                </button>
+
+                {schedShowMore && (
+                  <div className="pp-project-advanced-body">
+                    <div className={activeProjects.length > 0 || selectedSchedProject ? "pp-auto-modal-grid" : undefined}>
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="sched-agent">负责伙伴</label>
+                        <CapsuleSelect
+                          id="sched-agent"
+                          className="pp-onboard-select"
+                          variant="compact"
+                          selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : "自动指派"}
+                          value={schedAgentId}
+                          onChange={(e) => setSchedAgentId(e.target.value)}
+                        >
+                          {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
+                            <option key={a.id} value={a.id}>{a.name}</option>
+                          ))}
+                        </CapsuleSelect>
+                      </div>
+
+                      {(activeProjects.length > 0 || selectedSchedProject) && (
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="sched-project">所属项目</label>
+                          <CapsuleSelect
+                            id="sched-project"
+                            className="pp-onboard-select"
+                            variant="compact"
+                            selectedLabel={selectedSchedProject ? selectedSchedProject.name : "不归属项目"}
+                            value={selectedSchedProject ? schedProjectId : ""}
+                            onChange={(e) => setSchedProjectId(e.target.value)}
+                          >
+                            <option value="">不归属项目</option>
+                            {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
+                              <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                            ))}
+                          </CapsuleSelect>
+                        </div>
+                      )}
+                    </div>
+
+                    {pushConnectors.length > 0 && (
+                      <div className={schedNotifyBindingId && selectedSchedConnector?.endpoint.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="sched-connector">完成后推送</label>
+                          <CapsuleSelect
+                            id="sched-connector"
+                            className="pp-onboard-select"
+                            variant="compact"
+                            selectedLabel={selectedSchedConnector ? `${platformShort(selectedSchedConnector.endpoint.platform)} · ${selectedSchedConnector.endpoint.label}` : "仅保留在工作台"}
+                            value={schedNotifyBindingId}
+                            onChange={(e) => setSchedNotifyBindingId(e.target.value)}
+                          >
+                            <option value="">仅保留在工作台</option>
+                            {pushConnectors.map((c) => (
+                              <option key={c.binding.id} value={c.binding.id}>
+                                {platformShort(c.endpoint.platform)} · {c.endpoint.label}
+                              </option>
+                            ))}
+                          </CapsuleSelect>
+                        </div>
+                        {schedNotifyBindingId && selectedSchedConnector?.endpoint.platform !== "webhook" && (
+                          <div className="pp-onboard-field">
+                            <label className="pp-onboard-label" htmlFor="sched-chat-id">
+                              指定群 / 会话 ID
+                              <span className="pp-onboard-optional">选填</span>
+                            </label>
+                            <input
+                              id="sched-chat-id"
+                              type="text"
+                              className="pp-onboard-input"
+                              value={schedNotifyChatId}
+                              placeholder="留空发给最近会话"
+                              onChange={(e) => setSchedNotifyChatId(e.target.value)}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="pp-auto-flat-switch">
+                      <div className="pp-auto-flat-switch-copy">
+                        <span className="pp-auto-flat-switch-title">仅结果有变化时提醒</span>
+                        <span className="pp-auto-flat-switch-sub">与上次一致时自动静默，不打扰</span>
+                      </div>
+                      <Switch
+                        checked={schedOnlyOnChange}
+                        aria-label="仅结果有变化时提醒"
+                        onChange={(e) => setSchedOnlyOnChange(e.target.checked)}
+                      />
+                    </div>
+
+                    {agentPlaybooks.length > 0 && (
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="sched-playbook">
+                          关联快捷指令
+                          <span className="pp-onboard-optional">选填</span>
+                        </label>
+                        <CapsuleSelect
+                          id="sched-playbook"
+                          className="pp-onboard-select"
+                          variant="compact"
+                          selectedLabel={selectedSchedPlaybook ? selectedSchedPlaybook.title : "不使用"}
+                          value={schedPlaybookId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setSchedPlaybookId(nextId);
+                            const pb = agentPlaybooks.find((p) => p.id === nextId);
+                            if (pb) {
+                              if (!schedTitle.trim()) setSchedTitle(pb.title);
+                              if (pb.promptTemplate?.trim()) setSchedText(pb.promptTemplate.trim());
+                              if (pb.agentId && agentsById.has(pb.agentId)) setSchedAgentId(pb.agentId);
+                            }
+                          }}
+                        >
+                          <option value="">不使用</option>
+                          {agentPlaybooks.map((pb) => (
+                            <option key={pb.id} value={pb.id}>{pb.title}</option>
+                          ))}
+                        </CapsuleSelect>
+                      </div>
+                    )}
+
+                    {microTools.length > 0 && (
+                      <>
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="sched-tool">
+                            预处理小工具
+                            <span className="pp-onboard-optional">选填</span>
+                          </label>
+                          <CapsuleSelect
+                            id="sched-tool"
+                            className="pp-onboard-select"
+                            variant="compact"
+                            selectedLabel={selectedSchedTool ? selectedSchedTool.title : "不使用"}
+                            value={schedToolId}
+                            onChange={(e) => setSchedToolId(e.target.value)}
+                          >
+                            <option value="">不使用</option>
+                            {microTools.map((tool) => (
+                              <option key={tool.id} value={tool.id}>{tool.title}</option>
+                            ))}
+                          </CapsuleSelect>
+                        </div>
+
+                        {schedToolId && (
+                          <div className="pp-auto-modal-grid">
+                            <div className="pp-onboard-field">
+                              <label className="pp-onboard-label" htmlFor="sched-tool-input">
+                                工具参数 JSON
+                                <span className="pp-onboard-optional">选填</span>
+                              </label>
+                              <input
+                                id="sched-tool-input"
+                                type="text"
+                                className="pp-onboard-input"
+                                value={schedToolInputJson}
+                                placeholder='例如 {"path": "~/Documents"}'
+                                onChange={(e) => setSchedToolInputJson(e.target.value)}
+                              />
+                            </div>
+                            <div className="pp-onboard-field">
+                              <label className="pp-onboard-label" htmlFor="sched-tool-gate">唤醒条件</label>
+                              <CapsuleSelect
+                                id="sched-tool-gate"
+                                className="pp-onboard-select"
+                                variant="compact"
+                                selectedLabel={
+                                  schedToolGateMode === "on_change"
+                                    ? "仅输出有变化时"
+                                    : schedToolGateMode === "on_non_empty"
+                                      ? "仅结果非空时"
+                                      : "每次都唤醒伙伴"
+                                }
+                                value={schedToolGateMode}
+                                onChange={(e) => setSchedToolGateMode(e.target.value as AutomationToolGateMode)}
+                              >
+                                <option value="always">每次都唤醒伙伴</option>
+                                <option value="on_non_empty">仅结果非空时</option>
+                                <option value="on_change">仅输出有变化时</option>
+                              </CapsuleSelect>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-
-            <div className="pp-schema-switch-row">
-              <div className="pp-schema-field-copy">
-                <span className="pp-schema-label">仅在结果有新变化时提醒我</span>
-                <span className="pp-schema-desc">若本次汇报内容与上次一致，自动静默记录，不打扰任务待办与外部群</span>
-              </div>
-              <Switch
-                checked={schedOnlyOnChange}
-                aria-label="仅在结果有新变化时提醒我"
-                onChange={(e) => setSchedOnlyOnChange(e.target.checked)}
-              />
-            </div>
-          </form>
-        </Modal>
+            </form>
+          </Modal>
         );
       })()}
 
-      {/* Folder Auto-Watcher Modal */}
+      {/* Folder Auto-Watcher Modal — 3 primary fields + flat disclosure for advanced options */}
       {modal === "watcher" && (() => {
         const pushConnectors = (bundle?.connectors ?? []).filter(
           (c) => c.binding.enabled && (
@@ -6335,270 +6446,361 @@ export function AgentWorkspaceWindow({
                   : platform === "webhook" ? "Webhook"
                     : "Reddit"
         );
-        const extPresets = [
-          { label: "全部文件", value: "" },
-          { label: "PDF / 文档", value: ".pdf, .docx, .md, .txt" },
-          { label: "图片 / 截图", value: ".png, .jpg, .jpeg, .webp" },
-          { label: "表格 CSV / Excel", value: ".csv, .xlsx, .xls" },
-        ];
+        const normalizedExtKey = normalizeExtensionListKey(watchExtensionsText);
+        const hasCustomExt = Boolean(watchExtensionsText.trim() && !isPresetWatcherExtensions(watchExtensionsText));
+        const advancedCount = countWatcherAdvancedOptions({
+          extensionsText: watchExtensionsText,
+          globPattern: watchGlobPattern,
+          recursive: watchRecursive,
+          notifyConnectorBindingId: watchNotifyBindingId,
+          playbookId: watchPlaybookId,
+          toolId: watchToolId,
+        });
+        const canSubmitWatcher = Boolean(watchFolderPath.trim() && !submittingWatcher);
+
         return (
           <Modal
             open
-            className="agent-form-modal"
-            title={editingWatcherId ? "编辑文件夹监听" : "新建文件夹自动监听"}
-            description="监控本地目录：仅在有新文件落地时自动唤醒伙伴处理，历史旧文件不会被重复触发。"
+            className="pp-org-modal pp-auto-form-modal"
+            title={editingWatcherId ? "编辑文件夹触发" : "新建文件夹触发"}
             onCancel={() => {
               setEditingWatcherId(null);
               setModal(null);
             }}
             actions={(
-              <>
-                <Button variant="text" onClick={() => {
-                  setEditingWatcherId(null);
-                  setModal(null);
-                }}>取消</Button>
-                <Button
-                  variant="filled"
-                  className="agent-modal-primary"
-                  disabled={!watchTitle.trim() || !watchFolderPath.trim() || submittingWatcher}
+              <div className="pp-org-modal-footer">
+                <button
+                  type="button"
+                  className="pp-org-ghost-btn"
+                  disabled={submittingWatcher}
+                  onClick={() => {
+                    setEditingWatcherId(null);
+                    setModal(null);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="pp-onboard-primary-btn pp-org-save-btn"
+                  disabled={!canSubmitWatcher}
                   onClick={() => { void submitWatcherForm(); }}
                 >
-                  {submittingWatcher ? "保存中…" : editingWatcherId ? "保存修改" : "开启监听"}
-                </Button>
-              </>
+                  {submittingWatcher ? "保存中…" : editingWatcherId ? "保存" : "开启"}
+                </button>
+              </div>
             )}
           >
-            <form className="agent-modal-form" onSubmit={(e) => { void submitWatcherForm(e); }}>
-              <div className="agent-modal-field">
-                <label htmlFor="watch-folder">监听目录</label>
-                <div className="pp-watcher-dir-row">
-                  <TextField
+            <form className="pp-org-modal-form" onSubmit={(e) => { void submitWatcherForm(e); }}>
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="watch-folder">
+                  监听文件夹
+                  <span className="pp-onboard-optional">仅处理之后新增的文件</span>
+                </label>
+                <div className="pp-project-dir-row">
+                  <input
                     id="watch-folder"
+                    type="text"
                     required
+                    className="pp-onboard-input"
                     value={watchFolderPath}
-                    placeholder="例如 ~/Downloads/发票 或点击右侧选择目录"
+                    placeholder="选择本地文件夹"
                     onChange={(e) => setWatchFolderPath(e.target.value)}
                   />
-                  <Button
-                    variant="glass"
+                  <button
                     type="button"
-                    disabled={pickingWatchDir}
+                    className="pp-org-ghost-btn pp-project-dir-btn"
+                    disabled={pickingWatchDir || submittingWatcher}
                     onClick={() => { void pickWatcherDirectory(); }}
                   >
                     {pickingWatchDir ? "选择中…" : "选择目录"}
-                  </Button>
+                  </button>
                 </div>
               </div>
 
-              <div className="agent-modal-grid">
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-title">规则名称</label>
-                  <TextField
-                    id="watch-title"
-                    required
-                    value={watchTitle}
-                    placeholder="例如：发票自动归档与提取"
-                    onChange={(e) => setWatchTitle(e.target.value)}
-                  />
-                </div>
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-agent">负责伙伴</label>
-                  <CapsuleSelect
-                    id="watch-agent"
-                    className="agent-modal-select"
-                    variant="compact"
-                    selectedLabel={selectedWatchAgent ? selectedWatchAgent.name : "总秘书"}
-                    value={watchAgentId}
-                    onChange={(e) => setWatchAgentId(e.target.value)}
-                  >
-                    {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </CapsuleSelect>
-                </div>
-              </div>
-
-              {(activeProjects.length > 0 || selectedWatchProject) && (
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-project">所属项目 / 场景（可选）</label>
-                  <CapsuleSelect
-                    id="watch-project"
-                    className="agent-modal-select"
-                    variant="compact"
-                    selectedLabel={selectedWatchProject ? selectedWatchProject.name : "未分类"}
-                    value={selectedWatchProject ? watchProjectId : ""}
-                    onChange={(e) => setWatchProjectId(e.target.value)}
-                  >
-                    <option value="">未分类</option>
-                    {projects.filter((p) => !p.archived || p.id === selectedWatchProject?.id).map((p) => (
-                      <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
-                    ))}
-                  </CapsuleSelect>
-                </div>
-              )}
-
-              <div className="agent-modal-field">
-                <label htmlFor="watch-exts">监控文件类型（留空表示全部新文件）</label>
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label">文件类型</label>
                 <div className="pp-ext-preset-row">
-                  {extPresets.map((preset) => (
+                  {WATCHER_EXTENSION_PRESETS.map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
                       className="pp-vibe-idea-chip"
-                      data-active={watchExtensionsText.trim() === preset.value || undefined}
+                      data-active={normalizedExtKey === normalizeExtensionListKey(preset.value) || undefined}
                       onClick={() => setWatchExtensionsText(preset.value)}
                     >
                       {preset.label}
                     </button>
                   ))}
-                </div>
-                <TextField
-                  id="watch-exts"
-                  value={watchExtensionsText}
-                  placeholder="例如 .pdf, .csv, .png（逗号或空格分隔）"
-                  onChange={(e) => setWatchExtensionsText(e.target.value)}
-                />
-              </div>
-
-              <div className="agent-modal-grid">
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-glob">路径 / 文件名通配符 Glob（可选）</label>
-                  <TextField
-                    id="watch-glob"
-                    value={watchGlobPattern}
-                    placeholder="例如 invoice-*.pdf, **/*.csv"
-                    onChange={(e) => setWatchGlobPattern(e.target.value)}
-                  />
-                </div>
-                <div className="pp-schema-switch-row" style={{ alignSelf: "end", paddingBottom: 4 }}>
-                  <div className="pp-schema-field-copy">
-                    <span className="pp-schema-label">递归监听子目录</span>
-                    <span className="pp-schema-desc">自动跳过隐藏目录与 node_modules</span>
-                  </div>
-                  <Switch
-                    checked={watchRecursive}
-                    aria-label="递归监听子目录"
-                    onChange={(e) => setWatchRecursive(e.target.checked)}
-                  />
+                  {hasCustomExt && (
+                    <button
+                      type="button"
+                      className="pp-vibe-idea-chip"
+                      data-active="true"
+                      onClick={() => setWatchShowMore(true)}
+                    >
+                      自定义
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {microTools.length > 0 && (
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-tool">先运行 0-Token 本地小工具（可选）</label>
-                  <CapsuleSelect
-                    id="watch-tool"
-                    className="agent-modal-select"
-                    variant="compact"
-                    selectedLabel={selectedWatchTool ? `✦ ${selectedWatchTool.title}` : "不绑定（直接由伙伴处理）"}
-                    value={watchToolId}
-                    onChange={(e) => setWatchToolId(e.target.value)}
-                  >
-                    <option value="">不绑定（直接由伙伴处理）</option>
-                    {microTools.map((tool) => (
-                      <option key={tool.id} value={tool.id}>
-                        ✦ {tool.title}
-                      </option>
-                    ))}
-                  </CapsuleSelect>
-                </div>
-              )}
-              {watchToolId && (
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-tool-gate">两段式省流（0-Token 预筛唤醒条件）</label>
-                  <CapsuleSelect
-                    id="watch-tool-gate"
-                    className="agent-modal-select"
-                    variant="compact"
-                    selectedLabel={
-                      watchToolGateMode === "on_non_empty"
-                        ? "仅小工具返回非空/命中条件时唤醒伙伴（省 Token）"
-                        : "每次新文件都继续交由伙伴处理"
-                    }
-                    value={watchToolGateMode}
-                    onChange={(e) => setWatchToolGateMode(e.target.value as AutomationToolGateMode)}
-                  >
-                    <option value="always">每次新文件都继续交由伙伴处理</option>
-                    <option value="on_non_empty">仅小工具返回非空/命中条件时唤醒伙伴（省 Token）</option>
-                  </CapsuleSelect>
-                </div>
-              )}
-
-              {agentPlaybooks.length > 0 && (
-                <div className="agent-modal-field">
-                  <label htmlFor="watch-playbook">关联常用流程 /Playbook（可选）</label>
-                  <CapsuleSelect
-                    id="watch-playbook"
-                    className="agent-modal-select"
-                    variant="compact"
-                    selectedLabel={selectedWatchPlaybook ? `/${selectedWatchPlaybook.slashSlug || selectedWatchPlaybook.title}` : "不绑定，使用下方处理指令"}
-                    value={watchPlaybookId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setWatchPlaybookId(nextId);
-                      const pb = agentPlaybooks.find((p) => p.id === nextId);
-                      if (pb?.agentId && agentsById.has(pb.agentId)) setWatchAgentId(pb.agentId);
-                    }}
-                  >
-                    <option value="">不绑定，使用下方处理指令</option>
-                    {agentPlaybooks.map((pb) => (
-                      <option key={pb.id} value={pb.id}>
-                        /{pb.slashSlug || pb.title} · {pb.title}
-                      </option>
-                    ))}
-                  </CapsuleSelect>
-                </div>
-              )}
-
-              <div className="agent-modal-field">
-                <label htmlFor="watch-prompt">
-                  {watchToolId ? "后续伙伴处理说明（留空 = 纯 0-Token 执行小工具）" : "新文件落地时的处理说明"}
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="watch-prompt">
+                  有新文件时做什么
+                  {(selectedWatchPlaybook || selectedWatchTool) && (
+                    <span className="pp-auto-linked-chip">
+                      已关联：{selectedWatchPlaybook?.title || selectedWatchTool?.title}
+                    </span>
+                  )}
                 </label>
                 <textarea
                   id="watch-prompt"
-                  className="keyline-input agent-modal-textarea"
+                  className="pp-onboard-textarea"
                   rows={3}
                   value={watchPrompt}
                   placeholder={watchToolId
-                    ? "留空则新文件落地后仅以 0-Token 运行小工具；填写可引用 {{fileName}} / {{filePath}} / {{toolOutput}} 交伙伴继续分析"
-                    : "例如：提取发票金额、开票日期与抬头并整理为结构化清单（可引用 {{fileName}} / {{filePath}}）"}
+                    ? "选填：补充需要伙伴进一步分析的要求"
+                    : "例如：提取发票金额、开票日期与抬头并整理成清单"}
                   onChange={(e) => setWatchPrompt(e.target.value)}
                 />
               </div>
 
-              {pushConnectors.length > 0 && (
-                <div className="agent-modal-grid">
-                  <div className="agent-modal-field">
-                    <label htmlFor="watch-connector">处理完成后推送（可选）</label>
-                    <CapsuleSelect
-                      id="watch-connector"
-                      className="agent-modal-select"
-                      variant="compact"
-                      selectedLabel={selectedWatchConnector ? `${platformShort(selectedWatchConnector.endpoint.platform)} · ${selectedWatchConnector.endpoint.label}` : "仅保留在工作台"}
-                      value={watchNotifyBindingId}
-                      onChange={(e) => setWatchNotifyBindingId(e.target.value)}
-                    >
-                      <option value="">仅保留在工作台</option>
-                      {pushConnectors.map((c) => (
-                        <option key={c.binding.id} value={c.binding.id}>
-                          {platformShort(c.endpoint.platform)} · {c.endpoint.label}
-                        </option>
-                      ))}
-                    </CapsuleSelect>
-                  </div>
-                  {watchNotifyBindingId && selectedWatchConnector?.endpoint.platform !== "webhook" && (
-                    <div className="agent-modal-field">
-                      <label htmlFor="watch-chat-id">指定群 / 会话 ID（可选）</label>
-                      <TextField
-                        id="watch-chat-id"
-                        value={watchNotifyChatId}
-                        placeholder="留空默认推送到最近会话"
-                        onChange={(e) => setWatchNotifyChatId(e.target.value)}
+              <div className="pp-project-advanced-wrap">
+                <button
+                  type="button"
+                  className="pp-project-advanced-toggle"
+                  aria-expanded={watchShowMore}
+                  onClick={() => setWatchShowMore((v) => !v)}
+                >
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ transform: watchShowMore ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                    aria-hidden="true"
+                  >
+                    <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                  </svg>
+                  <span>更多设置</span>
+                  {!watchShowMore && advancedCount > 0 && (
+                    <span className="pp-auto-advanced-badge">已设 {advancedCount} 项</span>
+                  )}
+                </button>
+
+                {watchShowMore && (
+                  <div className="pp-project-advanced-body">
+                    <div className="pp-auto-modal-grid">
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="watch-title">
+                          规则名称
+                          <span className="pp-onboard-optional">选填</span>
+                        </label>
+                        <input
+                          id="watch-title"
+                          type="text"
+                          className="pp-onboard-input"
+                          value={watchTitle}
+                          placeholder="留空按文件夹自动命名"
+                          onChange={(e) => setWatchTitle(e.target.value)}
+                        />
+                      </div>
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="watch-agent">负责伙伴</label>
+                        <CapsuleSelect
+                          id="watch-agent"
+                          className="pp-onboard-select"
+                          variant="compact"
+                          selectedLabel={selectedWatchAgent ? selectedWatchAgent.name : "自动指派"}
+                          value={watchAgentId}
+                          onChange={(e) => setWatchAgentId(e.target.value)}
+                        >
+                          {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
+                            <option key={a.id} value={a.id}>{a.name}</option>
+                          ))}
+                        </CapsuleSelect>
+                      </div>
+                    </div>
+
+                    {(activeProjects.length > 0 || selectedWatchProject) && (
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="watch-project">所属项目</label>
+                        <CapsuleSelect
+                          id="watch-project"
+                          className="pp-onboard-select"
+                          variant="compact"
+                          selectedLabel={selectedWatchProject ? selectedWatchProject.name : "不归属项目"}
+                          value={selectedWatchProject ? watchProjectId : ""}
+                          onChange={(e) => setWatchProjectId(e.target.value)}
+                        >
+                          <option value="">不归属项目</option>
+                          {projects.filter((p) => !p.archived || p.id === selectedWatchProject?.id).map((p) => (
+                            <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                          ))}
+                        </CapsuleSelect>
+                      </div>
+                    )}
+
+                    <div className="pp-auto-modal-grid">
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="watch-exts">
+                          自定义文件后缀
+                          <span className="pp-onboard-optional">选填</span>
+                        </label>
+                        <input
+                          id="watch-exts"
+                          type="text"
+                          className="pp-onboard-input"
+                          value={watchExtensionsText}
+                          placeholder="例如 .pdf, .csv, .png"
+                          onChange={(e) => setWatchExtensionsText(e.target.value)}
+                        />
+                      </div>
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="watch-glob">
+                          文件名匹配
+                          <span className="pp-onboard-optional">选填</span>
+                        </label>
+                        <input
+                          id="watch-glob"
+                          type="text"
+                          className="pp-onboard-input"
+                          value={watchGlobPattern}
+                          placeholder="例如 invoice-*.pdf"
+                          onChange={(e) => setWatchGlobPattern(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pp-auto-flat-switch">
+                      <div className="pp-auto-flat-switch-copy">
+                        <span className="pp-auto-flat-switch-title">包含子文件夹</span>
+                        <span className="pp-auto-flat-switch-sub">同时监听下一级子目录中的新文件</span>
+                      </div>
+                      <Switch
+                        checked={watchRecursive}
+                        aria-label="包含子文件夹"
+                        onChange={(e) => setWatchRecursive(e.target.checked)}
                       />
                     </div>
-                  )}
-                </div>
-              )}
+
+                    {pushConnectors.length > 0 && (
+                      <div className={watchNotifyBindingId && selectedWatchConnector?.endpoint.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="watch-connector">完成后推送</label>
+                          <CapsuleSelect
+                            id="watch-connector"
+                            className="pp-onboard-select"
+                            variant="compact"
+                            selectedLabel={selectedWatchConnector ? `${platformShort(selectedWatchConnector.endpoint.platform)} · ${selectedWatchConnector.endpoint.label}` : "仅保留在工作台"}
+                            value={watchNotifyBindingId}
+                            onChange={(e) => setWatchNotifyBindingId(e.target.value)}
+                          >
+                            <option value="">仅保留在工作台</option>
+                            {pushConnectors.map((c) => (
+                              <option key={c.binding.id} value={c.binding.id}>
+                                {platformShort(c.endpoint.platform)} · {c.endpoint.label}
+                              </option>
+                            ))}
+                          </CapsuleSelect>
+                        </div>
+                        {watchNotifyBindingId && selectedWatchConnector?.endpoint.platform !== "webhook" && (
+                          <div className="pp-onboard-field">
+                            <label className="pp-onboard-label" htmlFor="watch-chat-id">
+                              指定群 / 会话 ID
+                              <span className="pp-onboard-optional">选填</span>
+                            </label>
+                            <input
+                              id="watch-chat-id"
+                              type="text"
+                              className="pp-onboard-input"
+                              value={watchNotifyChatId}
+                              placeholder="留空发给最近会话"
+                              onChange={(e) => setWatchNotifyChatId(e.target.value)}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {agentPlaybooks.length > 0 && (
+                      <div className="pp-onboard-field">
+                        <label className="pp-onboard-label" htmlFor="watch-playbook">
+                          关联快捷指令
+                          <span className="pp-onboard-optional">选填</span>
+                        </label>
+                        <CapsuleSelect
+                          id="watch-playbook"
+                          className="pp-onboard-select"
+                          variant="compact"
+                          selectedLabel={selectedWatchPlaybook ? selectedWatchPlaybook.title : "不使用"}
+                          value={watchPlaybookId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setWatchPlaybookId(nextId);
+                            const pb = agentPlaybooks.find((p) => p.id === nextId);
+                            if (pb?.agentId && agentsById.has(pb.agentId)) setWatchAgentId(pb.agentId);
+                          }}
+                        >
+                          <option value="">不使用</option>
+                          {agentPlaybooks.map((pb) => (
+                            <option key={pb.id} value={pb.id}>{pb.title}</option>
+                          ))}
+                        </CapsuleSelect>
+                      </div>
+                    )}
+
+                    {microTools.length > 0 && (
+                      <div className={watchToolId ? "pp-auto-modal-grid" : undefined}>
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="watch-tool">
+                            预处理小工具
+                            <span className="pp-onboard-optional">选填</span>
+                          </label>
+                          <CapsuleSelect
+                            id="watch-tool"
+                            className="pp-onboard-select"
+                            variant="compact"
+                            selectedLabel={selectedWatchTool ? selectedWatchTool.title : "不使用"}
+                            value={watchToolId}
+                            onChange={(e) => setWatchToolId(e.target.value)}
+                          >
+                            <option value="">不使用</option>
+                            {microTools.map((tool) => (
+                              <option key={tool.id} value={tool.id}>{tool.title}</option>
+                            ))}
+                          </CapsuleSelect>
+                        </div>
+                        {watchToolId && (
+                          <div className="pp-onboard-field">
+                            <label className="pp-onboard-label" htmlFor="watch-tool-gate">唤醒条件</label>
+                            <CapsuleSelect
+                              id="watch-tool-gate"
+                              className="pp-onboard-select"
+                              variant="compact"
+                              selectedLabel={
+                                watchToolGateMode === "on_non_empty"
+                                  ? "仅结果非空时"
+                                  : "每次都唤醒伙伴"
+                              }
+                              value={watchToolGateMode}
+                              onChange={(e) => setWatchToolGateMode(e.target.value as AutomationToolGateMode)}
+                            >
+                              <option value="always">每次都唤醒伙伴</option>
+                              <option value="on_non_empty">仅结果非空时</option>
+                            </CapsuleSelect>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </form>
           </Modal>
         );

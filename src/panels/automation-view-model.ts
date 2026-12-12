@@ -119,3 +119,83 @@ export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "pro
     .trim();
   return fallback || "一键运行的常用指令";
 }
+
+export interface WatcherExtensionPreset {
+  readonly label: string;
+  readonly value: string;
+}
+
+export const WATCHER_EXTENSION_PRESETS: readonly WatcherExtensionPreset[] = [
+  { label: "全部文件", value: "" },
+  { label: "PDF 文档", value: ".pdf, .docx, .md, .txt" },
+  { label: "图片", value: ".png, .jpg, .jpeg, .webp" },
+  { label: "表格", value: ".csv, .xlsx, .xls" },
+] as const;
+
+export function normalizeExtensionListKey(raw: string): string {
+  return raw
+    .split(/[,，\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .map((s) => (s.startsWith(".") ? s : `.${s}`))
+    .join(",");
+}
+
+export function isPresetWatcherExtensions(raw: string): boolean {
+  const key = normalizeExtensionListKey(raw);
+  return WATCHER_EXTENSION_PRESETS.some((preset) => normalizeExtensionListKey(preset.value) === key);
+}
+
+export function deriveScheduleTitle(rawTitle: string, rawText: string, fallbackToolTitle?: string): string {
+  const title = rawTitle.trim();
+  if (title) return title;
+  const cleaned = rawText
+    .replace(/\{\{\s*[^}]+\s*\}\}/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned) {
+    const firstSentence = cleaned.split(/[。！？\n]/)[0]?.trim() || cleaned;
+    return firstSentence.length > 24 ? `${firstSentence.slice(0, 24)}…` : firstSentence;
+  }
+  if (fallbackToolTitle?.trim()) return `定时运行 ${fallbackToolTitle.trim()}`;
+  return "";
+}
+
+export function deriveWatcherTitle(rawTitle: string, rawFolderPath: string): string {
+  const title = rawTitle.trim();
+  if (title) return title;
+  if (!rawFolderPath.trim()) return "";
+  return `监听 ${formatWatcherFolderLabel(rawFolderPath)}`;
+}
+
+export function countScheduleAdvancedOptions(opts: {
+  notifyConnectorBindingId?: string;
+  onlyNotifyOnChange?: boolean;
+  playbookId?: string;
+  toolId?: string;
+}): number {
+  let count = 0;
+  if (opts.notifyConnectorBindingId?.trim()) count += 1;
+  if (opts.onlyNotifyOnChange) count += 1;
+  if (opts.playbookId?.trim()) count += 1;
+  if (opts.toolId?.trim()) count += 1;
+  return count;
+}
+
+export function countWatcherAdvancedOptions(opts: {
+  extensionsText?: string;
+  globPattern?: string;
+  recursive?: boolean;
+  notifyConnectorBindingId?: string;
+  playbookId?: string;
+  toolId?: string;
+}): number {
+  let count = 0;
+  if (opts.extensionsText?.trim() && !isPresetWatcherExtensions(opts.extensionsText)) count += 1;
+  if (opts.globPattern?.trim()) count += 1;
+  if (opts.recursive) count += 1;
+  if (opts.notifyConnectorBindingId?.trim()) count += 1;
+  if (opts.playbookId?.trim()) count += 1;
+  if (opts.toolId?.trim()) count += 1;
+  return count;
+}
