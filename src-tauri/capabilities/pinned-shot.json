@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pinned-shot",
+  "description": "Drag floating pinned screenshot windows freely across the desktop.",
+  "windows": ["pinned-shot-*"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

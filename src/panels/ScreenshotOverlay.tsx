@@ -17,6 +17,20 @@ import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
 import { selectInlineContextActions } from "../shared/context-quick-actions";
+import {
+  ANNOTATION_COLORS,
+  annotationsSignature,
+  bakeAnnotatedScreenshotPng,
+  clampUnit,
+  computeArrowGeometry,
+  isMeaningfulAnnotation,
+  loadPngBase64Image,
+  normalizeUnitBox,
+  renderMosaicPreviewCanvas,
+  type AnnotationColor,
+  type AnnotationTool,
+  type ShotAnnotation,
+} from "../shared/screenshot-annotations";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -41,7 +55,8 @@ type HandleDir = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type DragInteraction =
   | { kind: "create"; startX: number; startY: number }
   | { kind: "move"; startX: number; startY: number; origin: SelectionRect }
-  | { kind: "resize"; dir: HandleDir; startX: number; startY: number; origin: SelectionRect };
+  | { kind: "resize"; dir: HandleDir; startX: number; startY: number; origin: SelectionRect }
+  | { kind: "annotate"; tool: Exclude<AnnotationTool, "none">; startX: number; startY: number; color: string };
 
 interface QuickStreamEvent {
   streamId: string;
@@ -133,6 +148,11 @@ export function ScreenshotOverlay() {
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [activeTool, setActiveTool] = useState<AnnotationTool>("none");
+  const [annotationColor, setAnnotationColor] = useState<AnnotationColor>(ANNOTATION_COLORS[0].value);
+  const [annotations, setAnnotations] = useState<ShotAnnotation[]>([]);
+  const [draftAnnotation, setDraftAnnotation] = useState<ShotAnnotation | null>(null);
+  const [previewImage, setPreviewImage] = useState<HTMLImageElement | null>(null);
   const [defaultAgent, setDefaultAgent] = useState<AgentProfile | null>(null);
   const [barHeight, setBarHeight] = useState(96);
   const [viewport, setViewport] = useState(() => ({
@@ -143,11 +163,16 @@ export function ScreenshotOverlay() {
   const barRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const peekBodyRef = useRef<HTMLDivElement>(null);
+  const mosaicCanvasRef = useRef<HTMLCanvasElement>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeStreamIdRef = useRef<string | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
   const cachedCropRef = useRef<{ key: string; base64: string; name: string } | null>(null);
+  const cachedBakedRef = useRef<{ key: string; base64: string; name: string } | null>(null);
+  const previewKeyRef = useRef<string | null>(null);
+  const draftAnnotationRef = useRef<ShotAnnotation | null>(null);
+  draftAnnotationRef.current = draftAnnotation;
 
   const ime = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
@@ -185,9 +210,15 @@ export function ScreenshotOverlay() {
     stopVoiceRef.current();
     activeSessionIdRef.current = null;
     cachedCropRef.current = null;
+    cachedBakedRef.current = null;
+    previewKeyRef.current = null;
     setSession(null);
     setSelection(null);
     setDrag(null);
+    setActiveTool("none");
+    setAnnotations([]);
+    setDraftAnnotation(null);
+    setPreviewImage(null);
     setText("");
     setQuickPeek(null);
     setStatusMsg(null);
@@ -242,12 +273,18 @@ export function ScreenshotOverlay() {
     stopVoiceRef.current();
     activeSessionIdRef.current = meta.id;
     cachedCropRef.current = null;
+    cachedBakedRef.current = null;
+    previewKeyRef.current = null;
     setSession(meta);
     if (meta.width > 0 && meta.height > 0) {
       setViewport({ w: meta.width, h: meta.height });
     }
     setSelection(null);
     setDrag(null);
+    setActiveTool("none");
+    setAnnotations([]);
+    setDraftAnnotation(null);
+    setPreviewImage(null);
     setText("");
     setQuickPeek(null);
     setStatusMsg(null);
@@ -346,7 +383,7 @@ export function ScreenshotOverlay() {
     return () => observer.disconnect();
   }, [selection !== null, quickPeek !== null]);
 
-  const cropSelectionPng = useCallback(async (copyToClipboard = false): Promise<{ base64: string; name: string } | null> => {
+  const cropRawSelectionPng = useCallback(async (copyToClipboard = false): Promise<{ base64: string; name: string } | null> => {
     if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) {
       return null;
     }
@@ -379,17 +416,116 @@ export function ScreenshotOverlay() {
     }
   }, [selection, session]);
 
+  const getFinalSelectionPng = useCallback(async (copyToClipboard = false): Promise<{ base64: string; name: string } | null> => {
+    if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) {
+      return null;
+    }
+    if (annotations.length === 0) {
+      return cropRawSelectionPng(copyToClipboard);
+    }
+    const raw = await cropRawSelectionPng(false);
+    if (!raw) return null;
+
+    const selKey = `${session.id}:${selection.x.toFixed(1)},${selection.y.toFixed(1)},${selection.w.toFixed(1)},${selection.h.toFixed(1)}`;
+    const bakedKey = `${selKey}#${annotationsSignature(annotations)}`;
+    let bakedBase64: string;
+    if (cachedBakedRef.current?.key === bakedKey) {
+      bakedBase64 = cachedBakedRef.current.base64;
+    } else {
+      bakedBase64 = await bakeAnnotatedScreenshotPng(raw.base64, annotations);
+      cachedBakedRef.current = { key: bakedKey, base64: bakedBase64, name: raw.name };
+    }
+    if (copyToClipboard) {
+      await invoke("copy_image_base64", { base64: bakedBase64 });
+    }
+    return { base64: bakedBase64, name: raw.name };
+  }, [annotations, cropRawSelectionPng, selection, session]);
+
+  const selectionKey = useMemo(() => {
+    if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) {
+      return null;
+    }
+    return `${session.id}:${selection.x.toFixed(1)},${selection.y.toFixed(1)},${selection.w.toFixed(1)},${selection.h.toFixed(1)}`;
+  }, [selection, session]);
+
+  const hasMosaicPreviewNeeded = useMemo(() => {
+    return (
+      activeTool === "mosaic"
+      || draftAnnotation?.kind === "mosaic"
+      || annotations.some((a) => a.kind === "mosaic")
+    );
+  }, [activeTool, annotations, draftAnnotation]);
+
+  // Lazily decode the cropped selection PNG so live privacy mosaic renders true pixelated pixels.
+  useEffect(() => {
+    if (!selectionKey || !hasMosaicPreviewNeeded) return;
+    if (drag && drag.kind !== "annotate") return;
+    if (previewKeyRef.current === selectionKey && previewImage) return;
+
+    let cancelled = false;
+    previewKeyRef.current = selectionKey;
+    void cropRawSelectionPng(false)
+      .then((raw) => (raw ? loadPngBase64Image(raw.base64) : null))
+      .then((img) => {
+        if (!cancelled && previewKeyRef.current === selectionKey) {
+          setPreviewImage(img);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && previewKeyRef.current === selectionKey) {
+          previewKeyRef.current = null;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cropRawSelectionPng, drag, hasMosaicPreviewNeeded, previewImage, selectionKey]);
+
+  // Repaint the transparent live mosaic overlay canvas whenever mosaic blocks change.
+  useEffect(() => {
+    const canvas = mosaicCanvasRef.current;
+    if (!canvas || !selection) return;
+    const allMosaics = [
+      ...annotations,
+      ...(draftAnnotation ? [draftAnnotation] : []),
+    ].filter((ann): ann is Extract<ShotAnnotation, { kind: "mosaic" }> => ann.kind === "mosaic");
+
+    if (allMosaics.length === 0 || !previewImage) {
+      const ctx = canvas.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    renderMosaicPreviewCanvas(canvas, previewImage, allMosaics, selection.w, selection.h);
+  }, [annotations, draftAnnotation, previewImage, selection]);
+
+  const undoAnnotation = useCallback(() => {
+    setAnnotations((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
+  }, []);
+
+  const toggleAnnotationTool = useCallback((tool: Exclude<AnnotationTool, "none">) => {
+    setStatusMsg(null);
+    setActiveTool((prev) => (prev === tool ? "none" : tool));
+    if (document.activeElement === inputRef.current) {
+      inputRef.current?.blur();
+    }
+  }, []);
+
   const copySelectionAndClose = useCallback(async () => {
     if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
     setBusy(true);
     try {
-      await invoke("screenshot_overlay_copy_region", {
-        sessionId: session.id,
-        x: selection.x,
-        y: selection.y,
-        width: selection.w,
-        height: selection.h,
-      });
+      if (annotations.length === 0) {
+        await invoke("screenshot_overlay_copy_region", {
+          sessionId: session.id,
+          x: selection.x,
+          y: selection.y,
+          width: selection.w,
+          height: selection.h,
+        });
+      } else {
+        const baked = await getFinalSelectionPng(true);
+        if (!baked) throw new Error("复制标注截图失败。");
+      }
       dismissOverlay(true);
     } catch (failure) {
       setBusy(false);
@@ -398,23 +534,84 @@ export function ScreenshotOverlay() {
         text: typeof failure === "string" ? failure : "复制截图失败。",
       });
     }
-  }, [busy, dismissOverlay, selection, session]);
+  }, [annotations.length, busy, dismissOverlay, getFinalSelectionPng, selection, session]);
 
   const copySelectionSilently = useCallback(async () => {
     if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return false;
     try {
-      await invoke("screenshot_overlay_copy_region", {
-        sessionId: session.id,
-        x: selection.x,
-        y: selection.y,
-        width: selection.w,
-        height: selection.h,
-      });
+      if (annotations.length === 0) {
+        await invoke("screenshot_overlay_copy_region", {
+          sessionId: session.id,
+          x: selection.x,
+          y: selection.y,
+          width: selection.w,
+          height: selection.h,
+        });
+      } else {
+        const baked = await getFinalSelectionPng(true);
+        if (!baked) return false;
+      }
       return true;
     } catch {
       return false;
     }
-  }, [selection, session]);
+  }, [annotations.length, getFinalSelectionPng, selection, session]);
+
+  const pinSelectionToScreen = useCallback(async () => {
+    if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
+    setBusy(true);
+    try {
+      const shot = await getFinalSelectionPng(false);
+      if (!shot) {
+        setBusy(false);
+        return;
+      }
+      await invoke("open_pinned_screenshot", {
+        launch: {
+          imageBase64: shot.base64,
+          width: Math.round(selection.w),
+          height: Math.round(selection.h),
+          x: Math.round(selection.x),
+          y: Math.round(selection.y),
+          name: shot.name,
+        },
+      });
+      dismissOverlay(true);
+    } catch (failure) {
+      setBusy(false);
+      setStatusMsg({
+        tone: "error",
+        text: typeof failure === "string" ? failure : "创建屏幕贴图失败。",
+      });
+    }
+  }, [busy, dismissOverlay, getFinalSelectionPng, selection, session]);
+
+  const saveSelectionPng = useCallback(async () => {
+    if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
+    setBusy(true);
+    try {
+      const shot = await getFinalSelectionPng(false);
+      if (!shot) {
+        setBusy(false);
+        return;
+      }
+      const saved = await invoke<boolean>("tool_save_file", {
+        suggestedName: shot.name,
+        base64: shot.base64,
+      });
+      setBusy(false);
+      if (saved) {
+        setStatusMsg({ tone: "ok", text: "已保存 PNG" });
+        window.setTimeout(() => dismissOverlay(true), 450);
+      }
+    } catch (failure) {
+      setBusy(false);
+      setStatusMsg({
+        tone: "error",
+        text: typeof failure === "string" ? failure : "保存截图失败。",
+      });
+    }
+  }, [busy, dismissOverlay, getFinalSelectionPng, selection, session]);
 
   const runQuickPeek = useCallback(async (opts: {
     title: string;
@@ -422,7 +619,7 @@ export function ScreenshotOverlay() {
     prompt: string;
     isFollowUp?: boolean;
   }) => {
-    const cropped = await cropSelectionPng(true);
+    const cropped = await getFinalSelectionPng(true);
     if (!cropped) return;
     abortQuickPeekStream();
 
@@ -492,10 +689,10 @@ export function ScreenshotOverlay() {
           }
         : prev));
     }
-  }, [abortQuickPeekStream, cropSelectionPng, quickPeek]);
+  }, [abortQuickPeekStream, getFinalSelectionPng, quickPeek]);
 
   const handoffToDesk = useCallback(async () => {
-    const cropped = await cropSelectionPng(false);
+    const cropped = await getFinalSelectionPng(false);
     if (!cropped) return;
     abortQuickPeekStream();
     const typed = text.trim();
@@ -529,10 +726,10 @@ export function ScreenshotOverlay() {
         text: typeof failure === "string" ? failure : "打开指挥台失败。",
       });
     }
-  }, [abortQuickPeekStream, cropSelectionPng, dismissOverlay, quickPeek, text]);
+  }, [abortQuickPeekStream, getFinalSelectionPng, dismissOverlay, quickPeek, text]);
 
   const dispatchShotAsTask = useCallback(async () => {
-    const cropped = await cropSelectionPng(false);
+    const cropped = await getFinalSelectionPng(false);
     if (!cropped || busy) return;
     abortQuickPeekStream();
     setBusy(true);
@@ -571,7 +768,7 @@ export function ScreenshotOverlay() {
         text: typeof failure === "string" ? failure : "派发后台任务失败。",
       });
     }
-  }, [abortQuickPeekStream, busy, cropSelectionPng, dismissOverlay, quickPeek, text]);
+  }, [abortQuickPeekStream, busy, getFinalSelectionPng, dismissOverlay, quickPeek, text]);
 
   const triggerChip = useCallback(async (chip: QuickChip) => {
     if (busy) return;
@@ -582,7 +779,7 @@ export function ScreenshotOverlay() {
     });
   }, [busy, runQuickPeek, text]);
 
-  // Global mouse move/up while dragging, moving, or resizing selection.
+  // Global mouse move/up while dragging, moving, resizing selection, or drawing annotations.
   useEffect(() => {
     if (!drag) return;
     const onMove = (event: MouseEvent) => {
@@ -600,9 +797,43 @@ export function ScreenshotOverlay() {
         const dx = event.clientX - drag.startX;
         const dy = event.clientY - drag.startY;
         setSelection(resizeRect(drag.origin, drag.dir, dx, dy, vw, vh));
+      } else if (drag.kind === "annotate" && selection && selection.w > 0 && selection.h > 0) {
+        const endX = clampUnit((event.clientX - selection.x) / selection.w);
+        const endY = clampUnit((event.clientY - selection.y) / selection.h);
+        if (drag.tool === "arrow") {
+          setDraftAnnotation({
+            id: "draft",
+            kind: "arrow",
+            x1: drag.startX,
+            y1: drag.startY,
+            x2: endX,
+            y2: endY,
+            color: drag.color,
+          });
+        } else {
+          const box = normalizeUnitBox(drag.startX, drag.startY, endX, endY);
+          if (drag.tool === "rect") {
+            setDraftAnnotation({ id: "draft", kind: "rect", ...box, color: drag.color });
+          } else {
+            setDraftAnnotation({ id: "draft", kind: "mosaic", ...box });
+          }
+        }
       }
     };
     const onUp = () => {
+      if (drag.kind === "annotate") {
+        const currentDraft = draftAnnotationRef.current;
+        setDraftAnnotation(null);
+        setDrag(null);
+        if (currentDraft && selection && isMeaningfulAnnotation(currentDraft, selection.w, selection.h)) {
+          setAnnotations((prev) => [...prev, { ...currentDraft, id: crypto.randomUUID() }]);
+        }
+        return;
+      }
+      if (drag.kind === "move" || drag.kind === "resize") {
+        previewKeyRef.current = null;
+        setPreviewImage(null);
+      }
       setDrag(null);
       setSelection((prev) => {
         if (!prev || prev.w < MIN_SELECTION || prev.h < MIN_SELECTION) {
@@ -620,13 +851,14 @@ export function ScreenshotOverlay() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [drag]);
+  }, [drag, selection]);
 
-  // Keyboard shortcuts (Feishu muscle memory + Keyline AI shortcuts).
+  // Keyboard shortcuts (Feishu muscle memory + annotation/pin + Keyline AI shortcuts).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || ime.isComposing(event)) return;
       const mod = mac ? event.metaKey : event.ctrlKey;
+      const inputFocused = document.activeElement === inputRef.current;
 
       if (event.key === "Escape") {
         event.preventDefault();
@@ -636,14 +868,36 @@ export function ScreenshotOverlay() {
           requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
           return;
         }
+        if (activeTool !== "none") {
+          setActiveTool("none");
+          return;
+        }
         dismissOverlay(true);
         return;
       }
 
-      if (mod && event.key.toLowerCase() === "a") {
-        const inputFocused = document.activeElement === inputRef.current;
+      if (mod && !event.shiftKey && event.key.toLowerCase() === "z" && annotations.length > 0) {
         if (!inputFocused || !textRef.current) {
           event.preventDefault();
+          undoAnnotation();
+          return;
+        }
+      }
+
+      if (mod && event.key.toLowerCase() === "s" && selection) {
+        event.preventDefault();
+        void saveSelectionPng();
+        return;
+      }
+
+      if (mod && event.key.toLowerCase() === "a") {
+        if (!inputFocused || !textRef.current) {
+          event.preventDefault();
+          setAnnotations([]);
+          setDraftAnnotation(null);
+          setActiveTool("none");
+          previewKeyRef.current = null;
+          setPreviewImage(null);
           setSelection({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
           requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
         }
@@ -682,7 +936,31 @@ export function ScreenshotOverlay() {
         }
       }
 
-      if (event.key === "Enter" && selection && !quickPeek && document.activeElement !== inputRef.current) {
+      if (!mod && !event.altKey && !event.shiftKey && !inputFocused && selection && !quickPeek) {
+        const lower = event.key.toLowerCase();
+        if (lower === "r") {
+          event.preventDefault();
+          toggleAnnotationTool("rect");
+          return;
+        }
+        if (lower === "a") {
+          event.preventDefault();
+          toggleAnnotationTool("arrow");
+          return;
+        }
+        if (lower === "m") {
+          event.preventDefault();
+          toggleAnnotationTool("mosaic");
+          return;
+        }
+        if (lower === "p") {
+          event.preventDefault();
+          void pinSelectionToScreen();
+          return;
+        }
+      }
+
+      if (event.key === "Enter" && selection && !quickPeek && !inputFocused) {
         event.preventDefault();
         void copySelectionAndClose();
       }
@@ -691,23 +969,34 @@ export function ScreenshotOverlay() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     abortQuickPeekStream,
+    activeTool,
+    annotations.length,
     copySelectionAndClose,
     dismissOverlay,
     handoffToDesk,
     ime,
     mac,
+    pinSelectionToScreen,
     quickPeek,
+    saveSelectionPng,
     selection,
+    shotChips,
+    toggleAnnotationTool,
     triggerChip,
+    undoAnnotation,
   ]);
 
   const handleStageMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     if (barRef.current && barRef.current.contains(event.target as Node)) return;
-    // When Quick Peek is open, don't accidentally wipe the user's reading session on dim-area click.
-    if (quickPeek) return;
+    // When Quick Peek is open or user is actively annotating, avoid wiping selection on dim-area click.
+    if (quickPeek || activeTool !== "none") return;
     event.preventDefault();
     setStatusMsg(null);
+    setAnnotations([]);
+    setDraftAnnotation(null);
+    previewKeyRef.current = null;
+    setPreviewImage(null);
     const startX = event.clientX;
     const startY = event.clientY;
     setSelection({ x: startX, y: startY, w: 0, h: 0 });
@@ -718,6 +1007,18 @@ export function ScreenshotOverlay() {
     if (event.button !== 0 || !selection) return;
     event.stopPropagation();
     event.preventDefault();
+    if (activeTool !== "none" && selection.w > 0 && selection.h > 0) {
+      const startX = clampUnit((event.clientX - selection.x) / selection.w);
+      const startY = clampUnit((event.clientY - selection.y) / selection.h);
+      setDrag({
+        kind: "annotate",
+        tool: activeTool,
+        startX,
+        startY,
+        color: annotationColor,
+      });
+      return;
+    }
     setDrag({
       kind: "move",
       startX: event.clientX,
@@ -788,7 +1089,8 @@ export function ScreenshotOverlay() {
     const vh = viewport.h;
     const gap = 10;
     const margin = 12;
-    const targetW = quickPeek ? 600 : 548;
+    const needsExtraWidth = activeTool === "rect" || activeTool === "arrow" || annotations.length > 0;
+    const targetW = quickPeek ? 616 : needsExtraWidth ? 632 : 596;
     const width = Math.min(targetW, Math.max(320, vw - margin * 2));
     const left = clamp(selection.x + (selection.w - width) / 2, margin, Math.max(margin, vw - width - margin));
 
@@ -814,7 +1116,18 @@ export function ScreenshotOverlay() {
 
     const peekMaxHeight = clamp(Math.floor(availableForPeek - 108), 140, 380);
     return { left: Math.round(left), top: Math.round(clamp(top, margin, Math.max(margin, vh - margin - effectiveH))), width: Math.round(width), peekMaxHeight };
-  }, [barHeight, quickPeek, selection, viewport.h, viewport.w]);
+  }, [activeTool, annotations.length, barHeight, quickPeek, selection, viewport.h, viewport.w]);
+
+  const visibleAnnotations = useMemo(() => {
+    return draftAnnotation ? [...annotations, draftAnnotation] : annotations;
+  }, [annotations, draftAnnotation]);
+
+  const activeToolHint = useMemo(() => {
+    if (activeTool === "rect") return "框选重点 · 拖拽绘制 · Esc 退出";
+    if (activeTool === "arrow") return "箭头标注 · 拖拽绘制 · Esc 退出";
+    if (activeTool === "mosaic") return "马赛克打码 · 抹除隐私后再复制或问伙伴 · Esc 退出";
+    return null;
+  }, [activeTool]);
 
   const sizeBadgePos = useMemo(() => {
     if (!selection) return { left: 0, top: 0 };
@@ -850,6 +1163,7 @@ export function ScreenshotOverlay() {
           <div
             className="shot-selection"
             data-dragging={drag?.kind === "create" || undefined}
+            data-annotating={activeTool !== "none" ? activeTool : undefined}
             style={{
               left: `${selection.x}px`,
               top: `${selection.y}px`,
@@ -859,9 +1173,83 @@ export function ScreenshotOverlay() {
             onMouseDown={handleSelectionMouseDown}
             onDoubleClick={(event) => {
               event.stopPropagation();
-              if (hasValidSelection) void copySelectionAndClose();
+              if (hasValidSelection && activeTool === "none") void copySelectionAndClose();
             }}
           >
+            <canvas
+              ref={mosaicCanvasRef}
+              className="shot-mosaic-canvas"
+              aria-hidden="true"
+            />
+
+            {visibleAnnotations.length > 0 && selection.w > 0 && selection.h > 0 && (
+              <svg
+                className="shot-annotation-svg"
+                viewBox={`0 0 ${selection.w} ${selection.h}`}
+                width={selection.w}
+                height={selection.h}
+                aria-hidden="true"
+              >
+                {visibleAnnotations.map((ann) => {
+                  if (ann.kind === "mosaic") {
+                    if (previewImage) return null;
+                    return (
+                      <rect
+                        key={ann.id}
+                        x={ann.x * selection.w}
+                        y={ann.y * selection.h}
+                        width={ann.w * selection.w}
+                        height={ann.h * selection.h}
+                        rx={2}
+                        fill="rgba(24, 24, 27, 0.55)"
+                        stroke="rgba(255, 255, 255, 0.5)"
+                        strokeWidth={1}
+                        strokeDasharray="4 3"
+                      />
+                    );
+                  }
+                  if (ann.kind === "rect") {
+                    return (
+                      <rect
+                        key={ann.id}
+                        x={ann.x * selection.w}
+                        y={ann.y * selection.h}
+                        width={ann.w * selection.w}
+                        height={ann.h * selection.h}
+                        rx={4}
+                        fill="none"
+                        stroke={ann.color}
+                        strokeWidth={2.5}
+                        className="shot-annotation-shape"
+                      />
+                    );
+                  }
+                  const x1 = ann.x1 * selection.w;
+                  const y1 = ann.y1 * selection.h;
+                  const x2 = ann.x2 * selection.w;
+                  const y2 = ann.y2 * selection.h;
+                  const geom = computeArrowGeometry(x1, y1, x2, y2, 13, 10);
+                  return (
+                    <g key={ann.id} className="shot-annotation-shape">
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={geom.shaftEndX}
+                        y2={geom.shaftEndY}
+                        stroke={ann.color}
+                        strokeWidth={2.8}
+                        strokeLinecap="round"
+                      />
+                      <polygon
+                        points={`${geom.tipX},${geom.tipY} ${geom.leftX},${geom.leftY} ${geom.rightX},${geom.rightY}`}
+                        fill={ann.color}
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+            )}
+
             {hasValidSelection && drag?.kind !== "create" && HANDLES.map((dir) => (
               <div
                 key={dir}
@@ -878,7 +1266,8 @@ export function ScreenshotOverlay() {
               style={{ left: `${sizeBadgePos.left}px`, top: `${sizeBadgePos.top}px` }}
               aria-hidden="true"
             >
-              {Math.round(selection.w)} × {Math.round(selection.h)}
+              <span>{Math.round(selection.w)} × {Math.round(selection.h)}</span>
+              {activeToolHint && <span className="shot-mode-hint">{activeToolHint}</span>}
             </div>
           )}
         </>
@@ -981,6 +1370,140 @@ export function ScreenshotOverlay() {
                     {statusMsg.text}
                   </span>
                 )}
+
+                <div className="shot-tool-group" role="group" aria-label="轻批注与隐私打码">
+                  <Tooltip content="框选重点 (R)" placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      data-active={activeTool === "rect" || undefined}
+                      aria-label="框选重点"
+                      aria-pressed={activeTool === "rect"}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => toggleAnnotationTool("rect")}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="4" y="5" width="16" height="14" rx="2.5" />
+                      </svg>
+                    </button>
+                  )} />
+
+                  <Tooltip content="箭头标注 (A)" placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      data-active={activeTool === "arrow" || undefined}
+                      aria-label="箭头标注"
+                      aria-pressed={activeTool === "arrow"}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => toggleAnnotationTool("arrow")}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M5 19 19 5" />
+                        <path d="M11 5h8v8" />
+                      </svg>
+                    </button>
+                  )} />
+
+                  <Tooltip content="马赛克打码 (M) · 复制与发给伙伴前彻底抹除原图" placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      data-active={activeTool === "mosaic" || undefined}
+                      aria-label="马赛克打码"
+                      aria-pressed={activeTool === "mosaic"}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => toggleAnnotationTool("mosaic")}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3.5" y="3.5" width="5.5" height="5.5" rx="1" fill="currentColor" stroke="none" />
+                        <rect x="9.25" y="9.25" width="5.5" height="5.5" rx="1" fill="currentColor" stroke="none" />
+                        <rect x="15" y="3.5" width="5.5" height="5.5" rx="1" fill="currentColor" fillOpacity="0.45" stroke="none" />
+                        <rect x="3.5" y="15" width="5.5" height="5.5" rx="1" fill="currentColor" fillOpacity="0.45" stroke="none" />
+                        <rect x="15" y="15" width="5.5" height="5.5" rx="1" fill="currentColor" stroke="none" />
+                      </svg>
+                    </button>
+                  )} />
+
+                  {(activeTool === "rect" || activeTool === "arrow") && (
+                    <div className="shot-color-dots" role="radiogroup" aria-label="标注颜色">
+                      {ANNOTATION_COLORS.map((swatch) => (
+                        <button
+                          key={swatch.id}
+                          type="button"
+                          className="shot-color-dot"
+                          data-selected={annotationColor === swatch.value || undefined}
+                          title={swatch.label}
+                          aria-label={swatch.label}
+                          aria-checked={annotationColor === swatch.value}
+                          role="radio"
+                          style={{ background: swatch.value }}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => setAnnotationColor(swatch.value)}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {annotations.length > 0 && (
+                    <Tooltip content={`撤销上一步标注 (${mac ? "⌘Z" : "Ctrl+Z"})`} placement="up" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="shot-icon-btn"
+                        aria-label="撤销标注"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={undoAnnotation}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M9 14 4 9l5-5" />
+                          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+                        </svg>
+                      </button>
+                    )} />
+                  )}
+                </div>
+
+                <span className="shot-sep" aria-hidden="true" />
+
+                <Tooltip content="钉在屏幕置顶参考 (P)" placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="shot-icon-btn"
+                    disabled={busy}
+                    aria-label="钉在屏幕"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => { void pinSelectionToScreen(); }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 17v5" />
+                      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z" />
+                    </svg>
+                  </button>
+                )} />
+
+                <Tooltip content={`保存为 PNG (${mac ? "⌘S" : "Ctrl+S"})`} placement="up" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="shot-icon-btn"
+                    disabled={busy}
+                    aria-label="保存 PNG"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => { void saveSelectionPng(); }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" x2="12" y1="15" y2="3" />
+                    </svg>
+                  </button>
+                )} />
+
                 <span className="shot-sep" aria-hidden="true" />
                 <Tooltip content="取消截屏 (Esc)" placement="up" renderAnchor={(props) => (
                   <button
@@ -1104,6 +1627,16 @@ export function ScreenshotOverlay() {
                   }}
                 >
                   {quickPeek.copiedImage ? "已复制截图" : "复制截图"}
+                </button>
+
+                <button
+                  type="button"
+                  className="shot-footer-btn"
+                  disabled={busy}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { void pinSelectionToScreen(); }}
+                >
+                  钉在屏幕
                 </button>
 
                 <button

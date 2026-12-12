@@ -9,6 +9,7 @@ use tauri::{
 use crate::platform;
 
 const PREFIX: &str = "pinned-tool-";
+const SHOT_PREFIX: &str = "pinned-shot-";
 const MAX_LAUNCH_BYTES: usize = 24 * 1024 * 1024;
 const INVALID_LAUNCH: &str = "工具窗口的启动参数无效。";
 
@@ -25,8 +26,36 @@ struct PinnedTool {
     always_on_top: bool,
 }
 
+pub(crate) fn is_pinned_shot_label(label: &str) -> bool {
+    label.starts_with(SHOT_PREFIX)
+}
+
 pub(crate) fn is_pinned_label(label: &str) -> bool {
-    label.starts_with(PREFIX)
+    label.starts_with(PREFIX) || label.starts_with(SHOT_PREFIX)
+}
+
+fn compute_pinned_shot_size(raw_w: Option<f64>, raw_h: Option<f64>) -> (f64, f64) {
+    let mut w = raw_w
+        .filter(|v| v.is_finite() && *v > 1.0)
+        .unwrap_or(360.0);
+    let mut h = raw_h
+        .filter(|v| v.is_finite() && *v > 1.0)
+        .unwrap_or(240.0);
+    const MIN_W: f64 = 120.0;
+    const MIN_H: f64 = 80.0;
+    const MAX_W: f64 = 1280.0;
+    const MAX_H: f64 = 860.0;
+
+    let scale_down = (MAX_W / w).min(MAX_H / h).min(1.0);
+    w *= scale_down;
+    h *= scale_down;
+
+    if w < MIN_W || h < MIN_H {
+        let scale_up = (MIN_W / w).max(MIN_H / h);
+        w = (w * scale_up).min(MAX_W);
+        h = (h * scale_up).min(MAX_H);
+    }
+    (w.round().max(MIN_W), h.round().max(MIN_H))
 }
 
 #[cfg(target_os = "macos")]
@@ -271,6 +300,123 @@ pub(super) async fn open_pinned_tool(
     Ok(())
 }
 
+#[tauri::command]
+pub(super) async fn open_pinned_screenshot(
+    window: WebviewWindow,
+    launch: Value,
+) -> Result<(), String> {
+    if !matches!(
+        window.label(),
+        super::SCREENSHOT_WINDOW_LABEL
+            | "launcher"
+            | "context"
+            | "settings"
+            | super::AGENT_WORKSPACE_WINDOW_LABEL
+            | super::DESKTOP_PET_WINDOW_LABEL
+    ) && !is_pinned_label(window.label())
+    {
+        return Err("当前窗口无法创建屏幕贴图。".into());
+    }
+    if serde_json::to_vec(&launch)
+        .map_err(friendly)?
+        .len()
+        > MAX_LAUNCH_BYTES
+    {
+        return Err("贴图数据过大，无法置顶显示。".into());
+    }
+    let has_image = launch
+        .get("imageBase64")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_image {
+        return Err("缺少有效的截图图像数据。".into());
+    }
+
+    let (width, height) = compute_pinned_shot_size(
+        launch.get("width").and_then(Value::as_f64),
+        launch.get("height").and_then(Value::as_f64),
+    );
+
+    // Compute exact logical screen coordinates when pinned directly from the screenshot overlay.
+    let explicit_pos = match (
+        launch.get("x").and_then(Value::as_f64),
+        launch.get("y").and_then(Value::as_f64),
+    ) {
+        (Some(rel_x), Some(rel_y)) if rel_x.is_finite() && rel_y.is_finite() => {
+            if window.label() == super::SCREENSHOT_WINDOW_LABEL {
+                let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                if let Ok(origin) = window.outer_position() {
+                    let logical_origin_x = origin.x as f64 / scale;
+                    let logical_origin_y = origin.y as f64 / scale;
+                    Some((logical_origin_x + rel_x, logical_origin_y + rel_y))
+                } else {
+                    Some((rel_x, rel_y))
+                }
+            } else {
+                Some((rel_x, rel_y))
+            }
+        }
+        _ => None,
+    };
+
+    let app = window.app_handle();
+    let label = format!("{SHOT_PREFIX}{}", uuid::Uuid::new_v4());
+    let (boot, receive) = channel(1);
+    app.state::<PinnedTools>()
+        .0
+        .lock()
+        .map_err(friendly)?
+        .insert(
+            label.clone(),
+            PinnedTool {
+                tool_id: "keyline.pinned-screenshot".into(),
+                boot: Some(receive),
+                always_on_top: true,
+            },
+        );
+
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
+        .title("屏幕贴图")
+        .inner_size(width, height)
+        .min_inner_size(80.0, 60.0)
+        .visible(false)
+        .focused(false)
+        .decorations(false)
+        .transparent(true)
+        .resizable(true)
+        .accept_first_mouse(cfg!(target_os = "macos"))
+        .disable_drag_drop_handler();
+    builder = if let Some((px, py)) = explicit_pos {
+        builder.position(px, py)
+    } else {
+        builder.center()
+    };
+
+    let pinned = match builder.build() {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            destroy(app, &label);
+            return Err(friendly(error));
+        }
+    };
+    if let Err(error) = show_window(&pinned).await {
+        destroy(app, &label);
+        let _ = pinned.destroy();
+        return Err(error);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pinned.set_always_on_top(true);
+    }
+
+    if boot.send(launch).await.is_err() {
+        destroy(app, &label);
+        let _ = pinned.destroy();
+        return Err("无法加载屏幕贴图窗口。".into());
+    }
+    Ok(())
+}
+
 async fn show_window(window: &WebviewWindow) -> Result<(), String> {
     let (send, mut ready) = channel(1);
     let pinned = window.clone();
@@ -332,6 +478,40 @@ pub(super) async fn take_pinned_tool(window: WebviewWindow) -> Result<Value, Str
 }
 
 #[tauri::command]
+pub(super) fn resize_pinned_screenshot(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if !is_pinned_shot_label(window.label()) {
+        return Err("仅屏幕贴图窗口支持缩放。".into());
+    }
+    if !width.is_finite() || !height.is_finite() {
+        return Err("无效的缩放尺寸。".into());
+    }
+    let next_w = width.clamp(80.0, 1600.0).round();
+    let next_h = height.clamp(60.0, 1100.0).round();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let scale = target.scale_factor().unwrap_or(1.0).max(0.5);
+            let prev_pos = target.outer_position().ok();
+            let prev_size = target.outer_size().ok();
+            let _ = target.set_size(tauri::LogicalSize::new(next_w, next_h));
+            if let (Some(pos), Some(size)) = (prev_pos, prev_size) {
+                let old_w = size.width as f64 / scale;
+                let old_h = size.height as f64 / scale;
+                let cx = pos.x as f64 / scale + old_w / 2.0;
+                let cy = pos.y as f64 / scale + old_h / 2.0;
+                let nx = (cx - next_w / 2.0).round();
+                let ny = (cy - next_h / 2.0).round();
+                let _ = target.set_position(tauri::LogicalPosition::new(nx, ny));
+            }
+        })
+        .map_err(friendly)
+}
+
+#[tauri::command]
 pub(super) fn close_pinned_tool(window: WebviewWindow) -> Result<(), String> {
     let exists = window
         .app_handle()
@@ -357,5 +537,28 @@ pub(super) fn destroy(app: &AppHandle, label: &str) {
         let _ = _entry.tool_id;
         #[cfg(target_os = "macos")]
         sync_window_levels(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_pinned_tool_and_shot_labels() {
+        assert!(is_pinned_label("pinned-tool-123"));
+        assert!(!is_pinned_shot_label("pinned-tool-123"));
+        assert!(is_pinned_label("pinned-shot-456"));
+        assert!(is_pinned_shot_label("pinned-shot-456"));
+        assert!(!is_pinned_label("launcher"));
+    }
+
+    #[test]
+    fn clamps_pinned_screenshot_size_while_preserving_aspect_ratio() {
+        assert_eq!(compute_pinned_shot_size(Some(400.0), Some(300.0)), (400.0, 300.0));
+        // Oversized 2560x1280 scales down proportionally to fit 1280x860
+        assert_eq!(compute_pinned_shot_size(Some(2560.0), Some(1280.0)), (1280.0, 640.0));
+        // Tiny 40x20 scales up while preserving 2:1 aspect
+        assert_eq!(compute_pinned_shot_size(Some(40.0), Some(20.0)), (160.0, 80.0));
     }
 }

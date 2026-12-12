@@ -3019,6 +3019,8 @@ pub fn run() {
             open_context_in_launcher,
             take_context_handoff,
             pinned::open_pinned_tool,
+            pinned::open_pinned_screenshot,
+            pinned::resize_pinned_screenshot,
             pinned::take_pinned_tool,
             pinned::close_pinned_tool,
             pinned::set_pinned_always_on_top,
