@@ -44,17 +44,7 @@ export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 
-type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "note" | "clipboard" | "browser" | "command";
-
-interface QuickNoteSummary {
-  id: string;
-  uid: string;
-  title: string;
-  text: string;
-  tags: string[];
-  updatedAt: number;
-  createdAt: number;
-}
+type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "clipboard" | "browser" | "command";
 
 interface QuickClipboardItem {
   id: string;
@@ -73,7 +63,6 @@ type PaletteItem =
   | { kind: "agent"; key: string; group: string; agent: MentionableAgent }
   | { kind: "file"; key: string; group: string; entry: WorkspaceFileEntry }
   | { kind: "doc"; key: string; group: string; doc: ComposerDocumentItem }
-  | { kind: "note"; key: string; group: string; note: QuickNoteSummary }
   | { kind: "clipboard"; key: string; group: string; clip: QuickClipboardItem }
   | { kind: "browser_tab"; key: string; group: string; tab: BrowserTabSnapshot };
 
@@ -283,7 +272,6 @@ export function AgentComposer({
   const [plusQuery, setPlusQuery] = useState("");
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
   const [searchingFiles, setSearchingFiles] = useState(false);
-  const [quickNotes, setQuickNotes] = useState<QuickNoteSummary[]>([]);
   const [quickClipboard, setQuickClipboard] = useState<QuickClipboardItem[]>([]);
   const [browserTabs, setBrowserTabs] = useState<BrowserTabSnapshot[]>([]);
   const [isComposing, setIsComposing] = useState(false);
@@ -442,7 +430,7 @@ export function AgentComposer({
     return () => window.removeEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
   }, [composer, onDraftChange]);
 
-  // Load recent Notes, Clipboard & Open Browser Tabs whenever `+` or `@` resource palette is open
+  // Load recent Clipboard & Open Browser Tabs whenever `+` or `@` resource palette is open
   const shouldLoadExtResources = paletteMode === "plus" || paletteMode === "@";
   useEffect(() => {
     if (!shouldLoadExtResources) return;
@@ -450,12 +438,10 @@ export function AgentComposer({
     const delay = activeQuery.length === 0 ? 0 : 120;
     const timer = window.setTimeout(() => {
       void Promise.all([
-        invoke<QuickNoteSummary[]>("quick_list_notes", { query: activeQuery || null, limit: 12 }).catch(() => []),
         invoke<QuickClipboardItem[]>("quick_list_clipboard", { query: activeQuery || null, limit: 12 }).catch(() => []),
         invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", { method: "browser_status", args: {} }).catch(() => null),
-      ]).then(([notes, clips, browserSnap]) => {
+      ]).then(([clips, browserSnap]) => {
         if (!active) return;
-        setQuickNotes(Array.isArray(notes) ? notes : []);
         setQuickClipboard(Array.isArray(clips) ? clips : []);
         const liveTabs = (browserSnap?.tabs ?? []).filter((t) => /^https?:\/\//i.test(t.url));
         setBrowserTabs(liveTabs);
@@ -606,17 +592,6 @@ export function AgentComposer({
       }
     }
 
-    if ((isAll || activeTab === "note") && quickNotes.length > 0) {
-      for (const note of quickNotes.slice(0, isAll ? 3 : 10)) {
-        out.push({
-          kind: "note",
-          key: `note:${note.uid}`,
-          group: "笔记",
-          note,
-        });
-      }
-    }
-
     if (!isClipPriorityQuery && (isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
       for (const clip of quickClipboard.slice(0, isAll ? 3 : 10)) {
         out.push({
@@ -702,7 +677,6 @@ export function AgentComposer({
     onSearchWorkspaceFiles,
     workspaceFiles,
     mentionDocuments,
-    quickNotes,
     quickClipboard,
     browserTabs,
     pending,
@@ -916,15 +890,6 @@ export function AgentComposer({
       return;
     }
 
-    if (item.kind === "note") {
-      const noteBlock = `【笔记：${item.note.title}】\n${item.note.text.slice(0, 4_000)}\n`;
-      const { nextText, nextCaret } = applyTextInsertion(noteBlock);
-      setCaret(nextCaret);
-      onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
-      focusCaret(nextCaret);
-      return;
-    }
-
     if (item.kind === "clipboard") {
       if (item.clip.kind === "text" && item.clip.text) {
         const { nextText, nextCaret } = applyTextInsertion(`${item.clip.text}\n`);
@@ -1109,7 +1074,6 @@ export function AgentComposer({
           { id: "file", label: "文件" },
           ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
           ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: "网页" }] : []),
-          ...(quickNotes.length > 0 ? [{ id: "note" as const, label: "笔记" }] : []),
           ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
           ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
           ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
@@ -1120,7 +1084,6 @@ export function AgentComposer({
             { id: "all", label: "全部" },
             ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
             ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
-            ...(quickNotes.length > 0 ? [{ id: "note" as const, label: "笔记" }] : []),
             ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
             ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: "网页" }] : []),
             ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
@@ -1490,23 +1453,6 @@ export function AgentComposer({
                             <span className="agent-cmd-tag">
                               {item.doc.kind === "plan" ? "计划" : "文档"}
                             </span>
-                          </>
-                        )}
-
-                        {item.kind === "note" && (
-                          <>
-                            <span className="agent-cmd-glyph" data-kind="doc" aria-hidden="true">
-                              <DocGlyph isPlan={false} />
-                            </span>
-                            <span className="agent-cmd-copy">
-                              <span className="agent-cmd-title-row">
-                                <span className="agent-cmd-name">{item.note.title}</span>
-                              </span>
-                              <span className="agent-cmd-sub">
-                                {item.note.text.replace(/\s+/g, " ").trim().slice(0, 72)}
-                              </span>
-                            </span>
-                            <span className="agent-cmd-tag">笔记</span>
                           </>
                         )}
 

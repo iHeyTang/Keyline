@@ -58,7 +58,6 @@ interface InlineRunState {
   customPrompt?: string;
   history: InlineRunHistoryTurn[];
   copied?: boolean;
-  savedNote?: boolean;
   notice?: string;
 }
 
@@ -1173,25 +1172,6 @@ export function ContextPanel() {
     }
   }
 
-  async function handleSaveInlineNote() {
-    if (!inlineRun?.output) return;
-    try {
-      const orig = snapshot?.selectedText?.trim();
-      const noteText = orig
-        ? `${inlineRun.output}\n\n---\n> 原文：${orig.slice(0, 600)}`
-        : inlineRun.output;
-      await invoke("quick_save_note", {
-        title: `${inlineRun.action.label} · ${(orig || inlineRun.output).slice(0, 36)}`,
-        text: noteText,
-        tags: ["Keyline", "闪派"],
-        image: null,
-      });
-      setInlineRun((prev) => (prev ? { ...prev, savedNote: true, notice: "已存入「笔记」" } : prev));
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
-  }
-
   async function handleReplaceSelection() {
     if (!inlineRun?.output) return;
     if (!caps.replaceSelection) {
@@ -1533,22 +1513,13 @@ export function ContextPanel() {
                 </button>
               )}
               {inlineRun.action.kind !== "background_task" && (
-                <>
-                  <button
-                    type="button"
-                    className={`context-inline-btn${!caps.replaceSelection && inlineRun.action.replaceable ? " is-primary" : ""}`}
-                    onClick={() => { void handleCopyInlineResult(); }}
-                  >
-                    {inlineRun.copied ? "已复制" : "复制"}
-                  </button>
-                  <button
-                    type="button"
-                    className="context-inline-btn"
-                    onClick={() => { void handleSaveInlineNote(); }}
-                  >
-                    {inlineRun.savedNote ? "已存笔记" : "存入笔记"}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className={`context-inline-btn${!caps.replaceSelection && inlineRun.action.replaceable ? " is-primary" : ""}`}
+                  onClick={() => { void handleCopyInlineResult(); }}
+                >
+                  {inlineRun.copied ? "已复制" : "复制"}
+                </button>
               )}
               {inlineRun.action.kind !== "background_task" ? (
                 <button

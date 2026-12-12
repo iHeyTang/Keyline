@@ -37,11 +37,10 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 ## 4. Action 与 Effects
 
 - **Action 写法**：`{ "name": "action_name", "context": { "key": "literal", "bound": { "path": "/field" } } }`
-- **全部 7 种 Effects**：
+- **全部 6 种 Effects**：
   - `{ type: "toast", text, tone?: "ok"|"info"|"warn"|"error" }`
   - `{ type: "copy_text", text }`
   - `{ type: "copy_image", base64 }`
   - `{ type: "save_file", filename, text?, base64? }`
   - `{ type: "open_tool", toolId, initialInput?, pinned? }`
   - `{ type: "open_url", url }`
-  - `{ type: "save_note", title?, text, tags? }`

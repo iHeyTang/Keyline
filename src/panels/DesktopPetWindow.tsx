@@ -833,36 +833,13 @@ export function DesktopPetWindow() {
   }, []);
 
   const handleDroppedFeedAction = useCallback(async (
-    kind: "smart" | "summarize" | "translate" | "save_note",
+    kind: "smart" | "summarize" | "translate",
     customInstruction?: string,
   ) => {
     if (!droppedFeed || submitting) return;
     setSubmitting(true);
     setDispatchError("");
     try {
-      if (kind === "save_note") {
-        const firstImg = droppedFeed.files.find((f) => f.isImage);
-        const filesBody = droppedFeed.files
-          .filter((f) => !f.isImage)
-          .map((f) => (f.textExcerpt ? `## ${f.name}\n\n${f.textExcerpt}` : `文件：${f.name}`))
-          .join("\n\n");
-        const combined = [customInstruction?.trim(), droppedFeed.text, filesBody].filter(Boolean).join("\n\n")
-          || (firstImg ? `桌宠投喂图片：${firstImg.name}` : "桌宠投喂内容");
-        await invoke("quick_save_note", {
-          title: (customInstruction?.trim() || droppedFeed.text || firstImg?.name || droppedFeed.files[0]?.name || "桌宠速记").slice(0, 48),
-          text: combined,
-          tags: ["Keyline", "桌宠"],
-          image: firstImg
-            ? { name: firstImg.name, mime: firstImg.mime, base64: firstImg.base64 }
-            : null,
-        });
-        setDroppedFeed(null);
-        setTaskInput("");
-        triggerCelebration(3000);
-        showTransientNotice("已存入「笔记」");
-        return;
-      }
-
       const attachments = droppedFeed.files.map((f) => ({
         name: f.name,
         mime: f.mime,
@@ -1657,14 +1634,6 @@ export function DesktopPetWindow() {
                     onClick={() => { void handleDroppedFeedAction("translate"); }}
                   >
                     翻译
-                  </button>
-                  <button
-                    type="button"
-                    className="dp-inline-btn"
-                    disabled={submitting}
-                    onClick={() => { void handleDroppedFeedAction("save_note", taskInput); }}
-                  >
-                    存笔记
                   </button>
                 </div>
               </div>

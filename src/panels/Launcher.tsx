@@ -131,7 +131,6 @@ interface QuickPeekState {
   output: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   copied?: boolean;
-  savedNote?: boolean;
 }
 
 const LAUNCHER_PEEK_TWEAK_CHIPS = ["更精简", "展开细节", "转成清单", "翻译成英文"] as const;
@@ -140,7 +139,7 @@ interface QuickChipSpec {
   id: string;
   label: string;
   actionId: string;
-  kind: "peek" | "save_note" | "tool_qr_decode";
+  kind: "peek" | "tool_qr_decode";
 }
 
 type DrawerKind = "partners" | "playbooks" | "local";
@@ -612,7 +611,7 @@ export function Launcher() {
         };
         if (payload.type === "delta" && typeof payload.text === "string") {
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false, savedNote: false }
+            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false }
             : prev));
           requestAnimationFrame(() => {
             const el = peekBodyRef.current;
@@ -958,13 +957,11 @@ export function Launcher() {
         { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
         { id: "translate-img", label: "翻译图文", actionId: "translate_image", kind: "peek" },
         { id: "explain-img", label: "解释界面", actionId: "explain_image", kind: "peek" },
-        { id: "save-note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
       ];
     }
     return [
       { id: "sum-file", label: "总结文件", actionId: "summarize_file", kind: "peek" },
       { id: "explain-file", label: "解释问题", actionId: "explain_error", kind: "peek" },
-      { id: "save-note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
     ];
   }, [attachments, enabledBuiltinIds, pendingPlaybookVars, quickPeek]);
 
@@ -1428,24 +1425,6 @@ export function Launcher() {
     }
   }, [abortQuickPeekStream, attachments, quickPeek]);
 
-  const saveContentToNote = useCallback(async (opts: { title?: string; text: string; image?: LauncherAttachment }) => {
-    try {
-      await invoke("quick_save_note", {
-        title: opts.title ?? null,
-        text: opts.text,
-        tags: ["Keyline"],
-        image: opts.image
-          ? { name: opts.image.name, mime: opts.image.mime, base64: opts.image.base64 }
-          : null,
-      });
-      setFeedback({ tone: "ok", text: "已存入「笔记」" });
-      return true;
-    } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "存入笔记失败。" });
-      return false;
-    }
-  }, []);
-
   const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
     if (busy || attachments.length === 0) return;
     if (chip.kind === "tool_qr_decode") {
@@ -1469,32 +1448,12 @@ export function Launcher() {
       }
       return;
     }
-    if (chip.kind === "save_note") {
-      const firstImg = attachments.find((a) => a.isImage);
-      const fileSummary = attachments
-        .filter((a) => !a.isImage)
-        .map((f) => (f.textExcerpt ? `## ${f.name}\n\n${f.textExcerpt}` : `文件：${f.name}`))
-        .join("\n\n");
-      const noteText = [text.trim(), fileSummary].filter(Boolean).join("\n\n")
-        || (firstImg ? `截图记录：${firstImg.name}` : "快捷记录");
-      const ok = await saveContentToNote({
-        title: text.trim().slice(0, 48) || firstImg?.name || attachments[0]?.name,
-        text: noteText,
-        image: firstImg,
-      });
-      if (ok) {
-        setText("");
-        setAttachments([]);
-        window.setTimeout(() => dismiss(), 700);
-      }
-      return;
-    }
     await runQuickPeek({
       title: chip.label,
       actionId: chip.actionId,
       prompt: text.trim(),
     });
-  }, [attachments, busy, dismiss, runQuickPeek, saveContentToNote, text]);
+  }, [attachments, busy, dismiss, runQuickPeek, text]);
 
   const dispatchPayload = useCallback(async (opts: {
     body: string;
@@ -2817,33 +2776,6 @@ export function Launcher() {
                           )}
                         </svg>
                         <span>{quickPeek.copied ? "已复制" : "复制"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="dispatch-peek-ghost-btn"
-                        data-done={quickPeek.savedNote || undefined}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          void saveContentToNote({
-                            title: quickPeek.prompt.slice(0, 48) || quickPeek.title,
-                            text: quickPeek.output,
-                            image: attachments.find((a) => a.isImage),
-                          }).then((ok) => {
-                            if (ok) setQuickPeek((prev) => (prev ? { ...prev, savedNote: true } : prev));
-                          });
-                        }}
-                      >
-                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          {quickPeek.savedNote ? (
-                            <path d="M3.5 8.5 6.5 11.5 12.5 5" />
-                          ) : (
-                            <>
-                              <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
-                              <path d="M5.5 8h5M5.5 10.7h3.5" />
-                            </>
-                          )}
-                        </svg>
-                        <span>{quickPeek.savedNote ? "已存笔记" : "存入笔记"}</span>
                       </button>
                       <button
                         type="button"

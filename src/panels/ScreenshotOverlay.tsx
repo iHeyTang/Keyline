@@ -64,7 +64,6 @@ interface QuickPeekState {
   output: string;
   copied?: boolean;
   copiedImage?: boolean;
-  savedNote?: boolean;
   history: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
@@ -72,7 +71,7 @@ interface QuickChip {
   id: string;
   label: string;
   actionId: string;
-  kind: "peek" | "save_note";
+  kind: "peek";
 }
 
 const SHOT_PEEK_TWEAK_CHIPS = ["更精简", "提取待办", "翻译成中文", "翻译成英文"] as const;
@@ -81,7 +80,6 @@ const SHOT_CHIPS: QuickChip[] = [
   { id: "ocr", label: "提取文字", actionId: "ocr_image", kind: "peek" },
   { id: "translate", label: "翻译图文", actionId: "translate_image", kind: "peek" },
   { id: "explain", label: "解释界面", actionId: "explain_image", kind: "peek" },
-  { id: "note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
 ];
 
 const HANDLES: HandleDir[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -231,16 +229,12 @@ export function ScreenshotOverlay() {
       playbooks: quickActions,
       strictBuiltins: true,
     }).filter((a) => a.kind !== "background_task");
-    const peekChips: QuickChip[] = matched.map((a) => ({
+    return matched.map((a) => ({
       id: a.id,
       label: a.label,
       actionId: a.playbook?.id ?? a.id,
-      kind: "peek",
+      kind: "peek" as const,
     }));
-    return [
-      ...peekChips,
-      { id: "note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
-    ];
   }, [quickActions]);
 
   const loadSession = useCallback((meta: ScreenshotSessionMeta) => {
@@ -290,7 +284,7 @@ export function ScreenshotOverlay() {
         };
         if (payload.type === "delta" && typeof payload.text === "string") {
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false, savedNote: false }
+            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false }
             : prev));
           requestAnimationFrame(() => {
             const el = peekBodyRef.current;
@@ -500,34 +494,6 @@ export function ScreenshotOverlay() {
     }
   }, [abortQuickPeekStream, cropSelectionPng, quickPeek]);
 
-  const saveToNote = useCallback(async (opts?: { noteText?: string; title?: string; closeAfter?: boolean }) => {
-    const cropped = await cropSelectionPng(false);
-    if (!cropped) return false;
-    setBusy(true);
-    try {
-      await invoke("quick_save_note", {
-        title: opts?.title ?? (text.trim().slice(0, 48) || cropped.name),
-        text: opts?.noteText ?? (text.trim() || `截图记录：${cropped.name}`),
-        tags: ["Keyline", "截图"],
-        image: { name: cropped.name, mime: "image/png", base64: cropped.base64 },
-      });
-      setStatusMsg({ tone: "ok", text: "已存入笔记" });
-      if (opts?.closeAfter) {
-        window.setTimeout(() => dismissOverlay(true), 520);
-      } else {
-        setBusy(false);
-      }
-      return true;
-    } catch (failure) {
-      setBusy(false);
-      setStatusMsg({
-        tone: "error",
-        text: typeof failure === "string" ? failure : "存入笔记失败。",
-      });
-      return false;
-    }
-  }, [cropSelectionPng, dismissOverlay, text]);
-
   const handoffToDesk = useCallback(async () => {
     const cropped = await cropSelectionPng(false);
     if (!cropped) return;
@@ -609,16 +575,12 @@ export function ScreenshotOverlay() {
 
   const triggerChip = useCallback(async (chip: QuickChip) => {
     if (busy) return;
-    if (chip.kind === "save_note") {
-      await saveToNote({ closeAfter: true });
-      return;
-    }
     await runQuickPeek({
       title: chip.label,
       actionId: chip.actionId,
       prompt: text.trim(),
     });
-  }, [busy, runQuickPeek, saveToNote, text]);
+  }, [busy, runQuickPeek, text]);
 
   // Global mouse move/up while dragging, moving, or resizing selection.
   useEffect(() => {
@@ -1142,30 +1104,6 @@ export function ScreenshotOverlay() {
                   }}
                 >
                   {quickPeek.copiedImage ? "已复制截图" : "复制截图"}
-                </button>
-
-                <button
-                  type="button"
-                  className="shot-footer-btn"
-                  data-done={quickPeek.savedNote || undefined}
-                  disabled={!quickPeek.output && quickPeek.status === "running"}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    const noteBody = quickPeek.output
-                      ? [quickPeek.displayPrompt ? `> ${quickPeek.displayPrompt}` : "", quickPeek.output]
-                          .filter(Boolean)
-                          .join("\n\n")
-                      : "截图记录";
-                    void saveToNote({
-                      title: quickPeek.displayPrompt.slice(0, 48) || quickPeek.title,
-                      noteText: noteBody,
-                      closeAfter: false,
-                    }).then((ok) => {
-                      if (ok) setQuickPeek((prev) => (prev ? { ...prev, savedNote: true } : null));
-                    });
-                  }}
-                >
-                  {quickPeek.savedNote ? "已存入笔记" : "存入笔记"}
                 </button>
 
                 <button
