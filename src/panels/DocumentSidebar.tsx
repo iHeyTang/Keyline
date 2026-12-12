@@ -159,6 +159,8 @@ export function DocumentSidebar({
   onClose,
   onDocumentChanged,
   onOpenLink,
+  projectId,
+  pinnedDocIds = [],
 }: {
   documents: MatterDocument[];
   activeDocId: string | null;
@@ -175,6 +177,8 @@ export function DocumentSidebar({
   onClose?: () => void;
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
   onOpenLink: (url: string) => void;
+  projectId?: string;
+  pinnedDocIds?: readonly string[];
 }) {
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null,
@@ -198,7 +202,34 @@ export function DocumentSidebar({
   const [loadingRevs, setLoadingRevs] = useState(false);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinnedOverride, setPinnedOverride] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
+  const isActiveDocPinned = activeDoc
+    ? (pinnedOverride[activeDoc.id] ?? pinnedDocIds.includes(activeDoc.id))
+    : false;
+
+  const handleTogglePinToProject = async () => {
+    if (!projectId || !activeDoc || pinBusy) return;
+    const nextPin = !isActiveDocPinned;
+    setPinBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "project_pin_document",
+        args: {
+          projectId,
+          documentId: activeDoc.id,
+          pin: nextPin,
+        },
+      });
+      setPinnedOverride((prev) => ({ ...prev, [activeDoc.id]: nextPin }));
+      setFeedback(nextPin ? "已沉淀为项目参考文档，后续任务将自动继承" : "已从项目参考库移除");
+    } catch {
+      setFeedback("操作失败，请重试");
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!activeDoc) {
@@ -404,6 +435,16 @@ export function DocumentSidebar({
                 <Button variant="capsule" aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>编辑</Button>
                 <Button variant="capsule" aria-pressed={mode === "history"} onClick={() => setMode("history")}>历史</Button>
               </SegmentedCapsule>
+              {projectId && (
+                <Button
+                  variant="text"
+                  size="small"
+                  disabled={pinBusy}
+                  onClick={() => { void handleTogglePinToProject(); }}
+                >
+                  {isActiveDocPinned ? "已沉淀到项目" : "沉淀到项目"}
+                </Button>
+              )}
               <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
                 {copied ? "已复制" : "复制"}
               </Button>

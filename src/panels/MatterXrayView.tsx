@@ -2640,6 +2640,8 @@ export function MatterXrayView({
               agentsById={agentsById}
               defaultChannelId={matter.task.channelId}
               defaultRootTaskId={matter.task.id}
+              projectId={matter.task.projectId}
+              pinnedDocIds={projects.find((p) => p.id === matter.task.projectId)?.pinnedDocIds ?? []}
               onSelectDoc={setActiveDocId}
               onClose={() => setDocSidebarOpen(false)}
               onDocumentChanged={(saved) => {

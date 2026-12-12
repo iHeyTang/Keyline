@@ -41,9 +41,29 @@ interface FulltextMemoryHit {
   updatedAt: number;
 }
 
+interface FulltextDocumentHit {
+  documentId: string;
+  title: string;
+  docKey: string;
+  kind: string;
+  rootTaskId?: string;
+  snippet: string;
+  updatedAt: number;
+}
+
+interface FulltextTaskHit {
+  taskId: string;
+  title: string;
+  snippet: string;
+  disposition: string;
+  updatedAt: number;
+}
+
 interface FulltextSearchResult {
   messages: FulltextMessageHit[];
   memories: FulltextMemoryHit[];
+  documents?: FulltextDocumentHit[];
+  tasks?: FulltextTaskHit[];
 }
 
 export interface CommandPaletteActionItem {
@@ -164,6 +184,8 @@ export function CommandPaletteModal({
             setFulltext({
               messages: Array.isArray(res.messages) ? res.messages : [],
               memories: Array.isArray(res.memories) ? res.memories : [],
+              documents: Array.isArray(res.documents) ? res.documents : [],
+              tasks: Array.isArray(res.tasks) ? res.tasks : [],
             });
           }
         })
@@ -480,8 +502,36 @@ export function CommandPaletteModal({
       }
     }
 
-    // 5.8 Fulltext History Messages & Memories
+    // 5.8 Fulltext History Messages, Tasks, Documents & Memories (FTS5 Hybrid)
     if (canFulltext) {
+      const seenTaskIds = new Set(matchedMatters.map((m) => m.task.id));
+      for (const hit of (fulltext.tasks ?? []).slice(0, 5)) {
+        if (seenTaskIds.has(hit.taskId)) continue;
+        seenTaskIds.add(hit.taskId);
+        out.push({
+          id: `ft-task:${hit.taskId}`,
+          group: "全文命中 · 任务",
+          title: hit.title,
+          subtitle: hit.snippet,
+          onSelect: () => onSelectMatter(hit.taskId),
+        });
+      }
+      const docsById = new Map(documents.map((d) => [d.id, d]));
+      for (const hit of (fulltext.documents ?? []).slice(0, 5)) {
+        const docObj = docsById.get(hit.documentId);
+        if (!docObj && !hit.rootTaskId) continue;
+        out.push({
+          id: `ft-doc:${hit.documentId}`,
+          group: "全文命中 · 文档",
+          title: hit.title,
+          subtitle: hit.snippet,
+          badge: hit.kind.toUpperCase(),
+          onSelect: () => {
+            if (docObj) onSelectDocument(docObj);
+            else if (hit.rootTaskId) onSelectMatter(hit.rootTaskId);
+          },
+        });
+      }
       const agentsById = new Map(agents.map((a) => [a.id, a]));
       for (const hit of fulltext.messages.slice(0, 5)) {
         const hitAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
