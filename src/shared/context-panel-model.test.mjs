@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { partitionContextPartners } from "./context-panel-model.ts";
+import {
+  buildBackgroundTaskPayload,
+  formatBackgroundTaskContextBadge,
+  getBackgroundTaskPlaceholder,
+  partitionContextPartners,
+  shouldAutoSendPartnerHandoff,
+} from "./context-panel-model.ts";
 
 test("partitionContextPartners honors resolvedDefaultAgentId, falls back to secretary/first, and excludes archived agents", () => {
   const agents = [
@@ -35,4 +41,95 @@ test("partitionContextPartners honors resolvedDefaultAgentId, falls back to secr
   const empty = partitionContextPartners([{ id: "a4", name: "已归档", archived: true }], "a4");
   assert.equal(empty.defaultAgent, null);
   assert.deepEqual(empty.otherAgents, []);
+});
+
+test("shouldAutoSendPartnerHandoff stages in composer unless partner defines an explicit promptTemplate", () => {
+  assert.equal(shouldAutoSendPartnerHandoff({ contextRules: undefined }), false);
+  assert.equal(shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"] } }), false);
+  assert.equal(shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"], promptTemplate: "   " } }), false);
+  assert.equal(
+    shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"], promptTemplate: "审阅这份合同：{{input}}" } }),
+    true,
+  );
+  assert.equal(
+    shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"], promptTemplate: "审阅这份合同：{{input}}" } }, true),
+    false,
+  );
+});
+
+test("buildBackgroundTaskPayload requires user instruction, skips Finder icon thumbnails, and formats folders/files/text cleanly", () => {
+  // Rejects blank instructions — never blind-fires a generic prompt.
+  assert.equal(
+    buildBackgroundTaskPayload({
+      instruction: "   \n  ",
+      snapshot: {
+        contextId: "ctx-1",
+        selectedFiles: [{ id: "f1", name: "report.pdf" }],
+      },
+    }),
+    null,
+  );
+
+  // Finder file selection skips redundant icon thumbnail image and uses user instruction as title + lead.
+  const filePayload = buildBackgroundTaskPayload({
+    instruction: "把这份报价单里的费用明细整理成 Markdown 表格并标出异常项",
+    ownerAgentId: "agent:chief",
+    snapshot: {
+      contextId: "ctx-2",
+      appId: "com.apple.finder",
+      appName: "访达",
+      selectedImage: { id: "img-icon", name: "icon.png" },
+      selectedFiles: [{ id: "file-1", name: "quote.pdf" }],
+    },
+  });
+  assert.ok(filePayload);
+  assert.equal(filePayload.ownerAgentId, "agent:chief");
+  assert.equal(filePayload.title, "把这份报价单里的费用明细整理成 Markdown 表格并标出异常项");
+  assert.deepEqual(filePayload.attachments, [{ contextId: "ctx-2", id: "file-1" }]);
+  assert.match(filePayload.text, /^把这份报价单里的费用明细整理成 Markdown 表格并标出异常项/);
+  assert.match(filePayload.text, /来源应用：访达/);
+
+  // Folder selection includes folder path block cleanly.
+  const folderPayload = buildBackgroundTaskPayload({
+    instruction: "梳理这个仓库的模块结构",
+    snapshot: {
+      contextId: "ctx-3",
+      appId: "com.apple.finder",
+      selectedFolders: [{ id: "dir-1", name: "Keyline", path: "/Users/demo/Keyline" }],
+    },
+  });
+  assert.ok(folderPayload);
+  assert.equal(folderPayload.title, "梳理这个仓库的模块结构");
+  assert.match(folderPayload.text, /目标文件夹：\n\/Users\/demo\/Keyline/);
+  assert.deepEqual(folderPayload.attachments, []);
+});
+
+test("background task composer badge and placeholder adapt to resource kind", () => {
+  assert.equal(
+    getBackgroundTaskPlaceholder({ selectedFolders: [{ id: "d1", name: "Keyline", path: "/tmp/Keyline" }] }),
+    "说说希望后台怎么处理这个文件夹…",
+  );
+  assert.equal(
+    getBackgroundTaskPlaceholder({ selectedFiles: [{ id: "f1", name: "a.pdf" }] }),
+    "说说希望后台怎么处理这份文件…",
+  );
+  assert.equal(
+    getBackgroundTaskPlaceholder({ selectedImage: { id: "i1", name: "shot.png" } }),
+    "说说希望后台怎么处理这张图片…",
+  );
+  assert.equal(getBackgroundTaskPlaceholder({}), "说说希望后台怎么处理这段内容…");
+
+  assert.deepEqual(
+    formatBackgroundTaskContextBadge({ selectedFiles: [{ id: "f1", name: "quote.pdf" }] }),
+    { kind: "file", label: "quote.pdf" },
+  );
+  assert.deepEqual(
+    formatBackgroundTaskContextBadge({
+      selectedFolders: [
+        { id: "d1", name: "Keyline", path: "/tmp/Keyline" },
+        { id: "d2", name: "superun", path: "/tmp/superun" },
+      ],
+    }),
+    { kind: "folder", label: "Keyline 等 2 个文件夹" },
+  );
 });

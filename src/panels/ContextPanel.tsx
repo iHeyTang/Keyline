@@ -6,7 +6,13 @@ import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type { AgentProfile, QuickAction, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
 import { detectContextResources } from "../shared/agent-context-routing";
-import { partitionContextPartners } from "../shared/context-panel-model";
+import {
+  buildBackgroundTaskPayload,
+  formatBackgroundTaskContextBadge,
+  getBackgroundTaskPlaceholder,
+  partitionContextPartners,
+  shouldAutoSendPartnerHandoff,
+} from "../shared/context-panel-model";
 import {
   selectInlineContextActions,
   type InlineContextQuickAction,
@@ -46,6 +52,7 @@ interface InlineRunState {
   streamId: string;
   agentId?: string;
   agentName?: string;
+  createdTaskId?: string;
   status: "running" | "streaming" | "done" | "error";
   output: string;
   customPrompt?: string;
@@ -53,6 +60,14 @@ interface InlineRunState {
   copied?: boolean;
   savedNote?: boolean;
   notice?: string;
+}
+
+interface BackgroundTaskComposerState {
+  action: InlineContextQuickAction;
+  instruction: string;
+  ownerAgentId: string;
+  submitting: boolean;
+  error: string;
 }
 
 function errorMessage(error: unknown) {
@@ -138,6 +153,43 @@ function ToolMenuGlyph() {
   );
 }
 
+function ContextResourceBadgeGlyph({ kind }: { kind: "folder" | "file" | "image" | "text" }) {
+  if (kind === "image") {
+    return (
+      <span className="context-menu-badge" data-kind="image" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
+          <circle cx="5.8" cy="6.3" r="1.1" />
+          <path d="m2.8 11.4 3.1-2.8 2.4 2.1 2.2-2.2 2.7 2.9" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === "file") {
+    return (
+      <span className="context-menu-badge" data-kind="file" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4.2 2.2h4.9l2.9 2.9v8.7a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 13.8V3.4a1.2 1.2 0 0 1 1.2-1.2Z" />
+          <path d="M9 2.2v3h3" />
+          <path d="M5.5 8.5h5M5.5 11.2h3.4" />
+        </svg>
+      </span>
+    );
+  }
+  if (kind === "folder") {
+    return (
+      <span className="context-menu-badge" data-kind="folder" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.2 4.2a1.4 1.4 0 0 1 1.4-1.4h2.9l1.3 1.4h4.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.2Z" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className="context-menu-badge" data-kind="text" aria-hidden="true">/</span>
+  );
+}
+
 function BackgroundTaskMenuGlyph() {
   return (
     <span className="context-menu-badge" data-kind="task" aria-hidden="true">
@@ -214,6 +266,7 @@ export function ContextPanel() {
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
+  const [bgTaskComposer, setBgTaskComposer] = useState<BackgroundTaskComposerState | null>(null);
   const [tweakText, setTweakText] = useState("");
 
   const panel = useRef<HTMLElement>(null);
@@ -222,12 +275,14 @@ export function ContextPanel() {
   const actionItems = useRef<HTMLDivElement>(null);
   const inlineBodyRef = useRef<HTMLDivElement>(null);
   const tweakInputRef = useRef<HTMLInputElement>(null);
+  const bgTaskInputRef = useRef<HTMLTextAreaElement>(null);
   const passiveHoverEl = useRef<HTMLElement | null>(null);
   const pointer = useRef<MenuPointer | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
   const activeStreamIdRef = useRef<string | null>(null);
   const tweakIme = useImeCompositionGuard();
+  const bgTaskIme = useImeCompositionGuard();
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
 
@@ -324,6 +379,7 @@ export function ContextPanel() {
       setSnapshot(null);
       setError("");
       setInlineRun(null);
+      setBgTaskComposer(null);
       setTweakText("");
       setInstantCopied(false);
       pointer.current = null;
@@ -590,6 +646,16 @@ export function ContextPanel() {
     backgroundTaskAction,
   ]);
 
+  const activePartners = useMemo(
+    () => (defaultAgent ? [defaultAgent, ...otherAgents] : otherAgents),
+    [defaultAgent, otherAgents],
+  );
+  const bgTaskContextBadge = useMemo(
+    () => (snapshot ? formatBackgroundTaskContextBadge(snapshot) : null),
+    [snapshot],
+  );
+  const inDetailView = Boolean(inlineRun || bgTaskComposer);
+
   const choices = useMemo(() => menuItems.map((m) => m.id), [menuItems]);
   const count = choices.length;
   const active = choices.indexOf(activeId ?? "");
@@ -607,7 +673,7 @@ export function ContextPanel() {
       const list = actionList.current;
       const items = actionItems.current;
       let bounds: number[] | null = null;
-      if (inlineRun) {
+      if (inDetailView) {
         bounds = [8, 8, Math.max(0, menu.clientWidth - 16), Math.max(0, menu.clientHeight - 16)];
       } else if (list && items) {
         list.toggleAttribute("data-overlay-scrollbar", list.scrollHeight > list.clientHeight && list.clientWidth === list.offsetWidth);
@@ -635,7 +701,19 @@ export function ContextPanel() {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [snapshot, busy, menuItems.length, partnersExpanded, loading, inlineRun?.status, inlineRun?.output.length]);
+  }, [
+    snapshot,
+    busy,
+    menuItems.length,
+    partnersExpanded,
+    loading,
+    inDetailView,
+    inlineRun?.status,
+    inlineRun?.output.length,
+    bgTaskComposer?.instruction.length,
+    bgTaskComposer?.error,
+    bgTaskComposer?.submitting,
+  ]);
 
   function setPassiveHoverTarget(next: HTMLElement | null) {
     if (passiveHoverEl.current === next) return;
@@ -656,7 +734,7 @@ export function ContextPanel() {
     }
     const pos = last.position;
     const hit = pos ? document.elementFromPoint(pos.x, pos.y) : null;
-    if (inlineRun) {
+    if (inDetailView) {
       setActiveId(undefined);
       const btn = hit?.closest<HTMLButtonElement>("button:enabled");
       setPassiveHoverTarget(btn && panel.current.contains(btn) ? btn : null);
@@ -682,7 +760,7 @@ export function ContextPanel() {
   const refreshPointerChoice = useEffectEvent(syncPointerChoice);
   useLayoutEffect(() => {
     refreshPointerChoice();
-  }, [snapshot, menuItems, partnersExpanded, busy, inlineRun]);
+  }, [snapshot, menuItems, partnersExpanded, busy, inDetailView]);
 
   function focusChoice(id: string) {
     pointer.current = null;
@@ -709,7 +787,7 @@ export function ContextPanel() {
       kind: "agent",
       agentId: agent.id,
       ...(promptText ? { promptText } : {}),
-      sendImmediately: !draftOnly,
+      sendImmediately: shouldAutoSendPartnerHandoff(agent, draftOnly),
     }).catch((failure: unknown) => {
       if (isCurrent()) setError(errorMessage(failure));
     }).finally(() => {
@@ -724,8 +802,10 @@ export function ContextPanel() {
     if (busy || pending.current) return;
     switch (item.kind) {
       case "shortcut":
-      case "background_task":
         void runInlineAction(item.action);
+        break;
+      case "background_task":
+        openBackgroundTaskComposer(item.action);
         break;
       case "instant_copy":
         void invoke("copy_text", { text: item.copyText })
@@ -851,8 +931,88 @@ export function ContextPanel() {
     }
   }
 
+  function openBackgroundTaskComposer(action: InlineContextQuickAction) {
+    if (!snapshot) return;
+    const selectedText = snapshot.selectedText?.trim() ?? "";
+    const hasImage = Boolean(snapshot.selectedImage);
+    const hasFiles = Boolean(snapshot.selectedFiles?.length);
+    const hasFolders = Boolean(snapshot.selectedFolders?.length);
+    if (!selectedText && !hasImage && !hasFiles && !hasFolders) return;
+
+    abortActiveStream();
+    setError("");
+    setTweakText("");
+    setInlineRun(null);
+    setBgTaskComposer({
+      action,
+      instruction: "",
+      ownerAgentId: defaultAgent?.id ?? activePartners[0]?.id ?? "",
+      submitting: false,
+      error: "",
+    });
+    requestAnimationFrame(() => bgTaskInputRef.current?.focus());
+    void invoke("focus_context_detail", { contextId: snapshot.contextId })
+      .then(() => {
+        requestAnimationFrame(() => bgTaskInputRef.current?.focus());
+      })
+      .catch(() => {});
+  }
+
+  async function submitBackgroundTask() {
+    if (!snapshot || !bgTaskComposer || bgTaskComposer.submitting) return;
+    const payload = buildBackgroundTaskPayload({
+      instruction: bgTaskComposer.instruction,
+      snapshot,
+      ownerAgentId: bgTaskComposer.ownerAgentId,
+    });
+    if (!payload) {
+      bgTaskInputRef.current?.focus();
+      return;
+    }
+
+    const request = generation.current;
+    const isCurrent = () => generation.current === request;
+    const action = bgTaskComposer.action;
+    setBgTaskComposer((prev) => (prev ? { ...prev, submitting: true, error: "" } : prev));
+    try {
+      const created = await invoke<{ id?: string; task?: { id?: string } }>("agent_workspace_rpc", {
+        method: "matter_create",
+        args: {
+          requestId: crypto.randomUUID(),
+          contextId: payload.contextId,
+          title: payload.title,
+          text: payload.text,
+          ...(payload.ownerAgentId ? { ownerAgentId: payload.ownerAgentId } : {}),
+          ...(payload.attachments.length > 0 ? { attachments: payload.attachments } : {}),
+        },
+      });
+      if (!isCurrent()) return;
+      const createdTaskId = created?.id ?? created?.task?.id;
+      const ownerName = (payload.ownerAgentId ? agentsById.get(payload.ownerAgentId)?.name : undefined)
+        ?? defaultAgent?.name
+        ?? "伙伴";
+      setBgTaskComposer(null);
+      setInlineRun({
+        action,
+        streamId: crypto.randomUUID(),
+        agentName: ownerName,
+        ...(createdTaskId ? { createdTaskId } : {}),
+        status: "done",
+        history: [],
+        output: `已派发后台任务「${payload.title}」，${ownerName} 正在后台推进，完成后将通过系统通知与桌宠提醒你。`,
+      });
+    } catch (failure) {
+      if (!isCurrent()) return;
+      setBgTaskComposer((prev) => (prev ? { ...prev, submitting: false, error: errorMessage(failure) } : prev));
+    }
+  }
+
   async function runInlineAction(action: InlineContextQuickAction) {
     if (!snapshot) return;
+    if (action.kind === "background_task") {
+      openBackgroundTaskComposer(action);
+      return;
+    }
     const selectedText = snapshot.selectedText?.trim() ?? "";
     const hasImage = Boolean(snapshot.selectedImage);
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
@@ -866,60 +1026,8 @@ export function ContextPanel() {
 
     setError("");
     setTweakText("");
+    setBgTaskComposer(null);
     void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
-
-    if (action.kind === "background_task") {
-      setInlineRun({ action, streamId, status: "running", output: "", history: [] });
-      try {
-        const attachments: { contextId: string; id: string }[] = [];
-        if (snapshot.selectedImage) {
-          attachments.push({ contextId: snapshot.contextId, id: snapshot.selectedImage.id });
-        }
-        if (snapshot.selectedFiles?.length) {
-          for (const file of snapshot.selectedFiles.slice(0, 6 - attachments.length)) {
-            attachments.push({ contextId: snapshot.contextId, id: file.id });
-          }
-        }
-        const folderPaths = (snapshot.selectedFolders ?? []).map((f) => f.path).filter(Boolean);
-        const firstLine = selectedText
-          ? (selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "闪派任务")
-          : snapshot.selectedFolders?.length
-            ? `处理文件夹：${snapshot.selectedFolders.map((f) => f.name).slice(0, 2).join("、")}`
-            : snapshot.selectedFiles?.length
-              ? `处理文件：${snapshot.selectedFiles.map((f) => f.name).slice(0, 2).join("、")}`
-              : `处理图片：${snapshot.selectedImage?.name ?? "闪派截图"}`;
-        const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
-        const bodyLead = snapshot.appName ? `来源应用：${snapshot.appName}\n\n` : "";
-        const folderBlock = folderPaths.length > 0 ? `目标文件夹：\n${folderPaths.join("\n")}\n\n` : "";
-        const text = selectedText
-          ? `${bodyLead}${folderBlock}请处理以下选中内容并交付结论：\n\n${selectedText}`
-          : hasFolders
-            ? `${bodyLead}${folderBlock}请检查并处理上述文件夹内容，交付清晰结论。`
-            : `${bodyLead}请分析处理附带的${hasFiles ? "文件" : "图片"}并交付清晰结论。`;
-        await invoke("agent_workspace_rpc", {
-          method: "matter_create",
-          args: {
-            requestId: crypto.randomUUID(),
-            contextId: snapshot.contextId,
-            title,
-            text,
-            ...(attachments.length > 0 ? { attachments } : {}),
-          },
-        });
-        if (!isCurrent()) return;
-        setInlineRun({
-          action,
-          streamId,
-          status: "done",
-          history: [],
-          output: `已创建后台任务「${title}」，伙伴正在后台自动推进，完成后将通过系统通知与桌宠提醒你。`,
-        });
-      } catch (failure) {
-        if (!isCurrent()) return;
-        setInlineRun({ action, streamId, status: "error", output: errorMessage(failure), history: [] });
-      }
-      return;
-    }
 
     const customPrompt = action.kind === "playbook_ai" && action.playbook?.promptTemplate
       ? renderPlaybookPrompt(action.playbook.promptTemplate, selectedText)
@@ -1132,7 +1240,11 @@ export function ContextPanel() {
   function handleMenuKey(key: MenuKey, repeat = false) {
     if (key === "Escape") {
       if (!repeat) {
-        if (inlineRun) {
+        if (bgTaskComposer) {
+          if (!bgTaskComposer.submitting) {
+            setBgTaskComposer(null);
+          }
+        } else if (inlineRun) {
           if (inlineRun.status === "running" || inlineRun.status === "streaming") {
             abortActiveStream();
           } else {
@@ -1145,7 +1257,7 @@ export function ContextPanel() {
       }
       return true;
     }
-    if (inlineRun) return false;
+    if (inDetailView) return false;
     if (key === "ArrowDown" || key === "ArrowUp") {
       if (!count || pending.current) return false;
       const next = key === "ArrowDown" ? (active + 1) % count
@@ -1171,7 +1283,7 @@ export function ContextPanel() {
       return;
     }
     if (inTextInput && key !== "Escape") return;
-    if (!inlineRun && !event.metaKey && !event.ctrlKey && !event.altKey && !busy && /^[1-4]$/.test(key)) {
+    if (!inDetailView && !event.metaKey && !event.ctrlKey && !event.altKey && !busy && /^[1-4]$/.test(key)) {
       const quickIdx = Number(key) - 1;
       const quickAct = shortcutActions[quickIdx];
       if (quickAct) {
@@ -1180,7 +1292,7 @@ export function ContextPanel() {
         return;
       }
     }
-    if (!inlineRun && (key === "ArrowRight" || key === "ArrowLeft") && otherAgents.length > 0) {
+    if (!inDetailView && (key === "ArrowRight" || key === "ArrowLeft") && otherAgents.length > 0) {
       const current = menuItems[active];
       if (current?.kind === "partner" && current.isDefault) {
         event.preventDefault();
@@ -1213,7 +1325,7 @@ export function ContextPanel() {
       ref={panel}
       tabIndex={-1}
       className="launcher context-panel"
-      data-inline-result={Boolean(inlineRun) || undefined}
+      data-inline-result={inDetailView || undefined}
       aria-label="闪派菜单"
       onKeyDown={keyDown}
       onPointerMove={(event) => {
@@ -1223,7 +1335,96 @@ export function ContextPanel() {
       }}
       onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}
     >
-      {inlineRun ? (
+      {bgTaskComposer ? (
+        <form
+          className="context-inline-result"
+          aria-label="新建后台任务"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitBackgroundTask();
+          }}
+        >
+          <header className="context-inline-head">
+            <button
+              type="button"
+              className="context-inline-back"
+              disabled={bgTaskComposer.submitting}
+              onClick={() => setBgTaskComposer(null)}
+            >
+              ← 返回
+            </button>
+            <span className="context-inline-title">转为后台任务</span>
+          </header>
+
+          <div className="context-bg-body">
+            {bgTaskContextBadge && (
+              <div className="context-bg-context" title={bgTaskContextBadge.label}>
+                <ContextResourceBadgeGlyph kind={bgTaskContextBadge.kind} />
+                <span className="context-bg-context-label">{bgTaskContextBadge.label}</span>
+              </div>
+            )}
+            <textarea
+              ref={bgTaskInputRef}
+              className="context-bg-input"
+              rows={3}
+              value={bgTaskComposer.instruction}
+              disabled={bgTaskComposer.submitting}
+              placeholder={snapshot ? getBackgroundTaskPlaceholder(snapshot) : "说说希望后台怎么处理…"}
+              aria-label="后台任务处理要求"
+              onCompositionStart={bgTaskIme.onCompositionStart}
+              onCompositionEnd={bgTaskIme.onCompositionEnd}
+              onBlur={bgTaskIme.onBlur}
+              onChange={(e) => {
+                const value = e.target.value;
+                setBgTaskComposer((prev) => (prev ? { ...prev, instruction: value, error: "" } : prev));
+              }}
+              onKeyDown={(e) => {
+                if (bgTaskIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] })) return;
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void submitBackgroundTask();
+                }
+              }}
+            />
+            {bgTaskComposer.error && (
+              <div className="context-inline-error" role="alert">{bgTaskComposer.error}</div>
+            )}
+          </div>
+
+          <footer className="context-inline-footer context-bg-footer">
+            <label className="context-bg-owner">
+              <span>交给</span>
+              {activePartners.length > 1 ? (
+                <select
+                  className="context-bg-owner-select"
+                  aria-label="选择负责伙伴"
+                  disabled={bgTaskComposer.submitting}
+                  value={bgTaskComposer.ownerAgentId || activePartners[0]?.id || ""}
+                  onChange={(e) => {
+                    const ownerAgentId = e.target.value;
+                    setBgTaskComposer((prev) => (prev ? { ...prev, ownerAgentId } : prev));
+                  }}
+                >
+                  {activePartners.map((agent) => (
+                    <option key={agent.id} value={agent.id}>{agent.name}</option>
+                  ))}
+                </select>
+              ) : (
+                <span className="context-bg-owner-static">
+                  {activePartners[0]?.name ?? defaultAgent?.name ?? "默认伙伴"}
+                </span>
+              )}
+            </label>
+            <button
+              type="submit"
+              className="context-inline-btn is-primary"
+              disabled={!bgTaskComposer.instruction.trim() || bgTaskComposer.submitting}
+            >
+              {bgTaskComposer.submitting ? "派发中…" : "派发任务 ↵"}
+            </button>
+          </footer>
+        </form>
+      ) : inlineRun ? (
         <section className="context-inline-result" aria-label={`闪派快办：${inlineRun.action.label}`}>
           <header className="context-inline-head">
             <button
@@ -1359,13 +1560,30 @@ export function ContextPanel() {
                   继续深聊 {isMac ? "⌘↵" : "Ctrl+↵"}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="context-inline-btn is-primary"
-                  onClick={dismiss}
-                >
-                  好的
-                </button>
+                <>
+                  {inlineRun.createdTaskId && (
+                    <button
+                      type="button"
+                      className="context-inline-btn"
+                      onClick={() => {
+                        const taskId = inlineRun.createdTaskId;
+                        dismiss();
+                        void invoke("agent_workspace_open", {
+                          target: { section: "tasks", taskId },
+                        }).catch(() => {});
+                      }}
+                    >
+                      查看任务
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="context-inline-btn is-primary"
+                    onClick={dismiss}
+                  >
+                    好的
+                  </button>
+                </>
               )}
             </footer>
           )}
@@ -1417,6 +1635,8 @@ export function ContextPanel() {
                   </span>
                 ) : item.kind === "builtin_tool" || item.kind === "micro_tool" ? (
                   <span className="context-menu-trailing">工具</span>
+                ) : item.kind === "background_task" ? (
+                  <span className="context-menu-trailing">填写要求</span>
                 ) : item.kind === "partner" && !item.isDefault && item.roleHint ? (
                   <span className="context-menu-trailing">{item.roleHint}</span>
                 ) : null;
@@ -1437,7 +1657,7 @@ export function ContextPanel() {
                         disabled={busy}
                         onMouseDown={(e) => e.preventDefault()}
                         onFocus={() => focusChoice(item.id)}
-                        onClick={() => executeMenuItem(item)}
+                        onClick={(e) => executeMenuItem(item, e.shiftKey)}
                       >
                         <span className="context-menu-icon">{iconNode}</span>
                         <span className="context-menu-title">{item.title}</span>
