@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectInlineContextActions } from "./context-quick-actions.ts";
+import { isQuickActionVisibleInFlash, selectInlineContextActions } from "./context-quick-actions.ts";
 import { detectContextResources, matchContextAgents } from "./agent-context-routing.ts";
 
 test("selectInlineContextActions tailors actions for code/errors vs prose vs empty", () => {
@@ -288,4 +288,55 @@ test("selectInlineContextActions filters file shortcuts by acceptExtensions and 
   );
   assert.equal(routed.matches.length, 1);
   assert.equal(routed.matches[0].agent.id, "agent:default");
+});
+
+test("isQuickActionVisibleInFlash unifies showInContext and showInLauncher across Flash Dispatch surfaces", () => {
+  assert.equal(isQuickActionVisibleInFlash({ showInContext: true, showInLauncher: true }), true);
+  assert.equal(isQuickActionVisibleInFlash({ showInContext: false, showInLauncher: true }), false);
+  assert.equal(isQuickActionVisibleInFlash({ showInContext: true, showInLauncher: false }), false);
+  assert.equal(isQuickActionVisibleInFlash({}), true);
+
+  const playbooks = [
+    {
+      id: "qa:translate",
+      title: "译为中文",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "翻译：{{input}}",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: false,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: true,
+      sortOrder: 100,
+      isBuiltin: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "qa:custom-hidden",
+      title: "隐藏的指令",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "执行：{{input}}",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: false,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: true,
+      sortOrder: 110,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+  ];
+
+  const actions = selectInlineContextActions(["text"], "hello world", {
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.equal(actions.some((a) => a.id === "translate"), false);
+  assert.equal(actions.some((a) => a.id === "playbook:qa:custom-hidden"), false);
 });

@@ -789,7 +789,7 @@ export function ScreenshotOverlay() {
     }
     const isFollowUp = Boolean(quickPeek && quickPeek.status === "done");
     void runQuickPeek({
-      title: isFollowUp ? quickPeek!.title : "截图快答",
+      title: isFollowUp ? quickPeek!.title : "截屏闪派",
       actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
       prompt: trimmed,
       isFollowUp,
@@ -807,7 +807,7 @@ export function ScreenshotOverlay() {
       }
       const isFollowUp = Boolean(quickPeek && quickPeek.status === "done");
       void runQuickPeek({
-        title: isFollowUp ? quickPeek!.title : "截图快答",
+        title: isFollowUp ? quickPeek!.title : "截屏闪派",
         actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
         prompt: trimmed,
         isFollowUp,

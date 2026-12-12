@@ -383,8 +383,8 @@ export function ShortcutPreferences() {
         <SettingsGroup>
           <SettingsRow
             className="shortcut-settings-row"
-            label="闪派指令框"
-            tooltip="在任意应用中随时唤出闪派指令框；指挥台可直接从程序坞打开。"
+            label="浮窗闪派"
+            tooltip="在任意应用中随时唤出浮窗闪派；主窗口可直接从程序坞打开。"
             description={settings.fallback ? "当前使用备用快捷键。"
               : !settings.ready ? "快捷键当前不可用，可从菜单栏或系统托盘唤出。" : undefined}
           >
@@ -445,8 +445,8 @@ export function ShortcutPreferences() {
           {shotSettings && caps.screenshotOverlay && (
             <SettingsRow
               className="shortcut-settings-row"
-              label="全局框选截屏"
-              tooltip="在任意应用中随时框选截屏，可即时悬浮提问、提取文字或一键复制到剪贴板。"
+              label="截屏闪派"
+              tooltip="在任意应用中随时框选截屏，可就地识字、翻译、解释界面或追问。"
               description={shotSettings.enabled && !shotSettings.ready
                 ? "快捷键被其他应用占用，请点击编辑更换组合键。"
                 : undefined}

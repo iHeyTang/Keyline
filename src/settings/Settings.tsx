@@ -7,7 +7,7 @@ import { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";
 
 const pages = [
   ["shortcuts", "快捷键", ShortcutPreferences],
-  ["context", "随境面板", ContextPreferences],
+  ["context", "闪派", ContextPreferences],
   ["permissions", "系统权限", SystemPermissionsPreferences],
 ] as const;
 
@@ -58,7 +58,10 @@ export function Settings() {
       </nav>
     }>
       {page === "context" ? (
-        <ContextPreferences onOpenPermissions={() => setPage("permissions")} />
+        <ContextPreferences
+          onOpenPermissions={() => setPage("permissions")}
+          onOpenShortcutKeys={() => setPage("shortcuts")}
+        />
       ) : (
         <PageContent />
       )}

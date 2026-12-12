@@ -142,6 +142,17 @@
   max-width: 220px;
 }
 
+.flash-content-empty {
+  padding: 16px 14px;
+  font-size: var(--keyline-font-size-label);
+  color: var(--settings-muted);
+}
+
+.flash-mode-keys .keyline-ui-shortcut-keys {
+  --keyline-keycap-height: 22px;
+  --keyline-keycap-font-size: var(--keyline-font-size-label);
+}
+
 .shortcut-settings-page .keyline-ui-shortcut-keys {
   --keyline-keycap-height: 22px;
   --keyline-keycap-font-size: var(--keyline-font-size-label);

@@ -64,7 +64,7 @@ export const PERMISSION_PROMPT_META: Record<SystemPermissionKind, PermissionProm
   input_monitoring: {
     title: "需要「输入监控」权限",
     shortTitle: "需要输入监控权限",
-    subtitle: "开启后支持双击 Command 唤出闪派框与右键长按随境面板",
+    subtitle: "开启后支持双击 Command 浮窗闪派与长按右键闪派",
     settingsPath: "系统设置 → 隐私与安全性 → 输入监控",
   },
   notifications: {
