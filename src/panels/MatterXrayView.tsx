@@ -353,6 +353,8 @@ export function MatterXrayView({
   onSetDisposition,
   onRequestWait,
   onTriggerNextAction,
+  runtimeProviders = [],
+  onRetryWithRuntime,
   queueContext,
   availableSkills = [],
   playbooks = [],
@@ -409,6 +411,8 @@ export function MatterXrayView({
   onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition) => Promise<void> | void;
   onRequestWait?: (matter: MatterSummary) => void;
   onTriggerNextAction?: (rootTaskId: string, actionId: string) => Promise<void> | void;
+  runtimeProviders?: readonly RuntimeProviderRecord[];
+  onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
   queueContext?: {
     currentIndex: number;
     total: number;
@@ -437,6 +441,7 @@ export function MatterXrayView({
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [handoffBusyKey, setHandoffBusyKey] = useState<string | null>(null);
+  const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
   const lastMarkedViewedKeyRef = useRef<string>("");
   const allMattersById = useMemo(
     () => new Map(allMatters.map((m) => [m.task.id, m])),
@@ -2051,6 +2056,16 @@ export function MatterXrayView({
                         搁置等待
                       </button>
                     )}
+                    {onRetryWithRuntime && runtimeProviders.filter((p) => p.available).length >= 2 && (
+                      <button
+                        type="button"
+                        className="pp-handoff-action-btn"
+                        disabled={Boolean(handoffBusyKey)}
+                        onClick={() => setRetryEnginePickerOpen((v) => !v)}
+                      >
+                        换引擎重做
+                      </button>
+                    )}
                     {onSetDisposition && (
                       <button
                         type="button"
@@ -2065,6 +2080,40 @@ export function MatterXrayView({
                       </button>
                     )}
                   </div>
+                  {retryEnginePickerOpen && onRetryWithRuntime && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 6,
+                        marginTop: 8,
+                        paddingTop: 8,
+                        borderTop: "1px solid var(--border-subtle, rgba(127,127,127,0.16))",
+                        alignItems: "center",
+                      }}
+                    >
+                      <span style={{ fontSize: 12, color: "var(--muted)" }}>选择引擎重跑本任务：</span>
+                      {runtimeProviders
+                        .filter((p) => p.available)
+                        .map((p) => {
+                          const isCurrent = ownerProvider?.id === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className="pp-handoff-action-btn"
+                              disabled={Boolean(handoffBusyKey)}
+                              onClick={() => {
+                                setRetryEnginePickerOpen(false);
+                                void runHandoffAction(`retry:${p.id}`, () => onRetryWithRuntime(matter.task.id, p.id));
+                              }}
+                            >
+                              {handoffBusyKey === `retry:${p.id}` ? "派发中…" : `${p.name}${isCurrent ? "（当前）" : ""}`}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
                 </section>
               );
             }

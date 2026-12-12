@@ -86,6 +86,13 @@ import {
 import { GEMINI_CLI_FALLBACK_MODELS } from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
+  buildFailoverHandoffPrompt,
+  describeFailoverReason,
+  isFailoverEligibleError,
+  resolveProviderChain,
+  type FailoverSwitchInfo,
+} from "./runtime-failover.ts";
+import {
   detectRateLimitFromErrorText,
   RUNTIME_QUOTA_CACHE_SETTING_KEY,
   RuntimeQuotaService,
@@ -2485,6 +2492,27 @@ export class AgentEngine {
         const xray = this.handleMatterInstruct(rootId, resolvedPrompt, [], "queue");
         return { kind: "followup", xray };
       }
+      case "matter_retry_with_runtime": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const runtimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+          ? validation(args.runtimeProviderId, "执行引擎标识", 64)
+          : undefined;
+        const agentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? validation(args.agentId, "伙伴标识", 64)
+          : undefined;
+        const instruction = typeof args.instruction === "string" && args.instruction.trim()
+          ? validation(args.instruction, "补充说明", MAX_TEXT_BYTES)
+          : undefined;
+        if (!runtimeProviderId && !agentId) {
+          throw new Error("请至少指定一个备选执行引擎或伙伴。");
+        }
+        return this.orchestrator.retryMatterWithRuntime({
+          rootTaskId: id,
+          runtimeProviderId,
+          agentId,
+          instruction,
+        });
+      }
       case "activity_feed": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -3060,12 +3088,26 @@ export class AgentEngine {
     return this.store.workspace.listProviders();
   }
 
-  private resolveExternalProvider(agent: AgentProfile): RuntimeProviderRecord {
-    const provider = this.store.workspace.findProvider(agent.runtimeProviderId);
-    if (!provider) {
+  private resolveExternalProviderChain(
+    agent: AgentProfile,
+    overrideProviderId?: string,
+  ): { chain: RuntimeProviderRecord[]; preflightSwitch?: FailoverSwitchInfo } {
+    const allProviders = this.listExternalProviders();
+    const resolved = resolveProviderChain({
+      primaryProviderId: agent.runtimeProviderId,
+      fallbackProviderIds: agent.fallbackRuntimeProviderIds,
+      overrideProviderId,
+      allProviders,
+      getHealth: (p) => this.runtimeQuota.getQuickHealth(p),
+    });
+    if (resolved.chain.length === 0) {
       throw new Error(`伙伴「${agent.name}」尚未绑定外部执行引擎，请先前往「设置 → 执行引擎」安装并在伙伴设置中绑定本地 CLI / ACP 引擎。`);
     }
-    return provider;
+    return resolved;
+  }
+
+  private resolveExternalProvider(agent: AgentProfile): RuntimeProviderRecord {
+    return this.resolveExternalProviderChain(agent).chain[0]!;
   }
 
   private pickQuickExternalRuntime(preferredAgentId?: string): { agent: AgentProfile; provider: RuntimeProviderRecord } | null {
@@ -3660,11 +3702,17 @@ export class AgentEngine {
         }
       }
 
-      const provider = this.store.workspace.findProvider(agent.runtimeProviderId);
-      if (!provider) {
+      let providerChain: RuntimeProviderRecord[] = [];
+      let preflightSwitch: FailoverSwitchInfo | undefined;
+      try {
+        const resolved = this.resolveExternalProviderChain(agent, task.runtimeProviderId);
+        providerChain = resolved.chain;
+        preflightSwitch = resolved.preflightSwitch;
+      } catch {
         // Leave queued until the partner is bound to an external CLI / ACP runtime.
         continue;
       }
+      const provider = providerChain[0]!;
 
       try {
         const overrideSafetyMode = task.executionSafetyMode
@@ -3679,7 +3727,8 @@ export class AgentEngine {
           channelId,
           agentId,
           ...(overrideSafetyMode ? { executionSafetyMode: overrideSafetyMode } : {}),
-        }, agent, provider, task.id);
+          ...(task.runtimeProviderId ? { runtimeProviderId: task.runtimeProviderId } : {}),
+        }, agent, provider, task.id, { providerChain, preflightSwitch });
       } catch (error) {
         this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
         this.publish(this.snapshot(undefined, channelId));
@@ -3715,8 +3764,14 @@ export class AgentEngine {
     }
     const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
     const agent = this.store.workspace.getAgent(agentId);
-    const provider = this.resolveExternalProvider(agent);
-    return this.startExternalRun({ ...request, text, channelId: channel.id, agentId: agent.id }, agent, provider);
+    const { chain: providerChain, preflightSwitch } = this.resolveExternalProviderChain(agent, request.runtimeProviderId);
+    return this.startExternalRun(
+      { ...request, text, channelId: channel.id, agentId: agent.id },
+      agent,
+      providerChain[0]!,
+      undefined,
+      { providerChain, preflightSwitch },
+    );
   }
 
   private releaseForegroundRun(channelId: string, expected?: ActiveRun) {
@@ -3971,6 +4026,10 @@ export class AgentEngine {
     agent: AgentProfile,
     provider: RuntimeProviderRecord,
     backgroundTaskId?: string,
+    failoverOptions?: {
+      providerChain?: RuntimeProviderRecord[];
+      preflightSwitch?: FailoverSwitchInfo;
+    },
   ) {
     const submission = this.store.begin(request, request.text, backgroundTaskId);
     const abort = new AbortController();
@@ -3989,7 +4048,16 @@ export class AgentEngine {
     else this.foregroundRuns.set(active.channelId, active);
     this.publish(this.snapshot(undefined, active.channelId));
     setImmediate(() => {
-      void this.runExternalRuntime(active, submission, agent, provider, request, backgroundTaskId);
+      void this.runExternalRuntime(
+        active,
+        submission,
+        agent,
+        provider,
+        request,
+        backgroundTaskId,
+        failoverOptions?.providerChain ?? [provider],
+        failoverOptions?.preflightSwitch,
+      );
     });
     return { runId: active.id, ...(submission.topicId ? { topicId: submission.topicId } : {}) };
   }
@@ -4001,6 +4069,8 @@ export class AgentEngine {
     provider: RuntimeProviderRecord,
     request: Send,
     backgroundTaskId?: string,
+    providerChain: RuntimeProviderRecord[] = [provider],
+    preflightSwitch?: FailoverSwitchInfo,
   ) {
     const runId = submission.id;
     const channel = this.store.workspace.getChannel(submission.channelId);
@@ -4028,6 +4098,7 @@ export class AgentEngine {
     let mcpToken: string | undefined;
     let externalUsage: RunUsage | undefined;
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
+    let activeProvider: RuntimeProviderRecord = provider;
     const runStartedAt = Date.now();
 
     const publish = () => {
@@ -4163,6 +4234,33 @@ export class AgentEngine {
         cwd: executionWorkspace.cwd,
       });
 
+      if (preflightSwitch) {
+        this.store.event(runId, "runtime_failover", {
+          stage: "preflight",
+          fromProviderId: preflightSwitch.fromProvider.id,
+          fromProviderName: preflightSwitch.fromProvider.name,
+          toProviderId: preflightSwitch.toProvider.id,
+          toProviderName: preflightSwitch.toProvider.name,
+          reason: preflightSwitch.reason,
+        });
+        if (rootTaskId) {
+          this.store.workspace.sendMail({
+            channelId: channel.id,
+            taskId: backgroundTaskId ?? rootTaskId,
+            rootTaskId,
+            fromAgentId: agent.id,
+            kind: "status",
+            subject: `引擎自动接力：已切换至 ${preflightSwitch.toProvider.name}`,
+            body: `主引擎「${preflightSwitch.fromProvider.name}」当前${preflightSwitch.reason}，已自动改用备选引擎「${preflightSwitch.toProvider.name}」执行。`,
+            metadata: {
+              failoverStage: "preflight",
+              fromProviderId: preflightSwitch.fromProvider.id,
+              toProviderId: preflightSwitch.toProvider.id,
+            },
+          });
+        }
+      }
+
       let thinkingOrdinal = 1;
       let openThinkingOrdinal: number | undefined = thinkingOrdinal;
       const toolNamesById = new Map<string, string>();
@@ -4255,145 +4353,235 @@ export class AgentEngine {
         ...connectorGuidance,
       ].filter(Boolean).join("\n\n");
 
-      await adapter.run({
-        runId,
-        channelId: channel.id,
-        taskId: backgroundTaskId,
-        agent,
-        provider,
-        cwd: executionWorkspace.cwd,
-        ...(orgSharedDir ? { orgSharedDir } : {}),
-        skillsDir: runtimeSkillsDir,
-        prompt: request.text,
-        systemContext: [
-          resolvedAgentSystemPrompt,
-          ...capabilityGuidance,
-          ...unifiedMemoryGuidance,
-          ...v2Guidance,
-        ].filter(Boolean).join("\n\n"),
-        ...(perTurnContext ? { turnContext: perTurnContext } : {}),
-        attachments: submission.artifacts,
-        ...(inlineImages.length > 0 ? { inlineImages } : {}),
-        resumeSessionId: resumeSession?.externalSessionId,
-        mcpEndpoint,
-        ...(extraMcpServers.length > 0 ? { mcpServers: extraMcpServers } : {}),
-        taskDir: executionWorkspace.taskDir,
-        timeoutMs: channel.guardrails.taskTimeoutMs,
-        signal: active.externalAbort!.signal,
-        ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
-        onSteerReady: (steer) => {
-          active.steer = steer ?? undefined;
-          if (steer) publish();
-        },
-        onPermissionRequest: (perm) => this.orchestrator.requestApprovalDecision({
+      const orderedChain = providerChain.length > 0 ? providerChain : [provider];
+      const maxAttempts = Math.min(orderedChain.length, 3);
+      let currentPrompt = request.text;
+      let currentResumeSessionId = resumeSession?.externalSessionId;
+
+      for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
+        const currentProvider = orderedChain[attemptIdx]!;
+        activeProvider = currentProvider;
+        const attemptAdapter = currentProvider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+        const attemptAgent: AgentProfile = currentProvider.id === agent.runtimeProviderId
+          ? agent
+          : { ...agent, runtimeProviderId: currentProvider.id, runtimeOverride: undefined };
+
+        if (attemptIdx > 0) {
+          status = "completed";
+          failure = undefined;
+          answer = "";
+          partial = "";
+          thinkingOrdinal += 1;
+          openThinkingOrdinal = thinkingOrdinal;
+          this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
+          publish();
+        }
+
+        await attemptAdapter.run({
+          runId,
           channelId: channel.id,
           taskId: backgroundTaskId,
-          runId,
-          agentId: agent.id,
-          actionKind: perm.actionKind,
-          title: perm.title,
-          ...(perm.summary ? { summary: perm.summary } : {}),
-          ...(perm.options?.length ? { options: perm.options } : {}),
-          detail: {
-            source: "runtime_permission",
-            runtimeProviderId: provider.id,
-            runtimeName: provider.name,
-            ...(provider.preset ? { runtimePreset: provider.preset } : {}),
-            ...perm.detail,
+          agent: attemptAgent,
+          provider: currentProvider,
+          cwd: executionWorkspace.cwd,
+          ...(orgSharedDir ? { orgSharedDir } : {}),
+          skillsDir: runtimeSkillsDir,
+          prompt: currentPrompt,
+          systemContext: [
+            resolvedAgentSystemPrompt,
+            ...capabilityGuidance,
+            ...unifiedMemoryGuidance,
+            ...v2Guidance,
+          ].filter(Boolean).join("\n\n"),
+          ...(perTurnContext ? { turnContext: perTurnContext } : {}),
+          attachments: submission.artifacts,
+          ...(inlineImages.length > 0 ? { inlineImages } : {}),
+          resumeSessionId: currentResumeSessionId,
+          mcpEndpoint,
+          ...(extraMcpServers.length > 0 ? { mcpServers: extraMcpServers } : {}),
+          taskDir: executionWorkspace.taskDir,
+          timeoutMs: channel.guardrails.taskTimeoutMs,
+          signal: active.externalAbort!.signal,
+          ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
+          onSteerReady: (steer) => {
+            active.steer = steer ?? undefined;
+            if (steer) publish();
           },
-        }, active.externalAbort!.signal),
-      }, (event) => {
-        switch (event.type) {
-          case "session_bound":
-            this.store.setRunExternalSession(runId, event.externalSessionId);
-            if (event.model) {
-              externalUsage = mergeUsage(externalUsage, { model: event.model });
+          onPermissionRequest: (perm) => this.orchestrator.requestApprovalDecision({
+            channelId: channel.id,
+            taskId: backgroundTaskId,
+            runId,
+            agentId: agent.id,
+            actionKind: perm.actionKind,
+            title: perm.title,
+            ...(perm.summary ? { summary: perm.summary } : {}),
+            ...(perm.options?.length ? { options: perm.options } : {}),
+            detail: {
+              source: "runtime_permission",
+              runtimeProviderId: currentProvider.id,
+              runtimeName: currentProvider.name,
+              ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
+              ...perm.detail,
+            },
+          }, active.externalAbort!.signal),
+        }, (event) => {
+          switch (event.type) {
+            case "session_bound":
+              this.store.setRunExternalSession(runId, event.externalSessionId);
+              if (event.model) {
+                externalUsage = mergeUsage(externalUsage, { model: event.model });
+                if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+              }
+              this.store.workspace.upsertSession({
+                channelId: channel.id,
+                agentId: agent.id,
+                taskId: sessionTaskScope,
+                runtimeProviderId: currentProvider.id,
+                externalSessionId: event.externalSessionId,
+                cwd: executionWorkspace.cwd,
+              });
+              break;
+            case "thinking":
+              if (openThinkingOrdinal !== undefined) {
+                closeOpenThinking(event.detail);
+              } else {
+                thinkingOrdinal += 1;
+                this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
+                this.store.thinkingEnd(runId, thinkingOrdinal, boundText(event.detail, 1_600));
+              }
+              publish();
+              break;
+            case "text_delta":
+              closeOpenThinking();
+              active.phase = "answer";
+              partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
+              this.store.saveAssistant(runId, submission.assistantId, partial);
+              if (Date.now() - lastPublish >= 80) publish();
+              else publishTimer ??= setTimeout(publish, 80);
+              break;
+            case "cli_log":
+              this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
+              break;
+            case "tool_start":
+              closeOpenThinking();
+              if (partial.trim()) {
+                partial = "";
+                this.store.saveAssistant(runId, submission.assistantId, "");
+              }
+              toolNamesById.set(event.id, event.name);
+              active.phase = "tool";
+              this.store.toolStart(runId, event.id, event.name, event.label, event.input);
+              publish();
+              break;
+            case "tool_end": {
+              closeOpenThinking();
+              const toolName = event.name || toolNamesById.get(event.id) || "tool";
+              this.store.toolEnd(runId, event.id, toolName, event.error, event.output, {
+                status: event.status,
+                label: event.label,
+                input: event.input,
+              });
+              publish();
+              break;
+            }
+            case "usage":
+              externalUsage = mergeUsage(externalUsage, event.usage);
               if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
-            }
-            this.store.workspace.upsertSession({
-              channelId: channel.id,
-              agentId: agent.id,
-              taskId: sessionTaskScope,
-              runtimeProviderId: provider.id,
-              externalSessionId: event.externalSessionId,
-              cwd: executionWorkspace.cwd,
-            });
-            break;
-          case "thinking":
-            if (openThinkingOrdinal !== undefined) {
-              closeOpenThinking(event.detail);
-            } else {
-              thinkingOrdinal += 1;
-              this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
-              this.store.thinkingEnd(runId, thinkingOrdinal, boundText(event.detail, 1_600));
-            }
-            publish();
-            break;
-          case "text_delta":
-            closeOpenThinking();
-            active.phase = "answer";
-            partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
-            this.store.saveAssistant(runId, submission.assistantId, partial);
-            if (Date.now() - lastPublish >= 80) publish();
-            else publishTimer ??= setTimeout(publish, 80);
-            break;
-          case "cli_log":
-            this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
-            break;
-          case "tool_start":
-            closeOpenThinking();
-            if (partial.trim()) {
-              partial = "";
-              this.store.saveAssistant(runId, submission.assistantId, "");
-            }
-            toolNamesById.set(event.id, event.name);
-            active.phase = "tool";
-            this.store.toolStart(runId, event.id, event.name, event.label, event.input);
-            publish();
-            break;
-          case "tool_end": {
-            closeOpenThinking();
-            const toolName = event.name || toolNamesById.get(event.id) || "tool";
-            this.store.toolEnd(runId, event.id, toolName, event.error, event.output, {
-              status: event.status,
-              label: event.label,
-              input: event.input,
-            });
-            publish();
-            break;
-          }
-          case "usage":
-            externalUsage = mergeUsage(externalUsage, event.usage);
-            if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
-            break;
-          case "rate_limit":
-            this.runtimeQuota.recordStreamQuota(provider.id, event);
-            break;
-          case "completed":
-            closeOpenThinking();
-            answer = boundText(event.finalText, MAX_ANSWER_BYTES);
-            active.phase = "answer";
-            this.store.saveAssistant(runId, submission.assistantId, answer);
-            status = "completed";
-            failure = undefined;
-            break;
-          case "failed":
-            closeOpenThinking();
-            if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
-              status = "interrupted";
-              failure = SHUTDOWN_INTERRUPTED_MESSAGE;
-            } else if (active.stopRequested) {
-              status = "stopped";
+              break;
+            case "rate_limit":
+              this.runtimeQuota.recordStreamQuota(currentProvider.id, event);
+              break;
+            case "completed":
+              closeOpenThinking();
+              answer = boundText(event.finalText, MAX_ANSWER_BYTES);
+              active.phase = "answer";
+              this.store.saveAssistant(runId, submission.assistantId, answer);
+              status = "completed";
               failure = undefined;
-            } else {
-              status = "failed";
-              failure = event.error;
-            }
-            break;
-        }
-      });
+              break;
+            case "failed":
+              closeOpenThinking();
+              if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
+                status = "interrupted";
+                failure = SHUTDOWN_INTERRUPTED_MESSAGE;
+              } else if (active.stopRequested) {
+                status = "stopped";
+                failure = undefined;
+              } else {
+                status = "failed";
+                failure = event.error;
+              }
+              break;
+          }
+        });
 
-      closeOpenThinking();
+        closeOpenThinking();
+
+        // Check mid-run automatic failover when a rate-limit / auth / unavailable error occurred
+        const attemptStatus = status as Exclude<RunStatus, "running">;
+        if (
+          attemptStatus === "failed"
+          && failure
+          && !active.stopRequested
+          && !active.interruptedByShutdown
+          && !this.closed
+          && attemptIdx + 1 < maxAttempts
+          && isFailoverEligibleError(failure)
+        ) {
+          const rlAlert = detectRateLimitFromErrorText(failure);
+          if (rlAlert) {
+            this.runtimeQuota.recordRateLimitAlert(currentProvider.id, rlAlert);
+          }
+          // Skip any subsequent candidate that is already unavailable or rate-limited
+          let nextIdx = attemptIdx + 1;
+          while (nextIdx < maxAttempts) {
+            const candidate = orderedChain[nextIdx]!;
+            const health = this.runtimeQuota.getQuickHealth(candidate);
+            if (candidate.available && health.status !== "rate_limited" && health.status !== "unavailable") {
+              break;
+            }
+            nextIdx += 1;
+          }
+          if (nextIdx < maxAttempts) {
+            const nextProvider = orderedChain[nextIdx]!;
+            const failoverReason = describeFailoverReason(failure);
+            this.store.event(runId, "runtime_failover", {
+              stage: "mid_run",
+              fromProviderId: currentProvider.id,
+              fromProviderName: currentProvider.name,
+              toProviderId: nextProvider.id,
+              toProviderName: nextProvider.name,
+              reason: failoverReason,
+            });
+            if (rootTaskId) {
+              this.store.workspace.sendMail({
+                channelId: channel.id,
+                taskId: backgroundTaskId ?? rootTaskId,
+                rootTaskId,
+                fromAgentId: agent.id,
+                kind: "status",
+                subject: `引擎自动接力：已切换至 ${nextProvider.name}`,
+                body: `执行引擎「${currentProvider.name}」${failoverReason}，已保留工作区进展并自动切换至备选引擎「${nextProvider.name}」接力继续。`,
+                metadata: {
+                  failoverStage: "mid_run",
+                  fromProviderId: currentProvider.id,
+                  toProviderId: nextProvider.id,
+                },
+              });
+            }
+            currentPrompt = buildFailoverHandoffPrompt({
+              originalPrompt: request.text,
+              fromProviderName: currentProvider.name,
+              reason: failoverReason,
+              partialText: answer || partial,
+            });
+            currentResumeSessionId = undefined;
+            attemptIdx = nextIdx - 1;
+            continue;
+          }
+        }
+        break;
+      }
 
       // Auto-collect any deliverable files placed in taskDir/outputs/
       collectOutputArtifacts(executionWorkspace.outputsDir, (name, mimeType, bytes) =>
@@ -4440,14 +4628,14 @@ export class AgentEngine {
       if (active.phase !== "answer" && finalText) this.store.saveAssistant(runId, submission.assistantId, finalText);
       this.store.checkpoint(runId, "run", makeCheckpoint(
         submission, request.text, finalText, failure ? [failure] : [],
-        [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${provider.kind}: ${status}`]));
+        [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
       this.store.finish(runId, status, failure);
       try {
         this.store.workspace.recordUsageLedger({
           runId,
           rootTaskId: resolvedRootTaskId,
           agentId: agent.id,
-          providerId: provider.id,
+          providerId: activeProvider.id,
           inputTokens: externalUsage?.inputTokens ?? 0,
           outputTokens: externalUsage?.outputTokens ?? 0,
           estimatedCostUsd: externalUsage?.costUsd ?? 0,
@@ -4457,12 +4645,12 @@ export class AgentEngine {
         // Non-fatal usage ledger accounting
       }
       if (status === "completed") {
-        this.runtimeQuota.clearRateLimitAlert(provider.id);
-        this.runtimeQuota.invalidate(provider.id);
+        this.runtimeQuota.clearRateLimitAlert(activeProvider.id);
+        this.runtimeQuota.invalidate(activeProvider.id);
       } else if (status === "failed" && failure) {
         const rateLimitAlert = detectRateLimitFromErrorText(failure);
         if (rateLimitAlert) {
-          this.runtimeQuota.recordRateLimitAlert(provider.id, rateLimitAlert);
+          this.runtimeQuota.recordRateLimitAlert(activeProvider.id, rateLimitAlert);
         }
       }
       this.releaseForegroundRun(active.channelId, active);

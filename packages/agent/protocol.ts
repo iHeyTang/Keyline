@@ -912,6 +912,8 @@ export interface AgentProfile {
   description: string;
   avatar: AgentAvatar;
   runtimeProviderId: string;
+  /** Ordered backup runtime provider IDs used for automatic failover on rate-limit/unavailability. */
+  fallbackRuntimeProviderIds?: string[];
   runtimeOverride?: Record<string, unknown>;
   systemPrompt: string;
   defaultCwd?: string;
@@ -942,6 +944,7 @@ export interface AgentProfileInput {
   description?: string;
   avatar?: AgentAvatar;
   runtimeProviderId?: string;
+  fallbackRuntimeProviderIds?: string[];
   runtimeOverride?: Record<string, unknown>;
   systemPrompt?: string;
   defaultCwd?: string;
@@ -1390,6 +1393,8 @@ export interface BackgroundTask {
   workspacePath?: string;
   /** Optional per-task override; when omitted, execution inherits the assignee/owner partner's executionSafetyMode. */
   executionSafetyMode?: ExecutionSafetyMode;
+  /** Optional per-task runtime provider override (e.g. "换引擎重做"). */
+  runtimeProviderId?: string;
   reviewRound?: number;
   maxReviewRounds?: number;
   priority?: number;
@@ -1695,6 +1700,7 @@ export interface Send {
   agentId?: string;
   mentions?: string[];
   executionSafetyMode?: ExecutionSafetyMode;
+  runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
 }
 

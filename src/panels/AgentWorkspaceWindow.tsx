@@ -2357,6 +2357,23 @@ export function AgentWorkspaceWindow({
     }
   }, [advanceOrExitQueueAfterDisposition, loadBundle, loadMatterXray, showDotWhisper, taskQueueIds.length, xrayMatterId]);
 
+  const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
+    try {
+      const xray = await workspaceRpc<MatterXray>("matter_retry_with_runtime", {
+        taskId: rootTaskId,
+        runtimeProviderId,
+      });
+      if (xray) {
+        setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      }
+      await loadBundle();
+      const targetName = providersById.get(runtimeProviderId)?.name ?? "备选引擎";
+      showDotWhisper(`已切换至 ${targetName} 重新推进`);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, providersById, showDotWhisper]);
+
   const handleArchiveChannel = async (ch: Channel) => {
     try {
       await workspaceRpc("channel_update", { id: ch.id, archived: true });
@@ -2781,6 +2798,7 @@ export function AgentWorkspaceWindow({
         ...(existing?.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
         description: draft.description,
         runtimeProviderId: draft.runtimeProviderId,
+        ...(draft.fallbackRuntimeProviderIds ? { fallbackRuntimeProviderIds: draft.fallbackRuntimeProviderIds } : {}),
         ...(draft.runtimeOverride ? { runtimeOverride: draft.runtimeOverride } : {}),
         defaultCwd: draft.defaultCwd,
         workspacePolicy: draft.workspacePolicy,
@@ -3853,6 +3871,8 @@ export function AgentWorkspaceWindow({
             onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
             onRequestWait={(m) => setWaitModalMatter(m)}
             onTriggerNextAction={handleTriggerMatterNextAction}
+            runtimeProviders={bundle.providers}
+            onRetryWithRuntime={handleRetryMatterWithRuntime}
             queueContext={activeQueueContext}
             availableSkills={availableComposerSkills}
             playbooks={agentPlaybooks}
