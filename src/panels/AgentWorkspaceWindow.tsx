@@ -1526,9 +1526,12 @@ export function AgentWorkspaceWindow({
         setSection("chat");
         updateDraft((prev) => ({
           requestId: prev.requestId || crypto.randomUUID(),
-          text: prev.text.trim() ? `${prev.text.trimEnd()}\n\n${draftText}` : draftText,
+          text: draftText.trim()
+            ? (prev.text.trim() ? `${prev.text.trimEnd()}\n\n${draftText}` : draftText)
+            : prev.text,
           attachments: [...prev.attachments, ...incomingAttachments],
         }));
+        requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
       }
     })();
   }, [pendingTarget, bundle, channelId, ensureDirectChannel, sendPayload, setChannelId, setSection, updateDraft]);
