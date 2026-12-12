@@ -10,6 +10,7 @@ import type {
 } from "../../packages/agent/protocol";
 import { Button, ConfirmModal, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { SkillPackageModal, type SkillPackageInfo } from "./SkillPackageModal";
+import { CapabilityBoundaryButton } from "./CapabilityBoundaryButton";
 import "../../packages/ui/modal.css";
 import "./skills-manager.css";
 
@@ -653,6 +654,11 @@ export function SkillsManagerPanel({
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           )}
+          {mode === "global" && visibleSkills.length < 6 && (
+            <span className="cap-guide-inline-hint">
+              教给伙伴长期复用的专业规范（SKILL.md），遇到相关任务自动按需加载或用 `$` 点名调用。
+            </span>
+          )}
           {mode === "partner" && (
             <div className="skm-partner-stat">
               <span className="skm-stat-text">
@@ -668,6 +674,7 @@ export function SkillsManagerPanel({
         </div>
 
         <div className="skm-toolbar-right">
+          <CapabilityBoundaryButton current="skill" />
           {outdatedCount > 0 && (
             <button
               type="button"

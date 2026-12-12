@@ -250,8 +250,8 @@ export function CommandPaletteModal({
       {
         id: "cmd:new-playbook",
         group: "快捷操作",
-        title: "新建快捷指令",
-        subtitle: "把常用提问或固定步骤存成 / 指令，随时一键调用",
+        title: "新建快捷指令（手动一键 · AI）",
+        subtitle: "把常用提问存成 `/` 指令，在对话、右键与闪派里一键调用",
         keywords: ["playbook", "workflow", "slash", "流程", "指令", "模板", "快捷指令"],
         onSelect: onNewPlaybook,
       },
@@ -259,8 +259,8 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:new-micro-tool",
             group: "快捷操作",
-            title: "一句话创建常驻小工具",
-            subtitle: "将重复处理沉淀为本机沙箱小工具（0 Token 秒出结果）",
+            title: "新建微工具（纯本地 · 0 Token）",
+            subtitle: "把固定规则加工做成离线小工具，零消耗秒出结果，人和伙伴都能用",
             keywords: ["micro", "tool", "vibe", "小工具", "微工具", "工具", "脚本"],
             onSelect: onNewMicroTool,
           }]
@@ -268,9 +268,9 @@ export function CommandPaletteModal({
       {
         id: "cmd:new-schedule",
         group: "快捷操作",
-        title: "新建定时任务",
-        subtitle: "按每天、工作日、每周或每小时自动执行",
-        keywords: ["schedule", "cron", "dingshi", "定时", "周期"],
+        title: "新建自动化（定时 / 监听自动跑）",
+        subtitle: "无人值守按周期执行或监听新文件，支持先过微工具预筛省流",
+        keywords: ["schedule", "cron", "dingshi", "定时", "周期", "自动化"],
         onSelect: onNewSchedule,
       },
       {

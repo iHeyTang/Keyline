@@ -533,6 +533,36 @@ export function AgentWorkspaceWindow({
   }, []);
 
   useEffect(() => {
+    const onNavigateCapability = (event: Event) => {
+      const surface = (event as CustomEvent<{ surface?: string }>).detail?.surface;
+      if (surface === "shortcut") {
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setPendingToolsShortcuts(true);
+        setSection("tools");
+      } else if (surface === "micro_tool") {
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setPendingToolsShortcuts(false);
+        const firstTool = (bundle?.tools ?? []).find((t) => t.enabled);
+        if (firstTool) {
+          setToolsLaunchRequest({ toolId: firstTool.id, nonce: Date.now() });
+        }
+        setSection("tools");
+      } else if (surface === "automation") {
+        setTaskWorkbenchView("automations");
+        setTasksRailRevealSeq((n) => n + 1);
+        setSection("tasks");
+      } else if (surface === "skill") {
+        setSettingsPage("skills");
+        setSection("settings");
+      }
+    };
+    window.addEventListener("keyline:navigate-capability", onNavigateCapability);
+    return () => window.removeEventListener("keyline:navigate-capability", onNavigateCapability);
+  }, [bundle?.tools]);
+
+  useEffect(() => {
     let active = true;
     const sub = listen<string>("quickstart-signal", ({ payload }) => {
       if (!active) return;
