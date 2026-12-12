@@ -1015,8 +1015,6 @@ fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
 }
 
 const WORKSPACE_RPC_METHODS: &[&str] = &[
-    "workspace_light_brain_get",
-    "workspace_light_brain_set",
     "runtime_providers_list",
     "runtime_provider_upsert",
     "runtime_provider_delete",

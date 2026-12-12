@@ -13,7 +13,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LightBrainConfig, type LiveRunSummary, type MailboxMessageInput, type MatterInstructionDeliveryMode, type MatterPhase, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LiveRunSummary, type MailboxMessageInput, type MatterInstructionDeliveryMode, type MatterPhase, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -540,7 +540,7 @@ export class AgentEngine {
       onJudgeGroupReply: async (request) => {
         const agent = this.store.workspace.getAgent(request.agentId);
         return judgeGroupReplyWithCompleter(
-          (sys, usr, sig) => this.completeLightExternalText(sys, usr, sig, agent.id),
+          (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, agent.id),
           {
             agent: {
               id: agent.id,
@@ -1448,10 +1448,6 @@ export class AgentEngine {
           typeof args.beforeRunId === "string" ? args.beforeRunId : undefined,
           typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID,
         );
-      case "workspace_light_brain_get":
-        return this.store.workspace.getLightBrainConfig();
-      case "workspace_light_brain_set":
-        return this.store.workspace.setLightBrainConfig(args as Partial<LightBrainConfig>);
       case "runtime_providers_list":
         return this.listExternalProviders();
       case "runtime_provider_upsert":
@@ -1741,7 +1737,6 @@ export class AgentEngine {
           agents: this.store.workspace.listAgents(includeArchived, orgScope),
           ...(secretary ? { secretaryAgentId: secretary.id } : {}),
           providers: this.listExternalProviders(),
-          lightBrain: this.store.workspace.getLightBrainConfig(),
           approvals: this.store.workspace.listApprovals({ ...(orgScope ? { orgId: orgScope } : {}), status: "pending", limit: 50 }),
           mailbox: hasActiveChannel ? this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }) : [],
           quickActions: this.store.workspace.listQuickActions(),
@@ -2013,7 +2008,7 @@ export class AgentEngine {
           brief,
           titleHint,
           sourceContext,
-          completeText: (sys, usr, sig) => this.completeLightExternalText(sys, usr, sig),
+          completeText: (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig),
         });
       }
       case "micro_tool_test": {
@@ -2284,10 +2279,9 @@ export class AgentEngine {
         }
 
         const activeCounts = this.activeCounts().byAgent;
-        const lightBrain = this.store.workspace.getLightBrainConfig();
-        if (lightBrain.enableAutoRouting && agents.length > 1 && this.pickLightExternalRuntime()) {
+        if (agents.length > 1 && this.pickQuickExternalRuntime()) {
           return selectTaskOwnerWithRunner(
-            (sys, usr, sig) => this.completeLightExternalText(sys, usr, sig),
+            (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig),
             agents,
             title,
             text,
@@ -2936,7 +2930,7 @@ export class AgentEngine {
     return provider;
   }
 
-  private pickLightExternalRuntime(preferredAgentId?: string): { agent: AgentProfile; provider: RuntimeProviderRecord } | null {
+  private pickQuickExternalRuntime(preferredAgentId?: string): { agent: AgentProfile; provider: RuntimeProviderRecord } | null {
     const activeOrgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
     const providers = this.store.workspace.listProviders().filter((p) => p.available);
     if (providers.length === 0) return null;
@@ -2958,8 +2952,8 @@ export class AgentEngine {
     const fallbackProvider = providers[0]!;
     const fallbackAgent: AgentProfile = agents[0] ?? {
       id: DEFAULT_AGENT_ID,
-      slug: "light-helper",
-      name: "轻量辅助",
+      slug: "quick-helper",
+      name: "快速辅助",
       description: "",
       avatar: { icon: "sparkles" },
       runtimeProviderId: fallbackProvider.id,
@@ -2978,23 +2972,23 @@ export class AgentEngine {
     return { agent: fallbackAgent, provider: fallbackProvider };
   }
 
-  private async completeLightExternalText(
+  private async completeQuickExternalText(
     systemPrompt: string,
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
   ): Promise<string | null> {
-    const picked = this.pickLightExternalRuntime(preferredAgentId);
+    const picked = this.pickQuickExternalRuntime(preferredAgentId);
     if (!picked) return null;
     const { agent, provider } = picked;
-    const tempDir = join(this.store.dataDir, "light-runs", randomUUID().slice(0, 12));
+    const tempDir = join(this.store.dataDir, "quick-runs", randomUUID().slice(0, 12));
     mkdirSync(tempDir, { recursive: true, mode: 0o700 });
     try {
       const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
       let output = "";
       let finalText = "";
       await adapter.run({
-        runId: `light:${randomUUID().slice(0, 12)}`,
+        runId: `quick:${randomUUID().slice(0, 12)}`,
         channelId: DEFAULT_CHANNEL_ID,
         agent,
         provider,
@@ -4997,11 +4991,11 @@ export class AgentEngine {
       .filter((s) => s.enabled)
       .map((s) => ({ id: s.id, name: s.name, description: s.description }));
     const fallback = draftPartnerLocally(brief, installedSkills, existingPalette);
-    if (!this.pickLightExternalRuntime()) {
+    if (!this.pickQuickExternalRuntime()) {
       return fallback;
     }
     try {
-      const rawText = (await this.completeLightExternalText(
+      const rawText = (await this.completeQuickExternalText(
         "你是 Keyline 伙伴配置与形象设计师。严格输出合法 JSON 对象，不输出 Markdown 代码块和多余文字。",
         buildPartnerArchitectPrompt(brief, installedSkills, existingPalette),
         AbortSignal.timeout(12_000),
@@ -5046,7 +5040,7 @@ export class AgentEngine {
       }
     }
 
-    const hasLightBrain = Boolean(this.pickLightExternalRuntime());
+    const hasQuickRuntime = Boolean(this.pickQuickExternalRuntime());
     return draftAutomationFromNaturalLanguage({
       prompt,
       ctx: {
@@ -5058,10 +5052,10 @@ export class AgentEngine {
         activeProjectId,
         timeZone,
       },
-      ...(hasLightBrain
+      ...(hasQuickRuntime
         ? {
             completeText: (sys: string, usr: string, sig?: AbortSignal) =>
-              this.completeLightExternalText(sys, usr, sig),
+              this.completeQuickExternalText(sys, usr, sig),
           }
         : {}),
     });

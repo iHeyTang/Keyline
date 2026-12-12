@@ -18,7 +18,7 @@ import {
   type Channel, type ChannelGuardrails, type ChannelInput, type ChannelKind, type ChannelMember,
   type ChannelMemberInput, type ChannelRole, type ChannelSession, type ChannelSessionStatus,
   type DecisionOption, type ExecutionSafetyMode,
-  type LightBrainConfig, type LightBrainMode, type MailboxKind, type MailboxMessage, type MailboxMessageInput,
+  type MailboxKind, type MailboxMessage, type MailboxMessageInput,
   type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
   type McpServerInput, type McpServerRecord, type McpServerTransport,
@@ -48,7 +48,6 @@ const APPROVAL_ACTIONS: ApprovalActionKind[] = [
   "external_send", "cross_channel_history", "browser_takeover",
 ];
 const APPROVAL_STATUSES: ApprovalStatus[] = ["pending", "approved", "rejected", "expired"];
-const LIGHT_BRAIN_MODES: LightBrainMode[] = ["auto", "api", "local_cli", "disabled"];
 const QUICK_ACTION_KINDS: QuickActionKind[] = ["agent_prompt", "extension", "transform_copy"];
 const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
   "strip_formatting", "json_format", "json_minify", "url_decode", "url_encode",
@@ -220,13 +219,6 @@ export const DEFAULT_CHANNEL_GUARDRAILS: ChannelGuardrails = {
   maxHops: 12,
   taskTimeoutMs: 15 * 60 * 1000,
   maxParallelTasks: 4,
-};
-
-export const DEFAULT_LIGHT_BRAIN_CONFIG: LightBrainConfig = {
-  mode: "auto",
-  enableMemoryReview: true,
-  enableContextSummary: true,
-  enableAutoRouting: true,
 };
 
 function parseJson<T>(raw: string, fallback: T): T {
@@ -1682,9 +1674,6 @@ export class WorkspaceStore {
       (id, kind, title, description, primary_agent_id, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
       VALUES (?, 'direct', '通用助手', '默认个人对话频道', ?, ?, 1, 0, ?, ?, ?)`)
       .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID, JSON.stringify(DEFAULT_CHANNEL_GUARDRAILS), at, at, at);
-
-    this.db.prepare(`INSERT OR IGNORE INTO agent_workspace_settings (key, value_json, updated_at)
-      VALUES ('light_brain', ?, ?)`).run(JSON.stringify(DEFAULT_LIGHT_BRAIN_CONFIG), at);
 
     this.seedQuickActions(at);
     this.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, at);
@@ -3267,44 +3256,6 @@ export class WorkspaceStore {
     const rows = this.db.prepare(`SELECT * FROM approval_requests ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...params) as unknown as ApprovalRow[];
     return rows.map(approvalFromRow);
-  }
-
-  // --- Workspace Settings (Dual-Track Light Brain) ---
-
-  getLightBrainConfig(): LightBrainConfig {
-    const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = 'light_brain'")
-      .get() as { value_json: string } | undefined;
-    if (!row) return { ...DEFAULT_LIGHT_BRAIN_CONFIG };
-    const parsed = parseJson<Partial<LightBrainConfig>>(row.value_json, {});
-    return {
-      mode: LIGHT_BRAIN_MODES.includes(parsed.mode as LightBrainMode) ? parsed.mode as LightBrainMode : DEFAULT_LIGHT_BRAIN_CONFIG.mode,
-      ...(typeof parsed.fallbackProviderId === "string" && parsed.fallbackProviderId.trim()
-        ? { fallbackProviderId: parsed.fallbackProviderId.trim() } : {}),
-      enableMemoryReview: typeof parsed.enableMemoryReview === "boolean" ? parsed.enableMemoryReview : DEFAULT_LIGHT_BRAIN_CONFIG.enableMemoryReview,
-      enableContextSummary: typeof parsed.enableContextSummary === "boolean" ? parsed.enableContextSummary : DEFAULT_LIGHT_BRAIN_CONFIG.enableContextSummary,
-      enableAutoRouting: typeof parsed.enableAutoRouting === "boolean" ? parsed.enableAutoRouting : DEFAULT_LIGHT_BRAIN_CONFIG.enableAutoRouting,
-    };
-  }
-
-  setLightBrainConfig(patch: Partial<LightBrainConfig>, at = Date.now()): LightBrainConfig {
-    const current = this.getLightBrainConfig();
-    const mode = patch.mode ?? current.mode;
-    if (!LIGHT_BRAIN_MODES.includes(mode)) throw new Error("轻脑模式无效。");
-    const fallbackProviderId = patch.fallbackProviderId !== undefined
-      ? (patch.fallbackProviderId ? assertId(patch.fallbackProviderId, "备选执行器标识") : undefined)
-      : current.fallbackProviderId;
-    if (fallbackProviderId) this.getProvider(fallbackProviderId);
-    const next: LightBrainConfig = {
-      mode,
-      ...(fallbackProviderId ? { fallbackProviderId } : {}),
-      enableMemoryReview: typeof patch.enableMemoryReview === "boolean" ? patch.enableMemoryReview : current.enableMemoryReview,
-      enableContextSummary: typeof patch.enableContextSummary === "boolean" ? patch.enableContextSummary : current.enableContextSummary,
-      enableAutoRouting: typeof patch.enableAutoRouting === "boolean" ? patch.enableAutoRouting : current.enableAutoRouting,
-    };
-    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
-      VALUES ('light_brain', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
-      .run(JSON.stringify(next), at);
-    return next;
   }
 
   // --- Launcher Pinned Tools & Quick Actions ---

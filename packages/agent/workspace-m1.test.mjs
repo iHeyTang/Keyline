@@ -274,7 +274,7 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
   assert.deepEqual(describeMemoryScope(`channel:${team.id}`), { id: `channel:${team.id}`, name: team.id, priority: 2 });
 });
 
-test("isolates multi-channel conversations, restarts, custom agent prompts, and LightBrainConfig toggles via external CLI", async (t) => {
+test("isolates multi-channel conversations, restarts, and custom agent prompts via external CLI", async (t) => {
   const dir = tempDir(t);
   const cli = createMockExternalCli(dir);
   const store = new AgentStore(dir);
@@ -302,15 +302,6 @@ test("isolates multi-channel conversations, restarts, custom agent prompts, and 
     name: "通用助手",
     runtimeProviderId: provider.id,
   });
-
-  const lb = engine.handle("workspace_light_brain_set", {
-    mode: "disabled",
-    enableMemoryReview: false,
-    enableContextSummary: false,
-    enableAutoRouting: false,
-  });
-  assert.equal(lb.mode, "disabled");
-  assert.equal(lb.enableMemoryReview, false);
 
   const pptAgent = engine.handle("agent_upsert", {
     id: "agent:ppt-custom",
