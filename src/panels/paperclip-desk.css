@@ -16143,7 +16143,7 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 9px 10px 9px 14px;
   border-radius: var(--pp-radius-card, 12px);
   background: var(--pp-surface-subtle);
   border: 1px solid var(--pp-hairline);
@@ -16155,9 +16155,14 @@ button.pp-list-row[aria-selected="true"],
   box-shadow: 0 1px 8px rgb(0 0 0 / 4%);
 }
 
+.pp-nl-auto-card:focus-within .pp-nl-auto-glyph {
+  color: var(--keyline-accent);
+}
+
 .pp-nl-auto-card[data-has-draft="true"] {
   background: var(--pp-surface-strong);
   border-color: var(--pp-hairline-strong);
+  padding: 11px 14px 14px;
 }
 
 .pp-nl-auto-bar {
@@ -16170,12 +16175,26 @@ button.pp-list-row[aria-selected="true"],
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--pp-accent-soft);
-  color: var(--keyline-accent);
+  width: 16px;
+  height: 16px;
+  color: var(--pp-ink-faint);
   flex-shrink: 0;
+  transition: color 120ms ease;
+}
+
+.pp-nl-auto-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1.6px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: pp-nl-auto-spin 700ms linear infinite;
+}
+
+@keyframes pp-nl-auto-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .pp-nl-auto-input {
@@ -16224,7 +16243,7 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding-left: 34px;
+  padding-left: 24px;
 }
 
 .pp-nl-auto-pill {
