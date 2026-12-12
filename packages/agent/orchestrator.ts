@@ -393,6 +393,92 @@ export class TeamOrchestrator {
   }
 
   /**
+   * Retry a matter from the same workspace/context using a different runtime provider
+   * (and optionally another partner), preserving prior conversation turns for comparison.
+   */
+  retryMatterWithRuntime(params: {
+    rootTaskId: string;
+    runtimeProviderId?: string;
+    agentId?: string;
+    instruction?: string;
+  }) {
+    const target = this.store.background.task(params.rootTaskId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const matter = this.store.backgroundDetail(rootId, false).task;
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
+    const assigneeAgentId = params.agentId?.trim()
+      ? this.store.workspace.getAgent(params.agentId.trim()).id
+      : (matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id);
+    const targetProvider = params.runtimeProviderId?.trim()
+      ? this.store.workspace.getProvider(params.runtimeProviderId.trim())
+      : undefined;
+    const providerLabel = targetProvider?.name ?? "指定引擎";
+    const userNote = params.instruction?.trim();
+
+    const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+    const promptSections = [
+      `用户要求换用「${providerLabel}」重新推进任务「${matter.title}」（rootTaskId: ${rootId}）。`,
+      ...(userNote ? [`用户补充要求：\n${userNote}`] : []),
+      `---`,
+      `原始任务要求：\n${boundText(matter.text, 3_600)}`,
+      ...(docs.length > 0
+        ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+        : []),
+      `请基于当前工作区和原始需求独立思考并高质量完成交付；不要照搬上一轮有缺陷的方案，如需修改现有文件请先检查现状再动手。`,
+    ];
+
+    const followup = this.store.createBackgroundTask({
+      ...(matter.orgId ? { orgId: matter.orgId } : {}),
+      ...(matter.projectId ? { projectId: matter.projectId } : {}),
+      requestId: `retry-runtime:${rootId}:${randomUUID().slice(0, 8)}`,
+      title: `换引擎重做（${providerLabel}）：${matter.title}`,
+      text: promptSections.join("\n\n"),
+      channelId,
+      assigneeAgentId,
+      parentTaskId: rootId,
+      rootTaskId: rootId,
+      taskKind: "followup",
+      workspaceMode: matter.workspaceMode ?? "isolated_dir",
+      ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+      ...(targetProvider ? { runtimeProviderId: targetProvider.id } : {}),
+      priority: (matter.priority ?? 0) + 5,
+    });
+
+    const summaryLine = userNote
+      ? `换用「${providerLabel}」重做：${boundText(userNote, 120)}`
+      : `换用「${providerLabel}」基于同一上下文重新推进`;
+
+    this.store.workspace.sendMail({
+      channelId,
+      taskId: rootId,
+      rootTaskId: rootId,
+      toAgentId: assigneeAgentId,
+      kind: "boss_instruction",
+      subject: `换引擎重做（${providerLabel}）`,
+      body: summaryLine,
+      metadata: {
+        followupTaskId: followup.id,
+        retryRuntimeProviderId: targetProvider?.id,
+        retryRuntimeName: providerLabel,
+      },
+    }, followup.createdAt);
+
+    const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped";
+    this.store.updateMatterMeta(rootId, {
+      ...(supersedeStaleRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? followup.createdAt } : {}),
+      matterPhase: "running",
+      disposition: "in_progress",
+      waitingMeta: null,
+      closedAt: null,
+      bossSummary: boundText(summaryLine, 120),
+    });
+
+    this.callbacks.onStateChange(channelId);
+    this.callbacks.scheduleTick();
+    return this.store.getMatterXray(rootId);
+  }
+
+  /**
    * Emit a structured Boss Decision Card when recovery is exhausted or owner explicitly escalates.
    */
   escalateMatterToBoss(params: {

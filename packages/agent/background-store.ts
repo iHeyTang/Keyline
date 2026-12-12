@@ -13,7 +13,7 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
   "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "maxReviewRounds" | "priority"
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "maxReviewRounds" | "priority"
 > & {
   requestId: string;
   attachments?: string[];
@@ -34,7 +34,7 @@ type TaskRow = Omit<BackgroundTask,
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "handoffBrief" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error"
 > & {
   orgId: string | null;
@@ -69,6 +69,7 @@ type TaskRow = Omit<BackgroundTask,
   workspaceMode: WorkspacePolicy | null;
   workspacePath: string | null;
   executionSafetyMode: ExecutionSafetyMode | null;
+  runtimeProviderId: string | null;
   reviewRound: number | null;
   maxReviewRounds: number | null;
   priority: number | null;
@@ -137,7 +138,7 @@ const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, text, 
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
-  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, runtime_provider_id AS runtimeProviderId, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
@@ -193,7 +194,7 @@ function taskFromRow({
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, handoffBriefJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
-  workspaceMode, workspacePath, executionSafetyMode, reviewRound, maxReviewRounds, priority,
+  workspaceMode, workspacePath, executionSafetyMode, runtimeProviderId, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, ...task
 }: TaskRow): BackgroundTask {
   const collaboratorIds = parseStringList(collaboratorIdsJson);
@@ -233,6 +234,7 @@ function taskFromRow({
     ...(workspaceMode ? { workspaceMode } : {}),
     ...(workspacePath ? { workspacePath } : {}),
     ...(executionSafetyMode ? { executionSafetyMode } : {}),
+    ...(runtimeProviderId ? { runtimeProviderId } : {}),
     ...(reviewRound ? { reviewRound } : {}),
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
@@ -454,6 +456,7 @@ export class BackgroundStore {
       ["closed_at", "INTEGER"],
       ["waiting_meta_json", "TEXT"],
       ["handoff_brief_json", "TEXT"],
+      ["runtime_provider_id", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
       if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
@@ -565,7 +568,7 @@ export class BackgroundStore {
     const {
       orgId, projectId, requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, maxReviewRounds = 3, priority = 0,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, runtimeProviderId, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = randomUUID();
@@ -631,9 +634,9 @@ export class BackgroundStore {
        task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
-       workspace_mode, workspace_path, execution_safety_mode, max_review_rounds, priority,
+       workspace_mode, workspace_path, execution_safety_mode, runtime_provider_id, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
@@ -641,7 +644,7 @@ export class BackgroundStore {
         taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase, disposition,
         lastDeliveredAt, closedAt,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
-        workspaceMode, workspacePath ?? null, resolvedSafetyMode,
+        workspaceMode, workspacePath ?? null, resolvedSafetyMode, runtimeProviderId?.trim() || null,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     const created = this.findRequest(requestId)!;
     if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
