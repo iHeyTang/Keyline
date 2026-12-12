@@ -273,8 +273,15 @@ export function ShortcutCheatsheetModal({
             </div>
             <div className="qs-cheatsheet-row">
               <div className="qs-cheatsheet-row-copy">
+                <div className="qs-cheatsheet-row-label">截屏批注 / 打码 / 贴图</div>
+                <div className="qs-cheatsheet-row-hint">截屏选区后按 R 红框、A 箭头、M 马赛克、P 钉在屏幕</div>
+              </div>
+              <KeyCapGroup keys={["R", "A", "M", "P"]} />
+            </div>
+            <div className="qs-cheatsheet-row">
+              <div className="qs-cheatsheet-row-copy">
                 <div className="qs-cheatsheet-row-label">轮切独立置顶小窗</div>
-                <div className="qs-cheatsheet-row-hint">在多个弹出的微工具小窗间快速切换</div>
+                <div className="qs-cheatsheet-row-hint">在多个微工具或屏幕贴图小窗间快速切换</div>
               </div>
               <KeyCapGroup keys={[mod, "`"]} />
             </div>

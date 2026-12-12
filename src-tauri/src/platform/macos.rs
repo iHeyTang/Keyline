@@ -65,6 +65,12 @@ impl PanelAppearance {
                 radius: 18.0,
                 ambient_blur: 24.0,
             }
+        } else if crate::launcher::pinned::is_pinned_shot_label(label) {
+            Self {
+                inset: 0.0,
+                radius: 10.0,
+                ambient_blur: 20.0,
+            }
         } else {
             Self {
                 // Standalone windows (pinned, workspace, settings) use the full native frame
@@ -212,11 +218,13 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                 window.setAcceptsMouseMovedEvents(true);
             }
         }
+        let is_pinned_shot = crate::launcher::pinned::is_pinned_shot_label(window_label);
         window.setCollectionBehavior(behavior);
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
-        // AppKit's shadow also strokes a dark rim around transparent windows.
-        window.setHasShadow(false);
+        // AppKit's shadow also strokes a dark rim around transparent glass panels,
+        // whereas borderless floating screenshot pins benefit from a crisp native drop shadow.
+        window.setHasShadow(is_pinned_shot);
 
         let Some(content) = window.contentView() else {
             return Ok(());
@@ -241,9 +249,9 @@ pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
             layer.setMasksToBounds(true);
         }
 
-        if window_label == "launcher" {
-            // Launcher shares the main workspace's crisp opaque card surface rather than
-            // behind-window glass, while keeping the native rounded clip and Quartz shadow.
+        if window_label == "launcher" || is_pinned_shot {
+            // Launcher and pinned screenshots render directly without behind-window glass,
+            // keeping pixel-exact imagery and clean user-controlled opacity on pinned shots.
             content.setFrame(frame);
             shell.addSubview(&content);
         } else if desktop_material() == "liquid-glass" {

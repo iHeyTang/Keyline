@@ -14,6 +14,7 @@ import { Settings } from "../settings/Settings";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 import { PINNED_TOOL_PREFIX, PinnedToolWindow } from "../a2ui/PinnedToolWindow";
+import { PINNED_SHOT_PREFIX, PinnedScreenshotWindow } from "../panels/PinnedScreenshotWindow";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 
 const AgentWorkspaceWindow = lazy(() =>
@@ -104,8 +105,9 @@ const root = document.getElementById("root")!;
 installImePinyinSpaceFix(document);
 const label = isTauri() ? getCurrentWindow().label : "launcher";
 const pinned = label.startsWith(PINNED_TOOL_PREFIX);
-document.documentElement.dataset.window = pinned ? "pinned-tool" : label;
-if (label === "launcher" || pinned || label === "agent-workspace") {
+const pinnedShot = label.startsWith(PINNED_SHOT_PREFIX);
+document.documentElement.dataset.window = pinned ? "pinned-tool" : pinnedShot ? "pinned-shot" : label;
+if (label === "launcher" || pinned || pinnedShot || label === "agent-workspace") {
   const preventFileNavigation = (event: DragEvent) => {
     if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   };
@@ -122,8 +124,8 @@ if (isTauri()) {
   }).catch(() => {});
 }
 createRoot(root).render(
-  <WindowErrorBoundary windowLabel={pinned ? "pinned-tool" : label}>
-    {pinned ? <PinnedToolWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
+  <WindowErrorBoundary windowLabel={pinned ? "pinned-tool" : pinnedShot ? "pinned-shot" : label}>
+    {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
       label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
       label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :
       isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
