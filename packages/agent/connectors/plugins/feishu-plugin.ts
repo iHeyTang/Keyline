@@ -978,21 +978,25 @@ export const feishuPlugin: ConnectorPlugin = {
     let threadFallbackToFlat = false;
 
     const deliverPayload = async (
-      payload: { msg_type: string; content: string },
+      payload: { msg_type: string; content: string; fallbackText?: string },
       index: number,
     ): Promise<string | undefined> => {
-      const postPayload = async (mode: "chat" | "reply" | "thread") => {
+      const postPayload = async (
+        mode: "chat" | "reply" | "thread",
+        override?: { msg_type: string; content: string },
+      ) => {
+        const effective = override ?? payload;
         const asReply = mode === "reply" || mode === "thread";
         const url = asReply
           ? `${domain}/open-apis/im/v1/messages/${encodeURIComponent(target.replyToMessageId!)}/reply`
           : `${domain}/open-apis/im/v1/messages?receive_id_type=chat_id`;
         const body = asReply
           ? {
-              msg_type: payload.msg_type,
-              content: payload.content,
+              msg_type: effective.msg_type,
+              content: effective.content,
               ...(mode === "thread" ? { reply_in_thread: true } : {}),
             }
-          : { receive_id: target.externalChatId, msg_type: payload.msg_type, content: payload.content };
+          : { receive_id: target.externalChatId, msg_type: effective.msg_type, content: effective.content };
         const res = await fetch(url, {
           method: "POST",
           headers: {
@@ -1012,18 +1016,32 @@ export const feishuPlugin: ConnectorPlugin = {
           ? "thread"
           : (index === 0 ? "reply" : "chat");
 
-      let sent = await postPayload(primaryMode);
       const isAuthOrPermissionError = (code?: number) => typeof code === "number"
         && (code >= 99991400 && code <= 99991700);
 
-      // If replying in thread fails (e.g. chat/message doesn't support threads), fall back to flat quote-reply first
-      if (!sent.ok && primaryMode === "thread" && !isAuthOrPermissionError(sent.data.code)) {
-        threadFallbackToFlat = true;
-        sent = await postPayload(index === 0 ? "reply" : "chat");
-      }
-      // If replying to a specific message fails (e.g. recalled/deleted while generating), fall back once to sending to the chat directly
-      if (!sent.ok && primaryMode !== "chat" && target.externalChatId && !isAuthOrPermissionError(sent.data.code)) {
-        sent = await postPayload("chat");
+      const attemptWithFallbackModes = async (override?: { msg_type: string; content: string }) => {
+        let sent = await postPayload(primaryMode, override);
+        // If replying in thread fails (e.g. chat/message doesn't support threads), fall back to flat quote-reply first
+        if (!sent.ok && primaryMode === "thread" && !isAuthOrPermissionError(sent.data.code)) {
+          threadFallbackToFlat = true;
+          sent = await postPayload(index === 0 ? "reply" : "chat", override);
+        }
+        // If replying to a specific message fails (e.g. recalled/deleted while generating), fall back once to sending to the chat directly
+        if (!sent.ok && primaryMode !== "chat" && target.externalChatId && !isAuthOrPermissionError(sent.data.code)) {
+          sent = await postPayload("chat", override);
+        }
+        return sent;
+      };
+
+      const prevThreadFallback = threadFallbackToFlat;
+      let sent = await attemptWithFallbackModes();
+      // If Feishu rejects post/interactive formatting (e.g. strict syntax or size edge case), fall back to plain text so no reply is lost
+      if (!sent.ok && payload.msg_type !== "text" && payload.fallbackText && !isAuthOrPermissionError(sent.data.code)) {
+        threadFallbackToFlat = prevThreadFallback;
+        sent = await attemptWithFallbackModes({
+          msg_type: "text",
+          content: JSON.stringify({ text: payload.fallbackText }),
+        });
       }
       if (!sent.ok) {
         throw new Error(`飞书发送消息失败：${sent.data.msg || sent.statusText}`);

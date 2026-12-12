@@ -12,6 +12,11 @@ import {
   Pbbp2ChunkAssembler,
 } from "./connectors/pbbp2.ts";
 import {
+  hasMarkdownTable,
+  hasRichMarkdownSyntax,
+  renderFeishuPayloads,
+} from "./connectors/outbound-renderer.ts";
+import {
   feishuPlugin,
   parseFeishuChatMembershipEvent,
   parseFeishuReceiveEvent,
@@ -2921,6 +2926,110 @@ describe("Partner Multi-Platform Connectors", () => {
     } finally {
       manager.close();
       store.close();
+      await server.close();
+    }
+  });
+
+  it("renders Feishu Markdown replies as post(md) bubbles, upgrades tables to Card 2.0, keeps plain text lightweight, and falls back to text if post fails", async () => {
+    // 1. Plain short reply -> lightweight text message
+    const plain = renderFeishuPayloads({ text: "好的，已收到，稍后同步你。", format: "markdown" });
+    assert.equal(plain.length, 1);
+    assert.equal(plain[0].msg_type, "text");
+    assert.deepEqual(JSON.parse(plain[0].content), { text: "好的，已收到，稍后同步你。" });
+
+    // 2. Typical AI Markdown reply (bold + bullet list) -> Feishu rich-text post with tag: "md"
+    const richText = [
+      "我是你在 Keyline 个人空间的「飞书事务助理」。我可以帮你做三类事。",
+      "",
+      "- **汇总飞书消息**：找出点名你的事项",
+      "- **联系同事**：跟进进度或同步消息",
+    ].join("\n");
+    const rich = renderFeishuPayloads({
+      text: richText,
+      format: "markdown",
+      mentions: [{ openId: "ou_user_1", name: "德辉" }],
+    });
+    assert.equal(rich.length, 1);
+    assert.equal(rich[0].msg_type, "post");
+    const parsedPost = JSON.parse(rich[0].content);
+    assert.equal(parsedPost.zh_cn.title, undefined);
+    assert.equal(parsedPost.zh_cn.content[0][0].tag, "md");
+    assert.ok(parsedPost.zh_cn.content[0][0].text.startsWith('<at user_id="ou_user_1">德辉</at>'));
+    assert.ok(parsedPost.zh_cn.content[0][0].text.includes("- **汇总飞书消息**"));
+
+    // 3. Markdown table -> auto-upgrades to Schema 2.0 interactive card (with Card 2.0 <at id=...> syntax)
+    const tableMd = [
+      "今日待办：",
+      "",
+      "| 事项 | 来源 | 截止 |",
+      "| --- | --- | --- |",
+      "| 评审方案 | 产品群 | 18:00 |",
+    ].join("\n");
+    assert.equal(hasMarkdownTable(tableMd), true);
+    assert.equal(hasRichMarkdownSyntax("3 * 4 = 12"), false);
+    const tablePayloads = renderFeishuPayloads({
+      text: tableMd,
+      format: "markdown",
+      mentions: [{ openId: "ou_user_1", name: "德辉" }],
+    });
+    assert.equal(tablePayloads.length, 1);
+    assert.equal(tablePayloads[0].msg_type, "interactive");
+    const parsedCard = JSON.parse(tablePayloads[0].content);
+    assert.equal(parsedCard.schema, "2.0");
+    assert.equal(parsedCard.body.elements[0].tag, "markdown");
+    assert.ok(parsedCard.body.elements[0].content.startsWith("<at id=ou_user_1></at>"));
+    assert.ok(parsedCard.body.elements[0].content.includes("| 事项 | 来源 | 截止 |"));
+
+    // 4. Explicit format: "text" preserves msg_type: "text" even when asterisks/dashes appear
+    const forcedText = renderFeishuPayloads({ text: "- **原始文本**", format: "text" });
+    assert.equal(forcedText[0].msg_type, "text");
+
+    // 5. Runtime fallback: if Feishu rejects msg_type: "post" with a format error, feishuPlugin retries as plain text
+    const sentRequests = [];
+    const server = await startMockServer((req, res, bodyText) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, tenant_access_token: "t_md_fallback", expire: 7200 }));
+        return;
+      }
+      if (url.pathname.endsWith("/reply") || url.pathname === "/open-apis/im/v1/messages") {
+        const parsed = JSON.parse(bodyText);
+        sentRequests.push({ path: url.pathname, msg_type: parsed.msg_type, content: parsed.content });
+        if (parsed.msg_type === "post") {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: 230001, msg: "invalid post content" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, data: { message_id: "om_fallback_ok" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    try {
+      const res = await feishuPlugin.send(
+        {
+          endpoint: {
+            id: "ep:feishu:md-fallback",
+            platform: "feishu",
+            label: "飞书助手",
+            config: { domain: server.baseUrl },
+          },
+          secrets: { appId: "cli_md_test", appSecret: "sec_md_test" },
+          log: () => {},
+        },
+        { externalChatId: "oc_md_chat", replyToMessageId: "om_origin_1", replyMode: "reply_message" },
+        { text: "- **项目汇总**\n- 已完成验证", format: "markdown" },
+      );
+      assert.equal(res.externalMessageId, "om_fallback_ok");
+      assert.equal(sentRequests.some((r) => r.msg_type === "post"), true);
+      const last = sentRequests[sentRequests.length - 1];
+      assert.equal(last.msg_type, "text");
+      assert.equal(last.path, "/open-apis/im/v1/messages/om_origin_1/reply");
+      assert.ok(JSON.parse(last.content).text.includes("**项目汇总**"));
+    } finally {
       await server.close();
     }
   });
