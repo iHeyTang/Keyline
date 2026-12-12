@@ -35,6 +35,13 @@ import {
   findArtifactToolHandoff,
   openArtifactInTool,
 } from "../shared/tool-launcher";
+import {
+  StreamCard,
+  StreamCardAction,
+  StreamCardHeader,
+  StreamCardIcon,
+} from "../shared/StreamCard";
+import type { StreamCardIconTone } from "../shared/stream-card-model";
 import "../../packages/ui/tooltip.css";
 import "../../packages/ui/card.css";
 import "./agent-artifact.css";
@@ -207,20 +214,24 @@ function errorText(error: unknown, fallback: string) {
   return message || fallback;
 }
 
-function SaveArtifact({ file, compact = false, tooltipPlacement = "up" }: {
+function SaveArtifact({ file, compact = false, tooltipPlacement = "up", onError }: {
   file: AgentArtifactFile;
   compact?: boolean;
   tooltipPlacement?: "up" | "down";
+  onError?(message: string): void;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function save() {
     setError("");
+    onError?.("");
     setSaving(true);
     try {
       await invoke("agent_artifact_save", { id: file.id });
     } catch (failure) {
-      setError(errorText(failure, "保存失败，请再试一次。"));
+      const msg = errorText(failure, "保存失败，请再试一次。");
+      setError(msg);
+      onError?.(msg);
     } finally {
       setSaving(false);
     }
@@ -228,12 +239,15 @@ function SaveArtifact({ file, compact = false, tooltipPlacement = "up" }: {
   return <>
     {compact ? <Tooltip content="保存文件" placement={tooltipPlacement} renderAnchor={(props) =>
       <Button {...props} iconOnly variant="text" aria-label={`保存 ${file.name}`}
-        onClick={() => void save()} disabled={saving}>
+        onClick={(event) => {
+          event.stopPropagation();
+          void save();
+        }} disabled={saving}>
         <SaveGlyph />
       </Button>} /> : <Button variant="filled" size="small" aria-label="保存文件" onClick={() => void save()} disabled={saving}>
       <SaveGlyph />保存
     </Button>}
-    {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+    {!onError && error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
   </>;
 }
 
@@ -1253,6 +1267,20 @@ function InlineMediaArtifactCard({
   );
 }
 
+function fileKindIconTone(kind: ArtifactPreviewKind): StreamCardIconTone {
+  switch (kind) {
+    case "code":
+    case "html":
+    case "csv":
+      return "accent";
+    case "pdf":
+    case "zip":
+      return "warn";
+    default:
+      return "neutral";
+  }
+}
+
 function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) {
   const handoff = useMemo(() => findArtifactToolHandoff(artifact), [artifact.name, artifact.mimeType]);
   const [opening, setOpening] = useState(false);
@@ -1261,13 +1289,14 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
 
   return (
     <Tooltip
-      content={`使用 0-Token 微工具「${handoff.label}」打开`}
+      content={`在「${handoff.label}」中打开`}
       delay="slow"
       renderAnchor={(anchorProps) => (
-        <Button
+        <StreamCardAction
           {...anchorProps}
-          variant="text"
-          size="small"
+          tone="ghost"
+          size="sm"
+          className="agent-file-tool-btn"
           disabled={opening}
           onClick={(event) => {
             event.stopPropagation();
@@ -1279,7 +1308,7 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
           }}
         >
           {opening ? "打开中…" : handoff.label}
-        </Button>
+        </StreamCardAction>
       )}
     />
   );
@@ -1294,23 +1323,33 @@ export function AgentArtifactCard({
   onOpenPreview(artifact: AgentArtifactFile): void;
   inlineMedia?: boolean;
 }) {
+  const [saveError, setSaveError] = useState("");
   const kind = detectArtifactPreviewKind(artifact);
   if (inlineMedia && (kind === "video" || kind === "audio" || kind === "image")) {
     return <InlineMediaArtifactCard artifact={artifact} kind={kind} onOpenPreview={onOpenPreview} />;
   }
   return (
-    <Card className="agent-file-card">
-      <button type="button" className="agent-file-open" aria-label={`预览 ${artifact.name}`}
-        onClick={() => onOpenPreview(artifact)}>
-        <FileMark file={artifact} />
-        <span className="agent-file-meta">
-          <strong title={artifact.name}>{artifact.name}</strong>
-          <small>{formatArtifactDetails(artifact)}</small>
-        </span>
-      </button>
-      <ArtifactExtensionButton artifact={artifact} />
-      <SaveArtifact file={artifact} compact />
-    </Card>
+    <StreamCard category="resource" tone="neutral" size="compact" className="agent-file-card">
+      <StreamCardHeader
+        onPrimaryClick={() => onOpenPreview(artifact)}
+        primaryAriaLabel={`预览 ${artifact.name}`}
+        leading={(
+          <StreamCardIcon tone={fileKindIconTone(kind)}>
+            <FileTypeIcon kind={kind} />
+          </StreamCardIcon>
+        )}
+        title={artifact.name}
+        titleAttr={artifact.name}
+        subtitle={formatArtifactDetails(artifact)}
+        trailing={(
+          <>
+            <ArtifactExtensionButton artifact={artifact} />
+            <SaveArtifact file={artifact} compact onError={setSaveError} />
+          </>
+        )}
+      />
+      {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
+    </StreamCard>
   );
 }
 

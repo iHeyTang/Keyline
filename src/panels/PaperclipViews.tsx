@@ -40,6 +40,7 @@ import {
   resolveInboxItemSource,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
+import { StreamCard, StreamCardPill } from "../shared/StreamCard";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
@@ -258,24 +259,30 @@ export function DecisionCard({
   };
 
   return (
-    <div className="pp-decision-card" data-compact={compact || undefined}>
+    <StreamCard
+      category="decision"
+      tone="attention"
+      size="fill"
+      compact={compact}
+      className="pp-decision-stream-card"
+    >
       <div className="pp-decision-head">
         <div className="pp-decision-title-wrap">
           <span className="pp-dot" data-state="warn" />
           <span className="pp-decision-title">{approval.title}</span>
         </div>
         <div className="pp-decision-meta">
-          <span className="pp-approval-pill is-warn">{kindLabel}</span>
+          <StreamCardPill tone="warn">{kindLabel}</StreamCardPill>
           {meta.questionKindLabel && approval.actionKind === "owner_escalation" && (
-            <span className="pp-approval-pill is-accent">{meta.questionKindLabel}</span>
+            <StreamCardPill tone="accent">{meta.questionKindLabel}</StreamCardPill>
           )}
           {meta.reversibilityLabel && !compact && (
-            <span className={meta.reversibility === "one_way" ? "pp-approval-pill is-warn" : "pp-approval-pill"}>
+            <StreamCardPill tone={meta.reversibility === "one_way" ? "warn" : "muted"}>
               {meta.reversibilityLabel}
-            </span>
+            </StreamCardPill>
           )}
           {meta.engineLabel && !compact && (
-            <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
+            <StreamCardPill tone="neutral">{meta.engineLabel}</StreamCardPill>
           )}
           <span className="pp-mono">{agent ? agent.name : approval.agentId}</span>
           <span>·</span>
@@ -417,7 +424,7 @@ export function DecisionCard({
           ))}
         </div>
       )}
-    </div>
+    </StreamCard>
   );
 }
 

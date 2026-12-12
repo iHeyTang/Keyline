@@ -5,6 +5,12 @@ import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
 } from "../../packages/agent/protocol.ts";
 import { AgentMarkdown } from "./AgentMarkdown";
+import {
+  StreamCard,
+  StreamCardHeader,
+  StreamCardIcon,
+  StreamCardPill,
+} from "../shared/StreamCard";
 
 export const DOC_STATUS_META: Record<MatterDocumentStatus, { label: string; tone: "ok" | "warn" | "busy" | "muted" }> = {
   draft: { label: "草稿", tone: "muted" },
@@ -91,7 +97,7 @@ export function InlinePlanSidebarButton({
   );
 }
 
-/** Paperclip-style inline DOC attachment card: [ DOC ] review.md · Today */
+/** Unified resource-category inline DOC / PLAN attachment card built on StreamCard */
 export function InlineDocAttachmentCard({
   doc,
   active,
@@ -103,26 +109,37 @@ export function InlineDocAttachmentCard({
 }) {
   const statusMeta = getVisibleDocStatusMeta(doc);
   const badge = doc.kind === "plan" ? "PLAN" : "DOC";
+  const pillTone = statusMeta?.tone === "ok"
+    ? "ready"
+    : statusMeta?.tone === "warn"
+      ? "warn"
+      : statusMeta?.tone === "muted"
+        ? "muted"
+        : "accent";
   return (
-    <button
-      type="button"
-      className="pp-inline-doc-card"
-      data-active={active || undefined}
+    <StreamCard
+      as="button"
+      category="resource"
+      tone={doc.kind === "plan" ? "info" : "neutral"}
+      size="compact"
+      interactive
+      active={active}
+      className="pp-inline-doc-stream-card"
       onClick={() => onOpen(doc)}
     >
-      <span className="pp-inline-doc-badge" data-kind={doc.kind} aria-hidden="true">
-        <span className="pp-inline-doc-lines" />
-        <span>{badge}</span>
-      </span>
-      <span className="pp-inline-doc-copy">
-        <span className="pp-inline-doc-title">{doc.title}</span>
-        <span className="pp-inline-doc-sub">
-          {formatRelativeDay(doc.updatedAt)} · v{doc.currentRevision}
-          {statusMeta ? ` · ${statusMeta.label}` : ""}
-        </span>
-      </span>
-      <span className="pp-inline-doc-arrow" aria-hidden="true">打开侧栏 →</span>
-    </button>
+      <StreamCardHeader
+        leading={(
+          <StreamCardIcon tone={doc.kind === "plan" ? "plan" : "doc"}>
+            <span>{badge}</span>
+          </StreamCardIcon>
+        )}
+        title={doc.title}
+        titleAttr={doc.title}
+        badge={statusMeta ? <StreamCardPill tone={pillTone}>{statusMeta.label}</StreamCardPill> : undefined}
+        subtitle={`${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`}
+        trailing={<span className="kl-sc-nav-hint" aria-hidden="true">打开 →</span>}
+      />
+    </StreamCard>
   );
 }
 

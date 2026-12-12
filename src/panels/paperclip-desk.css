@@ -2754,61 +2754,15 @@ button.pp-list-row[aria-selected="true"],
   white-space: nowrap;
 }
 
-/* Inline Matter Card inside Chat (Quiet Paper Card, Zero Gloss) */
-.pp-inline-matter-card {
-  appearance: none;
-  width: 100%;
-  max-width: 560px;
+/* Inline Matter Card inside Chat (powered by StreamCard primitive) */
+.pp-inline-matter-stream-card {
   margin-top: 8px;
-  padding: 11px 14px;
-  border: 1px solid var(--pp-hairline);
-  border-radius: 9px;
-  background: var(--pp-surface-subtle);
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 110ms ease, background-color 110ms ease;
-}
-
-.pp-inline-matter-card:hover {
-  border-color: var(--pp-hairline-strong);
-  background: var(--pp-paper-bg);
-}
-
-.pp-inline-matter-card[data-active="true"] {
-  border-color: color-mix(in srgb, var(--keyline-accent) 44%, var(--pp-hairline));
-  background: var(--pp-paper-bg);
-}
-
-.pp-inline-matter-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.pp-inline-matter-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
 }
 
 .pp-inline-matter-summary {
   font-size: 12px;
   line-height: 1.5;
   color: var(--keyline-text-secondary);
-}
-
-.pp-inline-matter-link {
-  font-size: 11.5px;
-  font-weight: var(--keyline-font-weight-medium);
-  color: var(--keyline-text-secondary);
-  white-space: nowrap;
 }
 
 /* Top-Level Matter Row (Paperclip-Aligned Minimal Single-Line Row) */
@@ -2904,21 +2858,6 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.pp-decision-card {
-  padding: 13px 15px;
-  border-radius: 11px;
-  border: 0;
-  background: color-mix(in srgb, var(--keyline-status-warning) 7%, var(--pp-paper-bg));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pp-decision-card[data-compact="true"] {
-  padding: 10px 13px;
-  gap: 6px;
 }
 
 .pp-decision-head {
@@ -5499,88 +5438,6 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-inline-plan-rev {
   font-size: 11px;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-inline-doc-card {
-  appearance: none;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border: 1px solid var(--pp-hairline);
-  border-radius: 12px;
-  background: var(--pp-surface);
-  color: var(--keyline-text-primary);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-
-.pp-inline-doc-card:hover,
-.pp-inline-doc-card[data-active="true"] {
-  border-color: color-mix(in srgb, var(--keyline-accent) 42%, transparent);
-  background: color-mix(in srgb, var(--keyline-accent) 5%, var(--pp-surface-strong));
-}
-
-.pp-inline-doc-badge {
-  flex: none;
-  width: 34px;
-  height: 36px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--keyline-text-secondary) 22%, var(--pp-surface-subtle));
-  border: 1px solid var(--pp-hairline-strong);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--keyline-text-primary);
-}
-
-.pp-inline-doc-badge[data-kind="plan"] {
-  background: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-accent) 30%, transparent);
-  color: var(--keyline-accent);
-}
-
-.pp-inline-doc-lines {
-  width: 14px;
-  height: 5px;
-  border-top: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  opacity: 0.65;
-}
-
-.pp-inline-doc-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.pp-inline-doc-title {
-  font-size: 13px;
-  font-weight: var(--keyline-font-weight-semibold);
-  color: var(--keyline-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pp-inline-doc-sub {
-  font-size: 11.5px;
-  color: var(--keyline-text-secondary);
-}
-
-.pp-inline-doc-arrow {
-  flex: none;
-  font-size: 11.5px;
   color: var(--keyline-text-secondary);
 }
 
@@ -16915,17 +16772,9 @@ button.pp-list-row[aria-selected="true"],
   color: var(--keyline-text-secondary);
 }
 
-/* ---------- In-Stream Handoff Closing Card (MatterXrayView) ---------- */
-
-.pp-handoff-card {
+/* In-Stream Handoff Closing Card (powered by StreamCard primitive) */
+.pp-handoff-stream-card {
   margin: 14px 0 6px;
-  padding: 13px 15px;
-  border-radius: var(--pp-radius-card);
-  border: 1px solid var(--pp-hairline-strong);
-  background: var(--pp-surface-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .pp-handoff-card-head {
@@ -16942,30 +16791,6 @@ button.pp-list-row[aria-selected="true"],
   font-size: 11.5px;
   font-weight: var(--keyline-font-weight-semibold);
   color: var(--keyline-text-secondary);
-}
-
-.pp-handoff-readiness {
-  font-size: 11px;
-  font-weight: var(--keyline-font-weight-medium);
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: var(--pp-surface-control);
-  color: var(--keyline-text-secondary);
-}
-
-.pp-handoff-readiness[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success) 13%, transparent);
-  color: var(--keyline-status-success);
-}
-
-.pp-handoff-readiness[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning) 14%, transparent);
-  color: var(--keyline-status-warning);
-}
-
-.pp-handoff-readiness[data-tone="accent"] {
-  background: var(--pp-accent-soft);
-  color: var(--keyline-accent);
 }
 
 .pp-handoff-state-line {
@@ -17004,57 +16829,6 @@ button.pp-list-row[aria-selected="true"],
   background: var(--pp-surface-control);
   padding: 2px 7px;
   border-radius: 5px;
-}
-
-.pp-handoff-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding-top: 2px;
-}
-
-.pp-handoff-action-btn {
-  appearance: none;
-  border: 1px solid var(--pp-hairline-strong);
-  border-radius: 7px;
-  padding: 5px 11px;
-  font-size: 12px;
-  font-weight: var(--keyline-font-weight-medium);
-  line-height: 1.35;
-  background: var(--pp-paper-bg);
-  color: var(--keyline-text-primary);
-  cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease, opacity 110ms ease;
-}
-
-.pp-handoff-action-btn:hover:not(:disabled) {
-  background: var(--pp-surface-control);
-}
-
-.pp-handoff-action-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.pp-handoff-action-btn[data-tone="primary"] {
-  background: var(--pp-primary-bg);
-  border-color: transparent;
-  color: var(--pp-accent-fg);
-}
-
-.pp-handoff-action-btn[data-tone="primary"]:hover:not(:disabled) {
-  background: var(--pp-primary-hover);
-}
-
-.pp-handoff-action-btn[data-tone="ready"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success) 30%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success) 8%, transparent);
-  color: var(--keyline-status-success);
-}
-
-.pp-handoff-action-btn[data-tone="ready"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--keyline-status-success) 16%, transparent);
 }
 
 /* ---------- Partner Sidebar Read-Only Task Preview ---------- */
@@ -17487,12 +17261,6 @@ button.pp-list-row[aria-selected="true"],
 .pp-handoff-assumption-steer {
   flex-shrink: 0;
   font-size: 11px;
-}
-
-.pp-handoff-action-btn[data-tone="ready"][data-recommended="true"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success) 48%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success) 15%, transparent);
-  font-weight: var(--keyline-font-weight-semibold);
 }
 
 /* ============================================================================
