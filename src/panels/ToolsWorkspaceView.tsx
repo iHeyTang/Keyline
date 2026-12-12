@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type {
+  AgentProfile,
   KltoolImportPreview,
+  QuickAction,
   ToolDataInfo,
   ToolExportResult,
   ToolRegistryRecord,
@@ -20,6 +22,7 @@ import {
   ToolDeleteConfirmModal,
 } from "./MicroToolModals";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
+import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import "./tools-workspace.css";
 
 const SELECTED_TOOL_STORAGE_KEY = "keyline.tools.selectedId.v1";
@@ -130,20 +133,35 @@ export interface ToolsWorkspaceLaunchRequest {
 
 export function ToolsWorkspaceView({
   tools: externalTools,
+  playbooks = [],
+  agents = [],
   launchRequest,
   onCreateMicroTool,
   onToolsChanged,
   onOpenLink,
+  onCreatePlaybook,
+  onRunPlaybook,
+  onEditPlaybook,
+  onDeletePlaybook,
+  onPlaybookToSchedule,
 }: {
   tools?: ToolRegistryRecord[];
+  playbooks?: readonly QuickAction[];
+  agents?: readonly AgentProfile[];
   launchRequest?: ToolsWorkspaceLaunchRequest | null;
   onCreateMicroTool: () => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
+  onCreatePlaybook?: () => void;
+  onRunPlaybook?: (playbook: QuickAction) => void;
+  onEditPlaybook?: (playbook: QuickAction) => void;
+  onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
+  onPlaybookToSchedule?: (playbook: QuickAction) => void;
 }) {
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
   const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
   const [query, setQuery] = useState("");
+  const [shortcutsActive, setShortcutsActive] = useState(false);
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
   const [handoffState, setHandoffState] = useState<{
@@ -199,6 +217,7 @@ export function ToolsWorkspaceView({
 
   useEffect(() => {
     if (!launchRequest?.toolId) return;
+    setShortcutsActive(false);
     setSelectedId(launchRequest.toolId);
     writeStoredToolId(launchRequest.toolId);
     setHandoffState({ ...launchRequest });
@@ -320,6 +339,7 @@ export function ToolsWorkspaceView({
   }, []);
 
   const selectTool = useCallback((toolId: string, initialInput?: Record<string, unknown>) => {
+    setShortcutsActive(false);
     setSelectedId(toolId);
     writeStoredToolId(toolId);
     setError("");
@@ -591,8 +611,16 @@ export function ToolsWorkspaceView({
       />
 
       <DeskHeader
-        title={selectedTool ? selectedTool.title : "工具"}
-        actions={(
+        title={shortcutsActive ? "快捷指令" : (selectedTool ? selectedTool.title : "工具")}
+        actions={shortcutsActive ? (
+          <div className="pp-header-action-group">
+            {onCreatePlaybook && (
+              <Button variant="glass" size="small" onClick={onCreatePlaybook}>
+                + 新建指令
+              </Button>
+            )}
+          </div>
+        ) : (
           <div className="pp-header-action-group">
             {selectedTool && supportsA2UI && selectedTool.enabled && (
               <Tooltip content="弹出置顶独立小窗" placement="down" delay="slow" renderAnchor={(props) => (
@@ -803,7 +831,7 @@ export function ToolsWorkspaceView({
                 {(pinnedEnabledTools.length > 0 || otherEnabledTools.length > 0) && (
                   <div className="tools-ws-group">
                     {pinnedEnabledTools.map((tool) => {
-                      const active = selectedTool?.id === tool.id;
+                      const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
                         <div
                           key={tool.id}
@@ -843,7 +871,7 @@ export function ToolsWorkspaceView({
                     )}
 
                     {otherEnabledTools.map((tool) => {
-                      const active = selectedTool?.id === tool.id;
+                      const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
                         <div
                           key={tool.id}
@@ -885,7 +913,7 @@ export function ToolsWorkspaceView({
                       <span>已停用</span>
                     </div>
                     {disabledTools.map((tool) => {
-                      const active = selectedTool?.id === tool.id;
+                      const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
                         <div
                           key={tool.id}
@@ -912,10 +940,37 @@ export function ToolsWorkspaceView({
               </>
             )}
           </nav>
+
+          <div className="tools-ws-rail-footer">
+            <button
+              type="button"
+              className="pp-task-rail-foot-btn"
+              aria-current={shortcutsActive ? "page" : undefined}
+              data-active={shortcutsActive || undefined}
+              onClick={() => setShortcutsActive(true)}
+            >
+              <span className="tools-ws-shortcut-glyph" aria-hidden="true">/</span>
+              <span className="pp-task-rail-foot-label">快捷指令</span>
+              {playbooks.length > 0 && (
+                <span className="pp-project-rail-count" data-muted="true">{playbooks.length}</span>
+              )}
+            </button>
+          </div>
         </aside>
 
-        <section className="tools-ws-stage" aria-label={selectedTool?.title || "工具舞台"}>
-          {selectedTool ? (
+        <section className="tools-ws-stage" aria-label={shortcutsActive ? "快捷指令" : (selectedTool?.title || "工具舞台")}>
+          {shortcutsActive ? (
+            <ShortcutsPanelView
+              playbooks={playbooks}
+              agents={agents}
+              query={query}
+              onCreatePlaybook={onCreatePlaybook}
+              onRunPlaybook={onRunPlaybook}
+              onEditPlaybook={onEditPlaybook}
+              onDeletePlaybook={onDeletePlaybook}
+              onPlaybookToSchedule={onPlaybookToSchedule}
+            />
+          ) : selectedTool ? (
             <>
               {notice && <div className="tools-ws-banner" data-tone="ok" role="status">{notice}</div>}
               {error && <div className="tools-ws-banner" data-tone="error" role="alert">{error}</div>}
