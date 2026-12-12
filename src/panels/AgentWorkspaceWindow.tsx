@@ -1029,6 +1029,14 @@ export function AgentWorkspaceWindow({
     };
   }, [setSection]);
 
+  useEffect(() => {
+    const onWorkspaceRefresh = () => {
+      void loadBundle();
+    };
+    window.addEventListener("keyline:workspace-refresh", onWorkspaceRefresh);
+    return () => window.removeEventListener("keyline:workspace-refresh", onWorkspaceRefresh);
+  }, [loadBundle]);
+
   useEffect(() => () => {
     if (dotWhisperTimerRef.current !== null) {
       window.clearTimeout(dotWhisperTimerRef.current);
@@ -2161,6 +2169,47 @@ export function AgentWorkspaceWindow({
         if (internal.id) {
           setToolsLaunchRequest({ toolId: internal.id, nonce: Date.now() });
         }
+        return;
+      }
+      if (internal.kind === "tool_new") {
+        const matchedAgent = internal.agentId
+          ? resolveAgentRef(bundle?.agents ?? [], internal.agentId)
+          : undefined;
+        if (internal.taskId && !internal.brief) {
+          void handleDistillMatterMicroTool(internal.taskId);
+          return;
+        }
+        const combinedBrief = internal.title && internal.brief && !internal.brief.includes(internal.title)
+          ? `${internal.title}：${internal.brief}`
+          : (internal.brief || internal.title || "");
+        openNewMicroToolTask({
+          brief: combinedBrief,
+          sourceContext: internal.sourceContext,
+          authorAgentId: matchedAgent?.id ?? primaryAgent?.id,
+        });
+        return;
+      }
+      if (internal.kind === "playbook_new") {
+        const matchedAgent = internal.agentId
+          ? resolveAgentRef(bundle?.agents ?? [], internal.agentId)
+          : undefined;
+        if (internal.taskId && !internal.prompt) {
+          void handleDistillMatterPlaybook(
+            internal.taskId,
+            internal.title ?? "常用流程",
+            internal.description ?? "",
+            matchedAgent?.id ?? primaryAgent?.id,
+          );
+          return;
+        }
+        setPlaybookEditorDraft({
+          title: (internal.title ?? "").slice(0, 40),
+          ...(internal.slashSlug ? { slashSlug: internal.slashSlug } : {}),
+          ...(internal.description ? { description: internal.description } : {}),
+          promptTemplate: internal.prompt ?? "",
+          defaultMode: internal.defaultMode ?? (internal.taskId ? "task" : "chat"),
+          agentId: matchedAgent?.id ?? primaryAgent?.id,
+        });
         return;
       }
       if (internal.kind === "schedule_new") {
@@ -4002,10 +4051,6 @@ export function AgentWorkspaceWindow({
                   onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
                   onLoadLogs={(runId) => { void loadRunLogs(runId); }}
                   onOpenLink={openExternalLink}
-                  onSaveAsPlaybook={(title, prompt, agentId) => {
-                    void handleDistillMatterPlaybook(matterId, title, prompt, agentId);
-                  }}
-                  onDistillMicroTool={(id) => { void handleDistillMatterMicroTool(id); }}
                   onMarkViewed={handleMarkMatterViewed}
                   onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
                   onRequestWait={(m) => setWaitModalMatter(m)}
@@ -5073,28 +5118,6 @@ export function AgentWorkspaceWindow({
                                             </button>
                                           )}
                                         />
-                                        <Tooltip
-                                          content="存为常用流程（/指令）"
-                                          placement="up"
-                                          renderAnchor={(props) => (
-                                            <button
-                                              {...props}
-                                              type="button"
-                                              className="pp-msg-action-btn pp-msg-icon-btn"
-                                              aria-label="存为常用流程"
-                                              onClick={() => openSavePlaybookEditor(
-                                                cleanBody.trim().split(/\r?\n/)[0]?.slice(0, 24) || "常用流程",
-                                                cleanBody.trim(),
-                                                primaryAgent?.id,
-                                                "chat",
-                                              )}
-                                            >
-                                              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
-                                              </svg>
-                                            </button>
-                                          )}
-                                        />
                                       </div>
                                     )}
                                     <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
@@ -5165,35 +5188,6 @@ export function AgentWorkspaceWindow({
                                                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                                   <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
                                                   <path d="M5.5 8h5M5.5 10.7h3.5" />
-                                                </svg>
-                                              </button>
-                                            )}
-                                          />
-                                          <Tooltip
-                                            content="将这次方法沉淀为常驻小工具（0 Token 复跑）"
-                                            placement="up"
-                                            renderAnchor={(props) => (
-                                              <button
-                                                {...props}
-                                                type="button"
-                                                className="pp-msg-action-btn pp-msg-icon-btn"
-                                                aria-label="沉淀为小工具"
-                                                onClick={() => {
-                                                  const promptText = prompts[0]?.text?.trim() ?? "";
-                                                  const firstLine = (promptText || msg.text)
-                                                    .split(/\r?\n/)
-                                                    .find((l) => l.trim())
-                                                    ?.trim()
-                                                    .slice(0, 64) ?? "";
-                                                  openNewMicroToolTask({
-                                                    brief: promptText || firstLine,
-                                                    sourceContext: msg.text.slice(0, 4_000),
-                                                    authorAgentId: runAgent?.id,
-                                                  });
-                                                }}
-                                              >
-                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                  <path d="M9.7 2.4a3.3 3.3 0 0 0-3.9 4.5L2.6 10.1a1.4 1.4 0 1 0 2 2l3.2-3.2a3.3 3.3 0 0 0 4.5-3.9L10.6 6.7 9.3 5.4 11 3.7a3.3 3.3 0 0 0-1.3-1.3Z" />
                                                 </svg>
                                               </button>
                                             )}

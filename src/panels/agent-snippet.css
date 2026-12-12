@@ -195,6 +195,38 @@
   background: color-mix(in srgb, var(--glass-label, #111) 10%, transparent);
 }
 
+.agent-snippet-btn[data-tone="ghost"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  padding: 0 8px;
+}
+
+.agent-snippet-btn[data-tone="ghost"]:hover {
+  background: var(--keyline-state-hover, rgb(0 0 0 / 5%));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+
+.agent-snippet-done-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #15803d;
+}
+
+.agent-snippet-done-note code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(34 197 94 / 12%);
+  font-size: 11.5px;
+}
+
+.agent-snippet-error {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #b45309;
+}
+
 .agent-snippet-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -441,5 +473,14 @@
   }
   .agent-snippet-qr-overlay {
     background: rgb(20 22 28 / 65%);
+  }
+  .agent-snippet-done-note {
+    color: #6ee7b7;
+  }
+  .agent-snippet-done-note code {
+    background: rgb(52 211 153 / 16%);
+  }
+  .agent-snippet-error {
+    color: #fcd34d;
   }
 }

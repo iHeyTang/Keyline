@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentProfile, MatterSummary } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, MatterSummary, QuickAction } from "../../packages/agent/protocol.ts";
 import {
   resolveAgentRef,
   type ActionSnippetCard,
   type AgentSnippetCardData,
   type ConnectorQrSnippetCard,
+  type MicroToolSnippetCard,
   type PartnerSnippetCard,
+  type PlaybookSnippetCard,
   type ScheduleSnippetCard,
   type TaskSnippetCard,
 } from "./agent-snippets";
@@ -272,6 +274,15 @@ function ActionCardView({
   );
 }
 
+function suggestPlaybookSlug(title: string): string {
+  const ascii = title
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24);
+  return ascii || "flow";
+}
+
 function ScheduleCardView({
   card,
   onOpenLink,
@@ -280,7 +291,10 @@ function ScheduleCardView({
   onOpenLink(href: string): void;
 }) {
   const { agents } = useKeylineMarkdownWorkspace();
+  const [dismissed, setDismissed] = useState(false);
   const target = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
+  if (dismissed) return null;
+
   const cadenceLabel = card.cadence ? SCHEDULE_CADENCE_LABELS[card.cadence] : "每天";
   const timeBadge = card.cadence === "weekly" && card.weekday !== undefined
     ? `每${WEEKDAY_LABELS[card.weekday]} ${card.time || "09:00"}`
@@ -306,7 +320,10 @@ function ScheduleCardView({
         </div>
       </div>
 
-      <p className="agent-snippet-summary">{card.text}</p>
+      {card.reason && <p className="agent-snippet-summary">{card.reason}</p>}
+      <p className={card.reason ? "agent-snippet-prefill" : "agent-snippet-summary"} title={card.text}>
+        {card.text}
+      </p>
 
       <div className="agent-snippet-actions">
         <button
@@ -315,8 +332,200 @@ function ScheduleCardView({
           data-tone="primary"
           onClick={() => onOpenLink(`keyline://schedule/new?${params.toString()}`)}
         >
-          <span>{card.actionLabel || "确认并创建定时任务"}</span>
+          <span>{card.actionLabel || "设为定时任务"}</span>
           <span aria-hidden="true">→</span>
+        </button>
+        <button
+          type="button"
+          className="agent-snippet-btn"
+          data-tone="ghost"
+          onClick={() => setDismissed(true)}
+        >
+          暂不需要
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PlaybookCardView({
+  card,
+  onOpenLink,
+}: {
+  card: PlaybookSnippetCard;
+  onOpenLink(href: string): void;
+}) {
+  const { agents } = useKeylineMarkdownWorkspace();
+  const [dismissed, setDismissed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedAction, setSavedAction] = useState<QuickAction | null>(null);
+  const [saveError, setSaveError] = useState("");
+  const target = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
+  if (dismissed) return null;
+
+  const effectiveSlug = (card.slashSlug || suggestPlaybookSlug(card.title)).replace(/^\/+/, "");
+  const effectiveReason = card.reason || card.description;
+  const editParams = new URLSearchParams();
+  editParams.set("title", card.title);
+  editParams.set("prompt", card.prompt);
+  if (effectiveSlug) editParams.set("slashSlug", effectiveSlug);
+  if (effectiveReason) editParams.set("description", effectiveReason);
+  if (card.defaultMode) editParams.set("mode", card.defaultMode);
+  if (card.taskId) editParams.set("taskId", card.taskId);
+  if (target?.id || card.agentId) editParams.set("agentId", target?.id || card.agentId!);
+
+  const handleQuickSave = async () => {
+    if (saving || savedAction) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const saved = await invoke<QuickAction>("agent_workspace_rpc", {
+        method: "quick_action_upsert",
+        args: {
+          title: card.title,
+          description: effectiveReason || `通过 /${effectiveSlug} 快速复用的常用流程`,
+          kind: "agent_prompt",
+          slashSlug: effectiveSlug,
+          defaultMode: card.defaultMode ?? "chat",
+          ...(target?.id ? { agentId: target.id } : {}),
+          promptTemplate: card.prompt,
+          autoSend: true,
+          showInLauncher: true,
+          showInContext: false,
+          acceptsInput: "any",
+          pinned: true,
+        },
+      });
+      setSavedAction(saved);
+      window.dispatchEvent(new CustomEvent("keyline:workspace-refresh"));
+    } catch (failure) {
+      setSaveError(typeof failure === "string" ? failure : "保存失败，可点击「调整后再存」手动确认。");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="agent-snippet-card" data-snippet="playbook">
+      <div className="agent-snippet-head">
+        <div className="agent-snippet-title-col">
+          <div className="agent-snippet-title-row">
+            <span className="agent-snippet-title">{card.title}</span>
+            <span className="agent-snippet-pill" data-tone={savedAction ? "ready" : "busy"}>
+              {savedAction ? "已存为常用流程" : "建议固化流程"}
+            </span>
+          </div>
+          <span className="agent-snippet-subtitle">
+            {effectiveSlug ? `快捷指令 /${effectiveSlug}` : "可随时一键复用"}
+            {target ? ` · ${target.name}` : ""}
+          </span>
+        </div>
+      </div>
+
+      {effectiveReason && <p className="agent-snippet-summary">{effectiveReason}</p>}
+      <p className="agent-snippet-prefill" title={card.prompt}>
+        模板：{card.prompt}
+      </p>
+
+      {saveError && <p className="agent-snippet-error">{saveError}</p>}
+
+      {savedAction ? (
+        <div className="agent-snippet-actions">
+          <span className="agent-snippet-done-note">
+            ✓ 已保存，以后在输入框敲 <code>/{savedAction.slashSlug || effectiveSlug}</code> 就能直接调用
+          </span>
+        </div>
+      ) : (
+        <div className="agent-snippet-actions">
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone="primary"
+            disabled={saving}
+            onClick={() => { void handleQuickSave(); }}
+          >
+            <span>{saving ? "保存中…" : (card.actionLabel || "一键存为常用流程")}</span>
+          </button>
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone="secondary"
+            disabled={saving}
+            onClick={() => onOpenLink(`keyline://playbook/new?${editParams.toString()}`)}
+          >
+            调整后再存
+          </button>
+          <button
+            type="button"
+            className="agent-snippet-btn"
+            data-tone="ghost"
+            disabled={saving}
+            onClick={() => setDismissed(true)}
+          >
+            暂不需要
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MicroToolSuggestionCardView({
+  card,
+  onOpenLink,
+}: {
+  card: MicroToolSnippetCard;
+  onOpenLink(href: string): void;
+}) {
+  const { agents } = useKeylineMarkdownWorkspace();
+  const [dismissed, setDismissed] = useState(false);
+  const target = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
+  if (dismissed) return null;
+
+  const effectiveReason = card.reason || card.description;
+  const params = new URLSearchParams();
+  params.set("title", card.title);
+  params.set("brief", card.brief);
+  if (card.sourceContext) params.set("sourceContext", card.sourceContext);
+  if (card.taskId) params.set("taskId", card.taskId);
+  if (target?.id || card.agentId) params.set("agentId", target?.id || card.agentId!);
+
+  return (
+    <div className="agent-snippet-card" data-snippet="micro_tool">
+      <div className="agent-snippet-head">
+        <div className="agent-snippet-title-col">
+          <div className="agent-snippet-title-row">
+            <span className="agent-snippet-title">{card.title}</span>
+            <span className="agent-snippet-pill" data-tone="busy">建议做成小工具</span>
+          </div>
+          {target && <span className="agent-snippet-subtitle">由 {target.name} 帮你封装</span>}
+        </div>
+      </div>
+
+      {effectiveReason && <p className="agent-snippet-summary">{effectiveReason}</p>}
+      {card.brief && card.brief !== effectiveReason && (
+        <p className="agent-snippet-prefill" title={card.brief}>
+          能力：{card.brief}
+        </p>
+      )}
+
+      <div className="agent-snippet-actions">
+        <button
+          type="button"
+          className="agent-snippet-btn"
+          data-tone="primary"
+          onClick={() => onOpenLink(`keyline://tool/new?${params.toString()}`)}
+        >
+          <span>{card.actionLabel || "帮我做成小工具"}</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <button
+          type="button"
+          className="agent-snippet-btn"
+          data-tone="ghost"
+          onClick={() => setDismissed(true)}
+        >
+          暂不需要
         </button>
       </div>
     </div>
@@ -659,6 +868,12 @@ export function AgentSnippetBlock({
         }
         if (card.type === "schedule") {
           return <ScheduleCardView key={`schedule-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
+        if (card.type === "playbook") {
+          return <PlaybookCardView key={`playbook-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
+        if (card.type === "micro_tool") {
+          return <MicroToolSuggestionCardView key={`micro_tool-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
         }
         if (card.type === "connector_qr") {
           return <ConnectorQrCardView key={`qr-${card.platform}-${card.sessionId || idx}`} card={card} onOpenLink={onOpenLink} />;

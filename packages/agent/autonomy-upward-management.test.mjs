@@ -50,6 +50,9 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(chatText, /判断题 > 选择题 > 问答题/);
   assert.match(chatText, /boss_ask_decision/);
   assert.match(chatText, /memory_propose/);
+  assert.match(chatText, /主动识别可沉淀能力/);
+  assert.match(chatText, /"type":"micro_tool"/);
+  assert.match(chatText, /"type":"playbook"/);
 
   const matterLines = buildAutonomyProtocolLines({
     mode: "matter_owner",
@@ -61,6 +64,13 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   const matterText = matterLines.join("\n");
   assert.match(matterText, /team_escalate_to_boss/);
   assert.match(matterText, /assumptions/);
+  assert.match(matterText, /主动识别可沉淀能力/);
+
+  const subtaskText = buildAutonomyProtocolLines({
+    mode: "subtask",
+    trustScope: "owner",
+  }).join("\n");
+  assert.equal(subtaskText.includes("主动识别可沉淀能力"), false);
 
   const untrusted = buildAutonomyProtocolLines({
     mode: "foreground_chat",
