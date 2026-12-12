@@ -9,7 +9,6 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { createPortal } from "react-dom";
 import type {
   BrowserTabSnapshot,
   BrowserTakeoverReason,
@@ -17,6 +16,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import {
   addQuickSiteItem,
+  browserTabMatchesScope,
   buildBookmarkBarEntries,
   buildBookmarkTree,
   clearBrowserHistory,
@@ -29,10 +29,11 @@ import {
   recordBrowserVisit,
   removeBookmarkById,
   removeHistoryEntryByUrl,
-  setShowBookmarksBar,
+  resolveBrowserAddressInput,
   subscribeBrowserLibrary,
   toggleCurrentPageBookmark,
   type BookmarkTreeNode,
+  type BrowserConversationScope,
   type BrowserLibraryState,
   type BrowserOmniboxSuggestion,
 } from "../shared/browser-library";
@@ -43,9 +44,7 @@ import {
   syncBrowserViewport,
 } from "../shared/browser-viewport";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
-import { BrowserChromeImportModal } from "./BrowserChromeImportModal";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
-import { useDeskHeaderSlot } from "./DeskHeader";
 import { EmbeddedBrowserStartPage } from "./EmbeddedBrowserStartPage";
 import "./embedded-browser.css";
 
@@ -59,24 +58,19 @@ const TAKEOVER_REASON_TEXT: Record<BrowserTakeoverReason, string> = {
 
 type BrowserDrawerTab = "groups" | "bookmarks" | "history" | "actions";
 
-export interface EmbeddedBrowserScopeFilter {
-  taskId?: string;
-  agentId?: string;
-  channelId?: string;
-}
-
 export interface EmbeddedBrowserViewProps {
-  mode: "main" | "split";
   snapshot: BrowserWorkspaceSnapshot | null;
   onSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
-  /** Optional scope context used in split mode to highlight/filter relevant task or partner tabs. */
-  scopeFilter?: EmbeddedBrowserScopeFilter;
+  /** Conversation stream scope (task or partner) that hosts this sidebar browser. */
+  scope: BrowserConversationScope;
+  /** True when the hosting conversation sidebar is expanded fullscreen. */
+  fullscreen?: boolean;
   /** True when an overlapping modal or popover should temporarily hide the native WKWebView surface. */
   occluded?: boolean;
-  /** Jump from split pane into full-width main browser view on a specific tab. */
-  onExpandFull?: (tabId?: string) => void;
   /** Preferred tab ID to select when switching into this view. */
   preferredTabId?: string | null;
+  /** Opens Keyline Settings -> 浏览器. */
+  onOpenSettings?: () => void;
 }
 
 interface NativeTabMetaEvent {
@@ -142,6 +136,10 @@ function tabOwnerTooltip(tab: BrowserTabSnapshot): string {
   const title = displayTabTitle(tab);
   const host = displayBrowserHost(tab.url);
   if (tab.owner.kind === "user") {
+    const scopePart = tab.owner.taskTitle || tab.owner.agentName;
+    if (scopePart) {
+      return `${title}${host ? ` (${host})` : ""}\n归属：${scopePart}`;
+    }
     return host ? `${title}\n${host}` : title;
   }
   const stateLabel = tab.controlState === "awaiting_human"
@@ -154,23 +152,6 @@ function tabOwnerTooltip(tab: BrowserTabSnapshot): string {
   const scopePart = tab.owner.taskTitle || "对话";
   const agentPart = tab.owner.agentName || "伙伴";
   return `${title}${host ? ` (${host})` : ""}\n归属：${scopePart} · ${agentPart} · ${stateLabel}`;
-}
-
-function tabMatchesScope(tab: BrowserTabSnapshot, filter?: EmbeddedBrowserScopeFilter): boolean {
-  if (!filter) return true;
-  if (tab.owner.kind === "user") return false;
-  if (filter.taskId) {
-    if (tab.owner.rootTaskId === filter.taskId || tab.owner.taskId === filter.taskId || tab.owner.scopeKey === filter.taskId) {
-      return true;
-    }
-  }
-  if (filter.channelId && tab.owner.channelId === filter.channelId) {
-    return true;
-  }
-  if (filter.agentId && tab.owner.agentId === filter.agentId) {
-    return true;
-  }
-  return false;
 }
 
 function OmniboxSuggestionLeadingIcon({ item }: { item: BrowserOmniboxSuggestion }) {
@@ -227,17 +208,18 @@ function hasVisibleModalOverlay(): boolean {
 }
 
 export function EmbeddedBrowserView({
-  mode,
   snapshot: externalSnapshot,
   onSnapshotChange,
-  scopeFilter,
+  scope,
+  fullscreen = false,
   occluded = false,
-  onExpandFull,
   preferredTabId,
+  onOpenSettings,
 }: EmbeddedBrowserViewProps) {
-  const headerSlot = useDeskHeaderSlot();
   const omniboxIme = useImeCompositionGuard();
   const ownerTokenRef = useRef<symbol>(Symbol("embedded-browser-viewport"));
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const addressFocusedRef = useRef(false);
@@ -245,7 +227,9 @@ export function EmbeddedBrowserView({
 
   const [localSnapshot, setLocalSnapshot] = useState<BrowserWorkspaceSnapshot | null>(externalSnapshot);
   const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
-  const [splitFilterActive, setSplitFilterActive] = useState(true);
+  const defaultScopeIsolated = library.prefs.isolateTabsByConversation !== false;
+  const [splitFilterActive, setSplitFilterActive] = useState<boolean>(defaultScopeIsolated);
+  const [stageWidth, setStageWidth] = useState(0);
   const [urlDraft, setUrlDraft] = useState("");
   const [omniboxFocused, setOmniboxFocused] = useState(false);
   const [omniboxEdited, setOmniboxEdited] = useState(false);
@@ -257,10 +241,29 @@ export function EmbeddedBrowserView({
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [activeBarFolderId, setActiveBarFolderId] = useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
-  const [importModalOpen, setImportModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [domModalOpen, setDomModalOpen] = useState(false);
+
+  // Track stage width to switch cleanly between narrow overlay drawer and side-by-side drawer
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => setStageWidth(Math.round(el.getBoundingClientRect().width));
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const isWideStage = fullscreen || stageWidth >= 600;
+  const drawerUsesOverlay = !isWideStage;
+
+  // Keep default tab isolation preference in sync with Settings -> 浏览器 and conversation switches
+  const scopeIdentity = `${scope.kind}:${scope.taskId ?? ""}:${scope.channelId ?? ""}:${scope.agentId ?? ""}`;
+  useEffect(() => {
+    setSplitFilterActive(defaultScopeIsolated);
+  }, [defaultScopeIsolated, scopeIdentity]);
 
   // Subscribe to reactive local browser library (bookmarks, quick sites, history, prefs)
   useEffect(() => subscribeBrowserLibrary(setLibrary), []);
@@ -389,16 +392,23 @@ export function EmbeddedBrowserView({
 
   const allTabs = useMemo(() => localSnapshot?.tabs ?? [], [localSnapshot?.tabs]);
 
-  const scopedTabs = useMemo(() => {
-    if (mode !== "split" || !scopeFilter) return allTabs;
-    return allTabs.filter((tab) => tabMatchesScope(tab, scopeFilter));
-  }, [mode, scopeFilter, allTabs]);
+  const scopedTabs = useMemo(
+    () => allTabs.filter((tab) => browserTabMatchesScope(tab, scope)),
+    [scope, allTabs],
+  );
 
-  const visibleTabs = useMemo(() => {
-    if (mode !== "split" || !scopeFilter) return allTabs;
-    if (splitFilterActive && scopedTabs.length > 0) return scopedTabs;
-    return allTabs;
-  }, [mode, scopeFilter, splitFilterActive, scopedTabs, allTabs]);
+  // If a specifically requested tab (e.g., takeover jump) lives outside current scope, reveal all tabs
+  useEffect(() => {
+    if (!preferredTabId) return;
+    if (allTabs.some((t) => t.tabId === preferredTabId) && !scopedTabs.some((t) => t.tabId === preferredTabId)) {
+      setSplitFilterActive(false);
+    }
+  }, [preferredTabId, allTabs, scopedTabs]);
+
+  const visibleTabs = useMemo(
+    () => (splitFilterActive ? scopedTabs : allTabs),
+    [splitFilterActive, scopedTabs, allTabs],
+  );
 
   const activeTab = useMemo<BrowserTabSnapshot | null>(() => {
     if (visibleTabs.length === 0) return null;
@@ -448,7 +458,7 @@ export function EmbeddedBrowserView({
     setOmniboxSelectedIdx(-1);
   }, [urlDraft, omniboxSuggestions.length]);
 
-  const showBookmarksBar = mode === "main" && library.prefs.showBookmarksBar && library.bookmarks.length > 0;
+  const showBookmarksBar = library.prefs.showBookmarksBar && library.bookmarks.length > 0;
 
   const bookmarksBarEntries = useMemo(
     () => buildBookmarkBarEntries(library.bookmarks),
@@ -487,12 +497,13 @@ export function EmbeddedBrowserView({
   );
 
   // Native WKWebView viewport geometry sync
+  const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
   const shouldShowNativeWebView = Boolean(
     activeTab
     && !isBlankBrowserUrl(activeTab.url)
     && !occluded
     && !domModalOpen
-    && !importModalOpen,
+    && !drawerOccludesWebView,
   );
 
   useEffect(() => {
@@ -539,7 +550,7 @@ export function EmbeddedBrowserView({
       ro.disconnect();
       window.removeEventListener("resize", onWindowResize);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, mode, showBookmarksBar, omniboxPanelOpen]);
+  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
 
   // Release viewport cleanly on unmount
   useEffect(() => {
@@ -572,20 +583,41 @@ export function EmbeddedBrowserView({
     }
   }, [applySnapshot, refreshStatus]);
 
-  const handleNewTab = useCallback(async (url = "") => {
-    await runRpc("browser_tab_create", { url, newTab: true, activate: true });
-    if (!url) {
+  const scopeCreateArgs = useMemo(() => {
+    if (scope.kind === "matter" && scope.taskId) {
+      return { rootTaskId: scope.taskId, taskId: scope.taskId };
+    }
+    return {
+      ...(scope.channelId ? { channelId: scope.channelId } : {}),
+      ...(scope.agentId ? { agentId: scope.agentId } : {}),
+    };
+  }, [scope.kind, scope.taskId, scope.channelId, scope.agentId]);
+
+  const handleNewTab = useCallback(async (rawUrl = "") => {
+    const trimmed = rawUrl.trim();
+    const resolved = trimmed ? resolveBrowserAddressInput(trimmed, library.prefs.searchEngine) : "";
+    await runRpc("browser_tab_create", {
+      url: resolved,
+      newTab: true,
+      activate: true,
+      ...scopeCreateArgs,
+    });
+    if (!trimmed) {
       setTimeout(() => {
         addressInputRef.current?.focus();
         addressInputRef.current?.select();
       }, 30);
     }
-  }, [runRpc]);
+  }, [library.prefs.searchEngine, runRpc, scopeCreateArgs]);
 
   const handleActivateTab = useCallback(async (tabId: string) => {
+    if (drawerUsesOverlay) setDrawerTab(null);
+    if (splitFilterActive && !scopedTabs.some((t) => t.tabId === tabId)) {
+      setSplitFilterActive(false);
+    }
     if (tabId === activeTab?.tabId && tabId === localSnapshot?.activeTabId) return;
     await runRpc("browser_tab_activate", { tabId });
-  }, [activeTab?.tabId, localSnapshot?.activeTabId, runRpc]);
+  }, [drawerUsesOverlay, splitFilterActive, scopedTabs, activeTab?.tabId, localSnapshot?.activeTabId, runRpc]);
 
   const handleCloseTab = useCallback(async (tabId: string) => {
     lastRecordedTabRef.current.delete(tabId);
@@ -596,16 +628,23 @@ export function EmbeddedBrowserView({
     if (action === "url") {
       const trimmed = (url ?? "").trim();
       if (!trimmed) return;
+      const resolved = resolveBrowserAddressInput(trimmed, library.prefs.searchEngine);
+      if (drawerUsesOverlay) setDrawerTab(null);
       if (!activeTab) {
-        await runRpc("browser_tab_create", { url: trimmed, newTab: true, activate: true });
+        await runRpc("browser_tab_create", {
+          url: resolved,
+          newTab: true,
+          activate: true,
+          ...scopeCreateArgs,
+        });
         return;
       }
-      await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action: "url", url: trimmed });
+      await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action: "url", url: resolved });
       return;
     }
     if (!activeTab) return;
     await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action });
-  }, [activeTab, runRpc]);
+  }, [activeTab, drawerUsesOverlay, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
 
   const handleSelectOmniboxSuggestion = useCallback((item: BrowserOmniboxSuggestion, openInNewTab = false) => {
     setOmniboxEdited(false);
@@ -862,12 +901,14 @@ export function EmbeddedBrowserView({
     };
   }, [activeTab, handleNewTab, handleCloseTab]);
 
-  // Also handle ⌘T / ⌘L / ⌘W when focus is on the React host chrome in main mode
+  // Also handle ⌘T / ⌘L / ⌘W when focus is inside the embedded browser chrome or when sidebar is fullscreen
   useEffect(() => {
-    if (mode !== "main") return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (importModalOpen) return;
+      if (occluded || domModalOpen) return;
+      const activeEl = document.activeElement;
+      const focusInsideBrowser = Boolean(activeEl && shellRef.current?.contains(activeEl));
+      if (!fullscreen && !focusInsideBrowser) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
         e.preventDefault();
@@ -883,7 +924,7 @@ export function EmbeddedBrowserView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, activeTab, importModalOpen, handleNewTab, handleCloseTab]);
+  }, [fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
 
   // Grouped tabs for the inline Tab Groups drawer
   const groupedTabs = useMemo(() => {
@@ -1010,11 +1051,34 @@ export function EmbeddedBrowserView({
     </>
   );
 
-  const mainHeaderPortal = mode === "main" && headerSlot
-    ? createPortal(
-      <div className="eb-header-strip" data-tauri-drag-region>
+  const activeIsAgentRunning = Boolean(activeTab && activeTab.owner.kind === "agent" && activeTab.controlState === "agent");
+  const activeNeedsStrip = Boolean(
+    activeTab
+    && (activeTab.controlState === "awaiting_human" || activeTab.controlState === "human"),
+  );
+  const activeActions = useMemo(
+    () => [...(activeTab?.actions ?? [])].reverse(),
+    [activeTab?.actions],
+  );
+  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
+  const showScopeToggle = allTabs.length > 0 && (allTabs.length !== scopedTabs.length || !splitFilterActive);
+
+  return (
+    <div ref={shellRef} className="eb-shell" data-mode={isWideStage ? "main" : "split"}>
+      {/* Unified Embedded Tab Strip + Scope Filter + Drawer Controls */}
+      <div className="eb-split-tabbar">
         {tabStripContent}
-        <div className="eb-drag-fill" data-tauri-drag-region aria-hidden="true" />
+        {showScopeToggle && (
+          <button
+            type="button"
+            className="eb-scope-toggle"
+            data-active={splitFilterActive ? "true" : undefined}
+            title={splitFilterActive ? "当前仅显示本对话页签，点击查看全部页签" : "当前显示全部页签，点击仅看本对话"}
+            onClick={() => setSplitFilterActive((v) => !v)}
+          >
+            {splitFilterActive ? `当前 ${scopedTabs.length}` : `全部 ${allTabs.length}`}
+          </button>
+        )}
         <div className="eb-header-right">
           <button
             type="button"
@@ -1050,55 +1114,7 @@ export function EmbeddedBrowserView({
             </svg>
           </button>
         </div>
-      </div>,
-      headerSlot,
-    )
-    : null;
-
-  const activeIsAgentRunning = Boolean(activeTab && activeTab.owner.kind === "agent" && activeTab.controlState === "agent");
-  const activeNeedsStrip = Boolean(
-    activeTab
-    && (activeTab.controlState === "awaiting_human" || activeTab.controlState === "human"),
-  );
-  const activeActions = useMemo(
-    () => [...(activeTab?.actions ?? [])].reverse(),
-    [activeTab?.actions],
-  );
-  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
-
-  return (
-    <div className="eb-shell" data-mode={mode}>
-      {mainHeaderPortal}
-
-      {/* Split mode renders a compact inline tab strip */}
-      {mode === "split" && (
-        <div className="eb-split-tabbar">
-          {tabStripContent}
-          {scopeFilter && scopedTabs.length > 0 && allTabs.length > scopedTabs.length && (
-            <button
-              type="button"
-              className="eb-scope-toggle"
-              title={splitFilterActive ? "当前仅显示本任务/伙伴页签，点击查看全部" : "当前显示全部页签，点击仅看本任务"}
-              onClick={() => setSplitFilterActive((v) => !v)}
-            >
-              {splitFilterActive ? `当前 ${scopedTabs.length}` : `全部 ${allTabs.length}`}
-            </button>
-          )}
-          {onExpandFull && (
-            <button
-              type="button"
-              className="eb-icon-btn"
-              title="在完整浏览器视图中打开"
-              aria-label="在完整浏览器视图中打开"
-              onClick={() => onExpandFull(activeTab?.tabId)}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9.5 3h3.5v3.5M13 3l-4.5 4.5M6.5 13H3V9.5M3 13l4.5-4.5" />
-              </svg>
-            </button>
-          )}
-        </div>
-      )}
+      </div>
 
       {/* Slim Single-Row Navigation Bar */}
       <div className="eb-toolbar">
@@ -1373,43 +1389,48 @@ export function EmbeddedBrowserView({
         </div>
       )}
 
-      {/* Main Live Stage: Native WKWebView Viewport + Optional Inline Side Drawer */}
-      <div className="eb-stage">
+      {/* Main Live Stage: Native WKWebView Viewport + Responsive Side/Overlay Drawer */}
+      <div ref={stageRef} className="eb-stage">
         <div ref={viewportRef} className="eb-viewport">
           {(!activeTab || isBlankBrowserUrl(activeTab.url)) && (
             <EmbeddedBrowserStartPage
-              mode={mode}
+              compact={!isWideStage}
               busy={busy}
               allTabs={allTabs}
               awaitingTabs={groupedTabs.awaiting}
               onNavigateUrl={handleStartNavigate}
-              onActivateTab={(tabId) => { void handleActivateTab(tabId); }}
-              onOpenGroupsDrawer={mode === "main" ? () => openDrawerTab("groups") : undefined}
-              onOpenChromeImport={() => setImportModalOpen(true)}
+              onActivateTab={(tabId) => {
+                if (!scopedTabs.some((t) => t.tabId === tabId)) {
+                  setSplitFilterActive(false);
+                }
+                void handleActivateTab(tabId);
+              }}
+              onOpenGroupsDrawer={() => openDrawerTab("groups")}
+              onOpenSettings={onOpenSettings}
             />
           )}
         </div>
 
-        {mode === "main" && (
-          <div
-            className="eb-drawer-wrap"
-            data-open={drawerTab ? "true" : "false"}
-            aria-hidden={!drawerTab}
-            onTransitionEnd={(e) => {
-              if (e.propertyName === "width" && viewportRef.current && shouldShowNativeWebView && activeTab) {
-                const rect = viewportRef.current.getBoundingClientRect();
-                const visible = rect.width >= 8 && rect.height >= 8;
-                syncBrowserViewport(ownerTokenRef.current, {
-                  visible,
-                  x: rect.left,
-                  y: rect.top,
-                  width: rect.width,
-                  height: rect.height,
-                  activeTabId: visible ? activeTab.tabId : null,
-                }, false);
-              }
-            }}
-          >
+        <div
+          className="eb-drawer-wrap"
+          data-open={drawerTab ? "true" : "false"}
+          data-overlay={drawerUsesOverlay ? "true" : undefined}
+          aria-hidden={!drawerTab}
+          onTransitionEnd={(e) => {
+            if (e.propertyName === "width" && viewportRef.current && shouldShowNativeWebView && activeTab) {
+              const rect = viewportRef.current.getBoundingClientRect();
+              const visible = rect.width >= 8 && rect.height >= 8;
+              syncBrowserViewport(ownerTokenRef.current, {
+                visible,
+                x: rect.left,
+                y: rect.top,
+                width: rect.width,
+                height: rect.height,
+                activeTabId: visible ? activeTab.tabId : null,
+              }, false);
+            }
+          }}
+        >
             <aside
               className="eb-drawer"
               aria-label={
@@ -1610,16 +1631,6 @@ export function EmbeddedBrowserView({
                         placeholder="搜索书签标题、网址或文件夹…"
                         onChange={(e) => setBookmarkQuery(e.target.value)}
                       />
-                      <div className="eb-drawer-tool-row">
-                        <button
-                          type="button"
-                          className="eb-drawer-mini-btn"
-                          data-active={library.prefs.showBookmarksBar ? "true" : undefined}
-                          onClick={() => setShowBookmarksBar(!library.prefs.showBookmarksBar)}
-                        >
-                          {library.prefs.showBookmarksBar ? "隐藏书签栏" : "显示书签栏"}
-                        </button>
-                      </div>
                     </div>
                   )}
 
@@ -1729,43 +1740,27 @@ export function EmbeddedBrowserView({
               )}
               </div>
 
-              <div className="eb-drawer-footer">
-                <button
-                  type="button"
-                  className="eb-drawer-import-btn"
-                  onClick={() => setImportModalOpen(true)}
-                >
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="8" cy="8" r="5.75" />
-                    <circle cx="8" cy="8" r="2.25" />
-                    <path d="M8 5.75h5.29M9.95 9.13 7.3 13.71M6.05 9.13 3.41 4.54" />
-                  </svg>
-                  <span>从 Chrome 导入…</span>
-                </button>
-              </div>
+              {onOpenSettings && (
+                <div className="eb-drawer-footer">
+                  <button
+                    type="button"
+                    className="eb-drawer-import-btn"
+                    onClick={() => {
+                      setDrawerTab(null);
+                      onOpenSettings();
+                    }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="2.2" />
+                      <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
+                    </svg>
+                    <span>浏览器设置…</span>
+                  </button>
+                </div>
+              )}
             </aside>
           </div>
-        )}
       </div>
-
-      <BrowserChromeImportModal
-        open={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-        activeTabHasLivePage={activeTabHasLivePage}
-        onReloadActiveTab={() => {
-          void handleNavigate("reload");
-        }}
-        onImported={(_summary, raw) => {
-          const urls = [
-            ...raw.bookmarks.map((b) => b.url),
-            ...raw.topSites.map((s) => s.url),
-            ...raw.history.slice(0, 80).map((h) => h.url),
-          ];
-          if (urls.length > 0) {
-            requestBrowserFavicons(urls, { forceRefresh: true });
-          }
-        }}
-      />
     </div>
   );
 }

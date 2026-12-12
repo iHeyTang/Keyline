@@ -482,8 +482,7 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
                         || [chars isEqualToString:@"1"]
                         || [chars isEqualToString:@"2"]
                         || [chars isEqualToString:@"3"]
-                        || [chars isEqualToString:@"4"]
-                        || [chars isEqualToString:@"5"]) {
+                        || [chars isEqualToString:@"4"]) {
                         if ([chars isEqualToString:@"r"]) {
                             [activeWv reload];
                             return nil;

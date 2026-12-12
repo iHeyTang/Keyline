@@ -94,12 +94,17 @@ import {
   formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import {
-  WorkspaceSidebar,
-  type SharedArtifactItem,
-  type WorkspaceSidebarTab,
-} from "./WorkspaceSidebar";
+  ConversationSidebar,
+  ConversationSidebarDrawer,
+  ConversationSidebarToggle,
+  type ConversationSidebarExtension,
+} from "./ConversationSidebar";
+import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
+import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import { usePartnerTasksExtension } from "./PartnerTasksExtension";
+import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
+import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { InboxView } from "./InboxView";
-import { EmbeddedBrowserView } from "./EmbeddedBrowserView";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
@@ -130,7 +135,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "inbox" | "tasks" | "tools" | "browser" | "settings";
+export type DeskSection = "chat" | "inbox" | "tasks" | "tools" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -171,7 +176,7 @@ interface WorkspaceBundle {
 }
 
 interface WorkspaceOpenTarget {
-  section?: DeskSection | "team" | "dashboard" | "capabilities";
+  section?: DeskSection | "browser" | "team" | "dashboard" | "capabilities";
   settingsPage?: SettingsPageId;
   openRuntimeInstallModal?: boolean;
   channelId?: string;
@@ -243,10 +248,10 @@ function deriveTaskTitleFromText(raw: string): string {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "tools" || raw === "browser" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "tools" || raw === "settings") {
     return raw;
   }
-  if (raw === "team") return "chat";
+  if (raw === "team" || raw === "browser") return "chat";
   return "tasks";
 }
 
@@ -400,13 +405,6 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <rect x="11.2" y="3" width="5.8" height="5.8" rx="1.4" />
           <rect x="3" y="11.2" width="5.8" height="5.8" rx="1.4" />
           <path d="M14.1 11.4v5.2M11.5 14h5.2" />
-        </svg>
-      );
-    case "browser":
-      return (
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="6.8" />
-          <path d="M3.5 10h13M10 3.2c1.9 1.8 2.9 4.1 2.9 6.8S11.9 15 10 16.8C8.1 15 7.1 12.7 7.1 10S8.1 5 10 3.2Z" />
         </svg>
       );
   }
@@ -608,7 +606,7 @@ export function AgentWorkspaceWindow({
   const [workspaceSidebarFullscreen, setWorkspaceSidebarFullscreen] = useState(false);
   const [workspaceSidebarResizing, setWorkspaceSidebarResizing] = useState(false);
   const [wsHeaderSlotEl, setWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
-  const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<WorkspaceSidebarTab>("files");
+  const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<string>("files");
   const [sidebarTaskId, setSidebarTaskId] = useState<string | null>(null);
   const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -923,29 +921,26 @@ export function AgentWorkspaceWindow({
   const [desktopPetVisible, setDesktopPetVisible] = useState(false);
   const [browserSnapshot, setBrowserSnapshot] = useState<BrowserWorkspaceSnapshot | null>(null);
   const [preferredBrowserTabId, setPreferredBrowserTabId] = useState<string | null>(null);
-  const browserState = browserSnapshot?.overallState ?? "idle";
-  const browserTabCount = browserSnapshot?.tabs.length ?? 0;
+  const [matterBrowserReveal, setMatterBrowserReveal] = useState<{
+    matterId: string;
+    tabId?: string;
+    nonce: number;
+  } | null>(null);
 
-  const openEmbeddedBrowser = useCallback((opts?: { tabId?: string; preferSplit?: boolean }) => {
-    const targetTabId = opts?.tabId?.trim() || undefined;
-    if (targetTabId) {
-      setPreferredBrowserTabId(targetTabId);
-      void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: targetTabId })
-        .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
-        .catch(() => {});
-    }
-    if (opts?.preferSplit && section === "chat" && !partnerConfigMode) {
-      setWorkspaceSidebarTab("browser");
-      setDocSidebarVisible(true);
-      return;
-    }
-    setXrayMatterId(null);
+  const openBrowserSettings = useCallback(() => {
     setPartnerConfigMode(null);
-    setSection("browser");
-  }, [section, partnerConfigMode, setDocSidebarVisible, setSection]);
+    setXrayMatterId(null);
+    setSettingsPage("browser");
+    setSection("settings");
+  }, [setSection]);
 
-  const openEmbeddedBrowserRef = useRef(openEmbeddedBrowser);
-  openEmbeddedBrowserRef.current = openEmbeddedBrowser;
+  const openEmbeddedBrowserRef = useRef<(opts?: {
+    tabId?: string;
+    taskId?: string;
+    rootTaskId?: string;
+    channelId?: string;
+    agentId?: string;
+  }) => void>(() => {});
 
   useEffect(() => {
     let mounted = true;
@@ -973,13 +968,15 @@ export function AgentWorkspaceWindow({
       if (mounted) unlistenBrowser = fn;
       else fn();
     }).catch(() => {});
-    void listen<{ tabId?: string }>("browser-reveal-tab", (event) => {
+    void listen<{
+      tabId?: string;
+      taskId?: string;
+      rootTaskId?: string;
+      channelId?: string;
+      agentId?: string;
+    }>("browser-reveal-tab", (event) => {
       if (!mounted) return;
-      const tabId = event.payload?.tabId;
-      if (tabId) setPreferredBrowserTabId(tabId);
-      setXrayMatterId(null);
-      setPartnerConfigMode(null);
-      setSection("browser");
+      openEmbeddedBrowserRef.current(event.payload ?? {});
     }).then((fn) => {
       if (mounted) unlistenReveal = fn;
       else fn();
@@ -1000,10 +997,6 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("tools");
-      } else if (key === "5") {
-        setXrayMatterId(null);
-        setPartnerConfigMode(null);
-        setSection("browser");
       }
     }).then((fn) => {
       if (mounted) unlistenShortcut = fn;
@@ -1011,7 +1004,13 @@ export function AgentWorkspaceWindow({
     }).catch(() => {});
 
     const onCustomOpenBrowser = (event: Event) => {
-      const detail = (event as CustomEvent<{ tabId?: string; preferSplit?: boolean }>).detail;
+      const detail = (event as CustomEvent<{
+        tabId?: string;
+        taskId?: string;
+        rootTaskId?: string;
+        channelId?: string;
+        agentId?: string;
+      }>).detail;
       openEmbeddedBrowserRef.current(detail);
     };
     window.addEventListener("keyline:open-browser-tab", onCustomOpenBrowser);
@@ -1320,7 +1319,12 @@ export function AgentWorkspaceWindow({
     setPendingTarget(null);
     void (async () => {
       if (target.section === "browser" || target.browserTabId) {
-        openEmbeddedBrowser({ tabId: target.browserTabId });
+        openEmbeddedBrowserRef.current({
+          tabId: target.browserTabId,
+          taskId: target.taskId,
+          channelId: target.channelId,
+          agentId: target.agentId,
+        });
         return;
       }
       if (target.toolId) {
@@ -1890,6 +1894,71 @@ export function AgentWorkspaceWindow({
     dismissCompletedMatterNotice(rootTaskId);
     void loadMatterXray(rootTaskId);
   }, [dismissCompletedMatterNotice, loadMatterXray, setDocSidebarVisible]);
+
+  const openEmbeddedBrowser = useCallback((opts?: {
+    tabId?: string;
+    taskId?: string;
+    rootTaskId?: string;
+    channelId?: string;
+    agentId?: string;
+  }) => {
+    const targetTabId = opts?.tabId?.trim() || undefined;
+    if (targetTabId) {
+      setPreferredBrowserTabId(targetTabId);
+      void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: targetTabId })
+        .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
+        .catch(() => {});
+    }
+    const target = resolveBrowserTabConversationTarget(opts ?? {}, browserSnapshot?.tabs ?? []);
+    if (target?.kind === "matter") {
+      setPartnerConfigMode(null);
+      setMatterBrowserReveal({
+        matterId: target.taskId,
+        ...(targetTabId ? { tabId: targetTabId } : {}),
+        nonce: Date.now(),
+      });
+      openMatterXray(target.taskId);
+      return;
+    }
+    if (target?.kind === "agent") {
+      setXrayMatterId(null);
+      setPartnerConfigMode(null);
+      setSection("chat");
+      if (target.channelId) {
+        setChannelId(target.channelId);
+      } else if (target.agentId) {
+        const ag = agentsById.get(target.agentId);
+        if (ag) void ensureDirectChannel(ag);
+      }
+      setWorkspaceSidebarTab("browser");
+      setDocSidebarVisible(true);
+      return;
+    }
+    if (section === "tasks" && xrayMatterId) {
+      setMatterBrowserReveal({
+        matterId: xrayMatterId,
+        ...(targetTabId ? { tabId: targetTabId } : {}),
+        nonce: Date.now(),
+      });
+      return;
+    }
+    setXrayMatterId(null);
+    setPartnerConfigMode(null);
+    setSection("chat");
+    setWorkspaceSidebarTab("browser");
+    setDocSidebarVisible(true);
+  }, [
+    agentsById,
+    browserSnapshot?.tabs,
+    ensureDirectChannel,
+    openMatterXray,
+    section,
+    setChannelId,
+    setDocSidebarVisible,
+    setSection,
+    xrayMatterId,
+  ]);
+  openEmbeddedBrowserRef.current = openEmbeddedBrowser;
 
   const prevSidebarAgentIdRef = useRef<string | undefined>(primaryAgent?.id);
   useEffect(() => {
@@ -3099,6 +3168,154 @@ export function AgentWorkspaceWindow({
     const settledAt = lastRun?.status === "running" ? 0 : (lastRun?.updatedAt ?? 0);
     return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${settledAt}:${channelDocs.length}`;
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
+  const browserOccluded = commandPaletteOpen
+    || orgSwitcherOpen
+    || Boolean(modal)
+    || runtimeInstallModalOpen
+    || Boolean(pendingDeleteMatter)
+    || Boolean(pendingExternalSend)
+    || Boolean(playbookEditorDraft)
+    || Boolean(activeMicroToolId)
+    || Boolean(chatPreviewArtifact)
+    || Boolean(editingOrg)
+    || Boolean(projectModal);
+
+  const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && docSidebarOpen;
+
+  const partnerFilesExtension = useConversationFilesExtension({
+    scope: "agent",
+    agentId: primaryAgent?.id,
+    artifacts: channelArtifacts,
+    sharedArtifacts: channelSharedArtifacts,
+    documents: channelDocs,
+    activeDocId,
+    docOpenSeq: sidebarDocOpenSeq,
+    agentsById,
+    defaultChannelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
+    refreshToken: workspaceRefreshToken,
+    open: partnerSidebarOpen,
+    active: partnerSidebarOpen && workspaceSidebarTab === "files",
+    fullscreen: workspaceSidebarFullscreen,
+    showDocs: true,
+    onSelectDoc: setActiveDocId,
+    onDocumentChanged: async (saved) => {
+      setActiveDocId(saved.id);
+      await loadBundle();
+    },
+    onRefreshShared: () => {
+      void loadBundle();
+    },
+    onOpenLink: openExternalLink,
+  });
+
+  const partnerTasksExtension = usePartnerTasksExtension({
+    agentId: primaryAgent?.id,
+    matters,
+    agentsById,
+    activeTaskId: sidebarTaskId,
+    taskOpenSeq: sidebarTaskOpenSeq,
+    fullscreen: workspaceSidebarFullscreen,
+    active: partnerSidebarOpen && workspaceSidebarTab === "tasks",
+    onSelectTask: (nextTaskId) => {
+      setSidebarTaskId(nextTaskId);
+      if (nextTaskId) {
+        dismissCompletedMatterNotice(nextTaskId);
+        void loadMatterXray(nextTaskId);
+      }
+    },
+    onRefreshTasks: () => {
+      void loadBundle();
+      if (sidebarTaskId) void loadMatterXray(sidebarTaskId);
+    },
+    onCreateTask: (assigneeId) => openNewTaskModal(assigneeId),
+    onDeleteTask: (matter) => setPendingDeleteMatter(matter),
+    renderTaskDetail: (taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => {
+      const embeddedMatterSummary = xrayByMatter[taskId]?.matter ?? matters.find((m) => m.task.id === taskId);
+      const embeddedOwner = embeddedMatterSummary ? agentsById.get(embeddedMatterSummary.ownerAgentId) : undefined;
+      const embeddedOwnerProvider = embeddedOwner ? providersById.get(embeddedOwner.runtimeProviderId) : undefined;
+      return (
+        <MatterXrayView
+          embedded
+          viewerAgentId={primaryAgent?.id}
+          switcherTasks={switcherTasks}
+          onSelectSwitcherTask={onSelectSwitcherTask}
+          onCreateTask={onCreateTask}
+          xray={xrayByMatter[taskId]}
+          fallbackMatter={matters.find((m) => m.task.id === taskId)}
+          agents={bundle?.agents ?? []}
+          projects={projects}
+          approvals={pendingApprovals}
+          logsByRun={logsByRun}
+          ownerProvider={embeddedOwnerProvider}
+          safetyOverrideMode={resolveTaskSafetyOverride(taskId, embeddedMatterSummary)}
+          savingPartnerSafetyMode={savingPartnerSafetyMode}
+          onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(taskId, mode); }}
+          onResetSafetyMode={() => { void handleSetMatterSafetyMode(taskId, null); }}
+          onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId })}
+          onChangeProject={handleMoveMatterToProject}
+          onBack={onBack}
+          onOpenFullPage={(rootId) => {
+            setWorkspaceSidebarFullscreen(false);
+            openMatterXray(rootId);
+          }}
+          onRefresh={(rootId) => {
+            void loadBundle();
+            void loadMatterXray(rootId);
+          }}
+          onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
+          onInstructMatter={handleInstructMatter}
+          onPrioritizeFollowup={handlePrioritizeFollowup}
+          onCancelFollowup={handleCancelFollowup}
+          onStopTask={(id) => (
+            invoke("agent_task_stop", { taskId: id })
+              .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
+              .then(() => {})
+              .catch((f) => setError(errorText(f)))
+          )}
+          onRetryTask={(id) => {
+            void invoke("agent_task_retry", { taskId: id })
+              .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
+              .catch((f) => setError(errorText(f)));
+          }}
+          onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
+          onLoadLogs={(runId) => { void loadRunLogs(runId); }}
+          onOpenLink={openExternalLink}
+          availableSkills={availableComposerSkills}
+          playbooks={agentPlaybooks}
+        />
+      );
+    },
+  });
+
+  const partnerMemoryExtension = usePartnerMemoryExtension({
+    agent: primaryAgent,
+  });
+
+  const partnerBrowserExt = useConversationBrowserExtension({
+    scope: {
+      kind: "agent",
+      channelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
+      ...(primaryAgent?.id ? { agentId: primaryAgent.id } : {}),
+    },
+    snapshot: browserSnapshot,
+    onSnapshotChange: setBrowserSnapshot,
+    preferredTabId: preferredBrowserTabId,
+    occluded: browserOccluded,
+    onOpenSettings: openBrowserSettings,
+  });
+
+  const partnerSidebarExtensions = useMemo<ConversationSidebarExtension[]>(() => [
+    partnerFilesExtension,
+    partnerTasksExtension,
+    ...(partnerMemoryExtension ? [partnerMemoryExtension] : []),
+    partnerBrowserExt.extension,
+  ], [
+    partnerFilesExtension,
+    partnerTasksExtension,
+    partnerMemoryExtension,
+    partnerBrowserExt.extension,
+  ]);
+
   const docsBySourceRun = useMemo(() => {
     const map = new Map<string, MatterDocument[]>();
     for (const doc of channelDocs) {
@@ -3287,11 +3504,6 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("tools");
-      } else if (key === "5") {
-        event.preventDefault();
-        setXrayMatterId(null);
-        setPartnerConfigMode(null);
-        setSection("browser");
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -3435,28 +3647,6 @@ export function AgentWorkspaceWindow({
             <NavIcon kind="tools" />
             <span className="pp-nav-label">工具</span>
           </button>
-
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`内置浏览器 (${macShortcut}5)`}
-            aria-current={section === "browser" ? "page" : undefined}
-            onClick={() => {
-              setXrayMatterId(null);
-              setPartnerConfigMode(null);
-              setSection("browser");
-            }}
-          >
-            <NavIcon kind="browser" />
-            <span className="pp-nav-label">浏览器</span>
-            {browserState === "awaiting_human" ? (
-              <span className="pp-dot" data-state="warn" aria-label="有网页等待接管" />
-            ) : browserState === "agent" ? (
-              <span className="pp-dot" data-state="ready" aria-label="伙伴正在操作网页" />
-            ) : browserTabCount > 0 ? (
-              <span className="pp-tab-badge">{browserTabCount}</span>
-            ) : null}
-          </button>
         </nav>
 
         {/* Bottom App Controls: Background Runtime Updates + System Settings */}
@@ -3589,9 +3779,17 @@ export function AgentWorkspaceWindow({
             playbooks={agentPlaybooks}
             browserSnapshot={browserSnapshot}
             onBrowserSnapshotChange={setBrowserSnapshot}
-            onExpandFullBrowser={(tabId) => openEmbeddedBrowser({ tabId })}
-            preferredBrowserTabId={preferredBrowserTabId}
-            browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal) || runtimeInstallModalOpen}
+            onOpenBrowserSettings={openBrowserSettings}
+            preferredBrowserTabId={
+              matterBrowserReveal?.matterId === xrayMatterId
+                ? (matterBrowserReveal.tabId ?? preferredBrowserTabId)
+                : preferredBrowserTabId
+            }
+            browserRevealRequest={
+              matterBrowserReveal?.matterId === xrayMatterId ? matterBrowserReveal : null
+            }
+            onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
+            browserOccluded={browserOccluded}
           />
           );
         })()}
@@ -3727,16 +3925,6 @@ export function AgentWorkspaceWindow({
             onCreateMicroTool={() => openNewMicroToolTask()}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
-          />
-        )}
-
-        {section === "browser" && !showOrgOnboarding && (
-          <EmbeddedBrowserView
-            mode="main"
-            snapshot={browserSnapshot}
-            onSnapshotChange={setBrowserSnapshot}
-            occluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal) || runtimeInstallModalOpen}
-            preferredTabId={preferredBrowserTabId}
           />
         )}
 
@@ -4049,25 +4237,13 @@ export function AgentWorkspaceWindow({
                 onSlotChange: setWsHeaderSlotEl,
               }}
               pinnedActions={(
-                <Tooltip content={docSidebarOpen ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-topbar-icon-btn"
-                    data-active={docSidebarOpen || undefined}
-                    aria-pressed={docSidebarOpen}
-                    aria-label={docSidebarOpen ? "收起工作区侧栏" : "打开工作区侧栏"}
-                    onClick={() => setDocSidebarVisible(!docSidebarOpen)}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      {docSidebarOpen && (
-                        <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
-                      )}
-                      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-                      <path d="M10.25 2.75v10.5" />
-                    </svg>
-                  </button>
-                )} />
+                <ConversationSidebarToggle
+                  open={docSidebarOpen}
+                  attentionDot={partnerBrowserExt.hasAwaitingTakeover}
+                  ariaLabelOpen="打开工作区侧栏"
+                  ariaLabelClose="收起工作区侧栏"
+                  onToggle={() => setDocSidebarVisible(!docSidebarOpen)}
+                />
               )}
             />
             )}
@@ -5103,111 +5279,18 @@ export function AgentWorkspaceWindow({
               />
               </div>
 
-              <div
-                className="pp-ws-drawer"
-                data-open={docSidebarOpen || undefined}
-                data-fullscreen={(docSidebarOpen && workspaceSidebarFullscreen) || undefined}
-                data-resizing={workspaceSidebarResizing || undefined}
-                aria-hidden={!docSidebarOpen || undefined}
+              <ConversationSidebarDrawer
+                open={docSidebarOpen}
+                fullscreen={workspaceSidebarFullscreen}
+                resizing={workspaceSidebarResizing}
               >
-                <WorkspaceSidebar
+                <ConversationSidebar
                   open={docSidebarOpen}
-                  scope="agent"
-                  agentId={primaryAgent?.id}
                   contextLabel={primaryAgent?.name ?? currentChannel?.title ?? "工作区"}
-                  artifacts={channelArtifacts}
-                  sharedArtifacts={channelSharedArtifacts}
-                  documents={channelDocs}
-                  activeDocId={activeDocId}
-                  docOpenSeq={sidebarDocOpenSeq}
-                  agentsById={agentsById}
-                  defaultChannelId={currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID}
-                  refreshToken={workspaceRefreshToken}
-                  activeTab={workspaceSidebarTab}
-                  onTabChange={setWorkspaceSidebarTab}
+                  extensions={partnerSidebarExtensions}
+                  activeExtensionId={workspaceSidebarTab}
+                  onActiveExtensionChange={setWorkspaceSidebarTab}
                   headerSlot={wsHeaderSlotEl}
-                  showTasksTab
-                  showBrowserTab
-                  browserSnapshot={browserSnapshot}
-                  onBrowserSnapshotChange={setBrowserSnapshot}
-                  onExpandFullBrowser={(tabId) => openEmbeddedBrowser({ tabId })}
-                  preferredBrowserTabId={preferredBrowserTabId}
-                  browserOccluded={commandPaletteOpen || orgSwitcherOpen || Boolean(modal) || runtimeInstallModalOpen}
-                  matters={matters}
-                  activeTaskId={sidebarTaskId}
-                  taskOpenSeq={sidebarTaskOpenSeq}
-                  onSelectTask={(nextTaskId) => {
-                    setSidebarTaskId(nextTaskId);
-                    if (nextTaskId) {
-                      dismissCompletedMatterNotice(nextTaskId);
-                      void loadMatterXray(nextTaskId);
-                    }
-                  }}
-                  onRefreshTasks={() => {
-                    void loadBundle();
-                    if (sidebarTaskId) void loadMatterXray(sidebarTaskId);
-                  }}
-                  onRefreshShared={() => {
-                    void loadBundle();
-                  }}
-                  onCreateTask={(assigneeId) => openNewTaskModal(assigneeId)}
-                  onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
-                  renderTaskDetail={(taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => {
-                    const embeddedMatterSummary = xrayByMatter[taskId]?.matter ?? matters.find((m) => m.task.id === taskId);
-                    const embeddedOwner = embeddedMatterSummary ? agentsById.get(embeddedMatterSummary.ownerAgentId) : undefined;
-                    const embeddedOwnerProvider = embeddedOwner ? providersById.get(embeddedOwner.runtimeProviderId) : undefined;
-                    return (
-                    <MatterXrayView
-                      embedded
-                      viewerAgentId={primaryAgent?.id}
-                      switcherTasks={switcherTasks}
-                      onSelectSwitcherTask={onSelectSwitcherTask}
-                      onCreateTask={onCreateTask}
-                      xray={xrayByMatter[taskId]}
-                      fallbackMatter={matters.find((m) => m.task.id === taskId)}
-                      agents={bundle?.agents ?? []}
-                      projects={projects}
-                      approvals={pendingApprovals}
-                      logsByRun={logsByRun}
-                      ownerProvider={embeddedOwnerProvider}
-                      safetyOverrideMode={resolveTaskSafetyOverride(taskId, embeddedMatterSummary)}
-                      savingPartnerSafetyMode={savingPartnerSafetyMode}
-                      onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(taskId, mode); }}
-                      onResetSafetyMode={() => { void handleSetMatterSafetyMode(taskId, null); }}
-                      onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId })}
-                      onChangeProject={handleMoveMatterToProject}
-                      onBack={onBack}
-                      onOpenFullPage={(rootId) => {
-                        setWorkspaceSidebarFullscreen(false);
-                        openMatterXray(rootId);
-                      }}
-                      onRefresh={(rootId) => {
-                        void loadBundle();
-                        void loadMatterXray(rootId);
-                      }}
-                      onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
-                      onInstructMatter={handleInstructMatter}
-                      onPrioritizeFollowup={handlePrioritizeFollowup}
-                      onCancelFollowup={handleCancelFollowup}
-                      onStopTask={(id) => (
-                        invoke("agent_task_stop", { taskId: id })
-                          .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
-                          .then(() => {})
-                          .catch((f) => setError(errorText(f)))
-                      )}
-                      onRetryTask={(id) => {
-                        void invoke("agent_task_retry", { taskId: id })
-                          .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
-                          .catch((f) => setError(errorText(f)));
-                      }}
-                      onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
-                      onLoadLogs={(runId) => { void loadRunLogs(runId); }}
-                      onOpenLink={openExternalLink}
-                      availableSkills={availableComposerSkills}
-                      playbooks={agentPlaybooks}
-                    />
-                    );
-                  }}
                   width={chatPaneLayout.rightWidth}
                   minWidth={280}
                   maxWidth={chatPaneLayout.maxRight}
@@ -5216,15 +5299,8 @@ export function AgentWorkspaceWindow({
                   onResetWidth={() => updateWorkspaceSidebarWidth(360)}
                   fullscreen={workspaceSidebarFullscreen}
                   onToggleFullscreen={() => setWorkspaceSidebarFullscreen((v) => !v)}
-                  onSelectDoc={setActiveDocId}
-                  onDocumentChanged={async (saved) => {
-                    setActiveDocId(saved.id);
-                    await loadBundle();
-                  }}
-                  onPreviewArtifact={(art) => setChatPreviewArtifact(art)}
-                  onOpenLink={openExternalLink}
                 />
-              </div>
+              </ConversationSidebarDrawer>
               </>
               )}
             </div>

@@ -251,7 +251,27 @@ export class ControlledBrowserManager {
 
   private buildOwner(ctx?: BrowserActionContext): { owner: BrowserTabOwner; bindingKey?: string } {
     if (!ctx || ctx.actor === "human") {
-      return { owner: { kind: "user" } };
+      const scopeKey = buildScopeKey(ctx);
+      if (!ctx || (!scopeKey && !ctx.agentId)) {
+        return { owner: { kind: "user" } };
+      }
+      const labels = this.options.resolveOwnerLabels?.({
+        taskId: ctx.taskId,
+        rootTaskId: ctx.rootTaskId,
+        channelId: ctx.channelId,
+        agentId: ctx.agentId,
+      });
+      const owner: BrowserTabOwner = {
+        kind: "user",
+        ...(scopeKey ? { scopeKey, groupColorIndex: hashScopeColor(scopeKey) } : {}),
+        ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+        ...(ctx.rootTaskId ? { rootTaskId: ctx.rootTaskId } : {}),
+        ...(labels?.taskTitle ? { taskTitle: labels.taskTitle } : {}),
+        ...(ctx.channelId ? { channelId: ctx.channelId } : {}),
+        ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+        ...(labels?.agentName ? { agentName: labels.agentName } : {}),
+      };
+      return { owner };
     }
     const scopeKey = buildScopeKey(ctx);
     const bindingKey = buildAgentBindingKey(ctx);

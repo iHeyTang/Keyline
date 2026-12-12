@@ -391,6 +391,20 @@
   color: var(--keyline-text-primary);
 }
 
+.eb-split-tabbar .eb-header-right {
+  gap: 2px;
+}
+
+.eb-split-tabbar .eb-count-btn {
+  height: 24px;
+  padding: 0 6px;
+}
+
+.eb-split-tabbar .eb-icon-btn {
+  width: 24px;
+  height: 24px;
+}
+
 /* ─── Slim Navigation Toolbar (36px) ─── */
 .eb-toolbar {
   position: relative;
@@ -1601,6 +1615,30 @@
 
 .eb-drawer-wrap[data-open="true"] > .eb-drawer {
   transform: translateX(0);
+}
+
+/* Narrow sidebar overlay drawer: fills stage cleanly while native WKWebView pauses */
+.eb-drawer-wrap[data-overlay="true"] {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  width: 100%;
+  transition:
+    opacity 180ms ease,
+    visibility 0s linear 180ms;
+}
+
+.eb-drawer-wrap[data-overlay="true"][data-open="true"] {
+  width: 100%;
+  transition:
+    opacity 180ms ease,
+    visibility 0s linear 0s;
+}
+
+.eb-drawer-wrap[data-overlay="true"] > .eb-drawer {
+  width: 100%;
+  min-width: 0;
+  border-left: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

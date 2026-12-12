@@ -2678,12 +2678,22 @@ export class AgentEngine {
       case "browser_tab_create": {
         const url = typeof args.url === "string" ? args.url.trim().slice(0, 2_048) : "";
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
+        const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
         return this.browser.open({
           url,
           ...(tabId ? { tabId } : {}),
           newTab: args.newTab !== false,
           activate: args.activate !== false,
-          context: { actor: "human" },
+          context: {
+            actor: "human",
+            ...(taskId ? { taskId } : {}),
+            ...(rootTaskId ? { rootTaskId } : {}),
+            ...(channelId ? { channelId } : {}),
+            ...(agentId ? { agentId } : {}),
+          },
         }).then((opened) => ({ ...opened, snapshot: this.browser.getStatus() }));
       }
       case "browser_tab_activate": {
@@ -2714,6 +2724,9 @@ export class AgentEngine {
       case "browser_tabs_close_scope": {
         const scopeKey = validation(args.scopeKey, "任务分组标识", 180);
         return this.browser.closeScopeTabs(scopeKey);
+      }
+      case "browser_tabs_close_all": {
+        return this.browser.closeAll().then(() => this.browser.getStatus());
       }
       case "browser_takeover_begin": {
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;

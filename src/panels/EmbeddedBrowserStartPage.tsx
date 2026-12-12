@@ -197,25 +197,25 @@ function StartSuggestLeadingIcon({ item }: { item: BrowserOmniboxSuggestion }) {
 }
 
 export interface EmbeddedBrowserStartPageProps {
-  mode: "main" | "split";
+  compact: boolean;
   busy: boolean;
   allTabs: BrowserTabSnapshot[];
   awaitingTabs: BrowserTabSnapshot[];
   onNavigateUrl: (url: string, openInNewTab?: boolean) => void;
   onActivateTab: (tabId: string) => void;
   onOpenGroupsDrawer?: () => void;
-  onOpenChromeImport?: () => void;
+  onOpenSettings?: () => void;
 }
 
 export function EmbeddedBrowserStartPage({
-  mode,
+  compact,
   busy,
   allTabs,
   awaitingTabs,
   onNavigateUrl,
   onActivateTab,
   onOpenGroupsDrawer,
-  onOpenChromeImport,
+  onOpenSettings,
 }: EmbeddedBrowserStartPageProps) {
   const ime = useImeCompositionGuard();
   const pageRef = useRef<HTMLDivElement | null>(null);
@@ -388,10 +388,10 @@ export function EmbeddedBrowserStartPage({
     setAddingOpen(false);
   };
 
-  const visibleOpenTabs = openNonBlankTabs.slice(0, mode === "split" ? 4 : 6);
+  const visibleOpenTabs = openNonBlankTabs.slice(0, compact ? 4 : 6);
 
   return (
-    <div ref={pageRef} className="eb-start-page" data-mode={mode}>
+    <div ref={pageRef} className="eb-start-page" data-mode={compact ? "split" : "main"}>
       <div className="eb-start-atmosphere" aria-hidden="true" />
       <div className="eb-start-grid-bg" aria-hidden="true" />
 
@@ -519,18 +519,17 @@ export function EmbeddedBrowserStartPage({
           <div className="eb-start-section-head">
             <span className="eb-start-section-label">常用网站</span>
             <div className="eb-start-section-actions">
-              {onOpenChromeImport && library.bookmarks.length === 0 && library.history.length === 0 && (
+              {onOpenSettings && (
                 <button
                   type="button"
                   className="eb-start-section-action eb-start-import-action"
-                  onClick={onOpenChromeImport}
+                  onClick={onOpenSettings}
                 >
-                  <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="8" cy="8" r="5.75" />
-                    <circle cx="8" cy="8" r="2.25" />
-                    <path d="M8 5.75h5.29M9.95 9.13 7.3 13.71M6.05 9.13 3.41 4.54" />
+                  <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="2.2" />
+                    <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
                   </svg>
-                  <span>从 Chrome 导入</span>
+                  <span>{library.bookmarks.length === 0 && library.history.length === 0 ? "浏览器设置 / 导入 Chrome" : "浏览器设置"}</span>
                 </button>
               )}
               {library.quickSitesCustomized && (
@@ -706,7 +705,7 @@ export function EmbeddedBrowserStartPage({
           <section className="eb-start-section" aria-label="打开中的页签">
             <div className="eb-start-section-head">
               <span className="eb-start-section-label">打开中的页签（{openNonBlankTabs.length}）</span>
-              {mode === "main" && onOpenGroupsDrawer && openNonBlankTabs.length > 0 && (
+              {onOpenGroupsDrawer && openNonBlankTabs.length > 0 && (
                 <button
                   type="button"
                   className="eb-start-section-action"
@@ -769,8 +768,8 @@ export function EmbeddedBrowserStartPage({
           </section>
         )}
 
-        {/* Quiet macOS Keyboard Shortcut Footer (Main Mode) */}
-        {mode === "main" && (
+        {/* Quiet macOS Keyboard Shortcut Footer (Wide / Fullscreen Mode) */}
+        {!compact && (
           <footer className="eb-start-shortcuts" aria-label="常用快捷键">
             <span className="eb-start-shortcut-item">
               <kbd className="eb-start-kbd">⌘L</kbd>

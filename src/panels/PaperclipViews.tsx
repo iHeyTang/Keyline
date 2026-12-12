@@ -32,6 +32,9 @@ import {
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
+const BrowserSettings = lazy(() =>
+  import("../settings/BrowserSettings").then(({ BrowserSettings }) => ({ default: BrowserSettings })),
+);
 const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
 );
@@ -39,6 +42,7 @@ const DesktopPetSettings = lazy(() =>
 export type SettingsPageId =
   | "runtimes"
   | "skills"
+  | "browser"
   | "shortcuts"
   | "context"
   | "notifications"
@@ -2179,6 +2183,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
+      { id: "browser", label: "浏览器", summary: "统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。" },
     ],
   },
   {
@@ -2210,6 +2215,13 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4Z" />
           <path d="M2.5 8.1 8 11l5.5-2.9" />
           <path d="M2.5 10.9 8 13.8l5.5-2.9" />
+        </svg>
+      );
+    case "browser":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.6" />
+          <path d="M2.6 8h10.8M8 2.4c1.55 1.5 2.4 3.45 2.4 5.6S9.55 12.1 8 13.6C6.45 12.1 5.6 10.15 5.6 8S6.45 3.9 8 2.4Z" />
         </svg>
       );
     case "shortcuts":
@@ -2325,6 +2337,11 @@ export function SettingsView({
                     <AgentSkills />
                   </Suspense>
                 </section>
+              )}
+              {activePage === "browser" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取浏览器设置…</p>}>
+                  <BrowserSettings />
+                </Suspense>
               )}
               {activePage === "shortcuts" && <ShortcutPreferences />}
               {activePage === "context" && (

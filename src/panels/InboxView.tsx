@@ -993,7 +993,13 @@ export function InboxView({
                                 onClick={() => {
                                   const tabId = typeof approval.detail?.tabId === "string" ? approval.detail.tabId : undefined;
                                   window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
-                                    detail: { tabId },
+                                    detail: {
+                                      tabId,
+                                      rootTaskId: approval.rootTaskId,
+                                      taskId: approval.taskId,
+                                      channelId: approval.channelId,
+                                      agentId: approval.agentId,
+                                    },
                                   }));
                                 }}
                               >

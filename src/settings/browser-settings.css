@@ -1,0 +1,97 @@
+/* ============================================================================
+   Keyline Unified Browser Settings Page
+   ============================================================================ */
+
+.browser-settings-page .browser-settings-quick-wrap {
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.browser-settings-quick-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.browser-settings-site-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 220px;
+  padding: 0 6px 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--settings-separator);
+  background: var(--keyline-surface-canvas);
+  color: var(--settings-ink);
+  font-size: 12.5px;
+}
+
+.browser-settings-site-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-settings-site-host {
+  color: var(--settings-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-settings-site-remove {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--settings-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.browser-settings-site-remove:hover {
+  background: var(--settings-hover);
+  color: var(--settings-ink);
+}
+
+.browser-settings-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.browser-settings-add-url {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+
+.browser-settings-add-label {
+  flex: 0 1 140px;
+  min-width: 110px;
+}
+
+.browser-settings-empty-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--settings-muted);
+}
+
+.browser-settings-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--keyline-status-danger, #dc2626);
+}

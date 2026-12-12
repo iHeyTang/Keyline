@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  browserTabMatchesScope,
   buildBookmarkBarEntries,
   buildBookmarkTree,
   DEFAULT_QUICK_SITES,
@@ -10,6 +11,8 @@ import {
   normalizeBrowserUrl,
   queryOmniboxSuggestions,
   recordVisitedPageInList,
+  resolveBrowserAddressInput,
+  resolveBrowserTabConversationTarget,
   toggleBookmarkInList,
 } from "./browser-library.ts";
 
@@ -202,4 +205,61 @@ test("buildBookmarkTree constructs recursive nested folders and filters cleanly"
   const searched = buildBookmarkTree(items, "apollo");
   assert.equal(searched.length, 1);
   assert.equal(searched[0].totalCount, 1);
+});
+
+test("resolveBrowserAddressInput respects searchEngine preference and normalizes URLs", () => {
+  assert.equal(resolveBrowserAddressInput("", "google"), "about:blank");
+  assert.equal(resolveBrowserAddressInput("github.com", "google"), "https://github.com/");
+  assert.equal(resolveBrowserAddressInput("localhost:5173/demo", "baidu"), "http://localhost:5173/demo");
+  assert.equal(resolveBrowserAddressInput("keyline desktop", "bing"), "https://www.bing.com/search?q=keyline%20desktop");
+  assert.equal(resolveBrowserAddressInput("keyline desktop", "google"), "https://www.google.com/search?q=keyline%20desktop");
+  assert.equal(resolveBrowserAddressInput("设计规范", "baidu"), "https://www.baidu.com/s?wd=%E8%AE%BE%E8%AE%A1%E8%A7%84%E8%8C%83");
+  assert.equal(resolveBrowserAddressInput("tauri webview", "duckduckgo"), "https://duckduckgo.com/?q=tauri%20webview");
+});
+
+test("browserTabMatchesScope isolates task conversations and partner conversations cleanly", () => {
+  const taskAgentTab = { owner: { kind: "agent", rootTaskId: "task_A", taskId: "sub_1", channelId: "ch_partner_1", agentId: "ag_1", scopeKey: "task_A" } };
+  const taskUserTab = { owner: { kind: "user", rootTaskId: "task_A", taskId: "task_A", scopeKey: "task_A" } };
+  const partnerAgentTab = { owner: { kind: "agent", channelId: "ch_partner_1", agentId: "ag_1", scopeKey: "ch_partner_1" } };
+  const partnerUserTab = { owner: { kind: "user", channelId: "ch_partner_1", agentId: "ag_1", scopeKey: "ch_partner_1" } };
+  const otherPartnerTab = { owner: { kind: "agent", channelId: "ch_partner_2", agentId: "ag_2", scopeKey: "ch_partner_2" } };
+  const unscopedUserTab = { owner: { kind: "user" } };
+
+  const taskScope = { kind: "matter", taskId: "task_A" };
+  assert.equal(browserTabMatchesScope(taskAgentTab, taskScope), true);
+  assert.equal(browserTabMatchesScope(taskUserTab, taskScope), true);
+  assert.equal(browserTabMatchesScope(partnerAgentTab, taskScope), false);
+  assert.equal(browserTabMatchesScope(partnerUserTab, taskScope), false);
+  assert.equal(browserTabMatchesScope(unscopedUserTab, taskScope), false);
+
+  const partnerScope = { kind: "agent", channelId: "ch_partner_1", agentId: "ag_1" };
+  assert.equal(browserTabMatchesScope(partnerAgentTab, partnerScope), true);
+  assert.equal(browserTabMatchesScope(partnerUserTab, partnerScope), true);
+  // Task tabs belonging to a background matter should not bleed into direct partner chat
+  assert.equal(browserTabMatchesScope(taskAgentTab, partnerScope), false);
+  assert.equal(browserTabMatchesScope(taskUserTab, partnerScope), false);
+  assert.equal(browserTabMatchesScope(otherPartnerTab, partnerScope), false);
+  assert.equal(browserTabMatchesScope(unscopedUserTab, partnerScope), false);
+});
+
+test("resolveBrowserTabConversationTarget routes tabs to owning task or partner conversation", () => {
+  const tabs = [
+    { tabId: "tab_task", owner: { kind: "agent", rootTaskId: "matter_1", channelId: "ch_1", agentId: "ag_1" } },
+    { tabId: "tab_chat", owner: { kind: "agent", channelId: "ch_2", agentId: "ag_2" } },
+    { tabId: "tab_plain", owner: { kind: "user" } },
+  ];
+
+  assert.deepEqual(
+    resolveBrowserTabConversationTarget({ tabId: "tab_task" }, tabs),
+    { kind: "matter", taskId: "matter_1" },
+  );
+  assert.deepEqual(
+    resolveBrowserTabConversationTarget({ tabId: "tab_chat" }, tabs),
+    { kind: "agent", channelId: "ch_2", agentId: "ag_2" },
+  );
+  assert.deepEqual(
+    resolveBrowserTabConversationTarget({ rootTaskId: "matter_override", channelId: "ch_2" }, tabs),
+    { kind: "matter", taskId: "matter_override" },
+  );
+  assert.equal(resolveBrowserTabConversationTarget({ tabId: "tab_plain" }, tabs), null);
 });
