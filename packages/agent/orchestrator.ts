@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
-  type BackgroundTask, type DecisionOption, type MatterInstructionDeliveryMode, type ReviewVerdict, type Send, type TaskReview,
+  type BackgroundTask, type DecisionOption, type MatterHandoffBrief, type MatterInstructionDeliveryMode, type MatterPhase,
+  type ReviewVerdict, type Send, type TaskReview,
 } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
+import { buildHeuristicHandoffBrief, extractInlineHandoffBrief } from "./handoff-brief.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export interface OrchestratorCallbacks {
@@ -44,6 +46,9 @@ export class TeamOrchestrator {
     if (approval.rootTaskId) {
       this.store.updateMatterMeta(approval.rootTaskId, {
         matterPhase: "needs_boss",
+        disposition: "needs_action",
+        lastDeliveredAt: Date.now(),
+        waitingMeta: null,
         bossSummary: `待你拍板：${boundText(approval.title, 120)}`,
       });
     }
@@ -110,6 +115,8 @@ export class TeamOrchestrator {
         if (remaining.length === 0) {
           this.store.updateMatterMeta(resolved.rootTaskId, {
             matterPhase: "running",
+            disposition: "in_progress",
+            waitingMeta: null,
             bossSummary: status === "approved"
               ? `已批准「${boundText(resolved.title, 90)}」，继续执行中`
               : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`,
@@ -170,13 +177,18 @@ export class TeamOrchestrator {
     });
 
     if (choice === "cancel") {
+      const closedAt = Date.now();
       this.store.cancelQueuedRecoveries(rootId, "事项已终止");
       this.store.updateMatterMeta(rootId, {
         matterPhase: "cancelled",
+        disposition: "closed",
+        closedAt,
+        waitingMeta: null,
         status: "stopped",
-        finishedAt: Date.now(),
+        finishedAt: closedAt,
         bossSummary: note?.trim() ? `已终止：${boundText(note.trim(), 120)}` : "已按你的决定终止该事项",
       });
+      this.wakeDependentMatters(rootId);
       return;
     }
 
@@ -186,6 +198,8 @@ export class TeamOrchestrator {
       this.store.updateMatterMeta(rootId, {
         recoveryAttempts: 0,
         matterPhase: "running",
+        disposition: "in_progress",
+        waitingMeta: null,
         bossSummary: "已跳过阻塞步骤，继续推进剩余协作",
       });
       this.syncMatterAfterSubtaskProgress(rootId, "已跳过阻塞步骤");
@@ -213,6 +227,8 @@ export class TeamOrchestrator {
       this.store.updateMatterMeta(rootId, {
         recoveryAttempts: 0,
         matterPhase: "running",
+        disposition: "in_progress",
+        waitingMeta: null,
         bossSummary: "已更换执行伙伴并重启该步骤",
       });
       this.callbacks.scheduleTick();
@@ -223,6 +239,8 @@ export class TeamOrchestrator {
     this.store.updateMatterMeta(rootId, {
       recoveryAttempts: 0,
       matterPhase: "running",
+      disposition: "in_progress",
+      waitingMeta: null,
       bossSummary: note?.trim()
         ? `已按你的指示继续推进：${boundText(note.trim(), 110)}`
         : `已收到你的拍板（${chosenLabel}），负责人正在继续推进`,
@@ -361,6 +379,9 @@ export class TeamOrchestrator {
     this.store.updateMatterMeta(rootId, {
       ...(supersedeStaleRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? followup.createdAt } : {}),
       matterPhase: "running",
+      disposition: "in_progress",
+      waitingMeta: null,
+      closedAt: null,
       bossSummary: `已收到你的指示：${boundText(displayBody, 100)}`,
     });
 
@@ -427,8 +448,17 @@ export class TeamOrchestrator {
       metadata: { approvalId: approval.id, attempted, optionIds: options.map((o) => o.id) },
     });
 
+    const now = Date.now();
     this.store.updateMatterMeta(matter.id, {
       matterPhase: "needs_boss",
+      disposition: "needs_action",
+      lastDeliveredAt: now,
+      waitingMeta: null,
+      handoffBrief: buildHeuristicHandoffBrief({
+        bossSummary: params.summary || params.title,
+        matterPhase: "needs_boss",
+        now,
+      }),
       bossSummary: `待你拍板：${boundText(params.summary || params.title, 120)}`,
     });
 
@@ -575,12 +605,12 @@ export class TeamOrchestrator {
         this.callbacks.onStateChange(channelId);
         this.callbacks.scheduleTick();
       } else {
-        this.store.updateMatterMeta(rootTaskId, {
+        this.finalizeMatterDelivery(rootTaskId, {
           matterPhase: "completed",
           status: "completed",
           error: null,
           finishedAt: updated.finishedAt ?? Date.now(),
-          bossSummary: updated.matterPhase === "completed" && updated.bossSummary
+          summaryFallback: updated.matterPhase === "completed" && updated.bossSummary
             ? updated.bossSummary
             : boundText(latestNote || `全部 ${subtasks.length} 项步骤已完成并汇总交付`, 140),
         });
@@ -597,6 +627,7 @@ export class TeamOrchestrator {
         ) {
           this.store.updateMatterMeta(rootTaskId, {
             matterPhase: "running",
+            disposition: "in_progress",
             bossSummary: `已完成 ${done}/${total} 项步骤 · ${boundText(latestNote, 96)}`,
           });
         }
@@ -604,22 +635,217 @@ export class TeamOrchestrator {
         // Zero live/runnable tasks remain across the Matter tree. Never leave matterPhase stuck in 'running'.
         const blocked = this.store.hasBlockedQueuedSubtask(rootTaskId);
         if (blocked.blocked) {
-          this.store.updateMatterMeta(rootTaskId, {
-            matterPhase: !blocked.hasFailed && blocked.hasInterrupted ? "interrupted" : "needs_boss",
-            bossSummary: `已完成 ${done}/${total} 项步骤，剩余步骤因前置异常暂未继续`,
+          const blockedPhase: MatterPhase = !blocked.hasFailed && blocked.hasInterrupted ? "interrupted" : "needs_boss";
+          this.finalizeMatterDelivery(rootTaskId, {
+            matterPhase: blockedPhase,
+            summaryFallback: `已完成 ${done}/${total} 项步骤，剩余步骤因前置异常暂未继续`,
           });
         } else if (updated.matterPhase !== "needs_boss" && updated.matterPhase !== "interrupted") {
-          this.store.updateMatterMeta(rootTaskId, {
+          this.finalizeMatterDelivery(rootTaskId, {
             matterPhase: "completed",
             ...(updated.status === "queued" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
             ...(updated.status === "completed" || updated.status === "queued" ? { error: null } : {}),
-            bossSummary: updated.matterPhase === "completed" && updated.bossSummary
+            summaryFallback: updated.matterPhase === "completed" && updated.bossSummary
               ? updated.bossSummary
               : boundText(latestNote || `已完成 ${done}/${total} 项步骤并收尾`, 140),
           });
         }
       }
     }
+  }
+
+  /**
+   * Finalize a Matter turn when the ball returns to the user (delivered / interrupted / blocked):
+   * 3-layer zero-overhead handoff brief:
+   *  1. Fresh `agent_tool` report from `matter_report_handoff` during this turn
+   *  2. Trailing `keyline-handoff` JSON block stripped from `resultText`
+   *  3. 0-Token deterministic heuristic brief
+   * Also wakes any `waiting` matters that depend on this Matter.
+   */
+  private finalizeMatterDelivery(
+    rootTaskId: string,
+    opts: {
+      resultText?: string;
+      summaryFallback?: string;
+      matterPhase: MatterPhase;
+      status?: BackgroundTask["status"];
+      error?: string | null;
+      finishedAt?: number;
+      runStartedAt?: number;
+    },
+  ) {
+    const now = Date.now();
+    const matter = this.store.background.findTask(rootTaskId);
+    if (!matter) return;
+    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId;
+    const orgAgents = this.store.workspace.listAgents(false, matter.orgId).filter((a) => !a.archived);
+    const reviewer = orgAgents.find((a) =>
+      a.id !== ownerAgentId
+      && (a.slug.toLowerCase().includes("review") || /审校|复核|qa|review/i.test(`${a.name} ${a.roleTitle ?? ""}`)),
+    );
+
+    const existingBrief = matter.handoffBrief;
+    const hasFreshToolBrief = Boolean(
+      existingBrief
+      && existingBrief.source === "agent_tool"
+      && existingBrief.generatedAt >= (opts.runStartedAt ?? 0),
+    );
+    const inlineParsed = opts.resultText ? extractInlineHandoffBrief(opts.resultText, now).brief : null;
+    const brief: MatterHandoffBrief = hasFreshToolBrief
+      ? existingBrief!
+      : (inlineParsed ?? buildHeuristicHandoffBrief({
+          resultText: opts.resultText,
+          bossSummary: opts.summaryFallback ?? matter.bossSummary,
+          matterPhase: opts.matterPhase,
+          hasArtifacts: Boolean(matter.result?.artifacts?.length),
+          reviewerAgentId: reviewer?.id,
+          reviewerName: reviewer?.name,
+          now,
+        }));
+
+    this.store.updateMatterMeta(rootTaskId, {
+      matterPhase: opts.matterPhase,
+      disposition: "needs_action",
+      lastDeliveredAt: now,
+      waitingMeta: null,
+      closedAt: null,
+      handoffBrief: brief,
+      bossSummary: brief.currentState,
+      ...(opts.status !== undefined ? { status: opts.status } : {}),
+      ...(opts.error !== undefined ? { error: opts.error } : {}),
+      ...(opts.finishedAt !== undefined ? { finishedAt: opts.finishedAt } : {}),
+    });
+
+    if (opts.matterPhase === "completed") {
+      this.wakeDependentMatters(rootTaskId);
+    }
+  }
+
+  /**
+   * Wake any `waiting` matters whose dependency list (`waitForMatterIds`) is now satisfied
+   * because `completedMatterId` was delivered (`needs_action`) or closed (`closed`).
+   */
+  wakeDependentMatters(completedMatterId: string): string[] {
+    const waitingList = this.store.listWaitingMatters();
+    if (waitingList.length === 0) return [];
+    const wokenIds: string[] = [];
+    const now = Date.now();
+
+    for (const waitingMatter of waitingList) {
+      if (waitingMatter.id === completedMatterId) continue;
+      const meta = waitingMatter.waitingMeta;
+      const deps = meta?.waitForMatterIds ?? [];
+      if (!deps.includes(completedMatterId)) continue;
+
+      const depSummaries = deps.map((depId) => {
+        const depTask = this.store.background.findTask(depId);
+        if (!depTask) return { id: depId, title: depId, ready: true, state: "已删除或完成" };
+        const ready = depTask.disposition === "needs_action"
+          || depTask.disposition === "closed"
+          || depTask.matterPhase === "completed"
+          || depTask.matterPhase === "cancelled";
+        return {
+          id: depId,
+          title: depTask.title,
+          ready,
+          state: depTask.handoffBrief?.currentState || depTask.bossSummary || "已完成",
+        };
+      });
+
+      const satisfied = meta?.waitMode === "any"
+        ? depSummaries.some((d) => d.ready)
+        : depSummaries.every((d) => d.ready);
+      if (!satisfied) continue;
+
+      wokenIds.push(waitingMatter.id);
+      const depTitles = depSummaries.filter((d) => d.ready).map((d) => `「${d.title}」`).join("、");
+      const depContextLines = depSummaries
+        .filter((d) => d.ready)
+        .map((d) => `- 「${d.title}」：${d.state}`);
+
+      if (meta?.onWakeAction === "auto_resume") {
+        const instruction = [
+          meta.autoResumePrompt?.trim() || `前置等待的任务${depTitles}已完成，请结合最新结论自动继续推进本任务。`,
+          ...(depContextLines.length > 0 ? [`前置任务最新结论：\n${depContextLines.join("\n")}`] : []),
+        ].join("\n\n");
+        this.instructMatter(waitingMatter.id, instruction);
+      } else {
+        const nextState = boundText(`你等待的任务${depTitles}已完成，可以继续推进`, 120);
+        const prevBrief = waitingMatter.handoffBrief;
+        const wokeBrief: MatterHandoffBrief = {
+          currentState: nextState,
+          readiness: "needs_next_step",
+          readinessReason: `前置任务${depTitles}已就绪，可立即继续或审阅`,
+          nextActions: prevBrief?.nextActions?.length
+            ? prevBrief.nextActions
+            : [
+                {
+                  id: "continue-after-dep",
+                  label: "继续推进本任务",
+                  kind: "followup",
+                  prompt: `前置等待的任务${depTitles}已完成（${depContextLines.join("；")}），请直接承接并继续推进本任务。`,
+                  tone: "primary",
+                },
+              ],
+          source: "heuristic",
+          generatedAt: now,
+        };
+        this.store.updateMatterMeta(waitingMatter.id, {
+          disposition: "needs_action",
+          lastDeliveredAt: now,
+          waitingMeta: null,
+          handoffBrief: wokeBrief,
+          bossSummary: nextState,
+        });
+        this.callbacks.onStateChange(waitingMatter.channelId ?? DEFAULT_CHANNEL_ID);
+      }
+    }
+    return wokenIds;
+  }
+
+  /**
+   * Wake any `waiting` matters whose scheduled `wakeAt` reminder timestamp has arrived.
+   */
+  wakeDueWaitingMatters(now = Date.now()): string[] {
+    const waitingList = this.store.listWaitingMatters();
+    if (waitingList.length === 0) return [];
+    const wokenIds: string[] = [];
+
+    for (const waitingMatter of waitingList) {
+      const meta = waitingMatter.waitingMeta;
+      if (!meta?.wakeAt || meta.wakeAt > now) continue;
+      wokenIds.push(waitingMatter.id);
+
+      if (meta.onWakeAction === "auto_resume") {
+        const prompt = meta.autoResumePrompt?.trim()
+          || (meta.reason?.trim()
+            ? `已到约定时间（备注：${meta.reason.trim()}），请继续推进本任务。`
+            : "已到约定时间，请继续推进本任务。");
+        this.instructMatter(waitingMatter.id, prompt);
+      } else {
+        const nextState = meta.reason?.trim()
+          ? boundText(`提醒到期（${meta.reason.trim()}），可继续处理本任务`, 120)
+          : "已到约定提醒时间，可继续处理本任务";
+        const prevBrief = waitingMatter.handoffBrief;
+        const wokeBrief: MatterHandoffBrief = {
+          currentState: nextState,
+          readiness: prevBrief?.readiness ?? "needs_next_step",
+          readinessReason: "搁置提醒已到期，已重新浮回待处理队列",
+          nextActions: prevBrief?.nextActions ?? [],
+          source: prevBrief?.source ?? "heuristic",
+          generatedAt: now,
+        };
+        this.store.updateMatterMeta(waitingMatter.id, {
+          disposition: "needs_action",
+          lastDeliveredAt: now,
+          waitingMeta: null,
+          handoffBrief: wokeBrief,
+          bossSummary: nextState,
+        });
+        this.callbacks.onStateChange(waitingMatter.channelId ?? DEFAULT_CHANNEL_ID);
+      }
+    }
+    return wokenIds;
   }
 
   /**
@@ -892,22 +1118,25 @@ export class TeamOrchestrator {
         // Never overwrite an active Boss Decision Card back to running/completed when the escalating run wraps up.
         this.store.updateMatterMeta(task.id, {
           matterPhase: "needs_boss",
+          disposition: "needs_action",
+          lastDeliveredAt: Date.now(),
         });
       } else if (hasLiveWork) {
         const done = subtasks.filter((s) => s.status === "completed").length;
         const activeSubtasks = subtasks.some((s) => s.status === "queued" || s.status === "running");
         this.store.updateMatterMeta(task.id, {
           matterPhase: hasActiveRecovery && task.matterPhase === "recovering" ? "recovering" : "running",
+          disposition: "in_progress",
           bossSummary: activeSubtasks && subtasks.length > 0
             ? `已拆分为 ${subtasks.length} 项协作步骤（已完成 ${done}/${subtasks.length}）`
             : "正在继续处理你的补充指示",
         });
       } else {
-        const firstLine = extractReadableSummary(resultText, 140) || "已完成并整理交付";
-        this.store.updateMatterMeta(task.id, {
+        this.finalizeMatterDelivery(task.id, {
+          resultText,
           matterPhase: "completed",
           error: null,
-          bossSummary: firstLine,
+          runStartedAt: task.createdAt,
         });
       }
     } else if (isFollowup) {
@@ -917,14 +1146,17 @@ export class TeamOrchestrator {
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
         const summaryLine = extractReadableSummary(resultText, 140) || "已完成跟进并更新交付";
         if (!hasLiveWork) {
-          this.store.updateMatterMeta(rootId, {
+          this.finalizeMatterDelivery(rootId, {
+            resultText,
+            summaryFallback: summaryLine,
             matterPhase: "completed",
             ...(matter.status === "completed" ? { error: null } : {}),
-            bossSummary: summaryLine,
+            runStartedAt: task.createdAt,
           });
         } else {
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
+            disposition: "in_progress",
             bossSummary: summaryLine,
           });
         }
@@ -947,6 +1179,7 @@ export class TeamOrchestrator {
         if (hasLiveWork) {
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
+            disposition: "in_progress",
             bossSummary: summaryLine,
           });
         } else {
@@ -960,11 +1193,13 @@ export class TeamOrchestrator {
               summary: summaryLine,
             });
           } else {
-            this.store.updateMatterMeta(rootId, {
+            this.finalizeMatterDelivery(rootId, {
+              resultText,
+              summaryFallback: summaryLine,
               matterPhase: "completed",
               ...(matter.status === "queued" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
               ...(matter.status === "completed" || matter.status === "queued" ? { error: null } : {}),
-              bossSummary: summaryLine,
+              runStartedAt: task.createdAt,
             });
           }
         }
@@ -1015,9 +1250,9 @@ export class TeamOrchestrator {
       if (task.taskKind === "subtask" && rootId !== task.id) {
         this.syncMatterAfterSubtaskProgress(rootId, `审校通过「${task.title}」`);
       } else if (task.taskKind === "matter") {
-        this.store.updateMatterMeta(task.id, {
+        this.finalizeMatterDelivery(task.id, {
+          summaryFallback: boundText(decided.summary || "已通过质量审校并完成交付", 140),
           matterPhase: "completed",
-          bossSummary: boundText(decided.summary || "已通过质量审校并完成交付", 140),
         });
       }
       this.callbacks.onStateChange(channelId);
@@ -1067,9 +1302,9 @@ export class TeamOrchestrator {
       hopCount: decided.round,
     });
     if (task.taskKind === "matter") {
-      this.store.updateMatterMeta(task.id, {
+      this.finalizeMatterDelivery(task.id, {
+        summaryFallback: `审校未通过，待你确认：${boundText(decided.summary || reason, 110)}`,
         matterPhase: "needs_boss",
-        bossSummary: `审校未通过，待你确认：${boundText(decided.summary || reason, 110)}`,
       });
     }
     this.callbacks.onStateChange(channelId);

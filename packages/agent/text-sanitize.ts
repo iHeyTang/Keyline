@@ -5,11 +5,17 @@
  */
 
 const DIRECTIVE_TOKEN_RE = /^([ \t]*)::[a-z][a-z0-9_-]*\{[^{}\r\n]*\}[ \t]*/i;
+const HANDOFF_BLOCK_RE = /```[ \t]*keyline-handoff[ \t]*\r?\n[\s\S]*?```/gi;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 
 export function stripAgentDirectives(raw: string): string {
-  if (!raw || !raw.includes("::")) return raw;
-  const lines = raw.split(/\r?\n/);
+  if (!raw) return raw;
+  let source = raw;
+  if (source.toLowerCase().includes("keyline-handoff")) {
+    source = source.replace(HANDOFF_BLOCK_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+  }
+  if (!source.includes("::")) return source;
+  const lines = source.split(/\r?\n/);
   const out: string[] = [];
   let activeFence: { ch: string; len: number } | null = null;
 

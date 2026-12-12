@@ -13,7 +13,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LiveRunSummary, type MailboxMessageInput, type MatterInstructionDeliveryMode, type MatterPhase, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -1821,6 +1821,17 @@ export class AgentEngine {
         return this.store.listInboxItems(args.includeResolved === true, orgId);
       }
       case "inbox_dismiss": {
+        const closeMatterIfLegacyNotice = (noticeId: string) => {
+          if (!noticeId.startsWith("inbox:matter:")) return;
+          const matterId = noticeId.slice("inbox:matter:".length).trim();
+          if (!matterId) return;
+          try {
+            this.store.setMatterDisposition(matterId, "closed");
+            this.orchestrator.wakeDependentMatters(matterId);
+          } catch {
+            // ignore missing matter
+          }
+        };
         if (Array.isArray(args.itemIds)) {
           const ids = args.itemIds
             .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
@@ -1828,11 +1839,14 @@ export class AgentEngine {
             .map((entry) => validation(entry, "收件箱条目标识", 160));
           for (const id of ids) {
             this.store.workspace.dismissInboxItem(id);
+            closeMatterIfLegacyNotice(id);
           }
           this.publish(this.snapshot());
           return { dismissed: ids.length };
         }
-        const res = this.store.workspace.dismissInboxItem(validation(args.itemId, "收件箱条目标识", 160));
+        const itemId = validation(args.itemId, "收件箱条目标识", 160);
+        const res = this.store.workspace.dismissInboxItem(itemId);
+        closeMatterIfLegacyNotice(itemId);
         this.publish(this.snapshot());
         return res;
       }
@@ -2367,6 +2381,101 @@ export class AgentEngine {
         }
         return { deleted: result.deleted, deletedIds: result.deletedIds };
       }
+      case "matter_mark_viewed": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const updated = this.store.markMatterViewed(id, Date.now());
+        if (updated) {
+          this.publish(this.snapshot(undefined, updated.task.channelId));
+        }
+        return updated ?? null;
+      }
+      case "matter_set_disposition": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const rawDisposition = typeof args.disposition === "string" ? args.disposition.trim() : "";
+        if (
+          rawDisposition !== "in_progress"
+          && rawDisposition !== "needs_action"
+          && rawDisposition !== "waiting"
+          && rawDisposition !== "closed"
+        ) {
+          throw new Error("无效的任务流转状态。");
+        }
+        const disposition = rawDisposition as MatterDisposition;
+        const target = this.store.background.task(id);
+        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+        let waitingMeta: MatterWaitingMeta | null | undefined = undefined;
+        if (disposition === "waiting") {
+          const rawMeta = args.waitingMeta && typeof args.waitingMeta === "object" && !Array.isArray(args.waitingMeta)
+            ? args.waitingMeta as Record<string, unknown>
+            : {};
+          const reason = typeof rawMeta.reason === "string" && rawMeta.reason.trim()
+            ? boundText(rawMeta.reason.trim(), 160)
+            : undefined;
+          const waitForMatterIds = Array.isArray(rawMeta.waitForMatterIds)
+            ? [...new Set(
+                rawMeta.waitForMatterIds
+                  .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0 && entry.trim() !== rootId)
+                  .map((entry) => entry.trim()),
+              )].slice(0, 8)
+            : [];
+          const waitMode = rawMeta.waitMode === "any" ? "any" : "all";
+          const wakeAt = typeof rawMeta.wakeAt === "number" && Number.isFinite(rawMeta.wakeAt) && rawMeta.wakeAt > 0
+            ? Math.round(rawMeta.wakeAt)
+            : undefined;
+          const onWakeAction = rawMeta.onWakeAction === "auto_resume" ? "auto_resume" : "notify_user";
+          const autoResumePrompt = typeof rawMeta.autoResumePrompt === "string" && rawMeta.autoResumePrompt.trim()
+            ? boundText(rawMeta.autoResumePrompt.trim(), 1_200)
+            : undefined;
+          waitingMeta = {
+            ...(reason ? { reason } : {}),
+            ...(waitForMatterIds.length > 0 ? { waitForMatterIds, waitMode } : {}),
+            ...(wakeAt ? { wakeAt } : {}),
+            ...(onWakeAction === "auto_resume" ? { onWakeAction } : {}),
+            ...(autoResumePrompt ? { autoResumePrompt } : {}),
+            setAt: Date.now(),
+          };
+        }
+        const updated = this.store.setMatterDisposition(rootId, disposition, { waitingMeta });
+        if (disposition === "closed") {
+          this.orchestrator.wakeDependentMatters(rootId);
+        }
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        this.tickBackground();
+        return updated;
+      }
+      case "matter_trigger_next_action": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const target = this.store.background.task(id);
+        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+        const rootTask = this.store.background.task(rootId);
+        const actionId = typeof args.actionId === "string" && args.actionId.trim() ? args.actionId.trim() : undefined;
+        const customPrompt = typeof args.customPrompt === "string" && args.customPrompt.trim()
+          ? validation(args.customPrompt, "后续指令", MAX_TEXT_BYTES)
+          : undefined;
+        const action = actionId
+          ? rootTask.handoffBrief?.nextActions?.find((item) => item.id === actionId)
+          : undefined;
+        if (action?.kind === "close") {
+          const closed = this.store.setMatterDisposition(rootId, "closed");
+          this.orchestrator.wakeDependentMatters(rootId);
+          this.publish(this.snapshot(undefined, closed.task.channelId));
+          this.tickBackground();
+          return { kind: "closed", matter: closed };
+        }
+        if (action?.kind === "wait") {
+          const waiting = this.store.setMatterDisposition(rootId, "waiting", {
+            waitingMeta: { reason: action.description || action.label, setAt: Date.now() },
+          });
+          this.publish(this.snapshot(undefined, waiting.task.channelId));
+          return { kind: "waiting", matter: waiting };
+        }
+        const resolvedPrompt = customPrompt || action?.prompt || action?.label;
+        if (!resolvedPrompt) {
+          throw new Error("未找到可执行的下一步指令。");
+        }
+        const xray = this.handleMatterInstruct(rootId, resolvedPrompt, [], "queue");
+        return { kind: "followup", xray };
+      }
       case "activity_feed": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -2548,8 +2657,12 @@ export class AgentEngine {
             changed = true;
           }
           if (task.matterPhase && task.matterPhase !== "completed" && task.matterPhase !== "cancelled") {
+            const stoppedAt = Date.now();
             this.store.updateMatterMeta(id, {
               matterPhase: "cancelled",
+              disposition: task.status === "completed" ? "needs_action" : "closed",
+              ...(task.status === "completed" ? { lastDeliveredAt: stoppedAt } : { closedAt: stoppedAt }),
+              waitingMeta: null,
               bossSummary: task.status === "completed" ? "已停止当前跟进" : "已停止该事项",
             });
             changed = true;
@@ -2565,8 +2678,12 @@ export class AgentEngine {
             && parent.matterPhase !== "cancelled"
             && !this.store.hasActiveMatterWork(task.rootTaskId)
           ) {
+            const stoppedAt = Date.now();
             this.store.updateMatterMeta(task.rootTaskId, {
-              matterPhase: "cancelled",
+              matterPhase: task.taskKind === "followup" ? "completed" : "cancelled",
+              disposition: task.taskKind === "followup" ? "needs_action" : "closed",
+              ...(task.taskKind === "followup" ? { lastDeliveredAt: stoppedAt } : { closedAt: stoppedAt }),
+              waitingMeta: null,
               bossSummary: task.taskKind === "followup" ? "已停止当前跟进" : "已停止子步骤",
             });
           }
@@ -2576,11 +2693,23 @@ export class AgentEngine {
         }
         return stoppedRunIds.length > 0 ? { runId: stoppedRunIds[0] } : null;
       }
-      case "background_retry":
-        this.store.retryBackgroundTask(validation(args.taskId, "任务标识", 64));
+      case "background_retry": {
+        const retryId = validation(args.taskId, "任务标识", 64);
+        const existing = this.store.background.findTask(retryId);
+        this.store.retryBackgroundTask(retryId);
+        if (existing) {
+          const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+          this.store.updateMatterMeta(rootId, {
+            matterPhase: "running",
+            disposition: "in_progress",
+            waitingMeta: null,
+            closedAt: null,
+          });
+        }
         this.publish(this.snapshot());
         this.tickBackground(args.connection as Connection | undefined);
         return null;
+      }
       case "background_tick":
         return this.tickBackground(args.connection as Connection | undefined);
       case "schedule_create": {
@@ -3489,8 +3618,10 @@ export class AgentEngine {
 
   private tickBackground(_connection?: Connection) {
     if (this.closed) return { needsConnection: false };
-    const changed = this.store.materializeSchedules(Date.now());
-    if (changed) this.publish(this.snapshot());
+    const now = Date.now();
+    const changed = this.store.materializeSchedules(now);
+    const woken = this.orchestrator.wakeDueWaitingMatters(now);
+    if (changed || woken.length > 0) this.publish(this.snapshot());
 
     const runnable = this.orchestrator.selectRunnableTasks(this.activeCounts(), 4);
     if (!runnable.length) return { needsConnection: false };
@@ -4476,6 +4607,7 @@ export class AgentEngine {
           "   - 调用 team_list_agents 随时查看当前所有可用伙伴的最新状态与负载。",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
           "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
+          "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句精确现况（currentState）、闭环判断（readiness: ready_to_close 或 needs_next_step）及 2~3 个用户可能一键点击的下一步按钮（nextActions）；若未调用该工具，可在回复最末尾附一个 ```keyline-handoff JSON 尾块（系统会自动剥离解析，不会污染正文）。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -4490,6 +4622,7 @@ export class AgentEngine {
           "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask / team_skip_subtask；",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
+          "5. 本轮交付前请调用 matter_report_handoff（或在回复最末尾附 ```keyline-handoff JSON 尾块）上报当前 1 句现况、是否建议结案与 2~3 个下一步快捷按钮。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }

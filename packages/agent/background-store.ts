@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput, type MatterPhase, type RunStatus, type ScheduleWorkflowMode,
+  type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
+  type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterWaitingMeta,
+  type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
   "orgId" | "projectId" | "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
   "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
-  "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
+  "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "maxReviewRounds" | "priority"
 > & {
@@ -30,6 +32,7 @@ type TaskRow = Omit<BackgroundTask,
   "orgId" | "projectId" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
+  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "handoffBrief" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error"
@@ -52,6 +55,12 @@ type TaskRow = Omit<BackgroundTask,
   ownerAgentId: string | null;
   collaboratorIdsJson: string | null;
   matterPhase: MatterPhase | null;
+  disposition: MatterDisposition | null;
+  lastDeliveredAt: number | null;
+  lastViewedAt: number | null;
+  closedAt: number | null;
+  waitingMetaJson: string | null;
+  handoffBriefJson: string | null;
   progressDone: number | null;
   progressTotal: number | null;
   recoveryAttempts: number | null;
@@ -122,6 +131,8 @@ const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, text, 
   reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId,
   task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
   collaborator_ids_json AS collaboratorIdsJson, matter_phase AS matterPhase,
+  disposition, last_delivered_at AS lastDeliveredAt, last_viewed_at AS lastViewedAt, closed_at AS closedAt,
+  waiting_meta_json AS waitingMetaJson, handoff_brief_json AS handoffBriefJson,
   progress_done AS progressDone, progress_total AS progressTotal,
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
@@ -166,15 +177,28 @@ function parseStringList(raw: string | null): string[] {
   }
 }
 
+function parseJsonObject<T>(raw: string | null): T | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as T : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function taskFromRow({
   orgId, projectId, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
+  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, handoffBriefJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, executionSafetyMode, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, ...task
 }: TaskRow): BackgroundTask {
   const collaboratorIds = parseStringList(collaboratorIdsJson);
+  const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
+  const handoffBrief = parseJsonObject<MatterHandoffBrief>(handoffBriefJson);
   return {
     ...task,
     ...(orgId ? { orgId } : {}),
@@ -195,6 +219,12 @@ function taskFromRow({
     ...(ownerAgentId ? { ownerAgentId } : {}),
     ...(collaboratorIds.length ? { collaboratorIds } : {}),
     ...(matterPhase ? { matterPhase } : {}),
+    ...(disposition ? { disposition } : {}),
+    ...(lastDeliveredAt !== null ? { lastDeliveredAt } : {}),
+    ...(lastViewedAt !== null ? { lastViewedAt } : {}),
+    ...(closedAt !== null ? { closedAt } : {}),
+    ...(waitingMeta ? { waitingMeta } : {}),
+    ...(handoffBrief ? { handoffBrief } : {}),
     ...(progressDone !== null ? { progressDone } : {}),
     ...(progressTotal !== null ? { progressTotal } : {}),
     ...(recoveryAttempts ? { recoveryAttempts } : {}),
@@ -418,6 +448,12 @@ export class BackgroundStore {
       ["org_id", "TEXT"],
       ["project_id", "TEXT"],
       ["execution_safety_mode", "TEXT"],
+      ["disposition", "TEXT"],
+      ["last_delivered_at", "INTEGER"],
+      ["last_viewed_at", "INTEGER"],
+      ["closed_at", "INTEGER"],
+      ["waiting_meta_json", "TEXT"],
+      ["handoff_brief_json", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
       if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
@@ -488,6 +524,7 @@ export class BackgroundStore {
       DROP INDEX IF EXISTS background_tasks_goal_idx;
       CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
+      CREATE INDEX IF NOT EXISTS background_tasks_disposition_idx ON background_tasks(org_id, task_kind, disposition, updated_at DESC);
       CREATE INDEX IF NOT EXISTS task_schedules_org_idx ON task_schedules(org_id, enabled, next_at);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
     `);
@@ -574,21 +611,35 @@ export class BackgroundStore {
       : (input.ownerAgentId ?? null);
     const collaborators = [...new Set((input.collaboratorIds ?? []).filter((c) => c && c !== ownerAgentId))];
     const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;
+    const defaultDisposition: MatterDisposition = (
+      matterPhase === "completed" || matterPhase === "needs_boss" || matterPhase === "interrupted"
+    )
+      ? "needs_action"
+      : matterPhase === "cancelled"
+        ? "closed"
+        : "in_progress";
+    const disposition: MatterDisposition | null = taskKind === "matter"
+      ? (input.disposition ?? defaultDisposition)
+      : null;
+    const lastDeliveredAt = taskKind === "matter" && disposition === "needs_action" ? at : null;
+    const closedAt = taskKind === "matter" && disposition === "closed" ? at : null;
     const progressTotal = taskKind === "matter" ? 1 : 0;
 
     const inserted = this.db.prepare(`INSERT INTO background_tasks
       (id, org_id, project_id, request_id, title, text, attachments, status, source_run_id, source_message_id,
        channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
-       task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase,
+       task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase, disposition,
+       last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
        workspace_mode, workspace_path, execution_safety_mode, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
         reviewerAgentId ?? null, parentTaskId ?? null,
-        taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase,
+        taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase, disposition,
+        lastDeliveredAt, closedAt,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
         workspaceMode, workspacePath ?? null, resolvedSafetyMode,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
@@ -850,25 +901,57 @@ export class BackgroundStore {
     return { blocked: true, hasFailed, hasInterrupted };
   }
 
+  listWaitingMatters(orgId?: string): BackgroundTask[] {
+    const rows = (orgId
+      ? this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+          WHERE task_kind = 'matter' AND disposition = 'waiting' AND org_id = ? AND ${HAS_VISIBLE_WORK}
+          ORDER BY updated_at DESC LIMIT 200`).all(orgId)
+      : this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+          WHERE task_kind = 'matter' AND disposition = 'waiting' AND ${HAS_VISIBLE_WORK}
+          ORDER BY updated_at DESC LIMIT 200`).all()) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  markMatterViewed(rootTaskId: string, at: number): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    this.db.prepare(`UPDATE background_tasks
+      SET last_viewed_at = MAX(COALESCE(last_viewed_at, 0), ?)
+      WHERE id = ?`).run(at, rootId);
+    return this.findTask(rootId);
+  }
+
   updateMatterMeta(
     rootTaskId: string,
     patch: {
       ownerAgentId?: string;
       collaboratorIds?: string[];
       matterPhase?: MatterPhase;
+      disposition?: MatterDisposition;
+      lastDeliveredAt?: number | null;
+      lastViewedAt?: number | null;
+      closedAt?: number | null;
+      waitingMeta?: MatterWaitingMeta | null;
+      handoffBrief?: MatterHandoffBrief | null;
       bossSummary?: string | null;
       recoveryAttempts?: number;
       maxRecoveryAttempts?: number;
       status?: BackgroundTask["status"];
       error?: string | null;
       finishedAt?: number | null;
+      touchUpdatedAt?: boolean;
     },
     at: number,
   ): BackgroundTask | undefined {
     const existing = this.findTask(rootTaskId);
     if (!existing) return undefined;
-    const sets: string[] = ["updated_at = ?"];
-    const params: (string | number | null)[] = [at];
+    const sets: string[] = [];
+    const params: (string | number | null)[] = [];
+    if (patch.touchUpdatedAt !== false) {
+      sets.push("updated_at = ?");
+      params.push(at);
+    }
     if (patch.ownerAgentId !== undefined) {
       sets.push("owner_agent_id = ?");
       params.push(patch.ownerAgentId);
@@ -882,6 +965,30 @@ export class BackgroundStore {
     if (patch.matterPhase !== undefined) {
       sets.push("matter_phase = ?");
       params.push(patch.matterPhase);
+    }
+    if (patch.disposition !== undefined) {
+      sets.push("disposition = ?");
+      params.push(patch.disposition);
+    }
+    if (patch.lastDeliveredAt !== undefined) {
+      sets.push("last_delivered_at = ?");
+      params.push(patch.lastDeliveredAt);
+    }
+    if (patch.lastViewedAt !== undefined) {
+      sets.push("last_viewed_at = ?");
+      params.push(patch.lastViewedAt);
+    }
+    if (patch.closedAt !== undefined) {
+      sets.push("closed_at = ?");
+      params.push(patch.closedAt);
+    }
+    if (patch.waitingMeta !== undefined) {
+      sets.push("waiting_meta_json = ?");
+      params.push(patch.waitingMeta ? JSON.stringify(patch.waitingMeta) : null);
+    }
+    if (patch.handoffBrief !== undefined) {
+      sets.push("handoff_brief_json = ?");
+      params.push(patch.handoffBrief ? JSON.stringify(patch.handoffBrief) : null);
     }
     if (patch.bossSummary !== undefined) {
       sets.push("boss_summary = ?");
@@ -907,6 +1014,7 @@ export class BackgroundStore {
       sets.push("finished_at = ?");
       params.push(patch.finishedAt);
     }
+    if (sets.length === 0) return existing;
     params.push(rootTaskId);
     this.db.prepare(`UPDATE background_tasks SET ${sets.join(", ")} WHERE id = ?`).run(...params);
     return this.findTask(rootTaskId);

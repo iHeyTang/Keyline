@@ -24,6 +24,7 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { computeTasksNavBadgeSummary } from "../shared/matter-disposition";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import {
   DESKTOP_PET_DEFAULT_SIZE,
@@ -604,6 +605,10 @@ export function DesktopPetWindow() {
     () => pendingInboxItems.filter((item) => item.kind === "decision" || item.kind === "plan_review"),
     [pendingInboxItems],
   );
+  const tasksNavBadge = useMemo(
+    () => computeTasksNavBadgeSummary(bundle?.matters ?? [], pendingInboxItems),
+    [bundle?.matters, pendingInboxItems],
+  );
 
   const totalLiveProgress = liveChatRuns.length + activeMatters.length;
 
@@ -613,9 +618,9 @@ export function DesktopPetWindow() {
     void invoke("tray_update_status", {
       activeCount: totalLiveProgress,
       urgentCount,
-      pendingInboxCount: pendingInboxItems.length,
+      pendingInboxCount: tasksNavBadge.total,
     }).catch(() => {});
-  }, [pendingApprovals.length, pendingInboxItems.length, totalLiveProgress, urgentInboxItems.length]);
+  }, [pendingApprovals.length, tasksNavBadge.total, totalLiveProgress, urgentInboxItems.length]);
 
   // Tick elapsed timer ONLY while the expanded Mini Hub is open (keeps compact pet 100% jitter-free)
   useEffect(() => {
@@ -690,7 +695,7 @@ export function DesktopPetWindow() {
     }
     if (activeMatters.length > 0) return "tooling";
     if (failedAlert) return "failed";
-    if (celebrating || pendingInboxItems.length > 0) return "completed";
+    if (celebrating || tasksNavBadge.total > 0) return "completed";
     if (expanded && taskInput.trim().length > 0) return "typing";
     return "idle";
   }, [
@@ -700,9 +705,9 @@ export function DesktopPetWindow() {
     failedAlert,
     liveRuns,
     pendingApprovals.length,
-    pendingInboxItems.length,
     submitting,
     taskInput,
+    tasksNavBadge.total,
     urgentInboxItems.length,
   ]);
 
@@ -797,7 +802,7 @@ export function DesktopPetWindow() {
       }
       return true;
     } catch (failure) {
-      setDispatchError(typeof failure === "string" ? failure : "处理审批失败，请前往收件箱操作。");
+      setDispatchError(typeof failure === "string" ? failure : "处理审批失败，请前往「任务」操作。");
       triggerFailureAlert(3800);
       return false;
     } finally {
@@ -894,7 +899,7 @@ export function DesktopPetWindow() {
       setExpanded(true);
       return;
     }
-    if (pendingInboxItems.length > 0) {
+    if (tasksNavBadge.total > 0) {
       openWorkspace({ section: "inbox" });
       return;
     }
@@ -919,7 +924,7 @@ export function DesktopPetWindow() {
     liveChatRuns,
     openWorkspace,
     pendingApprovals.length,
-    pendingInboxItems.length,
+    tasksNavBadge.total,
     urgentInboxItems.length,
   ]);
 
@@ -959,8 +964,8 @@ export function DesktopPetWindow() {
     ? `${Math.max(pendingApprovals.length, urgentInboxItems.length)} 项待拍板`
     : totalLiveProgress > 0
       ? `${totalLiveProgress} 项进展中`
-      : pendingInboxItems.length > 0
-        ? `${pendingInboxItems.length} 项待验收`
+      : tasksNavBadge.total > 0
+        ? `${tasksNavBadge.total} 项球在你手里`
         : celebrating
           ? "刚刚完成"
           : "待命中";
@@ -1199,7 +1204,7 @@ export function DesktopPetWindow() {
     || urgentInboxItems.length > 0
     || liveChatRuns.length > 0
     || activeMatters.length > 0
-    || pendingInboxItems.length > 0
+    || tasksNavBadge.total > 0
     || mergedRecentCompletions.length > 0;
 
   const popoverVisible = petWindowMode !== "idle" && petLayout.mode === petWindowMode;
@@ -1692,7 +1697,7 @@ export function DesktopPetWindow() {
                         <span className="dp-status-dot" data-tone="warn" />
                         <div className="dp-hub-item-copy">
                           <strong>还有 {pendingApprovals.length - 2} 项待拍板审批</strong>
-                          <span>点击打开收件箱集中处理 →</span>
+                          <span>点击打开「任务 · 球在我手里」集中处理 →</span>
                         </div>
                       </button>
                     )}
@@ -1711,7 +1716,7 @@ export function DesktopPetWindow() {
                       <span className="dp-status-dot" data-tone="warn" />
                       <div className="dp-hub-item-copy">
                         <strong>{urgentInboxItems[0]?.title || `有 ${urgentInboxItems.length} 份方案待审阅`}</strong>
-                        <span>点击前往收件箱审阅 →</span>
+                        <span>点击前往「任务 · 球在我手里」审阅 →</span>
                       </div>
                     </button>
                   </div>
@@ -1778,9 +1783,9 @@ export function DesktopPetWindow() {
                   </div>
                 )}
 
-                {pendingInboxItems.length > urgentInboxItems.length && (
+                {(tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount) > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">待验收交付</div>
+                    <div className="dp-hub-group-label">球在你手里</div>
                     <button
                       type="button"
                       className="dp-hub-item"
@@ -1789,8 +1794,12 @@ export function DesktopPetWindow() {
                     >
                       <span className="dp-status-dot" data-tone="ready" />
                       <div className="dp-hub-item-copy">
-                        <strong>{pendingInboxItems.length - urgentInboxItems.length} 项任务成果待查阅</strong>
-                        <span>打开收件箱验收 →</span>
+                        <strong>{tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount} 项任务待你拍板或结案</strong>
+                        <span>
+                          {tasksNavBadge.viewedPendingCount > 0
+                            ? `含 ${tasksNavBadge.viewedPendingCount} 项已看未决 · 打开「任务」处理 →`
+                            : "打开「任务 · 球在我手里」处理 →"}
+                        </span>
                       </div>
                     </button>
                   </div>
