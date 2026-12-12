@@ -12,6 +12,7 @@ import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { AutomationNLComposer } from "./AutomationNLComposer";
+import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import {
   buildAutomationStarterScenarios,
   formatWatcherExtensionsLabel,
@@ -164,7 +165,8 @@ export function AutomationCenterView({
         {showStarterCards ? (
           <section className="pp-auto-starter-section" aria-label="常用自动化场景">
             <div className="pp-auto-section-bar">
-              <span className="pp-auto-section-label">点一下快速上手</span>
+              <span className="pp-auto-section-label">到点自动跑或监听文件夹自动触发 · 点一下快速上手</span>
+              <CapabilityBoundaryButton current="automation" />
             </div>
             <div className="pp-auto-starter-grid">
               {starterScenarios.map((scenario) => (
@@ -209,11 +211,14 @@ export function AutomationCenterView({
           <section className="pp-automation-section" aria-label="自动化规则">
             <div className="pp-auto-section-bar">
               <span className="pp-auto-section-label">
-                {selectedProject ? `${selectedProject.name} 的规则` : "全部规则"}
+                {selectedProject ? `${selectedProject.name} 的无人值守规则` : "全部无人值守规则"}
               </span>
-              <span className="pp-auto-section-meta">
-                {enabledCount > 0 ? `已开启 ${enabledCount} / ${unifiedRules.length}` : `${unifiedRules.length} 项（均已暂停）`}
-              </span>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                <span className="pp-auto-section-meta">
+                  {enabledCount > 0 ? `已开启 ${enabledCount} / ${unifiedRules.length}` : `${unifiedRules.length} 项（均已暂停）`}
+                </span>
+                <CapabilityBoundaryButton current="automation" />
+              </div>
             </div>
 
             <div className="pp-section-card pp-auto-rule-list">

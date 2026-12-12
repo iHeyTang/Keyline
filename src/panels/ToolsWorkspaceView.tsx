@@ -23,6 +23,7 @@ import {
 } from "./MicroToolModals";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 import { ShortcutsPanelView } from "./ShortcutsPanelView";
+import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import "./tools-workspace.css";
 
 const SELECTED_TOOL_STORAGE_KEY = "keyline.tools.selectedId.v1";
@@ -624,6 +625,7 @@ export function ToolsWorkspaceView({
         title={shortcutsActive ? "快捷指令" : (selectedTool ? selectedTool.title : "工具")}
         actions={shortcutsActive ? (
           <div className="pp-header-action-group">
+            <CapabilityBoundaryButton current="shortcut" />
             {onCreatePlaybook && (
               <Button variant="glass" size="small" onClick={onCreatePlaybook}>
                 + 新建指令
@@ -632,6 +634,7 @@ export function ToolsWorkspaceView({
           </div>
         ) : (
           <div className="pp-header-action-group">
+            <CapabilityBoundaryButton current="micro_tool" />
             {selectedTool && supportsA2UI && selectedTool.enabled && (
               <Tooltip content="弹出置顶独立小窗" placement="down" delay="slow" renderAnchor={(props) => (
                 <Button
@@ -840,6 +843,9 @@ export function ToolsWorkspaceView({
               <>
                 {(pinnedEnabledTools.length > 0 || otherEnabledTools.length > 0) && (
                   <div className="tools-ws-group">
+                    <div className="tools-ws-group-title" title="纯本地确定性小工具，0 Token 消耗，离线秒出结果">
+                      <span>本地微工具 · 0 Token</span>
+                    </div>
                     {pinnedEnabledTools.map((tool) => {
                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (

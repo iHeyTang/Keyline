@@ -175,6 +175,7 @@ export function PlaybookEditorModal({
     <Modal
       open={open}
       title={isEditing ? "编辑快捷指令" : "新建快捷指令"}
+      description="手动一键调用的常用 AI 指令（固定规则 0 消耗请建「微工具」，按时自动跑请建「自动化」）。"
       onCancel={() => {
         if (!saving && !deleting) onClose();
       }}

@@ -125,7 +125,7 @@ export function ShortcutsPanelView({
     <div className="pp-scroll tools-shortcuts-scroll">
       <div className="pp-scroll-centered pp-shortcuts-stage">
         <div className="pp-auto-section-bar">
-          <span className="pp-auto-section-label">在对话输入 / 与右键、截屏、浮窗闪派中统一生效</span>
+          <span className="pp-auto-section-label">手动一键调用的常用 AI 指令 · 在对话 `/`、右键、截屏与浮窗中统一生效</span>
           {playbooks.length > 0 && (
             <span className="pp-auto-section-meta">{filteredPlaybooks.length} 条</span>
           )}
