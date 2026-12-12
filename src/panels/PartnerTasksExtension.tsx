@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, MatterSummary } from "../../packages/agent/protocol.ts";
-import { selectAgentMatters, type AgentMatterItem } from "../shared/agent-matters";
+import { selectAgentMatters } from "../shared/agent-matters";
+import {
+  formatWaitingSummary,
+  getMatterCurrentStateLine,
+  isMatterUnseen,
+  resolveMatterDisposition,
+} from "../shared/matter-disposition";
 import {
   SidebarChevronRightGlyph,
   SidebarRefreshGlyph,
@@ -19,21 +25,17 @@ export interface UsePartnerTasksExtensionOptions {
   fullscreen: boolean;
   active: boolean;
   onSelectTask?: (taskId: string | null) => void;
+  onOpenTaskInWorkbench?: (taskId: string) => void;
   onRefreshTasks?: () => void;
   onCreateTask?: (assigneeId?: string) => void;
   onDeleteTask?: (matter: MatterSummary) => void;
-  renderTaskDetail?: (
-    taskId: string,
-    opts: {
-      compact: boolean;
-      onBack?: () => void;
-      switcherTasks?: AgentMatterItem[];
-      onSelectSwitcherTask?: (nextTaskId: string) => void;
-      onCreateTask?: () => void;
-    },
-  ) => ReactNode;
 }
 
+/**
+ * Partner sidebar Tasks extension — intentionally read-only status & handoff overview.
+ * Eliminates the dual-composer split-brain on the Partner screen; opening a task jumps
+ * cleanly to the unified 「任务」 workbench detail stream.
+ */
 export function usePartnerTasksExtension({
   agentId,
   matters,
@@ -43,13 +45,13 @@ export function usePartnerTasksExtension({
   fullscreen,
   active,
   onSelectTask,
+  onOpenTaskInWorkbench,
   onRefreshTasks,
   onCreateTask,
   onDeleteTask,
-  renderTaskDetail,
 }: UsePartnerTasksExtensionOptions): ConversationSidebarExtension {
   const [uncontrolledTaskId, setUncontrolledTaskId] = useState<string | null>(null);
-  const [inlineTaskOpen, setInlineTaskOpen] = useState(() => Boolean(activeTaskId && active));
+  const [inlinePreviewOpen, setInlinePreviewOpen] = useState(() => Boolean(activeTaskId && active));
   const [taskRoleFilter, setTaskRoleFilter] = useState<"all" | "owner" | "participant">("all");
 
   const selectedTaskId = activeTaskId !== undefined ? activeTaskId : uncontrolledTaskId;
@@ -58,6 +60,11 @@ export function usePartnerTasksExtension({
     else setUncontrolledTaskId(nextId);
   }, [onSelectTask]);
 
+  const mattersById = useMemo(
+    () => new Map(matters.map((m) => [m.task.id, m])),
+    [matters],
+  );
+
   const prevAgentRef = useRef(agentId ?? "");
   useEffect(() => {
     const nextKey = agentId ?? "";
@@ -65,7 +72,7 @@ export function usePartnerTasksExtension({
       prevAgentRef.current = nextKey;
       setUncontrolledTaskId(null);
       setTaskRoleFilter("all");
-      setInlineTaskOpen(false);
+      setInlinePreviewOpen(false);
     }
   }, [agentId]);
 
@@ -75,7 +82,7 @@ export function usePartnerTasksExtension({
     if (seq !== prevTaskOpenSeqRef.current) {
       prevTaskOpenSeqRef.current = seq;
       if (activeTaskId) {
-        setInlineTaskOpen(true);
+        setInlinePreviewOpen(true);
       }
     }
   }, [taskOpenSeq, activeTaskId]);
@@ -107,18 +114,98 @@ export function usePartnerTasksExtension({
     ?? agentMatters[0]?.matter.task.id
     ?? null;
 
-  useEffect(() => {
-    if (!fullscreen || !active || selectedTaskId) return;
-    const firstId = filteredAgentMatters[0]?.matter.task.id ?? agentMatters[0]?.matter.task.id ?? null;
-    if (firstId) {
-      setSelectedTaskId(firstId);
-    }
-  }, [fullscreen, active, selectedTaskId, filteredAgentMatters, agentMatters, setSelectedTaskId]);
+  const selectedItem = useMemo(
+    () => agentMatters.find((item) => item.matter.task.id === effectiveTaskId) ?? null,
+    [agentMatters, effectiveTaskId],
+  );
 
-  const handleTaskClick = useCallback((nextTaskId: string) => {
+  const handleTaskClick = useCallback((nextTaskId: string, isSplitView: boolean) => {
+    if (!isSplitView && onOpenTaskInWorkbench) {
+      onOpenTaskInWorkbench(nextTaskId);
+      return;
+    }
     setSelectedTaskId(nextTaskId);
-    setInlineTaskOpen(true);
-  }, [setSelectedTaskId]);
+    setInlinePreviewOpen(true);
+  }, [onOpenTaskInWorkbench, setSelectedTaskId]);
+
+  const renderReadOnlyTaskPreview = useCallback((taskId: string, compact: boolean) => {
+    const entry = agentMatters.find((item) => item.matter.task.id === taskId);
+    const matter = entry?.matter ?? mattersById.get(taskId);
+    if (!matter) return null;
+    const disp = resolveMatterDisposition(matter);
+    const unseen = isMatterUnseen(matter);
+    const owner = agentsById.get(matter.ownerAgentId);
+    const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+    const dispLabel = disp === "needs_action"
+      ? (unseen ? "新动态 · 球在你手里" : "已看未决 · 球在你手里")
+      : disp === "waiting"
+        ? "等待中"
+        : disp === "closed"
+          ? "已结案"
+          : phaseMeta.label;
+    const dispTone = disp === "needs_action"
+      ? (unseen ? "warn" : "ready")
+      : disp === "waiting"
+        ? "muted"
+        : disp === "closed"
+          ? "ready"
+          : phaseMeta.tone;
+    const stateLine = disp === "waiting"
+      ? formatWaitingSummary(matter.waitingMeta, mattersById)
+      : getMatterCurrentStateLine(matter);
+
+    return (
+      <div className="pp-partner-task-preview">
+        {compact && (
+          <div className="pp-partner-task-preview-top">
+            <button
+              type="button"
+              className="pp-text-link"
+              onClick={() => setInlinePreviewOpen(false)}
+            >
+              ← 返回列表
+            </button>
+          </div>
+        )}
+        <div className="pp-partner-task-preview-card">
+          <div className="pp-partner-task-preview-head">
+            <span className="pp-phase-pill" data-tone={dispTone}>
+              <span className="pp-dot" data-state={dispTone === "muted" ? "offline" : dispTone} />
+              <span>{dispLabel}</span>
+            </span>
+            <span className="pp-partner-task-preview-time">
+              {formatRelativeDay(matter.lastDeliveredAt ?? matter.task.updatedAt)}
+            </span>
+          </div>
+          <h4 className="pp-partner-task-preview-title">{matter.task.title}</h4>
+          <p className="pp-partner-task-preview-state">{stateLine}</p>
+          <div className="pp-partner-task-preview-meta">
+            <span>负责人：{owner?.name ?? "自动指派"}</span>
+            {matter.progressTotal > 1 && (
+              <span>进度：{matter.progressDone}/{matter.progressTotal}</span>
+            )}
+            {matter.artifactCount > 0 && (
+              <span>产物：{matter.artifactCount} 项</span>
+            )}
+          </div>
+          <p className="pp-partner-task-preview-hint">
+            为避免与伙伴直聊混淆，任务的追问、验收与搁置操作统一在「任务」工作盘中进行。
+          </p>
+          {onOpenTaskInWorkbench && (
+            <div className="pp-partner-task-preview-actions">
+              <button
+                type="button"
+                className="pp-btn-primary"
+                onClick={() => onOpenTaskInWorkbench(matter.task.id)}
+              >
+                在「任务」中打开 →
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }, [agentMatters, agentsById, mattersById, onOpenTaskInWorkbench]);
 
   const renderTasksListContent = useCallback((isSplitView: boolean) => (
     <>
@@ -155,7 +242,7 @@ export function usePartnerTasksExtension({
           <div className="pp-ws-empty">
             <div className="pp-ws-empty-title">暂无参与的任务</div>
             <p className="pp-ws-empty-desc">
-              由该伙伴负责或参与协助的后台任务会自动汇总在这里。
+              由该伙伴负责或参与协助的后台任务会以只读状态卡汇总在这里，点击可前往「任务」继续处理。
             </p>
             {onCreateTask && (
               <div className="pp-ws-empty-actions">
@@ -168,17 +255,34 @@ export function usePartnerTasksExtension({
         ) : (
           <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label="参与的任务列表">
             {filteredAgentMatters.map(({ matter, role }) => {
+              const disp = resolveMatterDisposition(matter);
+              const unseen = isMatterUnseen(matter);
               const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
               const owner = agentsById.get(matter.ownerAgentId);
               const isSelected = isSplitView && effectiveTaskId === matter.task.id;
-              const metaParts: string[] = [phaseMeta.label];
+              const statusLabel = disp === "needs_action"
+                ? (unseen ? "新动态" : "已看未决")
+                : disp === "waiting"
+                  ? "等待中"
+                  : disp === "closed"
+                    ? "已结案"
+                    : phaseMeta.label;
+              const dotState = disp === "needs_action"
+                ? (unseen ? "warn" : "ready")
+                : disp === "waiting"
+                  ? "offline"
+                  : disp === "closed"
+                    ? "ready"
+                    : (phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone);
+              const stateLine = getMatterCurrentStateLine(matter);
+              const metaParts: string[] = [statusLabel];
               if (matter.progressTotal > 1) {
                 metaParts.push(`${matter.progressDone}/${matter.progressTotal}`);
               }
               if (role === "participant" && owner) {
                 metaParts.push(`由 ${owner.name} 负责`);
               }
-              metaParts.push(formatRelativeDay(matter.task.updatedAt));
+              metaParts.push(formatRelativeDay(matter.lastDeliveredAt ?? matter.task.updatedAt));
               return (
                 <li
                   key={matter.task.id}
@@ -188,12 +292,12 @@ export function usePartnerTasksExtension({
                   <button
                     type="button"
                     className="pp-ws-file-main pp-ws-task-main"
-                    onClick={() => handleTaskClick(matter.task.id)}
-                    title={matter.task.title}
+                    onClick={() => handleTaskClick(matter.task.id, isSplitView)}
+                    title={`${matter.task.title} — ${stateLine}`}
                   >
                     <span
                       className="pp-dot pp-ws-task-dot"
-                      data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone}
+                      data-state={dotState}
                       aria-hidden="true"
                     />
                     <span className="pp-ws-file-copy pp-ws-task-copy">
@@ -206,6 +310,7 @@ export function usePartnerTasksExtension({
                       <span className="pp-ws-file-meta pp-ws-task-meta">
                         {metaParts.join(" · ")}
                       </span>
+                      <span className="pp-ws-task-state-excerpt">{stateLine}</span>
                     </span>
                   </button>
                   <div className="pp-ws-row-trail">
@@ -242,7 +347,7 @@ export function usePartnerTasksExtension({
                       className="pp-ws-file-chevron-btn"
                       tabIndex={-1}
                       aria-hidden="true"
-                      onClick={() => handleTaskClick(matter.task.id)}
+                      onClick={() => handleTaskClick(matter.task.id, isSplitView)}
                     >
                       <SidebarChevronRightGlyph />
                     </button>
@@ -272,10 +377,10 @@ export function usePartnerTasksExtension({
     id: "tasks",
     label: "任务",
     badge: agentMatters.length,
-    onReselect: () => setInlineTaskOpen(false),
+    onReselect: () => setInlinePreviewOpen(false),
     onEscape: () => {
-      if (!fullscreen && inlineTaskOpen) {
-        setInlineTaskOpen(false);
+      if (!fullscreen && inlinePreviewOpen) {
+        setInlinePreviewOpen(false);
         return true;
       }
       return false;
@@ -301,26 +406,20 @@ export function usePartnerTasksExtension({
           <div className="pp-ws-split-list">
             {renderTasksListContent(true)}
           </div>
-          <div className="pp-ws-split-preview pp-ws-split-preview-flush">
-            {effectiveTaskId && renderTaskDetail ? (
-              renderTaskDetail(effectiveTaskId, { compact: false })
+          <div className="pp-ws-split-preview">
+            {selectedItem ? (
+              renderReadOnlyTaskPreview(selectedItem.matter.task.id, false)
             ) : (
               <div className="pp-ws-preview-placeholder">
-                <div className="pp-ws-empty-title">选择一个任务查看详情</div>
-                <p className="pp-ws-empty-desc">点击左侧任意任务，即可在此直接查看进展、子任务与继续追问。</p>
+                <div className="pp-ws-empty-title">选择一个任务查看概要</div>
+                <p className="pp-ws-empty-desc">此处仅展示只读状态摘要，点击「在任务中打开」可继续处理。</p>
               </div>
             )}
           </div>
         </div>
-      ) : inlineTaskOpen && selectedTaskId && renderTaskDetail ? (
-        <div className="pp-ws-inline-preview">
-          {renderTaskDetail(selectedTaskId, {
-            compact: true,
-            onBack: () => setInlineTaskOpen(false),
-            switcherTasks: agentMatters,
-            onSelectSwitcherTask: (nextId) => setSelectedTaskId(nextId),
-            onCreateTask: onCreateTask ? () => onCreateTask(agentId) : undefined,
-          })}
+      ) : inlinePreviewOpen && selectedTaskId ? (
+        <div className="pp-ws-body">
+          {renderReadOnlyTaskPreview(selectedTaskId, true)}
         </div>
       ) : (
         <div className="pp-ws-body">
@@ -329,16 +428,13 @@ export function usePartnerTasksExtension({
       )
     ),
   }), [
-    agentMatters,
+    agentMatters.length,
     fullscreen,
-    inlineTaskOpen,
+    inlinePreviewOpen,
     onRefreshTasks,
     renderTasksListContent,
-    effectiveTaskId,
-    renderTaskDetail,
+    renderReadOnlyTaskPreview,
+    selectedItem,
     selectedTaskId,
-    setSelectedTaskId,
-    onCreateTask,
-    agentId,
   ]);
 }

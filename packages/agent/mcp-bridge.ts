@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "./automation-draft.ts";
+import { normalizeHandoffBriefInput } from "./handoff-brief.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
   compilePartnerAppearance,
@@ -861,6 +862,51 @@ export class LocalMcpBridge {
           },
         },
       );
+    }
+
+    if (grant.rootTaskId) {
+      tools.push({
+        name: "matter_report_handoff",
+        description: "Report a structured closing/handoff brief right before finishing your Matter turn so the Boss immediately sees 1-sentence current state, whether it is ready to close, any risks, and 2-3 one-click next-step actions.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
+            currentState: { type: "string", description: "One crisp sentence summarizing the exact current state after this turn (<= 90 chars)." },
+            readiness: {
+              type: "string",
+              enum: ["ready_to_close", "needs_next_step", "blocked"],
+              description: "Whether the Boss can safely close this task now, or should trigger a follow-up step.",
+            },
+            readinessReason: { type: "string", description: "Short reason behind the readiness assessment." },
+            nextActions: {
+              type: "array",
+              description: "2-3 concise one-click next-step suggestions for the Boss.",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  label: { type: "string", description: "Short action button label (<= 20 chars)." },
+                  description: { type: "string" },
+                  kind: { type: "string", enum: ["followup", "review", "close", "wait"] },
+                  prompt: { type: "string", description: "Self-contained follow-up instruction sent when clicked." },
+                  targetAgentId: { type: "string" },
+                  tone: { type: "string", enum: ["primary", "default"] },
+                },
+                required: ["label", "kind"],
+                additionalProperties: false,
+              },
+            },
+            riskFlags: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional short risk/uncertainty warnings the Boss should verify.",
+            },
+          },
+          required: ["currentState", "readiness"],
+          additionalProperties: false,
+        },
+      });
     }
 
     if (policy.memoryRead) {
@@ -2602,6 +2648,25 @@ export class LocalMcpBridge {
         });
         this.callbacks.onMatterChanged?.(grant.channelId);
         return saved;
+      }
+
+      case "matter_report_handoff": {
+        const targetId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : grant.rootTaskId;
+        if (!targetId) throw new Error("当前不在顶层任务上下文中，无法上报交付尾卡。");
+        const target = this.store.background.findTask(targetId);
+        if (!target) throw new Error("找不到对应的任务。");
+        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+        const brief = normalizeHandoffBriefInput(args, "agent_tool", Date.now());
+        if (!brief) throw new Error("交付尾卡缺少有效的 currentState。");
+        this.store.updateMatterMeta(rootId, {
+          handoffBrief: brief,
+          bossSummary: brief.currentState,
+          touchUpdatedAt: false,
+        });
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { ok: true, rootTaskId: rootId, handoffBrief: brief };
       }
 
       case "memory_search": {

@@ -14,7 +14,8 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
-  type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterXray,
+  type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
+  type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
   type ThinkingStep, type ToolExecution,
@@ -622,6 +623,9 @@ export class AgentStore {
             if (bgTask.taskKind === "matter") {
               this.background.updateMatterMeta(bgTask.id, {
                 matterPhase: "interrupted",
+                disposition: "needs_action",
+                lastDeliveredAt: at,
+                waitingMeta: null,
                 bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
               }, at);
             } else if (bgTask.rootTaskId) {
@@ -632,6 +636,9 @@ export class AgentStore {
               if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled" && !activeSiblings) {
                 this.background.updateMatterMeta(root.id, {
                   matterPhase: "interrupted",
+                  disposition: "needs_action",
+                  lastDeliveredAt: at,
+                  waitingMeta: null,
                   bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可重启继续",
                 }, at);
               }
@@ -642,6 +649,7 @@ export class AgentStore {
       });
     }
     this.reconcileStaleActiveMatters();
+    this.backfillMatterDispositions();
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
     const sweepBlobDir = (dir: string) => {
       if (!existsSync(dir)) return;
@@ -937,6 +945,59 @@ export class AgentStore {
     return this.transaction(() => this.background.updateMatterMeta(rootTaskId, patch, Date.now()));
   }
 
+  markMatterViewed(taskOrRootId: string, at = Date.now()): MatterSummary | undefined {
+    return this.transaction(() => {
+      const updated = this.background.markMatterViewed(taskOrRootId, at);
+      return updated ? this.buildMatterSummary(updated, true) : undefined;
+    });
+  }
+
+  setMatterDisposition(
+    taskOrRootId: string,
+    disposition: MatterDisposition,
+    opts?: {
+      waitingMeta?: MatterWaitingMeta | null;
+      handoffBrief?: MatterHandoffBrief | null;
+      bossSummary?: string | null;
+      at?: number;
+    },
+  ): MatterSummary {
+    const at = opts?.at ?? Date.now();
+    return this.transaction(() => {
+      const target = this.background.task(taskOrRootId);
+      const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+      const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
+        disposition,
+        ...(opts?.bossSummary !== undefined ? { bossSummary: opts.bossSummary } : {}),
+        ...(opts?.handoffBrief !== undefined ? { handoffBrief: opts.handoffBrief } : {}),
+      };
+      if (disposition === "waiting") {
+        patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };
+        patch.closedAt = null;
+      } else if (disposition === "closed") {
+        patch.waitingMeta = null;
+        patch.closedAt = at;
+      } else if (disposition === "needs_action") {
+        patch.waitingMeta = null;
+        patch.closedAt = null;
+        patch.lastDeliveredAt = at;
+      } else {
+        patch.waitingMeta = null;
+        patch.closedAt = null;
+      }
+      const updated = this.background.updateMatterMeta(rootId, patch, at);
+      if (!updated) throw new Error("找不到这项任务。");
+      if (disposition === "closed") {
+        this.workspace.dismissInboxItem(`inbox:matter:${rootId}`, at);
+      }
+      return this.buildMatterSummary(updated, true);
+    });
+  }
+
+  listWaitingMatters(orgId?: string): BackgroundTask[] {
+    return this.background.listWaitingMatters(orgId);
+  }
+
   recomputeMatterProgress(rootTaskId: string) {
     return this.transaction(() => this.background.recomputeMatterProgress(rootTaskId, Date.now()));
   }
@@ -1073,6 +1134,49 @@ export class AgentStore {
     });
   }
 
+  /**
+   * One-time safe backfill for legacy Matters created before ball-ownership `disposition` existed.
+   * Keeps recent un-dismissed completed matters in `needs_action` and moves older/dismissed ones to `closed`.
+   */
+  private backfillMatterDispositions() {
+    this.transaction(() => {
+      const legacy = this.db.prepare(`SELECT id, matter_phase AS matterPhase, status, finished_at AS finishedAt, updated_at AS updatedAt
+        FROM background_tasks
+        WHERE task_kind = 'matter' AND disposition IS NULL`)
+        .all() as { id: string; matterPhase: MatterPhase | null; status: string; finishedAt: number | null; updatedAt: number }[];
+      if (legacy.length === 0) return;
+      const dismissed = this.workspace.listDismissedInboxIds();
+      const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const updateStmt = this.db.prepare(`UPDATE background_tasks
+        SET disposition = ?, last_delivered_at = ?, closed_at = ?
+        WHERE id = ?`);
+      for (const row of legacy) {
+        const phase = row.matterPhase;
+        const ts = row.finishedAt ?? row.updatedAt;
+        if (
+          phase === "triaged"
+          || phase === "planning"
+          || phase === "running"
+          || phase === "recovering"
+          || phase === "finalizing"
+        ) {
+          updateStmt.run("in_progress", null, null, row.id);
+        } else if (phase === "needs_boss" || phase === "interrupted") {
+          updateStmt.run("needs_action", row.updatedAt, null, row.id);
+        } else if (phase === "completed" || row.status === "completed") {
+          const isRecentUnread = ts >= recentCutoff && !dismissed.has(`inbox:matter:${row.id}`);
+          if (isRecentUnread) {
+            updateStmt.run("needs_action", ts, null, row.id);
+          } else {
+            updateStmt.run("closed", ts, ts, row.id);
+          }
+        } else {
+          updateStmt.run("closed", ts, ts, row.id);
+        }
+      }
+    });
+  }
+
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
@@ -1165,12 +1269,33 @@ export class AgentStore {
       if (row.toAgentId && row.toAgentId !== ownerAgentId) collaboratorSet.add(row.toAgentId);
     }
 
+    const effectiveMatterPhase: MatterPhase = pendingDecisionCount > 0 && matterPhase !== "completed" && matterPhase !== "cancelled"
+      ? "needs_boss"
+      : matterPhase;
+    const isEffectiveActive = effectiveMatterPhase === "triaged"
+      || effectiveMatterPhase === "planning"
+      || effectiveMatterPhase === "running"
+      || effectiveMatterPhase === "recovering"
+      || effectiveMatterPhase === "finalizing";
+    const resolvedDisposition: MatterDisposition = (pendingDecisionCount > 0 && effectiveMatterPhase !== "cancelled")
+      ? "needs_action"
+      : isEffectiveActive
+        ? "in_progress"
+        : (enriched.disposition === "waiting" || enriched.disposition === "closed" || enriched.disposition === "needs_action")
+          ? enriched.disposition
+          : (effectiveMatterPhase === "cancelled" ? "closed" : "needs_action");
+
     return {
       task: enriched,
       ownerAgentId,
       collaboratorIds: [...collaboratorSet],
-      matterPhase: pendingDecisionCount > 0 && matterPhase !== "completed" && matterPhase !== "cancelled"
-        ? "needs_boss" : matterPhase,
+      matterPhase: effectiveMatterPhase,
+      disposition: resolvedDisposition,
+      ...(enriched.lastDeliveredAt !== undefined ? { lastDeliveredAt: enriched.lastDeliveredAt } : {}),
+      ...(enriched.lastViewedAt !== undefined ? { lastViewedAt: enriched.lastViewedAt } : {}),
+      ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
+      ...(enriched.waitingMeta ? { waitingMeta: enriched.waitingMeta } : {}),
+      ...(enriched.handoffBrief ? { handoffBrief: enriched.handoffBrief } : {}),
       progressDone,
       progressTotal,
       bossSummary: cleanBossSummary || fallbackSummary,
@@ -1671,23 +1796,23 @@ export class AgentStore {
       });
     }
 
-    // 3. Recently completed Matters ready for Boss inspection (last 7 days)
-    const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    const completedMatters = this.listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 25 });
+    // 3. Delivered Matters awaiting user action (aligned with `disposition`)
+    const completedMatters = this.listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 40 });
     for (const matter of completedMatters) {
-      const updatedAt = matter.task.finishedAt ?? matter.task.updatedAt;
-      if (updatedAt < recentCutoff) continue;
+      const updatedAt = matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
       const id = `inbox:matter:${matter.task.id}`;
-      const isDismissed = dismissed.has(id);
-      if (!includeResolved && isDismissed) continue;
+      const isPending = matter.disposition === "needs_action";
+      const isClosed = matter.disposition === "closed";
+      if (!includeResolved && !isPending) continue;
+      if (includeResolved && !isPending && !isClosed) continue;
       items.push({
         id,
         kind: "matter_completed",
         title: matter.task.title,
-        summary: extractReadableSummary(matter.bossSummary, 160)
+        summary: extractReadableSummary(matter.handoffBrief?.currentState || matter.bossSummary, 160)
           || extractReadableSummary(matter.task.result?.text, 160)
           || "负责人已完成该事项，点击查看交付成果",
-        status: isDismissed ? "resolved" : "pending",
+        status: isPending ? "pending" : "resolved",
         ...(matter.task.channelId ? { channelId: matter.task.channelId } : {}),
         rootTaskId: matter.task.id,
         agentId: matter.ownerAgentId,

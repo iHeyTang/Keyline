@@ -10,7 +10,7 @@ import {
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
-  MailboxMessage, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterXray, Organization,
+  MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
@@ -49,6 +49,11 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
+import {
+  computeTasksNavBadgeSummary,
+  resolveMatterDisposition,
+  type TasksWorkbenchView,
+} from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
@@ -104,7 +109,7 @@ import { useConversationBrowserExtension } from "./ConversationBrowserExtension"
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
 import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
-import { InboxView } from "./InboxView";
+import { WaitMatterModal } from "./WaitMatterModal";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
@@ -135,7 +140,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
-export type DeskSection = "chat" | "inbox" | "tasks" | "tools" | "settings";
+export type DeskSection = "chat" | "tasks" | "tools" | "settings";
 
 export interface AgentWorkspaceProps {
   embedded?: boolean;
@@ -175,7 +180,7 @@ interface WorkspaceBundle {
 }
 
 interface WorkspaceOpenTarget {
-  section?: DeskSection | "browser" | "team" | "dashboard" | "capabilities";
+  section?: DeskSection | "inbox" | "browser" | "team" | "dashboard" | "capabilities";
   settingsPage?: SettingsPageId;
   openRuntimeInstallModal?: boolean;
   channelId?: string;
@@ -247,7 +252,8 @@ function deriveTaskTitleFromText(raw: string): string {
 }
 
 function normalizeSection(raw?: string | null): DeskSection {
-  if (raw === "inbox" || raw === "tasks" || raw === "chat" || raw === "tools" || raw === "settings") {
+  if (raw === "inbox" || raw === "tasks") return "tasks";
+  if (raw === "chat" || raw === "tools" || raw === "settings") {
     return raw;
   }
   if (raw === "team" || raw === "browser") return "chat";
@@ -258,7 +264,7 @@ function readStoredSection(): DeskSection {
   try {
     return normalizeSection(localStorage.getItem(LAST_SECTION_KEY));
   } catch { /* ignore */ }
-  return "inbox";
+  return "tasks";
 }
 
 function starterPromptsFor(agent?: AgentProfile): string[] {
@@ -383,13 +389,6 @@ function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
         </svg>
       );
-    case "inbox":
-      return (
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3.4 11.4 5.2 4.8A1.8 1.8 0 0 1 6.9 3.5h6.2a1.8 1.8 0 0 1 1.7 1.3l1.8 6.6v3.5a1.6 1.6 0 0 1-1.6 1.6H5a1.6 1.6 0 0 1-1.6-1.6v-3.5Z" />
-          <path d="M3.5 11.4h3.9l1.2 2h2.8l1.2-2h3.9" />
-        </svg>
-      );
     case "tasks":
       return (
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -436,6 +435,11 @@ export function AgentWorkspaceWindow({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
+  const [taskWorkbenchView, setTaskWorkbenchView] = useState<TasksWorkbenchView>("my_turn");
+  const [taskQueueIds, setTaskQueueIds] = useState<string[]>([]);
+  const [waitModalMatter, setWaitModalMatter] = useState<MatterSummary | null>(null);
+  const [waitModalBusy, setWaitModalBusy] = useState(false);
+  const openTasksNavRef = useRef<() => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create" } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
@@ -986,13 +990,10 @@ export function AgentWorkspaceWindow({
       if (key === "k") {
         setCommandPaletteOpen((open) => !open);
       } else if (key === "1") {
-        setSection("inbox");
+        openTasksNavRef.current();
       } else if (key === "2") {
-        setXrayMatterId(null);
-        setSection("tasks");
-      } else if (key === "3") {
         setSection("chat");
-      } else if (key === "4") {
+      } else if (key === "3") {
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("tools");
@@ -1346,6 +1347,14 @@ export function AgentWorkspaceWindow({
       }
       if (target.section) {
         const nextSection = normalizeSection(target.section);
+        if (target.section === "inbox") {
+          setXrayMatterId(null);
+          setTaskQueueIds([]);
+          setTaskWorkbenchView("my_turn");
+        } else if (nextSection === "tasks") {
+          setXrayMatterId(null);
+          setTaskQueueIds([]);
+        }
         setSection(nextSection);
         if (nextSection === "settings") return;
       }
@@ -1822,31 +1831,18 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
-  const dismissCompletedMatterNotice = useCallback((rootTaskId: string) => {
-    const noticeId = `inbox:matter:${rootTaskId}`;
-    const hasNotice = (bundle?.inbox ?? []).some(
-      (item) => item.id === noticeId && item.kind === "matter_completed",
-    );
-    if (!hasNotice) return;
-    setBundle((prev) => {
-      if (!prev?.inbox?.length) return prev;
-      return { ...prev, inbox: prev.inbox.filter((item) => item.id !== noticeId) };
-    });
-    void workspaceRpc("inbox_dismiss", { itemId: noticeId }).catch(() => {});
-  }, [bundle?.inbox]);
-
   const openMatterXray = useCallback((
     rootTaskId: string,
-    opts?: { approvalId?: string; documentId?: string },
+    opts?: { approvalId?: string; documentId?: string; queueIds?: string[] },
   ) => {
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
+    setTaskQueueIds(opts?.queueIds ?? []);
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterDocId(opts?.documentId ?? null);
     setSection("tasks");
-    dismissCompletedMatterNotice(rootTaskId);
     void loadMatterXray(rootTaskId);
-  }, [dismissCompletedMatterNotice, loadMatterXray, setSection]);
+  }, [loadMatterXray, setSection]);
 
   const openChannelTarget = useCallback((target: {
     channelId?: string;
@@ -1890,9 +1886,7 @@ export function AgentWorkspaceWindow({
     setSidebarTaskOpenSeq((n) => n + 1);
     setWorkspaceSidebarTab("tasks");
     setDocSidebarVisible(true);
-    dismissCompletedMatterNotice(rootTaskId);
-    void loadMatterXray(rootTaskId);
-  }, [dismissCompletedMatterNotice, loadMatterXray, setDocSidebarVisible]);
+  }, [setDocSidebarVisible]);
 
   const openEmbeddedBrowser = useCallback((opts?: {
     tabId?: string;
@@ -1975,25 +1969,6 @@ export function AgentWorkspaceWindow({
     if (targetId) void loadMatterXray(targetId);
   }, [section, xrayMatterId, selectedTaskId, matters, loadMatterXray]);
 
-  useEffect(() => {
-    if (section !== "chat" || partnerConfigMode || !docSidebarOpen || workspaceSidebarTab !== "tasks" || !sidebarTaskId) return;
-    void loadMatterXray(sidebarTaskId);
-  }, [section, partnerConfigMode, docSidebarOpen, workspaceSidebarTab, sidebarTaskId, matters, loadMatterXray]);
-
-  useEffect(() => {
-    const activeMatterId = section === "tasks"
-      ? xrayMatterId
-      : (section === "chat" && !partnerConfigMode && docSidebarOpen && workspaceSidebarTab === "tasks" ? sidebarTaskId : null);
-    if (!activeMatterId) return;
-    const noticeId = `inbox:matter:${activeMatterId}`;
-    const hasPendingNotice = (bundle?.inbox ?? []).some(
-      (item) => item.id === noticeId && item.kind === "matter_completed",
-    );
-    if (hasPendingNotice) {
-      dismissCompletedMatterNotice(activeMatterId);
-    }
-  }, [section, partnerConfigMode, docSidebarOpen, workspaceSidebarTab, xrayMatterId, sidebarTaskId, bundle?.inbox, dismissCompletedMatterNotice]);
-
   const openExternalLinkImplRef = useRef<(url: string) => void>(() => {});
   openExternalLinkImplRef.current = (url: string) => {
     const internal = agentInternalLink(url);
@@ -2030,7 +2005,10 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "inbox") {
-        setSection("inbox");
+        setXrayMatterId(null);
+        setTaskQueueIds([]);
+        setTaskWorkbenchView("my_turn");
+        setSection("tasks");
         return;
       }
       if (internal.kind === "tool") {
@@ -2242,6 +2220,142 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
     }
   };
+
+  const advanceOrExitQueueAfterDisposition = useCallback((handledTaskId: string) => {
+    if (xrayMatterId !== handledTaskId || taskQueueIds.length === 0) return;
+    const mattersMap = new Map(matters.map((m) => [m.task.id, m]));
+    const currentIdx = taskQueueIds.indexOf(handledTaskId);
+    const remaining = taskQueueIds.filter((id) => {
+      if (id === handledTaskId) return false;
+      const m = mattersMap.get(id);
+      return Boolean(m && resolveMatterDisposition(m) === "needs_action");
+    });
+    if (remaining.length === 0) {
+      setXrayMatterId(null);
+      setTaskQueueIds([]);
+      return;
+    }
+    const orderedAfter = currentIdx >= 0
+      ? [
+          ...taskQueueIds.slice(currentIdx + 1),
+          ...taskQueueIds.slice(0, currentIdx),
+        ].filter((id) => remaining.includes(id))
+      : remaining;
+    const nextId = orderedAfter[0] ?? remaining[0]!;
+    openMatterXray(nextId, { queueIds: remaining });
+  }, [matters, openMatterXray, taskQueueIds, xrayMatterId]);
+
+  const handleMarkMatterViewed = useCallback((rootTaskId: string) => {
+    const now = Date.now();
+    setBundle((prev) => {
+      if (!prev?.matters?.length) return prev;
+      return {
+        ...prev,
+        matters: prev.matters.map((m) => (
+          m.task.id === rootTaskId
+            ? { ...m, lastViewedAt: Math.max(m.lastViewedAt ?? 0, now) }
+            : m
+        )),
+      };
+    });
+    setXrayByMatter((prev) => {
+      const existing = prev[rootTaskId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [rootTaskId]: {
+          ...existing,
+          matter: {
+            ...existing.matter,
+            lastViewedAt: Math.max(existing.matter.lastViewedAt ?? 0, now),
+          },
+        },
+      };
+    });
+    void workspaceRpc<MatterSummary | null>("matter_mark_viewed", { taskId: rootTaskId })
+      .then((updated) => {
+        if (!updated) return;
+        setBundle((prev) => {
+          if (!prev?.matters?.length) return prev;
+          return {
+            ...prev,
+            matters: prev.matters.map((m) => (m.task.id === updated.task.id ? updated : m)),
+          };
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSetMatterDisposition = useCallback(async (
+    rootTaskId: string,
+    disposition: MatterDisposition,
+    waitingMeta?: MatterWaitingMeta,
+  ) => {
+    try {
+      const updated = await workspaceRpc<MatterSummary>("matter_set_disposition", {
+        taskId: rootTaskId,
+        disposition,
+        ...(waitingMeta ? { waitingMeta } : {}),
+      });
+      setBundle((prev) => {
+        if (!prev?.matters) return prev;
+        return {
+          ...prev,
+          matters: prev.matters.map((m) => (m.task.id === updated.task.id ? updated : m)),
+        };
+      });
+      await loadBundle();
+      if (disposition === "closed") {
+        showDotWhisper("任务已结案");
+      } else if (disposition === "waiting") {
+        showDotWhisper("已转入「等待中」");
+      } else if (disposition === "needs_action") {
+        showDotWhisper("已恢复到「球在我手里」");
+      }
+      if ((disposition === "closed" || disposition === "waiting") && xrayMatterId === rootTaskId) {
+        if (taskQueueIds.length > 0) {
+          advanceOrExitQueueAfterDisposition(rootTaskId);
+        } else {
+          await loadMatterXray(rootTaskId);
+        }
+      } else if (xrayMatterId === rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [advanceOrExitQueueAfterDisposition, loadBundle, loadMatterXray, showDotWhisper, taskQueueIds.length, xrayMatterId]);
+
+  const handleTriggerMatterNextAction = useCallback(async (rootTaskId: string, actionId: string) => {
+    try {
+      const res = await workspaceRpc<{
+        kind: "closed" | "waiting" | "followup";
+        matter?: MatterSummary;
+        xray?: MatterXray;
+      }>("matter_trigger_next_action", {
+        taskId: rootTaskId,
+        actionId,
+      });
+      if (res?.xray) {
+        setXrayByMatter((prev) => ({ ...prev, [res.xray!.matter.task.id]: res.xray!, [rootTaskId]: res.xray! }));
+      }
+      await loadBundle();
+      if (res?.kind === "closed") {
+        showDotWhisper("任务已结案");
+      } else if (res?.kind === "waiting") {
+        showDotWhisper("已转入「等待中」");
+      } else {
+        showDotWhisper("已把下一步交给伙伴推进");
+      }
+      if (xrayMatterId === rootTaskId && taskQueueIds.length > 0) {
+        advanceOrExitQueueAfterDisposition(rootTaskId);
+      } else if (xrayMatterId === rootTaskId && !res?.xray) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [advanceOrExitQueueAfterDisposition, loadBundle, loadMatterXray, showDotWhisper, taskQueueIds.length, xrayMatterId]);
 
   const handleArchiveChannel = async (ch: Channel) => {
     try {
@@ -3113,7 +3227,11 @@ export function AgentWorkspaceWindow({
     }
   }, [agentsById, bundle, pendingApprovals]);
   const inboxItems = bundle?.inbox ?? [];
-  const inboxPendingCount = inboxItems.length;
+  const tasksNavBadge = useMemo(
+    () => computeTasksNavBadgeSummary(matters, inboxItems),
+    [matters, inboxItems],
+  );
+  const inboxPendingCount = tasksNavBadge.total;
   const inboxUrgentCount = useMemo(
     () => inboxItems.filter((item) => item.kind === "decision" || item.kind === "plan_review").length,
     [inboxItems],
@@ -3177,7 +3295,8 @@ export function AgentWorkspaceWindow({
     || Boolean(activeMicroToolId)
     || Boolean(chatPreviewArtifact)
     || Boolean(editingOrg)
-    || Boolean(projectModal);
+    || Boolean(projectModal)
+    || Boolean(waitModalMatter);
 
   const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && docSidebarOpen;
 
@@ -3217,73 +3336,16 @@ export function AgentWorkspaceWindow({
     active: partnerSidebarOpen && workspaceSidebarTab === "tasks",
     onSelectTask: (nextTaskId) => {
       setSidebarTaskId(nextTaskId);
-      if (nextTaskId) {
-        dismissCompletedMatterNotice(nextTaskId);
-        void loadMatterXray(nextTaskId);
-      }
+    },
+    onOpenTaskInWorkbench: (taskId) => {
+      setWorkspaceSidebarFullscreen(false);
+      openMatterXray(taskId);
     },
     onRefreshTasks: () => {
       void loadBundle();
-      if (sidebarTaskId) void loadMatterXray(sidebarTaskId);
     },
     onCreateTask: (assigneeId) => openNewTaskModal(assigneeId),
     onDeleteTask: (matter) => setPendingDeleteMatter(matter),
-    renderTaskDetail: (taskId, { onBack, switcherTasks, onSelectSwitcherTask, onCreateTask }) => {
-      const embeddedMatterSummary = xrayByMatter[taskId]?.matter ?? matters.find((m) => m.task.id === taskId);
-      const embeddedOwner = embeddedMatterSummary ? agentsById.get(embeddedMatterSummary.ownerAgentId) : undefined;
-      const embeddedOwnerProvider = embeddedOwner ? providersById.get(embeddedOwner.runtimeProviderId) : undefined;
-      return (
-        <MatterXrayView
-          embedded
-          viewerAgentId={primaryAgent?.id}
-          switcherTasks={switcherTasks}
-          onSelectSwitcherTask={onSelectSwitcherTask}
-          onCreateTask={onCreateTask}
-          xray={xrayByMatter[taskId]}
-          fallbackMatter={matters.find((m) => m.task.id === taskId)}
-          agents={bundle?.agents ?? []}
-          projects={projects}
-          approvals={pendingApprovals}
-          logsByRun={logsByRun}
-          ownerProvider={embeddedOwnerProvider}
-          safetyOverrideMode={resolveTaskSafetyOverride(taskId, embeddedMatterSummary)}
-          savingPartnerSafetyMode={savingPartnerSafetyMode}
-          onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(taskId, mode); }}
-          onResetSafetyMode={() => { void handleSetMatterSafetyMode(taskId, null); }}
-          onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId })}
-          onChangeProject={handleMoveMatterToProject}
-          onBack={onBack}
-          onOpenFullPage={(rootId) => {
-            setWorkspaceSidebarFullscreen(false);
-            openMatterXray(rootId);
-          }}
-          onRefresh={(rootId) => {
-            void loadBundle();
-            void loadMatterXray(rootId);
-          }}
-          onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
-          onInstructMatter={handleInstructMatter}
-          onPrioritizeFollowup={handlePrioritizeFollowup}
-          onCancelFollowup={handleCancelFollowup}
-          onStopTask={(id) => (
-            invoke("agent_task_stop", { taskId: id })
-              .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
-              .then(() => {})
-              .catch((f) => setError(errorText(f)))
-          )}
-          onRetryTask={(id) => {
-            void invoke("agent_task_retry", { taskId: id })
-              .then(() => Promise.all([loadBundle(), loadMatterXray(taskId)]))
-              .catch((f) => setError(errorText(f)));
-          }}
-          onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
-          onLoadLogs={(runId) => { void loadRunLogs(runId); }}
-          onOpenLink={openExternalLink}
-          availableSkills={availableComposerSkills}
-          playbooks={agentPlaybooks}
-        />
-      );
-    },
   });
 
   const partnerMemoryExtension = usePartnerMemoryExtension({
@@ -3441,9 +3503,53 @@ export function AgentWorkspaceWindow({
     }
     return counts;
   }, [matters]);
+  const openTasksNav = useCallback(() => {
+    if (section !== "tasks") {
+      setXrayMatterId(null);
+      setTaskQueueIds([]);
+      if (tasksNavBadge.total > 0) {
+        setTaskWorkbenchView("my_turn");
+      } else if (taskWorkbenchView === "my_turn" && activeMatterCount > 0) {
+        setTaskWorkbenchView("in_progress");
+      }
+      setSection("tasks");
+      return;
+    }
+    if (xrayMatterId) {
+      setXrayMatterId(null);
+      setTaskQueueIds([]);
+      return;
+    }
+    if (tasksNavBadge.total > 0) {
+      setTaskWorkbenchView("my_turn");
+    }
+  }, [activeMatterCount, section, setSection, taskWorkbenchView, tasksNavBadge.total, xrayMatterId]);
+  openTasksNavRef.current = openTasksNav;
+
+  const activeQueueContext = useMemo(() => {
+    if (!xrayMatterId || taskQueueIds.length <= 1) return null;
+    const knownIds = new Set(matters.map((m) => m.task.id));
+    const validIds = taskQueueIds.filter((id) => id === xrayMatterId || knownIds.has(id));
+    const currentIndex = validIds.indexOf(xrayMatterId);
+    if (currentIndex < 0 || validIds.length <= 1) return null;
+    return {
+      currentIndex,
+      total: validIds.length,
+      onPrev: currentIndex > 0
+        ? () => openMatterXray(validIds[currentIndex - 1]!, { queueIds: validIds })
+        : undefined,
+      onNext: currentIndex < validIds.length - 1
+        ? () => openMatterXray(validIds[currentIndex + 1]!, { queueIds: validIds })
+        : undefined,
+    };
+  }, [matters, openMatterXray, taskQueueIds, xrayMatterId]);
+
   const openPartnerTasks = useCallback((agentId: string) => {
     setTaskAgentFilter(agentId);
+    setTaskProjectFilter("all");
+    setTaskWorkbenchView("all");
     setXrayMatterId(null);
+    setTaskQueueIds([]);
     setSection("tasks");
   }, [setSection]);
   const backstageExpertCount = useMemo(
@@ -3490,15 +3596,11 @@ export function AgentWorkspaceWindow({
         return;
       } else if (key === "1") {
         event.preventDefault();
-        setSection("inbox");
+        openTasksNav();
       } else if (key === "2") {
         event.preventDefault();
-        setXrayMatterId(null);
-        setSection("tasks");
-      } else if (key === "3") {
-        event.preventDefault();
         setSection("chat");
-      } else if (key === "4") {
+      } else if (key === "3") {
         event.preventDefault();
         setXrayMatterId(null);
         setPartnerConfigMode(null);
@@ -3510,7 +3612,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTasksNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
@@ -3590,16 +3692,16 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`收件箱 (${macShortcut}1)`}
-            aria-current={!showFirstAgentOnboarding && section === "inbox" ? "page" : undefined}
+            title={`任务工作台 (${macShortcut}1)`}
+            aria-current={!showFirstAgentOnboarding && section === "tasks" ? "page" : undefined}
             disabled={activeAgents.length === 0}
-            onClick={() => setSection("inbox")}
+            onClick={openTasksNav}
           >
-            <NavIcon kind="inbox" />
-            <span className="pp-nav-label">收件箱</span>
-            {inboxPendingCount > 0 && (
-              <span className="pp-tab-badge" data-tone={inboxUrgentCount > 0 ? "warn" : undefined}>
-                {inboxPendingCount}
+            <NavIcon kind="tasks" />
+            <span className="pp-nav-label">任务</span>
+            {tasksNavBadge.total > 0 && (
+              <span className="pp-tab-badge" data-tone="warn">
+                {tasksNavBadge.total}
               </span>
             )}
           </button>
@@ -3607,23 +3709,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`任务列表 (${macShortcut}2)`}
-            aria-current={!showFirstAgentOnboarding && section === "tasks" ? "page" : undefined}
-            disabled={activeAgents.length === 0}
-            onClick={() => {
-              setXrayMatterId(null);
-              setSection("tasks");
-            }}
-          >
-            <NavIcon kind="tasks" />
-            <span className="pp-nav-label">任务</span>
-            {activeMatterCount > 0 && <span className="pp-tab-badge">{activeMatterCount}</span>}
-          </button>
-
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`伙伴 (${macShortcut}3)`}
+            title={`伙伴 (${macShortcut}2)`}
             aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
             disabled={activeAgents.length === 0}
             onClick={() => setSection("chat")}
@@ -3635,7 +3721,7 @@ export function AgentWorkspaceWindow({
           <button
             type="button"
             className="pp-nav-item"
-            title={`工具 (${macShortcut}4)`}
+            title={`工具 (${macShortcut}3)`}
             aria-current={section === "tools" ? "page" : undefined}
             onClick={() => {
               setXrayMatterId(null);
@@ -3712,21 +3798,6 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "inbox" && (
-          <InboxView
-            pendingItems={inboxItems}
-            agents={bundle?.agents ?? []}
-            channels={bundle?.channels ?? []}
-            externalChannelLinks={bundle?.externalChannelLinks ?? []}
-            matters={matters}
-            onRefresh={() => { void loadBundle(); }}
-            onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
-            onOpenMatter={(rootTaskId, opts) => openMatterXray(rootTaskId, opts)}
-            onOpenChannel={openChannelTarget}
-            onOpenLink={openExternalLink}
-          />
-        )}
-
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && xrayMatterId && (() => {
           const activeMatterSummary = xrayByMatter[xrayMatterId]?.matter ?? matters.find((m) => m.task.id === xrayMatterId);
           const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
@@ -3735,6 +3806,7 @@ export function AgentWorkspaceWindow({
           <MatterXrayView
             xray={xrayByMatter[xrayMatterId]}
             fallbackMatter={matters.find((m) => m.task.id === xrayMatterId)}
+            allMatters={matters}
             agents={bundle?.agents ?? []}
             projects={projects}
             approvals={pendingApprovals}
@@ -3750,7 +3822,10 @@ export function AgentWorkspaceWindow({
             onResetSafetyMode={() => { void handleSetMatterSafetyMode(xrayMatterId, null); }}
             onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: xrayMatterId })}
             onChangeProject={handleMoveMatterToProject}
-            onBack={() => setXrayMatterId(null)}
+            onBack={() => {
+              setXrayMatterId(null);
+              setTaskQueueIds([]);
+            }}
             onRefresh={(rootTaskId) => {
               void loadBundle();
               void loadMatterXray(rootTaskId);
@@ -3774,6 +3849,11 @@ export function AgentWorkspaceWindow({
             onLoadLogs={(runId) => { void loadRunLogs(runId); }}
             onOpenLink={openExternalLink}
             onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
+            onMarkViewed={handleMarkMatterViewed}
+            onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
+            onRequestWait={(m) => setWaitModalMatter(m)}
+            onTriggerNextAction={handleTriggerMatterNextAction}
+            queueContext={activeQueueContext}
             availableSkills={availableComposerSkills}
             playbooks={agentPlaybooks}
             browserSnapshot={browserSnapshot}
@@ -3798,11 +3878,16 @@ export function AgentWorkspaceWindow({
             matters={matters}
             projects={projects}
             agents={bundle?.agents ?? []}
+            channels={bundle?.channels ?? []}
+            externalChannelLinks={bundle?.externalChannelLinks ?? []}
+            inboxItems={inboxItems}
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
             playbooks={agentPlaybooks}
             connectors={bundle?.connectors ?? []}
             approvals={pendingApprovals}
+            workbenchView={taskWorkbenchView}
+            onWorkbenchViewChange={setTaskWorkbenchView}
             agentFilter={taskAgentFilter}
             onAgentFilterChange={setTaskAgentFilter}
             projectFilter={taskProjectFilter}
@@ -3812,6 +3897,10 @@ export function AgentWorkspaceWindow({
             onToggleProjectArchived={handleToggleProjectArchived}
             onMoveMatterToProject={handleMoveMatterToProject}
             onOpenMatterXray={openMatterXray}
+            onOpenChannel={openChannelTarget}
+            onSetMatterDisposition={handleSetMatterDisposition}
+            onTriggerMatterNextAction={handleTriggerMatterNextAction}
+            onRequestWaitMatter={(m) => setWaitModalMatter(m)}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             onResolveApproval={(id, status, chosenOptionId, note) => {
               void resolveApproval(id, status, chosenOptionId, note);
@@ -4335,22 +4424,27 @@ export function AgentWorkspaceWindow({
                     )}
                   </label>
                 )}
-                footer={(activeMatterCount > 0 || inboxPendingCount > 0) ? (
+                footer={(activeMatterCount > 0 || tasksNavBadge.total > 0) ? (
                   <button
                     type="button"
                     className="pp-rail-matter-btn"
-                    onClick={() => setSection(inboxPendingCount > 0 ? "inbox" : "tasks")}
+                    onClick={() => {
+                      setXrayMatterId(null);
+                      setTaskQueueIds([]);
+                      setTaskWorkbenchView(tasksNavBadge.total > 0 ? "my_turn" : "in_progress");
+                      setSection("tasks");
+                    }}
                   >
                     <span
                       className="pp-dot"
-                      data-state={inboxUrgentCount > 0 ? "warn" : inboxPendingCount > 0 ? "ready" : "busy"}
+                      data-state={tasksNavBadge.hasUrgent ? "warn" : tasksNavBadge.total > 0 ? "ready" : "busy"}
                     />
                     <span className="pp-rail-matter-text">
-                      {inboxUrgentCount > 0
-                        ? (activeMatterCount > 0 ? `${inboxUrgentCount} 项待确认 · ${activeMatterCount} 件进行中` : `${inboxUrgentCount} 项待确认`)
-                        : inboxPendingCount > 0
-                          ? (activeMatterCount > 0 ? `${inboxPendingCount} 项待验收 · ${activeMatterCount} 件进行中` : `${inboxPendingCount} 项待验收`)
-                          : `${activeMatterCount} 件任务推进中`}
+                      {tasksNavBadge.total > 0
+                        ? (activeMatterCount > 0
+                          ? `${tasksNavBadge.total} 项球在你手里 · ${activeMatterCount} 件推进中`
+                          : `${tasksNavBadge.total} 项球在你手里`)
+                        : `${activeMatterCount} 件任务推进中`}
                     </span>
                     <span className="pp-mono">→</span>
                   </button>
@@ -5720,7 +5814,7 @@ export function AgentWorkspaceWindow({
             <div className="pp-schema-switch-row">
               <div className="pp-schema-field-copy">
                 <span className="pp-schema-label">仅在结果有新变化时提醒我</span>
-                <span className="pp-schema-desc">若本次汇报内容与上次一致，自动静默记录，不打扰收件箱与外部群</span>
+                <span className="pp-schema-desc">若本次汇报内容与上次一致，自动静默记录，不打扰任务待办与外部群</span>
               </div>
               <Switch
                 checked={schedOnlyOnChange}
@@ -6048,6 +6142,8 @@ export function AgentWorkspaceWindow({
         onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
         onSelectSchedule={() => {
           setXrayMatterId(null);
+          setTaskQueueIds([]);
+          setTaskWorkbenchView("automations");
           setSection("tasks");
         }}
         onRunTool={(tool) => {
@@ -6096,6 +6192,16 @@ export function AgentWorkspaceWindow({
         onNavigate={(nextSection, nextSettingsPage) => {
           setPartnerConfigMode(null);
           setXrayMatterId(null);
+          setTaskQueueIds([]);
+          if (nextSection === "inbox") {
+            setTaskWorkbenchView("my_turn");
+            setSection("tasks");
+            return;
+          }
+          if (nextSection === "tasks") {
+            openTasksNav();
+            return;
+          }
           if (nextSection === "settings" && nextSettingsPage) {
             setSettingsPage(nextSettingsPage);
           }
@@ -6237,6 +6343,26 @@ export function AgentWorkspaceWindow({
           setPendingRuntimeLoginRequest({ preset: entry.preset, nonce: Date.now() });
           setSettingsPage("runtimes");
           setSection("settings");
+        }}
+      />
+
+      <WaitMatterModal
+        open={Boolean(waitModalMatter)}
+        matter={waitModalMatter}
+        allMatters={matters}
+        busy={waitModalBusy}
+        onCancel={() => {
+          if (!waitModalBusy) setWaitModalMatter(null);
+        }}
+        onConfirm={async (waitingMeta) => {
+          if (!waitModalMatter || waitModalBusy) return;
+          setWaitModalBusy(true);
+          try {
+            await handleSetMatterDisposition(waitModalMatter.task.id, "waiting", waitingMeta);
+            setWaitModalMatter(null);
+          } finally {
+            setWaitModalBusy(false);
+          }
         }}
       />
 

@@ -62,13 +62,13 @@ export function resolvePetBubbleActionHint(
       return "查看原因 →";
     case "decision":
     case "approval":
-      return "前往收件箱 →";
+      return "前往任务处理 →";
     case "external":
       return "查看消息 →";
     case "chat":
       return "查看回复 →";
     case "test":
-      return "打开收件箱 →";
+      return "打开任务 →";
     default:
       return "点击查看 →";
   }

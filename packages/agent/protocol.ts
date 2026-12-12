@@ -64,6 +64,38 @@ export type MatterPhase =
   | "completed"
   | "interrupted"
   | "cancelled";
+export type MatterDisposition = "in_progress" | "needs_action" | "waiting" | "closed";
+export type MatterReadiness = "ready_to_close" | "needs_next_step" | "blocked";
+
+export interface MatterWaitingMeta {
+  reason?: string;
+  waitForMatterIds?: string[];
+  waitMode?: "any" | "all";
+  wakeAt?: number;
+  onWakeAction?: "notify_user" | "auto_resume";
+  autoResumePrompt?: string;
+  setAt: number;
+}
+
+export interface MatterSuggestedAction {
+  id: string;
+  label: string;
+  description?: string;
+  kind: "followup" | "review" | "close" | "wait";
+  prompt?: string;
+  targetAgentId?: string;
+  tone?: "primary" | "default";
+}
+
+export interface MatterHandoffBrief {
+  currentState: string;
+  readiness: MatterReadiness;
+  readinessReason?: string;
+  nextActions: MatterSuggestedAction[];
+  riskFlags?: string[];
+  source: "agent_tool" | "inline_block" | "heuristic";
+  generatedAt: number;
+}
 export type MailboxKind =
   | "delegate"
   | "question"
@@ -1343,6 +1375,12 @@ export interface BackgroundTask {
   ownerAgentId?: string;
   collaboratorIds?: string[];
   matterPhase?: MatterPhase;
+  disposition?: MatterDisposition;
+  lastDeliveredAt?: number;
+  lastViewedAt?: number;
+  closedAt?: number;
+  waitingMeta?: MatterWaitingMeta;
+  handoffBrief?: MatterHandoffBrief;
   progressDone?: number;
   progressTotal?: number;
   recoveryAttempts?: number;
@@ -1400,6 +1438,12 @@ export interface MatterSummary {
   ownerAgentId: string;
   collaboratorIds: string[];
   matterPhase: MatterPhase;
+  disposition: MatterDisposition;
+  lastDeliveredAt?: number;
+  lastViewedAt?: number;
+  closedAt?: number;
+  waitingMeta?: MatterWaitingMeta;
+  handoffBrief?: MatterHandoffBrief;
   progressDone: number;
   progressTotal: number;
   bossSummary: string;
