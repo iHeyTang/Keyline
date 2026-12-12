@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  buildTaskRailFilterChips,
+  computeTaskFilterPopoverPosition,
+  countActiveTaskRailFilters,
+  toggleTaskRailFilterValue,
+} from "./task-rail-filter-model.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "../..");
+
+test("countActiveTaskRailFilters tracks active project and agent dimensions accurately", () => {
+  assert.equal(countActiveTaskRailFilters("all", "all"), 0);
+  assert.equal(countActiveTaskRailFilters("unassigned", "all"), 1);
+  assert.equal(countActiveTaskRailFilters("proj-1", "all"), 1);
+  assert.equal(countActiveTaskRailFilters("all", "agent-1"), 1);
+  assert.equal(countActiveTaskRailFilters("proj-1", "agent-1"), 2);
+});
+
+test("toggleTaskRailFilterValue selects new option and toggles active non-all option back to all", () => {
+  assert.equal(toggleTaskRailFilterValue("all", "proj-1"), "proj-1");
+  assert.equal(toggleTaskRailFilterValue("proj-1", "proj-1"), "all");
+  assert.equal(toggleTaskRailFilterValue("proj-1", "proj-2"), "proj-2");
+  assert.equal(toggleTaskRailFilterValue("proj-1", "all"), "all");
+});
+
+test("buildTaskRailFilterChips emits removable chips only for active filters", () => {
+  assert.deepEqual(
+    buildTaskRailFilterChips({
+      projectFilter: "all",
+      agentFilter: "all",
+      selectedProject: null,
+      activeFilterAgent: null,
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    buildTaskRailFilterChips({
+      projectFilter: "unassigned",
+      agentFilter: "all",
+      selectedProject: null,
+      activeFilterAgent: null,
+    }),
+    [{ id: "project", label: "未分类", title: "仅显示未分类任务" }],
+  );
+
+  assert.deepEqual(
+    buildTaskRailFilterChips({
+      projectFilter: "proj-1",
+      agentFilter: "agent-1",
+      selectedProject: { id: "proj-1", name: "superun", color: "#2563eb", archived: false },
+      activeFilterAgent: { id: "agent-1", name: "开发工程师" },
+    }),
+    [
+      { id: "project", label: "superun", color: "#2563eb", title: "项目 · superun" },
+      { id: "agent", label: "开发工程师", title: "伙伴 · 开发工程师" },
+    ],
+  );
+});
+
+test("computeTaskFilterPopoverPosition keeps popover inside viewport bounds", () => {
+  const normal = computeTaskFilterPopoverPosition(
+    { left: 260, right: 292, top: 52, bottom: 84 },
+    { width: 1200, height: 800 },
+  );
+  assert.equal(normal.top, 90);
+  assert.equal(normal.left, 56);
+  assert.equal(normal.maxHeight, 420);
+
+  const clampedLeft = computeTaskFilterPopoverPosition(
+    { left: 100, right: 132, top: 52, bottom: 84 },
+    { width: 1200, height: 800 },
+  );
+  assert.equal(clampedLeft.left, 10);
+
+  const shortViewport = computeTaskFilterPopoverPosition(
+    { left: 260, right: 292, top: 300, bottom: 332 },
+    { width: 1200, height: 600 },
+  );
+  assert.equal(shortViewport.maxHeight, 248);
+});
+
+test("PaperclipViews task rail uses TaskRailFilterPopover without legacy dual CapsuleSelects", () => {
+  const src = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  assert.match(src, /<TaskRailFilterPopover\b/);
+  assert.doesNotMatch(src, /CapsuleSelect/);
+  assert.doesNotMatch(src, /pp-task-rail-filters/);
+  assert.doesNotMatch(src, /pp-task-rail-filter-btn/);
+});
