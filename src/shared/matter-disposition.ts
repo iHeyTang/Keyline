@@ -103,7 +103,7 @@ export function selectExternalPendingInboxItems(
 
 /**
  * Total badge count on the primary "任务" navigation item:
- * counts ALL `球在我手里` matters (both `新动态` and `已看未决`) plus any standalone non-matter
+ * counts ALL `待我处理` matters (both `新动态` and `已看未处理`) plus any standalone non-matter
  * pending approvals/plan reviews so nothing slips through the cracks.
  */
 export function computeTasksNavBadgeSummary(

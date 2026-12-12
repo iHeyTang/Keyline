@@ -1210,184 +1210,6 @@ export function MatterXrayView({
                 </button>
               );
             })}
-
-          {/* Handoff Closing Card / Waiting / Closed Footer — sits naturally right below the latest reply */}
-          {(() => {
-            const disp = resolveMatterDisposition(matter);
-            const runHandoffAction = async (key: string, fn: () => Promise<void> | void) => {
-              if (handoffBusyKey) return;
-              setHandoffBusyKey(key);
-              try {
-                await fn();
-              } finally {
-                setHandoffBusyKey((curr) => (curr === key ? null : curr));
-              }
-            };
-            if (disp === "needs_action") {
-              const brief = matter.handoffBrief;
-              const stateLine = getMatterCurrentStateLine(matter);
-              const readinessLabel = brief?.readiness === "ready_to_close"
-                ? "建议可直接结案"
-                : brief?.readiness === "blocked"
-                  ? "需要你的确认"
-                  : "建议继续下一步";
-              const readinessTone = brief?.readiness === "ready_to_close"
-                ? "ready"
-                : brief?.readiness === "blocked"
-                  ? "warn"
-                  : "accent";
-              const nextActions = (brief?.nextActions ?? []).filter((a) => a.kind === "followup" || a.kind === "review");
-              return (
-                <section className="pp-handoff-card" aria-label="本轮交付收口">
-                  <div className="pp-handoff-card-head">
-                    <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state="warn" aria-hidden="true" />
-                      <span>球在你手里</span>
-                    </span>
-                    <span className="pp-handoff-readiness" data-tone={readinessTone}>
-                      {readinessLabel}
-                    </span>
-                  </div>
-                  <div className="pp-handoff-state-line">{stateLine}</div>
-                  {brief?.readinessReason && (
-                    <div className="pp-handoff-reason">{brief.readinessReason}</div>
-                  )}
-                  {brief?.riskFlags && brief.riskFlags.length > 0 && (
-                    <ul className="pp-handoff-risks">
-                      {brief.riskFlags.map((flag, idx) => (
-                        <li key={idx}>⚠ {flag}</li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="pp-handoff-actions">
-                    {onTriggerNextAction && nextActions.map((act) => {
-                      const key = `next:${act.id}`;
-                      const isBusy = handoffBusyKey === key;
-                      return (
-                        <button
-                          key={act.id}
-                          type="button"
-                          className="pp-handoff-action-btn"
-                          data-tone={act.tone === "primary" ? "primary" : undefined}
-                          disabled={Boolean(handoffBusyKey)}
-                          title={act.description || act.prompt}
-                          onClick={() => {
-                            void runHandoffAction(key, () => onTriggerNextAction(matter.task.id, act.id));
-                          }}
-                        >
-                          {isBusy ? "派发中…" : `▶ ${act.label}`}
-                        </button>
-                      );
-                    })}
-                    {onRequestWait && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => onRequestWait(matter)}
-                      >
-                        ⏸ 先等一等
-                      </button>
-                    )}
-                    {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        data-tone="ready"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
-                        }}
-                      >
-                        {handoffBusyKey === "close" ? "结案中…" : "✓ 结案"}
-                      </button>
-                    )}
-                  </div>
-                </section>
-              );
-            }
-            if (disp === "waiting") {
-              return (
-                <section className="pp-handoff-card pp-handoff-card-waiting" aria-label="等待中状态">
-                  <div className="pp-handoff-card-head">
-                    <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state="offline" aria-hidden="true" />
-                      <span>等待与搁置中</span>
-                    </span>
-                  </div>
-                  <div className="pp-handoff-state-line">
-                    {formatWaitingSummary(matter.waitingMeta, allMattersById)}
-                  </div>
-                  <div className="pp-handoff-actions">
-                    {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        data-tone="primary"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("resume", () => onSetDisposition(matter.task.id, "needs_action"));
-                        }}
-                      >
-                        立刻恢复到待处理
-                      </button>
-                    )}
-                    {onRequestWait && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => onRequestWait(matter)}
-                      >
-                        修改等待条件
-                      </button>
-                    )}
-                    {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        data-tone="ready"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
-                        }}
-                      >
-                        ✓ 直接结案
-                      </button>
-                    )}
-                  </div>
-                </section>
-              );
-            }
-            if (disp === "closed") {
-              return (
-                <section className="pp-handoff-card pp-handoff-card-closed" aria-label="已结案状态">
-                  <div className="pp-handoff-card-head">
-                    <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state="ready" aria-hidden="true" />
-                      <span>已结案归档</span>
-                    </span>
-                    {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("reopen", () => onSetDisposition(matter.task.id, "needs_action"));
-                        }}
-                      >
-                        重新打开
-                      </button>
-                    )}
-                  </div>
-                  <div className="pp-handoff-reason">
-                    如需继续迭代，可以直接在下方输入框补充要求，系统会自动重新激活本任务。
-                  </div>
-                </section>
-              );
-            }
-            return null;
-          })()}
           </div>
         </div>
       )}
@@ -2167,7 +1989,7 @@ export function MatterXrayView({
               const brief = matter.handoffBrief;
               const stateLine = getMatterCurrentStateLine(matter);
               const readinessLabel = brief?.readiness === "ready_to_close"
-                ? "建议可直接结案"
+                ? "可以直接完成"
                 : brief?.readiness === "blocked"
                   ? "需要你的确认"
                   : "建议继续下一步";
@@ -2178,11 +2000,11 @@ export function MatterXrayView({
                   : "accent";
               const nextActions = (brief?.nextActions ?? []).filter((a) => a.kind === "followup" || a.kind === "review");
               return (
-                <section className="pp-handoff-card" aria-label="本轮交付收口">
+                <section className="pp-handoff-card" aria-label="当前进展">
                   <div className="pp-handoff-card-head">
                     <span className="pp-handoff-card-kicker">
                       <span className="pp-dot" data-state="warn" aria-hidden="true" />
-                      <span>球在你手里</span>
+                      <span>待你处理</span>
                     </span>
                     <span className="pp-handoff-readiness" data-tone={readinessTone}>
                       {readinessLabel}
@@ -2226,7 +2048,7 @@ export function MatterXrayView({
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => onRequestWait(matter)}
                       >
-                        ⏸ 先等一等
+                        搁置等待
                       </button>
                     )}
                     {onSetDisposition && (
@@ -2239,7 +2061,7 @@ export function MatterXrayView({
                           void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
                         }}
                       >
-                        {handoffBusyKey === "close" ? "结案中…" : "✓ 结案"}
+                        {handoffBusyKey === "close" ? "处理中…" : "✓ 标记完成"}
                       </button>
                     )}
                   </div>
@@ -2252,7 +2074,7 @@ export function MatterXrayView({
                   <div className="pp-handoff-card-head">
                     <span className="pp-handoff-card-kicker">
                       <span className="pp-dot" data-state="offline" aria-hidden="true" />
-                      <span>等待与搁置中</span>
+                      <span>等待中</span>
                     </span>
                   </div>
                   <div className="pp-handoff-state-line">
@@ -2269,7 +2091,7 @@ export function MatterXrayView({
                           void runHandoffAction("resume", () => onSetDisposition(matter.task.id, "needs_action"));
                         }}
                       >
-                        立刻恢复到待处理
+                        移回待处理
                       </button>
                     )}
                     {onRequestWait && (
@@ -2292,7 +2114,7 @@ export function MatterXrayView({
                           void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
                         }}
                       >
-                        ✓ 直接结案
+                        ✓ 标记完成
                       </button>
                     )}
                   </div>
@@ -2301,11 +2123,11 @@ export function MatterXrayView({
             }
             if (disp === "closed") {
               return (
-                <section className="pp-handoff-card pp-handoff-card-closed" aria-label="已结案状态">
+                <section className="pp-handoff-card pp-handoff-card-closed" aria-label="已完成状态">
                   <div className="pp-handoff-card-head">
                     <span className="pp-handoff-card-kicker">
                       <span className="pp-dot" data-state="ready" aria-hidden="true" />
-                      <span>已结案归档</span>
+                      <span>已完成</span>
                     </span>
                     {onSetDisposition && (
                       <button
@@ -2939,7 +2761,7 @@ export function MatterXrayView({
       <DeskHeader
         leading={onBack ? (
           <div className="pp-xray-header-leading-group">
-            <Tooltip content="返回任务工作盘 (Esc)" placement="down" delay="slow" renderAnchor={(props) => (
+            <Tooltip content="返回任务列表 (Esc)" placement="down" delay="slow" renderAnchor={(props) => (
               <Button {...props} variant="glass" onClick={onBack}>
                 ← 任务
               </Button>
@@ -2980,7 +2802,7 @@ export function MatterXrayView({
             const unseen = isMatterUnseen(matter);
             const label = matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss"
               ? "待拍板"
-              : unseen ? "新动态" : "已看未决";
+              : unseen ? "新回复" : "已看未处理";
             return (
               <span className="pp-phase-pill" data-tone={unseen || matter.pendingDecisionCount > 0 ? "warn" : "ready"}>
                 <span className="pp-dot" data-state={unseen || matter.pendingDecisionCount > 0 ? "warn" : "ready"} />
@@ -3000,7 +2822,7 @@ export function MatterXrayView({
             return (
               <span className="pp-phase-pill" data-tone="ready">
                 <span className="pp-dot" data-state="ready" />
-                <span>已结案</span>
+                <span>已完成</span>
               </span>
             );
           }
@@ -3027,7 +2849,7 @@ export function MatterXrayView({
               )}
               {(disp === "needs_action" || disp === "waiting") && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "closed"); }}>
-                  结案
+                  标记完成
                 </Button>
               )}
               {disp === "closed" && onSetDisposition && (

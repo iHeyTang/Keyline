@@ -855,17 +855,17 @@ export function TasksView({
   );
 
   const headerTitle = currentView === "my_turn"
-    ? "球在我手里"
+    ? "待我处理"
     : currentView === "in_progress"
-      ? "AI 推进中"
+      ? "推进中"
       : currentView === "waiting"
         ? "等待中"
         : currentView === "closed"
-          ? "已结案"
+          ? "已完成"
           : currentView === "automations"
-            ? "流程与自动"
+            ? "自动化"
             : effectiveProjectFilter === "all"
-              ? "全部未结案"
+              ? "全部任务"
               : effectiveProjectFilter === "unassigned"
                 ? "未分类"
                 : (selectedProject?.name ?? "任务");
@@ -935,7 +935,7 @@ export function TasksView({
 
   const renderWorkbenchMatterRow = (
     matter: MatterSummary,
-    opts: { queueIds?: string[]; showQuickActions?: boolean } = {},
+    opts: { queueIds?: string[]; showQuickActions?: boolean; hideClosedPill?: boolean } = {},
   ) => {
     const owner = agentsById.get(matter.ownerAgentId);
     const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
@@ -954,7 +954,7 @@ export function TasksView({
       .filter((a) => a.kind === "followup" || a.kind === "review")
       .slice(0, 2);
 
-    const ballPill = (() => {
+    const statusPill = (() => {
       if (disp === "needs_action") {
         if (matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss") {
           return { label: "待拍板", tone: "warn" as const };
@@ -963,199 +963,226 @@ export function TasksView({
           return { label: "已中断", tone: "warn" as const };
         }
         if (unseen) {
-          return { label: "新动态", tone: "accent" as const };
+          return { label: "新回复", tone: "accent" as const };
         }
         return {
-          label: matter.lastViewedAt ? `已看未决 · ${formatShortTime(matter.lastViewedAt)}看过` : "已看未决",
+          label: matter.lastViewedAt ? `已看未处理 · ${formatShortTime(matter.lastViewedAt)}` : "已看未处理",
           tone: "muted" as const,
         };
       }
       if (disp === "waiting") return { label: "等待中", tone: "muted" as const };
-      if (disp === "closed") return { label: "已结案", tone: "ready" as const };
+      if (disp === "closed") return opts.hideClosedPill ? null : { label: "已完成", tone: "ready" as const };
       return MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     })();
+
+    const openDetail = () => onOpenMatterXray(matter.task.id, opts.queueIds ? { queueIds: opts.queueIds } : undefined);
 
     return (
       <div
         key={matter.task.id}
-        className="pp-matter-tree-group pp-wb-card-group"
+        className="pp-matter-tree-group pp-wb-row-group"
         data-expanded={isExpanded || undefined}
         data-disposition={disp}
         data-unseen={unseen || undefined}
       >
         <div
-          className="pp-matter-row-wrap pp-wb-card-wrap"
+          className="pp-wb-row"
+          role="button"
+          tabIndex={0}
           data-dragging={draggingMatterId === matter.task.id || undefined}
+          data-unseen={unseen || undefined}
           draggable={Boolean(onMoveMatterToProject)}
           onDragStart={(e) => handleDragStartMatter(e, matter.task.id)}
           onDragEnd={() => {
             setDraggingMatterId(null);
             setDropTargetKey(null);
           }}
+          onClick={openDetail}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openDetail();
+            }
+          }}
         >
-          <div className="pp-wb-card-main">
-            <div className="pp-wb-card-top">
-              <button
-                type="button"
-                className="pp-matter-row pp-wb-card-trigger"
-                onClick={() => onOpenMatterXray(matter.task.id, opts.queueIds ? { queueIds: opts.queueIds } : undefined)}
-              >
-                <MatterStatusGlyph phase={matter.matterPhase} />
-                <span className="pp-matter-top">
-                  <span className="pp-matter-title">{matter.task.title}</span>
-                  <span className="pp-wb-ball-pill" data-tone={ballPill.tone}>{ballPill.label}</span>
-                  {showProjectChip && matterProject && (
-                    <span className="pp-matter-project-pill">
-                      <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
-                      <span>{matterProject.name}</span>
-                    </span>
-                  )}
+          <span className="pp-wb-row-glyph" aria-hidden="true">
+            <MatterStatusGlyph phase={matter.matterPhase} />
+          </span>
+
+          <div className="pp-wb-row-body">
+            <div className="pp-wb-row-head">
+              <div className="pp-wb-row-title-group">
+                <span className="pp-wb-row-title">{matter.task.title}</span>
+                {statusPill && (
+                  <span className="pp-wb-status-pill" data-tone={statusPill.tone}>{statusPill.label}</span>
+                )}
+                {showProjectChip && matterProject && (
+                  <span className="pp-matter-project-pill">
+                    <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
+                    <span>{matterProject.name}</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="pp-wb-row-right" onClick={(e) => e.stopPropagation()}>
+                {hasSubtasks && (
+                  <Tooltip
+                    content={isExpanded ? "收起子任务" : "展开子任务"}
+                    placement="down"
+                    delay="slow"
+                    renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-subtask-expand-pill"
+                        data-expanded={isExpanded || undefined}
+                        aria-expanded={isExpanded}
+                        aria-label={isExpanded ? `收起 ${matter.task.title} 的子任务` : `展开 ${matter.task.title} 的 ${subtasksPreview.length} 项子任务`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMatterExpanded(matter.task.id);
+                        }}
+                      >
+                        <svg className="pp-subtask-expand-chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                        </svg>
+                        <span>
+                          {matter.progressTotal > 1
+                            ? `${matter.progressDone}/${matter.progressTotal}`
+                            : `${subtasksPreview.length} 项`}
+                        </span>
+                      </button>
+                    )}
+                  />
+                )}
+
+                <span className="pp-wb-row-meta">
+                  <span className="pp-matter-owner">{owner?.name ?? "自动指派"}</span>
+                  <span className="pp-matter-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>
                 </span>
-              </button>
 
-              {hasSubtasks && (
-                <Tooltip
-                  content={isExpanded ? "收起子任务" : "展开子任务"}
-                  placement="down"
-                  delay="slow"
-                  renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-subtask-expand-pill"
-                      data-expanded={isExpanded || undefined}
-                      aria-expanded={isExpanded}
-                      aria-label={isExpanded ? `收起 ${matter.task.title} 的子任务` : `展开 ${matter.task.title} 的 ${subtasksPreview.length} 项子任务`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleMatterExpanded(matter.task.id);
-                      }}
-                    >
-                      <svg className="pp-subtask-expand-chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                      </svg>
-                      <span>
-                        {matter.progressTotal > 1
-                          ? `${matter.progressDone}/${matter.progressTotal}`
-                          : `${subtasksPreview.length} 项`}
-                      </span>
-                    </button>
-                  )}
-                />
-              )}
-
-              <button
-                type="button"
-                className="pp-matter-meta-btn"
-                tabIndex={-1}
-                aria-hidden="true"
-                onClick={() => onOpenMatterXray(matter.task.id, opts.queueIds ? { queueIds: opts.queueIds } : undefined)}
-              >
-                <span className="pp-matter-owner">{owner?.name ?? "自动指派"}</span>
-                <span className="pp-matter-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>
-              </button>
-
-              {canAssignProject && (
-                <div
-                  className="pp-matter-move-anchor"
-                  ref={isMoveMenuOpen ? moveMenuRef : undefined}
-                >
-                  <Tooltip content="移动到项目" placement="down" renderAnchor={(props) => (
+                {disp === "closed" && onSetMatterDisposition && (
+                  <Tooltip content="重新打开任务" placement="down" renderAnchor={(props) => (
                     <button
                       {...props}
                       type="button"
                       className="pp-matter-row-action"
-                      data-open={isMoveMenuOpen || undefined}
-                      aria-haspopup="menu"
-                      aria-expanded={isMoveMenuOpen}
-                      aria-label={`修改任务「${matter.task.title}」的所属项目`}
+                      aria-label={`重新打开任务 ${matter.task.title}`}
+                      disabled={Boolean(busyActionKey)}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setMoveMenuMatterId((curr) => (curr === matter.task.id ? null : matter.task.id));
+                        void runQuickDisposition(matter.task.id, "needs_action");
                       }}
                     >
-                      <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M2.2 4.3A1.3 1.3 0 0 1 3.5 3h2.8l1.2 1.3h5A1.3 1.3 0 0 1 13.8 5.6v6.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" />
+                      <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
+                        <path d="M3.2 4.1v3.4h3.4" />
                       </svg>
                     </button>
                   )} />
-                  {isMoveMenuOpen && (
-                    <div className="pp-matter-move-menu" role="menu" aria-label="选择所属项目">
+                )}
+
+                {canAssignProject && (
+                  <div
+                    className="pp-matter-move-anchor"
+                    ref={isMoveMenuOpen ? moveMenuRef : undefined}
+                  >
+                    <Tooltip content="移动到项目" placement="down" renderAnchor={(props) => (
                       <button
+                        {...props}
                         type="button"
-                        role="menuitemradio"
-                        aria-checked={!matterProject}
-                        className="pp-matter-move-option"
+                        className="pp-matter-row-action"
+                        data-open={isMoveMenuOpen || undefined}
+                        aria-haspopup="menu"
+                        aria-expanded={isMoveMenuOpen}
+                        aria-label={`修改任务「${matter.task.title}」的所属项目`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setMoveMenuMatterId(null);
-                          void onMoveMatterToProject!(matter.task.id, null);
+                          setMoveMenuMatterId((curr) => (curr === matter.task.id ? null : matter.task.id));
                         }}
                       >
-                        <span className="pp-project-dot-xs pp-project-dot-empty" aria-hidden="true" />
-                        <span className="pp-matter-move-label">未分类</span>
-                        {!matterProject && <span className="pp-matter-move-check">✓</span>}
+                        <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M2.2 4.3A1.3 1.3 0 0 1 3.5 3h2.8l1.2 1.3h5A1.3 1.3 0 0 1 13.8 5.6v6.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" />
+                        </svg>
                       </button>
-                      {activeProjects.map((proj) => {
-                        const checked = matterProject?.id === proj.id;
-                        return (
-                          <button
-                            key={proj.id}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={checked}
-                            className="pp-matter-move-option"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMoveMenuMatterId(null);
-                              void onMoveMatterToProject!(matter.task.id, proj.id);
-                            }}
-                          >
-                            <span className="pp-project-dot-xs" style={{ background: proj.color }} aria-hidden="true" />
-                            <span className="pp-matter-move-label">{proj.name}</span>
-                            {checked && <span className="pp-matter-move-check">✓</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+                    )} />
+                    {isMoveMenuOpen && (
+                      <div className="pp-matter-move-menu" role="menu" aria-label="选择所属项目">
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={!matterProject}
+                          className="pp-matter-move-option"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMoveMenuMatterId(null);
+                            void onMoveMatterToProject!(matter.task.id, null);
+                          }}
+                        >
+                          <span className="pp-project-dot-xs pp-project-dot-empty" aria-hidden="true" />
+                          <span className="pp-matter-move-label">未分类</span>
+                          {!matterProject && <span className="pp-matter-move-check">✓</span>}
+                        </button>
+                        {activeProjects.map((proj) => {
+                          const checked = matterProject?.id === proj.id;
+                          return (
+                            <button
+                              key={proj.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={checked}
+                              className="pp-matter-move-option"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMoveMenuMatterId(null);
+                                void onMoveMatterToProject!(matter.task.id, proj.id);
+                              }}
+                            >
+                              <span className="pp-project-dot-xs" style={{ background: proj.color }} aria-hidden="true" />
+                              <span className="pp-matter-move-label">{proj.name}</span>
+                              {checked && <span className="pp-matter-move-check">✓</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              {onDeleteMatter && (
-                <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-matter-row-delete"
-                    aria-label={`删除任务 ${matter.task.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteMatter(matter);
-                    }}
-                  >
-                    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
-                      stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
-                    </svg>
-                  </button>
-                )} />
-              )}
+                {onDeleteMatter && (
+                  <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-matter-row-delete"
+                      aria-label={`删除任务 ${matter.task.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteMatter(matter);
+                      }}
+                    >
+                      <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                        stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
+                      </svg>
+                    </button>
+                  )} />
+                )}
+              </div>
             </div>
 
-            <button
-              type="button"
-              className="pp-wb-card-summary-line"
-              onClick={() => onOpenMatterXray(matter.task.id, opts.queueIds ? { queueIds: opts.queueIds } : undefined)}
-            >
-              <span className="pp-wb-card-summary-text">{stateLine}</span>
-              {matter.artifactCount > 0 && (
-                <span className="pp-wb-card-artifact-tag">{matter.artifactCount} 个产物</span>
-              )}
-            </button>
+            {stateLine && (
+              <div className="pp-wb-row-summary">
+                <span className="pp-wb-row-summary-text">{stateLine}</span>
+                {matter.artifactCount > 0 && (
+                  <span className="pp-wb-row-artifact-meta">· {matter.artifactCount} 个产物</span>
+                )}
+              </div>
+            )}
 
-            {opts.showQuickActions && (disp === "needs_action" || disp === "waiting" || disp === "closed") && (
-              <div className="pp-wb-card-actions">
+            {opts.showQuickActions && (disp === "needs_action" || disp === "waiting") && (
+              <div className="pp-wb-row-actions" onClick={(e) => e.stopPropagation()}>
                 {disp === "needs_action" && inlineNextActions.map((act) => {
                   const isBusy = busyActionKey === `${matter.task.id}:action:${act.id}`;
                   return (
@@ -1199,7 +1226,7 @@ export function TasksView({
                       void runQuickDisposition(matter.task.id, "needs_action");
                     }}
                   >
-                    立刻恢复
+                    恢复待处理
                   </button>
                 )}
                 {(disp === "needs_action" || disp === "waiting") && onSetMatterDisposition && (
@@ -1213,20 +1240,7 @@ export function TasksView({
                       void runQuickDisposition(matter.task.id, "closed");
                     }}
                   >
-                    {busyActionKey === `${matter.task.id}:closed` ? "结案中…" : "结案"}
-                  </button>
-                )}
-                {disp === "closed" && onSetMatterDisposition && (
-                  <button
-                    type="button"
-                    className="pp-wb-action-chip"
-                    disabled={Boolean(busyActionKey)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void runQuickDisposition(matter.task.id, "needs_action");
-                    }}
-                  >
-                    重新打开
+                    {busyActionKey === `${matter.task.id}:closed` ? "处理中…" : "标记完成"}
                   </button>
                 )}
               </div>
@@ -1314,7 +1328,7 @@ export function TasksView({
           onResizeWidth={taskListRail.setWidth}
           onResetWidth={taskListRail.resetWidth}
           onResizingChange={taskListRail.setResizing}
-          ariaLabel="任务工作盘与项目列表"
+          ariaLabel="任务视图与项目列表"
           header={(
             <label className="pp-chat-search">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -1346,7 +1360,7 @@ export function TasksView({
         >
           <div className="pp-conv-group">
             <div className="pp-rail-group-head">
-              <span>工作盘</span>
+              <span>视图</span>
             </div>
             <button
               type="button"
@@ -1354,12 +1368,11 @@ export function TasksView({
               aria-current={currentView === "my_turn" ? "true" : undefined}
               onClick={() => setCurrentView("my_turn")}
             >
-              <span
-                className="pp-dot"
-                data-state={railCounts.unseenTotal > 0 ? "warn" : railCounts.myTurnTotal > 0 ? "ready" : "offline"}
-                aria-hidden="true"
-              />
-              <span className="pp-project-rail-name">球在我手里</span>
+              <svg className="pp-project-rail-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 9.2 4 3.6a1.1 1.1 0 0 1 1.05-.8h5.9a1.1 1.1 0 0 1 1.05.8l1.5 5.6v3.1a1.1 1.1 0 0 1-1.1 1.1H3.6a1.1 1.1 0 0 1-1.1-1.1V9.2Z" />
+                <path d="M2.6 9.2h3.1l1 1.6h2.6l1-1.6h3.1" />
+              </svg>
+              <span className="pp-project-rail-name">待我处理</span>
               {railCounts.myTurnTotal > 0 && (
                 <span
                   className="pp-project-rail-count"
@@ -1376,12 +1389,11 @@ export function TasksView({
               aria-current={currentView === "in_progress" ? "true" : undefined}
               onClick={() => setCurrentView("in_progress")}
             >
-              <span
-                className="pp-dot"
-                data-state={railCounts.inProgress > 0 ? "busy" : "offline"}
-                aria-hidden="true"
-              />
-              <span className="pp-project-rail-name">AI 推进中</span>
+              <svg className="pp-project-rail-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.6" />
+                <path d="M6.8 5.6 10.6 8 6.8 10.4V5.6Z" />
+              </svg>
+              <span className="pp-project-rail-name">推进中</span>
               {railCounts.inProgress > 0 && (
                 <span className="pp-project-rail-count">{railCounts.inProgress}</span>
               )}
@@ -1413,7 +1425,7 @@ export function TasksView({
                 <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
                 <path d="M12.8 3.2v3h-3" />
               </svg>
-              <span className="pp-project-rail-name">流程与自动</span>
+              <span className="pp-project-rail-name">自动化</span>
               {automationCount > 0 && (
                 <span className="pp-project-rail-count" data-muted="true">{automationCount}</span>
               )}
@@ -1429,7 +1441,7 @@ export function TasksView({
                 <circle cx="8" cy="8" r="5.6" />
                 <path d="m5.5 8.2 1.7 1.7 3.4-3.6" />
               </svg>
-              <span className="pp-project-rail-name">已结案</span>
+              <span className="pp-project-rail-name">已完成</span>
               {railCounts.closed > 0 && (
                 <span className="pp-project-rail-count" data-muted="true">{railCounts.closed}</span>
               )}
@@ -1459,7 +1471,7 @@ export function TasksView({
                 <rect x="2.2" y="2.5" width="11.6" height="11" rx="2.4" />
                 <path d="M5.4 8.2 7.2 10l3.5-3.8" />
               </svg>
-              <span className="pp-project-rail-name">全部未结案</span>
+              <span className="pp-project-rail-name">全部任务</span>
               {railCounts.allOpen > 0 && (
                 <span className="pp-project-rail-count" data-muted="true">{railCounts.allOpen}</span>
               )}
@@ -1621,7 +1633,7 @@ export function TasksView({
           )}
         </DeskListSidebar>
 
-      <section className="pp-stage" aria-label="任务工作盘">
+      <section className="pp-stage" aria-label="任务列表">
         {showProjectContextStrip && selectedProject && (
           <div className="pp-project-context-bar">
             <div className="pp-project-context-main">
@@ -1665,21 +1677,33 @@ export function TasksView({
           <div className="pp-wb-subnav-summary">
             {currentView === "my_turn" ? (
               <span>
-                {myTurnPartition.unseen.length + scopedExternalPending.length} 项新动态
-                {myTurnPartition.viewedPending.length > 0 ? ` · ${myTurnPartition.viewedPending.length} 项已看未决` : ""}
-                {railCounts.inProgress > 0 ? ` · ${railCounts.inProgress} 件后台推进中` : ""}
+                {(() => {
+                  const parts: string[] = [];
+                  const unseenTotal = myTurnPartition.unseen.length + scopedExternalPending.length;
+                  if (unseenTotal > 0) parts.push(`${unseenTotal} 项新动态`);
+                  if (myTurnPartition.viewedPending.length > 0) parts.push(`${myTurnPartition.viewedPending.length} 项已看未处理`);
+                  if (railCounts.inProgress > 0) parts.push(`${railCounts.inProgress} 项后台推进中`);
+                  return parts.join(" · ") || "当前没有待处理事项";
+                })()}
               </span>
             ) : currentView === "in_progress" ? (
-              <span>{inProgressMatters.length} 件任务正由伙伴在后台推进</span>
+              <span>{inProgressMatters.length > 0 ? `${inProgressMatters.length} 项任务正在后台推进` : "暂无推进中的任务"}</span>
             ) : currentView === "waiting" ? (
-              <span>{waitingMatters.length} 件已搁置，条件满足或到点后自动浮回</span>
+              <span>{waitingMatters.length > 0 ? `${waitingMatters.length} 项等待中，条件满足或到点后自动提醒` : "暂无等待中的任务"}</span>
             ) : currentView === "closed" ? (
-              <span>{closedMatters.length} 件已结案归档，可随时重新打开</span>
+              <span>{closedMatters.length > 0 ? `${closedMatters.length} 项已完成` : "暂无已完成的任务"}</span>
             ) : currentView === "automations" ? (
               <span>常用流程、定时计划与文件夹监听</span>
             ) : (
               <span>
-                {myTurnPartition.allMyTurn.length} 件球在我手里 · {inProgressMatters.length} 件推进中 · {waitingMatters.length} 件等待中
+                {(() => {
+                  const parts: string[] = [];
+                  if (myTurnPartition.allMyTurn.length > 0) parts.push(`${myTurnPartition.allMyTurn.length} 项待处理`);
+                  if (inProgressMatters.length > 0) parts.push(`${inProgressMatters.length} 项推进中`);
+                  if (waitingMatters.length > 0) parts.push(`${waitingMatters.length} 项等待中`);
+                  if (parts.length === 0 && closedMatters.length > 0) parts.push(`${closedMatters.length} 项已完成`);
+                  return parts.join(" · ") || "暂无任务";
+                })()}
               </span>
             )}
           </div>
@@ -2276,7 +2300,7 @@ export function TasksView({
               myTurnPartition.allMyTurn.length === 0 && filteredApprovals.length === 0 && pendingPlanItems.length === 0 ? (
                 <div className="pp-wb-empty-state">
                   <div className="pp-wb-empty-title">
-                    {normalizedQuery ? `没有找到包含「${searchQuery.trim()}」的待处理任务` : "球都清空了"}
+                    {normalizedQuery ? `没有找到包含「${searchQuery.trim()}」的待处理任务` : "目前没有待处理任务"}
                   </div>
                   <p className="pp-wb-empty-desc">
                     {normalizedQuery
@@ -2310,9 +2334,9 @@ export function TasksView({
                         <span className="pp-dot" data-state="warn" aria-hidden="true" />
                         <h3 className="pp-wb-section-title">新动态</h3>
                         <span className="pp-wb-section-count">{myTurnPartition.unseen.length}</span>
-                        <span className="pp-wb-section-hint">刚交付、待确认或刚被唤醒</span>
+                        <span className="pp-wb-section-hint">刚回复、待确认或刚被唤醒</span>
                       </div>
-                      <div className="pp-task-list-body">
+                      <div className="pp-wb-list">
                         {myTurnPartition.unseen.map((matter) =>
                           renderWorkbenchMatterRow(matter, { queueIds: myTurnQueueIds, showQuickActions: true }),
                         )}
@@ -2324,11 +2348,11 @@ export function TasksView({
                     <div className="pp-wb-section">
                       <div className="pp-wb-section-head">
                         <span className="pp-dot" data-state="ready" aria-hidden="true" />
-                        <h3 className="pp-wb-section-title">已看未决</h3>
+                        <h3 className="pp-wb-section-title">已看未处理</h3>
                         <span className="pp-wb-section-count">{myTurnPartition.viewedPending.length}</span>
-                        <span className="pp-wb-section-hint">看过但尚未结案或派发下一步，不会自动消失</span>
+                        <span className="pp-wb-section-hint">看过但尚未标记完成或派发下一步</span>
                       </div>
-                      <div className="pp-task-list-body">
+                      <div className="pp-wb-list">
                         {myTurnPartition.viewedPending.map((matter) =>
                           renderWorkbenchMatterRow(matter, { queueIds: myTurnQueueIds, showQuickActions: true }),
                         )}
@@ -2349,7 +2373,7 @@ export function TasksView({
                 </div>
               ) : (
                 <div className="pp-wb-section">
-                  <div className="pp-task-list-body">
+                  <div className="pp-wb-list">
                     {inProgressMatters.map((matter) => renderWorkbenchMatterRow(matter))}
                   </div>
                 </div>
@@ -2362,11 +2386,11 @@ export function TasksView({
                       <span>没有找到包含「{searchQuery.trim()}」的等待中任务。</span>
                       <button type="button" className="pp-text-link pp-empty-note-action" onClick={() => setSearchQuery("")}>清空搜索</button>
                     </>
-                  ) : "暂无搁置或等待中的任务。在任意任务上点「搁置」可设前置任务依赖或定时提醒。"}
+                  ) : "暂无等待中的任务。在任意任务上点「搁置」可设前置任务依赖或定时提醒。"}
                 </div>
               ) : (
                 <div className="pp-wb-section">
-                  <div className="pp-task-list-body">
+                  <div className="pp-wb-list">
                     {waitingMatters.map((matter) =>
                       renderWorkbenchMatterRow(matter, { showQuickActions: true }),
                     )}
@@ -2376,19 +2400,19 @@ export function TasksView({
             ) : currentView === "closed" ? (
               closedMatters.length === 0 ? (
                 <div className="pp-empty-note" style={{ marginTop: 32 }}>
-                  {normalizedQuery ? "没有找到匹配的已结案任务。" : "暂无已结案任务。确认完成后点击「结案」会归档到这里。"}
+                  {normalizedQuery ? "没有找到匹配的已完成任务。" : "暂无已完成任务。确认完成后点击「标记完成」会归档到这里。"}
                 </div>
               ) : (
                 <div className="pp-wb-section">
-                  <div className="pp-task-list-body">
+                  <div className="pp-wb-list">
                     {closedMatters.map((matter) =>
-                      renderWorkbenchMatterRow(matter, { showQuickActions: true }),
+                      renderWorkbenchMatterRow(matter, { hideClosedPill: true }),
                     )}
                   </div>
                 </div>
               )
             ) : (
-              /* Project / All Unclosed Board — Sectioned by Ball Ownership */
+              /* Project / All Tasks Board — Grouped by Status */
               myTurnPartition.allMyTurn.length === 0 && inProgressMatters.length === 0 && waitingMatters.length === 0 && closedMatters.length === 0 ? (
                 <div className="pp-empty-note" style={{ marginTop: 32 }}>
                   {normalizedQuery ? (
@@ -2419,10 +2443,10 @@ export function TasksView({
                     <div className="pp-wb-section">
                       <div className="pp-wb-section-head">
                         <span className="pp-dot" data-state="warn" aria-hidden="true" />
-                        <h3 className="pp-wb-section-title">球在我手里</h3>
+                        <h3 className="pp-wb-section-title">待我处理</h3>
                         <span className="pp-wb-section-count">{myTurnPartition.allMyTurn.length}</span>
                       </div>
-                      <div className="pp-task-list-body">
+                      <div className="pp-wb-list">
                         {myTurnPartition.allMyTurn.map((matter) =>
                           renderWorkbenchMatterRow(matter, { queueIds: myTurnQueueIds, showQuickActions: true }),
                         )}
@@ -2434,10 +2458,10 @@ export function TasksView({
                     <div className="pp-wb-section">
                       <div className="pp-wb-section-head">
                         <span className="pp-dot" data-state="busy" aria-hidden="true" />
-                        <h3 className="pp-wb-section-title">AI 推进中</h3>
+                        <h3 className="pp-wb-section-title">推进中</h3>
                         <span className="pp-wb-section-count">{inProgressMatters.length}</span>
                       </div>
-                      <div className="pp-task-list-body">
+                      <div className="pp-wb-list">
                         {inProgressMatters.map((matter) => renderWorkbenchMatterRow(matter))}
                       </div>
                     </div>
@@ -2450,7 +2474,7 @@ export function TasksView({
                         <h3 className="pp-wb-section-title">等待中</h3>
                         <span className="pp-wb-section-count">{waitingMatters.length}</span>
                       </div>
-                      <div className="pp-task-list-body">
+                      <div className="pp-wb-list">
                         {waitingMatters.map((matter) =>
                           renderWorkbenchMatterRow(matter, { showQuickActions: true }),
                         )}
@@ -2458,27 +2482,55 @@ export function TasksView({
                     </div>
                   )}
 
-                  {closedMatters.length > 0 && (
-                    <div className="pp-wb-section">
-                      <button
-                        type="button"
-                        className="pp-wb-closed-toggle"
-                        aria-expanded={showClosedInProject}
-                        onClick={() => setShowClosedInProject((v) => !v)}
-                      >
-                        <span>{showClosedInProject ? "▾" : "▸"}</span>
-                        <span>已结案归档</span>
-                        <span className="pp-wb-section-count">{closedMatters.length}</span>
-                      </button>
-                      {showClosedInProject && (
-                        <div className="pp-task-list-body">
-                          {closedMatters.map((matter) =>
-                            renderWorkbenchMatterRow(matter, { showQuickActions: true }),
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {closedMatters.length > 0 && (() => {
+                    const hasOpenInView = myTurnPartition.allMyTurn.length > 0
+                      || inProgressMatters.length > 0
+                      || waitingMatters.length > 0;
+                    const closedExpanded = !hasOpenInView || showClosedInProject;
+                    return (
+                      <div className="pp-wb-section">
+                        {hasOpenInView ? (
+                          <button
+                            type="button"
+                            className="pp-wb-closed-toggle"
+                            aria-expanded={closedExpanded}
+                            onClick={() => setShowClosedInProject((v) => !v)}
+                          >
+                            <svg
+                              className="pp-wb-closed-chevron"
+                              data-expanded={closedExpanded || undefined}
+                              width="12"
+                              height="12"
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                            </svg>
+                            <span>已完成</span>
+                            <span className="pp-wb-section-count">{closedMatters.length}</span>
+                          </button>
+                        ) : (
+                          <div className="pp-wb-section-head">
+                            <span className="pp-dot" data-state="ready" aria-hidden="true" />
+                            <h3 className="pp-wb-section-title">已完成</h3>
+                            <span className="pp-wb-section-count">{closedMatters.length}</span>
+                          </div>
+                        )}
+                        {closedExpanded && (
+                          <div className="pp-wb-list">
+                            {closedMatters.map((matter) =>
+                              renderWorkbenchMatterRow(matter, { hideClosedPill: true }),
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </>
               )
             )}
