@@ -30,6 +30,76 @@ pub(crate) const SCREENSHOT_WINDOW_LABEL: &str = "screenshot";
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeepLinkCommand {
+    action: String,
+    raw_url: String,
+    params: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct PendingDeepLink(Mutex<Option<DeepLinkCommand>>);
+
+fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
+    let trimmed = raw.trim();
+    let parsed = tauri::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "keyline" {
+        return None;
+    }
+    let host = parsed.host_str().unwrap_or_default().trim().to_lowercase();
+    let path_segment = parsed
+        .path()
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let action = if !host.is_empty() {
+        host
+    } else if !path_segment.is_empty() {
+        path_segment
+    } else {
+        "open".to_string()
+    };
+    if !matches!(action.as_str(), "task" | "run" | "open") {
+        return None;
+    }
+    let mut params = std::collections::BTreeMap::new();
+    for (k, v) in parsed.query_pairs() {
+        let key = k.trim();
+        if !key.is_empty() {
+            params.insert(key.to_string(), v.into_owned());
+        }
+    }
+    Some(DeepLinkCommand {
+        action,
+        raw_url: trimmed.to_string(),
+        params,
+    })
+}
+
+fn dispatch_deep_link(app: &AppHandle, raw: &str) {
+    let Some(cmd) = parse_deep_link_url(raw) else {
+        return;
+    };
+    if let Ok(mut pending) = app.state::<PendingDeepLink>().0.lock() {
+        *pending = Some(cmd.clone());
+    }
+    let handle = app.clone();
+    let payload = cmd;
+    let _ = app.run_on_main_thread(move || {
+        let _ = show_agent_workspace_window(&handle, None);
+        let _ = handle.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "keyline-deep-link", payload);
+    });
+}
+
+#[tauri::command]
+fn take_pending_deep_link(app: AppHandle) -> Option<DeepLinkCommand> {
+    app.state::<PendingDeepLink>().0.lock().ok()?.take()
+}
+
 #[derive(Default)]
 struct PendingScreenshot(Mutex<Option<CapturedScreenshot>>);
 
@@ -2799,6 +2869,7 @@ pub fn run() {
         .manage(ContextPanel::default())
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
+        .manage(PendingDeepLink::default())
         .manage(DesktopPetAnchor::default())
         .manage(NotificationDedup::default())
         .manage(TrayLiveMenu::default())
@@ -2877,6 +2948,7 @@ pub fn run() {
             show_settings,
             agent_workspace_open,
             agent_workspace_take_target,
+            take_pending_deep_link,
             agent_workspace_set_always_on_top,
             desktop_pet_settings,
             desktop_pet_save_settings,
@@ -3328,6 +3400,22 @@ pub fn run() {
                         }
                     });
                 }
+                for arg in std::env::args().skip(1) {
+                    if arg.starts_with("keyline://") {
+                        dispatch_deep_link(app, &arg);
+                        break;
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                for url in urls {
+                    let raw = url.as_str();
+                    if raw.starts_with("keyline://") {
+                        dispatch_deep_link(app, raw);
+                        break;
+                    }
+                }
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => {
@@ -3347,9 +3435,31 @@ mod tests {
     use super::{
         clamp_desktop_pet_size, compute_pet_idle_resize_position, compute_pet_window_geometry,
         desktop_pet_compact_size, format_tray_visuals, infer_pet_notification_meta,
-        resolve_notification_route, should_show_workspace_on_launch, DesktopPetSettings,
-        NotificationRoute, DESKTOP_PET_DEFAULT_SIZE, DESKTOP_PET_MAX_SIZE, DESKTOP_PET_MIN_SIZE,
+        parse_deep_link_url, resolve_notification_route, should_show_workspace_on_launch,
+        DesktopPetSettings, NotificationRoute, DESKTOP_PET_DEFAULT_SIZE, DESKTOP_PET_MAX_SIZE,
+        DESKTOP_PET_MIN_SIZE,
     };
+
+    #[test]
+    fn parses_keyline_deep_link_urls() {
+        let task = parse_deep_link_url("keyline://task?text=%E6%95%B4%E7%90%86%E5%91%A8%E6%8A%A5&project=proj-1").unwrap();
+        assert_eq!(task.action, "task");
+        assert_eq!(task.params.get("text").map(String::as_str), Some("整理周报"));
+        assert_eq!(task.params.get("project").map(String::as_str), Some("proj-1"));
+
+        let run = parse_deep_link_url("keyline://run?playbook=daily-check&env=prod").unwrap();
+        assert_eq!(run.action, "run");
+        assert_eq!(run.params.get("playbook").map(String::as_str), Some("daily-check"));
+        assert_eq!(run.params.get("env").map(String::as_str), Some("prod"));
+
+        let open = parse_deep_link_url("keyline://open?section=settings&settingsPage=usage").unwrap();
+        assert_eq!(open.action, "open");
+        assert_eq!(open.params.get("section").map(String::as_str), Some("settings"));
+        assert_eq!(open.params.get("settingsPage").map(String::as_str), Some("usage"));
+
+        assert!(parse_deep_link_url("https://example.com/task").is_none());
+        assert!(parse_deep_link_url("keyline://unknown?x=1").is_none());
+    }
 
     #[test]
     fn opens_command_center_by_default_and_respects_background_flags() {

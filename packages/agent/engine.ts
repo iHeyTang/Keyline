@@ -121,6 +121,11 @@ import {
   evaluateTwoStageGate,
   normalizeToolGateMode,
 } from "./automation-pipeline.ts";
+import {
+  exportWorkspaceBackup,
+  inspectWorkspaceBackup,
+  restoreWorkspaceBackup,
+} from "./workspace-backup.ts";
 import { applyPlaybookVariables } from "./composer-commands.ts";
 import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
@@ -2948,6 +2953,56 @@ export class AgentEngine {
       }
       case "automation_webhook_trigger":
         return this.handleAutomationWebhookTrigger(args);
+      case "usage_analytics_summary": {
+        const days = typeof args.days === "number" && Number.isFinite(args.days) ? args.days : 30;
+        const analytics = this.store.workspace.getUsageAnalytics(days);
+        const allOrgs = this.store.workspace.listOrganizations();
+        const agentsById = new Map<string, AgentProfile>();
+        const projectsById = new Map<string, TaskProject>();
+        for (const o of allOrgs) {
+          for (const a of this.store.workspace.listAgents(true, o.id)) agentsById.set(a.id, a);
+          for (const p of this.store.workspace.listProjects(true, o.id)) projectsById.set(p.id, p);
+        }
+        for (const a of this.store.workspace.listAgents(true)) agentsById.set(a.id, a);
+        for (const p of this.store.workspace.listProjects(true)) projectsById.set(p.id, p);
+        const providersById = new Map(this.store.workspace.listProviders().map((p) => [p.id, p]));
+        return {
+          ...analytics,
+          byProvider: analytics.byProvider.map((row) => ({
+            ...row,
+            name: providersById.get(row.providerId)?.name ?? row.providerId,
+          })),
+          byAgent: analytics.byAgent.map((row) => ({
+            ...row,
+            name: agentsById.get(row.agentId)?.name ?? row.agentId,
+          })),
+          byProject: analytics.byProject.map((row) => ({
+            ...row,
+            name: row.projectId === "__unassigned__"
+              ? "未归类项目"
+              : (projectsById.get(row.projectId)?.name ?? row.projectId),
+          })),
+        };
+      }
+      case "workspace_backup_export": {
+        const exported = exportWorkspaceBackup(this.store);
+        return {
+          filename: exported.filename,
+          json: exported.json,
+          summary: exported.summary,
+        };
+      }
+      case "workspace_backup_inspect": {
+        const rawJson = validation(args.json, "备份数据", 8_000_000);
+        return inspectWorkspaceBackup(rawJson);
+      }
+      case "workspace_backup_restore": {
+        const rawJson = validation(args.json, "备份数据", 8_000_000);
+        const result = restoreWorkspaceBackup(this.store, rawJson);
+        this.folderWatchers.sync();
+        this.publish(this.snapshot());
+        return result;
+      }
       case "browser_status":
         return this.browser.getStatus();
       case "browser_tab_create": {

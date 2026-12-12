@@ -47,6 +47,12 @@ const BrowserSettings = lazy(() =>
 const DesktopPetSettings = lazy(() =>
   import("../settings/DesktopPetSettings").then(({ DesktopPetSettings }) => ({ default: DesktopPetSettings })),
 );
+const UsageAnalyticsPreferences = lazy(() =>
+  import("../settings/UsageBackupSettings").then(({ UsageAnalyticsPreferences }) => ({ default: UsageAnalyticsPreferences })),
+);
+const BackupAndDeeplinkPreferences = lazy(() =>
+  import("../settings/UsageBackupSettings").then(({ BackupAndDeeplinkPreferences }) => ({ default: BackupAndDeeplinkPreferences })),
+);
 
 export type SettingsPageId =
   | "runtimes"
@@ -56,7 +62,9 @@ export type SettingsPageId =
   | "context"
   | "notifications"
   | "desktop-pet"
-  | "permissions";
+  | "permissions"
+  | "usage"
+  | "backup";
 
 export interface CapabilityItem {
   id: string;
@@ -2187,6 +2195,13 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
       { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
     ],
   },
+  {
+    title: "数据与生态",
+    items: [
+      { id: "usage", label: "用量与成本", summary: "按引擎、伙伴、项目与日期查看 Token 消耗、预估费用及 0-Token 小工具省流统计。" },
+      { id: "backup", label: "备份与外部调用", summary: "一键导出脱敏配置备份、跨机合并恢复，以及 keyline:// 深度链接与终端 CLI。" },
+    ],
+  },
 ];
 
 const ALL_SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_GROUPS.flatMap((group) => group.items);
@@ -2250,6 +2265,19 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Z" />
           <path d="m5.8 8.1 1.5 1.5 3-3.1" />
+        </svg>
+      );
+    case "usage":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 13V8.5M8 13V3.5M13 13V6.5" />
+        </svg>
+      );
+    case "backup":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4.5 11.5h7.2a2.6 2.6 0 0 0 .3-5.18A4 4 0 0 0 4.3 5.8 2.4 2.4 0 0 0 4.5 11.5Z" />
+          <path d="M8 7v6M6.2 9.2 8 7l1.8 2.2" />
         </svg>
       );
   }
@@ -2348,6 +2376,16 @@ export function SettingsView({
                     <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications")} />
                   </Suspense>
                 </section>
+              )}
+              {activePage === "usage" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取用量统计…</p>}>
+                  <UsageAnalyticsPreferences />
+                </Suspense>
+              )}
+              {activePage === "backup" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取备份与调用配置…</p>}>
+                  <BackupAndDeeplinkPreferences />
+                </Suspense>
               )}
             </div>
           </div>

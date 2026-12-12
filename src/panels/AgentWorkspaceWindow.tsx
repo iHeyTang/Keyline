@@ -1317,6 +1317,97 @@ export function AgentWorkspaceWindow({
 
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
+    let mounted = true;
+    type DeepLinkCmd = { action: "task" | "run" | "open"; rawUrl: string; params: Record<string, string> };
+    const handleDeepLink = async (cmd: DeepLinkCmd) => {
+      if (!mounted || !cmd) return;
+      const p = cmd.params ?? {};
+      if (cmd.action === "open") {
+        if (p.taskId) {
+          setSelectedTaskId(p.taskId);
+          setXrayMatterId(p.taskId);
+          setSection("tasks");
+          return;
+        }
+        if (p.settingsPage) {
+          setSettingsPage(p.settingsPage as SettingsPageId);
+          setSection("settings");
+          return;
+        }
+        if (p.section) {
+          setSection(normalizeSection(p.section));
+        }
+        return;
+      }
+      if (cmd.action === "task") {
+        const text = (p.text || "").trim();
+        if (!text) return;
+        try {
+          const created = await workspaceRpc<MatterSummary>("matter_create", {
+            ...(activeOrgId ? { orgId: activeOrgId } : {}),
+            ...(p.project ? { projectId: p.project } : {}),
+            ...(p.agent ? { ownerAgentId: p.agent } : {}),
+            requestId: crypto.randomUUID(),
+            title: (p.title || text.split(/\r?\n/)[0] || "外部派发任务").slice(0, 80),
+            text,
+          });
+          await loadBundle();
+          if (created?.task?.id) {
+            setSelectedTaskId(created.task.id);
+            setXrayMatterId(created.task.id);
+          }
+          setSection("tasks");
+        } catch (failure) {
+          setError(errorText(failure));
+        }
+        return;
+      }
+      if (cmd.action === "run") {
+        const extraParams: Record<string, string> = {};
+        for (const [k, v] of Object.entries(p)) {
+          if (k.startsWith("param_")) extraParams[k.slice(6)] = v;
+        }
+        try {
+          const res = await workspaceRpc<{ status: string; taskId?: string }>("automation_webhook_trigger", {
+            ...(activeOrgId ? { orgId: activeOrgId } : {}),
+            ...(p.project ? { projectId: p.project } : {}),
+            ...(p.playbook ? { playbookSlug: p.playbook } : {}),
+            ...(p.tool ? { toolSlug: p.tool } : {}),
+            ...(p.text ? { text: p.text } : {}),
+            params: extraParams,
+          });
+          await loadBundle();
+          if (res?.taskId) {
+            setSelectedTaskId(res.taskId);
+            setXrayMatterId(res.taskId);
+            setSection("tasks");
+          } else if (p.tool) {
+            setSection("tools");
+          }
+        } catch (failure) {
+          setError(errorText(failure));
+        }
+      }
+    };
+
+    void invoke<DeepLinkCmd | null>("take_pending_deep_link")
+      .then((pending) => {
+        if (mounted && pending) void handleDeepLink(pending);
+      })
+      .catch(() => {});
+
+    const sub = listen<DeepLinkCmd>("keyline-deep-link", (event) => {
+      if (mounted && event.payload) void handleDeepLink(event.payload);
+    });
+    void sub.catch(() => {});
+    return () => {
+      mounted = false;
+      void sub.then((fn) => fn()).catch(() => {});
+    };
+  }, [activeOrgId, loadBundle]);
+
+  // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
+  useEffect(() => {
     if (!pendingTarget || !bundle) return;
     const target = pendingTarget;
     setPendingTarget(null);
