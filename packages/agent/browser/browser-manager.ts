@@ -16,8 +16,10 @@ import {
   normalizeUserAddressInput,
   type BrowserClickResult,
   type BrowserClickTarget,
+  type BrowserDiagnosticsResult,
   type BrowserNativeEvent,
   type BrowserNavigateAction,
+  type BrowserPageContextResult,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
   type BrowserScreenshotResult,
@@ -691,6 +693,70 @@ export class ControlledBrowserManager {
     return { ...snap, tabId: tab.tabId };
   }
 
+  async getDiagnostics(params?: {
+    tabId?: string;
+    includeWarnings?: boolean;
+    limit?: number;
+    context?: BrowserActionContext;
+  }): Promise<BrowserDiagnosticsResult & { tabId: string }> {
+    const actor = params?.context?.actor ?? "agent";
+    const tab = this.resolveTargetTab(params?.tabId, params?.context);
+    if (actor === "agent") {
+      await this.waitIfHumanControlling(tab, actor);
+      this.markAgentOperating(tab, params?.context);
+    }
+    const diag = this.driver.readDiagnostics
+      ? await this.driver.readDiagnostics(tab.tabId, {
+        includeWarnings: params?.includeWarnings,
+        limit: params?.limit,
+      })
+      : { url: tab.url, title: tab.title, hookInstalled: false, entries: [], errorCount: 0, warnCount: 0 };
+    return {
+      ...diag,
+      url: diag.url || tab.url,
+      title: diag.title || tab.title,
+      tabId: tab.tabId,
+    };
+  }
+
+  async extractTabContext(params?: {
+    tabId?: string;
+    maxTextChars?: number;
+    context?: BrowserActionContext;
+  }): Promise<BrowserPageContextResult & { tabId: string; markdownSnippet: string }> {
+    const tab = this.resolveTargetTab(params?.tabId, params?.context ?? { actor: "human" });
+    let extracted: BrowserPageContextResult;
+    if (this.driver.extractPageContext) {
+      extracted = await this.driver.extractPageContext(tab.tabId, { maxTextChars: params?.maxTextChars });
+    } else {
+      const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: params?.maxTextChars ?? 3_200 });
+      extracted = {
+        url: snap.url || tab.url,
+        title: snap.title || tab.title,
+        selection: "",
+        headings: [],
+        mainText: snap.textExcerpt,
+        errorCount: 0,
+      };
+    }
+    const url = extracted.url || tab.url;
+    const title = extracted.title || tab.title || url;
+    const snippetLines: string[] = [`[网页引用：${title}](${url})`];
+    if (extracted.selection.trim()) {
+      snippetLines.push(`选中内容：\n> ${extracted.selection.trim().replace(/\n+/g, "\n> ")}`);
+    } else if (extracted.mainText.trim()) {
+      const excerpt = extracted.mainText.trim().slice(0, 1_400);
+      snippetLines.push(`页面正文摘录：\n${excerpt}${extracted.mainText.trim().length > 1_400 ? "…" : ""}`);
+    }
+    return {
+      ...extracted,
+      url,
+      title,
+      tabId: tab.tabId,
+      markdownSnippet: snippetLines.join("\n"),
+    };
+  }
+
   async click(params: BrowserClickTarget & {
     tabId?: string;
     context?: BrowserActionContext;
@@ -1160,6 +1226,9 @@ export class ControlledBrowserManager {
       if (changed) {
         tab.updatedAt = Date.now();
         this.emitState();
+      }
+      if (event.isLoading === false && /^https?:\/\//i.test(tab.url)) {
+        void this.driver.installDiagnosticsHook?.(tab.tabId).catch(() => {});
       }
       return;
     }

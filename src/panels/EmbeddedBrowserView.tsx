@@ -1207,27 +1207,76 @@ export function EmbeddedBrowserView({
             }}
           />
           {activeTabHasLivePage && activeTab && (
-            <button
-              type="button"
-              className="eb-omnibox-star"
-              data-bookmarked={activeTabBookmarked ? "true" : undefined}
-              title={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
-              aria-label={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab));
-              }}
-            >
-              {activeTabBookmarked ? (
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M8 2.1 9.85 5.85l4.15.6-3 2.93.71 4.13L8 11.56l-3.71 1.95.71-4.13-3-2.93 4.15-.6L8 2.1Z" />
+            <>
+              <button
+                type="button"
+                className="eb-omnibox-star"
+                title="引用当前网页或选中内容到输入框"
+                aria-label="引用当前网页到对话"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  void invoke<{ markdownSnippet?: string; title?: string; url?: string }>("agent_workspace_rpc", {
+                    method: "browser_extract_context",
+                    args: { tabId: activeTab.tabId },
+                  }).then((ctx) => {
+                    if (ctx?.markdownSnippet) {
+                      window.dispatchEvent(new CustomEvent("keyline:quote-browser-context", {
+                        detail: { snippet: ctx.markdownSnippet, title: ctx.title, url: ctx.url },
+                      }));
+                    }
+                  }).catch(() => {});
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M13 3H3v8h3v2.5L9.5 11H13V3Z" />
                 </svg>
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round">
-                  <path d="M8 2.4 9.75 5.95l3.9.57-2.82 2.75.67 3.88L8 11.32l-3.5 1.83.67-3.88-2.82-2.75 3.9-.57L8 2.4Z" />
+              </button>
+              <button
+                type="button"
+                className="eb-omnibox-star"
+                title="定时监控此页面变化（仅在内容变化时通知）"
+                aria-label="监控此页变化"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  void invoke("agent_workspace_rpc", {
+                    method: "browser_watch_page",
+                    args: {
+                      url: activeTab.url,
+                      title: displayTabTitle(activeTab),
+                      cadence: "daily",
+                      ...(scope?.channelId ? { channelId: scope.channelId } : {}),
+                      ...(scope?.agentId ? { agentId: scope.agentId } : {}),
+                    },
+                  }).catch(() => {});
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M1.6 8s2.4-4.2 6.4-4.2S14.4 8 14.4 8s-2.4 4.2-6.4 4.2S1.6 8 1.6 8Z" />
+                  <circle cx="8" cy="8" r="1.9" />
                 </svg>
-              )}
-            </button>
+              </button>
+              <button
+                type="button"
+                className="eb-omnibox-star"
+                data-bookmarked={activeTabBookmarked ? "true" : undefined}
+                title={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
+                aria-label={activeTabBookmarked ? "取消收藏此页" : "收藏此页到书签"}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab));
+                }}
+              >
+                {activeTabBookmarked ? (
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                    <path d="M8 2.1 9.85 5.85l4.15.6-3 2.93.71 4.13L8 11.56l-3.71 1.95.71-4.13-3-2.93 4.15-.6L8 2.1Z" />
+                  </svg>
+                ) : (
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round">
+                    <path d="M8 2.4 9.75 5.95l3.9.57-2.82 2.75.67 3.88L8 11.32l-3.5 1.83.67-3.88-2.82-2.75 3.9-.57L8 2.4Z" />
+                  </svg>
+                )}
+              </button>
+            </>
           )}
         </form>
 

@@ -382,3 +382,144 @@ export function buildHistoryNavScript(action: "back" | "forward" | "reload"): st
   }
   return `(() => { window.location.reload(); return JSON.stringify({ ok: true }); })()`;
 }
+
+/**
+ * Idempotent diagnostics hook that captures console.error, console.warn, window.onerror,
+ * unhandledrejection, and failed fetch/XHR requests into a bounded ring buffer on window.
+ */
+export function buildDiagnosticsHookScript(): string {
+  return `(() => {
+  try {
+    if (window.__keylineDiag && window.__keylineDiag.installed) {
+      return JSON.stringify({ ok: true, installed: true });
+    }
+    const MAX = 60;
+    const entries = [];
+    const push = (entry) => {
+      try {
+        entries.push(entry);
+        if (entries.length > MAX) entries.splice(0, entries.length - MAX);
+      } catch (_) {}
+    };
+    const fmtArgs = (args) => {
+      return Array.from(args).map((a) => {
+        if (typeof a === "string") return a;
+        if (a instanceof Error) return a.stack || a.message || String(a);
+        try { return JSON.stringify(a); } catch (_) { return String(a); }
+      }).join(" ").slice(0, 600);
+    };
+    const origError = console.error;
+    console.error = function(...args) {
+      push({ kind: "console_error", message: fmtArgs(args), at: Date.now() });
+      return origError.apply(this, args);
+    };
+    const origWarn = console.warn;
+    console.warn = function(...args) {
+      push({ kind: "console_warn", message: fmtArgs(args), at: Date.now() });
+      return origWarn.apply(this, args);
+    };
+    window.addEventListener("error", (ev) => {
+      const msg = ev && ev.message ? ev.message : "Uncaught page error";
+      const src = ev && ev.filename ? " (" + ev.filename + ":" + (ev.lineno || 0) + ")" : "";
+      push({ kind: "page_error", message: (msg + src).slice(0, 600), at: Date.now() });
+    });
+    window.addEventListener("unhandledrejection", (ev) => {
+      const r = ev && ev.reason;
+      const msg = r instanceof Error ? (r.stack || r.message) : String(r || "Unhandled rejection");
+      push({ kind: "page_error", message: ("UnhandledPromiseRejection: " + msg).slice(0, 600), at: Date.now() });
+    });
+    if (typeof window.fetch === "function") {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = function(input, init) {
+        const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+        const method = (init && init.method) || (input && input.method) || "GET";
+        return origFetch(input, init).then((res) => {
+          if (res && !res.ok && res.status >= 400) {
+            push({ kind: "network_error", method: String(method).toUpperCase(), url: String(url).slice(0, 300), status: res.status, message: String(method).toUpperCase() + " " + url + " -> HTTP " + res.status, at: Date.now() });
+          }
+          return res;
+        }).catch((err) => {
+          push({ kind: "network_error", method: String(method).toUpperCase(), url: String(url).slice(0, 300), message: String(method).toUpperCase() + " " + url + " -> " + (err && err.message ? err.message : String(err)), at: Date.now() });
+          throw err;
+        });
+      };
+    }
+    if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__klMethod = String(method || "GET").toUpperCase();
+        this.__klUrl = String(url || "").slice(0, 300);
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        this.addEventListener("loadend", () => {
+          if (this.status === 0 || this.status >= 400) {
+            push({ kind: "network_error", method: this.__klMethod || "GET", url: this.__klUrl || "", status: this.status, message: (this.__klMethod || "GET") + " " + (this.__klUrl || "") + " -> HTTP " + this.status, at: Date.now() });
+          }
+        });
+        return origSend.apply(this, arguments);
+      };
+    }
+    window.__keylineDiag = { installed: true, entries };
+    return JSON.stringify({ ok: true, installed: true });
+  } catch (_) {
+    return JSON.stringify({ ok: false, installed: false });
+  }
+})()`;
+}
+
+export function buildReadDiagnosticsScript(opts?: { includeWarnings?: boolean; limit?: number }): string {
+  const includeWarnings = opts?.includeWarnings === true;
+  const limit = Math.max(1, Math.min(60, Math.floor(opts?.limit ?? 30)));
+  return `(() => {
+  try {
+    const diag = window.__keylineDiag;
+    const raw = diag && Array.isArray(diag.entries) ? diag.entries : [];
+    const errorCount = raw.filter((e) => e.kind !== "console_warn").length;
+    const warnCount = raw.filter((e) => e.kind === "console_warn").length;
+    const filtered = ${includeWarnings ? "true" : "false"} ? raw : raw.filter((e) => e.kind !== "console_warn");
+    return JSON.stringify({
+      url: String(window.location ? window.location.href : ""),
+      title: String(document.title || ""),
+      hookInstalled: Boolean(diag && diag.installed),
+      entries: filtered.slice(-${limit}),
+      errorCount,
+      warnCount,
+    });
+  } catch (_) {
+    return JSON.stringify({ url: "", title: "", hookInstalled: false, entries: [], errorCount: 0, warnCount: 0 });
+  }
+})()`;
+}
+
+export function buildExtractPageContextScript(opts?: { maxTextChars?: number }): string {
+  const maxText = Math.max(400, Math.min(12_000, Math.floor(opts?.maxTextChars ?? 3_200)));
+  return `(() => {
+  try {
+    const sel = window.getSelection ? String(window.getSelection() || "").trim().slice(0, 2400) : "";
+    const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+      .map((h) => String(h.textContent || "").replace(/\\s+/g, " ").trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    const root = document.querySelector("main, article, [role='main']") || document.body;
+    const mainText = root
+      ? String(root.innerText || root.textContent || "").replace(/[ \\t]+/g, " ").replace(/\\n{3,}/g, "\\n\\n").trim().slice(0, ${maxText})
+      : "";
+    const diag = window.__keylineDiag;
+    const errorCount = diag && Array.isArray(diag.entries)
+      ? diag.entries.filter((e) => e.kind !== "console_warn").length
+      : 0;
+    return JSON.stringify({
+      url: String(window.location ? window.location.href : ""),
+      title: String(document.title || ""),
+      selection: sel,
+      headings,
+      mainText,
+      errorCount,
+    });
+  } catch (_) {
+    return JSON.stringify({ url: "", title: "", selection: "", headings: [], mainText: "", errorCount: 0 });
+  }
+})()`;
+}

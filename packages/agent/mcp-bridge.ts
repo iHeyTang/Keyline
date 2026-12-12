@@ -229,6 +229,7 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "browser_list_tabs",
   "browser_snapshot",
   "browser_screenshot",
+  "browser_diagnostics",
 ]);
 
 const MCP_OPEN_WORLD_TOOLS = new Set([
@@ -2011,6 +2012,19 @@ export class LocalMcpBridge {
               tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
               saveAsArtifact: { type: "boolean", description: "Save PNG as a Keyline conversation artifact (default true)." },
               name: { type: "string", description: "Optional PNG filename (default 'browser-screenshot.png')." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "browser_diagnostics",
+          description: "Inspect captured console.error / console.warn messages, uncaught page exceptions, and failed fetch/XHR network requests (>=400) from a webpage tab for web debugging.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              tabId: { type: "string", description: "Optional tabId; defaults to your task/agent's active tab." },
+              includeWarnings: { type: "boolean", description: "Include console.warn entries in addition to errors (default false)." },
+              limit: { type: "integer", description: "Max diagnostic entries to return (1-60, default 30)." },
             },
             additionalProperties: false,
           },
@@ -4955,6 +4969,24 @@ export class LocalMcpBridge {
           ...(tabId ? { tabId } : {}),
           action,
           ...(url ? { url } : {}),
+          context: {
+            runId: grant.runId,
+            agentId: grant.agentId,
+            taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId,
+            channelId: grant.channelId,
+            actor: "agent",
+          },
+        });
+      }
+
+      case "browser_diagnostics": {
+        if (!this.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.callbacks.browser.getDiagnostics({
+          ...(tabId ? { tabId } : {}),
+          includeWarnings: args.includeWarnings === true,
+          limit: typeof args.limit === "number" ? args.limit : 30,
           context: {
             runId: grant.runId,
             agentId: grant.agentId,
