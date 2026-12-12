@@ -29,17 +29,15 @@ test("sidebar DEV badge renders frosted capsule with live indicator dot, Tooltip
   );
 });
 
-test("macOS menu bar icons use clean winking Mallow silhouettes (solid Release & wireframe Dev) at 36x36 @2x", () => {
+test("macOS menu bar icons use solid winking Mallow silhouettes for Release and Dev at 36x36 @2x", () => {
   const iconsDir = join(import.meta.dirname, "..", "..", "src-tauri", "icons");
-  const releaseSvg = readFileSync(join(iconsDir, "status-template.svg"), "utf8");
-  assert.match(releaseSvg, /id="mallow-silhouette"/);
-  assert.match(releaseSvg, /fill-rule="evenodd"/);
-
-  const devSvg = readFileSync(join(iconsDir, "status-dev-template.svg"), "utf8");
-  assert.match(devSvg, /id="wireframe-mallow"/);
-  assert.match(devSvg, /id="eye-left"/);
-  assert.match(devSvg, /id="eye-right-wink"/);
-  assert.doesNotMatch(devSvg, /dev-indicator-dot/);
+  for (const name of ["status-template.svg", "status-dev-template.svg"]) {
+    const svg = readFileSync(join(iconsDir, name), "utf8");
+    assert.match(svg, /id="mallow-silhouette"/);
+    assert.match(svg, /fill="#000"/);
+    assert.match(svg, /fill-rule="evenodd"/);
+    assert.doesNotMatch(svg, /dev-indicator-dot|wireframe/);
+  }
 
   for (const name of ["status-template@2x.png", "status-dev-template@2x.png"]) {
     const png = readFileSync(join(iconsDir, name));
