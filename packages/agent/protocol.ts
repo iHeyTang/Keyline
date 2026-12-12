@@ -1610,6 +1610,8 @@ export interface ScheduleRunHistoryItem {
   error?: string;
 }
 
+export type AutomationToolGateMode = "always" | "on_change" | "on_non_empty";
+
 export interface TaskScheduleInput {
   orgId?: string;
   projectId?: string | null;
@@ -1625,6 +1627,7 @@ export interface TaskScheduleInput {
   playbookId?: string;
   toolId?: string;
   toolInputJson?: string;
+  toolGateMode?: AutomationToolGateMode;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
   onlyNotifyOnChange?: boolean;
@@ -1636,6 +1639,7 @@ export interface TaskSchedule extends Omit<TaskScheduleInput, "projectId"> {
   enabled: boolean;
   nextAt?: number;
   lastResultHash?: string;
+  lastToolOutputHash?: string;
   lastSkippedUnchangedAt?: number;
   createdAt: number;
   updatedAt: number;
@@ -1652,6 +1656,7 @@ export interface FolderWatcherInput {
   promptTemplate: string;
   playbookId?: string;
   toolId?: string;
+  toolGateMode?: AutomationToolGateMode;
   targetAgentId?: string;
   channelId?: string;
   notifyConnectorBindingId?: string;

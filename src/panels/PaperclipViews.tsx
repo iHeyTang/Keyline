@@ -1642,6 +1642,9 @@ export function TasksView({
                                   {s.onlyNotifyOnChange && (
                                     <span className="pp-auto-badge">仅变化提醒</span>
                                   )}
+                                  {s.toolId && s.toolGateMode && s.toolGateMode !== "always" && (
+                                    <span className="pp-auto-badge">两段式省流</span>
+                                  )}
                                 </span>
                                 <span className="pp-row-sub">
                                   {describeScheduleRule(s)} · {target ? target.name : "自动指派"}

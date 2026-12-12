@@ -116,6 +116,13 @@ import {
   type PendingTurnSnapshot,
 } from "./workspace-snapshots.ts";
 import {
+  distillTaskToMicroToolDraft,
+  distillTaskToPlaybookDraft,
+  evaluateTwoStageGate,
+  normalizeToolGateMode,
+} from "./automation-pipeline.ts";
+import { applyPlaybookVariables } from "./composer-commands.ts";
+import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
   resolveWorkspaceTargetInfo, searchWorkspaceFiles,
 } from "./workspace-files.ts";
@@ -253,6 +260,7 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
   const onlyNotifyOnChange = args.onlyNotifyOnChange === undefined ? undefined
     : typeof args.onlyNotifyOnChange === "boolean" ? args.onlyNotifyOnChange
     : (() => { throw new Error("定时任务变化提醒选项无效。"); })();
+  const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     ...(args.projectId === null || args.projectId === ""
@@ -268,6 +276,7 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
     ...(toolId ? { toolId } : {}),
     ...(toolInputJson ? { toolInputJson } : {}),
+    ...(toolGateMode ? { toolGateMode } : {}),
     ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
       ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() } : {}),
     ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
@@ -296,6 +305,7 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
     ? boundText(args.globPattern.trim(), 240)
     : undefined;
   const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
+  const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     ...(args.projectId === null || args.projectId === ""
@@ -311,6 +321,7 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
     promptTemplate,
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
     ...(toolId ? { toolId } : {}),
+    ...(toolGateMode ? { toolGateMode } : {}),
     ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
     ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
     ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
@@ -2911,6 +2922,32 @@ export class AgentEngine {
         return this.handleAutomationDraftFromText(args);
       case "automation_apply_draft":
         return this.handleAutomationApplyDraft(args);
+      case "matter_distill_draft": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const target = args.target === "micro_tool" ? "micro_tool" : "playbook";
+        const task = this.store.background.task(taskId);
+        if (target === "micro_tool") {
+          return {
+            target: "micro_tool" as const,
+            draft: distillTaskToMicroToolDraft({
+              title: task.title,
+              text: task.text,
+              bossSummary: task.bossSummary,
+            }),
+          };
+        }
+        return {
+          target: "playbook" as const,
+          draft: distillTaskToPlaybookDraft({
+            title: task.title,
+            text: task.text,
+            bossSummary: task.bossSummary,
+            ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId,
+          }),
+        };
+      }
+      case "automation_webhook_trigger":
+        return this.handleAutomationWebhookTrigger(args);
       case "browser_status":
         return this.browser.getStatus();
       case "browser_tab_create": {
@@ -5698,6 +5735,117 @@ export class AgentEngine {
     return { kind: "watcher" as const, watcher };
   }
 
+  private async handleAutomationWebhookTrigger(args: Record<string, unknown>) {
+    const orgId = typeof args.orgId === "string" && args.orgId.trim()
+      ? args.orgId.trim()
+      : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+    const projectId = typeof args.projectId === "string" && args.projectId.trim()
+      ? args.projectId.trim()
+      : undefined;
+    const rawParams = args.params && typeof args.params === "object" && !Array.isArray(args.params)
+      ? Object.fromEntries(
+          Object.entries(args.params as Record<string, unknown>)
+            .filter(([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+            .map(([k, v]) => [k, String(v)]),
+        )
+      : {};
+    const payloadObj = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+      ? args.payload as Record<string, unknown>
+      : {};
+
+    // 1. Optional 0-Token local micro-tool stage
+    const toolIdArg = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
+    const toolSlugArg = typeof args.toolSlug === "string" && args.toolSlug.trim() ? args.toolSlug.trim().toLowerCase() : undefined;
+    const tool = toolIdArg
+      ? this.store.workspace.listTools().find((t) => t.id === toolIdArg)
+      : toolSlugArg
+        ? this.store.workspace.listTools().find((t) => t.slug.toLowerCase() === toolSlugArg)
+        : undefined;
+
+    let toolOutputText = "";
+    let toolRawOutput: unknown = undefined;
+    if (tool) {
+      const ran = await this.executeRegisteredTool({
+        toolId: tool.id,
+        input: { ...payloadObj, ...rawParams },
+        actor: "agent",
+      });
+      toolRawOutput = ran.output;
+      toolOutputText = formatMicroToolOutputText(ran.output);
+    }
+
+    // 2. Resolve optional Playbook or explicit task prompt
+    const playbookIdArg = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
+    const playbookSlugArg = typeof args.playbookSlug === "string" && args.playbookSlug.trim()
+      ? args.playbookSlug.trim().replace(/^\/+/, "").toLowerCase()
+      : undefined;
+    const playbook = playbookIdArg
+      ? this.store.workspace.listQuickActions().find((q) => q.id === playbookIdArg)
+      : playbookSlugArg
+        ? this.store.workspace.listQuickActions().find((q) => (q.slashSlug ?? "").replace(/^\/+/, "").toLowerCase() === playbookSlugArg)
+        : undefined;
+
+    const explicitText = typeof args.text === "string" ? args.text.trim() : "";
+    const basePrompt = playbook?.promptTemplate?.trim()
+      ? applyPlaybookVariables(playbook.promptTemplate.trim(), { ...rawParams, ...(toolOutputText ? { toolOutput: toolOutputText } : {}) })
+      : explicitText;
+
+    if (!basePrompt) {
+      if (tool) {
+        return {
+          status: "tool_only" as const,
+          toolId: tool.id,
+          toolTitle: tool.title,
+          toolOutput: toolRawOutput,
+          toolOutputText,
+        };
+      }
+      throw new Error("请提供要触发的流程（playbookSlug / playbookId）、本地工具（toolSlug / toolId）或任务内容（text）。");
+    }
+
+    // 3. Optional two-stage 0-Token gate before waking LLM
+    const gateMode = normalizeToolGateMode(args.toolGateMode);
+    if (tool && gateMode !== "always") {
+      const gate = evaluateTwoStageGate({
+        mode: gateMode,
+        toolOutputText,
+        rawOutput: toolRawOutput,
+      });
+      if (!gate.shouldWakeAgent) {
+        return {
+          status: "skipped_by_gate" as const,
+          toolId: tool.id,
+          skipReason: gate.skipReason,
+          toolOutputText,
+        };
+      }
+    }
+
+    const finalText = toolOutputText && !basePrompt.includes(toolOutputText)
+      ? `${basePrompt}\n\n【本地工具预筛结果（${tool?.title ?? "0 Token"}）】\n${toolOutputText}`
+      : basePrompt;
+    const title = typeof args.title === "string" && args.title.trim()
+      ? boundText(args.title.trim(), 120)
+      : boundText(playbook?.title ?? explicitText.split(/\r?\n/)[0] ?? "外部触发任务", 120);
+
+    const matter = await this.handle("matter_create", {
+      ...(orgId ? { orgId } : {}),
+      ...(projectId ? { projectId } : {}),
+      requestId: typeof args.requestId === "string" && args.requestId.trim()
+        ? args.requestId.trim()
+        : `webhook:${Date.now()}:${randomUUID().slice(0, 8)}`,
+      title,
+      text: finalText,
+      ...(playbook?.agentId ? { ownerAgentId: playbook.agentId } : {}),
+    }) as { task?: { id: string } };
+
+    return {
+      status: "dispatched" as const,
+      taskId: matter?.task?.id,
+      ...(tool ? { toolId: tool.id, toolOutputText } : {}),
+    };
+  }
+
   private hydrateSchedulePlaybookArgs(args: Record<string, unknown>): Record<string, unknown> {
     const playbookId = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
     if (!playbookId) return args;
@@ -5725,6 +5873,7 @@ export class AgentEngine {
   ) {
     const tokens = formatDateTokens();
     let toolOutputText = "";
+    let toolRawOutput: unknown = undefined;
     let toolTitle = "";
     if (schedule.toolId) {
       let parsedInput: Record<string, unknown> = {};
@@ -5746,6 +5895,7 @@ export class AgentEngine {
           input: { ...parsedInput, date: tokens.date, time: tokens.time },
           actor: "agent",
         });
+        toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
       } catch (err) {
         const msg = `定时小工具执行失败：${errorMessage(err)}`;
@@ -5763,6 +5913,29 @@ export class AgentEngine {
       playbook?.promptTemplate?.trim() || "",
       schedule.text.trim() && schedule.text.trim() !== playbook?.promptTemplate?.trim() ? schedule.text.trim() : "",
     ].filter(Boolean).join("\n\n");
+
+    // Two-stage 0-token gate: skip waking LLM agent when pre-filter micro-tool finds no change / empty output.
+    if (schedule.toolId && rawPrompt) {
+      const gate = evaluateTwoStageGate({
+        mode: schedule.toolGateMode ?? "always",
+        toolOutputText,
+        rawOutput: toolRawOutput,
+        previousHash: schedule.lastToolOutputHash,
+      });
+      const now = Date.now();
+      this.store.background.recordScheduleToolOutputHash(schedule.id, gate.hash, !gate.shouldWakeAgent, now);
+      if (!gate.shouldWakeAgent) {
+        const skipSummary = gate.skipReason || "本地预筛未命中触发条件，已跳过大模型调用（0 Token）。";
+        this.store.background.updateMatterMeta(task.id, {
+          status: "completed",
+          matterPhase: "completed",
+          bossSummary: boundText(skipSummary, 320),
+          finishedAt: now,
+        }, now);
+        this.publish(this.snapshot(undefined, channelId));
+        return;
+      }
+    }
 
     // Pure 0-token schedule: micro-tool only, no Agent prompt / Playbook needed.
     if (schedule.toolId && !rawPrompt) {
@@ -5925,6 +6098,7 @@ export class AgentEngine {
       : undefined;
 
     let toolOutputText = "";
+    let toolRawOutput: unknown = undefined;
     let toolTitle = "";
     if (watcher.toolId) {
       try {
@@ -5941,6 +6115,7 @@ export class AgentEngine {
           },
           actor: "agent",
         });
+        toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
       } catch (err) {
         const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
@@ -5966,6 +6141,18 @@ export class AgentEngine {
     const hasAgentStep = Boolean(playbook?.promptTemplate?.trim() || watcher.promptTemplate.trim());
     const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
     const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
+
+    // Two-stage 0-token gate for folder watchers: if pre-filter tool says skip / empty, do not wake LLM.
+    if (watcher.toolId && hasAgentStep && watcher.toolGateMode && watcher.toolGateMode !== "always") {
+      const gate = evaluateTwoStageGate({
+        mode: watcher.toolGateMode,
+        toolOutputText,
+        rawOutput: toolRawOutput,
+      });
+      if (!gate.shouldWakeAgent) {
+        return;
+      }
+    }
 
     // Pure 0-token folder watcher: micro-tool ran deterministically, complete immediately with zero LLM cost.
     if (watcher.toolId && !hasAgentStep) {

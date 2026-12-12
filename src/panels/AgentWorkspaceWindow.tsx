@@ -8,11 +8,11 @@ import {
   Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
-  ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
+  ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
   MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
-  ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
+  ToolRegistryRecord, VibeMicroToolDraft, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
@@ -572,6 +572,7 @@ export function AgentWorkspaceWindow({
   const [schedPlaybookId, setSchedPlaybookId] = useState("");
   const [schedToolId, setSchedToolId] = useState("");
   const [schedToolInputJson, setSchedToolInputJson] = useState("");
+  const [schedToolGateMode, setSchedToolGateMode] = useState<AutomationToolGateMode>("always");
   const [schedNotifyBindingId, setSchedNotifyBindingId] = useState("");
   const [schedNotifyChatId, setSchedNotifyChatId] = useState("");
   const [schedOnlyOnChange, setSchedOnlyOnChange] = useState(false);
@@ -587,6 +588,7 @@ export function AgentWorkspaceWindow({
   const [watchPrompt, setWatchPrompt] = useState("");
   const [watchPlaybookId, setWatchPlaybookId] = useState("");
   const [watchToolId, setWatchToolId] = useState("");
+  const [watchToolGateMode, setWatchToolGateMode] = useState<AutomationToolGateMode>("always");
   const [watchAgentId, setWatchAgentId] = useState("");
   const [watchNotifyBindingId, setWatchNotifyBindingId] = useState("");
   const [watchNotifyChatId, setWatchNotifyChatId] = useState("");
@@ -1663,6 +1665,54 @@ export function AgentWorkspaceWindow({
     });
   };
 
+  const handleDistillMatterPlaybook = async (taskId: string, fallbackTitle: string, fallbackPrompt: string, fallbackAgentId?: string) => {
+    try {
+      const res = await workspaceRpc<{
+        target: "playbook";
+        draft: {
+          title: string;
+          slashSlug: string;
+          description: string;
+          promptTemplate: string;
+          defaultMode: QuickActionRunMode;
+          agentId?: string;
+        };
+      }>("matter_distill_draft", { taskId, target: "playbook" });
+      setPlaybookEditorDraft({
+        title: res.draft.title,
+        slashSlug: res.draft.slashSlug,
+        description: res.draft.description,
+        promptTemplate: res.draft.promptTemplate,
+        defaultMode: res.draft.defaultMode,
+        agentId: res.draft.agentId ?? fallbackAgentId,
+      });
+    } catch {
+      openSavePlaybookEditor(fallbackTitle, fallbackPrompt, fallbackAgentId, "task");
+    }
+  };
+
+  const handleDistillMatterMicroTool = async (taskId: string) => {
+    try {
+      const res = await workspaceRpc<{
+        target: "micro_tool";
+        draft: VibeMicroToolDraft;
+      }>("matter_distill_draft", { taskId, target: "micro_tool" });
+      const created = await workspaceRpc<ToolRegistryRecord>("micro_tool_publish", {
+        slug: `${res.draft.slug}-${Date.now().toString(36).slice(-4)}`,
+        title: res.draft.title,
+        description: res.draft.description,
+        permissions: res.draft.permissions,
+        inputSchema: res.draft.inputSchema ?? { type: "object", properties: {} },
+        code: res.draft.code,
+      });
+      await loadBundle();
+      setActiveMicroToolId(created.id);
+      setSection("tools");
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
 
@@ -2590,6 +2640,7 @@ export function AgentWorkspaceWindow({
     );
     setSchedToolId("");
     setSchedToolInputJson("");
+    setSchedToolGateMode("always");
     setSchedNotifyBindingId("");
     setSchedNotifyChatId("");
     setSchedOnlyOnChange(false);
@@ -2609,6 +2660,7 @@ export function AgentWorkspaceWindow({
     setSchedPlaybookId(schedule.playbookId ?? "");
     setSchedToolId(schedule.toolId ?? "");
     setSchedToolInputJson(schedule.toolInputJson ?? "");
+    setSchedToolGateMode(schedule.toolGateMode ?? "always");
     setSchedNotifyBindingId(schedule.notifyConnectorBindingId ?? "");
     setSchedNotifyChatId(schedule.notifyExternalChatId ?? "");
     setSchedOnlyOnChange(Boolean(schedule.onlyNotifyOnChange));
@@ -2625,6 +2677,7 @@ export function AgentWorkspaceWindow({
     setWatchPrompt("");
     setWatchPlaybookId("");
     setWatchToolId("");
+    setWatchToolGateMode("always");
     const inheritedProjectId = explicitProjectId !== undefined
       ? explicitProjectId
       : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
@@ -2649,6 +2702,7 @@ export function AgentWorkspaceWindow({
     setWatchPrompt(watcher.promptTemplate);
     setWatchPlaybookId(watcher.playbookId ?? "");
     setWatchToolId(watcher.toolId ?? "");
+    setWatchToolGateMode(watcher.toolGateMode ?? "always");
     setWatchProjectId(watcher.projectId ?? "");
     const validTarget = watcher.targetAgentId && agentsById.has(watcher.targetAgentId)
       ? watcher.targetAgentId
@@ -2965,6 +3019,7 @@ export function AgentWorkspaceWindow({
         playbookId: schedPlaybookId || undefined,
         toolId: schedToolId || undefined,
         toolInputJson: schedToolId && schedToolInputJson.trim() ? schedToolInputJson.trim() : undefined,
+        toolGateMode: schedToolId ? schedToolGateMode : "always",
         notifyConnectorBindingId: schedNotifyBindingId || undefined,
         notifyExternalChatId: schedNotifyBindingId && schedNotifyChatId.trim() ? schedNotifyChatId.trim() : undefined,
         onlyNotifyOnChange: schedOnlyOnChange,
@@ -3011,6 +3066,7 @@ export function AgentWorkspaceWindow({
         promptTemplate: watchPrompt.trim(),
         playbookId: watchPlaybookId || undefined,
         toolId: watchToolId || undefined,
+        toolGateMode: watchToolId ? watchToolGateMode : "always",
         targetAgentId: watchAgentId || undefined,
         channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
         notifyConnectorBindingId: watchNotifyBindingId || undefined,
@@ -3851,7 +3907,10 @@ export function AgentWorkspaceWindow({
                   onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
                   onLoadLogs={(runId) => { void loadRunLogs(runId); }}
                   onOpenLink={openExternalLink}
-                  onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
+                  onSaveAsPlaybook={(title, prompt, agentId) => {
+                    void handleDistillMatterPlaybook(matterId, title, prompt, agentId);
+                  }}
+                  onDistillMicroTool={(id) => { void handleDistillMatterMicroTool(id); }}
                   onMarkViewed={handleMarkMatterViewed}
                   onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
                   onRequestWait={(m) => setWaitModalMatter(m)}
@@ -5750,6 +5809,29 @@ export function AgentWorkspaceWindow({
                 )}
               </div>
             )}
+            {schedToolId && (
+              <div className="agent-modal-field">
+                <label htmlFor="sched-tool-gate">两段式省流（0-Token 预筛唤醒条件）</label>
+                <CapsuleSelect
+                  id="sched-tool-gate"
+                  className="agent-modal-select"
+                  variant="compact"
+                  selectedLabel={
+                    schedToolGateMode === "on_change"
+                      ? "仅小工具输出有变化时唤醒伙伴（省 Token）"
+                      : schedToolGateMode === "on_non_empty"
+                        ? "仅小工具返回非空/命中条件时唤醒伙伴（省 Token）"
+                        : "每次都继续交由伙伴分析"
+                  }
+                  value={schedToolGateMode}
+                  onChange={(e) => setSchedToolGateMode(e.target.value as AutomationToolGateMode)}
+                >
+                  <option value="always">每次都继续交由伙伴分析</option>
+                  <option value="on_non_empty">仅小工具返回非空/命中条件时唤醒伙伴（省 Token）</option>
+                  <option value="on_change">仅小工具输出有变化时唤醒伙伴（省 Token）</option>
+                </CapsuleSelect>
+              </div>
+            )}
 
             <div className="agent-modal-field">
               <label htmlFor="sched-text">
@@ -6008,6 +6090,26 @@ export function AgentWorkspaceWindow({
                         ✦ {tool.title}
                       </option>
                     ))}
+                  </CapsuleSelect>
+                </div>
+              )}
+              {watchToolId && (
+                <div className="agent-modal-field">
+                  <label htmlFor="watch-tool-gate">两段式省流（0-Token 预筛唤醒条件）</label>
+                  <CapsuleSelect
+                    id="watch-tool-gate"
+                    className="agent-modal-select"
+                    variant="compact"
+                    selectedLabel={
+                      watchToolGateMode === "on_non_empty"
+                        ? "仅小工具返回非空/命中条件时唤醒伙伴（省 Token）"
+                        : "每次新文件都继续交由伙伴处理"
+                    }
+                    value={watchToolGateMode}
+                    onChange={(e) => setWatchToolGateMode(e.target.value as AutomationToolGateMode)}
+                  >
+                    <option value="always">每次新文件都继续交由伙伴处理</option>
+                    <option value="on_non_empty">仅小工具返回非空/命中条件时唤醒伙伴（省 Token）</option>
                   </CapsuleSelect>
                 </div>
               )}

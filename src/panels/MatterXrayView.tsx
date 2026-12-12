@@ -350,6 +350,7 @@ export function MatterXrayView({
   onLoadLogs,
   onOpenLink,
   onSaveAsPlaybook,
+  onDistillMicroTool,
   onMarkViewed,
   onSetDisposition,
   onRequestWait,
@@ -409,6 +410,7 @@ export function MatterXrayView({
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
   onSaveAsPlaybook?: (title: string, prompt: string, agentId?: string) => void;
+  onDistillMicroTool?: (taskId: string) => void;
   onMarkViewed?: (rootTaskId: string) => void;
   onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition) => Promise<void> | void;
   onRequestWait?: (matter: MatterSummary) => void;
@@ -2930,6 +2932,14 @@ export function MatterXrayView({
                   onClick={() => onSaveAsPlaybook(matter.task.title, matter.task.text, matter.ownerAgentId)}
                 >
                   存为流程
+                </Button>
+              )}
+              {onDistillMicroTool && (matter.matterPhase === "completed" || matter.disposition === "closed" || matter.disposition === "needs_action") && (
+                <Button
+                  variant="glass"
+                  onClick={() => onDistillMicroTool(matter.task.id)}
+                >
+                  固化为小工具
                 </Button>
               )}
               <Button
