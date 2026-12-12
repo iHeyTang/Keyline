@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractFolderBaseName, resolveAutoProjectName } from "./project-editor-model.ts";
+import {
+  DEFAULT_PROJECT_COLOR,
+  PROJECT_COLORS,
+  extractFolderBaseName,
+  isPresetProjectColor,
+  normalizeProjectColor,
+  pickNextProjectColor,
+  resolveAutoProjectName,
+} from "./project-editor-model.ts";
 
 test("extractFolderBaseName extracts clean directory names across POSIX and Windows paths", () => {
   assert.equal(extractFolderBaseName("/Users/zhangdehui/Documents/CodeRepo/superun"), "superun");
@@ -47,4 +55,27 @@ test("resolveAutoProjectName auto-fills empty or previously auto-filled name wit
     isEditing: true,
   });
   assert.deepEqual(editMode, { nextName: "", nextAutoName: null, didAutoFill: false });
+});
+
+test("PROJECT_COLORS provides 15 distinct presets and normalizes custom hex values", () => {
+  assert.equal(PROJECT_COLORS.length, 15);
+  assert.equal(new Set(PROJECT_COLORS.map((c) => c.hex)).size, 15);
+  assert.equal(normalizeProjectColor(" #2563EB "), "#2563eb");
+  assert.equal(normalizeProjectColor("#12ab34"), "#12ab34");
+  assert.equal(normalizeProjectColor("not-a-color"), DEFAULT_PROJECT_COLOR);
+  assert.equal(isPresetProjectColor("#2563EB"), true);
+  assert.equal(isPresetProjectColor("#12ab34"), false);
+});
+
+test("pickNextProjectColor prefers unused presets and balances once all presets are used", () => {
+  assert.equal(pickNextProjectColor([]), "#2563eb");
+  assert.equal(pickNextProjectColor(["#2563EB"]), "#0f766e");
+  assert.equal(pickNextProjectColor(["#2563eb", "#0f766e", "#6d28d9"]), "#ea580c");
+  // Non-preset custom colors are ignored for preset rotation
+  assert.equal(pickNextProjectColor(["#123456"]), "#2563eb");
+  // When every preset is used once, wraps cleanly to the first preset
+  const allOnce = PROJECT_COLORS.map((c) => c.hex);
+  assert.equal(pickNextProjectColor(allOnce), "#2563eb");
+  // When first preset is used twice, picks the next least-used preset
+  assert.equal(pickNextProjectColor([...allOnce, "#2563eb"]), "#0f766e");
 });
