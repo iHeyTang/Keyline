@@ -1,0 +1,216 @@
+import {
+  boundText,
+  type AgentProfile,
+  type ExecutionSafetyMode,
+  type McpServerRecord,
+  type PartnerConnectorRecord,
+  type RuntimeProviderRecord,
+  type WorkspacePolicy,
+} from "./protocol.ts";
+import type { RuntimeQuickHealth } from "./runtime-quota.ts";
+
+export interface PartnerSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface PartnerConnectorSummary {
+  platform: string;
+  modes: string[];
+  label?: string;
+  status?: string;
+}
+
+export interface PartnerCapabilityProfile {
+  agentId: string;
+  roleTitle?: string;
+  skills: PartnerSkillSummary[];
+  mcpServers: string[];
+  connectors: PartnerConnectorSummary[];
+  defaultCwd?: string;
+  workspacePolicy: WorkspacePolicy;
+  executionSafetyMode?: ExecutionSafetyMode;
+  runtimeHealth?: RuntimeQuickHealth;
+}
+
+export interface BuildPartnerCapabilitiesInput {
+  agents: readonly AgentProfile[];
+  skills: readonly { id: string; name: string; description: string; enabled?: boolean }[];
+  mcpServers: readonly McpServerRecord[];
+  connectors: readonly PartnerConnectorRecord[];
+  providers: readonly RuntimeProviderRecord[];
+  getRuntimeHealth?: (provider?: RuntimeProviderRecord | null) => RuntimeQuickHealth;
+}
+
+const PLATFORM_LABELS: Record<string, string> = {
+  feishu: "飞书",
+  wechat: "微信",
+  wecom: "企业微信",
+  dingtalk: "钉钉",
+  reddit: "Reddit",
+  webhook: "Webhook",
+};
+
+const MODE_LABELS: Record<string, string> = {
+  listen_only: "旁听",
+  owner_dm: "私聊",
+  group: "群聊",
+  notify_only: "仅推送",
+  dm_only: "私聊",
+  bidirectional: "双向",
+};
+
+export function buildPartnerCapabilityMap(
+  input: BuildPartnerCapabilitiesInput,
+): Record<string, PartnerCapabilityProfile> {
+  const skillById = new Map(
+    input.skills
+      .filter((s) => s.enabled !== false)
+      .map((s) => [s.id, s]),
+  );
+  const mcpById = new Map(
+    input.mcpServers
+      .filter((m) => m.enabled)
+      .map((m) => [m.id, m]),
+  );
+  const providerById = new Map(input.providers.map((p) => [p.id, p]));
+  const connectorsByAgent = new Map<string, PartnerConnectorSummary[]>();
+
+  for (const rec of input.connectors) {
+    if (!rec.binding.enabled) continue;
+    const list = connectorsByAgent.get(rec.binding.agentId) ?? [];
+    list.push({
+      platform: rec.endpoint.platform,
+      modes: [...(rec.binding.modes ?? [])],
+      ...(rec.endpoint.label?.trim() ? { label: rec.endpoint.label.trim() } : {}),
+      ...(rec.endpoint.status ? { status: rec.endpoint.status } : {}),
+    });
+    connectorsByAgent.set(rec.binding.agentId, list);
+  }
+
+  const out: Record<string, PartnerCapabilityProfile> = {};
+  for (const agent of input.agents) {
+    const skills: PartnerSkillSummary[] = [];
+    const seenSkills = new Set<string>();
+    for (const sid of agent.skillIds ?? []) {
+      if (seenSkills.has(sid)) continue;
+      const skill = skillById.get(sid);
+      if (!skill) continue;
+      seenSkills.add(sid);
+      skills.push({
+        id: skill.id,
+        name: skill.name.trim() || skill.id,
+        description: boundText(skill.description.trim(), 96),
+      });
+    }
+
+    const mcpNames: string[] = [];
+    const seenMcp = new Set<string>();
+    for (const mid of agent.mcpPolicy?.serverIds ?? []) {
+      const rec = mcpById.get(mid);
+      if (!rec) continue;
+      const label = rec.name.trim() || rec.id;
+      if (seenMcp.has(label)) continue;
+      seenMcp.add(label);
+      mcpNames.push(label);
+    }
+    for (const inline of agent.mcpPolicy?.servers ?? []) {
+      if (inline.enabled === false) continue;
+      const label = (inline.name || inline.id).trim();
+      if (!label || seenMcp.has(label)) continue;
+      seenMcp.add(label);
+      mcpNames.push(label);
+    }
+
+    const provider = agent.runtimeProviderId ? providerById.get(agent.runtimeProviderId) : undefined;
+    const runtimeHealth: RuntimeQuickHealth | undefined = input.getRuntimeHealth
+      ? input.getRuntimeHealth(provider)
+      : (provider
+        ? {
+          providerId: provider.id,
+          providerName: provider.name,
+          preset: provider.preset,
+          status: provider.available ? "ok" : "unavailable",
+        }
+        : undefined);
+
+    out[agent.id] = {
+      agentId: agent.id,
+      ...(agent.roleTitle?.trim() ? { roleTitle: agent.roleTitle.trim() } : {}),
+      skills,
+      mcpServers: mcpNames,
+      connectors: connectorsByAgent.get(agent.id) ?? [],
+      ...(agent.defaultCwd?.trim() ? { defaultCwd: agent.defaultCwd.trim() } : {}),
+      workspacePolicy: agent.workspacePolicy,
+      ...(agent.executionSafetyMode ? { executionSafetyMode: agent.executionSafetyMode } : {}),
+      ...(runtimeHealth ? { runtimeHealth } : {}),
+    };
+  }
+  return out;
+}
+
+export function formatRuntimeHealthTag(health?: RuntimeQuickHealth): string {
+  if (!health) return "";
+  const name = health.providerName?.trim() || health.preset || "";
+  if (health.status === "rate_limited") {
+    return name ? `${name} [已限流]` : "[已限流]";
+  }
+  if (health.status === "unavailable") {
+    return name ? `${name} [不可用]` : "[引擎不可用]";
+  }
+  if (health.status === "warning") {
+    const pct = typeof health.maxUsedPercent === "number" ? ` ${Math.round(health.maxUsedPercent)}%` : "";
+    return name ? `${name} [额度紧张${pct}]` : `[额度紧张${pct}]`;
+  }
+  return name ? `${name} [可用]` : "";
+}
+
+export function formatPartnerRosterLine(
+  agent: AgentProfile,
+  capability: PartnerCapabilityProfile | undefined,
+  activeRuns: number,
+  selfAgentId?: string,
+): string {
+  const selfTag = agent.id === selfAgentId ? " [你]" : "";
+  const metaParts: string[] = [
+    `id: ${agent.id}`,
+    `@${agent.slug}${selfTag}`,
+  ];
+  const roleTitle = capability?.roleTitle || agent.roleTitle?.trim();
+  if (roleTitle) metaParts.push(`职衔: ${roleTitle}`);
+  const rtTag = formatRuntimeHealthTag(capability?.runtimeHealth);
+  if (rtTag) metaParts.push(`引擎: ${rtTag}`);
+  metaParts.push(`负载: ${activeRuns}/${agent.maxConcurrency}`);
+
+  const summary = agent.description.trim() || roleTitle || "通用伙伴";
+  const extras: string[] = [];
+
+  if (capability?.skills.length) {
+    const skillText = capability.skills
+      .slice(0, 6)
+      .map((s) => (s.description ? `${s.name}(${boundText(s.description, 36)})` : s.name))
+      .join("、");
+    extras.push(`技能: ${skillText}${capability.skills.length > 6 ? ` 等${capability.skills.length}项` : ""}`);
+  }
+  if (capability?.mcpServers.length) {
+    extras.push(`外部MCP: ${capability.mcpServers.slice(0, 5).join("、")}`);
+  }
+  if (capability?.connectors.length) {
+    const connText = capability.connectors
+      .slice(0, 4)
+      .map((c) => {
+        const p = PLATFORM_LABELS[c.platform] ?? c.platform;
+        const m = c.modes.map((mode) => MODE_LABELS[mode] ?? mode).join("/");
+        return m ? `${p}(${m})` : p;
+      })
+      .join("、");
+    extras.push(`通道: ${connText}`);
+  }
+  if (capability?.defaultCwd) {
+    extras.push(`默认目录: ${boundText(capability.defaultCwd, 48)}`);
+  }
+
+  const suffix = extras.length > 0 ? ` | ${extras.join(" | ")}` : "";
+  return `- ${agent.name} (${metaParts.join(", ")}): ${summary}${suffix}`;
+}
