@@ -1083,14 +1083,13 @@ export function ScreenshotOverlay() {
 
   const barLayout = useMemo(() => {
     if (!selection) {
-      return { left: 12, top: 12, width: 548, peekMaxHeight: 280 };
+      return { left: 12, top: 12, width: 588, peekMaxHeight: 280, colorPopoverPlacement: "down" as const };
     }
     const vw = viewport.w;
     const vh = viewport.h;
     const gap = 10;
     const margin = 12;
-    const needsExtraWidth = activeTool === "rect" || activeTool === "arrow" || annotations.length > 0;
-    const targetW = quickPeek ? 616 : needsExtraWidth ? 632 : 596;
+    const targetW = quickPeek ? 616 : 588;
     const width = Math.min(targetW, Math.max(320, vw - margin * 2));
     const left = clamp(selection.x + (selection.w - width) / 2, margin, Math.max(margin, vw - width - margin));
 
@@ -1114,27 +1113,30 @@ export function ScreenshotOverlay() {
       availableForPeek = vh - margin * 2;
     }
 
+    const clampedTop = Math.round(clamp(top, margin, Math.max(margin, vh - margin - effectiveH)));
     const peekMaxHeight = clamp(Math.floor(availableForPeek - 108), 140, 380);
-    return { left: Math.round(left), top: Math.round(clamp(top, margin, Math.max(margin, vh - margin - effectiveH))), width: Math.round(width), peekMaxHeight };
-  }, [activeTool, annotations.length, barHeight, quickPeek, selection, viewport.h, viewport.w]);
+    const colorPopoverPlacement = clampedTop + effectiveH + 48 <= vh - 8 ? ("down" as const) : ("up" as const);
+    return { left: Math.round(left), top: clampedTop, width: Math.round(width), peekMaxHeight, colorPopoverPlacement };
+  }, [barHeight, quickPeek, selection, viewport.h, viewport.w]);
 
   const visibleAnnotations = useMemo(() => {
     return draftAnnotation ? [...annotations, draftAnnotation] : annotations;
   }, [annotations, draftAnnotation]);
 
   const activeToolHint = useMemo(() => {
-    if (activeTool === "rect") return "框选重点 · 拖拽绘制 · Esc 退出";
-    if (activeTool === "arrow") return "箭头标注 · 拖拽绘制 · Esc 退出";
-    if (activeTool === "mosaic") return "马赛克打码 · 抹除隐私后再复制或问伙伴 · Esc 退出";
+    if (activeTool === "rect") return "框选标注 · Esc 退出";
+    if (activeTool === "arrow") return "箭头标注 · Esc 退出";
+    if (activeTool === "mosaic") return "马赛克打码 · 不泄露原图";
     return null;
   }, [activeTool]);
 
   const sizeBadgePos = useMemo(() => {
     if (!selection) return { left: 0, top: 0 };
     const top = selection.y >= 32 ? selection.y - 28 : selection.y + 8;
-    const left = clamp(selection.x, 8, Math.max(8, viewport.w - 110));
+    const estimatedWidth = activeToolHint ? 270 : 110;
+    const left = clamp(selection.x, 8, Math.max(8, viewport.w - estimatedWidth));
     return { left: Math.round(left), top: Math.round(top) };
-  }, [selection, viewport.w]);
+  }, [activeToolHint, selection, viewport.w]);
 
   if (!session) {
     return null;
@@ -1286,6 +1288,12 @@ export function ScreenshotOverlay() {
           onMouseDown={(event) => event.stopPropagation()}
           onContextMenu={(event) => event.stopPropagation()}
         >
+          {statusMsg && (
+            <div className="shot-toast" data-tone={statusMsg.tone} role="status">
+              {statusMsg.text}
+            </div>
+          )}
+
           <form className="shot-input-row" onSubmit={handleSubmit}>
             <div className="shot-avatar" aria-hidden="true">
               <PartnerAvatar agent={defaultAgent} size="sm" />
@@ -1365,12 +1373,6 @@ export function ScreenshotOverlay() {
               </div>
 
               <div className="shot-right-group">
-                {statusMsg && (
-                  <span className="shot-status-pill" data-tone={statusMsg.tone}>
-                    {statusMsg.text}
-                  </span>
-                )}
-
                 <div className="shot-tool-group" role="group" aria-label="轻批注与隐私打码">
                   <Tooltip content="框选重点 (R)" placement="up" renderAnchor={(props) => (
                     <button
@@ -1378,12 +1380,13 @@ export function ScreenshotOverlay() {
                       type="button"
                       className="shot-icon-btn"
                       data-active={activeTool === "rect" || undefined}
+                      style={activeTool === "rect" ? { color: annotationColor } : undefined}
                       aria-label="框选重点"
                       aria-pressed={activeTool === "rect"}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => toggleAnnotationTool("rect")}
                     >
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                         <rect x="4" y="5" width="16" height="14" rx="2.5" />
                       </svg>
                     </button>
@@ -1395,12 +1398,13 @@ export function ScreenshotOverlay() {
                       type="button"
                       className="shot-icon-btn"
                       data-active={activeTool === "arrow" || undefined}
+                      style={activeTool === "arrow" ? { color: annotationColor } : undefined}
                       aria-label="箭头标注"
                       aria-pressed={activeTool === "arrow"}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => toggleAnnotationTool("arrow")}
                     >
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M5 19 19 5" />
                         <path d="M11 5h8v8" />
                       </svg>
@@ -1428,115 +1432,129 @@ export function ScreenshotOverlay() {
                     </button>
                   )} />
 
+                  <Tooltip
+                    content={annotations.length > 0 ? `撤销上一步标注 (${mac ? "⌘Z" : "Ctrl+Z"})` : "暂无可撤销标注"}
+                    placement="up"
+                    renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="shot-icon-btn"
+                        disabled={annotations.length === 0}
+                        aria-label="撤销标注"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={undoAnnotation}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M9 14 4 9l5-5" />
+                          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+                        </svg>
+                      </button>
+                    )}
+                  />
+
                   {(activeTool === "rect" || activeTool === "arrow") && (
-                    <div className="shot-color-dots" role="radiogroup" aria-label="标注颜色">
+                    <div
+                      className="shot-color-popover"
+                      data-placement={barLayout.colorPopoverPlacement}
+                      role="radiogroup"
+                      aria-label="标注颜色"
+                    >
                       {ANNOTATION_COLORS.map((swatch) => (
                         <button
                           key={swatch.id}
                           type="button"
-                          className="shot-color-dot"
+                          className="shot-color-swatch"
                           data-selected={annotationColor === swatch.value || undefined}
                           title={swatch.label}
                           aria-label={swatch.label}
                           aria-checked={annotationColor === swatch.value}
                           role="radio"
-                          style={{ background: swatch.value }}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => setAnnotationColor(swatch.value)}
-                        />
+                        >
+                          <span className="shot-color-fill" style={{ background: swatch.value }} />
+                        </button>
                       ))}
                     </div>
-                  )}
-
-                  {annotations.length > 0 && (
-                    <Tooltip content={`撤销上一步标注 (${mac ? "⌘Z" : "Ctrl+Z"})`} placement="up" renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        type="button"
-                        className="shot-icon-btn"
-                        aria-label="撤销标注"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={undoAnnotation}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M9 14 4 9l5-5" />
-                          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-                        </svg>
-                      </button>
-                    )} />
                   )}
                 </div>
 
                 <span className="shot-sep" aria-hidden="true" />
 
-                <Tooltip content="钉在屏幕置顶参考 (P)" placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="shot-icon-btn"
-                    disabled={busy}
-                    aria-label="钉在屏幕"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => { void pinSelectionToScreen(); }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M12 17v5" />
-                      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z" />
-                    </svg>
-                  </button>
-                )} />
+                <div className="shot-btn-pair">
+                  <Tooltip content="钉在屏幕置顶参考 (P)" placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      disabled={busy}
+                      aria-label="钉在屏幕"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => { void pinSelectionToScreen(); }}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 17v5" />
+                        <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z" />
+                      </svg>
+                    </button>
+                  )} />
 
-                <Tooltip content={`保存为 PNG (${mac ? "⌘S" : "Ctrl+S"})`} placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="shot-icon-btn"
-                    disabled={busy}
-                    aria-label="保存 PNG"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => { void saveSelectionPng(); }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                      <polyline points="7 10 12 15 17 10" />
-                      <line x1="12" x2="12" y1="15" y2="3" />
-                    </svg>
-                  </button>
-                )} />
+                  <Tooltip content={`保存为 PNG (${mac ? "⌘S" : "Ctrl+S"})`} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      disabled={busy}
+                      aria-label="保存 PNG"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => { void saveSelectionPng(); }}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" x2="12" y1="15" y2="3" />
+                      </svg>
+                    </button>
+                  )} />
+                </div>
 
                 <span className="shot-sep" aria-hidden="true" />
-                <Tooltip content="取消截屏 (Esc)" placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="shot-icon-btn"
-                    data-kind="cancel"
-                    aria-label="取消截屏"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => dismissOverlay(true)}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-                      <path d="M18 6 6 18" />
-                      <path d="m6 6 12 12" />
-                    </svg>
-                  </button>
-                )} />
-                <Tooltip content={`复制截图并完成 (↵ / ${mac ? "⌘C" : "Ctrl+C"})`} placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="shot-icon-btn"
-                    data-kind="confirm"
-                    disabled={busy}
-                    aria-label="复制截图并完成"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => { void copySelectionAndClose(); }}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M20 6 9 17l-5-5" />
-                    </svg>
-                  </button>
-                )} />
+
+                <div className="shot-btn-pair">
+                  <Tooltip content="取消截屏 (Esc)" placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      data-kind="cancel"
+                      aria-label="取消截屏"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => dismissOverlay(true)}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+                        <path d="M18 6 6 18" />
+                        <path d="m6 6 12 12" />
+                      </svg>
+                    </button>
+                  )} />
+                  <Tooltip content={`复制截图并完成 (↵ / ${mac ? "⌘C" : "Ctrl+C"})`} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="shot-icon-btn"
+                      data-kind="confirm"
+                      disabled={busy}
+                      aria-label="复制截图并完成"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => { void copySelectionAndClose(); }}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
+                    </button>
+                  )} />
+                </div>
               </div>
             </div>
           ) : (
