@@ -1203,15 +1203,17 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_takeover_resume",
 ];
 
-fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>) {
+fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     const MAX_QUICK_IMAGES: usize = 4;
     const MAX_QUICK_IMAGE_BYTES: usize = 4 * 1024 * 1024;
     const MAX_QUICK_FILES: usize = 4;
+    const MAX_QUICK_FOLDERS: usize = 4;
     const MAX_QUICK_FILE_READ_BYTES: usize = 256 * 1024;
     const MAX_QUICK_TEXT_EXCERPT_CHARS: usize = 14_000;
 
     let mut images = Vec::new();
     let mut files = Vec::new();
+    let mut folders = Vec::new();
 
     if let Some(img) = snapshot.selected_image.as_ref() {
         if matches!(
@@ -1284,7 +1286,21 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
         }
     }
 
-    (images, files)
+    for folder in snapshot.selected_folders.iter().take(MAX_QUICK_FOLDERS) {
+        let (tree_excerpt, readme_excerpt) = folder.build_overview();
+        let mut entry = json!({
+            "name": folder.name,
+            "path": folder.path,
+            "entryCount": folder.entry_count,
+            "treeExcerpt": tree_excerpt,
+        });
+        if let Some(readme) = readme_excerpt {
+            entry["readmeExcerpt"] = json!(readme);
+        }
+        folders.push(entry);
+    }
+
+    (images, files, folders)
 }
 
 #[tauri::command]
@@ -1354,12 +1370,15 @@ pub(crate) async fn agent_workspace_rpc(
     if label == "context" && static_method == "context_quick_run" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
             if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
-                let (ctx_images, ctx_files) = extract_quick_context_media(&snapshot);
+                let (ctx_images, ctx_files, ctx_folders) = extract_quick_context_media(&snapshot);
                 if !ctx_images.is_empty() && payload.get("images").is_none() {
                     payload["images"] = json!(ctx_images);
                 }
                 if !ctx_files.is_empty() && payload.get("files").is_none() {
                     payload["files"] = json!(ctx_files);
+                }
+                if !ctx_folders.is_empty() && payload.get("folders").is_none() {
+                    payload["folders"] = json!(ctx_folders);
                 }
             }
         }
@@ -3529,6 +3548,22 @@ mod tests {
         let file = ContextFile::open(&original).unwrap();
         assert!(file.read(2).is_err());
         assert_eq!(file.read(3).unwrap(), b"abc");
+
+        // ContextFolder accepts real directories, rejects files and symlinks, and builds a bounded overview.
+        let sub = temp.path().join("src");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("main.rs"), b"fn main() {}").unwrap();
+        fs::write(temp.path().join("README.md"), b"# Demo Folder\nOverview text").unwrap();
+        let dir_symlink = temp.path().join("dir-link");
+        std::os::unix::fs::symlink(&sub, &dir_symlink).unwrap();
+        assert!(crate::context::ContextFolder::open(&original).is_none());
+        assert!(crate::context::ContextFolder::open(&dir_symlink).is_none());
+        let folder = crate::context::ContextFolder::open(temp.path()).unwrap();
+        assert!(folder.entry_count >= 2);
+        let (tree, readme) = folder.build_overview();
+        assert!(tree.contains("src/"));
+        assert!(tree.contains("main.rs"));
+        assert!(readme.unwrap_or_default().contains("Demo Folder"));
     }
 
     #[test]

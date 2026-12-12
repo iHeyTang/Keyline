@@ -60,6 +60,8 @@ pub(crate) struct ContextSnapshot {
     pub(crate) selected_image: Option<ContextImage>,
     #[serde(skip)]
     pub(crate) selected_files: Vec<ContextFile>,
+    #[serde(skip)]
+    pub(crate) selected_folders: Vec<ContextFolder>,
 }
 
 pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -83,6 +85,225 @@ pub(crate) struct ContextFile {
     pub(crate) mime: &'static str,
     #[serde(skip)]
     file: Arc<Mutex<File>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ContextFolder {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) entry_count: usize,
+}
+
+const SKIP_OVERVIEW_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".cache",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".idea",
+    ".vscode",
+];
+
+impl ContextFolder {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) fn open(path: &std::path::Path) -> Option<Self> {
+        let name: String = path
+            .file_name()?
+            .to_string_lossy()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(240)
+            .collect();
+        if name.is_empty() {
+            return None;
+        }
+        // Skip macOS package bundles that appear as apps/installers rather than folders.
+        let lower_name = name.to_ascii_lowercase();
+        if [".app", ".bundle", ".framework", ".pkg", ".kext"]
+            .iter()
+            .any(|suffix| lower_name.ends_with(suffix))
+        {
+            return None;
+        }
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return None;
+        }
+        let mut entry_count = 0usize;
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten().take(500) {
+                let fname = entry.file_name();
+                let s = fname.to_string_lossy();
+                if s == ".DS_Store" || s.starts_with('.') {
+                    continue;
+                }
+                entry_count += 1;
+            }
+        }
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path_str = resolved.to_string_lossy().into_owned();
+        if path_str.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            path: path_str,
+            entry_count,
+        })
+    }
+
+    pub(crate) fn build_overview(&self) -> (String, Option<String>) {
+        const MAX_LINES: usize = 64;
+        const MAX_LEVEL1: usize = 40;
+        const MAX_LEVEL2: usize = 12;
+        const MAX_DOC_BYTES: u64 = 24 * 1024;
+        const MAX_DOC_CHARS: usize = 1_500;
+
+        let root = std::path::Path::new(&self.path);
+        let mut lines: Vec<String> = Vec::new();
+        let mut ext_counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut dir_count = 0usize;
+        let mut file_count = 0usize;
+
+        let mut top_entries: Vec<(bool, String, std::path::PathBuf)> = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(root) {
+            for entry in read_dir.flatten().take(240) {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if fname == ".DS_Store" || fname.starts_with('.') {
+                    continue;
+                }
+                let p = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                let is_dir = meta.is_dir();
+                if is_dir {
+                    dir_count += 1;
+                } else if meta.is_file() {
+                    file_count += 1;
+                    if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                        let key = format!(".{}", ext.to_ascii_lowercase());
+                        *ext_counts.entry(key).or_insert(0) += 1;
+                    }
+                } else {
+                    continue;
+                }
+                top_entries.push((is_dir, fname, p));
+            }
+        }
+        top_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+
+        for (is_dir, fname, p) in top_entries.into_iter().take(MAX_LEVEL1) {
+            if lines.len() >= MAX_LINES {
+                break;
+            }
+            if is_dir {
+                lines.push(format!("{fname}/"));
+                if SKIP_OVERVIEW_DIRS.contains(&fname.as_str()) {
+                    continue;
+                }
+                if let Ok(sub_read) = std::fs::read_dir(&p) {
+                    let mut sub_items: Vec<(bool, String)> = Vec::new();
+                    for sub in sub_read.flatten().take(60) {
+                        let sname = sub.file_name().to_string_lossy().into_owned();
+                        if sname == ".DS_Store" || sname.starts_with('.') {
+                            continue;
+                        }
+                        let sp = sub.path();
+                        let Ok(smeta) = std::fs::symlink_metadata(&sp) else {
+                            continue;
+                        };
+                        if smeta.file_type().is_symlink() {
+                            continue;
+                        }
+                        if smeta.is_file() {
+                            if let Some(ext) = sp.extension().and_then(|e| e.to_str()) {
+                                let key = format!(".{}", ext.to_ascii_lowercase());
+                                *ext_counts.entry(key).or_insert(0) += 1;
+                            }
+                        }
+                        sub_items.push((smeta.is_dir(), sname));
+                    }
+                    sub_items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+                    for (sub_dir, sname) in sub_items.into_iter().take(MAX_LEVEL2) {
+                        if lines.len() >= MAX_LINES {
+                            break;
+                        }
+                        lines.push(if sub_dir {
+                            format!("  {sname}/")
+                        } else {
+                            format!("  {sname}")
+                        });
+                    }
+                }
+            } else {
+                lines.push(fname);
+            }
+        }
+
+        let mut ext_pairs: Vec<(String, usize)> = ext_counts.into_iter().collect();
+        ext_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let ext_summary = if ext_pairs.is_empty() {
+            String::new()
+        } else {
+            let parts: Vec<String> = ext_pairs
+                .into_iter()
+                .take(8)
+                .map(|(ext, n)| format!("{ext} ×{n}"))
+                .collect();
+            format!("常见文件类型：{}\n", parts.join("、"))
+        };
+
+        let header = format!(
+            "顶层共 {dir_count} 个子文件夹、{file_count} 个文件\n{ext_summary}"
+        );
+        let tree_excerpt = if lines.is_empty() {
+            format!("{header}（空目录或无可见项）")
+        } else {
+            format!("{header}目录结构（前 2 层节选）：\n{}", lines.join("\n"))
+        };
+
+        // Read a small head excerpt of README.md / AGENTS.md / package.json if directly present.
+        let mut readme_excerpt: Option<String> = None;
+        for candidate in ["AGENTS.md", "README.md", "readme.md", "package.json"] {
+            let doc_path = root.join(candidate);
+            let Ok(meta) = std::fs::symlink_metadata(&doc_path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
+                continue;
+            }
+            if let Ok(file) = File::open(&doc_path) {
+                let mut buf = Vec::new();
+                if file.take(MAX_DOC_BYTES).read_to_end(&mut buf).is_ok()
+                    && !buf.iter().take(2048).any(|&b| b == 0)
+                {
+                    if let Ok(text) = std::str::from_utf8(&buf) {
+                        let snippet: String = text.trim().chars().take(MAX_DOC_CHARS).collect();
+                        if !snippet.is_empty() {
+                            readme_excerpt = Some(format!("【{candidate} 节选】\n{snippet}"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        (tree_excerpt, readme_excerpt)
+    }
 }
 
 impl ContextFile {

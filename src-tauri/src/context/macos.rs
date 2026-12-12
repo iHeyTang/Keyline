@@ -917,7 +917,9 @@ fn describe_hit(
                 snapshot.selected_image = hit_path.as_deref().and_then(image::file_image);
             }
             if demand.contains(&SelectedFiles) {
-                snapshot.selected_files = image::finder_files(reader, &path, window, pid, hit_path);
+                let (files, folders) = image::finder_items(reader, &path, window, pid, hit_path);
+                snapshot.selected_files = files;
+                snapshot.selected_folders = folders;
             }
         }
     } else if !secure && demand.contains(&SelectedImage) {

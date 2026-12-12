@@ -296,11 +296,13 @@ export function ContextPanel() {
       ? selectInlineContextActions(detected.resources, snapshot.selectedText, {
           hasImage: Boolean(snapshot.selectedImage),
           hasFiles: Boolean(snapshot.selectedFiles?.length),
+          hasFolders: Boolean(snapshot.selectedFolders?.length),
+          fileExtensions: detected.fileExtensions,
           playbooks,
           strictBuiltins: playbooksLoaded,
         })
       : []),
-    [detected.resources, snapshot, playbooks, playbooksLoaded],
+    [detected.fileExtensions, detected.resources, snapshot, playbooks, playbooksLoaded],
   );
   const quickAiActions = useMemo(
     () => inlineActions.filter((a) => a.kind === "inline_ai"),
@@ -634,7 +636,8 @@ export function ContextPanel() {
     const selectedText = snapshot.selectedText?.trim() ?? "";
     const hasImage = Boolean(snapshot.selectedImage);
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
-    if (!selectedText && !hasImage && !hasFiles) return;
+    const hasFolders = Boolean(snapshot.selectedFolders?.length);
+    if (!selectedText && !hasImage && !hasFiles && !hasFolders) return;
 
     abortActiveStream();
     const request = generation.current;
@@ -657,16 +660,22 @@ export function ContextPanel() {
             attachments.push({ contextId: snapshot.contextId, id: file.id });
           }
         }
+        const folderPaths = (snapshot.selectedFolders ?? []).map((f) => f.path).filter(Boolean);
         const firstLine = selectedText
           ? (selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "随境任务")
-          : snapshot.selectedFiles?.length
-            ? `处理文件：${snapshot.selectedFiles.map((f) => f.name).slice(0, 2).join("、")}`
-            : `处理图片：${snapshot.selectedImage?.name ?? "随境截图"}`;
+          : snapshot.selectedFolders?.length
+            ? `处理文件夹：${snapshot.selectedFolders.map((f) => f.name).slice(0, 2).join("、")}`
+            : snapshot.selectedFiles?.length
+              ? `处理文件：${snapshot.selectedFiles.map((f) => f.name).slice(0, 2).join("、")}`
+              : `处理图片：${snapshot.selectedImage?.name ?? "随境截图"}`;
         const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
         const bodyLead = snapshot.appName ? `来源应用：${snapshot.appName}\n\n` : "";
+        const folderBlock = folderPaths.length > 0 ? `目标文件夹：\n${folderPaths.join("\n")}\n\n` : "";
         const text = selectedText
-          ? `${bodyLead}请处理以下选中内容并交付结论：\n\n${selectedText}`
-          : `${bodyLead}请分析处理附带的${hasFiles ? "文件" : "图片"}并交付清晰结论。`;
+          ? `${bodyLead}${folderBlock}请处理以下选中内容并交付结论：\n\n${selectedText}`
+          : hasFolders
+            ? `${bodyLead}${folderBlock}请检查并处理上述文件夹内容，交付清晰结论。`
+            : `${bodyLead}请分析处理附带的${hasFiles ? "文件" : "图片"}并交付清晰结论。`;
         await invoke("agent_workspace_rpc", {
           method: "matter_create",
           args: {

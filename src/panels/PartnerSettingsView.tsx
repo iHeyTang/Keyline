@@ -173,7 +173,7 @@ import {
   resolveSafetyModeEngineHint,
 } from "../shared/execution-safety-modes";
 
-const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
+const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "folder", "url"];
 
 interface PartnerPreset {
   id: string;

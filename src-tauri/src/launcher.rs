@@ -16,7 +16,7 @@ use tauri::{
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::ShortcutState;
 
-use crate::context::{self, ContextFile, ContextImage, ContextSnapshot};
+use crate::context::{self, ContextFile, ContextFolder, ContextImage, ContextSnapshot};
 use crate::platform::{self, AppEntry, FocusAnchor};
 use crate::{agent, file_dialogs, qr_decode, records, shortcut};
 
@@ -924,17 +924,21 @@ struct VisibleContextSnapshot {
     selected_image: Option<ContextImage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     selected_files: Vec<ContextFile>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    selected_folders: Vec<ContextFolder>,
 }
 
 impl VisibleContextSnapshot {
     fn new(context_id: String, mut snapshot: ContextSnapshot) -> Self {
         let selected_image = snapshot.selected_image.take();
         let selected_files = std::mem::take(&mut snapshot.selected_files);
+        let selected_folders = std::mem::take(&mut snapshot.selected_folders);
         Self {
             context_id,
             snapshot,
             selected_image,
             selected_files,
+            selected_folders,
         }
     }
 }
@@ -1086,6 +1090,7 @@ fn handoff_context(
         if prompt_text.as_deref().is_none_or(|t| t.trim().is_empty())
             && context.snapshot.selected_image.is_none()
             && context.snapshot.selected_files.is_empty()
+            && context.snapshot.selected_folders.is_empty()
             && context
                 .snapshot
                 .selected_text
@@ -1121,6 +1126,19 @@ fn handoff_context(
     let draft_text = prompt_text
         .filter(|t| !t.trim().is_empty())
         .or_else(|| snapshot.selected_text.clone())
+        .or_else(|| {
+            if snapshot.selected_folders.is_empty() {
+                None
+            } else {
+                let paths = snapshot
+                    .selected_folders
+                    .iter()
+                    .map(|f| f.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some(format!("目标目录：\n{paths}\n\n"))
+            }
+        })
         .unwrap_or_default();
     let payload = serde_json::json!({
         "section": "chat",

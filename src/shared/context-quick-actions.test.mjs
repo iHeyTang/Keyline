@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { selectInlineContextActions } from "./context-quick-actions.ts";
+import { detectContextResources } from "./agent-context-routing.ts";
 
 test("selectInlineContextActions tailors actions for code/errors vs prose vs empty", () => {
   assert.deepEqual(selectInlineContextActions(["text"], "   "), []);
@@ -166,4 +167,111 @@ test("selectInlineContextActions reflects unified built-in renames, context visi
     strictBuiltins: true,
   });
   assert.deepEqual(emptyStrict.map((a) => a.id), ["to_task"]);
+});
+
+test("selectInlineContextActions filters file shortcuts by acceptExtensions and supports folder shortcuts", () => {
+  const playbooks = [
+    {
+      id: "qa:summarize_file",
+      title: "总结文件",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "总结文件",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "file",
+      pinned: true,
+      sortOrder: 100,
+      isBuiltin: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "qa:summarize_folder",
+      title: "梳理目录概览",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "梳理目录",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "folder",
+      pinned: true,
+      sortOrder: 105,
+      isBuiltin: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "qa:invoice-pdf",
+      title: "提取发票金额",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "提取 PDF 发票金额",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "file",
+      acceptExtensions: [".pdf"],
+      pinned: true,
+      sortOrder: 110,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+    {
+      id: "qa:folder-audit",
+      title: "盘点目录归档建议",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "给出归档方案",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "folder",
+      pinned: true,
+      sortOrder: 111,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+  ];
+
+  // Selecting a .pdf file hits both generic file shortcut and .pdf-scoped shortcut.
+  const pdfActions = selectInlineContextActions(["file"], "", {
+    hasFiles: true,
+    fileExtensions: [".pdf"],
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.deepEqual(pdfActions.map((a) => a.id), ["summarize_file", "playbook:qa:invoice-pdf", "to_task"]);
+
+  // Selecting a .png image file does NOT trigger the .pdf-only shortcut.
+  const pngActions = selectInlineContextActions(["file", "image"], "", {
+    hasFiles: true,
+    fileExtensions: [".png"],
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.equal(pngActions.some((a) => a.id === "playbook:qa:invoice-pdf"), false);
+  assert.equal(pngActions.some((a) => a.id === "summarize_file"), true);
+
+  // Selecting a folder detects "folder" resource and surfaces folder shortcuts cleanly.
+  const detectedFolder = detectContextResources({
+    selectedFolders: [{ id: "f1", name: "Keyline", path: "/Users/demo/Keyline", entryCount: 12 }],
+  });
+  assert.deepEqual(detectedFolder.resources, ["folder"]);
+  assert.equal(detectedFolder.summary, "文件夹：Keyline");
+
+  const folderActions = selectInlineContextActions(detectedFolder.resources, "", {
+    hasFolders: true,
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.deepEqual(folderActions.map((a) => a.id), ["summarize_folder", "playbook:qa:folder-audit", "to_task"]);
 });

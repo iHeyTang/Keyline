@@ -237,7 +237,7 @@ test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrat
       VALUES
         ('qa:translate-polish', '翻译并润色', '旧版', 'agent_prompt', '旧提示词', 1, 100, 100),
         ('qa:debug-code', '我改过的查错', '用户改过', 'agent_prompt', '自定义查错', 1, 100, 200);
-      DELETE FROM agent_workspace_settings WHERE key = 'quick_actions.unified_v1_migrated';
+      DELETE FROM agent_workspace_settings WHERE key IN ('quick_actions.unified_v1_migrated', 'quick_actions.folder_v1_seeded');
     `);
     store1.workspace.setQuickActionRouting({
       defaultAgentId: general.id,
@@ -256,8 +256,45 @@ test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrat
       assert.equal(ocrQa?.agentId, ocrExpert.id, "legacy actionAgents override should migrate onto qa:ocr_image.agent_id");
       assert.equal(store2.workspace.resolveQuickActionAgent("ocr_image", { orgId: org.id })?.id, ocrExpert.id);
       assert.equal(store2.workspace.getQuickActionRouting(org.id).actionAgents.ocr_image, undefined, "migrated override should be cleared from legacy routing map");
+      assert.equal(actions.some((a) => a.id === "qa:summarize_folder" && a.acceptsInput === "folder"), true, "folder built-in should be seeded on upgraded DB");
     } finally {
       store2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("quick_actions persists file acceptExtensions and folder acceptsInput cleanly across updates", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-qa-file-folder-"));
+  try {
+    const store = new AgentStore(dir);
+    try {
+      const folderBuiltin = store.workspace.findQuickActionByActionId("summarize_folder");
+      assert.ok(folderBuiltin);
+      assert.equal(folderBuiltin.acceptsInput, "folder");
+
+      const pdfShortcut = store.workspace.upsertQuickAction({
+        title: "提取发票金额",
+        kind: "agent_prompt",
+        promptTemplate: "提取所附发票的抬头、日期与金额",
+        acceptsInput: "file",
+        acceptExtensions: ["PDF", ".docx", "*.pdf"],
+      });
+      assert.deepEqual(pdfShortcut.acceptExtensions, [".pdf", ".docx"]);
+
+      // Switching from file -> folder clears acceptExtensions automatically.
+      const converted = store.workspace.upsertQuickAction({
+        id: pdfShortcut.id,
+        title: "梳理发票文件夹",
+        kind: "agent_prompt",
+        promptTemplate: "统计文件夹内所有发票",
+        acceptsInput: "folder",
+      });
+      assert.equal(converted.acceptsInput, "folder");
+      assert.equal(converted.acceptExtensions, undefined);
+    } finally {
+      store.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

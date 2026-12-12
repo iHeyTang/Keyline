@@ -3,6 +3,7 @@ import { Button, Menu, type MenuGroup } from "../../packages/ui/index.js";
 import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
 import {
   classifyShortcutCategory,
+  formatShortcutExtensionsChip,
   isDirectRunnableShortcut,
   summarizePlaybookCopy,
   type ShortcutCategoryFilter,
@@ -42,6 +43,15 @@ function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
       </span>
     );
   }
+  if (category === "folder") {
+    return (
+      <span className="pp-auto-rule-icon" data-kind="shortcut-folder" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.2 4.2a1.4 1.4 0 0 1 1.4-1.4h2.9l1.3 1.4h4.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.2Z" />
+        </svg>
+      </span>
+    );
+  }
   return (
     <span className="pp-auto-rule-icon" data-kind="shortcut" aria-hidden="true">/</span>
   );
@@ -52,6 +62,7 @@ const CATEGORY_TABS: readonly { id: ShortcutCategoryFilter; label: string }[] = 
   { id: "text", label: "文本" },
   { id: "image", label: "图片" },
   { id: "file", label: "文件" },
+  { id: "folder", label: "文件夹" },
 ];
 
 export interface ShortcutsPanelViewProps {
@@ -97,6 +108,7 @@ export function ShortcutsPanelView({
       text: 0,
       image: 0,
       file: 0,
+      folder: 0,
     };
     for (const pb of queryMatched) {
       counts[classifyShortcutCategory(pb)] += 1;
@@ -162,6 +174,7 @@ export function ShortcutsPanelView({
             {filteredPlaybooks.map((pb, index) => {
               const pbAgent = pb.agentId ? agentsById.get(pb.agentId) : undefined;
               const summary = summarizePlaybookCopy(pb);
+              const extChip = pb.acceptsInput === "file" ? formatShortcutExtensionsChip(pb.acceptExtensions) : "";
               const directRunnable = isDirectRunnableShortcut(pb);
               const isConfirming = confirmDeleteId === pb.id;
               const isDeleting = deletingId === pb.id;
@@ -204,6 +217,9 @@ export function ShortcutsPanelView({
                       <div className="pp-row-copy">
                         <span className="pp-row-title-line">
                           <span className="pp-row-title">{pb.title}</span>
+                          {extChip && (
+                            <span className="pp-auto-status-chip">{extChip}</span>
+                          )}
                           {pbAgent && (
                             <span className="pp-auto-badge">{pbAgent.name}</span>
                           )}

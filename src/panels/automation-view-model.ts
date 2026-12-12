@@ -120,7 +120,7 @@ export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "pro
   return fallback || "一键运行的常用指令";
 }
 
-export type ShortcutCategory = "text" | "image" | "file";
+export type ShortcutCategory = "text" | "image" | "file" | "folder";
 export type ShortcutCategoryFilter = "all" | ShortcutCategory;
 
 export function classifyShortcutCategory(
@@ -128,13 +128,14 @@ export function classifyShortcutCategory(
 ): ShortcutCategory {
   if (pb.acceptsInput === "image") return "image";
   if (pb.acceptsInput === "file") return "file";
+  if (pb.acceptsInput === "folder") return "folder";
   return "text";
 }
 
 export function isDirectRunnableShortcut(
   pb: Pick<QuickAction, "acceptsInput">,
 ): boolean {
-  return pb.acceptsInput !== "image" && pb.acceptsInput !== "file";
+  return pb.acceptsInput !== "image" && pb.acceptsInput !== "file" && pb.acceptsInput !== "folder";
 }
 
 export function formatShortcutAcceptsLabel(
@@ -145,6 +146,8 @@ export function formatShortcutAcceptsLabel(
       return "图片";
     case "file":
       return "文件";
+    case "folder":
+      return "文件夹";
     case "text":
       return "文本";
     case "none":
@@ -152,6 +155,36 @@ export function formatShortcutAcceptsLabel(
     default:
       return "任意内容";
   }
+}
+
+export const SHORTCUT_FILE_EXTENSION_PRESETS: readonly WatcherExtensionPreset[] = [
+  { label: "全部文件", value: "" },
+  { label: "文档", value: ".pdf, .docx, .doc, .md, .txt" },
+  { label: "表格", value: ".csv, .xlsx, .xls" },
+  { label: "代码", value: ".ts, .tsx, .js, .jsx, .py, .rs, .go, .java, .json, .yaml, .yml" },
+] as const;
+
+export function parseShortcutExtensions(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(/[,，\s]+/)) {
+    const clean = part.trim().toLowerCase().replace(/^\*\./, ".").replace(/^\.+/, "");
+    if (!clean || clean.length > 15 || !/^[a-z0-9][a-z0-9._+-]*$/.test(clean)) continue;
+    const ext = `.${clean}`;
+    if (seen.has(ext)) continue;
+    seen.add(ext);
+    out.push(ext);
+  }
+  return out;
+}
+
+export function formatShortcutExtensionsChip(extensions: readonly string[] | undefined): string {
+  if (!extensions || extensions.length === 0) return "";
+  const matchedPreset = SHORTCUT_FILE_EXTENSION_PRESETS.find(
+    (p) => p.value && normalizeExtensionListKey(p.value) === normalizeExtensionListKey(extensions.join(",")),
+  );
+  if (matchedPreset) return matchedPreset.label;
+  return formatWatcherExtensionsLabel(extensions);
 }
 
 export interface WatcherExtensionPreset {
