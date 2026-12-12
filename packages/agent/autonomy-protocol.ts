@@ -1,0 +1,257 @@
+import { createHash } from "node:crypto";
+import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
+import {
+  boundText,
+  type ApprovalRequest,
+  type ConnectorTrustScope,
+  type DecisionOption,
+  type DecisionQuestionKind,
+  type DecisionReversibility,
+} from "./protocol.ts";
+
+export type AutonomyPromptMode =
+  | "foreground_chat"
+  | "matter_owner"
+  | "matter_followup"
+  | "matter_recovery"
+  | "subtask";
+
+const VALID_QUESTION_KINDS = new Set<DecisionQuestionKind>(["judgment", "choice", "input"]);
+const VALID_REVERSIBILITIES = new Set<DecisionReversibility>(["two_way", "one_way"]);
+
+export function isDecisionQuestionKind(raw: unknown): raw is DecisionQuestionKind {
+  return typeof raw === "string" && VALID_QUESTION_KINDS.has(raw as DecisionQuestionKind);
+}
+
+export function isDecisionReversibility(raw: unknown): raw is DecisionReversibility {
+  return typeof raw === "string" && VALID_REVERSIBILITIES.has(raw as DecisionReversibility);
+}
+
+function isDestructiveLikeOption(opt: Pick<DecisionOption, "id" | "tone">): boolean {
+  return opt.tone === "destructive" || opt.id === "reject" || opt.id === "cancel" || opt.id === "decline";
+}
+
+/**
+ * Normalize decision card options according to the upward-management rubric:
+ * - Preserves `recommended` and `preferenceRule` metadata.
+ * - Guarantees at most 1 non-destructive option is marked `recommended`.
+ * - Promotes the recommended option's tone to `primary` unless destructive.
+ * - Synthesizes clean binary judgment options if `questionKind === "judgment"` and options are omitted.
+ */
+export function normalizeStructuredDecisionOptions(
+  raw: unknown,
+  opts?: {
+    questionKind?: DecisionQuestionKind;
+    inferRecommended?: boolean;
+  },
+): DecisionOption[] {
+  const input = Array.isArray(raw) ? raw : [];
+  const normalized: DecisionOption[] = [];
+  const seenIds = new Set<string>();
+
+  for (const item of input.slice(0, 8)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 64) : "";
+    const label = typeof obj.label === "string" && obj.label.trim() ? boundText(obj.label.trim(), 120) : "";
+    if (!id || !label || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const description = typeof obj.description === "string" && obj.description.trim()
+      ? boundText(obj.description.replace(/\s+/g, " ").trim(), 320)
+      : undefined;
+    const rawTone = obj.tone === "primary" || obj.tone === "destructive" || obj.tone === "default"
+      ? obj.tone
+      : undefined;
+    const recommended = obj.recommended === true;
+    const preferenceRule = typeof obj.preferenceRule === "string" && obj.preferenceRule.trim()
+      ? boundText(obj.preferenceRule.replace(/\s+/g, " ").trim(), 240)
+      : undefined;
+
+    normalized.push({
+      id,
+      label,
+      ...(description ? { description } : {}),
+      ...(rawTone ? { tone: rawTone } : {}),
+      ...(recommended ? { recommended: true } : {}),
+      ...(preferenceRule ? { preferenceRule } : {}),
+    });
+  }
+
+  if (normalized.length === 0) {
+    if (opts?.questionKind === "judgment") {
+      return [
+        {
+          id: "approve_recommended",
+          label: "同意推荐方案",
+          description: "按伙伴给出的默认建议直接推进",
+          tone: "primary",
+          recommended: true,
+        },
+        {
+          id: "reject",
+          label: "暂不采用",
+          description: "先不执行，由我补充调整方向",
+          tone: "destructive",
+        },
+      ];
+    }
+    return [];
+  }
+
+  // Enforce at most 1 non-destructive recommended option
+  let chosenRecommendedIndex = normalized.findIndex((o) => o.recommended === true && !isDestructiveLikeOption(o));
+  if (chosenRecommendedIndex === -1 && opts?.inferRecommended !== false) {
+    const primaryIndices = normalized
+      .map((o, idx) => ({ o, idx }))
+      .filter(({ o }) => o.tone === "primary" && !isDestructiveLikeOption(o));
+    if (primaryIndices.length === 1 && normalized.length >= 2) {
+      chosenRecommendedIndex = primaryIndices[0]!.idx;
+    }
+  }
+
+  return normalized.map((opt, idx) => {
+    const isRec = idx === chosenRecommendedIndex;
+    const tone = isRec && !isDestructiveLikeOption(opt)
+      ? "primary"
+      : (opt.tone ?? (isDestructiveLikeOption(opt) ? "destructive" : "default"));
+    return {
+      id: opt.id,
+      label: opt.label,
+      ...(opt.description ? { description: opt.description } : {}),
+      tone,
+      ...(isRec ? { recommended: true } : {}),
+      ...(opt.preferenceRule ? { preferenceRule: opt.preferenceRule } : {}),
+    };
+  });
+}
+
+export function inferDecisionQuestionKind(
+  options: readonly DecisionOption[] | undefined,
+  explicit?: unknown,
+): DecisionQuestionKind {
+  if (isDecisionQuestionKind(explicit)) return explicit;
+  const list = options ?? [];
+  if (list.length === 0) return "judgment";
+  const nonDestructive = list.filter((o) => !isDestructiveLikeOption(o));
+  const destructive = list.filter((o) => isDestructiveLikeOption(o));
+  if (nonDestructive.length >= 2) return "choice";
+  if (nonDestructive.length === 1 && destructive.length >= 1) return "judgment";
+  return list.length > 2 ? "choice" : "judgment";
+}
+
+export function sanitizePreferenceMemoryKey(rawKey: unknown, fallbackTitle: string): string {
+  if (typeof rawKey === "string") {
+    const cleaned = rawKey
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_.:-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 80);
+    if (cleaned.length >= 3) {
+      return cleaned.startsWith("pref_") || cleaned.startsWith("decision_") ? cleaned : `pref_${cleaned}`;
+    }
+  }
+  const digest = createHash("sha256").update(fallbackTitle.trim() || "decision").digest("hex").slice(0, 10);
+  return `pref_decision_${digest}`;
+}
+
+/**
+ * Build a reusable Unified Memory entry when the user chooses "记住此偏好" on a decision card.
+ * Returns null if the content looks like a secret/credential or has no meaningful rule.
+ */
+export function buildDecisionPreferenceMemoryEntry(params: {
+  approval: Pick<ApprovalRequest, "title" | "summary" | "options" | "detail">;
+  chosenOptionId?: string;
+  chosenLabel?: string;
+  note?: string;
+  explicitPreferenceText?: string;
+}): { key: string; value: string } | null {
+  const detail = params.approval.detail && typeof params.approval.detail === "object"
+    ? params.approval.detail
+    : {};
+  const chosenOption = params.chosenOptionId
+    ? params.approval.options?.find((o) => o.id === params.chosenOptionId)
+    : undefined;
+  const chosenLabel = params.chosenLabel?.trim() || chosenOption?.label?.trim() || "";
+  const cleanTitle = boundText(params.approval.title.replace(/\s+/g, " ").trim(), 90);
+  const cleanNote = params.note?.trim() ? boundText(params.note.replace(/\s+/g, " ").trim(), 160) : "";
+
+  const rawValue = params.explicitPreferenceText?.trim()
+    || chosenOption?.preferenceRule?.trim()
+    || (chosenLabel
+      ? `遇到「${cleanTitle}」类决策时，默认优先选择「${chosenLabel}」${cleanNote ? `（补充要求：${cleanNote}）` : ""}，无需反复请示。`
+      : (cleanNote ? `遇到「${cleanTitle}」类决策时，默认遵循：${cleanNote}` : ""));
+
+  if (!rawValue) return null;
+  const key = sanitizePreferenceMemoryKey(detail.preferenceKey, params.approval.title);
+  const value = boundText(rawValue.replace(/\s+/g, " ").trim(), 480);
+  if (CREDENTIAL_IN_MEMORY.test(`${key}\n${value}`)) return null;
+  return { key, value };
+}
+
+/**
+ * Concise, token-efficient "Autonomous Upward-Management Protocol" injected into Keyline partner runs.
+ * Embeds:
+ * 1. Completed Staff Work (deliver an 80-point draft/artifact first; editing beats authoring)
+ * 2. Keep the Monkey (self-research facts & self-heal errors before asking the user)
+ * 3. Two-Way vs One-Way Doors (act with defaults on reversible work; gate only irreversible/high-stakes choices)
+ * 4. Judgment > Choice > Open-ended Question hierarchy (always provide 1 clear recommendation)
+ * 5. Intent & Assumption Transparency (report defaults in handoff `assumptions`)
+ * 6. Earned Autonomy via Memory (remember reusable preferences so the same question is asked once)
+ */
+export function buildAutonomyProtocolLines(params: {
+  mode: AutonomyPromptMode;
+  trustScope?: ConnectorTrustScope;
+  canEscalateMatter?: boolean;
+  canAskDirectDecision?: boolean;
+  canWriteMemory?: boolean;
+  canReportHandoff?: boolean;
+}): string[] {
+  const trustScope = params.trustScope ?? "owner";
+  if (trustScope === "untrusted_external") {
+    return [];
+  }
+
+  const lines: string[] = [
+    "【自主推进与向上汇报准则（减少用户思考负担）】",
+    "1. 完整幕僚作业：先自己查证事实、权衡方案并产出可落地的完整成品或 80 分初稿，不要把半成品和空白问答题丢给用户；让用户“基于初稿微调/签字”远比“从零回答”省力。",
+    "2. 别把问题反弹给用户：凡是能从工作区文件、历史上下文、长期记忆或绑定工具里查出来的事实，绝不向用户发问；遇到工具报错或步骤受阻，先自行排查重试或换方案解决，走投无路再升级。",
+    "3. 双向门先推进，单向门再请示：可逆操作（只读分析、起草文档、本地分支/沙盒改动、常规实现）按最合理默认方案直接推进；只有不可逆或高影响动作（对外发送、删除/覆盖重要数据、真实费用、核心方向重大取舍）才停下来请示。",
+  ];
+
+  if (params.mode === "matter_owner" || params.mode === "matter_followup" || params.mode === "matter_recovery") {
+    if (params.canEscalateMatter !== false) {
+      lines.push(
+        "4. 必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `team_escalate_to_boss` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
+      );
+    }
+    if (params.canReportHandoff !== false) {
+      lines.push(
+        "5. 默认假设透明化：凡是在可逆环节代用户做的默认决定，无需中途打断，但交付前请在 `matter_report_handoff`（或末尾 `keyline-handoff`）的 `assumptions` 中用 1~3 条短句亮明，让用户一眼确认或一键纠偏。",
+      );
+    }
+  } else if (params.mode === "foreground_chat") {
+    if (params.canAskDirectDecision) {
+      lines.push(
+        "4. 需要拍板时遵循「判断题 > 选择题 > 问答题」：轻量闲聊直接自然回复；若在推进工作时确实遇到必须用户拍板的不可逆动作或重大方向分歧，优先调用 `boss_ask_decision` 弹出结构化判断/选择卡（标明 `questionKind`、`recommendation` 和唯一 `recommended=true` 推荐项），让用户一键拍板而不是手打长回复；若仅是可逆小偏好，直接按默认方案推进并用一句话附带说明“我默认按 X 处理，如需改为 Y 随时告诉我”。",
+      );
+    } else {
+      lines.push(
+        "4. 沟通遵循「判断题 > 选择题 > 问答题」：需要确认方向时先亮明 1 个推荐方案与理由让用户做判断，或收敛为 2~3 个带推荐标记的选项，避免抛出一串开放问答题；可逆细节直接按默认方案推进并用一句话说明默认假设。",
+      );
+    }
+  } else if (params.mode === "subtask") {
+    lines.push(
+      "4. 专注把当前子步骤做深做透：遇小歧义先按行业常规/上下文合理假设推进，并在交付结论中显式列出你的默认假设与未覆盖边界，由牵头负责人统一汇总。",
+    );
+  }
+
+  if (params.canWriteMemory && trustScope === "owner") {
+    lines.push(
+      `${lines.length}. 同类偏好只问一次：用户一旦表达了可复用的工作习惯、格式偏好或决策原则，及时调用 \`memory_propose\` 记住；发起可复用的决策卡时尽量附上 \`preferenceKey\` 与各选项的 \`preferenceRule\`，方便用户勾选“记住此偏好”后下次免问。`,
+    );
+  }
+
+  return lines;
+}

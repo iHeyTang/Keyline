@@ -35,7 +35,8 @@ function isDestructiveOption(opt: DecisionOption): boolean {
 function pickDefaultApproveOption(options?: DecisionOption[]): DecisionOption | undefined {
   if (!options?.length) return undefined;
   return (
-    options.find((o) => o.id === "approve_send" || o.id === "approve")
+    options.find((o) => o.recommended === true && !isDestructiveOption(o))
+    ?? options.find((o) => o.id === "approve_send" || o.id === "approve")
     ?? options.find((o) => o.tone === "primary" && !isDestructiveOption(o))
     ?? options.find((o) => !isDestructiveOption(o))
   );
@@ -58,6 +59,13 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
   const summary = approval.summary?.trim() ?? "";
   if (summary) {
     lines.push(truncateLine(summary, 360));
+  }
+
+  const recommendation = typeof detail.recommendation === "string" && detail.recommendation.trim()
+    ? detail.recommendation.trim()
+    : undefined;
+  if (recommendation && !summary.includes(recommendation)) {
+    lines.push(`推荐建议：${truncateLine(recommendation, 200)}`);
   }
 
   const command = typeof detail.command === "string" && detail.command.trim()
@@ -154,15 +162,19 @@ export function formatRemoteApprovalPrompt(params: {
         { id: "approve", label: "批准执行", tone: "primary" as const },
         { id: "reject", label: "驳回取消", tone: "destructive" as const },
       ];
+  const hasRecommended = options.some((o) => o.recommended === true);
   lines.push("");
   options.forEach((opt, idx) => {
+    const recPrefix = opt.recommended ? "[推荐] " : "";
     const desc = opt.description?.trim() ? ` — ${truncateLine(opt.description, 80)}` : "";
-    lines.push(`${idx + 1}. ${opt.label}${desc}`);
+    lines.push(`${idx + 1}. ${recPrefix}${opt.label}${desc}`);
   });
 
   lines.push("");
   if (approval.actionKind === "browser_takeover") {
     lines.push(`在电脑受控浏览器完成操作后，直接回复「已完成」「继续」「批准」或序号「1」，也可回复「停止」终止（多条可加编号如「${shortCode} 已完成」）`);
+  } else if (hasRecommended) {
+    lines.push(`直接回复「推荐」「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 推荐 备注」`);
   } else {
     lines.push(`直接回复「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 批准 备注」`);
   }
@@ -241,7 +253,7 @@ const BARE_OPTION_RE = /^(\d+)(?:[。！!.~～]*$|(?:(?:\s*[:：,，、；;\-]\s
 
 const APPROVE_AND_AUTO_SEND_RE = /^(?:批准并自动发送|批准并以后自动发送|同意并自动发送|同意并以后自动发送|approve_and_auto_send)(?:[。！!.~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 
-const STRONG_ZH_APPROVE_RE = /^(?:批准|同意|通过|允许|放行|确认|核准)(?:吧|了|啦|发送|执行|继续)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
+const STRONG_ZH_APPROVE_RE = /^(?:批准|同意|通过|允许|放行|确认|核准|推荐|按推荐|照推荐|按默认|默认)(?:吧|了|啦|来|办|做|处理|方案|发送|执行|继续)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 const BROWSER_TAKEOVER_RESUME_RE = /^(?:已完成|完成了|好了|弄好了|登好了|登录好了|继续|交还|恢复)(?:吧|了|啦|继续)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 const BROWSER_TAKEOVER_STOP_RE = /^(?:停止|停下|算了|别做了)(?:吧|了|啦|操作)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 const STRONG_EN_APPROVE_RE = /^(?:approved?|yes|y)(?:[.!~]*$|(?:\s*[:：,，、！!；;\-]\s*|\s+)(.*))$/is;
@@ -674,6 +686,12 @@ function buildCompactCardContent(approval: ApprovalRequest, options: DecisionOpt
       extraDetailBlocks.push(`**拟发送全文**\n${truncateLine(draftText, 600)}`);
     }
   } else {
+    const recommendation = typeof detail.recommendation === "string" && detail.recommendation.trim()
+      ? detail.recommendation.trim()
+      : undefined;
+    if (recommendation) {
+      inlineMeta.push(`推荐：${truncateLine(recommendation.replace(/\s+/g, " "), 72)}`);
+    }
     if (summary && summary !== approval.title.trim()) {
       inlineMeta.push(truncateLine(summary.replace(/\s+/g, " "), 88));
       if (summary.length > 88 || summary.includes("\n")) {
@@ -697,7 +715,7 @@ function buildCompactCardContent(approval: ApprovalRequest, options: DecisionOpt
   // Only include non-standard custom option descriptions inside collapsible detail (skip standard self-explanatory buttons)
   const customOptionHints = options
     .filter((opt) => opt.description?.trim() && !STANDARD_SELF_EXPLANATORY_OPTION_IDS.has(opt.id))
-    .map((opt, idx) => `${idx + 1}. **${opt.label}**：${truncateLine(opt.description!, 90)}`);
+    .map((opt, idx) => `${idx + 1}. ${opt.recommended ? "**[推荐]** " : ""}**${opt.label}**：${truncateLine(opt.description!, 90)}`);
   if (customOptionHints.length > 0) {
     extraDetailBlocks.push(customOptionHints.join("\n"));
   }
@@ -823,7 +841,7 @@ export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Recor
                 size: "small",
                 text: {
                   tag: "plain_text",
-                  content: truncateLine(opt.label, 22),
+                  content: truncateLine(opt.recommended ? `推荐 · ${opt.label}` : opt.label, 22),
                 },
                 type: btnType,
                 behaviors: [

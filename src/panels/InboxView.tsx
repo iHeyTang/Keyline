@@ -10,6 +10,7 @@ import {
   formatInboxItemCompactLabel,
   groupPendingInboxItems,
   resolveInboxItemSource,
+  type ApprovalResolveExtra,
   type InboxPendingGroup,
   type InboxSourceKind,
   type InboxSourceMeta,
@@ -125,7 +126,13 @@ export function InboxView({
   externalChannelLinks?: ExternalChannelLink[];
   matters?: MatterSummary[];
   onRefresh: () => Promise<void> | void;
-  onResolveApproval: (approvalId: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => Promise<void> | void;
+  onResolveApproval: (
+    approvalId: string,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+    note?: string,
+    extra?: ApprovalResolveExtra,
+  ) => Promise<void> | void;
   onOpenMatter: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string }) => void;
   onOpenChannel: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onOpenLink: (url: string) => void;
@@ -787,7 +794,7 @@ export function InboxView({
                             <DecisionCard
                               approval={ap}
                               agent={apAgent}
-                              onResolve={(id, status, chosenOptionId, note) => onResolveApproval(id, status, chosenOptionId, note)}
+                              onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
                             />
                           </div>
                         );
@@ -1036,7 +1043,7 @@ export function InboxView({
                       <DecisionCard
                         approval={approval}
                         agent={agent}
-                        onResolve={(id, status, chosenOptionId, note) => onResolveApproval(id, status, chosenOptionId, note)}
+                        onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
                       />
                     ) : (
                       <div className="pp-inbox-resolved-body">

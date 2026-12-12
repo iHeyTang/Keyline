@@ -134,7 +134,13 @@ import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
   buildUnifiedMemoryPrompt,
+  providerSupportsKeylineMcp,
 } from "./unified-memory.ts";
+import {
+  buildAutonomyProtocolLines,
+  buildDecisionPreferenceMemoryEntry,
+  type AutonomyPromptMode,
+} from "./autonomy-protocol.ts";
 
 type HostCall = (method: string, args: object) => Promise<unknown>;
 
@@ -725,6 +731,24 @@ export class AgentEngine {
       requestApproval: (input) => {
         const active = this.activeByRunId(input.runId);
         return this.orchestrator.requestApproval(input, active?.externalAbort?.signal);
+      },
+      requestDecisionCard: (input, signal) => {
+        const active = this.activeByRunId(input.runId);
+        return this.orchestrator.requestApprovalDecision(
+          {
+            channelId: input.channelId,
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+            runId: input.runId,
+            agentId: input.agentId,
+            actionKind: "owner_escalation",
+            title: input.title,
+            summary: input.summary,
+            options: input.options,
+            detail: input.detail,
+          },
+          signal ?? active?.externalAbort?.signal,
+        );
       },
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
@@ -2633,6 +2657,10 @@ export class AgentEngine {
           overrideText: typeof args.overrideText === "string" && args.overrideText.trim()
             ? args.overrideText.trim()
             : undefined,
+          rememberPreference: args.rememberPreference === true,
+          preferenceText: typeof args.preferenceText === "string" && args.preferenceText.trim()
+            ? args.preferenceText.trim()
+            : undefined,
           source: "desktop",
         });
       }
@@ -3878,15 +3906,43 @@ export class AgentEngine {
     note?: string;
     chosenOptionId?: string;
     overrideText?: string;
+    rememberPreference?: boolean;
+    preferenceText?: string;
     source?: "desktop" | "mobile";
   }) {
     const source = params.source ?? "desktop";
+    let rememberedPreference: { scope: string; key: string; value: string } | undefined;
+    if (params.rememberPreference && params.status !== "expired") {
+      const pending = this.store.workspace.getApproval(params.approvalId);
+      if (pending && pending.status === "pending") {
+        const chosenOpt = params.chosenOptionId
+          ? pending.options?.find((o) => o.id === params.chosenOptionId)
+          : undefined;
+        const entry = buildDecisionPreferenceMemoryEntry({
+          approval: pending,
+          chosenOptionId: params.chosenOptionId,
+          chosenLabel: chosenOpt?.label,
+          note: params.note,
+          explicitPreferenceText: params.preferenceText,
+        });
+        if (entry) {
+          const agent = this.store.workspace.findAgent(pending.agentId);
+          const scope = agent && agent.memoryMode !== "shared_global"
+            ? `agent:${agent.id}`
+            : "global";
+          const saved = this.store.memoryUpdate(scope, entry.key, entry.value, "user");
+          if (saved.invalidated) this.invalidateMemory(scope, entry.key);
+          rememberedPreference = { scope, key: entry.key, value: entry.value };
+        }
+      }
+    }
     const resolved = this.orchestrator.resolveApproval(
       params.approvalId,
       params.status,
       params.note,
       params.chosenOptionId,
       source,
+      rememberedPreference ? { rememberedPreference } : undefined,
     );
     const isConnectorExternalSend = resolved.actionKind === "external_send"
       && typeof resolved.detail?.endpointId === "string"
@@ -3909,8 +3965,12 @@ export class AgentEngine {
         { enableAutoSend, agentId: resolved.agentId },
       ).then((delivery) => {
         this.publish(this.snapshot(undefined, resolved.channelId));
-        return { ...resolved, delivery };
+        return { ...resolved, delivery, ...(rememberedPreference ? { rememberedPreference } : {}) };
       });
+    }
+    if (rememberedPreference) {
+      this.publish(this.snapshot(undefined, resolved.channelId));
+      return { ...resolved, rememberedPreference };
     }
     return resolved;
   }
@@ -4234,6 +4294,23 @@ export class AgentEngine {
         memoryUpdatesPath,
         query: request.text,
       });
+      const autonomyMode: AutonomyPromptMode = !backgroundTaskId
+        ? "foreground_chat"
+        : task?.taskKind === "matter"
+          ? "matter_owner"
+          : task?.taskKind === "followup"
+            ? "matter_followup"
+            : task?.taskKind === "recovery"
+              ? "matter_recovery"
+              : "subtask";
+      const autonomyGuidance = buildAutonomyProtocolLines({
+        mode: autonomyMode,
+        trustScope: effectiveTrustScope,
+        canEscalateMatter: Boolean(rootTaskId),
+        canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider),
+        canWriteMemory: Boolean(agent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
+        canReportHandoff: Boolean(rootTaskId),
+      });
       const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
       const briefLines = [
         `# Keyline Task Brief`,
@@ -4248,6 +4325,7 @@ export class AgentEngine {
         ...(resolvedAgentSystemPrompt.trim() ? [`\n## Role Instructions\n${resolvedAgentSystemPrompt.trim()}`] : []),
         ...(capabilityGuidance.length ? [`\n## Bound Capabilities\n${capabilityGuidance.join("\n\n")}`] : []),
         ...(unifiedMemoryGuidance.length ? [`\n## Unified Long-Term Memory\n${unifiedMemoryGuidance.join("\n")}`] : []),
+        ...(autonomyGuidance.length ? [`\n## Autonomy & Upward Management Protocol\n${autonomyGuidance.join("\n")}`] : []),
         ...(v2Guidance.length ? [`\n## Keyline Team Protocol\n${v2Guidance.join("\n")}`] : []),
         ...(explicitSkillBlocks.length ? [`\n## Explicitly Invoked Skills\n${explicitSkillBlocks.join("\n\n")}`] : []),
         ...(connectorGuidance.length ? [`\n## External Platform Context\n${connectorGuidance.join("\n")}`] : []),
@@ -4452,6 +4530,7 @@ export class AgentEngine {
             resolvedAgentSystemPrompt,
             ...capabilityGuidance,
             ...unifiedMemoryGuidance,
+            ...autonomyGuidance,
             ...v2Guidance,
           ].filter(Boolean).join("\n\n"),
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
@@ -4875,7 +4954,7 @@ export class AgentEngine {
           "   - 调用 team_list_agents 随时查看当前所有可用伙伴的最新状态与负载。",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
           "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
-          "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句精确现况（currentState）、闭环判断（readiness: ready_to_close 或 needs_next_step）及 2~3 个用户可能一键点击的下一步按钮（nextActions）；若未调用该工具，可在回复最末尾附一个 ```keyline-handoff JSON 尾块（系统会自动剥离解析，不会污染正文）。",
+          "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句精确现况（currentState）、闭环判断（readiness: ready_to_close 或 needs_next_step）、你代用户做的默认假设（assumptions，1~3 条短句）及 2~3 个用户可能一键点击的下一步按钮（nextActions）；若未调用该工具，可在回复最末尾附一个 ```keyline-handoff JSON 尾块（系统会自动剥离解析，不会污染正文）。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -4890,7 +4969,7 @@ export class AgentEngine {
           "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask / team_skip_subtask；",
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
-          "5. 本轮交付前请调用 matter_report_handoff（或在回复最末尾附 ```keyline-handoff JSON 尾块）上报当前 1 句现况、是否建议结案与 2~3 个下一步快捷按钮。",
+          "5. 本轮交付前请调用 matter_report_handoff（或在回复最末尾附 ```keyline-handoff JSON 尾块）上报当前 1 句现况、默认假设（assumptions）、是否建议结案与 2~3 个下一步快捷按钮。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }

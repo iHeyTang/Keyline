@@ -5,6 +5,12 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "./automation-draft.ts";
+import {
+  inferDecisionQuestionKind,
+  isDecisionQuestionKind,
+  isDecisionReversibility,
+  normalizeStructuredDecisionOptions,
+} from "./autonomy-protocol.ts";
 import { normalizeHandoffBriefInput } from "./handoff-brief.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
@@ -46,9 +52,10 @@ import {
 import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
   DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind,
+  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
-  type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type ExternalChannelLink, type HostToolResult,
+  type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
+  type ExternalChannelLink, type HostToolResult,
   type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
@@ -121,6 +128,20 @@ export interface McpBridgeCallbacks {
     title: string;
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
+  requestDecisionCard?: (
+    input: {
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      runId: string;
+      agentId: string;
+      title: string;
+      summary: string;
+      options: DecisionOption[];
+      detail: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ) => Promise<ApprovalDecisionResult>;
   onEscalateToBoss?: (params: {
     rootTaskId: string;
     taskId?: string;
@@ -129,6 +150,10 @@ export interface McpBridgeCallbacks {
     summary: string;
     attempted?: string[];
     options?: DecisionOption[];
+    questionKind?: DecisionQuestionKind;
+    recommendation?: string;
+    reversibility?: DecisionReversibility;
+    preferenceKey?: string;
   }) => unknown;
   onMatterChanged?: (channelId: string) => void;
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
@@ -679,36 +704,6 @@ export class LocalMcpBridge {
             additionalProperties: false,
           },
         },
-        {
-          name: "team_escalate_to_boss",
-          description: "Escalate a blocked Matter to the Boss with 1 clean structured Decision Card containing summary, attempted recovery steps, and clickable options. IMPORTANT: After calling this tool, summarize what the Boss needs to confirm and FINISH your current turn immediately — do NOT keep polling or clicking UI; once the Boss clicks an option, Keyline will automatically wake you with their decision.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              rootTaskId: { type: "string" },
-              taskId: { type: "string" },
-              title: { type: "string" },
-              summary: { type: "string" },
-              attempted: { type: "array", items: { type: "string" } },
-              options: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    id: { type: "string" },
-                    label: { type: "string" },
-                    description: { type: "string" },
-                    tone: { type: "string", enum: ["primary", "default", "destructive"] },
-                  },
-                  required: ["id", "label"],
-                  additionalProperties: false,
-                },
-              },
-            },
-            required: ["title", "summary"],
-            additionalProperties: false,
-          },
-        },
       );
       if (grant.role === "reviewer" || grant.role === "leader") {
         tools.push({
@@ -727,6 +722,108 @@ export class LocalMcpBridge {
           },
         });
       }
+    }
+
+    if (policy.team || grant.rootTaskId) {
+      tools.push({
+        name: "team_escalate_to_boss",
+        description: "Escalate a blocked Matter or major irreversible trade-off to the Boss with 1 clean structured Decision Card. Follow the upward-management hierarchy: prefer `questionKind='judgment'` (Yes/No on 1 clear recommendation), then `questionKind='choice'` (2-3 crisp options with 1 `recommended: true`), and rarely `'input'`. Include `preferenceKey` & option `preferenceRule` when reusable so the Boss can tick '记住此偏好' once. IMPORTANT: After calling this tool, briefly summarize what needs confirmation and FINISH your turn immediately — Keyline will automatically wake you once the Boss clicks.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            rootTaskId: { type: "string" },
+            taskId: { type: "string" },
+            title: { type: "string", description: "Concise decision headline (<= 60 chars)." },
+            summary: { type: "string", description: "Brief context and why human sign-off is needed." },
+            questionKind: {
+              type: "string",
+              enum: ["judgment", "choice", "input"],
+              description: "Prefer 'judgment' (Yes/No on your recommended plan), then 'choice' (2-3 options with 1 recommended), rarely 'input'.",
+            },
+            recommendation: {
+              type: "string",
+              description: "1 crisp sentence stating your recommended option and why.",
+            },
+            reversibility: {
+              type: "string",
+              enum: ["two_way", "one_way"],
+              description: "Whether the action is reversible ('two_way') or irreversible/high-impact ('one_way').",
+            },
+            preferenceKey: {
+              type: "string",
+              description: "Optional stable snake_case memory key (e.g. 'pref_pr_split_style') if this choice can be remembered for future tasks.",
+            },
+            attempted: { type: "array", items: { type: "string" } },
+            options: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  label: { type: "string" },
+                  description: { type: "string", description: "1-line trade-off or impact note shown visibly on the card." },
+                  tone: { type: "string", enum: ["primary", "default", "destructive"] },
+                  recommended: { type: "boolean", description: "Set true on the single option you recommend." },
+                  preferenceRule: { type: "string", description: "Optional durable rule sentence saved to memory if the Boss selects '记住此偏好'." },
+                },
+                required: ["id", "label"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["title", "summary"],
+          additionalProperties: false,
+        },
+      });
+    }
+
+    if (!grant.rootTaskId && (grant.externalTrustScope ?? "owner") === "owner") {
+      tools.push({
+        name: "boss_ask_decision",
+        description: "Pop 1 lightweight structured Decision Card (prefer Judgment Yes/No, then Choice with 1 recommended option) directly above the user's chat composer when you truly encounter an irreversible action or real trade-off that cannot be resolved from files/memory. Blocks until the user clicks an option and returns their choice immediately in this turn. Do NOT use for trivial Q&A or reversible small defaults (just proceed with sensible defaults and state your assumption in 1 sentence).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "Concise decision headline (<= 60 chars)." },
+            summary: { type: "string", description: "Short context explaining the decision point." },
+            questionKind: {
+              type: "string",
+              enum: ["judgment", "choice", "input"],
+              description: "Prefer 'judgment' (Yes/No), then 'choice' (2-3 options with 1 recommended).",
+            },
+            recommendation: {
+              type: "string",
+              description: "1 crisp sentence explaining which option you recommend and why.",
+            },
+            reversibility: {
+              type: "string",
+              enum: ["two_way", "one_way"],
+            },
+            preferenceKey: {
+              type: "string",
+              description: "Optional snake_case key if the user's choice is a reusable preference.",
+            },
+            options: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  label: { type: "string" },
+                  description: { type: "string" },
+                  tone: { type: "string", enum: ["primary", "default", "destructive"] },
+                  recommended: { type: "boolean" },
+                  preferenceRule: { type: "string" },
+                },
+                required: ["id", "label"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["title", "summary"],
+          additionalProperties: false,
+        },
+      });
     }
 
     if (!grant.taskId) {
@@ -898,6 +995,11 @@ export class LocalMcpBridge {
                 required: ["label", "kind"],
                 additionalProperties: false,
               },
+            },
+            assumptions: {
+              type: "array",
+              items: { type: "string" },
+              description: "1-3 concise default assumptions/decisions you made autonomously on reversible steps so the Boss can verify or steer at a glance.",
             },
             riskFlags: {
               type: "array",
@@ -2487,11 +2589,34 @@ export class LocalMcpBridge {
         const summary = String(args.summary ?? "").trim();
         if (!title || !summary) throw new Error("决策卡标题和摘要不能为空。");
         const attempted = Array.isArray(args.attempted) ? args.attempted.map(String) : undefined;
-        const options = Array.isArray(args.options) ? args.options as DecisionOption[] : undefined;
+        const explicitQuestionKind = isDecisionQuestionKind(args.questionKind) ? args.questionKind : undefined;
+        const normalizedOptions = normalizeStructuredDecisionOptions(args.options, {
+          questionKind: explicitQuestionKind,
+          inferRecommended: true,
+        });
+        const options = normalizedOptions.length > 0 ? normalizedOptions : undefined;
+        const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
+        const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          : undefined;
+        const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
+        const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
+          ? args.preferenceKey.trim().slice(0, 80)
+          : undefined;
         const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
         if (this.callbacks.onEscalateToBoss) {
           const escalated = this.callbacks.onEscalateToBoss({
-            rootTaskId, taskId, ownerAgentId: grant.agentId, title, summary, attempted, options,
+            rootTaskId,
+            taskId,
+            ownerAgentId: grant.agentId,
+            title,
+            summary,
+            attempted,
+            options,
+            questionKind,
+            recommendation,
+            reversibility,
+            preferenceKey,
           });
           return {
             ...(escalated && typeof escalated === "object" ? escalated as Record<string, unknown> : { approval: escalated }),
@@ -2509,11 +2634,87 @@ export class LocalMcpBridge {
           summary,
           attempted,
           options,
-          detail: { rootTaskId, taskId },
+          detail: {
+            rootTaskId,
+            taskId,
+            questionKind,
+            ...(recommendation ? { recommendation } : {}),
+            ...(reversibility ? { reversibility } : {}),
+            ...(preferenceKey ? { preferenceKey } : {}),
+          },
         });
         this.store.updateMatterMeta(rootTaskId, { matterPhase: "needs_boss", bossSummary: `待你拍板：${boundText(title, 120)}` });
         this.callbacks.onMatterChanged?.(grant.channelId);
         return approval;
+      }
+
+      case "boss_ask_decision": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅允许在本人对话中发起结构化拍板卡。");
+        }
+        const title = String(args.title ?? "").trim();
+        const summary = String(args.summary ?? "").trim();
+        if (!title || !summary) throw new Error("决策卡标题和摘要不能为空。");
+        const explicitQuestionKind = isDecisionQuestionKind(args.questionKind) ? args.questionKind : undefined;
+        let options = normalizeStructuredDecisionOptions(args.options, {
+          questionKind: explicitQuestionKind ?? "judgment",
+          inferRecommended: true,
+        });
+        if (options.length === 0) {
+          options = normalizeStructuredDecisionOptions([], { questionKind: "judgment" });
+        }
+        const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
+        const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          : undefined;
+        const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
+        const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
+          ? args.preferenceKey.trim().slice(0, 80)
+          : undefined;
+        const detail: Record<string, unknown> = {
+          source: "direct_decision",
+          questionKind,
+          ...(recommendation ? { recommendation } : {}),
+          ...(reversibility ? { reversibility } : {}),
+          ...(preferenceKey ? { preferenceKey } : {}),
+        };
+        const abortSignal = this.callbacks.getRunAbortSignal?.(grant.runId);
+        if (this.callbacks.requestDecisionCard) {
+          const decision = await this.callbacks.requestDecisionCard(
+            {
+              channelId: grant.channelId,
+              ...(grant.taskId ? { taskId: grant.taskId } : {}),
+              ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+              runId: grant.runId,
+              agentId: grant.agentId,
+              title,
+              summary,
+              options,
+              detail,
+            },
+            abortSignal,
+          );
+          const chosenOpt = decision.chosenOptionId
+            ? options.find((o) => o.id === decision.chosenOptionId)
+            : undefined;
+          return {
+            status: decision.status,
+            ...(decision.chosenOptionId ? { chosenOptionId: decision.chosenOptionId } : {}),
+            chosenLabel: chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用"),
+            ...(decision.note ? { note: decision.note } : {}),
+            ...(decision.rememberedPreference ? { rememberedPreference: decision.rememberedPreference } : {}),
+          };
+        }
+        const fallbackStatus = await this.callbacks.requestApproval({
+          channelId: grant.channelId,
+          ...(grant.taskId ? { taskId: grant.taskId } : {}),
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "owner_escalation",
+          title,
+          detail,
+        });
+        return { status: fallbackStatus };
       }
 
       case "artifact_list": {

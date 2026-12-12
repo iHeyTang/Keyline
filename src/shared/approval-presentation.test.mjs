@@ -6,6 +6,7 @@ import {
   formatApprovalTabLabel,
   formatInboxItemCompactLabel,
   groupPendingInboxItems,
+  orderDecisionChoicesForList,
   resolveApprovalOptions,
   resolveInboxItemSource,
   selectChannelPendingApprovals,
@@ -259,4 +260,43 @@ test("groupPendingInboxItems collapses same-channel and same-task pending items 
   assert.equal(taskGroup.source.kind, "task");
   assert.equal(taskGroup.source.target.approvalId, "ap-task");
 });
+
+test("extractApprovalDetailSummary surfaces upward-management question kind, recommendation, and choice ordering", () => {
+  const choiceApproval = makeApproval({
+    id: "ap-choice",
+    actionKind: "owner_escalation",
+    title: "接口兼容策略选择",
+    summary: "旧字段仍有 3% 调用量，需要确认是否保留兼容层。",
+    options: [
+      { id: "drop", label: "直接移除旧字段", description: "代码最干净，但老版本会报错" },
+      { id: "compat", label: "保留兼容层两周", description: "零破坏上线，两周后自动清理", recommended: true, tone: "primary" },
+      { id: "cancel", label: "暂缓发布", tone: "destructive" },
+    ],
+    detail: {
+      questionKind: "choice",
+      recommendation: "建议保留兼容层两周，平滑无痛迁移。",
+      reversibility: "one_way",
+      preferenceKey: "api_compat_window",
+    },
+  });
+
+  const meta = extractApprovalDetailSummary(choiceApproval);
+  assert.equal(meta.questionKind, "choice");
+  assert.equal(meta.questionKindLabel, "选择题");
+  assert.equal(meta.recommendation, "建议保留兼容层两周，平滑无痛迁移。");
+  assert.equal(meta.reversibility, "one_way");
+  assert.equal(meta.reversibilityLabel, "不可逆");
+  assert.equal(meta.recommendedOptionId, "compat");
+  assert.equal(meta.canRememberPreference, true);
+  assert.equal(meta.shouldRenderChoiceList, true);
+
+  const ordered = orderDecisionChoicesForList(choiceApproval.options, meta.recommendedOptionId);
+  assert.deepEqual(ordered.map((o) => o.id), ["compat", "drop", "cancel"]);
+
+  // Standard shell command approval stays in compact horizontal button mode (not choice list)
+  const cmdMeta = extractApprovalDetailSummary(makeApproval());
+  assert.equal(cmdMeta.shouldRenderChoiceList, false);
+  assert.equal(cmdMeta.canRememberPreference, false);
+});
+
 

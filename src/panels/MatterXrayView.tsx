@@ -58,7 +58,7 @@ import {
 } from "./PaperclipViews";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
-import { selectMatterPendingApprovals } from "../shared/approval-presentation";
+import { selectMatterPendingApprovals, type ApprovalResolveExtra } from "../shared/approval-presentation";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 
@@ -392,7 +392,13 @@ export function MatterXrayView({
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
-  onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => Promise<void> | void;
+  onResolveApproval: (
+    id: string,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+    note?: string,
+    extra?: ApprovalResolveExtra,
+  ) => Promise<void> | void;
   onInstructMatter: (
     rootTaskId: string,
     instruction: string,
@@ -2019,6 +2025,31 @@ export function MatterXrayView({
                   {brief?.readinessReason && (
                     <div className="pp-handoff-reason">{brief.readinessReason}</div>
                   )}
+                  {brief?.assumptions && brief.assumptions.length > 0 && (
+                    <div className="pp-handoff-assumptions" aria-label="已按默认假设推进">
+                      <div className="pp-handoff-assumptions-head">已代做默认决定（不合意可一键调整）</div>
+                      <ul className="pp-handoff-assumptions-list">
+                        {brief.assumptions.map((assumption, idx) => (
+                          <li key={idx} className="pp-handoff-assumption-item">
+                            <span>{assumption}</span>
+                            <button
+                              type="button"
+                              className="pp-text-link pp-handoff-assumption-steer"
+                              onClick={() => {
+                                setInstructionDraft((prev) => ({
+                                  ...prev,
+                                  text: `关于「${assumption}」，请调整为：`,
+                                }));
+                                requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+                              }}
+                            >
+                              调整
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {brief?.riskFlags && brief.riskFlags.length > 0 && (
                     <ul className="pp-handoff-risks">
                       {brief.riskFlags.map((flag, idx) => (
@@ -2030,6 +2061,7 @@ export function MatterXrayView({
                     {onTriggerNextAction && nextActions.map((act) => {
                       const key = `next:${act.id}`;
                       const isBusy = handoffBusyKey === key;
+                      const isRecommendedNext = brief?.readiness === "needs_next_step" && act.tone === "primary";
                       return (
                         <button
                           key={act.id}
@@ -2042,7 +2074,7 @@ export function MatterXrayView({
                             void runHandoffAction(key, () => onTriggerNextAction(matter.task.id, act.id));
                           }}
                         >
-                          {isBusy ? "派发中…" : `▶ ${act.label}`}
+                          {isBusy ? "派发中…" : (isRecommendedNext ? `推荐 · ${act.label}` : `▶ ${act.label}`)}
                         </button>
                       );
                     })}
@@ -2071,12 +2103,15 @@ export function MatterXrayView({
                         type="button"
                         className="pp-handoff-action-btn"
                         data-tone="ready"
+                        data-recommended={brief?.readiness === "ready_to_close" ? "true" : undefined}
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => {
                           void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
                         }}
                       >
-                        {handoffBusyKey === "close" ? "处理中…" : "✓ 标记完成"}
+                        {handoffBusyKey === "close"
+                          ? "处理中…"
+                          : (brief?.readiness === "ready_to_close" ? "✓ 确认完成（推荐）" : "✓ 标记完成")}
                       </button>
                     )}
                   </div>

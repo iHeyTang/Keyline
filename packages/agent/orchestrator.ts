@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
-  type BackgroundTask, type DecisionOption, type MatterHandoffBrief, type MatterInstructionDeliveryMode, type MatterPhase,
+  type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
+  type MatterHandoffBrief, type MatterInstructionDeliveryMode, type MatterPhase,
   type MatterSummary, type ReviewVerdict, type Send, type TaskReview,
 } from "./protocol.ts";
+import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { buildHeuristicHandoffBrief, extractInlineHandoffBrief } from "./handoff-brief.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
@@ -18,7 +20,7 @@ export interface OrchestratorCallbacks {
 }
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
-  { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary" },
+  { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary", recommended: true },
   { id: "reassign", label: "更换伙伴重做", description: "由牵头负责人或备用伙伴接手该步骤", tone: "default" },
   { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项并放行下游依赖任务", tone: "default" },
   { id: "cancel", label: "终止此事项", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
@@ -93,6 +95,9 @@ export class TeamOrchestrator {
     note?: string,
     chosenOptionId?: string,
     source: "desktop" | "mobile" = "desktop",
+    extra?: {
+      rememberedPreference?: { scope: string; key: string; value: string };
+    },
   ): ApprovalRequest {
     const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
     const waiter = this.pendingApprovals.get(resolved.id);
@@ -101,6 +106,7 @@ export class TeamOrchestrator {
         status: status === "approved" ? "approved" : "rejected",
         ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
         ...(resolved.decisionNote ? { note: resolved.decisionNote } : {}),
+        ...(extra?.rememberedPreference ? { rememberedPreference: extra.rememberedPreference } : {}),
       });
     }
 
@@ -124,7 +130,7 @@ export class TeamOrchestrator {
           });
         }
       } else {
-        this.handleMatterDecisionResolved(resolved, status, note, chosenOptionId);
+        this.handleMatterDecisionResolved(resolved, status, note, chosenOptionId, extra?.rememberedPreference);
       }
     }
 
@@ -154,6 +160,7 @@ export class TeamOrchestrator {
     status: Exclude<ApprovalStatus, "pending">,
     note?: string,
     chosenOptionId?: string,
+    rememberedPreference?: { scope: string; key: string; value: string },
   ) {
     const rootId = resolved.rootTaskId!;
     const matter = this.store.background.findTask(rootId);
@@ -267,6 +274,9 @@ export class TeamOrchestrator {
         `针对任务「${matter.title}」（rootTaskId: ${rootId}）的决策卡「${resolved.title}」，老板已拍板：`,
         `- 老板选择：${chosenLabel}（optionId: ${choice}）`,
         ...(note?.trim() ? [`- 老板补充说明：${note.trim()}`] : []),
+        ...(rememberedPreference
+          ? [`- 老板已勾选「记住此偏好」（${rememberedPreference.key}: ${rememberedPreference.value}），后续同类情况请直接按此推进，无需再次请示。`]
+          : []),
         `---`,
         `原始任务要求：\n${boundText(matter.text, 2_000)}`,
         ...(docs.length > 0
@@ -490,6 +500,10 @@ export class TeamOrchestrator {
     summary: string;
     attempted?: string[];
     options?: DecisionOption[];
+    questionKind?: DecisionQuestionKind;
+    recommendation?: string;
+    reversibility?: DecisionReversibility;
+    preferenceKey?: string;
     detail?: Record<string, unknown>;
   }): ApprovalRequest {
     const matter = this.store.background.task(params.rootTaskId);
@@ -504,7 +518,18 @@ export class TeamOrchestrator {
           .slice(-5)
           .map((m) => `${m.subject}：${boundText(m.body.replace(/\s+/g, " "), 140)}`);
 
-    const options = params.options?.length ? params.options : DEFAULT_ESCALATION_OPTIONS;
+    const normalizedCustom = normalizeStructuredDecisionOptions(params.options, {
+      questionKind: params.questionKind,
+      inferRecommended: true,
+    });
+    const options = normalizedCustom.length > 0 ? normalizedCustom : DEFAULT_ESCALATION_OPTIONS;
+    const questionKind = inferDecisionQuestionKind(options, params.questionKind);
+    const recommendation = params.recommendation?.trim()
+      ? boundText(params.recommendation.replace(/\s+/g, " ").trim(), 220)
+      : undefined;
+    const preferenceKey = params.preferenceKey?.trim()
+      ? params.preferenceKey.trim().slice(0, 80)
+      : undefined;
 
     const approval = this.store.workspace.createApproval({
       channelId,
@@ -520,6 +545,10 @@ export class TeamOrchestrator {
       detail: {
         rootTaskId: matter.id,
         failedTaskId: params.taskId,
+        questionKind,
+        ...(recommendation ? { recommendation } : {}),
+        ...(params.reversibility ? { reversibility: params.reversibility } : {}),
+        ...(preferenceKey ? { preferenceKey } : {}),
         ...(params.detail ?? {}),
       },
     });
