@@ -2,13 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
-import { ORG_COLORS } from "./OnboardingFlow";
-import { resolveAutoProjectName } from "./project-editor-model";
+import {
+  DEFAULT_PROJECT_COLOR,
+  PROJECT_COLORS,
+  isPresetProjectColor,
+  normalizeProjectColor,
+  pickNextProjectColor,
+  resolveAutoProjectName,
+} from "./project-editor-model";
 
 export function ProjectEditorModal({
   open,
   project,
   agents,
+  existingProjectColors,
   onClose,
   onSave,
   onOpenWiki,
@@ -19,6 +26,7 @@ export function ProjectEditorModal({
   open: boolean;
   project: TaskProject | null;
   agents: AgentProfile[];
+  existingProjectColors?: readonly (string | null | undefined)[];
   onClose: () => void;
   onSave: (input: TaskProjectInput, options?: { runBootstrap?: boolean }) => Promise<void> | void;
   onOpenWiki?: (project: TaskProject) => void;
@@ -30,7 +38,7 @@ export function ProjectEditorModal({
   const [name, setName] = useState("");
   const [wikiDir, setWikiDir] = useState("");
   const [referencePathsText, setReferencePathsText] = useState("");
-  const [color, setColor] = useState<string>(ORG_COLORS[2].hex);
+  const [color, setColor] = useState<string>(DEFAULT_PROJECT_COLOR);
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [defaultCwd, setDefaultCwd] = useState("");
   const [defaultAgentId, setDefaultAgentId] = useState("");
@@ -44,6 +52,8 @@ export function ProjectEditorModal({
   const colorTriggerRef = useRef<HTMLButtonElement | null>(null);
   const colorPopoverRef = useRef<HTMLDivElement | null>(null);
   const autoFilledNameRef = useRef<string | null>(null);
+  const existingColorsRef = useRef(existingProjectColors);
+  existingColorsRef.current = existingProjectColors;
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const selectedAgent = useMemo(
@@ -57,7 +67,7 @@ export function ProjectEditorModal({
       setName(project.name);
       setWikiDir(project.wikiDir ?? "");
       setReferencePathsText((project.referencePaths ?? []).join("\n"));
-      setColor(project.color || ORG_COLORS[2].hex);
+      setColor(normalizeProjectColor(project.color));
       setDefaultCwd(project.defaultCwd ?? "");
       setDefaultAgentId(project.defaultAgentId ?? "");
       setRunBootstrap(false);
@@ -66,7 +76,7 @@ export function ProjectEditorModal({
       setName("");
       setWikiDir("");
       setReferencePathsText("");
-      setColor(ORG_COLORS[2].hex);
+      setColor(pickNextProjectColor(existingColorsRef.current));
       setDefaultCwd("");
       setDefaultAgentId("");
       setRunBootstrap(activeAgents.length > 0);
@@ -85,8 +95,8 @@ export function ProjectEditorModal({
     const syncPosition = () => {
       const rect = colorTriggerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const popoverWidth = colorPopoverRef.current?.offsetWidth || 184;
-      const popoverHeight = colorPopoverRef.current?.offsetHeight || 38;
+      const popoverWidth = colorPopoverRef.current?.offsetWidth || 240;
+      const popoverHeight = colorPopoverRef.current?.offsetHeight || 68;
       const maxLeft = Math.max(12, window.innerWidth - popoverWidth - 12);
       const fitsBelow = rect.bottom + 6 + popoverHeight <= window.innerHeight - 12;
       const top = fitsBelow
@@ -331,35 +341,66 @@ export function ProjectEditorModal({
                   </button>
                 )}
               />
-              {colorPickerOpen && colorPopoverPos && (
-                <div
-                  ref={colorPopoverRef}
-                  className="pp-onboard-swatches pp-project-swatches-popover"
-                  role="radiogroup"
-                  aria-label="项目色标"
-                  style={{ top: colorPopoverPos.top, left: colorPopoverPos.left }}
-                >
-                  {ORG_COLORS.map((swatch) => (
-                    <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        type="button"
-                        role="radio"
-                        aria-checked={color === swatch.hex}
-                        aria-label={swatch.label}
-                        className="pp-swatch-dot"
-                        data-selected={color === swatch.hex || undefined}
-                        onClick={() => {
-                          setColor(swatch.hex);
-                          setColorPickerOpen(false);
-                        }}
-                      >
-                        <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
-                      </button>
-                    )} />
-                  ))}
-                </div>
-              )}
+              {colorPickerOpen && colorPopoverPos && (() => {
+                const normalizedColor = normalizeProjectColor(color);
+                const isCustomColor = !isPresetProjectColor(normalizedColor);
+                return (
+                  <div
+                    ref={colorPopoverRef}
+                    className="pp-project-swatches-popover"
+                    role="dialog"
+                    aria-label="选择项目颜色"
+                    style={{ top: colorPopoverPos.top, left: colorPopoverPos.left }}
+                  >
+                    <div className="pp-project-swatches-grid" role="radiogroup" aria-label="预设项目色标">
+                      {PROJECT_COLORS.map((swatch) => {
+                        const selected = normalizedColor === swatch.hex;
+                        return (
+                          <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
+                            <button
+                              {...props}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              aria-label={swatch.label}
+                              className="pp-swatch-dot"
+                              data-selected={selected || undefined}
+                              onClick={() => {
+                                setColor(swatch.hex);
+                                setColorPickerOpen(false);
+                              }}
+                            >
+                              <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                            </button>
+                          )} />
+                        );
+                      })}
+                      <Tooltip
+                        content={isCustomColor ? `自定义颜色 (${normalizedColor.toUpperCase()})` : "自定义颜色"}
+                        placement="up"
+                        delay="instant"
+                        renderAnchor={(props) => (
+                          <label
+                            {...props}
+                            className="pp-swatch-dot pp-swatch-dot-custom"
+                            data-selected={isCustomColor || undefined}
+                            aria-haspopup="dialog"
+                          >
+                            <span className="pp-swatch-dot-fill pp-swatch-dot-custom-fill" aria-hidden="true" />
+                            <input
+                              type="color"
+                              className="pp-swatch-custom-input"
+                              value={normalizedColor}
+                              aria-label="自定义项目颜色"
+                              onChange={(e) => setColor(normalizeProjectColor(e.target.value))}
+                            />
+                          </label>
+                        )}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
             <input
               id="pp-project-name"

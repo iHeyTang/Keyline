@@ -6775,6 +6775,7 @@ export function AgentWorkspaceWindow({
         open={Boolean(projectModal)}
         project={projectModal?.mode === "edit" ? projectModal.project : null}
         agents={bundle?.agents ?? []}
+        existingProjectColors={(bundle?.projects ?? []).filter((p) => !p.archived).map((p) => p.color)}
         onClose={() => setProjectModal(null)}
         onSave={handleSaveProject}
         onOpenWiki={(proj) => openProjectNav(proj.id, { openWiki: true, wikiPath: "AGENTS.md" })}
