@@ -52,6 +52,8 @@ extern "C" {
     fn CFStringGetCharacters(value: Ref, range: CfRange, buffer: *mut u16);
     fn CFURLGetTypeID() -> usize;
     fn CFURLGetString(value: Ref) -> Ref;
+    fn CFURLCreateWithString(allocator: Ref, url_string: Ref, base_url: Ref) -> Ref;
+    fn CFURLCreateFilePathURL(allocator: Ref, url: Ref, error: *mut Ref) -> Ref;
     fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: Ref) -> isize;
     fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
@@ -414,18 +416,35 @@ impl AxReader {
 
     fn url_string(&self, element: &CfObject, attribute: &CStr, limit: usize) -> Option<String> {
         let value = self.attribute(element, attribute)?;
-        let text = unsafe {
-            let text = match CFGetTypeID(value.as_ptr()) {
-                kind if kind == CFURLGetTypeID() => CFURLGetString(value.as_ptr()),
-                kind if kind == CFStringGetTypeID() => value.as_ptr(),
-                _ => return None,
+        let is_cf_url = unsafe { CFGetTypeID(value.as_ptr()) == CFURLGetTypeID() };
+        let raw_text = unsafe {
+            let text = if is_cf_url {
+                CFURLGetString(value.as_ptr())
+            } else if CFGetTypeID(value.as_ptr()) == CFStringGetTypeID() {
+                value.as_ptr()
+            } else {
+                return None;
             };
             if text.is_null() || CFStringGetLength(text) > limit as isize {
                 return None;
             }
             cf_string(text, limit)?
         };
-        Some(text)
+        if raw_text.starts_with("file:///.file/") {
+            if is_cf_url {
+                if let Some(path_url) = CfObject::from_owned(unsafe {
+                    CFURLCreateFilePathURL(ptr::null_mut(), value.as_ptr(), ptr::null_mut())
+                }) {
+                    let resolved = unsafe { CFURLGetString(path_url.as_ptr()) };
+                    if let Some(path_text) = cf_string(resolved, limit) {
+                        return Some(path_text);
+                    }
+                }
+            } else if let Some(path_text) = resolve_file_reference_url(&raw_text) {
+                return Some(path_text);
+            }
+        }
+        Some(raw_text)
     }
 
     fn web_url(&self, element: &CfObject, attribute: &CStr) -> Option<String> {
@@ -967,6 +986,25 @@ pub(super) fn pointer_color(point: Point) -> super::ColorSample {
     Ok((color >= 0).then(|| format!("#{color:06X}")))
 }
 
+pub(super) fn resolve_file_reference_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("file:///.file/") {
+        return None;
+    }
+    let c_str = std::ffi::CString::new(trimmed).ok()?;
+    let cf_str = CfObject::from_owned(unsafe {
+        CFStringCreateWithCString(ptr::null_mut(), c_str.as_ptr(), UTF8_ENCODING)
+    })?;
+    let cf_url = CfObject::from_owned(unsafe {
+        CFURLCreateWithString(ptr::null_mut(), cf_str.as_ptr(), ptr::null_mut())
+    })?;
+    let path_url = CfObject::from_owned(unsafe {
+        CFURLCreateFilePathURL(ptr::null_mut(), cf_url.as_ptr(), ptr::null_mut())
+    })?;
+    let resolved = unsafe { CFURLGetString(path_url.as_ptr()) };
+    cf_string(resolved, URL_LIMIT)
+}
+
 pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
     autoreleasepool(|_| {
         let reader = AxReader {
@@ -1001,4 +1039,69 @@ pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
         }
         snapshot
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{ContextFile, ContextFolder};
+
+    extern "C" {
+        fn CFURLCreateFileReferenceURL(allocator: Ref, url: Ref, error: *mut Ref) -> Ref;
+    }
+
+    #[test]
+    fn resolves_macos_file_reference_urls_for_folders_and_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let sub_dir = temp.path().join("motion-gallery-part1");
+        let file = sub_dir.join("notes.txt");
+        std::fs::create_dir(&sub_dir).unwrap();
+        std::fs::write(&file, b"hello").unwrap();
+
+        let to_ref_url = |path: &std::path::Path| -> String {
+            let file_url = tauri::Url::from_file_path(path).unwrap().to_string();
+            let c_str = std::ffi::CString::new(file_url).unwrap();
+            let cf_str = CfObject::from_owned(unsafe {
+                CFStringCreateWithCString(ptr::null_mut(), c_str.as_ptr(), UTF8_ENCODING)
+            })
+            .unwrap();
+            let cf_url = CfObject::from_owned(unsafe {
+                CFURLCreateWithString(ptr::null_mut(), cf_str.as_ptr(), ptr::null_mut())
+            })
+            .unwrap();
+            let ref_url = CfObject::from_owned(unsafe {
+                CFURLCreateFileReferenceURL(ptr::null_mut(), cf_url.as_ptr(), ptr::null_mut())
+            })
+            .unwrap();
+            cf_string(unsafe { CFURLGetString(ref_url.as_ptr()) }, URL_LIMIT).unwrap()
+        };
+
+        let dir_ref = to_ref_url(&sub_dir);
+        assert!(
+            dir_ref.starts_with("file:///.file/id="),
+            "expected file reference URL, got {dir_ref}"
+        );
+        let resolved_dir_url = resolve_file_reference_url(&dir_ref).unwrap();
+        let resolved_dir_path = tauri::Url::parse(&resolved_dir_url)
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&resolved_dir_path).unwrap(),
+            std::fs::canonicalize(&sub_dir).unwrap()
+        );
+        let opened_folder = ContextFolder::open(&resolved_dir_path).unwrap();
+        assert_eq!(opened_folder.name, "motion-gallery-part1");
+        assert_eq!(opened_folder.entry_count, 1);
+
+        let file_ref = to_ref_url(&file);
+        assert!(file_ref.starts_with("file:///.file/id="));
+        let resolved_file_url = resolve_file_reference_url(&file_ref).unwrap();
+        let resolved_file_path = tauri::Url::parse(&resolved_file_url)
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        let opened_file = ContextFile::open(&resolved_file_path).unwrap();
+        assert_eq!(opened_file.name, "notes.txt");
+    }
 }

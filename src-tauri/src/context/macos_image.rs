@@ -15,11 +15,17 @@ mod screen;
 const INLINE_LIMIT: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 128;
 
 fn file_path(value: &str) -> Option<PathBuf> {
-    let url = tauri::Url::parse(value.trim()).ok()?;
+    let resolved = super::resolve_file_reference_url(value);
+    let target = resolved.as_deref().unwrap_or(value).trim();
+    let url = tauri::Url::parse(target).ok()?;
     if url.scheme() != "file" || url.host_str().is_some_and(|host| host != "localhost") {
         return None;
     }
-    url.to_file_path().ok()
+    let path = url.to_file_path().ok()?;
+    if path.starts_with("/.file/") {
+        return None;
+    }
+    Some(path)
 }
 
 pub(super) fn file_image(path: &Path) -> Option<ContextImage> {
