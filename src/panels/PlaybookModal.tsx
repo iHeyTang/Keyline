@@ -11,7 +11,12 @@ import {
   applyPlaybookVariables,
   extractPlaybookVariables,
 } from "../../packages/agent/composer-commands.ts";
-import { formatShortcutAcceptsLabel } from "./automation-view-model";
+import {
+  formatShortcutAcceptsLabel,
+  normalizeExtensionListKey,
+  parseShortcutExtensions,
+  SHORTCUT_FILE_EXTENSION_PRESETS,
+} from "./automation-view-model";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -27,6 +32,7 @@ export interface PlaybookInitialDraft {
   promptTemplate?: string;
   showInContext?: boolean;
   acceptsInput?: QuickActionAcceptsInput;
+  acceptExtensions?: string[];
 }
 
 function displayVarLabel(varName: string): string {
@@ -58,6 +64,8 @@ export function PlaybookEditorModal({
   const [agentId, setAgentId] = useState("");
   const [defaultMode, setDefaultMode] = useState<QuickActionRunMode>("chat");
   const [acceptsInput, setAcceptsInput] = useState<QuickActionAcceptsInput>("any");
+  const [extensionsText, setExtensionsText] = useState("");
+  const [showCustomExtInput, setShowCustomExtInput] = useState(false);
   const [promptTemplate, setPromptTemplate] = useState("");
   const [showInContext, setShowInContext] = useState(true);
   const [showMore, setShowMore] = useState(false);
@@ -76,6 +84,12 @@ export function PlaybookEditorModal({
     setAgentId(initialAgentValid ? (initial?.agentId ?? "") : "");
     setDefaultMode(initial?.defaultMode ?? "chat");
     setAcceptsInput(initial?.acceptsInput ?? "any");
+    const initExtText = (initial?.acceptExtensions ?? []).join(", ");
+    setExtensionsText(initExtText);
+    const matchesPreset = SHORTCUT_FILE_EXTENSION_PRESETS.some(
+      (p) => normalizeExtensionListKey(p.value) === normalizeExtensionListKey(initExtText),
+    );
+    setShowCustomExtInput(Boolean(initExtText) && !matchesPreset);
     setPromptTemplate(initial?.promptTemplate ?? "");
     setShowInContext(initial?.showInContext ?? true);
     setShowMore(false);
@@ -91,15 +105,21 @@ export function PlaybookEditorModal({
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const selectedAgent = activeAgents.find((a) => a.id === agentId);
 
+  const parsedExtensions = useMemo(
+    () => (acceptsInput === "file" ? parseShortcutExtensions(extensionsText) : []),
+    [acceptsInput, extensionsText],
+  );
+
   const advancedCount = useMemo(() => {
     let count = 0;
     if (slashSlug.trim()) count += 1;
     if (agentId) count += 1;
     if (acceptsInput !== "any") count += 1;
+    if (parsedExtensions.length > 0) count += 1;
     if (defaultMode === "task") count += 1;
     if (!showInContext) count += 1;
     return count;
-  }, [slashSlug, agentId, acceptsInput, defaultMode, showInContext]);
+  }, [slashSlug, agentId, acceptsInput, parsedExtensions.length, defaultMode, showInContext]);
 
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -122,6 +142,7 @@ export function PlaybookEditorModal({
         showInLauncher: true,
         showInContext,
         acceptsInput,
+        acceptExtensions: acceptsInput === "file" ? parsedExtensions : [],
         pinned: true,
       });
       onSaved(saved);
@@ -305,9 +326,57 @@ export function PlaybookEditorModal({
                     <option value="text">文本（选区文字、代码与对话）</option>
                     <option value="image">图片（截屏、剪贴板图或图片文件）</option>
                     <option value="file">文件（文档、表格、代码文件等）</option>
+                    <option value="folder">文件夹（目录概览与任务处理）</option>
                   </CapsuleSelect>
                 </div>
               </div>
+
+              {acceptsInput === "file" && (
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label" htmlFor="pb-file-exts">
+                    限定文件类型
+                    <span className="pp-onboard-optional">选填 · 仅选中匹配后缀的文件时在随境出现</span>
+                  </label>
+                  <div className="pp-shortcut-ext-presets" role="group" aria-label="常用文件类型预设">
+                    {SHORTCUT_FILE_EXTENSION_PRESETS.map((preset) => {
+                      const active = !showCustomExtInput
+                        && normalizeExtensionListKey(extensionsText) === normalizeExtensionListKey(preset.value);
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className="pp-shortcuts-filter-pill"
+                          data-active={active || undefined}
+                          onClick={() => {
+                            setShowCustomExtInput(false);
+                            setExtensionsText(preset.value);
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      className="pp-shortcuts-filter-pill"
+                      data-active={showCustomExtInput || undefined}
+                      onClick={() => setShowCustomExtInput(true)}
+                    >
+                      自定义
+                    </button>
+                  </div>
+                  {showCustomExtInput && (
+                    <input
+                      id="pb-file-exts"
+                      type="text"
+                      className="pp-onboard-input"
+                      value={extensionsText}
+                      placeholder="例如：.pdf, .csv, .md（逗号或空格分隔）"
+                      onChange={(e) => setExtensionsText(e.target.value)}
+                    />
+                  )}
+                </div>
+              )}
 
               <div className="pp-auto-modal-grid">
                 <div className="pp-onboard-field">
@@ -346,7 +415,7 @@ export function PlaybookEditorModal({
               <div className="pp-auto-flat-switch">
                 <div className="pp-auto-flat-switch-copy">
                   <span className="pp-auto-flat-switch-title">在随境与截屏中显示</span>
-                  <span className="pp-auto-flat-switch-sub">选中文字、截图或文件时自动出现在快捷浮条中</span>
+                  <span className="pp-auto-flat-switch-sub">选中文本、截图、文件或文件夹时自动出现在快捷浮条中</span>
                 </div>
                 <Switch
                   checked={showInContext}

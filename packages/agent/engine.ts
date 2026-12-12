@@ -5581,8 +5581,23 @@ export class AgentEngine {
       }
     }
 
-    if (!text && imageParts.length === 0 && fileSections.length === 0) {
-      throw new Error("未检测到可处理的文字、图片或文件内容。");
+    const rawFolders = Array.isArray(args.folders) ? args.folders : [];
+    const folderSections: string[] = [];
+    for (const item of rawFolders.slice(0, 4)) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 140) : "未命名文件夹";
+      const path = typeof obj.path === "string" ? obj.path.trim().slice(0, 512) : "";
+      const treeExcerpt = typeof obj.treeExcerpt === "string" ? obj.treeExcerpt.trim().slice(0, 8_000) : "";
+      const readmeExcerpt = typeof obj.readmeExcerpt === "string" ? obj.readmeExcerpt.trim().slice(0, 2_000) : "";
+      const parts = [`【文件夹：${name}${path ? ` (${path})` : ""}】`];
+      if (treeExcerpt) parts.push(treeExcerpt);
+      if (readmeExcerpt) parts.push(readmeExcerpt);
+      folderSections.push(parts.join("\n"));
+    }
+
+    if (!text && imageParts.length === 0 && fileSections.length === 0 && folderSections.length === 0) {
+      throw new Error("未检测到可处理的文字、图片、文件或文件夹内容。");
     }
 
     const promptMap: Record<string, string> = {
@@ -5596,6 +5611,7 @@ export class AgentEngine {
       translate_image: "你是高精度多语种图文翻译助手。先准确识别图片中的所有文字并自动检测源语种，默认统一翻译为自然、准确、流畅的简体中文（除非用户在附带说明中明确指定其他目标语言）；若图中文字本身已是中文，请保留中文并自然处理夹杂的外文内容，不要擅自翻成英文。直接输出清晰的中文译文，保留段落结构，不要多余解释。",
       explain_image: "你是视觉与工程分析助手。用中文清晰解读图片或截图的关键信息；如果是报错弹窗、代码、图表或界面问题，直接指出核心原因并给出最短可行的操作或修复步骤。",
       summarize_file: "你是文档分析助手。用中文提炼所附文件的核心内容、关键数据与可行动要点，条理清晰、克制精炼；如果文件无法直接读取全文，明确说明并建议转入后台任务深度处理。",
+      summarize_folder: "你是项目与文件结构分析助手。根据所附目录结构、文件分布与关键文档节选，用中文清晰概括该文件夹的用途、核心内容组织与下一步可行动建议，条理简洁克制。",
       quick_peek: "你是 Keyline 闪派快答助手。用户正在其他工作中快速提问，请直接给出准确、简洁、立即可用的回答（必要时附带精简代码或步骤），避免寒暄与长篇铺垫。",
     };
 
@@ -5616,6 +5632,7 @@ export class AgentEngine {
     if (appName) textBlocks.push(`来源应用：${appName}`);
     if (text) textBlocks.push(text);
     if (fileSections.length > 0) textBlocks.push(fileSections.join("\n\n"));
+    if (folderSections.length > 0) textBlocks.push(folderSections.join("\n\n"));
     if (imageParts.length > 0 && textBlocks.length === 0) {
       textBlocks.push(
         imageNames.length > 0

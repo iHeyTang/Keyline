@@ -53,8 +53,25 @@ const QUICK_ACTION_KINDS: QuickActionKind[] = ["agent_prompt", "extension", "tra
 const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
   "strip_formatting", "json_format", "json_minify", "url_decode", "url_encode",
 ];
-const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "file", "none"];
-const CONTEXT_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
+const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "file", "folder", "none"];
+const CONTEXT_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "folder", "url"];
+
+function normalizeQuickActionExtensions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().toLowerCase().replace(/^\*\./, ".").replace(/^\.+/, "");
+    if (!clean || clean.length > 15 || !/^[a-z0-9][a-z0-9._+-]*$/.test(clean)) continue;
+    const normalized = `.${clean}`;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
 
 function normalizeMofliConfig(raw: unknown): AgentMofliConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -1060,7 +1077,8 @@ export class WorkspaceStore {
         transform TEXT,
         show_in_launcher INTEGER NOT NULL DEFAULT 1,
         show_in_context INTEGER NOT NULL DEFAULT 1,
-        accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'none')),
+        accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'folder', 'none')),
+        accept_extensions_json TEXT NOT NULL DEFAULT '[]',
         pinned INTEGER NOT NULL DEFAULT 1,
         sort_order INTEGER NOT NULL DEFAULT 100,
         is_builtin INTEGER NOT NULL DEFAULT 0,
@@ -1084,10 +1102,13 @@ export class WorkspaceStore {
     if (!quickActionCols.some(({ name }) => name === "default_mode")) {
       this.db.exec("ALTER TABLE quick_actions ADD COLUMN default_mode TEXT NOT NULL DEFAULT 'chat'");
     }
+    if (!quickActionCols.some(({ name }) => name === "accept_extensions_json")) {
+      this.db.exec("ALTER TABLE quick_actions ADD COLUMN accept_extensions_json TEXT NOT NULL DEFAULT '[]'");
+    }
     const quickActionsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'quick_actions'").get() as { sql?: string } | undefined)?.sql ?? "");
-    if (quickActionsDdl && !quickActionsDdl.includes("'file'")) {
+    if (quickActionsDdl && (!quickActionsDdl.includes("'file'") || !quickActionsDdl.includes("'folder'"))) {
       this.db.exec(`
-        CREATE TABLE quick_actions_v2 (
+        CREATE TABLE quick_actions_v3 (
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
           description TEXT NOT NULL DEFAULT '',
@@ -1103,23 +1124,24 @@ export class WorkspaceStore {
           transform TEXT,
           show_in_launcher INTEGER NOT NULL DEFAULT 1,
           show_in_context INTEGER NOT NULL DEFAULT 1,
-          accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'none')),
+          accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'folder', 'none')),
+          accept_extensions_json TEXT NOT NULL DEFAULT '[]',
           pinned INTEGER NOT NULL DEFAULT 1,
           sort_order INTEGER NOT NULL DEFAULT 100,
           is_builtin INTEGER NOT NULL DEFAULT 0,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
         ) STRICT;
-        INSERT INTO quick_actions_v2
+        INSERT INTO quick_actions_v3
           (id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
            extension_id, open_in_window, transform, show_in_launcher, show_in_context,
-           accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
+           accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at)
         SELECT id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
            extension_id, open_in_window, transform, show_in_launcher, show_in_context,
-           accepts_input, pinned, sort_order, is_builtin, created_at, updated_at
+           accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at
         FROM quick_actions;
         DROP TABLE quick_actions;
-        ALTER TABLE quick_actions_v2 RENAME TO quick_actions;
+        ALTER TABLE quick_actions_v3 RENAME TO quick_actions;
         CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
       `);
     }
@@ -1885,24 +1907,26 @@ export class WorkspaceStore {
 
     const migratedRow = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
       .get("quick_actions.unified_v1_migrated") as { value_json: string } | undefined;
-    if (!force && migratedRow?.value_json === '"1"') return;
+    const folderSeededRow = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
+      .get("quick_actions.folder_v1_seeded") as { value_json: string } | undefined;
 
-    // Clean up untouched legacy colliding built-in templates before seeding unified canonical set.
-    this.db.prepare(`DELETE FROM quick_actions
-      WHERE is_builtin = 1
-        AND id IN ('qa:translate-polish', 'qa:debug-code', 'qa:ppt-outline')
-        AND created_at = updated_at`).run();
+    if (force || migratedRow?.value_json !== '"1"') {
+      // Clean up untouched legacy colliding built-in templates before seeding unified canonical set.
+      this.db.prepare(`DELETE FROM quick_actions
+        WHERE is_builtin = 1
+          AND id IN ('qa:translate-polish', 'qa:debug-code', 'qa:ppt-outline')
+          AND created_at = updated_at`).run();
 
-    // Update untouched legacy qa:summarize title & prompt to match unified canonical set.
-    this.db.prepare(`UPDATE quick_actions
-      SET title = ?, description = ?, prompt_template = ?, sort_order = 30
-      WHERE id = 'qa:summarize' AND is_builtin = 1 AND created_at = updated_at`).run(
-      "提炼要点",
-      "快速提炼核心结论与行动项",
-      "你是信息提炼专家。用中文提炼 3-5 条最关键的要点或行动结论，每条简洁有力，直接输出要点列表。\n\n{{input}}",
-    );
+      // Update untouched legacy qa:summarize title & prompt to match unified canonical set.
+      this.db.prepare(`UPDATE quick_actions
+        SET title = ?, description = ?, prompt_template = ?, sort_order = 30
+        WHERE id = 'qa:summarize' AND is_builtin = 1 AND created_at = updated_at`).run(
+        "提炼要点",
+        "快速提炼核心结论与行动项",
+        "你是信息提炼专家。用中文提炼 3-5 条最关键的要点或行动结论，每条简洁有力，直接输出要点列表。\n\n{{input}}",
+      );
 
-    const builtinQuickActions: Omit<QuickAction, "createdAt" | "updatedAt">[] = [
+      const builtinQuickActions: Omit<QuickAction, "createdAt" | "updatedAt">[] = [
       // Text & Writing
       {
         id: "qa:translate",
@@ -2138,10 +2162,31 @@ export class WorkspaceStore {
         );
     }
 
-    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
-      .run("quick_actions.unified_v1_migrated", '"1"', at);
+      this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+        .run("quick_actions.unified_v1_migrated", '"1"', at);
+    }
+
+    if (force || folderSeededRow?.value_json !== '"1"') {
+      this.db.prepare(`INSERT OR IGNORE INTO quick_actions
+        (id, title, description, kind, agent_id, channel_id, prompt_template, auto_send,
+         extension_id, open_in_window, transform, show_in_launcher, show_in_context,
+         accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at)
+        VALUES (?, ?, ?, 'agent_prompt', NULL, NULL, ?, 1, NULL, 0, NULL, 1, 1, 'folder', '[]', 1, 105, 1, ?, ?)`)
+        .run(
+          "qa:summarize_folder",
+          "梳理目录概览",
+          "快速解析文件夹结构、常见文件类型与关键文档",
+          "你是项目与文件结构分析助手。根据所附目录结构、文件分布与关键文档节选，用中文清晰概括该文件夹的用途、核心内容组织与下一步可行动建议，条理简洁克制。",
+          at,
+          at,
+        );
+      this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+        .run("quick_actions.folder_v1_seeded", '"1"', at);
+    }
   }
 
   // --- Organizations ---
@@ -3701,6 +3746,11 @@ export class WorkspaceStore {
       ?? (existing?.accepts_input as QuickActionAcceptsInput | undefined)
       ?? (input.kind === "transform_copy" ? "text" : "any");
     if (!QUICK_ACTION_ACCEPTS.includes(acceptsInput)) throw new Error("输入类型设置无效。");
+    const acceptExtensions = acceptsInput === "file"
+      ? (input.acceptExtensions !== undefined
+        ? normalizeQuickActionExtensions(input.acceptExtensions)
+        : normalizeQuickActionExtensions(parseJson<unknown>(existing?.accept_extensions_json ?? "[]", [])))
+      : [];
     const autoSend = input.autoSend ?? existing?.auto_send !== 0;
     const openInWindow = input.openInWindow ?? (existing ? existing.open_in_window !== 0 : false);
     const showInLauncher = input.showInLauncher ?? (existing ? existing.show_in_launcher !== 0 : true);
@@ -3721,8 +3771,8 @@ export class WorkspaceStore {
     this.db.prepare(`INSERT INTO quick_actions
       (id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
        extension_id, open_in_window, transform, show_in_launcher, show_in_context,
-       accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title, description = excluded.description, kind = excluded.kind,
         slash_slug = excluded.slash_slug, default_mode = excluded.default_mode,
@@ -3731,12 +3781,13 @@ export class WorkspaceStore {
         extension_id = excluded.extension_id, open_in_window = excluded.open_in_window,
         transform = excluded.transform, show_in_launcher = excluded.show_in_launcher,
         show_in_context = excluded.show_in_context, accepts_input = excluded.accepts_input,
+        accept_extensions_json = excluded.accept_extensions_json,
         pinned = excluded.pinned, sort_order = excluded.sort_order, updated_at = excluded.updated_at`)
       .run(
         id, title, description, input.kind, slashSlug, defaultMode, agentId ?? null, channelId ?? null,
         promptTemplate ?? null, autoSend ? 1 : 0, extensionId ?? null, openInWindow ? 1 : 0,
         transform ?? null, showInLauncher ? 1 : 0, showInContext ? 1 : 0,
-        acceptsInput, pinned ? 1 : 0, sortOrder, isBuiltin, existing?.created_at ?? at, at,
+        acceptsInput, JSON.stringify(acceptExtensions), pinned ? 1 : 0, sortOrder, isBuiltin, existing?.created_at ?? at, at,
       );
     const row = this.db.prepare("SELECT * FROM quick_actions WHERE id = ?").get(id) as unknown as QuickActionRow;
     return quickActionFromRow(row);
@@ -4848,6 +4899,7 @@ interface QuickActionRow {
   show_in_launcher: number;
   show_in_context: number;
   accepts_input: QuickActionAcceptsInput;
+  accept_extensions_json?: string | null;
   pinned: number;
   sort_order: number;
   is_builtin: number;
@@ -4856,6 +4908,7 @@ interface QuickActionRow {
 }
 
 function quickActionFromRow(row: QuickActionRow): QuickAction {
+  const acceptExtensions = normalizeQuickActionExtensions(parseJson<unknown>(row.accept_extensions_json ?? "[]", []));
   return {
     id: row.id,
     title: row.title,
@@ -4873,6 +4926,7 @@ function quickActionFromRow(row: QuickActionRow): QuickAction {
     showInLauncher: row.show_in_launcher !== 0,
     showInContext: row.show_in_context !== 0,
     acceptsInput: row.accepts_input,
+    ...(acceptExtensions.length > 0 ? { acceptExtensions } : {}),
     pinned: row.pinned !== 0,
     sortOrder: row.sort_order,
     isBuiltin: row.is_builtin !== 0,

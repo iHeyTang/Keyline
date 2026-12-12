@@ -4543,6 +4543,7 @@ export function AgentWorkspaceWindow({
                 promptTemplate: playbook.promptTemplate,
                 showInContext: playbook.showInContext,
                 acceptsInput: playbook.acceptsInput,
+                acceptExtensions: playbook.acceptExtensions,
               });
             }}
             onRunPlaybook={(playbook) => triggerPlaybook(playbook)}

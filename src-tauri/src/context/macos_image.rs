@@ -7,7 +7,7 @@ use std::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 use super::{AxNode, AxReader, CfObject, Point, URL_LIMIT};
-use crate::context::{ContextFile, ContextImage, MAX_IMAGE_BYTES};
+use crate::context::{ContextFile, ContextFolder, ContextImage, MAX_IMAGE_BYTES};
 
 #[path = "macos_image_screen.rs"]
 mod screen;
@@ -80,13 +80,13 @@ pub(super) fn finder_hit_path(
         .find_map(|node| finder_item_path(reader, &node.element, window))
 }
 
-pub(super) fn finder_files(
+pub(super) fn finder_items(
     reader: &AxReader,
     path: &[AxNode],
     window: Option<&CfObject>,
     pid: i32,
     hit: Option<PathBuf>,
-) -> Vec<ContextFile> {
+) -> (Vec<ContextFile>, Vec<ContextFolder>) {
     use super::pid_of;
     const LIMIT: usize = 6;
 
@@ -115,12 +115,22 @@ pub(super) fn finder_files(
         }
     }
     let mut seen = std::collections::HashSet::new();
-    paths
-        .into_iter()
-        .filter(|path| seen.insert(path.clone()))
-        .filter_map(|path| ContextFile::open(&path))
-        .take(LIMIT)
-        .collect()
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for item_path in paths.into_iter().filter(|p| seen.insert(p.clone())) {
+        if files.len() < LIMIT {
+            if let Some(file) = ContextFile::open(&item_path) {
+                files.push(file);
+                continue;
+            }
+        }
+        if folders.len() < LIMIT {
+            if let Some(folder) = ContextFolder::open(&item_path) {
+                folders.push(folder);
+            }
+        }
+    }
+    (files, folders)
 }
 
 pub(super) fn capture(

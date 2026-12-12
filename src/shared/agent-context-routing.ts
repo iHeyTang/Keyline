@@ -6,6 +6,7 @@ export interface ContextResourceSnapshot {
   selectedText?: string | null;
   selectedImage?: { id: string; name: string; type: string } | null;
   selectedFiles?: { id: string; name: string; type?: string | null }[] | null;
+  selectedFolders?: { id: string; name: string; path: string; entryCount?: number }[] | null;
 }
 
 export interface DetectedResources {
@@ -31,6 +32,7 @@ export const RESOURCE_LABELS: Record<AgentContextResource, string> = {
   text: "文本",
   image: "图片",
   file: "文件",
+  folder: "文件夹",
   url: "链接",
 };
 
@@ -105,6 +107,9 @@ export function detectContextResources(snapshot: ContextResourceSnapshot): Detec
       }
     }
   }
+  if (snapshot.selectedFolders?.length) {
+    set.add("folder");
+  }
   if (text) {
     if (/^https?:\/\/\S+$/i.test(text) && !/\s/.test(text)) {
       set.add("url");
@@ -120,11 +125,17 @@ export function detectContextResources(snapshot: ContextResourceSnapshot): Detec
   const resources = [...set];
   const fileExtensions = [...exts];
   const labels = resources.map((r) => RESOURCE_LABELS[r]);
-  const summary = snapshot.selectedFiles?.length
-    ? `${snapshot.selectedFiles.length} 个文件${fileExtensions.length ? ` (${fileExtensions.slice(0, 3).join(" ")})` : ""}`
-    : labels.length
-      ? labels.join(" · ")
-      : "选中内容";
+  const fileCount = snapshot.selectedFiles?.length ?? 0;
+  const folderCount = snapshot.selectedFolders?.length ?? 0;
+  const summary = fileCount > 0 && folderCount > 0
+    ? `${fileCount} 个文件、${folderCount} 个文件夹`
+    : folderCount > 0
+      ? (folderCount === 1 ? `文件夹：${snapshot.selectedFolders![0]!.name}` : `${folderCount} 个文件夹`)
+      : fileCount > 0
+        ? `${fileCount} 个文件${fileExtensions.length ? ` (${fileExtensions.slice(0, 3).join(" ")})` : ""}`
+        : labels.length
+          ? labels.join(" · ")
+          : "选中内容";
   return { resources, fileExtensions, summary };
 }
 

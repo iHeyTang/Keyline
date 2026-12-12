@@ -8,10 +8,12 @@ import {
   deriveScheduleTitle,
   deriveWatcherTitle,
   formatShortcutAcceptsLabel,
+  formatShortcutExtensionsChip,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
   isDirectRunnableShortcut,
   isPresetWatcherExtensions,
+  parseShortcutExtensions,
   sortUnifiedAutomationRules,
   summarizePlaybookCopy,
 } from "./automation-view-model.ts";
@@ -111,19 +113,27 @@ test("preset extension matching and advanced option counts stay accurate", () =>
   );
 });
 
-test("unified shortcut category classification, labels, and direct-run checks", () => {
+test("unified shortcut category classification, labels, file extensions, and direct-run checks", () => {
   assert.equal(classifyShortcutCategory({ acceptsInput: "text" }), "text");
   assert.equal(classifyShortcutCategory({ acceptsInput: "image" }), "image");
   assert.equal(classifyShortcutCategory({ acceptsInput: "file" }), "file");
+  assert.equal(classifyShortcutCategory({ acceptsInput: "folder" }), "folder");
   assert.equal(classifyShortcutCategory({ acceptsInput: "any" }), "text");
 
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "text" }), true);
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "any" }), true);
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "image" }), false);
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "file" }), false);
+  assert.equal(isDirectRunnableShortcut({ acceptsInput: "folder" }), false);
 
   assert.equal(formatShortcutAcceptsLabel("any"), "任意内容");
   assert.equal(formatShortcutAcceptsLabel("text"), "文本");
   assert.equal(formatShortcutAcceptsLabel("image"), "图片");
   assert.equal(formatShortcutAcceptsLabel("file"), "文件");
+  assert.equal(formatShortcutAcceptsLabel("folder"), "文件夹");
+
+  assert.deepEqual(parseShortcutExtensions(".pdf, docx  *.CSV, PDF"), [".pdf", ".docx", ".csv"]);
+  assert.equal(formatShortcutExtensionsChip([".pdf", ".docx", ".doc", ".md", ".txt"]), "文档");
+  assert.equal(formatShortcutExtensionsChip([".pdf", ".csv"]), "PDF / CSV");
+  assert.equal(formatShortcutExtensionsChip([]), "");
 });

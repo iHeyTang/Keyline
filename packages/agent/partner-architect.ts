@@ -335,7 +335,7 @@ export function buildPartnerArchitectPrompt(
   ].join("\n");
 }
 
-const VALID_RESOURCES = new Set<AgentContextResource>(["code", "text", "image", "file", "url"]);
+const VALID_RESOURCES = new Set<AgentContextResource>(["code", "text", "image", "file", "folder", "url"]);
 
 export function mergeArchitectAiOutput(
   rawText: string,

@@ -966,7 +966,7 @@ export interface SkillBatchSyncResult {
   errors: { id: string; error: string }[];
 }
 
-export type AgentContextResource = "text" | "code" | "image" | "file" | "url";
+export type AgentContextResource = "text" | "code" | "image" | "file" | "folder" | "url";
 
 export interface AgentContextRules {
   enabled: boolean;
@@ -1217,7 +1217,7 @@ export interface ApprovalDecisionResult {
 
 export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";
 export type QuickActionTransform = "strip_formatting" | "json_format" | "json_minify" | "url_decode" | "url_encode";
-export type QuickActionAcceptsInput = "any" | "text" | "image" | "file" | "none";
+export type QuickActionAcceptsInput = "any" | "text" | "image" | "file" | "folder" | "none";
 export type QuickActionRunMode = "chat" | "task";
 
 export interface QuickAction {
@@ -1237,6 +1237,8 @@ export interface QuickAction {
   showInLauncher: boolean;
   showInContext: boolean;
   acceptsInput: QuickActionAcceptsInput;
+  /** Optional dot-prefixed file extensions (e.g. [".pdf", ".docx"]) when acceptsInput === "file". Empty/omitted matches all files. */
+  acceptExtensions?: string[];
   pinned: boolean;
   sortOrder: number;
   isBuiltin: boolean;
@@ -1261,6 +1263,7 @@ export interface QuickActionInput {
   showInLauncher?: boolean;
   showInContext?: boolean;
   acceptsInput?: QuickActionAcceptsInput;
+  acceptExtensions?: string[];
   pinned?: boolean;
   sortOrder?: number;
 }

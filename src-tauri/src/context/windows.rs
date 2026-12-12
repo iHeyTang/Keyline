@@ -55,7 +55,8 @@ use windows_sys::Win32::{
 };
 
 use super::{
-    selected_text, ContextDemand, ContextElement, ContextField, ContextFile, ContextPage,
+    selected_text, ContextDemand, ContextElement, ContextField, ContextFile, ContextFolder,
+    ContextPage,
     ContextSnapshot, ContextWindow, Gesture, Point, CONFIGURED, INSTALLED, SELECTION_LIMIT,
 };
 
@@ -626,12 +627,12 @@ impl Drop for Com {
     }
 }
 
-fn explorer_files(
+fn explorer_items(
     uia: &IUIAutomation,
     hit: &IUIAutomationElement,
     window: HWND,
     deadline: Instant,
-) -> Vec<ContextFile> {
+) -> (Vec<ContextFile>, Vec<ContextFolder>) {
     (|| unsafe {
         let walker = uia.RawViewWalker().ok()?;
         let mut element = hit.clone();
@@ -676,18 +677,31 @@ fn explorer_files(
         let view: IFolderView2 = browser.QueryActiveShellView().ok()?.cast().ok()?;
         let selection = view.GetSelection(false).ok()?;
         let count = selection.GetCount().ok()?.min(6);
-        Some(
-            (0..count)
-                .take_while(|_| Instant::now() < deadline)
-                .filter_map(|index| {
-                    let item = selection.GetItemAt(index).ok()?;
-                    let address = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-                    let path = address.to_string();
-                    CoTaskMemFree(Some(address.0.cast()));
-                    ContextFile::open(&PathBuf::from(path.ok()?))
-                })
-                .collect(),
-        )
+        let mut files = Vec::new();
+        let mut folders = Vec::new();
+        for index in 0..count {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let Some(item) = selection.GetItemAt(index).ok() else {
+                continue;
+            };
+            let Some(address) = item.GetDisplayName(SIGDN_FILESYSPATH).ok() else {
+                continue;
+            };
+            let path = address.to_string();
+            CoTaskMemFree(Some(address.0.cast()));
+            let Ok(path_str) = path else {
+                continue;
+            };
+            let pb = PathBuf::from(path_str);
+            if let Some(file) = ContextFile::open(&pb) {
+                files.push(file);
+            } else if let Some(folder) = ContextFolder::open(&pb) {
+                folders.push(folder);
+            }
+        }
+        Some((files, folders))
     })()
     .unwrap_or_default()
 }
@@ -825,7 +839,9 @@ pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
                 && snapshot.app_id == "explorer.exe"
                 && !window.is_null()
             {
-                snapshot.selected_files = explorer_files(&uia, &hit, window, deadline);
+                let (files, folders) = explorer_items(&uia, &hit, window, deadline);
+                snapshot.selected_files = files;
+                snapshot.selected_folders = folders;
             }
             if demand.contains(&Target) && !editable_control(control) {
                 target.name = ui_name(&hit, deadline);

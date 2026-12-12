@@ -4,6 +4,7 @@ export type ContextSnapshot = Omit<DesktopContext, "selectedImage" | "selectedFi
   contextId: string;
   selectedImage?: { id: string; name: string; type: string };
   selectedFiles?: { id: string; name: string; type?: string }[];
+  selectedFolders?: { id: string; name: string; path: string; entryCount: number }[];
 };
 
 export type ContextHandoffTarget = {
