@@ -26,7 +26,7 @@ export interface ConnectorScopePolicy {
    */
   groupReplyMode?: ConnectorGroupReplyMode;
   /**
-   * When enabled (default: true), attach a transient "Typing" (正在敲键盘) reaction
+   * When enabled (default: true), attach a transient working reaction (e.g. Feishu "OnIt" / 在做了)
    * to the inbound message while the partner is working, then clear it upon completion.
    */
   typingReaction?: boolean;

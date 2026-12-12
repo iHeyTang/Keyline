@@ -1289,7 +1289,7 @@ export const feishuPlugin: ConnectorPlugin = {
               "content-type": "application/json; charset=utf-8",
             },
             body: JSON.stringify({
-              reaction_type: { emoji_type: "Typing" },
+              reaction_type: { emoji_type: "OnIt" },
             }),
             signal: controller.signal,
           },
