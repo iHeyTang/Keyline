@@ -2882,7 +2882,7 @@ export function AgentWorkspaceWindow({
 
   const openScheduleFromPlaybook = (playbook: QuickAction, explicitProjectId?: string) => {
     setEditingScheduleId(null);
-    setSchedPlaybookId(playbook.id);
+    setSchedPlaybookId("");
     setSchedTitle(playbook.title);
     setSchedText(playbook.promptTemplate ?? "");
     setSchedTiming(defaultScheduleDraftTiming());
@@ -6036,9 +6036,6 @@ export function AgentWorkspaceWindow({
           ),
         );
         const microTools = (bundle?.tools ?? []).filter((t) => t.enabled && t.sourceKind !== "builtin");
-        const selectedSchedPlaybook = schedPlaybookId
-          ? agentPlaybooks.find((p) => p.id === schedPlaybookId)
-          : undefined;
         const selectedSchedTool = schedToolId
           ? microTools.find((t) => t.id === schedToolId)
           : undefined;
@@ -6056,7 +6053,6 @@ export function AgentWorkspaceWindow({
         const advancedCount = countScheduleAdvancedOptions({
           notifyConnectorBindingId: schedNotifyBindingId,
           onlyNotifyOnChange: schedOnlyOnChange,
-          playbookId: schedPlaybookId,
           toolId: schedToolId,
         });
         const effectiveSchedTitle = deriveScheduleTitle(schedTitle, schedText, selectedSchedTool?.title);
@@ -6178,9 +6174,9 @@ export function AgentWorkspaceWindow({
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="sched-text">
                   做什么
-                  {(selectedSchedPlaybook || selectedSchedTool) && (
+                  {selectedSchedTool && (
                     <span className="pp-auto-linked-chip">
-                      已关联：{selectedSchedPlaybook?.title || selectedSchedTool?.title}
+                      小工具：{selectedSchedTool.title}
                     </span>
                   )}
                 </label>
@@ -6314,99 +6310,23 @@ export function AgentWorkspaceWindow({
                       />
                     </div>
 
-                    {agentPlaybooks.length > 0 && (
-                      <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="sched-playbook">
-                          关联快捷指令
-                          <span className="pp-onboard-optional">选填</span>
-                        </label>
-                        <CapsuleSelect
-                          id="sched-playbook"
-                          className="pp-onboard-select"
-                          variant="compact"
-                          selectedLabel={selectedSchedPlaybook ? selectedSchedPlaybook.title : "不使用"}
-                          value={schedPlaybookId}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setSchedPlaybookId(nextId);
-                            const pb = agentPlaybooks.find((p) => p.id === nextId);
-                            if (pb) {
-                              if (!schedTitle.trim()) setSchedTitle(pb.title);
-                              if (pb.promptTemplate?.trim()) setSchedText(pb.promptTemplate.trim());
-                              if (pb.agentId && agentsById.has(pb.agentId)) setSchedAgentId(pb.agentId);
-                            }
+                    {selectedSchedTool && (
+                      <div className="pp-auto-readonly-link">
+                        <span className="pp-auto-readonly-link-copy">
+                          已挂接小工具：{selectedSchedTool.title}
+                        </span>
+                        <button
+                          type="button"
+                          className="pp-text-link"
+                          onClick={() => {
+                            setSchedToolId("");
+                            setSchedToolInputJson("");
+                            setSchedToolGateMode("always");
                           }}
                         >
-                          <option value="">不使用</option>
-                          {agentPlaybooks.map((pb) => (
-                            <option key={pb.id} value={pb.id}>{pb.title}</option>
-                          ))}
-                        </CapsuleSelect>
+                          解除
+                        </button>
                       </div>
-                    )}
-
-                    {microTools.length > 0 && (
-                      <>
-                        <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="sched-tool">
-                            预处理小工具
-                            <span className="pp-onboard-optional">选填</span>
-                          </label>
-                          <CapsuleSelect
-                            id="sched-tool"
-                            className="pp-onboard-select"
-                            variant="compact"
-                            selectedLabel={selectedSchedTool ? selectedSchedTool.title : "不使用"}
-                            value={schedToolId}
-                            onChange={(e) => setSchedToolId(e.target.value)}
-                          >
-                            <option value="">不使用</option>
-                            {microTools.map((tool) => (
-                              <option key={tool.id} value={tool.id}>{tool.title}</option>
-                            ))}
-                          </CapsuleSelect>
-                        </div>
-
-                        {schedToolId && (
-                          <div className="pp-auto-modal-grid">
-                            <div className="pp-onboard-field">
-                              <label className="pp-onboard-label" htmlFor="sched-tool-input">
-                                工具参数 JSON
-                                <span className="pp-onboard-optional">选填</span>
-                              </label>
-                              <input
-                                id="sched-tool-input"
-                                type="text"
-                                className="pp-onboard-input"
-                                value={schedToolInputJson}
-                                placeholder='例如 {"path": "~/Documents"}'
-                                onChange={(e) => setSchedToolInputJson(e.target.value)}
-                              />
-                            </div>
-                            <div className="pp-onboard-field">
-                              <label className="pp-onboard-label" htmlFor="sched-tool-gate">唤醒条件</label>
-                              <CapsuleSelect
-                                id="sched-tool-gate"
-                                className="pp-onboard-select"
-                                variant="compact"
-                                selectedLabel={
-                                  schedToolGateMode === "on_change"
-                                    ? "仅输出有变化时"
-                                    : schedToolGateMode === "on_non_empty"
-                                      ? "仅结果非空时"
-                                      : "每次都唤醒伙伴"
-                                }
-                                value={schedToolGateMode}
-                                onChange={(e) => setSchedToolGateMode(e.target.value as AutomationToolGateMode)}
-                              >
-                                <option value="always">每次都唤醒伙伴</option>
-                                <option value="on_non_empty">仅结果非空时</option>
-                                <option value="on_change">仅输出有变化时</option>
-                              </CapsuleSelect>
-                            </div>
-                          </div>
-                        )}
-                      </>
                     )}
                   </div>
                 )}
@@ -6429,9 +6349,6 @@ export function AgentWorkspaceWindow({
         );
         const microTools = (bundle?.tools ?? []).filter((t) => t.enabled && t.sourceKind !== "builtin");
         const selectedWatchAgent = (bundle?.agents ?? []).find((a) => a.id === watchAgentId);
-        const selectedWatchPlaybook = watchPlaybookId
-          ? agentPlaybooks.find((p) => p.id === watchPlaybookId)
-          : undefined;
         const selectedWatchTool = watchToolId
           ? microTools.find((t) => t.id === watchToolId)
           : undefined;
@@ -6453,7 +6370,6 @@ export function AgentWorkspaceWindow({
           globPattern: watchGlobPattern,
           recursive: watchRecursive,
           notifyConnectorBindingId: watchNotifyBindingId,
-          playbookId: watchPlaybookId,
           toolId: watchToolId,
         });
         const canSubmitWatcher = Boolean(watchFolderPath.trim() && !submittingWatcher);
@@ -6548,9 +6464,9 @@ export function AgentWorkspaceWindow({
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="watch-prompt">
                   有新文件时做什么
-                  {(selectedWatchPlaybook || selectedWatchTool) && (
+                  {selectedWatchTool && (
                     <span className="pp-auto-linked-chip">
-                      已关联：{selectedWatchPlaybook?.title || selectedWatchTool?.title}
+                      小工具：{selectedWatchTool.title}
                     </span>
                   )}
                 </label>
@@ -6728,74 +6644,21 @@ export function AgentWorkspaceWindow({
                       </div>
                     )}
 
-                    {agentPlaybooks.length > 0 && (
-                      <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="watch-playbook">
-                          关联快捷指令
-                          <span className="pp-onboard-optional">选填</span>
-                        </label>
-                        <CapsuleSelect
-                          id="watch-playbook"
-                          className="pp-onboard-select"
-                          variant="compact"
-                          selectedLabel={selectedWatchPlaybook ? selectedWatchPlaybook.title : "不使用"}
-                          value={watchPlaybookId}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setWatchPlaybookId(nextId);
-                            const pb = agentPlaybooks.find((p) => p.id === nextId);
-                            if (pb?.agentId && agentsById.has(pb.agentId)) setWatchAgentId(pb.agentId);
+                    {selectedWatchTool && (
+                      <div className="pp-auto-readonly-link">
+                        <span className="pp-auto-readonly-link-copy">
+                          已挂接小工具：{selectedWatchTool.title}
+                        </span>
+                        <button
+                          type="button"
+                          className="pp-text-link"
+                          onClick={() => {
+                            setWatchToolId("");
+                            setWatchToolGateMode("always");
                           }}
                         >
-                          <option value="">不使用</option>
-                          {agentPlaybooks.map((pb) => (
-                            <option key={pb.id} value={pb.id}>{pb.title}</option>
-                          ))}
-                        </CapsuleSelect>
-                      </div>
-                    )}
-
-                    {microTools.length > 0 && (
-                      <div className={watchToolId ? "pp-auto-modal-grid" : undefined}>
-                        <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="watch-tool">
-                            预处理小工具
-                            <span className="pp-onboard-optional">选填</span>
-                          </label>
-                          <CapsuleSelect
-                            id="watch-tool"
-                            className="pp-onboard-select"
-                            variant="compact"
-                            selectedLabel={selectedWatchTool ? selectedWatchTool.title : "不使用"}
-                            value={watchToolId}
-                            onChange={(e) => setWatchToolId(e.target.value)}
-                          >
-                            <option value="">不使用</option>
-                            {microTools.map((tool) => (
-                              <option key={tool.id} value={tool.id}>{tool.title}</option>
-                            ))}
-                          </CapsuleSelect>
-                        </div>
-                        {watchToolId && (
-                          <div className="pp-onboard-field">
-                            <label className="pp-onboard-label" htmlFor="watch-tool-gate">唤醒条件</label>
-                            <CapsuleSelect
-                              id="watch-tool-gate"
-                              className="pp-onboard-select"
-                              variant="compact"
-                              selectedLabel={
-                                watchToolGateMode === "on_non_empty"
-                                  ? "仅结果非空时"
-                                  : "每次都唤醒伙伴"
-                              }
-                              value={watchToolGateMode}
-                              onChange={(e) => setWatchToolGateMode(e.target.value as AutomationToolGateMode)}
-                            >
-                              <option value="always">每次都唤醒伙伴</option>
-                              <option value="on_non_empty">仅结果非空时</option>
-                            </CapsuleSelect>
-                          </div>
-                        )}
+                          解除
+                        </button>
                       </div>
                     )}
                   </div>
