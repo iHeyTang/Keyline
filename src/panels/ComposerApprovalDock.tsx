@@ -10,8 +10,10 @@ import {
   extractApprovalDetailSummary,
   formatApprovalTabLabel,
   isRejectApprovalOption,
+  orderDecisionChoicesForList,
   resolveApprovalOptions,
   type ApprovalDetailSummary,
+  type ApprovalResolveExtra,
 } from "../shared/approval-presentation.ts";
 
 export function ApprovalDetailBlock({
@@ -197,6 +199,7 @@ export function ComposerApprovalDock({
     status: "approved" | "rejected",
     chosenOptionId?: string,
     note?: string,
+    extra?: ApprovalResolveExtra,
   ) => Promise<void> | void;
   showAgentBadge?: boolean;
   className?: string;
@@ -204,6 +207,7 @@ export function ComposerApprovalDock({
   const [activeId, setActiveId] = useState<string>("");
   const [collapsed, setCollapsed] = useState(false);
   const [note, setNote] = useState("");
+  const [rememberPreference, setRememberPreference] = useState(false);
   const [editingDraft, setEditingDraft] = useState(false);
   const [draftText, setDraftText] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -244,6 +248,7 @@ export function ComposerApprovalDock({
 
   useEffect(() => {
     setNote("");
+    setRememberPreference(false);
     setEditingDraft(false);
     setDraftText(meta?.initialDraftText ?? "");
   }, [current?.id, meta?.initialDraftText]);
@@ -254,6 +259,9 @@ export function ComposerApprovalDock({
   const agent = agentsById.get(current.agentId);
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[current.actionKind] ?? "操作审批";
   const orderedOptions = resolveApprovalOptions(current);
+  const choiceListOptions = meta.shouldRenderChoiceList
+    ? orderDecisionChoicesForList(current.options ?? orderedOptions, meta.recommendedOptionId)
+    : [];
   const summaryText = meta.isConnectorExternalSend && meta.initialDraftText
     ? meta.initialDraftText
     : current.summary;
@@ -265,14 +273,19 @@ export function ComposerApprovalDock({
     const resolvedNote = meta.isConnectorExternalSend
       ? (editingDraft && draftText.trim() && draftText.trim() !== meta.initialDraftText ? draftText.trim() : undefined)
       : (note.trim() || undefined);
+    const extra: ApprovalResolveExtra | undefined = meta.canRememberPreference && rememberPreference
+      ? { rememberPreference: true }
+      : undefined;
     try {
       await onResolve(
         current.id,
         isReject ? "rejected" : "approved",
         opt.id,
         resolvedNote,
+        extra,
       );
       setNote("");
+      setRememberPreference(false);
       setEditingDraft(false);
     } finally {
       setBusyId((prev) => (prev === current.id ? null : prev));
@@ -352,6 +365,14 @@ export function ComposerApprovalDock({
               <div className="pp-approval-dock-title">{current.title}</div>
               <div className="pp-approval-dock-pills">
                 <span className="pp-approval-pill is-warn">{kindLabel}</span>
+                {meta.questionKindLabel && current.actionKind === "owner_escalation" && (
+                  <span className="pp-approval-pill is-accent">{meta.questionKindLabel}</span>
+                )}
+                {meta.reversibilityLabel && (
+                  <span className={meta.reversibility === "one_way" ? "pp-approval-pill is-warn" : "pp-approval-pill"}>
+                    {meta.reversibilityLabel}
+                  </span>
+                )}
                 {showAgentBadge && agent && (
                   <span className="pp-approval-pill">{agent.name}</span>
                 )}
@@ -360,6 +381,13 @@ export function ComposerApprovalDock({
                 )}
               </div>
             </div>
+
+            {meta.recommendation && (
+              <div className="pp-decision-recommendation">
+                <span className="pp-decision-rec-kicker">推荐建议</span>
+                <span className="pp-decision-rec-text">{meta.recommendation}</span>
+              </div>
+            )}
 
             {meta.isConnectorExternalSend ? (
               <div className="pp-decision-draft-box">
@@ -403,72 +431,114 @@ export function ComposerApprovalDock({
                 </ul>
               </details>
             )}
+
+            {meta.shouldRenderChoiceList && choiceListOptions.length > 0 && (
+              <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
+                {choiceListOptions.map((opt) => {
+                  const isRec = opt.id === meta.recommendedOptionId;
+                  const isReject = isRejectApprovalOption(opt);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="pp-decision-choice-item"
+                      data-recommended={isRec ? "true" : undefined}
+                      data-destructive={isReject ? "true" : undefined}
+                      disabled={busy}
+                      onClick={() => { void handleChoose(opt); }}
+                    >
+                      <span className="pp-decision-choice-head">
+                        <span className="pp-decision-choice-label">{busy ? "提交中…" : opt.label}</span>
+                        {isRec && <span className="pp-decision-rec-pill">推荐</span>}
+                      </span>
+                      {opt.description && (
+                        <span className="pp-decision-choice-desc">{opt.description}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="pp-approval-dock-footer">
             {!meta.isConnectorExternalSend ? (
-              <input
-                type="text"
-                className="pp-decision-note-input pp-approval-dock-note"
-                value={note}
-                disabled={busy}
-                placeholder="可选：补充说明或拒绝理由…"
-                onChange={(e) => setNote(e.target.value)}
-              />
+              <div className="pp-approval-dock-note-col">
+                <input
+                  type="text"
+                  className="pp-decision-note-input pp-approval-dock-note"
+                  value={note}
+                  disabled={busy}
+                  placeholder="可选：补充说明或调整意见（点击上方选项时一并附带）…"
+                  onChange={(e) => setNote(e.target.value)}
+                />
+                {meta.canRememberPreference && (
+                  <label className="pp-decision-remember-row">
+                    <input
+                      type="checkbox"
+                      checked={rememberPreference}
+                      disabled={busy}
+                      onChange={(e) => setRememberPreference(e.target.checked)}
+                    />
+                    <span>记住我的选择，以后同类情况默认按此处理</span>
+                  </label>
+                )}
+              </div>
             ) : (
               <span className="pp-approval-dock-spacer" />
             )}
 
-            <div className="pp-approval-dock-actions">
-              {current.actionKind === "browser_takeover" && (
-                <Button
-                  type="button"
-                  variant="glass"
-                  disabled={busy}
-                  title="切到 Keyline 内置浏览器对应页签完成操作"
-                  onClick={() => {
-                    const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
-                    window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
-                      detail: {
-                        tabId,
-                        rootTaskId: current.rootTaskId,
-                        taskId: current.taskId,
-                        channelId: current.channelId,
-                        agentId: current.agentId,
-                      },
-                    }));
-                  }}
-                >
-                  前往内置浏览器
-                </Button>
-              )}
-              {orderedOptions.map((opt) => (
-                opt.tone === "primary" ? (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className="pp-btn-primary"
-                    disabled={busy}
-                    title={opt.description}
-                    onClick={() => { void handleChoose(opt); }}
-                  >
-                    {busy ? "提交中…" : opt.label}
-                  </button>
-                ) : (
+            {(!meta.shouldRenderChoiceList || choiceListOptions.length === 0) && (
+              <div className="pp-approval-dock-actions">
+                {current.actionKind === "browser_takeover" && (
                   <Button
-                    key={opt.id}
                     type="button"
                     variant="glass"
                     disabled={busy}
-                    data-destructive={opt.tone === "destructive" ? "" : undefined}
-                    title={opt.description}
-                    onClick={() => { void handleChoose(opt); }}
+                    title="切到 Keyline 内置浏览器对应页签完成操作"
+                    onClick={() => {
+                      const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
+                      window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
+                        detail: {
+                          tabId,
+                          rootTaskId: current.rootTaskId,
+                          taskId: current.taskId,
+                          channelId: current.channelId,
+                          agentId: current.agentId,
+                        },
+                      }));
+                    }}
                   >
-                    {opt.label}
+                    前往内置浏览器
                   </Button>
-                )
-              ))}
-            </div>
+                )}
+                {orderedOptions.map((opt) => (
+                  opt.tone === "primary" ? (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="pp-btn-primary"
+                      disabled={busy}
+                      title={opt.description}
+                      onClick={() => { void handleChoose(opt); }}
+                    >
+                      {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
+                    </button>
+                  ) : (
+                    <Button
+                      key={opt.id}
+                      variant="glass"
+                      disabled={busy}
+                      data-destructive={opt.tone === "destructive" ? "" : undefined}
+                      title={opt.description}
+                      onClick={() => { void handleChoose(opt); }}
+                    >
+                      {opt.label}
+                    </Button>
+                  )
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -82,6 +82,7 @@ import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
   countPendingChatApprovalsByChannel,
   selectChannelPendingApprovals,
+  type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
@@ -2200,6 +2201,7 @@ export function AgentWorkspaceWindow({
     status: "approved" | "rejected",
     chosenOptionId?: string,
     note?: string,
+    extra?: ApprovalResolveExtra,
   ) => {
     try {
       await workspaceRpc("approval_resolve", {
@@ -2207,6 +2209,8 @@ export function AgentWorkspaceWindow({
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
         ...(note ? { note } : {}),
+        ...(extra?.rememberPreference ? { rememberPreference: true } : {}),
+        ...(extra?.preferenceText ? { preferenceText: extra.preferenceText } : {}),
       });
       await loadBundle();
       if (selectedTaskId) await loadMatterXray(selectedTaskId);
@@ -3980,7 +3984,7 @@ export function AgentWorkspaceWindow({
                     void loadBundle();
                     void loadMatterXray(rootTaskId);
                   }}
-                  onResolveApproval={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
+                  onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
                   onInstructMatter={handleInstructMatter}
                   onPrioritizeFollowup={handlePrioritizeFollowup}
                   onCancelFollowup={handleCancelFollowup}
@@ -4037,8 +4041,8 @@ export function AgentWorkspaceWindow({
             onOpenChannel={openChannelTarget}
             onSetMatterDisposition={handleSetMatterDisposition}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
-            onResolveApproval={(id, status, chosenOptionId, note) => {
-              void resolveApproval(id, status, chosenOptionId, note);
+            onResolveApproval={(id, status, chosenOptionId, note, extra) => {
+              void resolveApproval(id, status, chosenOptionId, note, extra);
             }}
             onCreateTask={(assigneeId, projectId) => openNewTaskModal(assigneeId, undefined, projectId)}
             onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
@@ -5447,7 +5451,7 @@ export function AgentWorkspaceWindow({
                     agentsById={agentsById}
                     focusedApprovalId={focusedApprovalId}
                     onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
-                    onResolve={(id, status, chosenOptionId, note) => resolveApproval(id, status, chosenOptionId, note)}
+                    onResolve={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
                   />
                 </div>
               )}

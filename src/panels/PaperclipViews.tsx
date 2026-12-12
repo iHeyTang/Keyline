@@ -35,8 +35,10 @@ import {
   APPROVAL_ACTION_KIND_LABELS,
   extractApprovalDetailSummary,
   isRejectApprovalOption,
+  orderDecisionChoicesForList,
   resolveApprovalOptions,
   resolveInboxItemSource,
+  type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
@@ -195,10 +197,17 @@ export function DecisionCard({
   approval: ApprovalRequest;
   agent?: AgentProfile;
   compact?: boolean;
-  onResolve: (approvalId: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => Promise<void> | void;
+  onResolve: (
+    approvalId: string,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+    note?: string,
+    extra?: ApprovalResolveExtra,
+  ) => Promise<void> | void;
   onOpenMatter?: (rootTaskId: string) => void;
 }) {
   const [note, setNote] = useState("");
+  const [rememberPreference, setRememberPreference] = useState(false);
   const [busy, setBusy] = useState(false);
   const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval]);
   const [editingDraft, setEditingDraft] = useState(false);
@@ -208,6 +217,7 @@ export function DecisionCard({
     setDraftText(meta.initialDraftText);
     setEditingDraft(false);
     setNote("");
+    setRememberPreference(false);
     setBusy(false);
   }, [approval.id, meta.initialDraftText]);
 
@@ -215,6 +225,12 @@ export function DecisionCard({
   const options = useMemo(
     () => resolveApprovalOptions(approval, "批准执行", "驳回"),
     [approval],
+  );
+  const choiceListOptions = useMemo(
+    () => (meta.shouldRenderChoiceList && !compact
+      ? orderDecisionChoicesForList(approval.options ?? options, meta.recommendedOptionId)
+      : []),
+    [approval.options, compact, meta.recommendedOptionId, meta.shouldRenderChoiceList, options],
   );
   const externalDraftText = meta.isConnectorExternalSend && !compact && meta.initialDraftText
     ? meta.initialDraftText
@@ -228,9 +244,13 @@ export function DecisionCard({
     const resolvedNote = meta.isConnectorExternalSend
       ? (editingDraft && draftText.trim() && draftText.trim() !== meta.initialDraftText ? draftText.trim() : undefined)
       : (note.trim() || undefined);
+    const extra: ApprovalResolveExtra | undefined = !compact && meta.canRememberPreference && rememberPreference
+      ? { rememberPreference: true }
+      : undefined;
     try {
-      await onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote);
+      await onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote, extra);
       setNote("");
+      setRememberPreference(false);
       setEditingDraft(false);
     } finally {
       setBusy(false);
@@ -246,6 +266,14 @@ export function DecisionCard({
         </div>
         <div className="pp-decision-meta">
           <span className="pp-approval-pill is-warn">{kindLabel}</span>
+          {meta.questionKindLabel && approval.actionKind === "owner_escalation" && (
+            <span className="pp-approval-pill is-accent">{meta.questionKindLabel}</span>
+          )}
+          {meta.reversibilityLabel && !compact && (
+            <span className={meta.reversibility === "one_way" ? "pp-approval-pill is-warn" : "pp-approval-pill"}>
+              {meta.reversibilityLabel}
+            </span>
+          )}
           {meta.engineLabel && !compact && (
             <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
           )}
@@ -259,6 +287,13 @@ export function DecisionCard({
           )}
         </div>
       </div>
+
+      {meta.recommendation && (
+        <div className="pp-decision-recommendation">
+          <span className="pp-decision-rec-kicker">推荐建议</span>
+          <span className="pp-decision-rec-text">{meta.recommendation}</span>
+        </div>
+      )}
 
       {meta.isConnectorExternalSend && !compact ? (
         <div className="pp-decision-draft-box">
@@ -304,43 +339,84 @@ export function DecisionCard({
       )}
 
       {!compact && !meta.isConnectorExternalSend && (
-        <input
-          type="text"
-          className="pp-decision-note-input"
-          value={note}
-          disabled={busy}
-          placeholder="可选：补充说明或拒绝理由（会反馈给伙伴）…"
-          onChange={(e) => setNote(e.target.value)}
-        />
+        <>
+          <input
+            type="text"
+            className="pp-decision-note-input"
+            value={note}
+            disabled={busy}
+            placeholder="可选：补充说明或拒绝理由（会反馈给伙伴）…"
+            onChange={(e) => setNote(e.target.value)}
+          />
+          {meta.canRememberPreference && (
+            <label className="pp-decision-remember-row">
+              <input
+                type="checkbox"
+                checked={rememberPreference}
+                disabled={busy}
+                onChange={(e) => setRememberPreference(e.target.checked)}
+              />
+              <span>记住我的选择，以后同类情况默认按此处理</span>
+            </label>
+          )}
+        </>
       )}
 
-      <div className="pp-decision-options">
-        {options.map((opt) => (
-          opt.tone === "primary" ? (
-            <button
-              key={opt.id}
-              type="button"
-              className="pp-btn-primary"
-              disabled={busy}
-              title={opt.description}
-              onClick={() => { void triggerOption(opt); }}
-            >
-              {busy ? "提交中…" : opt.label}
-            </button>
-          ) : (
-            <Button
-              key={opt.id}
-              variant="glass"
-              disabled={busy}
-              data-destructive={opt.tone === "destructive" ? "" : undefined}
-              title={opt.description}
-              onClick={() => { void triggerOption(opt); }}
-            >
-              {opt.label}
-            </Button>
-          )
-        ))}
-      </div>
+      {choiceListOptions.length > 0 ? (
+        <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
+          {choiceListOptions.map((opt) => {
+            const isRec = opt.id === meta.recommendedOptionId;
+            const isReject = isRejectApprovalOption(opt);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className="pp-decision-choice-item"
+                data-recommended={isRec ? "true" : undefined}
+                data-destructive={isReject ? "true" : undefined}
+                disabled={busy}
+                onClick={() => { void triggerOption(opt); }}
+              >
+                <span className="pp-decision-choice-head">
+                  <span className="pp-decision-choice-label">{busy ? "提交中…" : opt.label}</span>
+                  {isRec && <span className="pp-decision-rec-pill">推荐</span>}
+                </span>
+                {opt.description && (
+                  <span className="pp-decision-choice-desc">{opt.description}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="pp-decision-options">
+          {options.map((opt) => (
+            opt.tone === "primary" ? (
+              <button
+                key={opt.id}
+                type="button"
+                className="pp-btn-primary"
+                disabled={busy}
+                title={opt.description}
+                onClick={() => { void triggerOption(opt); }}
+              >
+                {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
+              </button>
+            ) : (
+              <Button
+                key={opt.id}
+                variant="glass"
+                disabled={busy}
+                data-destructive={opt.tone === "destructive" ? "" : undefined}
+                title={opt.description}
+                onClick={() => { void triggerOption(opt); }}
+              >
+                {opt.label}
+              </Button>
+            )
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -434,7 +510,13 @@ export function TasksView({
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onDeleteMatter?: (matter: MatterSummary) => void;
-  onResolveApproval: (id: string, status: "approved" | "rejected", chosenOptionId?: string, note?: string) => void;
+  onResolveApproval: (
+    id: string,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+    note?: string,
+    extra?: ApprovalResolveExtra,
+  ) => void;
   onCreateTask: (assigneeId?: string, projectId?: string) => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;

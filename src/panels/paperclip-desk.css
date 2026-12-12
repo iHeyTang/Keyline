@@ -17299,6 +17299,202 @@ button.pp-list-row[aria-selected="true"],
   gap: 8px;
 }
 
+/* ---------- Upward-Management Decision Cards & Handoff Assumptions ---------- */
+
+.pp-approval-pill.is-accent {
+  background: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent) 14%, transparent));
+  color: var(--keyline-accent);
+}
+
+.pp-decision-recommendation {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent) 10%, transparent));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.pp-decision-rec-kicker {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-accent);
+}
+
+.pp-decision-rec-text {
+  color: var(--keyline-text-primary);
+}
+
+.pp-decision-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-decision-choice-item {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-primary);
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, opacity 110ms ease;
+}
+
+.pp-decision-choice-item:hover:not(:disabled) {
+  background: var(--pp-row-hover, var(--pp-surface-control));
+  border-color: var(--keyline-text-secondary);
+}
+
+.pp-decision-choice-item:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pp-decision-choice-item[data-recommended="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 46%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 6%, var(--pp-paper-bg));
+}
+
+.pp-decision-choice-item[data-recommended="true"]:hover:not(:disabled) {
+  border-color: var(--keyline-accent);
+  background: color-mix(in srgb, var(--keyline-accent) 11%, var(--pp-paper-bg));
+}
+
+.pp-decision-choice-item[data-destructive="true"] {
+  border-color: color-mix(in srgb, var(--keyline-status-danger, #d94848) 26%, transparent);
+}
+
+.pp-decision-choice-item[data-destructive="true"] .pp-decision-choice-label {
+  color: var(--keyline-status-danger, #d94848);
+}
+
+.pp-decision-choice-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pp-decision-choice-label {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  line-height: 1.35;
+}
+
+.pp-decision-rec-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  background: var(--pp-primary-bg);
+  color: var(--pp-accent-fg);
+}
+
+.pp-decision-choice-desc {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  line-height: 1.45;
+}
+
+.pp-approval-dock-note-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-decision-remember-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+
+.pp-decision-remember-row input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--keyline-accent);
+  cursor: pointer;
+}
+
+.pp-decision-remember-row:hover {
+  color: var(--keyline-text-primary);
+}
+
+.pp-handoff-assumptions {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--pp-paper-bg);
+  border: 1px solid var(--pp-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pp-handoff-assumptions-head {
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-handoff-assumptions-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-handoff-assumption-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-primary);
+}
+
+.pp-handoff-assumption-item::before {
+  content: "·";
+  margin-right: 4px;
+  color: var(--keyline-text-secondary);
+  flex-shrink: 0;
+}
+
+.pp-handoff-assumption-item > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-handoff-assumption-steer {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.pp-handoff-action-btn[data-tone="ready"][data-recommended="true"] {
+  border-color: color-mix(in srgb, var(--keyline-status-success) 48%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success) 15%, transparent);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
 /* ============================================================================
    Master-Detail Tasks Workbench Sidebar (Grouped Task List + Right Detail)
    ============================================================================ */

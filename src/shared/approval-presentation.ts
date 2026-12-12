@@ -5,11 +5,29 @@ import type {
   Channel,
   ConnectorPlatform,
   DecisionOption,
+  DecisionQuestionKind,
+  DecisionReversibility,
   ExternalChannelLink,
   InboxItem,
   InboxItemKind,
   MatterSummary,
 } from "../../packages/agent/protocol.ts";
+
+export interface ApprovalResolveExtra {
+  rememberPreference?: boolean;
+  preferenceText?: string;
+}
+
+export const DECISION_QUESTION_KIND_LABELS: Record<DecisionQuestionKind, string> = {
+  judgment: "判断题",
+  choice: "选择题",
+  input: "补充确认",
+};
+
+export const DECISION_REVERSIBILITY_LABELS: Record<DecisionReversibility, string> = {
+  two_way: "可撤回",
+  one_way: "不可逆",
+};
 import { isExternalChannel, isTopicChannel } from "../panels/chat-channel-model.ts";
 import { formatExternalChannelBadge, type ExternalOriginScopeKind } from "./external-message-origin.ts";
 
@@ -61,6 +79,15 @@ export interface ApprovalDetailSummary {
   takeoverReasonLabel?: string;
   isConnectorExternalSend: boolean;
   initialDraftText: string;
+  questionKind?: DecisionQuestionKind;
+  questionKindLabel?: string;
+  recommendation?: string;
+  reversibility?: DecisionReversibility;
+  reversibilityLabel?: string;
+  recommendedOptionId?: string;
+  preferenceKey?: string;
+  canRememberPreference: boolean;
+  shouldRenderChoiceList: boolean;
 }
 
 export function extractApprovalDetailSummary(approval: ApprovalRequest): ApprovalDetailSummary {
@@ -98,6 +125,43 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     && Boolean(str("externalChatId"));
   const initialDraftText = isConnectorExternalSend ? (str("text") ?? "") : "";
 
+  const rawQuestionKind = str("questionKind");
+  const explicitQuestionKind: DecisionQuestionKind | undefined =
+    rawQuestionKind === "judgment" || rawQuestionKind === "choice" || rawQuestionKind === "input"
+      ? rawQuestionKind
+      : undefined;
+  const opts = approval.options ?? [];
+  const nonDestructiveOpts = opts.filter((o) => !isRejectApprovalOption(o));
+  const questionKind: DecisionQuestionKind | undefined = explicitQuestionKind
+    ?? (approval.actionKind === "owner_escalation"
+      ? (nonDestructiveOpts.length >= 2 ? "choice" : "judgment")
+      : undefined);
+  const questionKindLabel = questionKind ? DECISION_QUESTION_KIND_LABELS[questionKind] : undefined;
+  const recommendation = str("recommendation");
+  const rawReversibility = str("reversibility");
+  const reversibility: DecisionReversibility | undefined =
+    rawReversibility === "two_way" || rawReversibility === "one_way"
+      ? rawReversibility
+      : undefined;
+  const reversibilityLabel = reversibility ? DECISION_REVERSIBILITY_LABELS[reversibility] : undefined;
+  const explicitRecommended = opts.find((o) => o.recommended === true && !isRejectApprovalOption(o));
+  const inferredRecommended = !explicitRecommended && approval.actionKind === "owner_escalation" && opts.length >= 2
+    ? (() => {
+        const primaries = opts.filter((o) => o.tone === "primary" && !isRejectApprovalOption(o));
+        return primaries.length === 1 ? primaries[0] : undefined;
+      })()
+    : undefined;
+  const recommendedOptionId = (explicitRecommended ?? inferredRecommended)?.id;
+  const preferenceKey = str("preferenceKey");
+  const hasOptionPreferenceRule = opts.some((o) => Boolean(o.preferenceRule?.trim()));
+  const canRememberPreference = approval.actionKind === "owner_escalation"
+    || Boolean(preferenceKey)
+    || hasOptionPreferenceRule;
+  const hasOptionDescriptions = opts.some((o) => Boolean(o.description?.trim()));
+  const shouldRenderChoiceList = approval.actionKind === "owner_escalation"
+    && opts.length >= 2
+    && (hasOptionDescriptions || questionKind === "choice" || Boolean(explicitRecommended));
+
   return {
     ...(engineLabel ? { engineLabel } : {}),
     ...(command ? { command } : {}),
@@ -116,6 +180,15 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(takeoverReasonLabel ? { takeoverReasonLabel } : {}),
     isConnectorExternalSend,
     initialDraftText,
+    ...(questionKind ? { questionKind } : {}),
+    ...(questionKindLabel ? { questionKindLabel } : {}),
+    ...(recommendation ? { recommendation } : {}),
+    ...(reversibility ? { reversibility } : {}),
+    ...(reversibilityLabel ? { reversibilityLabel } : {}),
+    ...(recommendedOptionId ? { recommendedOptionId } : {}),
+    ...(preferenceKey ? { preferenceKey } : {}),
+    canRememberPreference,
+    shouldRenderChoiceList,
   };
 }
 
@@ -154,6 +227,23 @@ export function resolveApprovalOptions(
     ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone !== "primary"),
     ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone === "primary"),
   ];
+}
+
+/**
+ * Vertical choice list order for structured decision cards ("判断题 / 选择题"):
+ * Recommended option first (natural top-to-bottom scan), then other constructive options,
+ * then destructive/reject options at the bottom.
+ */
+export function orderDecisionChoicesForList(
+  options: readonly DecisionOption[],
+  recommendedOptionId?: string,
+): DecisionOption[] {
+  const recommended = recommendedOptionId
+    ? options.filter((o) => o.id === recommendedOptionId && !isRejectApprovalOption(o))
+    : [];
+  const restConstructive = options.filter((o) => o.id !== recommendedOptionId && !isRejectApprovalOption(o));
+  const destructive = options.filter((o) => isRejectApprovalOption(o));
+  return [...recommended, ...restConstructive, ...destructive];
 }
 
 function unwrapShellCommand(command: string): string {

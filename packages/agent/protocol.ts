@@ -92,6 +92,8 @@ export interface MatterHandoffBrief {
   readiness: MatterReadiness;
   readinessReason?: string;
   nextActions: MatterSuggestedAction[];
+  /** Key default assumptions/decisions made autonomously on reversible steps so the user can verify or steer at a glance. */
+  assumptions?: string[];
   riskFlags?: string[];
   source: "agent_tool" | "inline_block" | "heuristic";
   generatedAt: number;
@@ -204,11 +206,18 @@ export interface BrowserWorkspaceSnapshot {
   updatedAt: number;
 }
 
+export type DecisionQuestionKind = "judgment" | "choice" | "input";
+export type DecisionReversibility = "two_way" | "one_way";
+
 export interface DecisionOption {
   id: string;
   label: string;
   description?: string;
   tone?: "primary" | "default" | "destructive";
+  /** Marks the agent's primary recommended option ("推荐") so the user can approve with minimal cognitive load. */
+  recommended?: boolean;
+  /** Optional durable preference rule persisted to unified memory if the user opts to remember this decision. */
+  preferenceRule?: string;
 }
 
 export type ToolSourceKind = "builtin" | "agent_authored" | "community_package" | "community_mcp";
@@ -1115,6 +1124,11 @@ export interface ApprovalDecisionResult {
   status: "approved" | "rejected";
   chosenOptionId?: string;
   note?: string;
+  rememberedPreference?: {
+    scope: string;
+    key: string;
+    value: string;
+  };
 }
 
 export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";

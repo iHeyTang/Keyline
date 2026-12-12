@@ -629,7 +629,17 @@ function normalizeDecisionOptions(raw: unknown): DecisionOption[] {
       ? boundText(obj.description.trim(), 320) : undefined;
     const tone = obj.tone === "primary" || obj.tone === "destructive" || obj.tone === "default"
       ? obj.tone : undefined;
-    out.push({ id, label, ...(description ? { description } : {}), ...(tone ? { tone } : {}) });
+    const recommended = obj.recommended === true;
+    const preferenceRule = typeof obj.preferenceRule === "string" && obj.preferenceRule.trim()
+      ? boundText(obj.preferenceRule.trim(), 240) : undefined;
+    out.push({
+      id,
+      label,
+      ...(description ? { description } : {}),
+      ...(tone ? { tone } : {}),
+      ...(recommended ? { recommended: true } : {}),
+      ...(preferenceRule ? { preferenceRule } : {}),
+    });
   }
   return out;
 }

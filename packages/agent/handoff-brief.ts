@@ -76,6 +76,12 @@ export function normalizeHandoffBriefInput(
   const readinessReason = typeof obj.readinessReason === "string" && obj.readinessReason.trim()
     ? boundText(obj.readinessReason.replace(/\s+/g, " ").trim(), 140)
     : undefined;
+  const assumptions = Array.isArray(obj.assumptions)
+    ? obj.assumptions
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .slice(0, 4)
+        .map((x) => boundText(x.replace(/\s+/g, " ").trim(), 110))
+    : [];
   const riskFlags = Array.isArray(obj.riskFlags)
     ? obj.riskFlags
         .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -88,6 +94,7 @@ export function normalizeHandoffBriefInput(
     readiness,
     ...(readinessReason ? { readinessReason } : {}),
     nextActions,
+    ...(assumptions.length > 0 ? { assumptions } : {}),
     ...(riskFlags.length > 0 ? { riskFlags } : {}),
     source,
     generatedAt: now,
