@@ -55,3 +55,23 @@ export function resolveStreamCardSize(
 ): StreamCardSize {
   return explicit ?? STREAM_CARD_CATEGORY_DEFAULTS[category].size;
 }
+
+/**
+ * Joins sparse subtitle metadata fragments with a centered dot while deduplicating
+ * and bounding item count so inline cards never spawn orphan pill rows.
+ */
+export function formatStreamCardMeta(
+  parts: Array<string | null | undefined>,
+  maxItems = 3,
+): string | undefined {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const raw of parts) {
+    const item = raw?.trim();
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    clean.push(item);
+    if (clean.length >= maxItems) break;
+  }
+  return clean.length > 0 ? clean.join(" · ") : undefined;
+}

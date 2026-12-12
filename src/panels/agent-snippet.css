@@ -7,21 +7,12 @@
   max-width: 560px;
 }
 
-.agent-snippet-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.agent-snippet-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  color: var(--keyline-text-secondary, var(--glass-secondary));
-  background: var(--keyline-state-hover, rgb(0 0 0 / 5%));
+.agent-snippet-summary-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-word;
 }
 
 .agent-snippet-done-note {
