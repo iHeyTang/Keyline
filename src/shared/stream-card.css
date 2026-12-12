@@ -15,10 +15,10 @@
   appearance: none;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
   width: 100%;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--kl-sc-radius);
   border: 1px solid var(--kl-sc-border);
   background: var(--kl-sc-bg);
@@ -281,9 +281,9 @@
 .kl-sc-body {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--keyline-text-secondary);
   min-width: 0;
 }
@@ -292,18 +292,44 @@
   margin: 0;
 }
 
-/* ---------- Slot 3: Preview Callout Strip ---------- */
+/* ---------- Slot 3: Inset Preview Callout ---------- */
 
 .kl-sc-preview {
-  padding: 6px 9px;
-  border-radius: 7px;
-  background: var(--keyline-state-hover, rgb(40 44 52 / 4.5%));
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--keyline-text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pp-hairline, rgb(0 0 0 / 6%));
+  background: var(--pp-paper-bg, var(--keyline-surface-dialog, #fff));
+  min-width: 0;
+}
+
+.kl-sc-preview-label {
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  line-height: 1.3;
+  color: var(--pp-ink-faint, var(--keyline-text-secondary));
+  letter-spacing: 0.01em;
+}
+
+.kl-sc-preview-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--keyline-text-primary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
+}
+
+.kl-sc-preview[data-lines="1"] .kl-sc-preview-text {
+  -webkit-line-clamp: 1;
+}
+
+.kl-sc-preview[data-lines="3"] .kl-sc-preview-text {
+  -webkit-line-clamp: 3;
 }
 
 /* ---------- Slot 4: Footer Actions ---------- */
@@ -349,6 +375,13 @@
   padding: 0 8px;
   font-size: 11.5px;
   border-radius: 6px;
+}
+
+.kl-sc-action[data-icon-only="true"] {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
 }
 
 .kl-sc-action:disabled {

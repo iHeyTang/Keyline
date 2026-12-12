@@ -108,6 +108,7 @@ export function StreamCardHeader({
   titleAttr,
   badge,
   subtitle,
+  subtitleTitle,
   trailing,
   onPrimaryClick,
   primaryAriaLabel,
@@ -118,6 +119,7 @@ export function StreamCardHeader({
   titleAttr?: string;
   badge?: ReactNode;
   subtitle?: ReactNode;
+  subtitleTitle?: string;
   trailing?: ReactNode;
   onPrimaryClick?: MouseEventHandler<HTMLButtonElement>;
   primaryAriaLabel?: string;
@@ -131,7 +133,7 @@ export function StreamCardHeader({
           <span className="kl-sc-title" title={titleAttr}>{title}</span>
           {badge}
         </span>
-        {subtitle && <span className="kl-sc-subtitle">{subtitle}</span>}
+        {subtitle && <span className="kl-sc-subtitle" title={subtitleTitle}>{subtitle}</span>}
       </span>
     </>
   );
@@ -198,17 +200,22 @@ export function StreamCardBody({
 }
 
 export function StreamCardPreview({
+  label,
+  lines = 2,
   title,
   className,
   children,
 }: {
+  label?: string;
+  lines?: 1 | 2 | 3;
   title?: string;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <div className={cx("kl-sc-preview", className)} title={title}>
-      {children}
+    <div className={cx("kl-sc-preview", className)} title={title} data-lines={lines}>
+      {label && <div className="kl-sc-preview-label">{label}</div>}
+      <div className="kl-sc-preview-text">{children}</div>
     </div>
   );
 }
@@ -232,11 +239,13 @@ export function StreamCardFooter({
 export interface StreamCardActionProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   tone?: "primary" | "secondary" | "ghost" | "ready" | "destructive";
   size?: "sm" | "md";
+  iconOnly?: boolean;
 }
 
 export function StreamCardAction({
   tone = "secondary",
   size = "md",
+  iconOnly = false,
   className,
   type = "button",
   ...rest
@@ -247,6 +256,7 @@ export function StreamCardAction({
       className={cx("kl-sc-action", className)}
       data-tone={tone}
       data-size={size}
+      data-icon-only={iconOnly ? "true" : undefined}
       {...rest}
     />
   );

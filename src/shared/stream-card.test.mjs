@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   STREAM_CARD_CATEGORY_DEFAULTS,
+  formatStreamCardMeta,
   resolveStreamCardSize,
   resolveStreamCardTone,
 } from "./stream-card-model.ts";
@@ -72,4 +73,22 @@ test("stream-card.css enforces single-line non-wrapping trailing actions and uni
 test("AgentArtifactPreview removes technical 0-Token jargon from tool handoff tooltip", () => {
   const src = fs.readFileSync(path.join(repoRoot, "src/panels/AgentArtifactPreview.tsx"), "utf8");
   assert.doesNotMatch(src, /0-Token/);
+});
+
+test("formatStreamCardMeta deduplicates, caps, and joins subtitle metadata cleanly", () => {
+  assert.equal(formatStreamCardMeta([undefined, "", "  "]), undefined);
+  assert.equal(
+    formatStreamCardMeta(["飞书联络与代办", "1 项技能", "1 项技能", "2 项工具", "多余项"], 3),
+    "飞书联络与代办 · 1 项技能 · 2 项工具",
+  );
+});
+
+test("PartnerCardView avoids orphan tag rows and single-line truncated prefill bars", () => {
+  const snippetSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentSnippetCard.tsx"), "utf8");
+  assert.doesNotMatch(snippetSrc, /agent-snippet-tags/);
+  assert.doesNotMatch(snippetSrc, /预填对话：「/);
+  assert.match(snippetSrc, /<StreamCardPreview\s+label="将带入对话"/);
+
+  const cardCss = fs.readFileSync(path.join(repoRoot, "src/shared/stream-card.css"), "utf8");
+  assert.match(cardCss, /\.kl-sc-preview-text\s*\{[^}]*-webkit-line-clamp:\s*2/s);
 });

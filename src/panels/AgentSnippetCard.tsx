@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, MatterSummary, QuickAction } from "../../packages/agent/protocol.ts";
 import {
   resolveAgentRef,
@@ -25,6 +26,7 @@ import {
   StreamCardPill,
   StreamCardPreview,
 } from "../shared/StreamCard";
+import { formatStreamCardMeta } from "../shared/stream-card-model";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
@@ -139,6 +141,15 @@ function SnippetCategoryGlyph({ kind }: { kind: "task" | "schedule" | "playbook"
   );
 }
 
+function PartnerSettingsGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9" />
+    </svg>
+  );
+}
+
 function PartnerCardView({
   card,
   onOpenLink,
@@ -153,24 +164,28 @@ function PartnerCardView({
   const displaySummary = card.summary || resolved?.description;
   const targetRef = resolved?.id || card.agentId || card.slug || card.name;
   const isBusy = resolved ? (busyByAgent?.[resolved.id] ?? 0) > 0 : false;
+  // Keep default "ready" state silent; surface a pill only for non-default states.
   const statusPill = resolved
     ? resolved.archived
       ? { label: "已归档", tone: "muted" as const }
       : isBusy
         ? { label: "忙碌", tone: "busy" as const }
-        : { label: "就绪", tone: "ready" as const }
+        : null
     : null;
 
-  const autoTags: string[] = [];
-  if (!card.tags?.length && resolved) {
-    if (resolved.skillIds.length > 0) autoTags.push(`${resolved.skillIds.length} 项技能`);
+  const capabilityMeta: string[] = [];
+  if (card.tags?.length) {
+    capabilityMeta.push(...card.tags);
+  } else if (resolved) {
+    if (resolved.skillIds.length > 0) capabilityMeta.push(`${resolved.skillIds.length} 项技能`);
     const mcpCount = resolved.mcpPolicy.serverIds?.length ?? 0;
-    if (mcpCount > 0) autoTags.push(`${mcpCount} 个外部 MCP`);
+    if (mcpCount > 0) capabilityMeta.push(`${mcpCount} 个外部连接`);
     if (resolved.extensionIds.length > 0) {
-      autoTags.push(resolved.extensionIds.includes("*") ? "全部 Keyline 工具" : `${resolved.extensionIds.length} 项工具`);
+      capabilityMeta.push(resolved.extensionIds.includes("*") ? "全套工具" : `${resolved.extensionIds.length} 项工具`);
     }
   }
-  const tags = card.tags?.length ? card.tags : autoTags;
+  const subtitleText = formatStreamCardMeta([displayRole, ...capabilityMeta], 3);
+  const canOpenConfig = card.showConfig !== false && Boolean(targetRef) && !resolved?.archived;
 
   return (
     <StreamCard category="entity" tone="neutral" size="compact">
@@ -184,26 +199,39 @@ function PartnerCardView({
         title={displayName}
         titleAttr={displayName}
         badge={statusPill ? <StreamCardPill tone={statusPill.tone}>{statusPill.label}</StreamCardPill> : undefined}
-        subtitle={displayRole}
+        subtitle={subtitleText}
+        subtitleTitle={subtitleText}
+        trailing={canOpenConfig ? (
+          <Tooltip
+            content="伙伴配置"
+            placement="down"
+            renderAnchor={(anchorProps) => (
+              <StreamCardAction
+                {...anchorProps}
+                tone="ghost"
+                size="sm"
+                iconOnly
+                aria-label={`${displayName} 伙伴配置`}
+                onClick={() => {
+                  if (targetRef) onOpenLink(buildPartnerHref(targetRef, "config"));
+                }}
+              >
+                <PartnerSettingsGlyph />
+              </StreamCardAction>
+            )}
+          />
+        ) : undefined}
       />
 
       {displaySummary && (
         <StreamCardBody>
-          <p>{displaySummary}</p>
+          <p className="agent-snippet-summary-clamp" title={displaySummary}>{displaySummary}</p>
         </StreamCardBody>
       )}
 
-      {tags.length > 0 && (
-        <div className="agent-snippet-tags">
-          {tags.map((tag) => (
-            <span key={tag} className="agent-snippet-tag">{tag}</span>
-          ))}
-        </div>
-      )}
-
       {card.prefill && (
-        <StreamCardPreview title={card.prefill}>
-          预填对话：「{card.prefill}」
+        <StreamCardPreview label="将带入对话" title={card.prefill}>
+          {card.prefill}
         </StreamCardPreview>
       )}
 
@@ -215,17 +243,9 @@ function PartnerCardView({
             if (targetRef) onOpenLink(buildPartnerHref(targetRef, "chat", card.prefill));
           }}
         >
-          <span>{card.actionLabel || `与${displayName}对话`}</span>
-          <span aria-hidden="true">→</span>
+          <span>{resolved?.archived ? "已归档" : (card.actionLabel || "发起对话")}</span>
+          {!resolved?.archived && <span aria-hidden="true">→</span>}
         </StreamCardAction>
-        {card.showConfig !== false && targetRef && !resolved?.archived && (
-          <StreamCardAction
-            tone="secondary"
-            onClick={() => onOpenLink(buildPartnerHref(targetRef, "config"))}
-          >
-            伙伴配置
-          </StreamCardAction>
-        )}
       </StreamCardFooter>
     </StreamCard>
   );
@@ -377,7 +397,7 @@ function ScheduleCardView({
       {card.reason ? (
         <>
           <StreamCardBody><p>{card.reason}</p></StreamCardBody>
-          <StreamCardPreview title={card.text}>{card.text}</StreamCardPreview>
+          <StreamCardPreview label="执行内容" title={card.text}>{card.text}</StreamCardPreview>
         </>
       ) : (
         <StreamCardBody><p>{card.text}</p></StreamCardBody>
@@ -479,8 +499,8 @@ function PlaybookCardView({
           <p>{effectiveReason}</p>
         </StreamCardBody>
       )}
-      <StreamCardPreview title={card.prompt}>
-        模板：{card.prompt}
+      <StreamCardPreview label="指令模板" title={card.prompt}>
+        {card.prompt}
       </StreamCardPreview>
 
       {saveError && <p className="agent-snippet-error">{saveError}</p>}
@@ -560,8 +580,8 @@ function MicroToolSuggestionCardView({
         </StreamCardBody>
       )}
       {card.brief && card.brief !== effectiveReason && (
-        <StreamCardPreview title={card.brief}>
-          能力：{card.brief}
+        <StreamCardPreview label="工具能力" title={card.brief}>
+          {card.brief}
         </StreamCardPreview>
       )}
 
