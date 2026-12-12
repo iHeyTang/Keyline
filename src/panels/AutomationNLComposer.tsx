@@ -5,9 +5,9 @@ import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 
 const INSPIRATION_PILLS: readonly string[] = [
-  "工作日 9:00 汇总昨日重要动态发我微信",
-  "监听 ~/Downloads 新 PDF 发票并提取金额",
-  "每晚 20:00 整理今日工作进展生成日报",
+  "工作日 9:00 汇总昨日重要动态",
+  "下载文件夹有新 PDF 发票时提取金额",
+  "每晚 20:00 整理今日工作日报",
 ];
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -31,6 +31,8 @@ function errorMessageText(err: unknown): string {
 export interface AutomationNLComposerProps {
   activeProjectId?: string;
   channelId?: string;
+  hideInspirationPills?: boolean;
+  externalPromptRequest?: { id: number; prompt: string } | null;
   onAutomationApplied: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft: (draft: AutomationDraft) => void;
 }
@@ -38,6 +40,8 @@ export interface AutomationNLComposerProps {
 export function AutomationNLComposer({
   activeProjectId,
   channelId,
+  hideInspirationPills = false,
+  externalPromptRequest,
   onAutomationApplied,
   onFineTuneAutomationDraft,
 }: AutomationNLComposerProps) {
@@ -52,6 +56,7 @@ export function AutomationNLComposer({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const lastExternalRequestIdRef = useRef<number | null>(null);
   const ime = useImeCompositionGuard();
 
   useEffect(() => {
@@ -116,6 +121,14 @@ export function AutomationNLComposer({
     }
   };
 
+  useEffect(() => {
+    if (!externalPromptRequest || !externalPromptRequest.prompt.trim()) return;
+    if (lastExternalRequestIdRef.current === externalPromptRequest.id) return;
+    lastExternalRequestIdRef.current = externalPromptRequest.id;
+    void handleGenerate(externalPromptRequest.prompt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalPromptRequest]);
+
   const handleApply = async () => {
     const effective = buildEffectiveDraft();
     if (!effective || applying) return;
@@ -155,7 +168,7 @@ export function AutomationNLComposer({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
-  const showInspirationPills = !prompt.trim() && !draft && !drafting;
+  const showInspirationPills = !hideInspirationPills && !prompt.trim() && !draft && !drafting;
   const actionPreview = draft
     ? (draft.playbookTitle
       ? `/${draft.playbookTitle}`
@@ -182,8 +195,8 @@ export function AutomationNLComposer({
           className="pp-nl-auto-input"
           value={prompt}
           disabled={drafting || applying}
-          aria-label="一句话描述自动化"
-          placeholder="一句话描述自动化，例如：每个工作日早上 9 点汇总飞书群重要消息发我微信…"
+          aria-label="说说你想让伙伴自动做什么"
+          placeholder="说说你想让伙伴自动做什么，例如：工作日早 9 点汇总昨日进展…"
           onChange={(e) => {
             setPrompt(e.target.value);
             if (error) setError(null);
@@ -223,7 +236,7 @@ export function AutomationNLComposer({
           disabled={!prompt.trim() || drafting || applying}
           onClick={() => { void handleGenerate(); }}
         >
-          {drafting ? "解析中…" : "生成方案"}
+          {drafting ? "生成中…" : "生成"}
         </Button>
       </div>
 
@@ -262,7 +275,7 @@ export function AutomationNLComposer({
           <div className="pp-nl-auto-preview-head">
             <div className="pp-nl-auto-preview-title-row">
               <span className="pp-nl-auto-kind-badge" data-kind={draft.kind}>
-                {draft.kind === "schedule" ? "定时任务" : "文件夹监听"}
+                {draft.kind === "schedule" ? "定时执行" : "文件夹触发"}
               </span>
               <input
                 type="text"
@@ -299,7 +312,7 @@ export function AutomationNLComposer({
             <div className="pp-nl-auto-cell">
               <span className="pp-nl-auto-cell-label">负责伙伴</span>
               <span className="pp-nl-auto-cell-value">
-                <span>{draft.targetAgentName || "自动路由"}</span>
+                <span>{draft.targetAgentName || "自动指派"}</span>
                 {draft.projectName && (
                   <span className="pp-nl-auto-inline-tag">{draft.projectName}</span>
                 )}
@@ -321,7 +334,7 @@ export function AutomationNLComposer({
               <span className="pp-nl-auto-cell-label">结果去向</span>
               <div className="pp-nl-auto-dest-row">
                 <span className="pp-nl-auto-cell-value">
-                  {draft.notifyChannelLabel || "收件箱交付"}
+                  {draft.notifyChannelLabel || "任务列表"}
                 </span>
                 {draft.kind === "schedule" && (
                   <button

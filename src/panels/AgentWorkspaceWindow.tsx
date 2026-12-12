@@ -4309,7 +4309,6 @@ export function AgentWorkspaceWindow({
             inboxItems={inboxItems}
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
-            playbooks={agentPlaybooks}
             connectors={bundle?.connectors ?? []}
             approvals={pendingApprovals}
             selectedMatterId={xrayMatterId ?? selectedTaskId}
@@ -4438,35 +4437,6 @@ export function AgentWorkspaceWindow({
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
             onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
-            onCreatePlaybook={(agentId) => {
-              setPlaybookEditorDraft({
-                ...(agentId ? { agentId } : {}),
-                defaultMode: "chat",
-                showInContext: true,
-              });
-            }}
-            onEditPlaybook={(playbook) => {
-              setPlaybookEditorDraft({
-                id: playbook.id,
-                title: playbook.title,
-                description: playbook.description,
-                slashSlug: playbook.slashSlug,
-                agentId: playbook.agentId,
-                defaultMode: playbook.defaultMode,
-                promptTemplate: playbook.promptTemplate,
-                showInContext: playbook.showInContext,
-              });
-            }}
-            onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
-            onDeletePlaybook={async (playbookId) => {
-              try {
-                await workspaceRpc("quick_action_delete", { id: playbookId });
-                await loadBundle();
-              } catch (failure) {
-                setError(errorText(failure));
-              }
-            }}
-            onPlaybookToSchedule={(playbook, projectId) => openScheduleFromPlaybook(playbook, projectId)}
             activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
             onAutomationApplied={async () => { await loadBundle(); }}
             onFineTuneAutomationDraft={openFineTuneAutomationDraft}
@@ -4519,10 +4489,40 @@ export function AgentWorkspaceWindow({
         {section === "tools" && !showOrgOnboarding && (
           <ToolsWorkspaceView
             tools={bundle?.tools}
+            playbooks={agentPlaybooks}
+            agents={bundle?.agents ?? []}
             launchRequest={toolsLaunchRequest}
             onCreateMicroTool={() => openNewMicroToolTask()}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
+            onCreatePlaybook={() => {
+              setPlaybookEditorDraft({
+                defaultMode: "chat",
+                showInContext: true,
+              });
+            }}
+            onEditPlaybook={(playbook) => {
+              setPlaybookEditorDraft({
+                id: playbook.id,
+                title: playbook.title,
+                description: playbook.description,
+                slashSlug: playbook.slashSlug,
+                agentId: playbook.agentId,
+                defaultMode: playbook.defaultMode,
+                promptTemplate: playbook.promptTemplate,
+                showInContext: playbook.showInContext,
+              });
+            }}
+            onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
+            onDeletePlaybook={async (playbookId) => {
+              try {
+                await workspaceRpc("quick_action_delete", { id: playbookId });
+                await loadBundle();
+              } catch (failure) {
+                setError(errorText(failure));
+              }
+            }}
+            onPlaybookToSchedule={(playbook) => openScheduleFromPlaybook(playbook)}
           />
         )}
 

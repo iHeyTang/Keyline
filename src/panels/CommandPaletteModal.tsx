@@ -246,9 +246,9 @@ export function CommandPaletteModal({
       {
         id: "cmd:new-playbook",
         group: "快捷操作",
-        title: "新建常用流程（/指令）",
-        subtitle: "将高频提示词保存为带参数的可复用流程",
-        keywords: ["playbook", "workflow", "slash", "流程", "指令", "模板"],
+        title: "新建快捷指令",
+        subtitle: "把常用提问或固定步骤存成 / 指令，随时一键调用",
+        keywords: ["playbook", "workflow", "slash", "流程", "指令", "模板", "快捷指令"],
         onSelect: onNewPlaybook,
       },
       ...(onNewMicroTool
@@ -402,7 +402,7 @@ export function CommandPaletteModal({
     for (const { p } of matchedPlaybooks) {
       out.push({
         id: `pb:${p.id}`,
-        group: "常用流程 · Playbooks",
+        group: "快捷指令",
         title: p.title,
         subtitle: p.description || p.promptTemplate?.slice(0, 64),
         badge: playbookSlashLabel(p),

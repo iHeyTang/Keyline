@@ -602,3 +602,26 @@
 .kltool-delete-checkbox input {
   margin-top: 3px;
 }
+
+.tools-ws-rail-footer {
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--pp-hairline, var(--keyline-surface-border));
+}
+
+.tools-ws-shortcut-glyph {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+}
+
+.tools-shortcuts-scroll {
+  height: 100%;
+  box-sizing: border-box;
+}
