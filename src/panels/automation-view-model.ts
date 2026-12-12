@@ -120,17 +120,21 @@ export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "pro
   return fallback || "一键运行的常用指令";
 }
 
-export type ShortcutCategory = "text" | "image" | "code_file";
+export type ShortcutCategory = "text" | "image" | "file";
 export type ShortcutCategoryFilter = "all" | ShortcutCategory;
 
 const CODE_SHORTCUT_IDS = new Set(["qa:explain_error", "qa:improve_code"]);
 
 export function classifyShortcutCategory(
-  pb: Pick<QuickAction, "id" | "acceptsInput">,
+  pb: Pick<QuickAction, "acceptsInput">,
 ): ShortcutCategory {
   if (pb.acceptsInput === "image") return "image";
-  if (pb.acceptsInput === "file" || CODE_SHORTCUT_IDS.has(pb.id)) return "code_file";
+  if (pb.acceptsInput === "file") return "file";
   return "text";
+}
+
+export function isCodeShortcut(pb: Pick<QuickAction, "id">): boolean {
+  return CODE_SHORTCUT_IDS.has(pb.id);
 }
 
 export function isDirectRunnableShortcut(
@@ -144,11 +148,11 @@ export function formatShortcutAcceptsLabel(
 ): string {
   switch (acceptsInput) {
     case "image":
-      return "图片与截屏";
+      return "图片";
     case "file":
       return "文件";
     case "text":
-      return "文字与代码";
+      return "文本";
     case "none":
       return "无需输入";
     default:

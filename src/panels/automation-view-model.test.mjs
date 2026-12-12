@@ -10,6 +10,7 @@ import {
   formatShortcutAcceptsLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
+  isCodeShortcut,
   isDirectRunnableShortcut,
   isPresetWatcherExtensions,
   sortUnifiedAutomationRules,
@@ -112,11 +113,14 @@ test("preset extension matching and advanced option counts stay accurate", () =>
 });
 
 test("unified shortcut category classification, labels, and direct-run checks", () => {
-  assert.equal(classifyShortcutCategory({ id: "qa:translate", acceptsInput: "text" }), "text");
-  assert.equal(classifyShortcutCategory({ id: "qa:ocr_image", acceptsInput: "image" }), "image");
-  assert.equal(classifyShortcutCategory({ id: "qa:explain_error", acceptsInput: "text" }), "code_file");
-  assert.equal(classifyShortcutCategory({ id: "qa:summarize_file", acceptsInput: "file" }), "code_file");
-  assert.equal(classifyShortcutCategory({ id: "qa:custom", acceptsInput: "any" }), "text");
+  assert.equal(classifyShortcutCategory({ acceptsInput: "text" }), "text");
+  assert.equal(classifyShortcutCategory({ acceptsInput: "image" }), "image");
+  assert.equal(classifyShortcutCategory({ acceptsInput: "file" }), "file");
+  assert.equal(classifyShortcutCategory({ acceptsInput: "any" }), "text");
+
+  assert.equal(isCodeShortcut({ id: "qa:explain_error" }), true);
+  assert.equal(isCodeShortcut({ id: "qa:improve_code" }), true);
+  assert.equal(isCodeShortcut({ id: "qa:translate" }), false);
 
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "text" }), true);
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "any" }), true);
@@ -124,7 +128,7 @@ test("unified shortcut category classification, labels, and direct-run checks", 
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "file" }), false);
 
   assert.equal(formatShortcutAcceptsLabel("any"), "任意内容");
-  assert.equal(formatShortcutAcceptsLabel("text"), "文字与代码");
-  assert.equal(formatShortcutAcceptsLabel("image"), "图片与截屏");
+  assert.equal(formatShortcutAcceptsLabel("text"), "文本");
+  assert.equal(formatShortcutAcceptsLabel("image"), "图片");
   assert.equal(formatShortcutAcceptsLabel("file"), "文件");
 });

@@ -3,6 +3,7 @@ import { Button, Menu, type MenuGroup } from "../../packages/ui/index.js";
 import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
 import {
   classifyShortcutCategory,
+  isCodeShortcut,
   isDirectRunnableShortcut,
   summarizePlaybookCopy,
   type ShortcutCategoryFilter,
@@ -31,7 +32,7 @@ function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
       </span>
     );
   }
-  if (pb.acceptsInput === "file") {
+  if (category === "file") {
     return (
       <span className="pp-auto-rule-icon" data-kind="shortcut-file" aria-hidden="true">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
@@ -42,7 +43,7 @@ function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
       </span>
     );
   }
-  if (category === "code_file") {
+  if (isCodeShortcut(pb)) {
     return (
       <span className="pp-auto-rule-icon" data-kind="shortcut-code" aria-hidden="true">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
@@ -60,9 +61,9 @@ function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
 
 const CATEGORY_TABS: readonly { id: ShortcutCategoryFilter; label: string }[] = [
   { id: "all", label: "全部" },
-  { id: "text", label: "文字" },
+  { id: "text", label: "文本" },
   { id: "image", label: "图片" },
-  { id: "code_file", label: "代码与文件" },
+  { id: "file", label: "文件" },
 ];
 
 export interface ShortcutsPanelViewProps {
@@ -107,7 +108,7 @@ export function ShortcutsPanelView({
       all: queryMatched.length,
       text: 0,
       image: 0,
-      code_file: 0,
+      file: 0,
     };
     for (const pb of queryMatched) {
       counts[classifyShortcutCategory(pb)] += 1;

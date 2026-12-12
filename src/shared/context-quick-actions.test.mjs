@@ -141,6 +141,26 @@ test("selectInlineContextActions reflects unified built-in renames, context visi
   assert.equal(file.some((a) => a.id === "playbook:qa:custom-contract" && a.label === "审合同风险"), true);
   assert.equal(file.some((a) => a.id === "playbook:qa:custom-palette"), false);
 
+  // Image file selected in Finder carries both ["file", "image"]: surfaces both image and file shortcuts.
+  const imageFile = selectInlineContextActions(["file", "image"], "", {
+    hasFiles: true,
+    playbooks: [
+      ...unifiedList,
+      makeBuiltin("translate_image", "翻译图文", { acceptsInput: "image" }),
+      makeBuiltin("summarize_file", "总结文件", { acceptsInput: "file" }),
+    ],
+    strictBuiltins: true,
+  });
+  assert.deepEqual(imageFile.map((a) => a.id), [
+    "ocr_image",
+    "translate_image",
+    "explain_image",
+    "summarize_file",
+    "playbook:qa:custom-palette",
+    "playbook:qa:custom-contract",
+    "to_task",
+  ]);
+
   const emptyStrict = selectInlineContextActions(["text"], "Hello", {
     playbooks: [],
     strictBuiltins: true,
