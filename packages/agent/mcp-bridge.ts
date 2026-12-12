@@ -1529,17 +1529,17 @@ export class LocalMcpBridge {
         }] : []),
         {
           name: "team_upsert_agent",
-          description: "Create or update a partner in the current organization, designing their Mofli visual appearance (color, tactile material, skin, accessories) and binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles.",
+          description: "Create or update a partner in the current organization, designing or updating their Mofli visual appearance (color, tactile material, skin, accessories) and binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles. When updating an existing partner by id, omitted fields preserve their existing values.",
           inputSchema: {
             type: "object",
             properties: {
-              id: { type: "string", description: "Existing partner ID to update; omit to create a new partner." },
-              name: { type: "string" },
+              id: { type: "string", description: "Existing partner ID to update (supports safe partial updates — omitted fields keep their existing values); omit to create a new partner." },
+              name: { type: "string", description: "Partner display name (required when creating a new partner; optional when updating by id)." },
               roleTitle: { type: "string" },
-              description: { type: "string" },
+              description: { type: "string", description: "Concise responsibility summary (required when creating a new partner; optional when updating by id)." },
               systemPrompt: {
                 type: "string",
-                description: "Role instructions for this partner. NEVER hardcode the organization's literal name (organizations can be renamed); use the dynamic {{org_name}} / {{org_mission}} placeholders or neutral phrasing like '本组织'.",
+                description: "Role instructions for this partner (required when creating a new partner; optional when updating by id). NEVER hardcode the organization's literal name (organizations can be renamed); use the dynamic {{org_name}} / {{org_mission}} placeholders or neutral phrasing like '本组织'.",
               },
               appearance: {
                 type: "object",
@@ -1613,7 +1613,6 @@ export class LocalMcpBridge {
                 },
               },
             },
-            required: ["name", "description", "systemPrompt"],
             additionalProperties: false,
           },
         },
@@ -4123,11 +4122,17 @@ export class LocalMcpBridge {
         if (existing && grant.agent.orgId && existing.orgId && existing.orgId !== grant.agent.orgId) {
           throw new Error("不能跨组织修改其他组织的伙伴配置。");
         }
-        const name = String(args.name ?? "").trim();
-        const description = String(args.description ?? "").trim();
-        const rawSystemPrompt = String(args.systemPrompt ?? "").trim();
+        const name = typeof args.name === "string" && args.name.trim()
+          ? args.name.trim()
+          : (existing?.name ?? "");
+        const description = typeof args.description === "string" && args.description.trim()
+          ? args.description.trim()
+          : (existing?.description ?? "");
+        const rawSystemPrompt = typeof args.systemPrompt === "string" && args.systemPrompt.trim()
+          ? args.systemPrompt.trim()
+          : (existing?.systemPrompt ?? "");
         if (!name || !description || !rawSystemPrompt) {
-          throw new Error("伙伴名称（name）、简介（description）与角色说明（systemPrompt）不能为空。");
+          throw new Error("创建新伙伴时，名称（name）、简介（description）与角色说明（systemPrompt）不能为空。");
         }
         const targetOrg = grant.agent.orgId ? ws.findOrganization(grant.agent.orgId) : undefined;
         const systemPrompt = normalizeOrgNameMentionsToVariable(rawSystemPrompt, targetOrg?.name).text;
@@ -4267,8 +4272,30 @@ export class LocalMcpBridge {
           };
         }
 
+        const resolvedDefaultCwd = typeof args.defaultCwd === "string"
+          ? (args.defaultCwd.trim() || undefined)
+          : existing?.defaultCwd;
+        const resolvedWorkspacePolicy = args.workspacePolicy === "shared"
+          || args.workspacePolicy === "isolated_dir"
+          || args.workspacePolicy === "git_worktree"
+          ? args.workspacePolicy
+          : existing?.workspacePolicy;
+        const resolvedMemoryMode = args.memoryMode === "private_only"
+          || args.memoryMode === "read_global_write_private"
+          || args.memoryMode === "shared_global"
+          ? args.memoryMode
+          : existing?.memoryMode;
+
         const upsertInput: AgentProfileInput = {
-          ...(existing ? { id: existing.id, slug: existing.slug } : {}),
+          ...(existing ? {
+            id: existing.id,
+            slug: existing.slug,
+            ...(existing.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
+            ...(existing.executionSafetyMode ? { executionSafetyMode: existing.executionSafetyMode } : {}),
+            ...(existing.monthlyBudgetUsd !== undefined ? { monthlyBudgetUsd: existing.monthlyBudgetUsd } : {}),
+            ...(existing.contextRules ? { contextRules: existing.contextRules } : {}),
+            maxConcurrency: existing.maxConcurrency,
+          } : {}),
           ...(nextAvatar ? { avatar: nextAvatar } : {}),
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           name,
@@ -4277,13 +4304,9 @@ export class LocalMcpBridge {
           systemPrompt,
           runtimeProviderId,
           ...(runtimeOverride !== undefined ? { runtimeOverride } : {}),
-          ...(typeof args.defaultCwd === "string" && args.defaultCwd.trim() ? { defaultCwd: args.defaultCwd.trim() } : {}),
-          ...(args.workspacePolicy === "shared" || args.workspacePolicy === "isolated_dir" || args.workspacePolicy === "git_worktree"
-            ? { workspacePolicy: args.workspacePolicy }
-            : {}),
-          ...(args.memoryMode === "private_only" || args.memoryMode === "read_global_write_private" || args.memoryMode === "shared_global"
-            ? { memoryMode: args.memoryMode }
-            : {}),
+          ...(resolvedDefaultCwd ? { defaultCwd: resolvedDefaultCwd } : {}),
+          ...(resolvedWorkspacePolicy ? { workspacePolicy: resolvedWorkspacePolicy } : {}),
+          ...(resolvedMemoryMode ? { memoryMode: resolvedMemoryMode } : {}),
           ...(skillIds !== undefined ? { skillIds } : {}),
           ...(extensionIds !== undefined ? { extensionIds } : {}),
           mcpPolicy: nextPolicy,

@@ -620,6 +620,43 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.equal(preserved.agent.avatar.mofli?.skin?.colors?.body, "#f08a24");
   assert.equal(preserved.agent.avatar.mofli?.skin?.variants?.material, "vinyl");
 
+  // Partial update by id (appearance-only) preserves name, description, systemPrompt, skills, MCP, and existing accessories
+  const restyleRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 1304, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        id: provisioned.agent.id,
+        appearance: {
+          color: "turquoise",
+          material: "ceramic",
+        },
+      },
+    },
+  });
+  const restyled = JSON.parse(restyleRes.json.result.content[0].text);
+  assert.equal(restyled.agent.name, "动效导演");
+  assert.equal(restyled.agent.description, "更新后的简介");
+  assert.equal(restyled.agent.systemPrompt, "更新后的说明。");
+  assert.deepEqual(restyled.agent.skillIds, ["motion-video-director"]);
+  assert.deepEqual(restyled.agent.mcpPolicy.serverIds, ["ffmpeg-helper"]);
+  assert.equal(restyled.agent.avatar.color, "#2fbfa0");
+  assert.equal(restyled.agent.avatar.mofli?.skin?.colors?.body, "#2fbfa0");
+  assert.equal(restyled.agent.avatar.mofli?.skin?.variants?.material, "ceramic");
+  assert.ok(restyled.agent.avatar.mofli?.attachments?.some((a) => a.type === "beret"));
+
+  // Creating a brand-new partner without required fields still fails clearly
+  const missingCreateRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 1305, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        appearance: { color: "bleu", material: "fluffy" },
+      },
+    },
+  });
+  assert.match(missingCreateRes.json.error.message, /不能为空/);
+
   // Path traversal in seedFiles is rejected
   const badSeed = await mcpPost(adminGrant.url, adminGrant.token, {
     jsonrpc: "2.0", id: 14, method: "tools/call",
