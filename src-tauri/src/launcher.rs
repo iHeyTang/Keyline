@@ -2198,6 +2198,24 @@ fn desktop_pet_is_visible(app: AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPetPttPayload {
+    phase: &'static str,
+    auto_send: bool,
+}
+
+pub(crate) fn request_ptt_event(app: &AppHandle, phase: &'static str, auto_send: bool) {
+    if phase == "start" {
+        let _ = show_desktop_pet_window(app);
+    }
+    let _ = app.emit_to(
+        DESKTOP_PET_WINDOW_LABEL,
+        "desktop-pet-ptt",
+        DesktopPetPttPayload { phase, auto_send },
+    );
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct PetWindowGeometry {
     win_x: i32,
@@ -2775,6 +2793,7 @@ pub fn run() {
         .manage(geometry::LauncherGeometry::default())
         .manage(shortcut::LauncherShortcut::default())
         .manage(shortcut::ScreenshotShortcut::default())
+        .manage(shortcut::PttShortcut::default())
         .manage(PendingScreenshot::default())
         .manage(ScreenshotOverlayState::default())
         .manage(ContextPanel::default())
@@ -2823,6 +2842,8 @@ pub fn run() {
             shortcut::set_launcher_shortcut,
             shortcut::screenshot_shortcut_settings,
             shortcut::set_screenshot_shortcut,
+            shortcut::ptt_shortcut_settings,
+            shortcut::set_ptt_shortcut,
             take_pending_screenshot,
             screenshot_overlay_session,
             screenshot_overlay_copy_region,

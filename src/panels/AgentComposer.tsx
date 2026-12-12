@@ -531,6 +531,26 @@ export function AgentComposer({
     const out: PaletteItem[] = [];
     const isPlus = paletteMode === "plus";
     const isAll = activeTab === "all";
+    const qLowerTrim = q.trim().toLowerCase();
+    const isClipPriorityQuery =
+      qLowerTrim === "clip"
+      || qLowerTrim === "clipboard"
+      || qLowerTrim.startsWith("clip ")
+      || qLowerTrim.startsWith("clip:")
+      || qLowerTrim === "剪贴板"
+      || qLowerTrim.startsWith("剪贴板 ")
+      || qLowerTrim === "粘贴";
+
+    if (isClipPriorityQuery && (isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
+      for (const clip of quickClipboard.slice(0, 8)) {
+        out.push({
+          kind: "clipboard",
+          key: `clip:${clip.id}`,
+          group: "最近剪贴板",
+          clip,
+        });
+      }
+    }
 
     if (isPlus && (isAll || activeTab === "file") && matchesUploadQuery(q)) {
       out.push({
@@ -597,7 +617,7 @@ export function AgentComposer({
       }
     }
 
-    if ((isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
+    if (!isClipPriorityQuery && (isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
       for (const clip of quickClipboard.slice(0, isAll ? 3 : 10)) {
         out.push({
           kind: "clipboard",
@@ -1509,7 +1529,9 @@ export function AgentComposer({
                                 </span>
                               )}
                             </span>
-                            <span className="agent-cmd-tag">剪贴板</span>
+                            <span className="agent-cmd-tag">
+                              {item.clip.id === "__live_clipboard__" ? "当前剪贴板" : "剪贴板"}
+                            </span>
                           </>
                         )}
 

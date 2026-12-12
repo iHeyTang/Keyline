@@ -271,6 +271,189 @@ impl ActiveScreenshotShortcut {
 #[derive(Default)]
 pub(crate) struct ScreenshotShortcut(Mutex<ActiveScreenshotShortcut>);
 
+/* ============================================================================
+   Global Push-to-Talk (Hold modifier key to dictate directly to Desktop Pet)
+   ============================================================================ */
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredPttShortcut {
+    enabled: bool,
+    key: String,
+    #[serde(default = "default_ptt_auto_send")]
+    auto_send: bool,
+}
+
+fn default_ptt_auto_send() -> bool {
+    true
+}
+
+impl Default for StoredPttShortcut {
+    fn default() -> Self {
+        Self {
+            enabled: cfg!(target_os = "macos"),
+            key: "right_option".into(),
+            auto_send: true,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PttKeyPreset {
+    id: String,
+    label: String,
+}
+
+fn ptt_presets() -> Vec<PttKeyPreset> {
+    vec![
+        PttKeyPreset { id: "right_option".into(), label: "右 Option (⌥)".into() },
+        PttKeyPreset { id: "left_option".into(), label: "左 Option (⌥)".into() },
+        PttKeyPreset { id: "right_command".into(), label: "右 Command (⌘)".into() },
+        PttKeyPreset { id: "right_control".into(), label: "右 Control (⌃)".into() },
+        PttKeyPreset { id: "fn_key".into(), label: "Fn 键".into() },
+    ]
+}
+
+fn normalize_ptt_key(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "right_option" | "left_option" | "right_command" | "right_control" | "fn_key" => {
+            Ok(raw.trim().to_string())
+        }
+        _ => Err("不支持的按住说话触发键。".into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ptt_key_code(key: &str) -> u16 {
+    match key {
+        "left_option" => macos::LEFT_OPTION,
+        "right_command" => 54,
+        "right_control" => macos::RIGHT_CONTROL,
+        "fn_key" => macos::FN_KEY,
+        _ => macos::RIGHT_OPTION,
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PttShortcutSettings {
+    pub enabled: bool,
+    pub key: String,
+    pub auto_send: bool,
+    pub ready: bool,
+    pub supported: bool,
+    pub presets: Vec<PttKeyPreset>,
+}
+
+struct ActivePttShortcut {
+    enabled: bool,
+    key: String,
+    auto_send: bool,
+    tap_ready: bool,
+}
+
+impl Default for ActivePttShortcut {
+    fn default() -> Self {
+        let def = StoredPttShortcut::default();
+        Self {
+            enabled: def.enabled,
+            key: def.key,
+            auto_send: def.auto_send,
+            tap_ready: false,
+        }
+    }
+}
+
+impl ActivePttShortcut {
+    fn settings(&self) -> PttShortcutSettings {
+        PttShortcutSettings {
+            enabled: self.enabled,
+            key: self.key.clone(),
+            auto_send: self.auto_send,
+            ready: !self.enabled || (cfg!(target_os = "macos") && self.tap_ready),
+            supported: cfg!(target_os = "macos"),
+            presets: ptt_presets(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PttShortcut(Mutex<ActivePttShortcut>);
+
+fn ptt_config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("ptt-shortcut.json"))
+        .map_err(|error| error.to_string())
+}
+
+fn load_ptt_binding(app: &AppHandle) -> Result<StoredPttShortcut, String> {
+    match fs::read(ptt_config_path(app)?) {
+        Ok(stored) => serde_json::from_slice(&stored).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(StoredPttShortcut::default()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn store_ptt_binding(app: &AppHandle, stored: &StoredPttShortcut) -> Result<(), String> {
+    let path = ptt_config_path(app)?;
+    let directory = path.parent().ok_or("无法定位快捷键设置目录。")?;
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    serde_json::to_writer(file.as_file(), stored).map_err(|error| error.to_string())?;
+    file.persist(path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn ptt_shortcut_settings(state: State<'_, PttShortcut>) -> PttShortcutSettings {
+    state.0.lock().unwrap().settings()
+}
+
+#[tauri::command]
+pub(crate) fn set_ptt_shortcut(
+    app: AppHandle,
+    enabled: bool,
+    key: String,
+    auto_send: Option<bool>,
+) -> Result<PttShortcutSettings, String> {
+    let clean_key = normalize_ptt_key(&key)?;
+    let state = app.state::<PttShortcut>();
+    let mut active = state.0.lock().unwrap();
+    let next_auto_send = auto_send.unwrap_or(active.auto_send);
+    let stored = StoredPttShortcut {
+        enabled,
+        key: clean_key.clone(),
+        auto_send: next_auto_send,
+    };
+    store_ptt_binding(&app, &stored).map_err(|_| "无法保存按住说话设置。".to_string())?;
+    active.enabled = enabled;
+    active.key = clean_key;
+    active.auto_send = next_auto_send;
+    #[cfg(target_os = "macos")]
+    macos::set_ptt_config(active.enabled, ptt_key_code(&active.key));
+    let settings = active.settings();
+    drop(active);
+    let _ = app.emit("ptt-shortcut-changed", &settings);
+    Ok(settings)
+}
+
+fn setup_ptt(app: &AppHandle) {
+    let stored = load_ptt_binding(app).unwrap_or_default();
+    let clean_key = normalize_ptt_key(&stored.key).unwrap_or_else(|_| "right_option".into());
+    let state = app.state::<PttShortcut>();
+    let mut active = state.0.lock().unwrap();
+    active.enabled = stored.enabled && cfg!(target_os = "macos");
+    active.key = clean_key;
+    active.auto_send = stored.auto_send;
+    #[cfg(target_os = "macos")]
+    macos::set_ptt_config(active.enabled, ptt_key_code(&active.key));
+    let settings = active.settings();
+    drop(active);
+    let _ = app.emit("ptt-shortcut-changed", &settings);
+}
+
 fn screenshot_config_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
@@ -615,6 +798,7 @@ pub(crate) fn setup(app: &AppHandle) {
     }
 
     setup_screenshot(app);
+    setup_ptt(app);
 }
 
 pub(crate) fn sync_coexistence_yield(app: &AppHandle, yielding: bool) {
@@ -714,6 +898,43 @@ fn double_command_detected(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn ptt_availability(app: &AppHandle, ready: bool) {
+    let state = app.state::<PttShortcut>();
+    let mut active = state.0.lock().unwrap();
+    if active.tap_ready == ready {
+        return;
+    }
+    active.tap_ready = ready;
+    let settings = active.settings();
+    drop(active);
+    let _ = app.emit("ptt-shortcut-changed", &settings);
+}
+
+#[cfg(target_os = "macos")]
+fn ptt_started(app: &AppHandle) {
+    if crate::coexistence::is_yielding() {
+        return;
+    }
+    let state = app.state::<PttShortcut>();
+    let active = state.0.lock().unwrap();
+    if !active.enabled || !active.tap_ready {
+        return;
+    }
+    let auto_send = active.auto_send;
+    drop(active);
+    crate::launcher::request_ptt_event(app, "start", auto_send);
+}
+
+#[cfg(target_os = "macos")]
+fn ptt_stopped(app: &AppHandle) {
+    let state = app.state::<PttShortcut>();
+    let active = state.0.lock().unwrap();
+    let auto_send = active.auto_send;
+    drop(active);
+    crate::launcher::request_ptt_event(app, "stop", auto_send);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,5 +982,13 @@ mod tests {
             assert!(chord.is_some());
             assert_eq!(binding, Binding::chord(&preset.accelerator));
         }
+    }
+
+    #[test]
+    fn ptt_keys_validate_and_presets_are_supported() {
+        for preset in ptt_presets() {
+            assert_eq!(normalize_ptt_key(&preset.id).unwrap(), preset.id);
+        }
+        assert!(normalize_ptt_key("invalid_key").is_err());
     }
 }

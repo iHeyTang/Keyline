@@ -23,6 +23,15 @@ interface ScreenshotShortcutSettings {
   ready: boolean;
 }
 
+interface PttShortcutSettings {
+  enabled: boolean;
+  key: string;
+  autoSend: boolean;
+  ready: boolean;
+  supported: boolean;
+  presets: { id: string; label: string }[];
+}
+
 const keyLabels: Record<string, string> = {
   Space: "空格",
   ArrowUp: "↑",
@@ -103,6 +112,10 @@ export function ShortcutPreferences() {
   const shotEditingRef = useRef(false);
   shotEditingRef.current = shotEditing;
 
+  const [pttSettings, setPttSettings] = useState<PttShortcutSettings | null>(null);
+  const [pttSaving, setPttSaving] = useState(false);
+  const [pttError, setPttError] = useState("");
+
   const { settings, draft } = form ?? {};
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
@@ -127,6 +140,41 @@ export function ShortcutPreferences() {
       void sub.then((cleanup) => cleanup()).catch(() => {});
     };
   }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    const sub = listen<PttShortcutSettings>("ptt-shortcut-changed", ({ payload }) => {
+      if (mounted) setPttSettings(payload);
+    });
+    void sub.catch(() => {});
+    void invoke<PttShortcutSettings>("ptt_shortcut_settings")
+      .then((loaded) => {
+        if (mounted) setPttSettings(loaded);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      void sub.then((cleanup) => cleanup()).catch(() => {});
+    };
+  }, []);
+
+  async function updatePttSettings(next: { enabled: boolean; key: string; autoSend: boolean }) {
+    if (pttSaving) return;
+    setPttSaving(true);
+    setPttError("");
+    try {
+      const saved = await invoke<PttShortcutSettings>("set_ptt_shortcut", {
+        enabled: next.enabled,
+        key: next.key,
+        autoSend: next.autoSend,
+      });
+      setPttSettings(saved);
+    } catch (failure) {
+      setPttError(reason(failure, "无法保存按住说话设置。"));
+    } finally {
+      setPttSaving(false);
+    }
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -493,12 +541,76 @@ export function ShortcutPreferences() {
               )}
             </SettingsRow>
           )}
+          {pttSettings && pttSettings.supported && (
+            <SettingsRow
+              label="按住说话直达桌宠"
+              description={
+                pttSettings.enabled
+                  ? pttSettings.ready
+                    ? "任意界面按住触发键即可呼出桌宠语音派发任务，无需切换窗口。"
+                    : "需要开启「输入监控」或「辅助功能」权限后生效。"
+                  : "已关闭。开启后在桌面任意位置按住触发键即可快速语音派发任务。"
+              }
+            >
+              <div className="shortcut-settings-current" style={{ flexWrap: "wrap", gap: 8 }}>
+                {pttSettings.enabled && (
+                  <>
+                    <SettingsSelect
+                      aria-label="选择按住说话触发键"
+                      value={pttSettings.key}
+                      selectedLabel={pttSettings.presets.find((p) => p.id === pttSettings.key)?.label ?? pttSettings.key}
+                      disabled={pttSaving}
+                      onChange={(event) => {
+                        void updatePttSettings({
+                          enabled: pttSettings.enabled,
+                          key: event.target.value,
+                          autoSend: pttSettings.autoSend,
+                        });
+                      }}
+                    >
+                      {pttSettings.presets.map((presetOpt) => (
+                        <option key={presetOpt.id} value={presetOpt.id}>
+                          {presetOpt.label}
+                        </option>
+                      ))}
+                    </SettingsSelect>
+                    <Button
+                      variant={pttSettings.autoSend ? "filled" : "capsule"}
+                      disabled={pttSaving}
+                      title="松开按键后自动提交语音识别出的任务"
+                      onClick={() => {
+                        void updatePttSettings({
+                          enabled: pttSettings.enabled,
+                          key: pttSettings.key,
+                          autoSend: !pttSettings.autoSend,
+                        });
+                      }}
+                    >
+                      {pttSettings.autoSend ? "松开自动派发：开" : "松开自动派发：关"}
+                    </Button>
+                  </>
+                )}
+                <Switch
+                  checked={pttSettings.enabled}
+                  disabled={pttSaving}
+                  aria-label="启用全局按住说话"
+                  onChange={(event) => {
+                    void updatePttSettings({
+                      enabled: event.target.checked,
+                      key: pttSettings.key,
+                      autoSend: pttSettings.autoSend,
+                    });
+                  }}
+                />
+              </div>
+            </SettingsRow>
+          )}
         </SettingsGroup>
       ) : loadError ? (
         <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取快捷键…</p>}
-      {(loadError || error || shotError) && (
-        <p className="settings-error keyline-error-text" role="alert">{loadError || error || shotError}</p>
+      {(loadError || error || shotError || pttError) && (
+        <p className="settings-error keyline-error-text" role="alert">{loadError || error || shotError || pttError}</p>
       )}
     </section>
   );

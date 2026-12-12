@@ -202,6 +202,11 @@ export function DesktopPetWindow() {
   const inputRef = useRef<HTMLInputElement>(null);
   const taskInputRef = useRef(taskInput);
   taskInputRef.current = taskInput;
+  const [pttState, setPttState] = useState<{ active: boolean; autoSend: boolean }>({
+    active: false,
+    autoSend: true,
+  });
+  const pttStopTimerRef = useRef<number | null>(null);
   const petIme = useImeCompositionGuard();
 
   const petVoice = useVoiceDictation({
@@ -211,6 +216,8 @@ export function DesktopPetWindow() {
       if (dispatchError) setDispatchError("");
     },
   });
+  const petVoiceRef = useRef(petVoice);
+  petVoiceRef.current = petVoice;
 
   useEffect(() => {
     if (petVoice.error) setDispatchError(petVoice.error);
@@ -928,15 +935,8 @@ export function DesktopPetWindow() {
     urgentInboxItems.length,
   ]);
 
-  const handleDispatchTask = async (event: FormEvent) => {
-    event.preventDefault();
-    if (petIme.isComposing()) return;
-    if (petVoice.listening) petVoice.stop();
-    const text = taskInput.trim();
-    if (droppedFeed) {
-      await handleDroppedFeedAction("smart", text || undefined);
-      return;
-    }
+  const dispatchQuickTaskText = useCallback(async (rawText: string) => {
+    const text = rawText.trim();
     if (!text || submitting) return;
     setSubmitting(true);
     setDispatchError("");
@@ -957,6 +957,66 @@ export function DesktopPetWindow() {
     } finally {
       setSubmitting(false);
     }
+  }, [bundle?.activeOrgId, loadBundle, submitting, triggerCelebration, triggerFailureAlert]);
+
+  const dispatchQuickTaskRef = useRef(dispatchQuickTaskText);
+  dispatchQuickTaskRef.current = dispatchQuickTaskText;
+
+  // Global Push-to-Talk listener: hold modifier key anywhere on desktop to talk directly to Desktop Pet
+  useEffect(() => {
+    let mounted = true;
+    const sub = listen<{ phase: "start" | "stop"; autoSend?: boolean }>("desktop-pet-ptt", (event) => {
+      if (!mounted || !event.payload) return;
+      const { phase, autoSend = true } = event.payload;
+      if (pttStopTimerRef.current !== null) {
+        window.clearTimeout(pttStopTimerRef.current);
+        pttStopTimerRef.current = null;
+      }
+      if (phase === "start") {
+        setExpanded(true);
+        setDispatchError("");
+        setPttState({ active: true, autoSend });
+        if (!petVoiceRef.current.listening) {
+          petVoiceRef.current.start();
+        }
+        window.setTimeout(() => { inputRef.current?.focus(); }, 60);
+      } else {
+        setPttState({ active: false, autoSend });
+        if (petVoiceRef.current.listening) {
+          petVoiceRef.current.stop();
+        }
+        if (autoSend) {
+          pttStopTimerRef.current = window.setTimeout(() => {
+            pttStopTimerRef.current = null;
+            const spoken = taskInputRef.current.trim();
+            if (spoken) {
+              void dispatchQuickTaskRef.current(spoken);
+            }
+          }, 380);
+        }
+      }
+    });
+    void sub.catch(() => {});
+    return () => {
+      mounted = false;
+      if (pttStopTimerRef.current !== null) {
+        window.clearTimeout(pttStopTimerRef.current);
+        pttStopTimerRef.current = null;
+      }
+      void sub.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
+
+  const handleDispatchTask = async (event: FormEvent) => {
+    event.preventDefault();
+    if (petIme.isComposing()) return;
+    if (petVoice.listening) petVoice.stop();
+    const text = taskInput.trim();
+    if (droppedFeed) {
+      await handleDroppedFeedAction("smart", text || undefined);
+      return;
+    }
+    await dispatchQuickTaskText(text);
   };
 
   // Global status pill in expanded header
@@ -1846,6 +1906,13 @@ export function DesktopPetWindow() {
             }
             if (dispatchError) {
               return <div className="dp-mini-error" role="alert">{dispatchError}</div>;
+            }
+            if (pttState.active) {
+              return (
+                <div className="dp-mini-notice" role="status">
+                  🎙 正在聆听… {pttState.autoSend ? "松开按键自动派发任务" : "松开按键结束录音"}
+                </div>
+              );
             }
             return null;
           })()}
