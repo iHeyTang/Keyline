@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createContext, memo, useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useId, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
@@ -20,11 +20,21 @@ interface AgentMarkdownProps {
   onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
 
+const NOOP_OPEN_LINK = () => {};
+const REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remarkPlugins"]> = [
+  [remarkGfm, { singleTilde: false }],
+];
+
 const VisualContext = createContext<{
   lines?: string[];
+  footnotePrefix: string;
+  footnoteLabelId: string;
   onOpenLink?: (href: string) => void;
   onOpenVisual?: AgentMarkdownProps["onOpenVisual"];
-}>({});
+}>({
+  footnotePrefix: "",
+  footnoteLabelId: "",
+});
 
 function isUnclosedFence(lines: string[] | undefined, startLine?: number, endLine?: number): boolean {
   if (!lines || !startLine || !endLine) return false;
@@ -163,48 +173,91 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   );
 };
 
+const MarkdownAnchor: Components["a"] = ({
+  node: _,
+  href,
+  children,
+  "aria-describedby": description,
+  ...attributes
+}) => {
+  const { footnotePrefix, footnoteLabelId, onOpenLink } = useContext(VisualContext);
+  if (!href) return <span>{children}</span>;
+  if (footnotePrefix && href.startsWith(`#${footnotePrefix}`)) {
+    return (
+      <a
+        {...attributes}
+        href={href}
+        aria-describedby={description === "footnote-label" ? footnoteLabelId : description}
+      >
+        {children}
+      </a>
+    );
+  }
+  return (
+    <AgentReferenceLink href={href} onOpenLink={onOpenLink ?? NOOP_OPEN_LINK}>
+      {children}
+    </AgentReferenceLink>
+  );
+};
+
+const MarkdownHeading2: Components["h2"] = ({ node: _, id, ...attributes }) => {
+  const { footnoteLabelId } = useContext(VisualContext);
+  return <h2 {...attributes} id={id === "footnote-label" ? footnoteLabelId : id} />;
+};
+
+const MarkdownImage: Components["img"] = ({ alt }) => (
+  alt ? <span className="agent-markdown-image">{alt}</span> : null
+);
+
+const MarkdownTable: Components["table"] = ({ children }) => (
+  <div className="agent-markdown-table" role="region" aria-label="表格" tabIndex={0}>
+    <table>{children}</table>
+  </div>
+);
+
+// Keep component identities module-stable so React never unmounts/remounts <a> DOM nodes
+// mid-click if parent callbacks or streaming text update.
+const MARKDOWN_COMPONENTS: Components = {
+  pre: MarkdownPre,
+  a: MarkdownAnchor,
+  h2: MarkdownHeading2,
+  img: MarkdownImage,
+  table: MarkdownTable,
+};
+
 export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
   const visuals = useMemo(
-    () => ({ lines: incomplete ? displayText.split("\n") : undefined, onOpenLink, onOpenVisual }),
-    [incomplete, displayText, onOpenLink, onOpenVisual],
+    () => ({
+      lines: incomplete ? displayText.split("\n") : undefined,
+      footnotePrefix,
+      footnoteLabelId,
+      onOpenLink,
+      onOpenVisual,
+    }),
+    [incomplete, displayText, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
   );
-  const components = useMemo<Components>(() => ({
-    pre: MarkdownPre,
-    a: ({ node: _, href, children, "aria-describedby": description, ...attributes }) => {
-      if (!href) return <span>{children}</span>;
-      if (href.startsWith(`#${footnotePrefix}`)) {
-        return <a {...attributes} href={href}
-          aria-describedby={description === "footnote-label" ? footnoteLabelId : description}>{children}</a>;
-      }
-      return <AgentReferenceLink href={href} onOpenLink={onOpenLink}>{children}</AgentReferenceLink>;
-    },
-    h2: ({ node: _, id, ...attributes }) =>
-      <h2 {...attributes} id={id === "footnote-label" ? footnoteLabelId : id} />,
-    img: ({ alt }) => alt ? <span className="agent-markdown-image">{alt}</span> : null,
-    table: ({ children }) => <div className="agent-markdown-table" role="region" aria-label="表格" tabIndex={0}>
-      <table>{children}</table>
-    </div>,
-  }), [footnoteLabelId, footnotePrefix, onOpenLink]);
+  const remarkRehypeOptions = useMemo(() => ({
+    clobberPrefix: footnotePrefix,
+    footnoteLabel: "脚注",
+    footnoteLabelProperties: {},
+    footnoteBackLabel: "返回引用处",
+  }), [footnotePrefix]);
+  const urlTransform = useCallback((url: string, key: string) => {
+    if (key !== "href") return;
+    if (url.startsWith(`#${footnotePrefix}`) || agentInternalLink(url)) return url;
+    return agentExternalUrl(url)?.href;
+  }, [footnotePrefix]);
 
   return <div className="agent-answer agent-markdown">
     <VisualContext.Provider value={visuals}><Markdown
       skipHtml
-      remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-      remarkRehypeOptions={{
-        clobberPrefix: footnotePrefix,
-        footnoteLabel: "脚注",
-        footnoteLabelProperties: {},
-        footnoteBackLabel: "返回引用处",
-      }}
-      urlTransform={(url, key) => {
-        if (key !== "href") return;
-        if (url.startsWith(`#${footnotePrefix}`) || agentInternalLink(url)) return url;
-        return agentExternalUrl(url)?.href;
-      }}
-      components={components}
+      remarkPlugins={REMARK_PLUGINS}
+      remarkRehypeOptions={remarkRehypeOptions}
+      urlTransform={urlTransform}
+      components={MARKDOWN_COMPONENTS}
     >
       {incomplete ? remend(displayText, { katex: false, linkMode: "text-only", singleTilde: false }) : displayText}
     </Markdown></VisualContext.Provider>
