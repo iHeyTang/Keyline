@@ -3,7 +3,6 @@ import { Button, Menu, type MenuGroup } from "../../packages/ui/index.js";
 import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
 import {
   classifyShortcutCategory,
-  isCodeShortcut,
   isDirectRunnableShortcut,
   summarizePlaybookCopy,
   type ShortcutCategoryFilter,
@@ -39,17 +38,6 @@ function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
           <path d="M4.2 2.2h4.9l2.9 2.9v8.7a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 13.8V3.4a1.2 1.2 0 0 1 1.2-1.2Z" />
           <path d="M9 2.2v3h3" />
           <path d="M5.5 8.5h5M5.5 11.2h3.4" />
-        </svg>
-      </span>
-    );
-  }
-  if (isCodeShortcut(pb)) {
-    return (
-      <span className="pp-auto-rule-icon" data-kind="shortcut-code" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m5.5 4.8-3 3.2 3 3.2" />
-          <path d="m10.5 4.8 3 3.2-3 3.2" />
-          <path d="m8.8 3.6-1.6 8.8" />
         </svg>
       </span>
     );

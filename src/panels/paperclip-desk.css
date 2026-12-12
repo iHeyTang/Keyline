@@ -18587,11 +18587,6 @@ button.pp-list-row[aria-selected="true"],
   color: #7c3aed;
 }
 
-.pp-auto-rule-icon[data-kind="shortcut-code"] {
-  background: color-mix(in srgb, #2563eb 10%, transparent);
-  color: #2563eb;
-}
-
 .pp-auto-rule-icon[data-kind="shortcut-file"] {
   background: color-mix(in srgb, #0d9488 10%, transparent);
   color: #0d9488;
@@ -18600,11 +18595,6 @@ button.pp-list-row[aria-selected="true"],
 [data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-image"] {
   background: color-mix(in srgb, #a78bfa 16%, transparent);
   color: #c4b5fd;
-}
-
-[data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-code"] {
-  background: color-mix(in srgb, #60a5fa 16%, transparent);
-  color: #93c5fd;
 }
 
 [data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-file"] {

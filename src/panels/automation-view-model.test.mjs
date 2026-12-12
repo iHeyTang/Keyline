@@ -10,7 +10,6 @@ import {
   formatShortcutAcceptsLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
-  isCodeShortcut,
   isDirectRunnableShortcut,
   isPresetWatcherExtensions,
   sortUnifiedAutomationRules,
@@ -117,10 +116,6 @@ test("unified shortcut category classification, labels, and direct-run checks", 
   assert.equal(classifyShortcutCategory({ acceptsInput: "image" }), "image");
   assert.equal(classifyShortcutCategory({ acceptsInput: "file" }), "file");
   assert.equal(classifyShortcutCategory({ acceptsInput: "any" }), "text");
-
-  assert.equal(isCodeShortcut({ id: "qa:explain_error" }), true);
-  assert.equal(isCodeShortcut({ id: "qa:improve_code" }), true);
-  assert.equal(isCodeShortcut({ id: "qa:translate" }), false);
 
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "text" }), true);
   assert.equal(isDirectRunnableShortcut({ acceptsInput: "any" }), true);
