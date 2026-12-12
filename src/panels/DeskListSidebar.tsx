@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useRef, useState,
+  useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
@@ -98,7 +98,7 @@ export function useDeskListSidebar({
     return () => window.removeEventListener(WIDTH_SYNC_EVENT, onSync);
   }, [widthStorageKey]);
 
-  return {
+  return useMemo(() => ({
     open,
     setOpen,
     toggle,
@@ -110,7 +110,18 @@ export function useDeskListSidebar({
     minWidth,
     maxWidth,
     defaultWidth,
-  };
+  }), [
+    open,
+    setOpen,
+    toggle,
+    width,
+    setWidth,
+    resetWidth,
+    resizing,
+    minWidth,
+    maxWidth,
+    defaultWidth,
+  ]);
 }
 
 export function DeskListSidebarToggle({

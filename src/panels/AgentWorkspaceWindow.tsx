@@ -672,44 +672,52 @@ export function AgentWorkspaceWindow({
     try { localStorage.setItem("keyline.paperclip.wsSidebarWidth", String(clamped)); } catch { /* ignore */ }
   }, [chatPaneLayout.maxRight]);
 
+  const {
+    open: partnerRailOpen,
+    setOpen: setPartnerRailOpen,
+    width: partnerRailWidth,
+    setWidth: setPartnerRailWidth,
+    setResizing: setPartnerRailResizing,
+  } = partnerListRail;
+
   const setDocSidebarVisible = useCallback((open: boolean) => {
-    if (open && !chatPaneLayout.canFitBoth && partnerListRail.open) {
-      partnerListRail.setOpen(false);
+    if (open && !chatPaneLayout.canFitBoth && partnerRailOpen) {
+      setPartnerRailOpen(false);
     }
     setDocSidebarOpen(open);
     if (!open) setWorkspaceSidebarFullscreen(false);
-  }, [chatPaneLayout.canFitBoth, partnerListRail]);
+  }, [chatPaneLayout.canFitBoth, partnerRailOpen, setPartnerRailOpen]);
 
   const openPartnerListRail = useCallback(() => {
     if (!chatPaneLayout.canFitBoth && docSidebarOpen) {
       setDocSidebarOpen(false);
       setWorkspaceSidebarFullscreen(false);
     }
-    partnerListRail.setOpen(true);
-  }, [chatPaneLayout.canFitBoth, docSidebarOpen, partnerListRail]);
+    setPartnerRailOpen(true);
+  }, [chatPaneLayout.canFitBoth, docSidebarOpen, setPartnerRailOpen]);
 
   const togglePartnerListRail = useCallback(() => {
-    if (partnerListRail.open) {
-      partnerListRail.setOpen(false);
+    if (partnerRailOpen) {
+      setPartnerRailOpen(false);
     } else {
       openPartnerListRail();
     }
-  }, [openPartnerListRail, partnerListRail]);
+  }, [openPartnerListRail, partnerRailOpen, setPartnerRailOpen]);
 
   const handlePartnerRailResizingChange = useCallback((resizing: boolean) => {
     if (resizing && docSidebarOpen && chatPaneLayout.rightWidth < workspaceSidebarWidth) {
       setWorkspaceSidebarWidth(chatPaneLayout.rightWidth);
       try { localStorage.setItem("keyline.paperclip.wsSidebarWidth", String(chatPaneLayout.rightWidth)); } catch { /* ignore */ }
     }
-    partnerListRail.setResizing(resizing);
-  }, [docSidebarOpen, chatPaneLayout.rightWidth, workspaceSidebarWidth, partnerListRail]);
+    setPartnerRailResizing(resizing);
+  }, [docSidebarOpen, chatPaneLayout.rightWidth, workspaceSidebarWidth, setPartnerRailResizing]);
 
   const handleWorkspaceSidebarResizingChange = useCallback((resizing: boolean) => {
-    if (resizing && partnerListRail.open && chatPaneLayout.leftWidth < partnerListRail.width) {
-      partnerListRail.setWidth(chatPaneLayout.leftWidth);
+    if (resizing && partnerRailOpen && chatPaneLayout.leftWidth < partnerRailWidth) {
+      setPartnerRailWidth(chatPaneLayout.leftWidth);
     }
     setWorkspaceSidebarResizing(resizing);
-  }, [partnerListRail, chatPaneLayout.leftWidth]);
+  }, [partnerRailOpen, partnerRailWidth, setPartnerRailWidth, chatPaneLayout.leftWidth]);
 
   useEffect(() => {
     if (
@@ -936,6 +944,9 @@ export function AgentWorkspaceWindow({
     setSection("browser");
   }, [section, partnerConfigMode, setDocSidebarVisible, setSection]);
 
+  const openEmbeddedBrowserRef = useRef(openEmbeddedBrowser);
+  openEmbeddedBrowserRef.current = openEmbeddedBrowser;
+
   useEffect(() => {
     let mounted = true;
     void invoke<boolean>("desktop_pet_is_visible").then((visible) => {
@@ -1001,7 +1012,7 @@ export function AgentWorkspaceWindow({
 
     const onCustomOpenBrowser = (event: Event) => {
       const detail = (event as CustomEvent<{ tabId?: string; preferSplit?: boolean }>).detail;
-      openEmbeddedBrowser(detail);
+      openEmbeddedBrowserRef.current(detail);
     };
     window.addEventListener("keyline:open-browser-tab", onCustomOpenBrowser);
 
@@ -1013,7 +1024,7 @@ export function AgentWorkspaceWindow({
       unlistenShortcut?.();
       window.removeEventListener("keyline:open-browser-tab", onCustomOpenBrowser);
     };
-  }, [openEmbeddedBrowser, setSection]);
+  }, [setSection]);
 
   useEffect(() => () => {
     if (dotWhisperTimerRef.current !== null) {
@@ -1915,7 +1926,8 @@ export function AgentWorkspaceWindow({
     }
   }, [section, partnerConfigMode, docSidebarOpen, workspaceSidebarTab, xrayMatterId, sidebarTaskId, bundle?.inbox, dismissCompletedMatterNotice]);
 
-  const openExternalLink = useCallback((url: string) => {
+  const openExternalLinkImplRef = useRef<(url: string) => void>(() => {});
+  openExternalLinkImplRef.current = (url: string) => {
     const internal = agentInternalLink(url);
     if (internal) {
       if (internal.kind === "agent") {
@@ -1987,7 +1999,11 @@ export function AgentWorkspaceWindow({
       return;
     }
     void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
-  }, [bundle?.agents, ensureDirectChannel, openMatterInSidebar, openMatterXray, partnerConfigMode, section, setSection, updateDraft]);
+  };
+
+  const openExternalLink = useCallback((url: string) => {
+    openExternalLinkImplRef.current(url);
+  }, []);
 
   const resolveApproval = async (
     approvalId: string,
@@ -5216,6 +5232,19 @@ export function AgentWorkspaceWindow({
           );
         })()}
         </DeskHeaderProvider>
+        {bundle && error && section !== "chat" && (
+          <div className="pp-workspace-error-toast" role="alert">
+            <span className="pp-workspace-error-toast-text">{error}</span>
+            <button
+              type="button"
+              className="pp-workspace-error-toast-close"
+              aria-label="关闭提示"
+              onClick={() => setError("")}
+            >
+              ×
+            </button>
+          </div>
+        )}
       </main>
       </div>
 
