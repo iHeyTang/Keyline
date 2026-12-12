@@ -491,6 +491,7 @@ export function TasksView({
   activeChannelId,
   onAutomationApplied,
   onFineTuneAutomationDraft,
+  emptyGuide,
 }: {
   matters: MatterSummary[];
   projects?: TaskProject[];
@@ -549,6 +550,7 @@ export function TasksView({
   activeChannelId?: string;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
+  emptyGuide?: ReactNode;
 }) {
   const [localShowAutomations, setLocalShowAutomations] = useState(showAutomations);
   const automationsActive = onShowAutomationsChange ? showAutomations : localShowAutomations;
@@ -1629,6 +1631,11 @@ export function TasksView({
                 </>
               )}
             </div>
+            {!normalizedQuery && !selectedProject && emptyGuide && (
+              <div style={{ marginTop: 22, width: "100%", display: "flex", justifyContent: "center" }}>
+                {emptyGuide}
+              </div>
+            )}
           </div>
         )}
       </section>

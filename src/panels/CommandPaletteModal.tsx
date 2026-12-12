@@ -114,6 +114,8 @@ export function CommandPaletteModal({
   onNewMicroTool,
   onNavigate,
   onTogglePet,
+  onOpenCheatsheet,
+  onOpenQuickStart,
 }: {
   open: boolean;
   onClose: () => void;
@@ -147,6 +149,8 @@ export function CommandPaletteModal({
   onNewMicroTool?: () => void;
   onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
+  onOpenCheatsheet?: () => void;
+  onOpenQuickStart?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -375,6 +379,35 @@ export function CommandPaletteModal({
         subtitle: "统一查看麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权",
         keywords: ["permission", "permissions", "privacy", "quanxian", "权限", "麦克风", "语音", "截屏", "辅助功能", "隐私"],
         onSelect: () => onNavigate("settings", "permissions"),
+      },
+      ...(onOpenCheatsheet
+        ? [{
+            id: "cmd:cheatsheet",
+            group: "快捷操作",
+            title: "快捷键与玩法速查",
+            subtitle: "一页查看所有全局热键、手势与输入框 `/` `@` `$` 语法",
+            shortcut: `${modKey}/`,
+            keywords: ["shortcut", "cheatsheet", "help", "kuaijiejian", "快捷键", "速查", "帮助", "手势"],
+            onSelect: onOpenCheatsheet,
+          }]
+        : []),
+      ...(onOpenQuickStart
+        ? [{
+            id: "cmd:quickstart",
+            group: "快捷操作",
+            title: "打开 3 分钟快速上手指南",
+            subtitle: "互动体验浮窗闪派、截屏、右键随境与对话语法",
+            keywords: ["quickstart", "onboarding", "guide", "tutorial", "shangshou", "新手", "引导", "指南", "教程"],
+            onSelect: onOpenQuickStart,
+          }]
+        : []),
+      {
+        id: "cmd:open-launcher",
+        group: "快捷操作",
+        title: "唤出浮窗闪派",
+        subtitle: "快速搜索本机应用/文件、零消耗速算或向伙伴快问",
+        keywords: ["launcher", "flash", "shanpai", "浮窗", "闪派", "启动器"],
+        onSelect: () => { void invoke("trigger_launcher_open").catch(() => {}); },
       },
       {
         id: "cmd:settings",
