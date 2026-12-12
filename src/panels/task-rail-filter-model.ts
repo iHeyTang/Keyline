@@ -1,0 +1,108 @@
+export interface TaskRailFilterProjectLike {
+  id: string;
+  name: string;
+  color: string;
+  archived?: boolean;
+}
+
+export interface TaskRailFilterAgentLike {
+  id: string;
+  name: string;
+}
+
+export interface TaskRailFilterChip {
+  id: "project" | "agent";
+  label: string;
+  color?: string;
+  title?: string;
+}
+
+export function countActiveTaskRailFilters(
+  projectFilter: string,
+  agentFilter: string,
+): number {
+  let count = 0;
+  if (projectFilter && projectFilter !== "all") count += 1;
+  if (agentFilter && agentFilter !== "all") count += 1;
+  return count;
+}
+
+export function toggleTaskRailFilterValue(currentValue: string, nextValue: string): string {
+  if (nextValue === "all") return "all";
+  return currentValue === nextValue ? "all" : nextValue;
+}
+
+export function buildTaskRailFilterChips({
+  projectFilter,
+  agentFilter,
+  selectedProject,
+  activeFilterAgent,
+}: {
+  projectFilter: string;
+  agentFilter: string;
+  selectedProject?: TaskRailFilterProjectLike | null;
+  activeFilterAgent?: TaskRailFilterAgentLike | null;
+}): TaskRailFilterChip[] {
+  const chips: TaskRailFilterChip[] = [];
+
+  if (projectFilter === "unassigned") {
+    chips.push({
+      id: "project",
+      label: "未分类",
+      title: "仅显示未分类任务",
+    });
+  } else if (projectFilter !== "all" && selectedProject) {
+    chips.push({
+      id: "project",
+      label: selectedProject.name,
+      color: selectedProject.color,
+      title: selectedProject.archived
+        ? `已归档项目 · ${selectedProject.name}`
+        : `项目 · ${selectedProject.name}`,
+    });
+  }
+
+  if (agentFilter !== "all" && activeFilterAgent) {
+    chips.push({
+      id: "agent",
+      label: activeFilterAgent.name,
+      title: `伙伴 · ${activeFilterAgent.name}`,
+    });
+  }
+
+  return chips;
+}
+
+export interface PopoverRectLike {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export interface PopoverViewportLike {
+  width: number;
+  height: number;
+}
+
+export interface PopoverPositionStyle {
+  top: number;
+  left: number;
+  maxHeight: number;
+}
+
+export function computeTaskFilterPopoverPosition(
+  anchorRect: PopoverRectLike,
+  viewport: PopoverViewportLike,
+  popoverWidth = 236,
+  maxPopoverHeight = 420,
+): PopoverPositionStyle {
+  const edgeGap = 10;
+  const top = Math.max(edgeGap, Math.round(anchorRect.bottom + 6));
+  const preferredLeft = Math.round(anchorRect.right - popoverWidth);
+  const maxLeft = Math.max(edgeGap, viewport.width - popoverWidth - edgeGap);
+  const left = Math.max(edgeGap, Math.min(preferredLeft, maxLeft));
+  const availableHeight = viewport.height - top - 14;
+  const maxHeight = Math.max(180, Math.min(maxPopoverHeight, Math.round(availableHeight)));
+  return { top, left, maxHeight };
+}

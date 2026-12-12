@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, CapsuleSelect, Switch, Tooltip } from "../../packages/ui/index.js";
+import { Button, Switch, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { extractPlaybookVariables, playbookSlashLabel } from "../../packages/agent/composer-commands.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
@@ -41,6 +41,8 @@ import {
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
 import { StreamCard, StreamCardPill } from "../shared/StreamCard";
+import { TaskRailFilterPopover } from "./TaskRailFilterPopover";
+import { buildTaskRailFilterChips } from "./task-rail-filter-model";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
@@ -1025,11 +1027,15 @@ export function TasksView({
   );
 
   const closedGroupExpanded = closedOpenOverride ?? (openTasksCount === 0);
-  const selectedProjectLabel = effectiveProjectFilter === "all"
-    ? "全部项目"
-    : effectiveProjectFilter === "unassigned"
-      ? "未分类"
-      : (selectedProject?.name ?? "全部项目");
+  const activeFilterChips = useMemo(
+    () => buildTaskRailFilterChips({
+      projectFilter: effectiveProjectFilter,
+      agentFilter: effectiveAgentFilter,
+      selectedProject,
+      activeFilterAgent,
+    }),
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, selectedProject],
+  );
 
   return (
     <div className="pp-view-shell">
@@ -1108,98 +1114,77 @@ export function TasksView({
           ariaLabel="任务分组列表"
           header={(
             <div className="pp-task-rail-header">
-              <label className="pp-chat-search">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="7.2" cy="7.2" r="4.6" />
-                  <path d="m10.7 10.7 2.8 2.8" />
-                </svg>
-                <input
-                  type="text"
-                  value={searchQuery}
-                  aria-label="搜索任务"
-                  placeholder="搜索任务…"
-                  onChange={(e) => setSearchQuery(e.target.value)}
+              <div className="pp-task-rail-search-row">
+                <label className="pp-chat-search">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="7.2" cy="7.2" r="4.6" />
+                    <path d="m10.7 10.7 2.8 2.8" />
+                  </svg>
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    aria-label="搜索任务"
+                    placeholder="搜索任务…"
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                  {searchQuery && (
+                    <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-chat-search-clear"
+                        aria-label="清空搜索"
+                        onClick={() => setSearchQuery("")}
+                      >
+                        ×
+                      </button>
+                    )} />
+                  )}
+                </label>
+
+                <TaskRailFilterPopover
+                  projectFilter={effectiveProjectFilter}
+                  agentFilter={effectiveAgentFilter}
+                  activeProjects={activeProjects}
+                  archivedProjects={archivedProjects}
+                  activeAgents={activeAgents}
+                  onProjectFilterChange={setCurrentProjectFilter}
+                  onAgentFilterChange={setCurrentAgentFilter}
+                  onCreateProject={onCreateProject}
+                  onEditProject={onEditProject}
                 />
-                {searchQuery && (
-                  <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-chat-search-clear"
-                      aria-label="清空搜索"
-                      onClick={() => setSearchQuery("")}
-                    >
-                      ×
-                    </button>
-                  )} />
-                )}
-              </label>
-
-              <div className="pp-task-rail-filters">
-                <CapsuleSelect
-                  variant="compact"
-                  className="pp-task-rail-filter-select"
-                  aria-label="按项目筛选任务"
-                  selectedLabel={selectedProjectLabel}
-                  value={effectiveProjectFilter}
-                  onChange={(e) => setCurrentProjectFilter(e.target.value)}
-                >
-                  <option value="all">全部项目</option>
-                  <option value="unassigned">未分类</option>
-                  {activeProjects.map((proj) => (
-                    <option key={proj.id} value={proj.id}>{proj.name}</option>
-                  ))}
-                  {archivedProjects.map((proj) => (
-                    <option key={proj.id} value={proj.id}>已归档 · {proj.name}</option>
-                  ))}
-                </CapsuleSelect>
-
-                {selectedProject && onEditProject ? (
-                  <Tooltip content="编辑项目设置" placement="down" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-task-rail-filter-btn"
-                      aria-label="编辑项目设置"
-                      onClick={() => onEditProject(selectedProject)}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M11.3 2.5a1.5 1.5 0 0 1 2.1 2.1L6 12l-3 .8.8-3 7.5-7.3Z" />
-                      </svg>
-                    </button>
-                  )} />
-                ) : onCreateProject ? (
-                  <Tooltip content="新建项目" placement="down" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-task-rail-filter-btn"
-                      aria-label="新建项目"
-                      onClick={onCreateProject}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                        <path d="M8 3.2v9.6M3.2 8h9.6" />
-                      </svg>
-                    </button>
-                  )} />
-                ) : null}
-
-                {activeAgents.length > 0 && (
-                  <CapsuleSelect
-                    variant="compact"
-                    className="pp-task-rail-filter-select"
-                    aria-label="按伙伴筛选任务"
-                    selectedLabel={activeFilterAgent ? activeFilterAgent.name : "全部伙伴"}
-                    value={effectiveAgentFilter}
-                    onChange={(e) => setCurrentAgentFilter(e.target.value)}
-                  >
-                    <option value="all">全部伙伴</option>
-                    {activeAgents.map((ag) => (
-                      <option key={ag.id} value={ag.id}>{ag.name}</option>
-                    ))}
-                  </CapsuleSelect>
-                )}
               </div>
+
+              {activeFilterChips.length > 0 && (
+                <div className="pp-task-rail-active-filters" aria-label="当前生效的筛选条件">
+                  {activeFilterChips.map((chip) => (
+                    <span key={chip.id} className="pp-task-rail-filter-chip" title={chip.title}>
+                      {chip.color && (
+                        <span
+                          className="pp-project-dot-xs"
+                          style={{ background: chip.color }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="pp-task-rail-filter-chip-label">{chip.label}</span>
+                      <button
+                        type="button"
+                        className="pp-task-rail-filter-chip-clear"
+                        aria-label={`移除筛选 ${chip.label}`}
+                        onClick={() => {
+                          if (chip.id === "project") {
+                            setCurrentProjectFilter("all");
+                          } else {
+                            setCurrentAgentFilter("all");
+                          }
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           footer={(
