@@ -1346,19 +1346,29 @@ export function ContextPanel() {
                 );
               })}
               {!loading && matches.length === 0 && (
-                <div className="context-empty" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span>尚未创建伙伴</span>
-                  <button
-                    type="button"
-                    className="context-inline-btn is-primary"
-                    onClick={() => {
-                      dismiss();
-                      void invoke("agent_workspace_open", { target: { section: "chat" } }).catch(() => {});
-                    }}
-                  >
-                    前往创建 →
-                  </button>
-                </div>
+                agents.some((a) => !a.archived) ? (
+                  <div className="context-empty">
+                    <span>
+                      {detected.resources.length === 0
+                        ? "未检测到选中的文本、图片、文件或文件夹"
+                        : "暂无匹配当前内容的伙伴"}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="context-empty" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span>尚未创建伙伴</span>
+                    <button
+                      type="button"
+                      className="context-inline-btn is-primary"
+                      onClick={() => {
+                        dismiss();
+                        void invoke("agent_workspace_open", { target: { section: "chat" } }).catch(() => {});
+                      }}
+                    >
+                      前往创建 →
+                    </button>
+                  </div>
+                )
               )}
             </div>
           </div>

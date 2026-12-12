@@ -49,24 +49,104 @@ fn inline_image(value: &str) -> Option<ContextImage> {
     (image.mime.strip_prefix("image/") == Some(mime)).then_some(image)
 }
 
-fn finder_item_path(
-    reader: &AxReader,
-    item: &CfObject,
-    window: Option<&CfObject>,
-) -> Option<PathBuf> {
+fn finder_base_folder(reader: &AxReader, window: Option<&CfObject>) -> Option<PathBuf> {
+    if let Some(win) = window {
+        for attr in [c"AXDocument", c"AXURL"] {
+            if let Some(folder) = reader
+                .url_string(win, attr, URL_LIMIT)
+                .and_then(|url| file_path(&url))
+            {
+                return Some(folder);
+            }
+        }
+    }
+    if window.is_none() {
+        if let Some(home) = std::env::var_os("HOME") {
+            let desktop = PathBuf::from(home).join("Desktop");
+            if fs::symlink_metadata(&desktop).is_ok_and(|meta| meta.is_dir()) {
+                return Some(desktop);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_finder_name_in_folder(name: &str, folder: &Path) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut components = Path::new(trimmed).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return None;
+    }
+    let joined = folder.join(trimmed);
+    if fs::symlink_metadata(&joined).is_ok() {
+        return Some(joined);
+    }
+    // In Finder Column View, AXDocument often already points to the selected folder itself.
+    if folder.file_name().and_then(|n| n.to_str()) == Some(trimmed)
+        && fs::symlink_metadata(folder).is_ok()
+    {
+        return Some(folder.to_path_buf());
+    }
+    None
+}
+
+fn finder_url_in_subtree(reader: &AxReader, item: &CfObject, depth: usize) -> Option<PathBuf> {
     if let Some(path) = reader
         .url_string(item, c"AXURL", URL_LIMIT)
         .and_then(|url| file_path(&url))
     {
         return Some(path);
     }
-    let name = reader.label(item, c"AXFilename")?;
-    let mut components = Path::new(&name).components();
-    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+    if depth == 0 || !reader.active() {
         return None;
     }
-    let folder = file_path(&reader.url_string(window?, c"AXDocument", URL_LIMIT)?)?;
-    Some(folder.join(name))
+    for child in reader.children(item, 8) {
+        if let Some(path) = finder_url_in_subtree(reader, &child, depth - 1) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn finder_name_path_in_subtree(
+    reader: &AxReader,
+    item: &CfObject,
+    folder: &Path,
+    depth: usize,
+) -> Option<PathBuf> {
+    for attr in [c"AXFilename", c"AXValue", c"AXTitle"] {
+        if let Some(name) = reader.label(item, attr) {
+            if let Some(resolved) = resolve_finder_name_in_folder(&name, folder) {
+                return Some(resolved);
+            }
+        }
+    }
+    if depth == 0 || !reader.active() {
+        return None;
+    }
+    for child in reader.children(item, 8) {
+        if let Some(resolved) = finder_name_path_in_subtree(reader, &child, folder, depth - 1) {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
+fn finder_item_path(
+    reader: &AxReader,
+    item: &CfObject,
+    window: Option<&CfObject>,
+) -> Option<PathBuf> {
+    // 1) Prefer exact AXURL on the item or its List/Column/Icon descendants (AXRow -> AXCell -> AXGroup -> AXTextField/AXImage).
+    if let Some(path) = finder_url_in_subtree(reader, item, 3) {
+        return Some(path);
+    }
+    // 2) Fall back to AXFilename / AXValue / AXTitle verified against the window's AXDocument folder (or Desktop).
+    let folder = finder_base_folder(reader, window)?;
+    finder_name_path_in_subtree(reader, item, &folder, 3)
 }
 
 pub(super) fn finder_hit_path(
@@ -76,7 +156,12 @@ pub(super) fn finder_hit_path(
 ) -> Option<PathBuf> {
     path.iter()
         .take_while(|node| !matches!(node.role.as_str(), "AXWindow" | "AXApplication"))
-        .filter(|node| matches!(node.role.as_str(), "AXImage" | "AXCell" | "AXRow"))
+        .filter(|node| {
+            matches!(
+                node.role.as_str(),
+                "AXTextField" | "AXStaticText" | "AXImage" | "AXCell" | "AXRow" | "AXGroup"
+            )
+        })
         .find_map(|node| finder_item_path(reader, &node.element, window))
 }
 
@@ -90,12 +175,12 @@ pub(super) fn finder_items(
     use super::pid_of;
     const LIMIT: usize = 6;
 
-    let mut paths = path
+    let mut selected_elements = path
         .iter()
         .filter(|node| {
             matches!(
                 node.role.as_str(),
-                "AXList" | "AXOutline" | "AXTable" | "AXBrowser" | "AXScrollArea" | "AXLayoutArea"
+                "AXList" | "AXOutline" | "AXTable" | "AXBrowser" | "AXScrollArea" | "AXLayoutArea" | "AXGroup"
             )
         })
         .find_map(|node| {
@@ -104,7 +189,25 @@ pub(super) fn finder_items(
                 .filter_map(|attribute| reader.element_list(&node.element, attribute, LIMIT))
                 .find(|items| !items.is_empty())
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    // If right-click landed outside the outline/list (e.g. blank area), inspect Finder's focused element too.
+    if selected_elements.is_empty() {
+        if let Some(app_node) = path.iter().rev().find(|node| node.role == "AXApplication") {
+            if let Some(focused) = reader
+                .element(&app_node.element, c"AXFocusedUIElement")
+                .filter(|el| pid_of(el) == Some(pid))
+            {
+                selected_elements = [c"AXSelectedRows", c"AXSelectedChildren"]
+                    .into_iter()
+                    .filter_map(|attribute| reader.element_list(&focused, attribute, LIMIT))
+                    .find(|items| !items.is_empty())
+                    .unwrap_or_default();
+            }
+        }
+    }
+
+    let mut paths = selected_elements
         .into_iter()
         .filter(|item| pid_of(item) == Some(pid))
         .filter_map(|item| finder_item_path(reader, &item, window))

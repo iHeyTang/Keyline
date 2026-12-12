@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { selectInlineContextActions } from "./context-quick-actions.ts";
-import { detectContextResources } from "./agent-context-routing.ts";
+import { detectContextResources, matchContextAgents } from "./agent-context-routing.ts";
 
 test("selectInlineContextActions tailors actions for code/errors vs prose vs empty", () => {
   assert.deepEqual(selectInlineContextActions(["text"], "   "), []);
@@ -274,4 +274,18 @@ test("selectInlineContextActions filters file shortcuts by acceptExtensions and 
     strictBuiltins: true,
   });
   assert.deepEqual(folderActions.map((a) => a.id), ["summarize_folder", "playbook:qa:folder-audit", "to_task"]);
+
+  // Existing partners with legacy ["text", "image", "file", "url"] rules also match selected folders.
+  const routed = matchContextAgents(
+    { selectedFolders: [{ id: "f1", name: "Keyline", path: "/Users/demo/Keyline", entryCount: 12 }] },
+    [{
+      id: "agent:default",
+      name: "幕僚长",
+      description: "默认伙伴",
+      archived: false,
+      contextRules: { enabled: true, resources: ["text", "image", "file", "url"] },
+    }],
+  );
+  assert.equal(routed.matches.length, 1);
+  assert.equal(routed.matches[0].agent.id, "agent:default");
 });
