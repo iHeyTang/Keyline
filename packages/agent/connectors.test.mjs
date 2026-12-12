@@ -1608,7 +1608,7 @@ describe("Partner Multi-Platform Connectors", () => {
     }
   });
 
-  it("attaches Feishu Typing reaction when starting work, clears it on finish or error, and respects typingReaction=false", async () => {
+  it("attaches Feishu OnIt reaction when starting work, clears it on finish or error, and respects typingReaction=false", async () => {
     const dir = makeTempDir();
     tempDirs.push(dir);
     const store = new AgentStore(dir);
@@ -1737,7 +1737,7 @@ describe("Partner Multi-Platform Connectors", () => {
         ["add_reaction", "send_reply", "delete_reaction"],
       );
       assert.equal(apiEvents[0].messageId, "om_typing_1");
-      assert.equal(apiEvents[0].emojiType, "Typing");
+      assert.equal(apiEvents[0].emojiType, "OnIt");
       assert.equal(apiEvents[2].messageId, "om_typing_1");
       assert.equal(apiEvents[2].reactionId, apiEvents[0].reactionId);
 

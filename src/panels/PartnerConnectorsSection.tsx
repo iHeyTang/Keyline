@@ -1751,14 +1751,14 @@ export function PartnerConnectorsSection({
                         <div className="pp-set-copy">
                           <span className="pp-set-label">
                             {form.platform === "feishu"
-                              ? "正在敲键盘状态反馈"
+                              ? "「在做了」表情反馈"
                               : form.platform === "wechat"
                                 ? "「对方正在输入…」状态反馈"
                                 : "「思考中…」流式状态反馈"}
                           </span>
                           <span className="pp-set-desc">
                             {form.platform === "feishu"
-                              ? "接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消"
+                              ? "接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消"
                               : form.platform === "wechat"
                                 ? "接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消"
                                 : "接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复"}
@@ -2005,14 +2005,14 @@ export function PartnerConnectorsSection({
                             <div className="pp-set-copy">
                               <span className="pp-set-label">
                                 {form.platform === "feishu"
-                                  ? "正在敲键盘状态反馈"
+                                  ? "「在做了」表情反馈"
                                   : form.platform === "wechat"
                                     ? "「对方正在输入…」状态反馈"
                                     : "「思考中…」流式状态反馈"}
                               </span>
                               <span className="pp-set-desc">
                                 {form.platform === "feishu"
-                                  ? "接到消息开始工作时，自动给原消息挂上「正在敲键盘」表情，处理完成后取消"
+                                  ? "接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消"
                                   : form.platform === "wechat"
                                     ? "接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消"
                                     : "接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复"}
