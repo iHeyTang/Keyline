@@ -59,6 +59,12 @@ import {
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { selectMatterPendingApprovals, type ApprovalResolveExtra } from "../shared/approval-presentation";
+import {
+  StreamCard,
+  StreamCardAction,
+  StreamCardFooter,
+  StreamCardPill,
+} from "../shared/StreamCard";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 
@@ -2013,16 +2019,21 @@ export function MatterXrayView({
                   ? "warn"
                   : "accent";
               const nextActions = (brief?.nextActions ?? []).filter((a) => a.kind === "followup" || a.kind === "review");
+              const cardTone = brief?.readiness === "ready_to_close"
+                ? "success"
+                : brief?.readiness === "blocked"
+                  ? "attention"
+                  : "info";
               return (
-                <section className="pp-handoff-card" aria-label="当前进展">
+                <StreamCard as="section" category="handoff" tone={cardTone} size="fill" className="pp-handoff-stream-card" aria-label="当前进展">
                   <div className="pp-handoff-card-head">
                     <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state="warn" aria-hidden="true" />
+                      <span className="pp-dot" data-state={brief?.readiness === "ready_to_close" ? "ready" : "warn"} aria-hidden="true" />
                       <span>待你处理</span>
                     </span>
-                    <span className="pp-handoff-readiness" data-tone={readinessTone}>
+                    <StreamCardPill tone={readinessTone}>
                       {readinessLabel}
-                    </span>
+                    </StreamCardPill>
                   </div>
                   <div className="pp-handoff-state-line">{stateLine}</div>
                   {brief?.readinessReason && (
@@ -2060,17 +2071,15 @@ export function MatterXrayView({
                       ))}
                     </ul>
                   )}
-                  <div className="pp-handoff-actions">
+                  <StreamCardFooter>
                     {onTriggerNextAction && nextActions.map((act) => {
                       const key = `next:${act.id}`;
                       const isBusy = handoffBusyKey === key;
                       const isRecommendedNext = brief?.readiness === "needs_next_step" && act.tone === "primary";
                       return (
-                        <button
+                        <StreamCardAction
                           key={act.id}
-                          type="button"
-                          className="pp-handoff-action-btn"
-                          data-tone={act.tone === "primary" ? "primary" : undefined}
+                          tone={act.tone === "primary" ? "primary" : "secondary"}
                           disabled={Boolean(handoffBusyKey)}
                           title={act.description || act.prompt}
                           onClick={() => {
@@ -2078,34 +2087,30 @@ export function MatterXrayView({
                           }}
                         >
                           {isBusy ? "派发中…" : (isRecommendedNext ? `推荐 · ${act.label}` : `▶ ${act.label}`)}
-                        </button>
+                        </StreamCardAction>
                       );
                     })}
                     {onRequestWait && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
+                      <StreamCardAction
+                        tone="secondary"
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => onRequestWait(matter)}
                       >
                         搁置等待
-                      </button>
+                      </StreamCardAction>
                     )}
                     {onRetryWithRuntime && runtimeProviders.filter((p) => p.available).length >= 2 && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
+                      <StreamCardAction
+                        tone="secondary"
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => setRetryEnginePickerOpen((v) => !v)}
                       >
                         换引擎重做
-                      </button>
+                      </StreamCardAction>
                     )}
                     {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        data-tone="ready"
+                      <StreamCardAction
+                        tone={brief?.readiness === "ready_to_close" ? "ready" : "secondary"}
                         data-recommended={brief?.readiness === "ready_to_close" ? "true" : undefined}
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => {
@@ -2115,16 +2120,16 @@ export function MatterXrayView({
                         {handoffBusyKey === "close"
                           ? "处理中…"
                           : (brief?.readiness === "ready_to_close" ? "✓ 确认完成（推荐）" : "✓ 标记完成")}
-                      </button>
+                      </StreamCardAction>
                     )}
-                  </div>
+                  </StreamCardFooter>
                   {retryEnginePickerOpen && onRetryWithRuntime && (
                     <div
                       style={{
                         display: "flex",
                         flexWrap: "wrap",
                         gap: 6,
-                        marginTop: 8,
+                        marginTop: 4,
                         paddingTop: 8,
                         borderTop: "1px solid var(--border-subtle, rgba(127,127,127,0.16))",
                         alignItems: "center",
@@ -2136,10 +2141,10 @@ export function MatterXrayView({
                         .map((p) => {
                           const isCurrent = ownerProvider?.id === p.id;
                           return (
-                            <button
+                            <StreamCardAction
                               key={p.id}
-                              type="button"
-                              className="pp-handoff-action-btn"
+                              tone="secondary"
+                              size="sm"
                               disabled={Boolean(handoffBusyKey)}
                               onClick={() => {
                                 setRetryEnginePickerOpen(false);
@@ -2147,17 +2152,17 @@ export function MatterXrayView({
                               }}
                             >
                               {handoffBusyKey === `retry:${p.id}` ? "派发中…" : `${p.name}${isCurrent ? "（当前）" : ""}`}
-                            </button>
+                            </StreamCardAction>
                           );
                         })}
                     </div>
                   )}
-                </section>
+                </StreamCard>
               );
             }
             if (disp === "waiting") {
               return (
-                <section className="pp-handoff-card pp-handoff-card-waiting" aria-label="等待中状态">
+                <StreamCard as="section" category="handoff" tone="neutral" size="fill" className="pp-handoff-stream-card" aria-label="等待中状态">
                   <div className="pp-handoff-card-head">
                     <span className="pp-handoff-card-kicker">
                       <span className="pp-dot" data-state="offline" aria-hidden="true" />
@@ -2167,45 +2172,40 @@ export function MatterXrayView({
                   <div className="pp-handoff-state-line">
                     {formatWaitingSummary(matter.waitingMeta, allMattersById)}
                   </div>
-                  <div className="pp-handoff-actions">
+                  <StreamCardFooter>
                     {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        data-tone="primary"
+                      <StreamCardAction
+                        tone="primary"
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => {
                           void runHandoffAction("resume", () => onSetDisposition(matter.task.id, "needs_action"));
                         }}
                       >
                         移回待处理
-                      </button>
+                      </StreamCardAction>
                     )}
                     {onRequestWait && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
+                      <StreamCardAction
+                        tone="secondary"
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => onRequestWait(matter)}
                       >
                         修改等待条件
-                      </button>
+                      </StreamCardAction>
                     )}
                     {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-handoff-action-btn"
-                        data-tone="ready"
+                      <StreamCardAction
+                        tone="ready"
                         disabled={Boolean(handoffBusyKey)}
                         onClick={() => {
                           void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
                         }}
                       >
                         ✓ 标记完成
-                      </button>
+                      </StreamCardAction>
                     )}
-                  </div>
-                </section>
+                  </StreamCardFooter>
+                </StreamCard>
               );
             }
             return null;

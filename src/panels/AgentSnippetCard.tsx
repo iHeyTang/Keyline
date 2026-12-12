@@ -15,6 +15,16 @@ import {
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { SCHEDULE_CADENCE_LABELS, WEEKDAY_LABELS } from "../shared/schedule-helpers";
 import { PartnerAvatar } from "./PartnerAvatar";
+import {
+  StreamCard,
+  StreamCardAction,
+  StreamCardBody,
+  StreamCardFooter,
+  StreamCardHeader,
+  StreamCardIcon,
+  StreamCardPill,
+  StreamCardPreview,
+} from "../shared/StreamCard";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
@@ -90,6 +100,45 @@ function buildPartnerHref(id: string, view: "chat" | "config", prefill?: string)
   return base;
 }
 
+function SnippetCategoryGlyph({ kind }: { kind: "task" | "schedule" | "playbook" | "micro_tool" | "action" }) {
+  if (kind === "schedule") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="8.4" r="5.3" />
+        <path d="M8 5.4v3.2l2.1 1.2M6 2h4" />
+      </svg>
+    );
+  }
+  if (kind === "playbook") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M8.8 2.2 4.3 8.6h3.5l-.6 5.2 4.5-6.4H8.2l.6-5.2Z" />
+      </svg>
+    );
+  }
+  if (kind === "micro_tool") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M8 2.2 13 5v6l-5 2.8L3 11V5l5-2.8Z" />
+        <path d="M3 5l5 2.8L13 5M8 7.8v6" />
+      </svg>
+    );
+  }
+  if (kind === "task") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.5" />
+        <path d="m5.6 8.2 1.7 1.7 3.2-3.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 8h8M8.8 4.5 12.3 8l-3.5 3.5" />
+    </svg>
+  );
+}
+
 function PartnerCardView({
   card,
   onOpenLink,
@@ -124,26 +173,25 @@ function PartnerCardView({
   const tags = card.tags?.length ? card.tags : autoTags;
 
   return (
-    <div className="agent-snippet-card" data-snippet="partner">
-      <div className="agent-snippet-head">
-        <PartnerAvatar
-          agent={resolved ?? { name: displayName, roleTitle: displayRole }}
-          size="md"
-        />
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{displayName}</span>
-            {statusPill && (
-              <span className="agent-snippet-pill" data-tone={statusPill.tone}>
-                {statusPill.label}
-              </span>
-            )}
-          </div>
-          {displayRole && <span className="agent-snippet-subtitle">{displayRole}</span>}
-        </div>
-      </div>
+    <StreamCard category="entity" tone="neutral" size="compact">
+      <StreamCardHeader
+        leading={(
+          <PartnerAvatar
+            agent={resolved ?? { name: displayName, roleTitle: displayRole }}
+            size="md"
+          />
+        )}
+        title={displayName}
+        titleAttr={displayName}
+        badge={statusPill ? <StreamCardPill tone={statusPill.tone}>{statusPill.label}</StreamCardPill> : undefined}
+        subtitle={displayRole}
+      />
 
-      {displaySummary && <p className="agent-snippet-summary">{displaySummary}</p>}
+      {displaySummary && (
+        <StreamCardBody>
+          <p>{displaySummary}</p>
+        </StreamCardBody>
+      )}
 
       {tags.length > 0 && (
         <div className="agent-snippet-tags">
@@ -154,16 +202,14 @@ function PartnerCardView({
       )}
 
       {card.prefill && (
-        <p className="agent-snippet-prefill" title={card.prefill}>
+        <StreamCardPreview title={card.prefill}>
           预填对话：「{card.prefill}」
-        </p>
+        </StreamCardPreview>
       )}
 
-      <div className="agent-snippet-actions">
-        <button
-          type="button"
-          className="agent-snippet-btn"
-          data-tone="primary"
+      <StreamCardFooter>
+        <StreamCardAction
+          tone="primary"
           disabled={!targetRef || resolved?.archived}
           onClick={() => {
             if (targetRef) onOpenLink(buildPartnerHref(targetRef, "chat", card.prefill));
@@ -171,19 +217,17 @@ function PartnerCardView({
         >
           <span>{card.actionLabel || `与${displayName}对话`}</span>
           <span aria-hidden="true">→</span>
-        </button>
+        </StreamCardAction>
         {card.showConfig !== false && targetRef && !resolved?.archived && (
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="secondary"
+          <StreamCardAction
+            tone="secondary"
             onClick={() => onOpenLink(buildPartnerHref(targetRef, "config"))}
           >
             伙伴配置
-          </button>
+          </StreamCardAction>
         )}
-      </div>
-    </div>
+      </StreamCardFooter>
+    </StreamCard>
   );
 }
 
@@ -202,35 +246,39 @@ function TaskCardView({
   const phaseMeta = matter ? (PHASE_LABEL[matter.matterPhase] ?? { label: "任务", tone: "muted" as const }) : null;
 
   return (
-    <div className="agent-snippet-card" data-snippet="task">
-      <div className="agent-snippet-head">
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{title}</span>
-            {phaseMeta && (
-              <span className="agent-snippet-pill" data-tone={phaseMeta.tone}>
-                {phaseMeta.label}
-              </span>
-            )}
-          </div>
-          {owner && <span className="agent-snippet-subtitle">负责人：{owner.name}</span>}
-        </div>
-      </div>
+    <StreamCard
+      category="entity"
+      tone={matter?.matterPhase === "needs_boss" ? "attention" : matter?.matterPhase === "completed" ? "success" : "progress"}
+      size="compact"
+    >
+      <StreamCardHeader
+        leading={(
+          <StreamCardIcon tone={phaseMeta?.tone === "ready" ? "ready" : phaseMeta?.tone === "warn" ? "warn" : "accent"}>
+            <SnippetCategoryGlyph kind="task" />
+          </StreamCardIcon>
+        )}
+        title={title}
+        titleAttr={title}
+        badge={phaseMeta ? <StreamCardPill tone={phaseMeta.tone}>{phaseMeta.label}</StreamCardPill> : undefined}
+        subtitle={owner ? `负责人：${owner.name}` : undefined}
+      />
 
-      {summary && <p className="agent-snippet-summary">{summary}</p>}
+      {summary && (
+        <StreamCardBody>
+          <p>{summary}</p>
+        </StreamCardBody>
+      )}
 
-      <div className="agent-snippet-actions">
-        <button
-          type="button"
-          className="agent-snippet-btn"
-          data-tone="primary"
+      <StreamCardFooter>
+        <StreamCardAction
+          tone="primary"
           onClick={() => onOpenLink(`keyline://task/${encodeURIComponent(card.taskId)}`)}
         >
           <span>{card.actionLabel || "查看任务详情"}</span>
           <span aria-hidden="true">→</span>
-        </button>
-      </div>
-    </div>
+        </StreamCardAction>
+      </StreamCardFooter>
+    </StreamCard>
   );
 }
 
@@ -242,35 +290,39 @@ function ActionCardView({
   onOpenLink(href: string): void;
 }) {
   return (
-    <div className="agent-snippet-card" data-snippet="action">
-      <div className="agent-snippet-head">
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{card.title}</span>
-            {card.badge && <span className="agent-snippet-pill">{card.badge}</span>}
-          </div>
-        </div>
-      </div>
+    <StreamCard category="suggestion" tone="neutral" size="compact">
+      <StreamCardHeader
+        leading={(
+          <StreamCardIcon tone="neutral">
+            <SnippetCategoryGlyph kind="action" />
+          </StreamCardIcon>
+        )}
+        title={card.title}
+        titleAttr={card.title}
+        badge={card.badge ? <StreamCardPill>{card.badge}</StreamCardPill> : undefined}
+      />
 
-      {card.description && <p className="agent-snippet-summary">{card.description}</p>}
+      {card.description && (
+        <StreamCardBody>
+          <p>{card.description}</p>
+        </StreamCardBody>
+      )}
 
       {card.actions.length > 0 && (
-        <div className="agent-snippet-actions">
+        <StreamCardFooter>
           {card.actions.map((action, idx) => (
-            <button
+            <StreamCardAction
               key={`${action.href}-${idx}`}
-              type="button"
-              className="agent-snippet-btn"
-              data-tone={action.tone ?? "secondary"}
+              tone={action.tone === "primary" ? "primary" : "secondary"}
               onClick={() => onOpenLink(action.href)}
             >
               <span>{action.label}</span>
               <span aria-hidden="true">→</span>
-            </button>
+            </StreamCardAction>
           ))}
-        </div>
+        </StreamCardFooter>
       )}
-    </div>
+    </StreamCard>
   );
 }
 
@@ -309,42 +361,41 @@ function ScheduleCardView({
   if (target?.id || card.agentId) params.set("agentId", target?.id || card.agentId!);
 
   return (
-    <div className="agent-snippet-card" data-snippet="schedule">
-      <div className="agent-snippet-head">
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{card.title}</span>
-            <span className="agent-snippet-pill" data-tone="busy">{timeBadge}</span>
-          </div>
-          {target && <span className="agent-snippet-subtitle">执行伙伴：{target.name}</span>}
-        </div>
-      </div>
+    <StreamCard category="suggestion" tone="info" size="compact">
+      <StreamCardHeader
+        leading={(
+          <StreamCardIcon tone="accent">
+            <SnippetCategoryGlyph kind="schedule" />
+          </StreamCardIcon>
+        )}
+        title={card.title}
+        titleAttr={card.title}
+        badge={<StreamCardPill tone="accent">{timeBadge}</StreamCardPill>}
+        subtitle={target ? `执行伙伴：${target.name}` : "建议设为定时任务"}
+      />
 
-      {card.reason && <p className="agent-snippet-summary">{card.reason}</p>}
-      <p className={card.reason ? "agent-snippet-prefill" : "agent-snippet-summary"} title={card.text}>
-        {card.text}
-      </p>
+      {card.reason ? (
+        <>
+          <StreamCardBody><p>{card.reason}</p></StreamCardBody>
+          <StreamCardPreview title={card.text}>{card.text}</StreamCardPreview>
+        </>
+      ) : (
+        <StreamCardBody><p>{card.text}</p></StreamCardBody>
+      )}
 
-      <div className="agent-snippet-actions">
-        <button
-          type="button"
-          className="agent-snippet-btn"
-          data-tone="primary"
+      <StreamCardFooter>
+        <StreamCardAction
+          tone="primary"
           onClick={() => onOpenLink(`keyline://schedule/new?${params.toString()}`)}
         >
           <span>{card.actionLabel || "设为定时任务"}</span>
           <span aria-hidden="true">→</span>
-        </button>
-        <button
-          type="button"
-          className="agent-snippet-btn"
-          data-tone="ghost"
-          onClick={() => setDismissed(true)}
-        >
+        </StreamCardAction>
+        <StreamCardAction tone="ghost" onClick={() => setDismissed(true)}>
           暂不需要
-        </button>
-      </div>
-    </div>
+        </StreamCardAction>
+      </StreamCardFooter>
+    </StreamCard>
   );
 }
 
@@ -406,67 +457,66 @@ function PlaybookCardView({
   };
 
   return (
-    <div className="agent-snippet-card" data-snippet="playbook">
-      <div className="agent-snippet-head">
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{card.title}</span>
-            <span className="agent-snippet-pill" data-tone={savedAction ? "ready" : "busy"}>
-              {savedAction ? "已存为常用流程" : "建议固化流程"}
-            </span>
-          </div>
-          <span className="agent-snippet-subtitle">
-            {effectiveSlug ? `快捷指令 /${effectiveSlug}` : "可随时一键复用"}
-            {target ? ` · ${target.name}` : ""}
-          </span>
-        </div>
-      </div>
+    <StreamCard category="suggestion" tone={savedAction ? "success" : "info"} size="compact">
+      <StreamCardHeader
+        leading={(
+          <StreamCardIcon tone={savedAction ? "ready" : "accent"}>
+            <SnippetCategoryGlyph kind="playbook" />
+          </StreamCardIcon>
+        )}
+        title={card.title}
+        titleAttr={card.title}
+        badge={
+          <StreamCardPill tone={savedAction ? "ready" : "accent"}>
+            {savedAction ? "已存为常用流程" : "建议固化流程"}
+          </StreamCardPill>
+        }
+        subtitle={`${effectiveSlug ? `快捷指令 /${effectiveSlug}` : "可随时一键复用"}${target ? ` · ${target.name}` : ""}`}
+      />
 
-      {effectiveReason && <p className="agent-snippet-summary">{effectiveReason}</p>}
-      <p className="agent-snippet-prefill" title={card.prompt}>
+      {effectiveReason && (
+        <StreamCardBody>
+          <p>{effectiveReason}</p>
+        </StreamCardBody>
+      )}
+      <StreamCardPreview title={card.prompt}>
         模板：{card.prompt}
-      </p>
+      </StreamCardPreview>
 
       {saveError && <p className="agent-snippet-error">{saveError}</p>}
 
       {savedAction ? (
-        <div className="agent-snippet-actions">
+        <StreamCardFooter>
           <span className="agent-snippet-done-note">
             ✓ 已保存，以后在输入框敲 <code>/{savedAction.slashSlug || effectiveSlug}</code> 就能直接调用
           </span>
-        </div>
+        </StreamCardFooter>
       ) : (
-        <div className="agent-snippet-actions">
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="primary"
+        <StreamCardFooter>
+          <StreamCardAction
+            tone="primary"
             disabled={saving}
             onClick={() => { void handleQuickSave(); }}
           >
             <span>{saving ? "保存中…" : (card.actionLabel || "一键存为常用流程")}</span>
-          </button>
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="secondary"
+          </StreamCardAction>
+          <StreamCardAction
+            tone="secondary"
             disabled={saving}
             onClick={() => onOpenLink(`keyline://playbook/new?${editParams.toString()}`)}
           >
             调整后再存
-          </button>
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="ghost"
+          </StreamCardAction>
+          <StreamCardAction
+            tone="ghost"
             disabled={saving}
             onClick={() => setDismissed(true)}
           >
             暂不需要
-          </button>
-        </div>
+          </StreamCardAction>
+        </StreamCardFooter>
       )}
-    </div>
+    </StreamCard>
   );
 }
 
@@ -491,44 +541,43 @@ function MicroToolSuggestionCardView({
   if (target?.id || card.agentId) params.set("agentId", target?.id || card.agentId!);
 
   return (
-    <div className="agent-snippet-card" data-snippet="micro_tool">
-      <div className="agent-snippet-head">
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{card.title}</span>
-            <span className="agent-snippet-pill" data-tone="busy">建议做成小工具</span>
-          </div>
-          {target && <span className="agent-snippet-subtitle">由 {target.name} 帮你封装</span>}
-        </div>
-      </div>
+    <StreamCard category="suggestion" tone="info" size="compact">
+      <StreamCardHeader
+        leading={(
+          <StreamCardIcon tone="accent">
+            <SnippetCategoryGlyph kind="micro_tool" />
+          </StreamCardIcon>
+        )}
+        title={card.title}
+        titleAttr={card.title}
+        badge={<StreamCardPill tone="accent">建议做成小工具</StreamCardPill>}
+        subtitle={target ? `由 ${target.name} 帮你封装` : "可沉淀为独立小工具"}
+      />
 
-      {effectiveReason && <p className="agent-snippet-summary">{effectiveReason}</p>}
+      {effectiveReason && (
+        <StreamCardBody>
+          <p>{effectiveReason}</p>
+        </StreamCardBody>
+      )}
       {card.brief && card.brief !== effectiveReason && (
-        <p className="agent-snippet-prefill" title={card.brief}>
+        <StreamCardPreview title={card.brief}>
           能力：{card.brief}
-        </p>
+        </StreamCardPreview>
       )}
 
-      <div className="agent-snippet-actions">
-        <button
-          type="button"
-          className="agent-snippet-btn"
-          data-tone="primary"
+      <StreamCardFooter>
+        <StreamCardAction
+          tone="primary"
           onClick={() => onOpenLink(`keyline://tool/new?${params.toString()}`)}
         >
           <span>{card.actionLabel || "帮我做成小工具"}</span>
           <span aria-hidden="true">→</span>
-        </button>
-        <button
-          type="button"
-          className="agent-snippet-btn"
-          data-tone="ghost"
-          onClick={() => setDismissed(true)}
-        >
+        </StreamCardAction>
+        <StreamCardAction tone="ghost" onClick={() => setDismissed(true)}>
           暂不需要
-        </button>
-      </div>
-    </div>
+        </StreamCardAction>
+      </StreamCardFooter>
+    </StreamCard>
   );
 }
 
@@ -729,26 +778,27 @@ function ConnectorQrCardView({
   const isTerminalError = phase === "expired" || phase === "denied" || phase === "failed";
 
   return (
-    <div className="agent-snippet-card agent-snippet-qr-card" data-snippet="connector_qr" data-platform={card.platform} data-phase={phase}>
-      <div className="agent-snippet-head">
-        <div className="agent-snippet-qr-logo">
-          <img src={meta.logo} alt={platformName} />
-        </div>
-        <div className="agent-snippet-title-col">
-          <div className="agent-snippet-title-row">
-            <span className="agent-snippet-title">{card.title || `扫码接入${platformName}`}</span>
-            <span className="agent-snippet-pill" data-tone={statusPill.tone}>
-              {statusPill.label}
-            </span>
+    <StreamCard
+      category="suggestion"
+      tone={phase === "success" ? "success" : "info"}
+      size="wide"
+      className="agent-snippet-qr-card"
+    >
+      <StreamCardHeader
+        leading={(
+          <div className="agent-snippet-qr-logo">
+            <img src={meta.logo} alt={platformName} />
           </div>
-          {targetAgentName && (
-            <span className="agent-snippet-subtitle">绑定伙伴：{targetAgentName}</span>
-          )}
-        </div>
-      </div>
+        )}
+        title={card.title || `扫码接入${platformName}`}
+        badge={<StreamCardPill tone={statusPill.tone}>{statusPill.label}</StreamCardPill>}
+        subtitle={targetAgentName ? `绑定伙伴：${targetAgentName}` : undefined}
+      />
 
       {card.description && phase !== "success" && (
-        <p className="agent-snippet-summary">{card.description}</p>
+        <StreamCardBody>
+          <p>{card.description}</p>
+        </StreamCardBody>
       )}
 
       {phase === "success" ? (
@@ -773,15 +823,13 @@ function ConnectorQrCardView({
             )}
             {isTerminalError && (
               <div className="agent-snippet-qr-overlay">
-                <button
-                  type="button"
-                  className="agent-snippet-btn"
-                  data-tone="primary"
+                <StreamCardAction
+                  tone="primary"
                   disabled={regenerating}
                   onClick={() => void handleRegenerate()}
                 >
                   {regenerating ? "生成中…" : "重新生成二维码"}
-                </button>
+                </StreamCardAction>
               </div>
             )}
           </div>
@@ -801,52 +849,44 @@ function ConnectorQrCardView({
         </div>
       )}
 
-      <div className="agent-snippet-actions">
+      <StreamCardFooter>
         {phase === "success" && targetAgentId && (
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="primary"
+          <StreamCardAction
+            tone="primary"
             onClick={() => onOpenLink(buildPartnerHref(targetAgentId, "config"))}
           >
             <span>查看连接配置</span>
             <span aria-hidden="true">→</span>
-          </button>
+          </StreamCardAction>
         )}
         {phase !== "success" && (
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone={isTerminalError ? "primary" : "secondary"}
+          <StreamCardAction
+            tone={isTerminalError ? "primary" : "secondary"}
             disabled={regenerating}
             onClick={() => void handleRegenerate()}
           >
             {regenerating ? "生成中…" : "刷新二维码"}
-          </button>
+          </StreamCardAction>
         )}
         {phase !== "success" && meta.showOpenBrowser && (
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="secondary"
+          <StreamCardAction
+            tone="secondary"
             onClick={() => onOpenLink(verificationUri)}
           >
             <span>在浏览器中打开</span>
             <span aria-hidden="true">↗</span>
-          </button>
+          </StreamCardAction>
         )}
         {targetAgentId && phase !== "success" && (
-          <button
-            type="button"
-            className="agent-snippet-btn"
-            data-tone="secondary"
+          <StreamCardAction
+            tone="secondary"
             onClick={() => onOpenLink(buildPartnerHref(targetAgentId, "config"))}
           >
             伙伴配置
-          </button>
+          </StreamCardAction>
         )}
-      </div>
-    </div>
+      </StreamCardFooter>
+    </StreamCard>
   );
 }
 

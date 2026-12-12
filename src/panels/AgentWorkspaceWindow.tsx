@@ -84,6 +84,12 @@ import {
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
+import {
+  StreamCard,
+  StreamCardBody,
+  StreamCardHeader,
+  StreamCardPill,
+} from "../shared/StreamCard";
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
@@ -5236,60 +5242,74 @@ export function AgentWorkspaceWindow({
                                     ? Math.round((matter.progressDone / matter.progressTotal) * 100)
                                     : (matter.matterPhase === "completed" ? 100 : 0);
                                   return (
-                                    <button
+                                    <StreamCard
                                       key={matter.task.id}
-                                      type="button"
-                                      className="pp-inline-matter-card"
-                                      data-active={(docSidebarOpen && workspaceSidebarTab === "tasks" && sidebarTaskId === matter.task.id) || undefined}
+                                      as="button"
+                                      category="entity"
+                                      tone={
+                                        matter.matterPhase === "needs_boss"
+                                          ? "attention"
+                                          : matter.matterPhase === "completed"
+                                            ? "success"
+                                            : "progress"
+                                      }
+                                      size="wide"
+                                      interactive
+                                      active={docSidebarOpen && workspaceSidebarTab === "tasks" && sidebarTaskId === matter.task.id}
+                                      className="pp-inline-matter-stream-card"
                                       onClick={() => openMatterInSidebar(matter.task.id)}
                                     >
-                                      <div className="pp-inline-matter-head">
-                                        <PartnerAvatar
-                                          agent={owner}
-                                          size="sm"
-                                          animated={
-                                            matter.matterPhase === "running"
-                                            || matter.matterPhase === "planning"
-                                            || matter.matterPhase === "recovering"
-                                            || matter.matterPhase === "finalizing"
-                                            || matter.matterPhase === "needs_boss"
-                                          }
-                                          scene={
-                                            matter.matterPhase === "needs_boss"
-                                              ? "waiting"
-                                              : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
-                                                ? "thinking"
-                                                : matter.matterPhase === "finalizing"
-                                                  ? "responding"
-                                                  : matter.matterPhase === "running" || matter.matterPhase === "recovering"
-                                                    ? "tooling"
-                                                    : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
-                                                      ? "interrupted"
-                                                      : "idle"
-                                          }
-                                          fallbackLabel="AI"
-                                        />
-                                        <div className="pp-inline-matter-copy">
-                                          <span className="pp-row-title">{matter.task.title}</span>
-                                          <span className="pp-row-sub">
-                                            牵头负责人：{owner?.name ?? "伙伴"}
-                                            {matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}
-                                          </span>
-                                        </div>
-                                        <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-                                          <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
-                                          <span>{phaseMeta.label}</span>
-                                        </span>
-                                      </div>
-                                      <div className="pp-inline-matter-summary">{matter.bossSummary}</div>
+                                      <StreamCardHeader
+                                        leading={(
+                                          <PartnerAvatar
+                                            agent={owner}
+                                            size="sm"
+                                            animated={
+                                              matter.matterPhase === "running"
+                                              || matter.matterPhase === "planning"
+                                              || matter.matterPhase === "recovering"
+                                              || matter.matterPhase === "finalizing"
+                                              || matter.matterPhase === "needs_boss"
+                                            }
+                                            scene={
+                                              matter.matterPhase === "needs_boss"
+                                                ? "waiting"
+                                                : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
+                                                  ? "thinking"
+                                                  : matter.matterPhase === "finalizing"
+                                                    ? "responding"
+                                                    : matter.matterPhase === "running" || matter.matterPhase === "recovering"
+                                                      ? "tooling"
+                                                      : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
+                                                        ? "interrupted"
+                                                        : "idle"
+                                            }
+                                            fallbackLabel="AI"
+                                          />
+                                        )}
+                                        title={matter.task.title}
+                                        titleAttr={matter.task.title}
+                                        subtitle={`牵头负责人：${owner?.name ?? "伙伴"}${matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}`}
+                                        trailing={(
+                                          <StreamCardPill tone={phaseMeta.tone}>
+                                            <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                                            <span>{phaseMeta.label}</span>
+                                          </StreamCardPill>
+                                        )}
+                                      />
+                                      {matter.bossSummary && (
+                                        <StreamCardBody>
+                                          <p>{matter.bossSummary}</p>
+                                        </StreamCardBody>
+                                      )}
                                       <div className="pp-matter-progress-line">
                                         <div className="pp-progress-bar">
                                           <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
                                         </div>
                                         <span className="pp-mono">{matter.progressDone}/{matter.progressTotal}</span>
-                                        <span className="pp-inline-matter-link">查看进度 →</span>
+                                        <span className="kl-sc-nav-hint">查看进度 →</span>
                                       </div>
-                                    </button>
+                                    </StreamCard>
                                   );
                                 })}
 
