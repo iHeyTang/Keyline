@@ -15708,14 +15708,43 @@ button.pp-list-row[aria-selected="true"],
 .pp-project-name-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.pp-project-color-trigger {
+  appearance: none;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--pp-surface-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.pp-project-color-trigger:hover,
+.pp-project-color-trigger[data-open="true"] {
+  background: var(--pp-nav-hover-bg);
+  box-shadow: inset 0 0 0 1px var(--pp-hairline-strong);
 }
 
 .pp-project-color-preview {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 999px;
+}
+
+.pp-project-swatches-popover {
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+  align-self: flex-start;
 }
 
 .pp-project-dir-row {
@@ -17939,16 +17968,9 @@ button.pp-list-row[aria-selected="true"],
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 11px 12px;
+  padding: 10px 12px;
   border-radius: 10px;
   background: var(--pp-surface-subtle);
-  box-shadow: inset 0 0 0 1px var(--pp-hairline);
-  transition: box-shadow 120ms ease, background-color 120ms ease;
-}
-
-.pp-project-bootstrap-card[data-enabled="true"] {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 6%, var(--pp-surface-subtle));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #2563eb) 22%, var(--pp-hairline));
 }
 
 .pp-project-bootstrap-copy {
@@ -17956,34 +17978,18 @@ button.pp-list-row[aria-selected="true"],
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-}
-
-.pp-project-bootstrap-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  gap: 2px;
 }
 
 .pp-project-bootstrap-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: var(--keyline-font-weight-medium);
   color: var(--keyline-text-primary);
 }
 
-.pp-project-bootstrap-pill {
-  font-size: 10px;
-  line-height: 1;
-  padding: 2.5px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent);
-  color: var(--keyline-accent, #2563eb);
-  font-weight: var(--keyline-font-weight-semibold);
-}
-
 .pp-project-bootstrap-sub {
   font-size: 11.5px;
-  line-height: 1.42;
+  line-height: 1.4;
   color: var(--keyline-text-secondary);
 }
 
