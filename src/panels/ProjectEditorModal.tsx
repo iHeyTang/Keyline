@@ -39,7 +39,10 @@ export function ProjectEditorModal({
   const [pickingDir, setPickingDir] = useState<null | "cwd" | "wiki">(null);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [colorPopoverPos, setColorPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const colorTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const colorPopoverRef = useRef<HTMLDivElement | null>(null);
   const autoFilledNameRef = useRef<string | null>(null);
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
@@ -70,11 +73,57 @@ export function ProjectEditorModal({
       setShowMore(false);
     }
     setColorPickerOpen(false);
+    setColorPopoverPos(null);
     autoFilledNameRef.current = null;
     setConfirmDelete(false);
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
   }, [open, project, activeAgents.length]);
+
+  useEffect(() => {
+    if (!colorPickerOpen) return;
+    const syncPosition = () => {
+      const rect = colorTriggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const popoverWidth = colorPopoverRef.current?.offsetWidth || 184;
+      const popoverHeight = colorPopoverRef.current?.offsetHeight || 38;
+      const maxLeft = Math.max(12, window.innerWidth - popoverWidth - 12);
+      const fitsBelow = rect.bottom + 6 + popoverHeight <= window.innerHeight - 12;
+      const top = fitsBelow
+        ? Math.round(rect.bottom + 6)
+        : Math.max(12, Math.round(rect.top - popoverHeight - 6));
+      setColorPopoverPos({
+        top,
+        left: Math.max(12, Math.min(Math.round(rect.left), maxLeft)),
+      });
+    };
+    syncPosition();
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (colorTriggerRef.current?.contains(target)) return;
+      if (colorPopoverRef.current?.contains(target)) return;
+      setColorPickerOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setColorPickerOpen(false);
+        colorTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("resize", syncPosition);
+    window.addEventListener("scroll", syncPosition, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("resize", syncPosition);
+      window.removeEventListener("scroll", syncPosition, true);
+    };
+  }, [colorPickerOpen]);
 
   if (!open) return null;
 
@@ -261,19 +310,57 @@ export function ProjectEditorModal({
             名称
           </label>
           <div className="pp-project-name-row">
-            <Tooltip content="更换颜色" placement="up" delay="instant" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-project-color-trigger"
-                aria-label="选择项目颜色"
-                aria-expanded={colorPickerOpen}
-                data-open={colorPickerOpen || undefined}
-                onClick={() => setColorPickerOpen((v) => !v)}
-              >
-                <span className="pp-project-color-preview" style={{ background: color }} aria-hidden="true" />
-              </button>
-            )} />
+            <div className="pp-project-color-anchor">
+              <Tooltip
+                content="更换颜色"
+                placement="up"
+                delay="instant"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    ref={colorTriggerRef}
+                    type="button"
+                    className="pp-project-color-trigger"
+                    aria-label="选择项目颜色"
+                    aria-haspopup="menu"
+                    aria-expanded={colorPickerOpen}
+                    data-open={colorPickerOpen || undefined}
+                    onClick={() => setColorPickerOpen((v) => !v)}
+                  >
+                    <span className="pp-project-color-preview" style={{ background: color }} aria-hidden="true" />
+                  </button>
+                )}
+              />
+              {colorPickerOpen && colorPopoverPos && (
+                <div
+                  ref={colorPopoverRef}
+                  className="pp-onboard-swatches pp-project-swatches-popover"
+                  role="radiogroup"
+                  aria-label="项目色标"
+                  style={{ top: colorPopoverPos.top, left: colorPopoverPos.left }}
+                >
+                  {ORG_COLORS.map((swatch) => (
+                    <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        role="radio"
+                        aria-checked={color === swatch.hex}
+                        aria-label={swatch.label}
+                        className="pp-swatch-dot"
+                        data-selected={color === swatch.hex || undefined}
+                        onClick={() => {
+                          setColor(swatch.hex);
+                          setColorPickerOpen(false);
+                        }}
+                      >
+                        <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
+                      </button>
+                    )} />
+                  ))}
+                </div>
+              )}
+            </div>
             <input
               id="pp-project-name"
               ref={nameRef}
@@ -288,29 +375,6 @@ export function ProjectEditorModal({
               }}
             />
           </div>
-          {colorPickerOpen && (
-            <div className="pp-onboard-swatches pp-project-swatches-popover" role="radiogroup" aria-label="项目色标">
-              {ORG_COLORS.map((swatch) => (
-                <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    role="radio"
-                    aria-checked={color === swatch.hex}
-                    aria-label={swatch.label}
-                    className="pp-swatch-dot"
-                    data-selected={color === swatch.hex || undefined}
-                    onClick={() => {
-                      setColor(swatch.hex);
-                      setColorPickerOpen(false);
-                    }}
-                  >
-                    <span className="pp-swatch-dot-fill" style={{ background: swatch.hex }} />
-                  </button>
-                )} />
-              ))}
-            </div>
-          )}
         </div>
 
         {isEditing && renderDefaultAgentField()}
