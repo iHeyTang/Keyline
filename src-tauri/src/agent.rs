@@ -1197,6 +1197,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_tab_navigate",
     "browser_tab_close",
     "browser_tabs_close_scope",
+    "browser_tabs_close_all",
     "browser_takeover_begin",
     "browser_takeover_resume",
 ];

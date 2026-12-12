@@ -96,19 +96,32 @@ test("applyUnpin releases auto-scroll when jumping to an earlier search hit", ()
   assert.equal(isNearBottom({ scrollTop: 100, scrollHeight: 3000, clientHeight: 600 }), false);
 });
 
-test("task and chat conversation views default detail sidebars to collapsed and wire stream auto-scroll", () => {
+test("task and chat conversation views share unified collapsed-by-default ConversationSidebar and wire stream auto-scroll", () => {
+  const sidebarSource = readFileSync(join(import.meta.dirname, "ConversationSidebar.tsx"), "utf8");
+  assert.match(sidebarSource, /const \[open, setOpenState\] = useState\(false\);/);
+
   const matterSource = readFileSync(join(import.meta.dirname, "MatterXrayView.tsx"), "utf8");
-  assert.match(matterSource, /const \[taskRailOpen, setTaskRailOpen\] = useState<boolean>\(false\);/);
+  assert.match(matterSource, /useConversationSidebar\(/);
   assert.doesNotMatch(matterSource, /keyline\.paperclip\.taskRailOpen/);
-  assert.match(matterSource, /setTaskRailOpen\(false\);/);
+  assert.match(matterSource, /taskSidebar\.setOpen\(false\);/);
+  assert.match(matterSource, /<ConversationSidebar\b/);
+  assert.match(matterSource, /useConversationBrowserExtension\(/);
   assert.match(matterSource, /useConversationStreamScroll\(/);
 
   const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
   assert.match(workspaceSource, /const \[docSidebarOpen, setDocSidebarOpen\] = useState<boolean>\(false\);/);
   assert.doesNotMatch(workspaceSource, /keyline\.paperclip\.docSidebar/);
+  assert.match(workspaceSource, /<ConversationSidebar\b/);
+  assert.match(workspaceSource, /useConversationBrowserExtension\(/);
+  assert.doesNotMatch(workspaceSource, /(?<!\.)section === "browser"/);
+  assert.doesNotMatch(workspaceSource, /<NavIcon kind="browser"/);
   assert.match(workspaceSource, /useConversationStreamScroll\(/);
   assert.match(workspaceSource, /<ScrollToBottomButton\s+onClick=/);
   assert.match(matterSource, /<ScrollToBottomButton\s+onClick=/);
+
+  const viewsSource = readFileSync(join(import.meta.dirname, "PaperclipViews.tsx"), "utf8");
+  assert.match(viewsSource, /activePage === "browser"/);
+  assert.match(viewsSource, /<BrowserSettings\s*\/>/);
 });
 
 test("scroll-to-bottom down arrow button is unified and styled as a circular control", () => {

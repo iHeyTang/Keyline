@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   useCallback, useEffect, useMemo, useRef, useState,
-  type CSSProperties, type PointerEvent as ReactPointerEvent,
+  type CSSProperties,
 } from "react";
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
@@ -31,7 +31,16 @@ import { AgentComposer } from "./AgentComposer";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
-import { WorkspaceSidebar, type SharedArtifactItem } from "./WorkspaceSidebar";
+import {
+  ConversationSidebar,
+  ConversationSidebarDrawer,
+  ConversationSidebarToggle,
+  SidebarRefreshGlyph,
+  useConversationSidebar,
+  type ConversationSidebarExtension,
+} from "./ConversationSidebar";
+import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
+import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
@@ -347,8 +356,10 @@ export function MatterXrayView({
   onSetPartnerDefaultSafetyMode,
   browserSnapshot,
   onBrowserSnapshotChange,
-  onExpandFullBrowser,
+  onOpenBrowserSettings,
   preferredBrowserTabId,
+  browserRevealRequest,
+  onConsumeBrowserReveal,
   browserOccluded = false,
 }: {
   xray?: MatterXray;
@@ -395,8 +406,10 @@ export function MatterXrayView({
   onSetPartnerDefaultSafetyMode?: (agent: AgentProfile, mode: ExecutionSafetyMode) => Promise<void> | void;
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
-  onExpandFullBrowser?: (tabId?: string) => void;
+  onOpenBrowserSettings?: () => void;
   preferredBrowserTabId?: string | null;
+  browserRevealRequest?: { tabId?: string; nonce: number } | null;
+  onConsumeBrowserReveal?: () => void;
   browserOccluded?: boolean;
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
@@ -421,19 +434,13 @@ export function MatterXrayView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
-  const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false);
-  const [taskRailOpen, setTaskRailOpen] = useState<boolean>(false);
-  const [taskWsHeaderSlotEl, setTaskWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
-  const [taskRailWidth, setTaskRailWidth] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem("keyline.paperclip.taskRailWidth"));
-      if (Number.isFinite(saved) && saved >= 280 && saved <= 760) return Math.round(saved);
-    } catch { /* ignore */ }
-    return 300;
+  const taskSidebar = useConversationSidebar({
+    widthStorageKey: "keyline.paperclip.taskRailWidth",
+    defaultWidth: 360,
+    minWidth: 280,
+    maxWidth: 960,
+    defaultExtensionId: "overview",
   });
-  const [draggingRail, setDraggingRail] = useState(false);
-  const railRef = useRef<HTMLElement>(null);
-  const railDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [threadLayoutRef, threadLayoutWidth] = useContainerWidth<HTMLDivElement>();
 
   const taskPaneLayout = useMemo(
@@ -441,76 +448,35 @@ export function MatterXrayView({
       containerWidth: threadLayoutWidth,
       centerMin: 360,
       right: {
-        open: taskRailOpen && !docSidebarOpen && !workspaceFullscreen,
-        desired: taskRailWidth,
+        open: !embedded && taskSidebar.open && !taskSidebar.fullscreen,
+        desired: taskSidebar.width,
         min: 280,
-        max: 760,
+        max: 960,
       },
     }),
-    [threadLayoutWidth, taskRailOpen, docSidebarOpen, workspaceFullscreen, taskRailWidth],
+    [threadLayoutWidth, embedded, taskSidebar.open, taskSidebar.fullscreen, taskSidebar.width],
   );
-
-  const setTaskRailVisible = useCallback((open: boolean) => {
-    setTaskRailOpen(open);
-    if (open) setDocSidebarOpen(false);
-    if (!open) setWorkspaceFullscreen(false);
-  }, []);
-
-  const updateTaskRailWidth = useCallback((nextWidth: number) => {
-    const clamped = Math.round(Math.max(280, Math.min(taskPaneLayout.maxRight, nextWidth)));
-    setTaskRailWidth(clamped);
-    try { localStorage.setItem("keyline.paperclip.taskRailWidth", String(clamped)); } catch { /* ignore */ }
-  }, [taskPaneLayout.maxRight]);
-
-  const handleRailResizeDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const current = railRef.current?.getBoundingClientRect().width ?? taskPaneLayout.rightWidth;
-    railDragRef.current = { startX: e.clientX, startWidth: current };
-    setDraggingRail(true);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  }, [taskPaneLayout.rightWidth]);
-
-  const handleRailResizeMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = railDragRef.current;
-    if (!drag) return;
-    const next = Math.round(Math.max(280, Math.min(taskPaneLayout.maxRight, drag.startWidth + (drag.startX - e.clientX))));
-    updateTaskRailWidth(next);
-  }, [taskPaneLayout.maxRight, updateTaskRailWidth]);
-
-  const finishRailResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!railDragRef.current) return;
-    railDragRef.current = null;
-    setDraggingRail(false);
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-  }, []);
-
-  useEffect(() => () => {
-    if (railDragRef.current) {
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    }
-  }, []);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
 
+  const prevMatterIdRef = useRef<string | undefined>(matterId);
   useEffect(() => {
+    if (prevMatterIdRef.current === matterId) return;
+    prevMatterIdRef.current = matterId;
     setExpandedSubtaskId(null);
     setEmbeddedSubtasksOpen(false);
     setTaskSwitcherOpen(false);
     setDocSidebarOpen(false);
-    setTaskRailOpen(false);
     setActiveDocId(null);
     setMatterDocOpenSeq(0);
     setStoppingTaskId(null);
-    setWorkspaceFullscreen(false);
-  }, [matterId]);
+    taskSidebar.setFullscreen(false);
+    if (!browserRevealRequest && !initialDocumentId) {
+      taskSidebar.setOpen(false);
+      taskSidebar.setActiveExtensionId("overview");
+    }
+  }, [matterId, browserRevealRequest, initialDocumentId, taskSidebar.setFullscreen, taskSidebar.setOpen, taskSidebar.setActiveExtensionId]);
 
   useEffect(() => {
     if (!taskSwitcherOpen) return;
@@ -556,7 +522,7 @@ export function MatterXrayView({
   useEffect(() => {
     if (embedded || !onBack) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || previewArtifact || workspaceFullscreen) return;
+      if (e.key !== "Escape" || previewArtifact || taskSidebar.fullscreen) return;
       if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -565,7 +531,7 @@ export function MatterXrayView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [embedded, onBack, previewArtifact, workspaceFullscreen]);
+  }, [embedded, onBack, previewArtifact, taskSidebar.fullscreen]);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
@@ -629,10 +595,64 @@ export function MatterXrayView({
   useEffect(() => {
     if (!initialDocumentId || !matterId) return;
     setActiveDocId(initialDocumentId);
-    setDocSidebarOpen(true);
-    setMatterDocOpenSeq((n) => n + 1);
+    if (embedded) {
+      setDocSidebarOpen(true);
+    } else {
+      setMatterDocOpenSeq((n) => n + 1);
+      taskSidebar.openExtension("files");
+    }
     onConsumeInitialDocument?.();
-  }, [initialDocumentId, matterId, onConsumeInitialDocument]);
+  }, [embedded, initialDocumentId, matterId, onConsumeInitialDocument, taskSidebar.openExtension]);
+
+  useEffect(() => {
+    if (embedded || !browserRevealRequest || !matterId) return;
+    taskSidebar.openExtension("browser");
+    onConsumeBrowserReveal?.();
+  }, [embedded, browserRevealRequest, matterId, taskSidebar.openExtension, onConsumeBrowserReveal]);
+
+  const matterDocsForSidebar = useMemo(() => xray?.documents ?? [], [xray?.documents]);
+  const taskFilesRefreshToken = matter
+    ? `${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocsForSidebar.length}:${workspaceRefreshSeq}`
+    : "";
+
+  const taskFilesExtension = useConversationFilesExtension({
+    scope: "matter",
+    taskId: matterId,
+    artifacts,
+    sharedArtifacts: matterSharedArtifacts,
+    documents: matterDocsForSidebar,
+    activeDocId,
+    docOpenSeq: matterDocOpenSeq,
+    agentsById,
+    defaultChannelId: matter?.task.channelId,
+    defaultRootTaskId: matterId,
+    refreshToken: taskFilesRefreshToken,
+    open: !embedded && taskSidebar.open,
+    active: !embedded && taskSidebar.activeExtensionId === "files",
+    fullscreen: taskSidebar.fullscreen,
+    showDocs: true,
+    onSelectDoc: setActiveDocId,
+    onDocumentChanged: (saved) => {
+      setActiveDocId(saved.id);
+      if (matterId) onRefresh(matterId);
+    },
+    onRefreshShared: () => {
+      if (matterId) onRefresh(matterId);
+    },
+    onOpenLink,
+  });
+
+  const taskBrowserExt = useConversationBrowserExtension({
+    scope: {
+      kind: "matter",
+      ...(matterId ? { taskId: matterId } : {}),
+    },
+    snapshot: browserSnapshot,
+    onSnapshotChange: onBrowserSnapshotChange,
+    preferredTabId: preferredBrowserTabId,
+    occluded: browserOccluded || Boolean(previewArtifact),
+    onOpenSettings: onOpenBrowserSettings,
+  });
 
   const rootRunSummary = matterId ? runsByTask[matterId] : undefined;
 
@@ -878,9 +898,8 @@ export function MatterXrayView({
     if (embedded) {
       setDocSidebarOpen(true);
     } else {
-      setDocSidebarOpen(false);
       setMatterDocOpenSeq((n) => n + 1);
-      setTaskRailVisible(true);
+      taskSidebar.openExtension("files");
     }
   };
 
@@ -1339,23 +1358,24 @@ export function MatterXrayView({
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
           {matterDocs.length > 0 && (
             <div className="pp-inline-doc-stack" aria-label="任务关联的计划与文档">
-              {matterDocs.map((doc) => (
-                doc.kind === "plan" ? (
+              {matterDocs.map((doc) => {
+                const isDocActive = (embedded ? docSidebarOpen : (taskSidebar.open && taskSidebar.activeExtensionId === "files")) && activeDocId === doc.id;
+                return doc.kind === "plan" ? (
                   <InlinePlanSidebarButton
                     key={doc.id}
                     doc={doc}
-                    active={docSidebarOpen && activeDocId === doc.id}
+                    active={isDocActive}
                     onOpen={openMatterDoc}
                   />
                 ) : (
                   <InlineDocAttachmentCard
                     key={doc.id}
                     doc={doc}
-                    active={docSidebarOpen && activeDocId === doc.id}
+                    active={isDocActive}
                     onOpen={openMatterDoc}
                   />
-                )
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -2367,6 +2387,153 @@ export function MatterXrayView({
     );
   }
 
+  const taskOverviewExtension: ConversationSidebarExtension = {
+    id: "overview",
+    label: "概览",
+    badge: subtasks.length > 0 ? subtasks.length : undefined,
+    renderHeaderActions: ({ usesExternalHeader }) => (
+      <Tooltip content="刷新任务信息" placement="down" renderAnchor={(props) => (
+        <button
+          {...props}
+          type="button"
+          className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+          aria-label="刷新任务信息"
+          onClick={() => {
+            setWorkspaceRefreshSeq((n) => n + 1);
+            onRefresh(matter.task.id);
+          }}
+        >
+          <SidebarRefreshGlyph />
+        </button>
+      )} />
+    ),
+    renderContent: ({ isSplitView }) => (
+      <div className="pp-ws-body pp-task-overview-body" data-split={isSplitView || undefined}>
+        <div className="pp-task-overview-inner">
+          <div className="pp-xray-card">
+            <div className="pp-section-label">
+              <span>任务信息</span>
+              {matter.progressTotal > 1 && (
+                <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
+              )}
+            </div>
+            {matter.progressTotal > 1 && (
+              <div className="pp-progress-bar" style={{ marginBottom: 10 }}>
+                <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
+              </div>
+            )}
+            <div className="pp-kv-row">
+              <span className="pp-kv-key">状态</span>
+              <span className="pp-kv-val">{phaseMeta.label}</span>
+            </div>
+            <div className="pp-kv-row">
+              <span className="pp-kv-key">负责人</span>
+              <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
+            </div>
+            {(projects.length > 0 || matter.task.projectId) && (() => {
+              const currentProj = matter.task.projectId
+                ? projects.find((p) => p.id === matter.task.projectId)
+                : undefined;
+              const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
+              return (
+                <div className="pp-kv-row pp-kv-row-select">
+                  <span className="pp-kv-key">项目</span>
+                  {onChangeProject ? (
+                    <CapsuleSelect
+                      variant="compact"
+                      className="pp-xray-project-select"
+                      aria-label="所属项目"
+                      selectedLabel={currentProj ? currentProj.name : "未分类"}
+                      value={currentProj ? currentProj.id : ""}
+                      onChange={(e) => {
+                        const nextId = e.target.value || null;
+                        void onChangeProject(matter.task.id, nextId);
+                      }}
+                    >
+                      <option value="">未分类</option>
+                      {selectableProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.archived ? `${p.name}（已归档）` : p.name}
+                        </option>
+                      ))}
+                    </CapsuleSelect>
+                  ) : (
+                    <span className="pp-kv-val pp-xray-project-val">
+                      {currentProj ? (
+                        <>
+                          <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
+                          <span>{currentProj.name}</span>
+                        </>
+                      ) : "未分类"}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
+            {collaborators.length > 0 && (
+              <div className="pp-kv-row">
+                <span className="pp-kv-key">协助伙伴</span>
+                <span className="pp-kv-val">
+                  {collaborators.map((ag) => ag.name).join("、")}
+                </span>
+              </div>
+            )}
+            {rootRunSummary && (
+              <div className="pp-kv-row">
+                <span className="pp-kv-key">耗时</span>
+                <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
+              </div>
+            )}
+            {(isActiveMatter || canRetryMatter || onDeleteTask) && (
+              <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
+                {isActiveMatter && (
+                  <Button
+                    variant="glass"
+                    data-destructive=""
+                    disabled={isStoppingRoot}
+                    onClick={() => { void handleStopTask(matter.task.id); }}
+                  >
+                    {isStoppingRoot ? "停止中…" : "停止任务"}
+                  </Button>
+                )}
+                {canRetryMatter && (
+                  <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
+                    重启任务
+                  </button>
+                )}
+                {onDeleteTask && (
+                  <Button
+                    variant="glass"
+                    data-destructive=""
+                    onClick={() => onDeleteTask(matter)}
+                  >
+                    删除任务
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {subtasks.length > 0 && (
+            <div className="pp-xray-card">
+              <div className="pp-section-label">
+                <span>子任务</span>
+                <span className="pp-mono">{subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
+              </div>
+              {renderSubtaskAccordionList()}
+            </div>
+          )}
+        </div>
+      </div>
+    ),
+  };
+
+  const taskSidebarExtensions: ConversationSidebarExtension[] = [
+    taskOverviewExtension,
+    taskFilesExtension,
+    taskBrowserExt.extension,
+  ];
+
   return (
     <div className="pp-view-shell">
       <DeskHeader
@@ -2417,287 +2584,59 @@ export function MatterXrayView({
           </>
         )}
         sidePane={{
-          open: workspaceFullscreen || (taskRailOpen && !docSidebarOpen),
+          open: taskSidebar.open,
           width: taskPaneLayout.rightWidth,
-          fullscreen: workspaceFullscreen,
-          resizing: draggingRail,
-          onSlotChange: setTaskWsHeaderSlotEl,
+          fullscreen: taskSidebar.fullscreen,
+          resizing: taskSidebar.resizing,
+          onSlotChange: taskSidebar.setHeaderSlotEl,
         }}
         pinnedActions={(
-          <Tooltip content={(taskRailOpen && !docSidebarOpen) || workspaceFullscreen ? "收起侧栏" : "展开侧栏"} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className="pp-topbar-icon-btn"
-              data-active={((taskRailOpen && !docSidebarOpen) || workspaceFullscreen) || undefined}
-              aria-pressed={(taskRailOpen && !docSidebarOpen) || workspaceFullscreen}
-              aria-label={(taskRailOpen && !docSidebarOpen) || workspaceFullscreen ? "收起右侧栏" : "展开右侧栏"}
-              onClick={() => {
-                if (workspaceFullscreen) {
-                  setWorkspaceFullscreen(false);
-                  setTaskRailVisible(false);
-                } else if (docSidebarOpen) {
-                  setTaskRailVisible(true);
-                } else {
-                  setTaskRailVisible(!taskRailOpen);
-                }
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                {((taskRailOpen && !docSidebarOpen) || workspaceFullscreen) && (
-                  <path d="M10.25 3.4h1.3c1.05 0 1.55.45 1.55 1.55v6.1c0 1.1-.5 1.55-1.55 1.55h-1.3V3.4Z" fill="currentColor" fillOpacity="0.16" stroke="none" />
-                )}
-                <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-                <path d="M10.25 2.75v10.5" />
-              </svg>
-            </button>
-          )} />
+          <ConversationSidebarToggle
+            open={taskSidebar.open}
+            attentionDot={taskBrowserExt.hasAwaitingTakeover}
+            ariaLabelOpen="展开右侧栏"
+            ariaLabelClose="收起右侧栏"
+            onToggle={() => taskSidebar.setOpen(!taskSidebar.open)}
+          />
         )}
       />
 
-      <div className="pp-xray-split-wrap" data-doc-open={docSidebarOpen || undefined}>
+      <div className="pp-xray-split-wrap">
         <section className="pp-xray-shell" aria-label={`任务详情：${matter.task.title}`}>
           <div
             ref={threadLayoutRef}
             className="pp-xray-thread-layout"
-            data-rail-open={(taskRailOpen && !docSidebarOpen) || undefined}
-            style={{ "--pp-task-rail-width": `${taskPaneLayout.rightWidth}px` } as CSSProperties}
+            data-rail-open={taskSidebar.open || undefined}
+            style={{ "--pp-ws-sidebar-width": `${taskPaneLayout.rightWidth}px` } as CSSProperties}
           >
             {/* Main Column: Unified Conversational Task Thread + Composer */}
             {threadColumnNode}
 
-            {/* Right Properties Rail: Task Info, Optional Subtasks List, Workspace & Deliverables */}
-            <div
-              className="pp-task-rail-drawer"
-              data-open={(taskRailOpen && !docSidebarOpen) || undefined}
-              data-resizing={draggingRail || undefined}
-              aria-hidden={!(taskRailOpen && !docSidebarOpen) || undefined}
+            {/* Unified Right Conversation Sidebar (Extensions: 概览 / 文件 / 浏览器) */}
+            <ConversationSidebarDrawer
+              open={taskSidebar.open}
+              fullscreen={taskSidebar.fullscreen}
+              resizing={taskSidebar.resizing}
             >
-            <aside ref={railRef} className="pp-task-props-rail" aria-label="任务信息与工作区">
-              <div
-                className="pp-ws-resize-handle"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="拖拽调节右侧栏宽度"
-                title="拖拽调节宽度，双击恢复默认"
-                data-dragging={draggingRail || undefined}
-                onPointerDown={handleRailResizeDown}
-                onPointerMove={handleRailResizeMove}
-                onPointerUp={finishRailResize}
-                onPointerCancel={finishRailResize}
-                onDoubleClick={() => updateTaskRailWidth(300)}
-              />
-              <div className="pp-xray-card">
-                <div className="pp-section-label">
-                  <span>任务信息</span>
-                  {matter.progressTotal > 1 && (
-                    <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
-                  )}
-                </div>
-                {matter.progressTotal > 1 && (
-                  <div className="pp-progress-bar" style={{ marginBottom: 10 }}>
-                    <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
-                  </div>
-                )}
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">状态</span>
-                  <span className="pp-kv-val">{phaseMeta.label}</span>
-                </div>
-                <div className="pp-kv-row">
-                  <span className="pp-kv-key">负责人</span>
-                  <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
-                </div>
-                {(projects.length > 0 || matter.task.projectId) && (() => {
-                  const currentProj = matter.task.projectId
-                    ? projects.find((p) => p.id === matter.task.projectId)
-                    : undefined;
-                  const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
-                  return (
-                    <div className="pp-kv-row pp-kv-row-select">
-                      <span className="pp-kv-key">项目</span>
-                      {onChangeProject ? (
-                        <CapsuleSelect
-                          variant="compact"
-                          className="pp-xray-project-select"
-                          aria-label="所属项目"
-                          selectedLabel={currentProj ? currentProj.name : "未分类"}
-                          value={currentProj ? currentProj.id : ""}
-                          onChange={(e) => {
-                            const nextId = e.target.value || null;
-                            void onChangeProject(matter.task.id, nextId);
-                          }}
-                        >
-                          <option value="">未分类</option>
-                          {selectableProjects.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.archived ? `${p.name}（已归档）` : p.name}
-                            </option>
-                          ))}
-                        </CapsuleSelect>
-                      ) : (
-                        <span className="pp-kv-val pp-xray-project-val">
-                          {currentProj ? (
-                            <>
-                              <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
-                              <span>{currentProj.name}</span>
-                            </>
-                          ) : "未分类"}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })()}
-                {collaborators.length > 0 && (
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">协助伙伴</span>
-                    <span className="pp-kv-val">
-                      {collaborators.map((ag) => ag.name).join("、")}
-                    </span>
-                  </div>
-                )}
-                {rootRunSummary && (
-                  <div className="pp-kv-row">
-                    <span className="pp-kv-key">耗时</span>
-                    <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
-                  </div>
-                )}
-                {(isActiveMatter || canRetryMatter || onDeleteTask) && (
-                  <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
-                    {isActiveMatter && (
-                      <Button
-                        variant="glass"
-                        data-destructive=""
-                        disabled={isStoppingRoot}
-                        onClick={() => { void handleStopTask(matter.task.id); }}
-                      >
-                        {isStoppingRoot ? "停止中…" : "停止任务"}
-                      </Button>
-                    )}
-                    {canRetryMatter && (
-                      <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
-                        重启任务
-                      </button>
-                    )}
-                    {onDeleteTask && (
-                      <Button
-                        variant="glass"
-                        data-destructive=""
-                        onClick={() => onDeleteTask(matter)}
-                      >
-                        删除任务
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {subtasks.length > 0 && (
-                <div className="pp-xray-card">
-                  <div className="pp-section-label">
-                    <span>子任务</span>
-                    <span className="pp-mono">{subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
-                  </div>
-                  {renderSubtaskAccordionList()}
-                </div>
-              )}
-
-              {!workspaceFullscreen && (
-                <div className="pp-xray-card pp-xray-workspace-card">
-                  <WorkspaceSidebar
-                    open={taskRailOpen}
-                    embedded
-                    showDocsTab
-                    showBrowserTab={!embedded}
-                    browserSnapshot={browserSnapshot}
-                    onBrowserSnapshotChange={onBrowserSnapshotChange}
-                    onExpandFullBrowser={onExpandFullBrowser}
-                    preferredBrowserTabId={preferredBrowserTabId}
-                    browserOccluded={browserOccluded}
-                    scope="matter"
-                    taskId={matter.task.id}
-                    contextLabel="任务文件"
-                    artifacts={artifacts}
-                    sharedArtifacts={matterSharedArtifacts}
-                    documents={matterDocs}
-                    activeDocId={activeDocId}
-                    docOpenSeq={matterDocOpenSeq}
-                    agentsById={agentsById}
-                    defaultChannelId={matter.task.channelId}
-                    defaultRootTaskId={matter.task.id}
-                    refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocs.length}:${workspaceRefreshSeq}`}
-                    fullscreen={false}
-                    onToggleFullscreen={() => setWorkspaceFullscreen(true)}
-                    onSelectDoc={(docId) => {
-                      setActiveDocId(docId);
-                    }}
-                    onRefreshShared={() => onRefresh(matter.task.id)}
-                    onDocumentChanged={(saved) => {
-                      setActiveDocId(saved.id);
-                      onRefresh(matter.task.id);
-                    }}
-                    onPreviewArtifact={(art) => setPreviewArtifact(art)}
-                    onOpenLink={onOpenLink}
-                  />
-                </div>
-              )}
-            </aside>
-            </div>
-
-            {workspaceFullscreen && (
-              <WorkspaceSidebar
-                showDocsTab
-                showBrowserTab={!embedded}
-                browserSnapshot={browserSnapshot}
-                onBrowserSnapshotChange={onBrowserSnapshotChange}
-                onExpandFullBrowser={onExpandFullBrowser}
-                preferredBrowserTabId={preferredBrowserTabId}
-                browserOccluded={browserOccluded}
-                scope="matter"
-                taskId={matter.task.id}
+              <ConversationSidebar
+                open={taskSidebar.open}
                 contextLabel={matter.task.title}
-                artifacts={artifacts}
-                sharedArtifacts={matterSharedArtifacts}
-                documents={matterDocs}
-                activeDocId={activeDocId}
-                docOpenSeq={matterDocOpenSeq}
-                agentsById={agentsById}
-                defaultChannelId={matter.task.channelId}
-                defaultRootTaskId={matter.task.id}
-                refreshToken={`${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocs.length}:${workspaceRefreshSeq}`}
-                headerSlot={taskWsHeaderSlotEl}
-                fullscreen
-                onToggleFullscreen={() => setWorkspaceFullscreen(false)}
-                onSelectDoc={(docId) => {
-                  setActiveDocId(docId);
-                }}
-                onRefreshShared={() => onRefresh(matter.task.id)}
-                onDocumentChanged={(saved) => {
-                  setActiveDocId(saved.id);
-                  onRefresh(matter.task.id);
-                }}
-                onPreviewArtifact={(art) => setPreviewArtifact(art)}
-                onOpenLink={onOpenLink}
+                extensions={taskSidebarExtensions}
+                activeExtensionId={taskSidebar.activeExtensionId}
+                onActiveExtensionChange={taskSidebar.setActiveExtensionId}
+                headerSlot={taskSidebar.headerSlotEl}
+                width={taskPaneLayout.rightWidth}
+                minWidth={280}
+                maxWidth={taskPaneLayout.maxRight}
+                onWidthChange={(next) => taskSidebar.persistWidth(next, taskPaneLayout.maxRight)}
+                onResizingChange={taskSidebar.setResizing}
+                onResetWidth={() => taskSidebar.resetWidth(taskPaneLayout.maxRight)}
+                fullscreen={taskSidebar.fullscreen}
+                onToggleFullscreen={taskSidebar.toggleFullscreen}
               />
-            )}
+            </ConversationSidebarDrawer>
           </div>
         </section>
-
-        {docSidebarOpen && (
-          <DocumentSidebar
-            documents={matterDocs}
-            activeDocId={activeDocId}
-            agentsById={agentsById}
-            defaultChannelId={matter.task.channelId}
-            defaultRootTaskId={matter.task.id}
-            onSelectDoc={setActiveDocId}
-            onClose={() => setDocSidebarOpen(false)}
-            onDocumentChanged={(saved) => {
-              setActiveDocId(saved.id);
-              onRefresh(matter.task.id);
-            }}
-            onOpenLink={onOpenLink}
-          />
-        )}
       </div>
 
       {previewModalNode}

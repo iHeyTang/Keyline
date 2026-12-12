@@ -287,13 +287,20 @@ export function CommandPaletteModal({
         id: "cmd:embedded-browser",
         group: "快捷操作",
         title: "打开内置浏览器",
-        subtitle: "多页签实时浏览，按任务与伙伴自动隔离页签",
-        shortcut: "⌘5",
+        subtitle: "在对话流侧边栏中浏览网页，按任务与伙伴自动隔离页签",
         keywords: ["browser", "web", "tab", "浏览器", "内置浏览器", "网页", "页签", "接管"],
         onSelect: () => {
           if (onOpenBrowser) onOpenBrowser();
           else window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", { detail: {} }));
         },
+      },
+      {
+        id: "cmd:browser-settings",
+        group: "快捷操作",
+        title: "浏览器设置",
+        subtitle: "统一配置默认搜索引擎、书签栏、常用网站、Chrome 导入与会话数据",
+        keywords: ["browser", "chrome", "bookmark", "history", "search", "浏览器设置", "书签", "导入"],
+        onSelect: () => onNavigate("settings", "browser"),
       },
       {
         id: "cmd:pet",

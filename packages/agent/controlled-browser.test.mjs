@@ -553,3 +553,52 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
     /无权操作/,
   );
 });
+
+test("ControlledBrowserManager preserves conversation scope on human-opened tabs and supports closeAll", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({
+    hostCall: async () => ({ ok: true }),
+    driver,
+    resolveOwnerLabels: ({ rootTaskId, agentId }) => ({
+      ...(rootTaskId === "matter_1" ? { taskTitle: "竞品分析" } : {}),
+      ...(agentId === "ag_1" ? { agentName: "小研" } : {}),
+    }),
+    requestTakeoverApproval: async () => ({ status: "approved", chosenOptionId: "resume" }),
+  });
+
+  const taskUserTab = await manager.open({
+    url: "https://example.com/task",
+    newTab: true,
+    context: { actor: "human", rootTaskId: "matter_1", taskId: "matter_1" },
+  });
+  const partnerUserTab = await manager.open({
+    url: "https://example.com/chat",
+    newTab: true,
+    context: { actor: "human", channelId: "ch_1", agentId: "ag_1" },
+  });
+  const plainUserTab = await manager.open({
+    url: "https://example.com/plain",
+    newTab: true,
+    context: { actor: "human" },
+  });
+
+  const snap = manager.getSnapshot();
+  const tTask = snap.tabs.find((t) => t.tabId === taskUserTab.tabId);
+  const tChat = snap.tabs.find((t) => t.tabId === partnerUserTab.tabId);
+  const tPlain = snap.tabs.find((t) => t.tabId === plainUserTab.tabId);
+
+  assert.equal(tTask.owner.kind, "user");
+  assert.equal(tTask.owner.rootTaskId, "matter_1");
+  assert.equal(tTask.owner.scopeKey, "matter_1");
+  assert.equal(tTask.owner.taskTitle, "竞品分析");
+
+  assert.equal(tChat.owner.kind, "user");
+  assert.equal(tChat.owner.channelId, "ch_1");
+  assert.equal(tChat.owner.agentId, "ag_1");
+  assert.equal(tChat.owner.agentName, "小研");
+
+  assert.deepEqual(tPlain.owner, { kind: "user" });
+
+  await manager.closeAll();
+  assert.equal(manager.getSnapshot().tabs.length, 0);
+});

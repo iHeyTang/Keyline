@@ -1,4 +1,60 @@
+import type { BrowserTabSnapshot } from "../../packages/agent/protocol.ts";
+
 export type QuickSitePreset = "github" | "feishu" | "google" | "bing" | "notion";
+
+export type BrowserSearchEngine = "bing" | "google" | "baidu" | "duckduckgo";
+
+export interface BrowserSearchEngineOption {
+  id: BrowserSearchEngine;
+  label: string;
+  description: string;
+  buildUrl: (query: string) => string;
+}
+
+export const BROWSER_SEARCH_ENGINES: readonly BrowserSearchEngineOption[] = [
+  {
+    id: "bing",
+    label: "Bing",
+    description: "微软必应搜索，国内与海外网络均可直连",
+    buildUrl: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    id: "google",
+    label: "Google",
+    description: "Google 网页搜索",
+    buildUrl: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    id: "baidu",
+    label: "百度",
+    description: "中文关键词与国内站点检索",
+    buildUrl: (q) => `https://www.baidu.com/s?wd=${encodeURIComponent(q)}`,
+  },
+  {
+    id: "duckduckgo",
+    label: "DuckDuckGo",
+    description: "隐私优先搜索引擎",
+    buildUrl: (q) => `https://duckduckgo.com/?q=${encodeURIComponent(q)}`,
+  },
+];
+
+export function normalizeBrowserSearchEngine(raw?: unknown): BrowserSearchEngine {
+  if (raw === "google" || raw === "baidu" || raw === "duckduckgo" || raw === "bing") {
+    return raw;
+  }
+  return "bing";
+}
+
+export interface BrowserConversationScope {
+  kind: "matter" | "agent";
+  taskId?: string;
+  channelId?: string;
+  agentId?: string;
+}
+
+export type BrowserConversationTarget =
+  | { kind: "matter"; taskId: string }
+  | { kind: "agent"; channelId?: string; agentId?: string };
 
 export interface QuickSiteItem {
   id: string;
@@ -30,6 +86,8 @@ export interface BrowserHistoryEntry {
 export interface BrowserLibraryPrefs {
   showBookmarksBar: boolean;
   bookmarksBarTouched?: boolean;
+  searchEngine?: BrowserSearchEngine;
+  isolateTabsByConversation?: boolean;
 }
 
 export interface BrowserLibraryState {
@@ -176,10 +234,93 @@ export const DEFAULT_QUICK_SITES: QuickSiteItem[] = [
 ];
 
 const LOCAL_HOST_PORT_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
+const IPV4_HOST_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/;
+const DOMAIN_HOST_RE = /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:\/|$)/;
 
 export function isBlankBrowserUrl(url?: string): boolean {
   const trimmed = (url ?? "").trim();
   return !trimmed || trimmed === "about:blank";
+}
+
+export function resolveBrowserAddressInput(
+  rawInput: string,
+  searchEngine: BrowserSearchEngine = "bing",
+): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed === "about:blank") return "about:blank";
+  if (LOCAL_HOST_PORT_RE.test(trimmed)) {
+    return normalizeBrowserUrl(trimmed) ?? `http://${trimmed}`;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    return trimmed;
+  }
+  if (!/\s/.test(trimmed) && (IPV4_HOST_RE.test(trimmed) || DOMAIN_HOST_RE.test(trimmed))) {
+    return normalizeBrowserUrl(trimmed) ?? `https://${trimmed}`;
+  }
+  const engine = BROWSER_SEARCH_ENGINES.find((item) => item.id === searchEngine) ?? BROWSER_SEARCH_ENGINES[0]!;
+  return engine.buildUrl(trimmed);
+}
+
+export function browserTabMatchesScope(
+  tab: Pick<BrowserTabSnapshot, "owner">,
+  scope?: BrowserConversationScope,
+): boolean {
+  if (!scope) return true;
+  if (scope.kind === "matter") {
+    const targetTaskId = scope.taskId?.trim();
+    if (!targetTaskId) return false;
+    return (
+      tab.owner.rootTaskId === targetTaskId
+      || tab.owner.taskId === targetTaskId
+      || tab.owner.scopeKey === targetTaskId
+    );
+  }
+  // Partner conversation: exclude tabs owned by a specific background task/matter.
+  if (tab.owner.rootTaskId || tab.owner.taskId) {
+    return false;
+  }
+  const targetChannelId = scope.channelId?.trim();
+  const targetAgentId = scope.agentId?.trim();
+  if (targetChannelId && (tab.owner.channelId === targetChannelId || tab.owner.scopeKey === targetChannelId)) {
+    return true;
+  }
+  if (targetAgentId && !tab.owner.channelId && tab.owner.agentId === targetAgentId) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveBrowserTabConversationTarget(
+  opts: {
+    tabId?: string;
+    taskId?: string;
+    rootTaskId?: string;
+    channelId?: string;
+    agentId?: string;
+  },
+  tabs: readonly Pick<BrowserTabSnapshot, "tabId" | "owner">[],
+): BrowserConversationTarget | null {
+  const matchedTab = opts.tabId ? tabs.find((t) => t.tabId === opts.tabId) : undefined;
+  const resolvedTaskId = (
+    opts.rootTaskId
+    || opts.taskId
+    || matchedTab?.owner.rootTaskId
+    || matchedTab?.owner.taskId
+    || ""
+  ).trim();
+  if (resolvedTaskId) {
+    return { kind: "matter", taskId: resolvedTaskId };
+  }
+  const resolvedChannelId = (opts.channelId || matchedTab?.owner.channelId || "").trim() || undefined;
+  const resolvedAgentId = (opts.agentId || matchedTab?.owner.agentId || "").trim() || undefined;
+  if (resolvedChannelId || resolvedAgentId) {
+    return {
+      kind: "agent",
+      ...(resolvedChannelId ? { channelId: resolvedChannelId } : {}),
+      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+    };
+  }
+  return null;
 }
 
 export function normalizeBrowserUrl(raw: string): string | null {
@@ -378,19 +519,26 @@ function loadHistoryFromStorage(): BrowserHistoryEntry[] {
 }
 
 function loadPrefsFromStorage(): BrowserLibraryPrefs {
+  const defaults: BrowserLibraryPrefs = {
+    showBookmarksBar: false,
+    searchEngine: "bing",
+    isolateTabsByConversation: true,
+  };
   const storage = getStorage();
-  if (!storage) return { showBookmarksBar: false };
+  if (!storage) return defaults;
   try {
     const raw = storage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return { showBookmarksBar: false };
+    if (!raw) return defaults;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return { showBookmarksBar: false };
+    if (!parsed || typeof parsed !== "object") return defaults;
     return {
       showBookmarksBar: Boolean(parsed.showBookmarksBar),
       ...(parsed.bookmarksBarTouched ? { bookmarksBarTouched: true } : {}),
+      searchEngine: normalizeBrowserSearchEngine(parsed.searchEngine),
+      isolateTabsByConversation: parsed.isolateTabsByConversation !== false,
     };
   } catch {
-    return { showBookmarksBar: false };
+    return defaults;
   }
 }
 
@@ -580,6 +728,36 @@ export function setShowBookmarksBar(visible: boolean) {
       showBookmarksBar: visible,
       bookmarksBarTouched: true,
     },
+  });
+}
+
+export function setBrowserSearchEngine(searchEngine: BrowserSearchEngine) {
+  const cur = ensureCachedState();
+  persistState({
+    ...cur,
+    prefs: {
+      ...cur.prefs,
+      searchEngine: normalizeBrowserSearchEngine(searchEngine),
+    },
+  });
+}
+
+export function setIsolateTabsByConversation(isolateTabsByConversation: boolean) {
+  const cur = ensureCachedState();
+  persistState({
+    ...cur,
+    prefs: {
+      ...cur.prefs,
+      isolateTabsByConversation,
+    },
+  });
+}
+
+export function clearAllBookmarks() {
+  const cur = ensureCachedState();
+  persistState({
+    ...cur,
+    bookmarks: [],
   });
 }
 

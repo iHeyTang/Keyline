@@ -49,7 +49,13 @@ export function ApprovalDetailBlock({
 
   const handleOpenEmbeddedBrowser = () => {
     window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
-      detail: { tabId: meta.browserTabId },
+      detail: {
+        tabId: meta.browserTabId,
+        rootTaskId: approval.rootTaskId,
+        taskId: approval.taskId,
+        channelId: approval.channelId,
+        agentId: approval.agentId,
+      },
     }));
   };
 
@@ -423,7 +429,13 @@ export function ComposerApprovalDock({
                   onClick={() => {
                     const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
                     window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
-                      detail: { tabId },
+                      detail: {
+                        tabId,
+                        rootTaskId: current.rootTaskId,
+                        taskId: current.taskId,
+                        channelId: current.channelId,
+                        agentId: current.agentId,
+                      },
                     }));
                   }}
                 >
