@@ -5599,9 +5599,14 @@ export class AgentEngine {
       quick_peek: "你是 Keyline 闪派快答助手。用户正在其他工作中快速提问，请直接给出准确、简洁、立即可用的回答（必要时附带精简代码或步骤），避免寒暄与长篇铺垫。",
     };
 
+    const storedAction = this.store.workspace.findQuickActionByActionId(actionId);
+    const storedTemplate = storedAction?.kind === "agent_prompt" && storedAction.promptTemplate?.trim()
+      ? storedAction.promptTemplate.replace(/\{\{\s*input\s*\}\}/gi, "").trim()
+      : "";
+    const bareActionId = actionId.replace(/^qa:/, "");
     const taskSystemPrompt = customPrompt
       ? `你是 Keyline 随境快办助手。严格按指令直接给出清晰可用的结果，避免多余寒暄。指令：${customPrompt}`
-      : (promptMap[actionId] ?? promptMap.summarize!);
+      : (storedTemplate || promptMap[actionId] || promptMap[bareActionId] || promptMap.summarize!);
     const agentPersona = this.resolveAgentSystemPrompt(agent).trim();
     const systemPrompt = agentPersona
       ? `${taskSystemPrompt}\n\n（当前由伙伴「${agent.name}」承接处理；请优先严格遵守上述快捷任务的输出要求，同时保持以下角色专长：）\n${agentPersona.slice(0, 1_400)}`

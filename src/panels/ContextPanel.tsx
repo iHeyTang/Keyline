@@ -81,7 +81,7 @@ function renderPlaybookPrompt(template: string, selectedText: string): string {
   if (vars.length === 1 && clean) {
     return template.replace(/\{\{[^{}]+\}\}/g, clean);
   }
-  return template.trim();
+  return template.replace(/\{\{\s*input\s*\}\}/gi, "").trim();
 }
 
 export function ContextPanel() {
@@ -89,6 +89,7 @@ export function ContextPanel() {
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
+  const [playbooksLoaded, setPlaybooksLoaded] = useState(false);
   const [microTools, setMicroTools] = useState<ToolRegistryRecord[]>([]);
   const [instantCopied, setInstantCopied] = useState(false);
   const [activeOrgLabel, setActiveOrgLabel] = useState<string>("");
@@ -245,7 +246,10 @@ export function ContextPanel() {
         if (!isCurrent()) return;
         if (Array.isArray(agentList)) setAgents(agentList);
         if (Array.isArray(channelList)) setChannels(channelList);
-        if (Array.isArray(quickActionList)) setPlaybooks(quickActionList);
+        if (Array.isArray(quickActionList)) {
+          setPlaybooks(quickActionList);
+          setPlaybooksLoaded(true);
+        }
         if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled));
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
@@ -293,9 +297,10 @@ export function ContextPanel() {
           hasImage: Boolean(snapshot.selectedImage),
           hasFiles: Boolean(snapshot.selectedFiles?.length),
           playbooks,
+          strictBuiltins: playbooksLoaded,
         })
       : []),
-    [detected.resources, snapshot, playbooks],
+    [detected.resources, snapshot, playbooks, playbooksLoaded],
   );
   const quickAiActions = useMemo(
     () => inlineActions.filter((a) => a.kind === "inline_ai"),
@@ -702,7 +707,7 @@ export function ContextPanel() {
     });
 
     try {
-      const playbookAgentId = action.kind === "playbook_ai" ? action.playbook?.agentId : undefined;
+      const playbookAgentId = action.playbook?.agentId || undefined;
       const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {

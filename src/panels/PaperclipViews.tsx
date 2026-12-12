@@ -2040,6 +2040,7 @@ export function SettingsView({
   onChangePage,
   backLabel,
   onBack,
+  onOpenShortcuts,
   pendingRuntimeLoginRequest,
   onConsumePendingRuntimeLogin,
 }: {
@@ -2047,6 +2048,7 @@ export function SettingsView({
   onChangePage: (next: SettingsPageId) => void;
   backLabel?: string;
   onBack?: () => void;
+  onOpenShortcuts?: () => void;
   pendingRuntimeLoginRequest?: { preset: RuntimePreset; nonce: number } | null;
   onConsumePendingRuntimeLogin?: () => void;
 }) {
@@ -2116,7 +2118,10 @@ export function SettingsView({
               )}
               {activePage === "shortcuts" && <ShortcutPreferences />}
               {activePage === "context" && (
-                <ContextPreferences onOpenPermissions={() => onChangePage("permissions")} />
+                <ContextPreferences
+                  onOpenPermissions={() => onChangePage("permissions")}
+                  onOpenShortcuts={onOpenShortcuts}
+                />
               )}
               {activePage === "notifications" && (
                 <NotificationsPreferences onOpenPermissions={() => onChangePage("permissions")} />

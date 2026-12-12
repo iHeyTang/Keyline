@@ -1217,7 +1217,7 @@ export interface ApprovalDecisionResult {
 
 export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";
 export type QuickActionTransform = "strip_formatting" | "json_format" | "json_minify" | "url_decode" | "url_encode";
-export type QuickActionAcceptsInput = "any" | "text" | "image" | "none";
+export type QuickActionAcceptsInput = "any" | "text" | "image" | "file" | "none";
 export type QuickActionRunMode = "chat" | "task";
 
 export interface QuickAction {

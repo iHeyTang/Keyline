@@ -15,7 +15,8 @@ import { Tooltip } from "../../packages/ui/index.js";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
-import type { AgentProfile } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
+import { selectInlineContextActions } from "../shared/context-quick-actions";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -127,6 +128,7 @@ function resizeRect(
 
 export function ScreenshotOverlay() {
   const [session, setSession] = useState<ScreenshotSessionMeta | null>(null);
+  const [quickActions, setQuickActions] = useState<QuickAction[] | undefined>(undefined);
   const [selection, setSelection] = useState<SelectionRect | null>(null);
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [text, setText] = useState("");
@@ -215,7 +217,31 @@ export function ScreenshotOverlay() {
         setDefaultAgent(resolved ?? list[0] ?? null);
       })
       .catch(() => {});
+    void invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} })
+      .then((list) => {
+        if (Array.isArray(list)) setQuickActions(list);
+      })
+      .catch(() => {});
   }, []);
+
+  const shotChips = useMemo<QuickChip[]>(() => {
+    if (!quickActions) return SHOT_CHIPS;
+    const matched = selectInlineContextActions(["image"], "", {
+      hasImage: true,
+      playbooks: quickActions,
+      strictBuiltins: true,
+    }).filter((a) => a.kind !== "background_task");
+    const peekChips: QuickChip[] = matched.map((a) => ({
+      id: a.id,
+      label: a.label,
+      actionId: a.playbook?.id ?? a.id,
+      kind: "peek",
+    }));
+    return [
+      ...peekChips,
+      { id: "note", label: "存入笔记", actionId: "save_note", kind: "save_note" },
+    ];
+  }, [quickActions]);
 
   const loadSession = useCallback((meta: ScreenshotSessionMeta) => {
     abortQuickPeekStream();
@@ -687,9 +713,9 @@ export function ScreenshotOverlay() {
 
       if (mod && !event.shiftKey && !event.altKey && selection && !quickPeek) {
         const num = Number(event.key);
-        if (num >= 1 && num <= SHOT_CHIPS.length) {
+        if (num >= 1 && num <= shotChips.length) {
           event.preventDefault();
-          void triggerChip(SHOT_CHIPS[num - 1]!);
+          void triggerChip(shotChips[num - 1]!);
           return;
         }
       }
@@ -972,7 +998,7 @@ export function ScreenshotOverlay() {
           {!quickPeek ? (
             <div className="shot-actions-row">
               <div className="shot-chips" role="toolbar" aria-label="截图快捷动作">
-                {SHOT_CHIPS.map((chip, idx) => (
+                {shotChips.map((chip, idx) => (
                   <button
                     key={chip.id}
                     type="button"

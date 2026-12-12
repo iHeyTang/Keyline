@@ -4,12 +4,14 @@ import { CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   QuickAction,
+  QuickActionAcceptsInput,
   QuickActionRunMode,
 } from "../../packages/agent/protocol.ts";
 import {
   applyPlaybookVariables,
   extractPlaybookVariables,
 } from "../../packages/agent/composer-commands.ts";
+import { formatShortcutAcceptsLabel } from "./automation-view-model";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -24,6 +26,7 @@ export interface PlaybookInitialDraft {
   defaultMode?: QuickActionRunMode;
   promptTemplate?: string;
   showInContext?: boolean;
+  acceptsInput?: QuickActionAcceptsInput;
 }
 
 function displayVarLabel(varName: string): string {
@@ -54,6 +57,7 @@ export function PlaybookEditorModal({
   const [slashSlug, setSlashSlug] = useState("");
   const [agentId, setAgentId] = useState("");
   const [defaultMode, setDefaultMode] = useState<QuickActionRunMode>("chat");
+  const [acceptsInput, setAcceptsInput] = useState<QuickActionAcceptsInput>("any");
   const [promptTemplate, setPromptTemplate] = useState("");
   const [showInContext, setShowInContext] = useState(true);
   const [showMore, setShowMore] = useState(false);
@@ -71,6 +75,7 @@ export function PlaybookEditorModal({
     );
     setAgentId(initialAgentValid ? (initial?.agentId ?? "") : "");
     setDefaultMode(initial?.defaultMode ?? "chat");
+    setAcceptsInput(initial?.acceptsInput ?? "any");
     setPromptTemplate(initial?.promptTemplate ?? "");
     setShowInContext(initial?.showInContext ?? true);
     setShowMore(false);
@@ -90,10 +95,11 @@ export function PlaybookEditorModal({
     let count = 0;
     if (slashSlug.trim()) count += 1;
     if (agentId) count += 1;
+    if (acceptsInput !== "any") count += 1;
     if (defaultMode === "task") count += 1;
     if (!showInContext) count += 1;
     return count;
-  }, [slashSlug, agentId, defaultMode, showInContext]);
+  }, [slashSlug, agentId, acceptsInput, defaultMode, showInContext]);
 
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -101,10 +107,12 @@ export function PlaybookEditorModal({
     setSaving(true);
     setError("");
     try {
+      const promptChanged = promptTemplate.trim() !== (initial?.promptTemplate ?? "").trim();
+      const preservedDesc = promptChanged ? "" : (initial?.description?.trim() ?? "");
       const saved = await workspaceRpc<QuickAction>("quick_action_upsert", {
         ...(initial?.id ? { id: initial.id } : {}),
         title: title.trim(),
-        description: "",
+        description: preservedDesc,
         kind: "agent_prompt",
         slashSlug: slashSlug.trim().replace(/^\/+/, ""),
         defaultMode,
@@ -113,7 +121,7 @@ export function PlaybookEditorModal({
         autoSend: true,
         showInLauncher: true,
         showInContext,
-        acceptsInput: "any",
+        acceptsInput,
         pinned: true,
       });
       onSaved(saved);
@@ -265,24 +273,6 @@ export function PlaybookEditorModal({
 
           {showMore && (
             <div className="pp-project-advanced-body">
-              <div className="pp-onboard-field">
-                <label className="pp-onboard-label" htmlFor="pb-slug">
-                  触发词
-                  <span className="pp-onboard-optional">选填 · 可在对话输入 / 唤起</span>
-                </label>
-                <div className="pp-onboard-prefix-wrap">
-                  <span className="pp-onboard-prefix" aria-hidden="true">/</span>
-                  <input
-                    id="pb-slug"
-                    type="text"
-                    className="pp-onboard-input pp-onboard-input-prefix"
-                    value={slashSlug}
-                    placeholder="例如：sum、tr（留空直接按名称搜索）"
-                    onChange={(e) => setSlashSlug(e.target.value.replace(/^\/+/, ""))}
-                  />
-                </div>
-              </div>
-
               <div className="pp-auto-modal-grid">
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label" htmlFor="pb-agent">负责伙伴</label>
@@ -290,11 +280,11 @@ export function PlaybookEditorModal({
                     id="pb-agent"
                     className="pp-onboard-select"
                     variant="compact"
-                    selectedLabel={selectedAgent ? selectedAgent.name : "跟随当前伙伴"}
+                    selectedLabel={selectedAgent ? selectedAgent.name : "跟随默认"}
                     value={agentId}
                     onChange={(e) => setAgentId(e.target.value)}
                   >
-                    <option value="">跟随当前伙伴</option>
+                    <option value="">跟随默认</option>
                     {activeAgents.map((a) => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
@@ -302,7 +292,43 @@ export function PlaybookEditorModal({
                 </div>
 
                 <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="pb-mode">执行方式</label>
+                  <label className="pp-onboard-label" htmlFor="pb-accepts">适用内容</label>
+                  <CapsuleSelect
+                    id="pb-accepts"
+                    className="pp-onboard-select"
+                    variant="compact"
+                    selectedLabel={formatShortcutAcceptsLabel(acceptsInput)}
+                    value={acceptsInput}
+                    onChange={(e) => setAcceptsInput(e.target.value as QuickActionAcceptsInput)}
+                  >
+                    <option value="any">任意内容</option>
+                    <option value="text">文字与代码</option>
+                    <option value="image">图片与截屏</option>
+                    <option value="file">文件</option>
+                  </CapsuleSelect>
+                </div>
+              </div>
+
+              <div className="pp-auto-modal-grid">
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label" htmlFor="pb-slug">
+                    对话触发词
+                  </label>
+                  <div className="pp-onboard-prefix-wrap">
+                    <span className="pp-onboard-prefix" aria-hidden="true">/</span>
+                    <input
+                      id="pb-slug"
+                      type="text"
+                      className="pp-onboard-input pp-onboard-input-prefix"
+                      value={slashSlug}
+                      placeholder="留空按名称搜索"
+                      onChange={(e) => setSlashSlug(e.target.value.replace(/^\/+/, ""))}
+                    />
+                  </div>
+                </div>
+
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label" htmlFor="pb-mode">对话执行方式</label>
                   <CapsuleSelect
                     id="pb-mode"
                     className="pp-onboard-select"
@@ -319,12 +345,12 @@ export function PlaybookEditorModal({
 
               <div className="pp-auto-flat-switch">
                 <div className="pp-auto-flat-switch-copy">
-                  <span className="pp-auto-flat-switch-title">加入系统右键与启动器</span>
-                  <span className="pp-auto-flat-switch-sub">在任意应用选中文字右键或按快捷键可直接调用</span>
+                  <span className="pp-auto-flat-switch-title">在随境与截屏中显示</span>
+                  <span className="pp-auto-flat-switch-sub">选中文字、截图或文件时自动出现在快捷浮条中</span>
                 </div>
                 <Switch
                   checked={showInContext}
-                  aria-label="加入系统右键与启动器"
+                  aria-label="在随境与截屏中显示"
                   onChange={(e) => setShowInContext(e.target.checked)}
                 />
               </div>

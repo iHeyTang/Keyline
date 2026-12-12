@@ -1,13 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProfile, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
-import {
-  QUICK_ACTION_ROUTE_SPECS,
-  QUICK_ACTION_SCENARIOS,
-  formatSurfaceLabels,
-  type QuickActionRoutingConfig,
-  type QuickActionScenario,
-} from "../../packages/agent/quick-action-routing.ts";
+import type { QuickActionRoutingConfig } from "../../packages/agent/quick-action-routing.ts";
 import { Button } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import "./preferences.css";
@@ -50,8 +44,10 @@ function ContextStatus({ active, children }: { active: boolean; children: string
 
 export function ContextPreferences({
   onOpenPermissions,
+  onOpenShortcuts,
 }: {
   onOpenPermissions?: () => void;
+  onOpenShortcuts?: () => void;
 } = {}) {
   const [permissions, setPermissions] = useState<ContextPermissionStatus | null>(null);
   const [holdDraft, setHoldDraft] = useState<string>();
@@ -63,7 +59,6 @@ export function ContextPreferences({
   const [routingBusy, setRoutingBusy] = useState(false);
   const [routingNotice, setRoutingNotice] = useState("");
   const [routingError, setRoutingError] = useState("");
-  const [scenarioFilter, setScenarioFilter] = useState<QuickActionScenario | "all">("all");
   const noticeTimerRef = useRef<number | null>(null);
 
   const loadRouting = useCallback(() => {
@@ -138,27 +133,6 @@ export function ContextPreferences({
     () => agents.find((a) => a.id === defaultAgentId) ?? agents[0] ?? null,
     [agents, defaultAgentId],
   );
-  const overrideEntries = useMemo(
-    () => Object.entries(routingSnap?.routing.actionAgents ?? {}).filter(([, v]) => Boolean(v)),
-    [routingSnap?.routing.actionAgents],
-  );
-  const overrideCount = overrideEntries.length;
-  const visibleSpecs = useMemo(
-    () => (scenarioFilter === "all"
-      ? QUICK_ACTION_ROUTE_SPECS
-      : QUICK_ACTION_ROUTE_SPECS.filter((s) => s.scenario === scenarioFilter)),
-    [scenarioFilter],
-  );
-  const scenarioOverrideCount = useMemo(() => {
-    const map = new Map<QuickActionScenario, number>();
-    const assigned = routingSnap?.routing.actionAgents ?? {};
-    for (const spec of QUICK_ACTION_ROUTE_SPECS) {
-      if (assigned[spec.id]) {
-        map.set(spec.scenario, (map.get(spec.scenario) ?? 0) + 1);
-      }
-    }
-    return map;
-  }, [routingSnap?.routing.actionAgents]);
 
   async function updateGesture(change: { enabled: boolean } | { holdDurationMs: number }) {
     setBusy(true);
@@ -240,99 +214,20 @@ export function ContextPreferences({
             <span className="context-settings-status">读取中…</span>
           </SettingsRow>
         ) : null}
-      </SettingsGroup>
 
-      {routingSnap && agents.length > 0 && (
-        <SettingsGroup
-          title="按场景与快捷操作单独指定"
-          className="context-routing-matrix"
-          actions={
-            <div className="settings-inline-controls">
-              {overrideCount > 0 && (
-                <>
-                  <span className="context-settings-status">已单独指定 {overrideCount} 项</span>
-                  <Button
-                    variant="text"
-                    disabled={routingBusy}
-                    onClick={() => { void updateRouting({ resetActionOverrides: true }); }}
-                  >
-                    全部跟随默认
-                  </Button>
-                </>
-              )}
-            </div>
-          }
+        <SettingsRow
+          label="快捷指令与专属伙伴"
+          description="翻译、提炼、识图、查报错与自定义指令均已合并，可在「工具 → 快捷指令」统一修改提示词、指定伙伴或启停。"
         >
-          <div className="context-routing-tabs" role="tablist" aria-label="快捷操作场景筛选">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scenarioFilter === "all"}
-              className="context-routing-tab"
-              onClick={() => setScenarioFilter("all")}
-            >
-              全部
-              <span className="context-routing-tab-count">{QUICK_ACTION_ROUTE_SPECS.length}</span>
-            </button>
-            {QUICK_ACTION_SCENARIOS.map((sc) => {
-              const customCount = scenarioOverrideCount.get(sc.id) ?? 0;
-              return (
-                <button
-                  key={sc.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={scenarioFilter === sc.id}
-                  className="context-routing-tab"
-                  title={sc.description}
-                  onClick={() => setScenarioFilter(sc.id)}
-                >
-                  {sc.label}
-                  {customCount > 0 && (
-                    <span className="context-routing-tab-dot" title={`已自定义 ${customCount} 项`}>
-                      {customCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {visibleSpecs.map((spec) => {
-            const explicitId = routingSnap.routing.actionAgents[spec.id] ?? "";
-            const assignedAgent = explicitId ? agents.find((a) => a.id === explicitId) : null;
-            const followLabel = defaultAgent ? `跟随默认（${defaultAgent.name}）` : "跟随默认";
-            return (
-              <SettingsRow
-                key={spec.id}
-                label={spec.label}
-                htmlFor={`context-route-${spec.id}`}
-                description={`${formatSurfaceLabels(spec.surfaces)} · ${spec.description}`}
-                className="context-routing-action-row"
-              >
-                <SettingsSelect
-                  id={`context-route-${spec.id}`}
-                  disabled={routingBusy}
-                  value={explicitId}
-                  selectedLabel={assignedAgent ? assignedAgent.name : followLabel}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    void updateRouting({
-                      actionAgents: { [spec.id]: val ? val : null },
-                    });
-                  }}
-                >
-                  <option value="">{followLabel}</option>
-                  {agents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name}（{formatAgentRuntimeLabel(agent, providersById)}）
-                    </option>
-                  ))}
-                </SettingsSelect>
-              </SettingsRow>
-            );
-          })}
-        </SettingsGroup>
-      )}
+          {onOpenShortcuts ? (
+            <Button variant="capsule" onClick={onOpenShortcuts}>
+              前往管理 →
+            </Button>
+          ) : (
+            <span className="context-settings-status">工具 → 快捷指令</span>
+          )}
+        </SettingsRow>
+      </SettingsGroup>
       {routingError && <p className="settings-error keyline-error-text" role="alert">{routingError}</p>}
 
       {permissions ? (
