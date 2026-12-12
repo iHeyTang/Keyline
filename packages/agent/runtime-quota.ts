@@ -37,6 +37,18 @@ const STREAM_WINDOW_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
 const MIN_VALID_QUOTA_RESET_MS = Date.UTC(2000, 0, 1);
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
+export type RuntimeQuickHealthStatus = "ok" | "warning" | "rate_limited" | "unavailable";
+
+export interface RuntimeQuickHealth {
+  providerId: string;
+  providerName?: string;
+  preset?: RuntimeProviderRecord["preset"];
+  status: RuntimeQuickHealthStatus;
+  maxUsedPercent?: number;
+  resetsAt?: number;
+  detail?: string;
+}
+
 export interface PersistedProviderStreamState {
   windows?: RuntimeQuotaWindow[];
   limitReached?: boolean;
@@ -1207,6 +1219,83 @@ export class RuntimeQuotaService {
     } else {
       this.snapshotCache.clear();
     }
+  }
+
+  /**
+   * Synchronous, non-blocking health read for task routing, team rosters, and
+   * pre-flight failover decisions. Uses live cached snapshots + persisted stream
+   * rate-limit alerts without spawning external CLI probes.
+   */
+  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn()): RuntimeQuickHealth {
+    if (!provider) {
+      return {
+        providerId: "",
+        status: "unavailable",
+        detail: "未绑定执行引擎",
+      };
+    }
+    if (!provider.available) {
+      return {
+        providerId: provider.id,
+        providerName: provider.name,
+        preset: provider.preset,
+        status: "unavailable",
+        detail: "引擎当前不可用或未安装",
+      };
+    }
+
+    const streamState = this.streamStateByProvider.get(provider.id);
+    const alert = activeRateLimitAlert(streamState, now);
+    const streamWindows = activeStreamWindows(streamState, now);
+    const cached = this.snapshotCache.get(provider.id);
+    const cachedWindows = cached?.windows ?? [];
+    const mergedWindows = streamWindows.length > 0 ? streamWindows : cachedWindows;
+
+    let maxUsedPercent: number | undefined;
+    let earliestReset: number | undefined = alert?.resetsAt;
+    let limitWindow: RuntimeQuotaWindow | undefined;
+    for (const win of mergedWindows) {
+      if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
+        maxUsedPercent = maxUsedPercent === undefined ? win.usedPercent : Math.max(maxUsedPercent, win.usedPercent);
+      }
+      if (win.status === "limit_reached" || win.usedPercent >= 99) {
+        limitWindow = win;
+        if (win.resetsAt && (!earliestReset || win.resetsAt < earliestReset)) {
+          earliestReset = win.resetsAt;
+        }
+      }
+    }
+
+    if (alert || cached?.limitReached || limitWindow) {
+      return {
+        providerId: provider.id,
+        providerName: provider.name,
+        preset: provider.preset,
+        status: "rate_limited",
+        ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
+        ...(earliestReset ? { resetsAt: earliestReset } : {}),
+        detail: alert?.message ?? (limitWindow ? `${limitWindow.label} 额度已用尽` : "当前引擎已触发限流"),
+      };
+    }
+
+    if (maxUsedPercent !== undefined && maxUsedPercent >= 85) {
+      return {
+        providerId: provider.id,
+        providerName: provider.name,
+        preset: provider.preset,
+        status: "warning",
+        maxUsedPercent,
+        detail: `周期额度已使用 ${Math.round(maxUsedPercent)}%`,
+      };
+    }
+
+    return {
+      providerId: provider.id,
+      providerName: provider.name,
+      preset: provider.preset,
+      status: "ok",
+      ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
+    };
   }
 
   private hydrateSnapshot(

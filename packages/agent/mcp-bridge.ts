@@ -68,6 +68,7 @@ import type {
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
 import type { AgentStore } from "./store.ts";
 import { selectBestOwnerLocally } from "./task-router.ts";
+import type { PartnerCapabilityProfile } from "./partner-capabilities.ts";
 import {
   resolveForgettableMemoryScopes,
   resolveReadableMemoryScopes,
@@ -132,6 +133,7 @@ export interface McpBridgeCallbacks {
   onMatterChanged?: (channelId: string) => void;
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
+  getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;
   onExecuteGroupRelay?: (params: {
     fromAgentId: string;
     fromChannelId: string;
@@ -535,7 +537,7 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "team_list_agents",
-          description: "List agents in the current channel/team, their roles (leader/worker/reviewer), specialties, and active load.",
+          description: "List agents in the current channel/team with their roleTitle, specialties, bound skills, external MCP servers, IM connectors, runtime engine health/rate-limit status, and active load.",
           inputSchema: { type: "object", properties: {}, additionalProperties: false },
         },
         {
@@ -2096,6 +2098,10 @@ export class LocalMcpBridge {
       case "team_list_agents": {
         const channel = ws.getChannel(grant.channelId);
         const loads = this.callbacks.listRunningAgentCounts();
+        const rawEntries = channel.kind === "team" && channel.members?.length
+          ? channel.members.map((member) => ({ profile: ws.getAgent(member.agentId), role: member.role }))
+          : ws.listAgents(false, grant.agent.orgId).map((profile) => ({ profile, role: "worker" }));
+        const capabilities = this.callbacks.getPartnerCapabilities?.(rawEntries.map((item) => item.profile)) ?? {};
         const formatAgentRow = (profile: AgentProfile, role: string) => {
           const effectiveMofli = profile.avatar?.mofli ?? designDistinctPartnerAppearance({
             id: profile.id,
@@ -2105,19 +2111,26 @@ export class LocalMcpBridge {
             isSecretary: profile.isSecretary,
           }).mofli;
           const appearance = describePartnerAppearance(effectiveMofli);
+          const cap = capabilities[profile.id];
           return {
             id: profile.id, slug: profile.slug, name: profile.name,
+            ...(profile.roleTitle ? { roleTitle: profile.roleTitle } : {}),
             description: profile.description, role,
+            isSecretary: Boolean(profile.isSecretary),
+            canManagePartners: Boolean(profile.mcpPolicy?.partnerAdmin),
+            ...(cap?.skills.length ? { skills: cap.skills } : {}),
+            ...(cap?.mcpServers.length ? { mcpServers: cap.mcpServers } : {}),
+            ...(cap?.connectors.length ? { connectors: cap.connectors } : {}),
+            ...(cap?.defaultCwd ? { defaultCwd: cap.defaultCwd } : {}),
+            workspacePolicy: profile.workspacePolicy,
+            ...(cap?.runtimeHealth ? { runtime: cap.runtimeHealth } : {}),
             ...(appearance ? { appearance: appearance.summary, color: appearance.colorId ?? appearance.colorHex, material: appearance.material } : {}),
             activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
             chatLink: `keyline://agent/${profile.id}`,
             configLink: `keyline://agent/${profile.id}/config`,
           };
         };
-        if (channel.kind === "team" && channel.members?.length) {
-          return channel.members.map((member) => formatAgentRow(ws.getAgent(member.agentId), member.role));
-        }
-        return ws.listAgents(false, grant.agent.orgId).map((profile) => formatAgentRow(profile, "worker"));
+        return rawEntries.map(({ profile, role }) => formatAgentRow(profile, role));
       }
 
       case "team_create_task": {
@@ -2222,7 +2235,14 @@ export class LocalMcpBridge {
           // A specialist chatting directly with the user owns the task by default unless explicitly delegating.
           ownerAgent = grant.agent;
         } else if (agents.length > 0) {
-          ownerAgent = selectBestOwnerLocally(agents, title, brief, this.callbacks.listRunningAgentCounts()).owner;
+          const capabilities = this.callbacks.getPartnerCapabilities?.(agents);
+          ownerAgent = selectBestOwnerLocally(
+            agents,
+            title,
+            brief,
+            this.callbacks.listRunningAgentCounts(),
+            capabilities,
+          ).owner;
         } else {
           ownerAgent = agents.find((a) => a.id === DEFAULT_SECRETARY_AGENT_ID) ?? grant.agent;
         }

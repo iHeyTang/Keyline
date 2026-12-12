@@ -1,4 +1,5 @@
 import { matchMentionTextInBody } from "./agent-mention.ts";
+import type { PartnerCapabilityProfile } from "./partner-capabilities.ts";
 import { boundText, type AgentProfile } from "./protocol.ts";
 
 export type LightTextCompleter = (
@@ -19,8 +20,10 @@ export interface AgentTaskScore {
   matchedSignals: string[];
   directMention: boolean;
   contextRuleHits: number;
+  skillHits: number;
   roleOverlap: number;
   distinctTerms: number;
+  runtimeStatus?: string;
 }
 
 const GENERIC_ZH_BIGRAMS = new Set([
@@ -107,6 +110,7 @@ export function scoreAgentForTask(
   title: string,
   text: string,
   activeRuns = 0,
+  capability?: PartnerCapabilityProfile,
 ): AgentTaskScore {
   const combined = `${title}\n${text}`;
   const lower = combined.toLowerCase();
@@ -114,6 +118,7 @@ export function scoreAgentForTask(
   let score = 0;
   let directMention = false;
   let contextRuleHits = 0;
+  let skillHits = 0;
   const matchedSignals: string[] = [];
   const seenTerms = new Set<string>();
 
@@ -166,6 +171,58 @@ export function scoreAgentForTask(
   const promptOverlap = overlapScore(lower, taskTerms, agent.systemPrompt.slice(0, 400), 2, seenTerms);
   score += Math.min(roleOverlap, 48) + Math.min(descOverlap, 32) + Math.min(promptOverlap, 20);
 
+  // 3.5 Bound skills, external MCP servers, and active IM connectors (emergent specialty signals)
+  if (capability) {
+    for (const skill of capability.skills) {
+      const skillNameLower = skill.name.trim().toLowerCase();
+      const skillIdLower = skill.id.trim().toLowerCase();
+      let matched = false;
+      if (
+        (skillNameLower.length >= 2 && lower.includes(skillNameLower))
+        || (skillIdLower.length >= 2 && lower.includes(skillIdLower))
+      ) {
+        score += 24;
+        matched = true;
+      } else {
+        const sOverlap = overlapScore(lower, taskTerms, `${skill.name} ${skill.description}`, 6, seenTerms);
+        if (sOverlap >= 6) {
+          score += Math.min(sOverlap, 24);
+          matched = true;
+        }
+      }
+      if (matched) {
+        skillHits += 1;
+        if (matchedSignals.length < 4) matchedSignals.push(`技能:${skill.name}`);
+      }
+    }
+
+    for (const mcpName of capability.mcpServers) {
+      const n = mcpName.trim().toLowerCase();
+      if (n.length >= 2 && lower.includes(n)) {
+        score += 18;
+        skillHits += 1;
+        if (matchedSignals.length < 4) matchedSignals.push(`MCP:${mcpName}`);
+      }
+    }
+
+    const CONNECTOR_TOKENS: Record<string, string[]> = {
+      feishu: ["feishu", "lark", "飞书"],
+      wechat: ["wechat", "微信"],
+      wecom: ["wecom", "企业微信", "企微"],
+      dingtalk: ["dingtalk", "钉钉"],
+      reddit: ["reddit"],
+      webhook: ["webhook"],
+    };
+    for (const conn of capability.connectors) {
+      const tokens = CONNECTOR_TOKENS[conn.platform] ?? [conn.platform];
+      if (tokens.some((tok) => lower.includes(tok))) {
+        score += 16;
+        skillHits += 1;
+        if (matchedSignals.length < 4) matchedSignals.push(tokens[tokens.length - 1]!);
+      }
+    }
+  }
+
   // 4. Mild concurrency load penalty (only breaks ties or avoids saturated agents)
   if (activeRuns >= agent.maxConcurrency) {
     score -= 6;
@@ -173,42 +230,64 @@ export function scoreAgentForTask(
     score -= Math.min(activeRuns, 3);
   }
 
+  // 5. Runtime health penalty (avoid routing new tasks to rate-limited/unavailable engines unless explicitly @mentioned)
+  const runtimeStatus = capability?.runtimeHealth?.status;
+  if (!directMention) {
+    if (runtimeStatus === "unavailable") {
+      score -= 35;
+    } else if (runtimeStatus === "rate_limited") {
+      score -= 18;
+    } else if (runtimeStatus === "warning") {
+      score -= 3;
+    }
+  }
+
   return {
     score,
     matchedSignals,
     directMention,
     contextRuleHits,
+    skillHits,
     roleOverlap,
     distinctTerms: seenTerms.size,
+    ...(runtimeStatus ? { runtimeStatus } : {}),
   };
 }
 
 function hasStrongSpecialtyMatch(entry: AgentTaskScore): boolean {
   if (entry.directMention) return true;
   if (entry.contextRuleHits > 0) return true;
+  if (entry.skillHits > 0) return true;
   if (entry.roleOverlap > 0) return true;
   return entry.score >= 12 && entry.distinctTerms >= 2;
+}
+
+function healthRank(status?: string): number {
+  if (status === "unavailable") return 2;
+  if (status === "rate_limited") return 1;
+  return 0;
 }
 
 function pickDefaultCoordinator(
   active: AgentProfile[],
   activeCounts: Record<string, number>,
+  capabilitiesByAgent?: Record<string, PartnerCapabilityProfile>,
 ): AgentProfile {
+  const byHealthAndLoad = (a: AgentProfile, b: AgentProfile) => {
+    const ha = healthRank(capabilitiesByAgent?.[a.id]?.runtimeHealth?.status);
+    const hb = healthRank(capabilitiesByAgent?.[b.id]?.runtimeHealth?.status);
+    if (ha !== hb) return ha - hb;
+    return (activeCounts[a.id] ?? 0) - (activeCounts[b.id] ?? 0);
+  };
   const secretaries = active.filter((a) => a.isSecretary);
   if (secretaries.length > 0) {
-    return [...secretaries].sort(
-      (a, b) => (activeCounts[a.id] ?? 0) - (activeCounts[b.id] ?? 0),
-    )[0]!;
+    return [...secretaries].sort(byHealthAndLoad)[0]!;
   }
   const admins = active.filter((a) => a.mcpPolicy?.partnerAdmin);
   if (admins.length > 0) {
-    return [...admins].sort(
-      (a, b) => (activeCounts[a.id] ?? 0) - (activeCounts[b.id] ?? 0),
-    )[0]!;
+    return [...admins].sort(byHealthAndLoad)[0]!;
   }
-  return [...active].sort(
-    (a, b) => (activeCounts[a.id] ?? 0) - (activeCounts[b.id] ?? 0),
-  )[0]!;
+  return [...active].sort(byHealthAndLoad)[0]!;
 }
 
 export function selectBestOwnerLocally(
@@ -216,6 +295,7 @@ export function selectBestOwnerLocally(
   title: string,
   text: string,
   activeCounts: Record<string, number> = {},
+  capabilitiesByAgent?: Record<string, PartnerCapabilityProfile>,
 ): TaskRoutingDecision {
   const active = agents.filter((a) => !a.archived);
   if (active.length === 0) {
@@ -233,7 +313,7 @@ export function selectBestOwnerLocally(
 
   const scored = active.map((agent, index) => {
     const runs = activeCounts[agent.id] ?? 0;
-    const result = scoreAgentForTask(agent, title, text, runs);
+    const result = scoreAgentForTask(agent, title, text, runs, capabilitiesByAgent?.[agent.id]);
     return { agent, index, ...result };
   });
 
@@ -281,7 +361,7 @@ export function selectBestOwnerLocally(
   // Guard against incidental single-word false matches (e.g., routing generic code review
   // to a motion-video director just because its bio mentions "用纯代码编写动效").
   if (!hasStrongSpecialtyMatch(winner)) {
-    const coordinator = pickDefaultCoordinator(active, activeCounts);
+    const coordinator = pickDefaultCoordinator(active, activeCounts, capabilitiesByAgent);
     const hasCoordinatorRole = Boolean(coordinator.isSecretary || coordinator.mcpPolicy?.partnerAdmin);
     return {
       owner: coordinator,
@@ -318,7 +398,7 @@ const ROUTER_SYSTEM_PROMPT = [
   "HARD CAPABILITY RULE: If the task asks to create, recruit, configure, modify, or archive partners/agents, or to manage shared skills or external MCP servers, you MUST choose an agent with `canManagePartners: true` (unless the user explicitly @mentioned another agent).",
   "SPECIALTY MATCH RULE: Do NOT assign a task to a narrow specialist over an incidental keyword overlap (for example, do not assign code review or general engineering to a motion/video director just because their bio mentions writing animations in code). If no specialist strongly matches the task's core intent, assign the agent with `isSecretary: true`.",
   "Optionally list 0-2 secondary collaborator agent IDs if the task clearly benefits from additional specialties (the Lead Owner will still autonomously decide when and how to involve collaborators during execution).",
-  "Choose ONLY from the provided agent IDs. Prefer strong specialty match over generic descriptions; avoid overloaded agents when two agents match equally well.",
+  "Choose ONLY from the provided agent IDs. Prefer strong specialty match (including installed `skills`, `mcpServers`, and `connectors`) over generic descriptions; avoid overloaded agents or agents whose `runtime.status` is `rate_limited` / `unavailable` when another suitable healthy agent exists.",
   'Return strict JSON only: {"ownerAgentId":"<id>","collaboratorIds":["<id>"],"reason":"<concise Chinese reason within 36 chars>"}',
 ].join("\n");
 
@@ -329,10 +409,11 @@ export async function selectTaskOwnerWithRunner(
   text: string,
   activeCounts: Record<string, number> = {},
   signal?: AbortSignal,
+  capabilitiesByAgent?: Record<string, PartnerCapabilityProfile>,
 ): Promise<TaskRoutingDecision> {
   const active = agents.filter((a) => !a.archived);
   if (active.length <= 1) {
-    return selectBestOwnerLocally(active, title, text, activeCounts);
+    return selectBestOwnerLocally(active, title, text, activeCounts, capabilitiesByAgent);
   }
 
   const combined = `${title}\n${text}`;
@@ -344,20 +425,35 @@ export async function selectTaskOwnerWithRunner(
   const hasAnyAdmin = active.some((a) => Boolean(a.mcpPolicy?.partnerAdmin));
 
   const byId = new Map(active.map((a) => [a.id, a]));
-  const roster = active.map((a) => ({
-    id: a.id,
-    name: a.name,
-    slug: a.slug,
-    roleTitle: a.roleTitle || undefined,
-    isSecretary: Boolean(a.isSecretary),
-    canManagePartners: Boolean(a.mcpPolicy?.partnerAdmin),
-    canDelegate: a.mcpPolicy?.team !== false,
-    description: boundText(a.description, 240),
-    instructionsExcerpt: a.systemPrompt ? boundText(a.systemPrompt, 280) : undefined,
-    keywords: a.contextRules?.keywords?.slice(0, 10),
-    activeRuns: activeCounts[a.id] ?? 0,
-    maxConcurrency: a.maxConcurrency,
-  }));
+  const roster = active.map((a) => {
+    const cap = capabilitiesByAgent?.[a.id];
+    return {
+      id: a.id,
+      name: a.name,
+      slug: a.slug,
+      roleTitle: a.roleTitle || undefined,
+      isSecretary: Boolean(a.isSecretary),
+      canManagePartners: Boolean(a.mcpPolicy?.partnerAdmin),
+      canDelegate: a.mcpPolicy?.team !== false,
+      description: boundText(a.description, 240),
+      instructionsExcerpt: a.systemPrompt ? boundText(a.systemPrompt, 280) : undefined,
+      keywords: a.contextRules?.keywords?.slice(0, 10),
+      ...(cap?.skills.length ? { skills: cap.skills.slice(0, 8).map((s) => ({ name: s.name, description: s.description })) } : {}),
+      ...(cap?.mcpServers.length ? { mcpServers: cap.mcpServers.slice(0, 6) } : {}),
+      ...(cap?.connectors.length ? { connectors: cap.connectors.slice(0, 4) } : {}),
+      ...(cap?.defaultCwd ? { defaultCwd: cap.defaultCwd } : {}),
+      ...(cap?.runtimeHealth ? {
+        runtime: {
+          name: cap.runtimeHealth.providerName,
+          preset: cap.runtimeHealth.preset,
+          status: cap.runtimeHealth.status,
+          ...(cap.runtimeHealth.detail ? { detail: cap.runtimeHealth.detail } : {}),
+        },
+      } : {}),
+      activeRuns: activeCounts[a.id] ?? 0,
+      maxConcurrency: a.maxConcurrency,
+    };
+  });
 
   try {
     const timeout = AbortSignal.timeout(12_000);
@@ -382,7 +478,7 @@ export async function selectTaskOwnerWithRunner(
       if (owner) {
         // Hard guard: never allow LLM router to assign partner-creation tasks to an unprivileged agent
         if (needsAdmin && !hasExplicitMention && hasAnyAdmin && !owner.mcpPolicy?.partnerAdmin) {
-          return selectBestOwnerLocally(active, title, text, activeCounts);
+          return selectBestOwnerLocally(active, title, text, activeCounts, capabilitiesByAgent);
         }
         const collaboratorIds = Array.isArray(parsed.collaboratorIds)
           ? [...new Set(parsed.collaboratorIds
@@ -404,5 +500,5 @@ export async function selectTaskOwnerWithRunner(
     // Fall through gracefully to deterministic specialty router
   }
 
-  return selectBestOwnerLocally(active, title, text, activeCounts);
+  return selectBestOwnerLocally(active, title, text, activeCounts, capabilitiesByAgent);
 }

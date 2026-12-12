@@ -108,6 +108,11 @@ import {
 import { AgentStore, decodeUpload, makeCheckpoint } from "./store.ts";
 import { selectBestOwnerLocally, selectTaskOwnerWithRunner, type TaskRoutingDecision } from "./task-router.ts";
 import {
+  buildPartnerCapabilityMap,
+  formatPartnerRosterLine,
+  type PartnerCapabilityProfile,
+} from "./partner-capabilities.ts";
+import {
   buildPartnerArchitectPrompt,
   draftPartnerLocally,
   mergeArchitectAiOutput,
@@ -673,6 +678,7 @@ export class AgentEngine {
         });
       },
       listRunningAgentCounts: () => this.activeCounts().byAgent,
+      getPartnerCapabilities: (agents) => this.getPartnerCapabilities(agents),
       onExecuteGroupRelay: async (params) => {
         const result = await this.connectors.executeGroupRelay(params);
         for (const [, meta] of this.externalRunMeta) {
@@ -2293,6 +2299,7 @@ export class AgentEngine {
         }
 
         const activeCounts = this.activeCounts().byAgent;
+        const capabilities = this.getPartnerCapabilities(agents);
         if (agents.length > 1 && this.pickQuickExternalRuntime()) {
           return selectTaskOwnerWithRunner(
             (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig),
@@ -2300,10 +2307,12 @@ export class AgentEngine {
             title,
             text,
             activeCounts,
+            undefined,
+            capabilities,
           ).then((decision) => finalizeMatter(decision));
         }
 
-        return finalizeMatter(selectBestOwnerLocally(agents, title, text, activeCounts));
+        return finalizeMatter(selectBestOwnerLocally(agents, title, text, activeCounts, capabilities));
       }
       case "matter_instruct": {
         const rawInstruction = typeof args.instruction === "string"
@@ -4516,6 +4525,18 @@ export class AgentEngine {
     );
   }
 
+  private getPartnerCapabilities(agents: readonly AgentProfile[]): Record<string, PartnerCapabilityProfile> {
+    if (!agents.length) return {};
+    return buildPartnerCapabilityMap({
+      agents,
+      skills: this.store.skills.list(),
+      mcpServers: this.store.workspace.listMcpServers(true),
+      connectors: this.store.connectors.listPartnerConnectors(),
+      providers: this.listExternalProviders(),
+      getRuntimeHealth: (provider) => this.runtimeQuota.getQuickHealth(provider),
+    });
+  }
+
   private resolveAgentSystemPrompt(
     agent: Pick<AgentProfile, "orgId" | "systemPrompt">,
     fallbackOrgId?: string,
@@ -4563,12 +4584,10 @@ export class AgentEngine {
     });
     const specialists = this.store.workspace.listAgents(false, agentProfile.orgId).filter((a) => !a.archived);
     const loads = this.activeCounts().byAgent;
-    const rosterLines = specialists.map((a) => {
-      const selfTag = a.id === agentProfile.id ? " [你]" : "";
-      const activeRuns = loads[a.id] ?? 0;
-      const summary = a.description.trim() || a.roleTitle || "通用伙伴";
-      return `- ${a.name} (id: ${a.id}, @${a.slug}${selfTag}, 负载: ${activeRuns}/${a.maxConcurrency}): ${summary}`;
-    });
+    const capabilities = this.getPartnerCapabilities(specialists);
+    const rosterLines = specialists.map((a) =>
+      formatPartnerRosterLine(a, capabilities[a.id], loads[a.id] ?? 0, agentProfile.id),
+    );
 
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
       const canTeam = agentProfile.mcpPolicy.team !== false;
