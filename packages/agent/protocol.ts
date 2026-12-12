@@ -386,6 +386,8 @@ export interface TaskProject {
   slug?: string;
   name: string;
   description: string;
+  /** Live 1-line summary derived from the project's AGENTS.md (falls back to legacy description). */
+  summary?: string;
   /** Legacy / synced standing project conventions (superseded by project `AGENTS.md`). */
   instructions?: string;
   /** Optional explicit Wiki root directory. When omitted, defaults to managed `<orgWorkspaceDir>/projects/<slug>/`. */

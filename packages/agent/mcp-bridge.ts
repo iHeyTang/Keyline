@@ -1605,12 +1605,12 @@ export class LocalMcpBridge {
         },
         {
           name: "project_upsert",
-          description: "Create or update a Keyline Task Project / workspace in the current organization.",
+          description: "Create or update a Keyline Task Project / workspace in the current organization. When updating an existing project by id (e.g. assigning defaultAgentId), name is optional.",
           inputSchema: {
             type: "object",
             properties: {
               id: { type: "string", description: "Existing project ID to update; omit to create." },
-              name: { type: "string" },
+              name: { type: "string", description: "Required when creating a new project; optional when updating an existing project by id." },
               description: { type: "string" },
               color: { type: "string" },
               defaultCwd: { type: "string", description: "Optional default repository/directory path for tasks in this project." },
@@ -1618,7 +1618,6 @@ export class LocalMcpBridge {
               defaultAgentId: { type: "string", description: "Optional default owner partner ID for this project." },
               archived: { type: "boolean" },
             },
-            required: ["name"],
             additionalProperties: false,
           },
         },
@@ -4274,7 +4273,9 @@ export class LocalMcpBridge {
       }
 
       case "project_upsert": {
-        const name = String(args.name ?? "").trim();
+        const existingId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        const existingProj = existingId ? ws.findProject(existingId) : undefined;
+        const name = String(args.name ?? "").trim() || existingProj?.name || "";
         if (!name) throw new Error("项目名称（name）不能为空。");
         const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
         const defaultCwd = typeof args.defaultCwd === "string" && args.defaultCwd.trim()

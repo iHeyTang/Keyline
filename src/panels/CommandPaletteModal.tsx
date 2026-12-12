@@ -510,14 +510,14 @@ export function CommandPaletteModal({
     if (onSelectProject && projects.length > 0) {
       const matchedProjects = projects
         .filter((p) => !p.archived)
-        .filter((p) => matchesSimple(p.name, p.description, [p.slug ?? "", "项目", "project", "wiki", "agents"]))
+        .filter((p) => matchesSimple(p.name, p.summary || p.description, [p.slug ?? "", "项目", "project", "wiki", "agents"]))
         .slice(0, q ? 6 : 4);
       for (const proj of matchedProjects) {
         out.push({
           id: `proj:${proj.id}`,
           group: "项目",
           title: proj.name,
-          subtitle: proj.description || proj.defaultCwd || "进入项目任务盘面",
+          subtitle: proj.summary || proj.description || proj.defaultCwd || "进入项目任务盘面",
           badge: proj.activeMatterCount ? `${proj.activeMatterCount} 进行中` : "项目",
           onSelect: () => onSelectProject(proj.id),
         });

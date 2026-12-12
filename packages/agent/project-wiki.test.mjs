@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AgentEngine } from "./engine.ts";
-import { buildProjectContextPromptSection } from "./project-wiki.ts";
+import { buildProjectContextPromptSection, extractProjectSummaryFromAgentsFile } from "./project-wiki.ts";
 import { AgentStore } from "./store.ts";
 
 describe("project core container: AGENTS.md + local-first Wiki", () => {
@@ -198,6 +198,67 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       assert.equal(secondPromote.updatedExisting, true);
       assert.equal(secondPromote.document.relativePath, firstPromote.document.relativePath);
       assert.match(secondPromote.document.content, /第二版：补充双链与 FTS5 检索/);
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("derives live project summary from AGENTS.md and launches AI project bootstrap task via RPC", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-proj-bootstrap-"));
+    const repoDir = join(dir, "superun");
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(join(repoDir, "README.md"), "# superun\n\n企业级多渠道业务引擎。\n", "utf8");
+
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const org = store.workspace.upsertOrganization({ name: "核心研发", activate: true });
+      const secretary = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "总秘书",
+        roleTitle: "Chief of Staff",
+        isSecretary: true,
+      });
+      store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "架构师",
+        roleTitle: "Architect",
+      });
+
+      const proj = await engine.handle("project_upsert", {
+        orgId: org.id,
+        name: "superun",
+        defaultCwd: repoDir,
+      });
+
+      // Untouched placeholder scaffold yields empty summary (not boilerplate text)
+      assert.equal(extractProjectSummaryFromAgentsFile(store.orgWorkspaceRoot(org.id), proj), "");
+
+      // Writing AGENTS.md frontmatter updates live summary in projects_list immediately
+      await engine.handle("project_wiki_write", {
+        projectId: proj.id,
+        relativePath: "AGENTS.md",
+        content: "---\ndescription: \"公司核心支付与多渠道运营平台\"\n---\n\n# superun\n\n详细架构见 wiki/overview.md。\n",
+      });
+      assert.equal(
+        extractProjectSummaryFromAgentsFile(store.orgWorkspaceRoot(org.id), proj),
+        "公司核心支付与多渠道运营平台",
+      );
+      const listed = await engine.handle("projects_list", { orgId: org.id });
+      const listedProj = listed.find((p) => p.id === proj.id);
+      assert.equal(listedProj?.summary, "公司核心支付与多渠道运营平台");
+
+      // Launch AI bootstrap task without explicit defaultAgentId -> routed to secretary to survey team & assign lead
+      const bootstrapMatter = await engine.handle("project_bootstrap_task", { projectId: proj.id });
+      assert.equal(bootstrapMatter.task.projectId, proj.id);
+      assert.equal(bootstrapMatter.ownerAgentId, secretary.id);
+      assert.match(bootstrapMatter.task.title, /初始化项目「superun」/);
+      assert.match(bootstrapMatter.task.text, /project_wiki_write/);
+      assert.match(bootstrapMatter.task.text, /team_list_agents/);
+      assert.match(bootstrapMatter.task.text, /project_upsert/);
+      assert.match(bootstrapMatter.task.text, /严禁修改或往原工作目录写入任何文件/);
     } finally {
       await engine.close();
       store.close();

@@ -169,10 +169,12 @@ export function resolveSafeWikiTarget(
   return { normalized, absolutePath: candidate, canonicalRoot };
 }
 
+const DEFAULT_BACKGROUND_PLACEHOLDER = "在这里记录本项目的核心目标、业务边界与关键背景，所有参与伙伴都会自动继承。";
+
 export function buildInitialAgentsMarkdown(project: Pick<TaskProject, "name" | "description" | "instructions" | "defaultCwd">): string {
   const lines: string[] = [`# ${project.name.trim() || "项目规范"}`, ""];
   lines.push("## 项目背景与目标");
-  lines.push(project.description.trim() || "在这里记录本项目的核心目标、业务边界与关键背景，所有参与伙伴都会自动继承。");
+  lines.push(project.description.trim() || DEFAULT_BACKGROUND_PLACEHOLDER);
   lines.push("");
   if (project.defaultCwd?.trim()) {
     lines.push("## 工作目录");
@@ -187,10 +189,124 @@ export function buildInitialAgentsMarkdown(project: Pick<TaskProject, "name" | "
     lines.push("- 长篇架构、调研与复盘文档请放在 `wiki/` 目录下，并在下方目录中登记链接。");
   }
   lines.push("");
+  lines.push("## 推荐参与伙伴");
+  lines.push("- 待补充（可发起「项目初始化」任务由伙伴自动分析推荐）。");
+  lines.push("");
   lines.push("## Wiki 目录");
   lines.push("- `wiki/`：存放本项目的架构设计、决策记录（ADR）、产品方案与任务复盘。");
   lines.push("");
   return lines.join("\n");
+}
+
+/**
+ * Extracts a concise single-line summary for L1 routing & UI subtitles from the
+ * project's `AGENTS.md` (single source of truth), falling back to legacy `description`.
+ */
+export function extractProjectSummaryFromAgentsFile(
+  orgWorkspaceDir: string,
+  project: Pick<TaskProject, "id" | "name" | "slug" | "wikiDir" | "description">,
+): string {
+  const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
+  const agentsPath = join(wikiRootPath, PROJECT_AGENTS_FILENAME);
+  if (existsSync(agentsPath)) {
+    try {
+      const raw = readFileSync(agentsPath, "utf8").slice(0, 3_000);
+      const fmDesc = parseFrontmatterField(raw, "description");
+      if (fmDesc && fmDesc.trim() && fmDesc.trim() !== DEFAULT_BACKGROUND_PLACEHOLDER) {
+        return boundText(fmDesc.trim().replace(/\s+/g, " "), 140);
+      }
+      const body = stripYamlFrontmatter(raw);
+      let inFence = false;
+      for (const rawLine of body.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (/^(`{3,}|~{3,})/.test(line)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence || !line) continue;
+        if (line.startsWith("#") || line.startsWith("<!--") || /^[-*_]{3,}$/.test(line)) continue;
+        const cleaned = line
+          .replace(/^[-*+]\s+/, "")
+          .replace(/^\d+\.\s+/, "")
+          .replace(/[*_`]/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!cleaned) continue;
+        // Skip untouched scaffold placeholders
+        if (
+          cleaned === DEFAULT_BACKGROUND_PLACEHOLDER
+          || cleaned.startsWith("默认目录：")
+          || cleaned.startsWith("在这里写下")
+          || cleaned.startsWith("长篇架构")
+          || cleaned.startsWith("待补充")
+          || cleaned.startsWith("wiki/：存放本项目")
+        ) {
+          continue;
+        }
+        return boundText(cleaned, 140);
+      }
+    } catch {
+      // Fall through to legacy description
+    }
+  }
+  return project.description.trim() ? boundText(project.description.trim().replace(/\s+/g, " "), 140) : "";
+}
+
+export function buildProjectBootstrapTaskPrompt(
+  project: TaskProject,
+  options?: { hasExplicitOwner?: boolean },
+): { title: string; text: string } {
+  const hasCwd = Boolean(project.defaultCwd?.trim());
+  const hasRefs = Boolean(project.referencePaths?.length);
+  const hasExplicitOwner = Boolean(options?.hasExplicitOwner ?? project.defaultAgentId);
+
+  const title = `初始化项目「${project.name}」：梳理内容、撰写 AGENTS.md 并推荐参与伙伴`;
+  const steps: string[] = [
+    `请为新项目「${project.name}」（projectId: ${project.id}）完成项目初始化，让所有后续进入该项目的伙伴开箱即用：`,
+    "",
+  ];
+
+  if (hasCwd || hasRefs) {
+    steps.push("1. **只读巡检项目边界与核心内容**");
+    if (hasCwd) {
+      steps.push(`   - 只读检查默认工作目录 \`${project.defaultCwd!.trim()}\` 的顶层结构、README、构建/包配置（如 package.json / Cargo.toml / pyproject.toml）及已有仓库规范（如原生 AGENTS.md），**严禁修改或往原工作目录写入任何文件**。`);
+    }
+    if (hasRefs) {
+      steps.push(`   - 结合挂载的参考路径：${project.referencePaths!.map((p) => `\`${p}\``).join("、")}。`);
+    }
+    steps.push("   - 提炼该项目的核心定位、主要模块、技术栈/工作流、红线规范与业务边界。");
+  } else {
+    steps.push("1. **梳理项目定位与初始框架**");
+    steps.push("   - 当前尚未绑定本地目录，请结合项目名称与当前组织背景，梳理该项目的初步定位、常见工作流与核心边界；若缺少关键业务信息，可在交付简报中给出 2~3 条简短待确认问题。");
+  }
+
+  steps.push("");
+  steps.push("2. **评估并推荐参与该项目的智能体伙伴**");
+  steps.push("   - 调用 `team_list_agents` 查看当前组织所有可用伙伴的专长、职衔、技能与引擎，结合本项目实际内容判断：");
+  if (!hasExplicitOwner) {
+    steps.push(`   - 选出最适合担任本项目**默认牵头负责人**的 1 位伙伴，直接调用 \`project_upsert\`（传 \`{ id: "${project.id}", defaultAgentId: "<选中伙伴ID>" }\`）为其完成绑定；`);
+  } else {
+    steps.push("   - 用户已预先指定默认负责伙伴，请保持现有绑定，重点评估还需要哪些伙伴协助配合；");
+  }
+  steps.push("   - 整理本项目推荐常驻参与的伙伴列表与职责分工（例如：谁负责主推进、谁负责方案/设计、谁负责审校/测试）；若团队中明显缺少某类关键岗位，在交付简报中顺带提出 1 句建队建议即可。");
+
+  steps.push("");
+  steps.push("3. **撰写标准 `AGENTS.md` 与初始 Wiki 资料**");
+  steps.push(`   - 调用 \`project_wiki_write\`（\`projectId: "${project.id}"\`，\`relativePath: "AGENTS.md"\`）重写为精炼、可直接落地的标准 \`AGENTS.md\`，建议包含：`);
+  steps.push("     - 顶部 frontmatter `description: \"一句话精准概括本项目\"`（供跨项目路由与全局搜索自动识别）");
+  steps.push("     - `## 项目定位与核心内容`");
+  steps.push("     - `## 常驻规范与边界`");
+  steps.push("     - `## 推荐参与伙伴`（列出具体伙伴名称与分工）");
+  steps.push("     - `## Wiki 目录`（用 `[[wiki/xxx.md|标题]]` 登记已建文档）");
+  if (hasCwd || hasRefs) {
+    steps.push("   - 若已巡检到实质内容（架构、模块划分、规范细则），顺手调用 `project_wiki_write` 创建 1~2 篇精炼的初始 Wiki（如 `wiki/overview.md` 或 `wiki/architecture.md`），避免把长文档全堆进 `AGENTS.md`。");
+  }
+
+  steps.push("");
+  steps.push("4. **交付简报**");
+  steps.push("   - 简明汇报：① 你识别出的项目核心内容；② 已写入的 `AGENTS.md` 与 Wiki 清单；③ 默认负责伙伴与推荐协作分工。");
+
+  return { title, text: steps.join("\n") };
 }
 
 export function ensureProjectWikiScaffold(
@@ -900,9 +1016,6 @@ export function buildProjectContextPromptSection(params: {
   const { orgWorkspaceDir, project, getDocument } = params;
   const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
   const lines: string[] = [`【所属项目/场景】${project.name} (projectId: ${project.id})`];
-  if (project.description.trim()) {
-    lines.push(`项目简介：${project.description.trim()}`);
-  }
   if (project.defaultCwd?.trim()) {
     lines.push(`项目默认工作目录：${project.defaultCwd.trim()}`);
   }
@@ -923,7 +1036,7 @@ export function buildProjectContextPromptSection(params: {
     }
   }
 
-  // 2. Project AGENTS.md (or fallback to legacy project.instructions)
+  // 2. Project AGENTS.md (single source of truth; fallback to legacy description/instructions if missing)
   const projectAgentsPath = join(wikiRootPath, PROJECT_AGENTS_FILENAME);
   let loadedProjectAgents = false;
   if (existsSync(projectAgentsPath)) {
@@ -937,8 +1050,13 @@ export function buildProjectContextPromptSection(params: {
       // Fallback below
     }
   }
-  if (!loadedProjectAgents && project.instructions?.trim()) {
-    lines.push(`项目常驻规范（务必遵循）：\n${boundText(project.instructions.trim(), 3_600)}`);
+  if (!loadedProjectAgents) {
+    if (project.description.trim()) {
+      lines.push(`项目背景与约束：${project.description.trim()}`);
+    }
+    if (project.instructions?.trim()) {
+      lines.push(`项目常驻规范（务必遵循）：\n${boundText(project.instructions.trim(), 3_600)}`);
+    }
   }
 
   // 3. Progressive-disclosure Wiki file index (agents read full text on demand)
