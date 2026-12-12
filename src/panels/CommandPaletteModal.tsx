@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentProfile,
+  FulltextWikiHit,
   MatterDocument,
   MatterSummary,
   Organization,
   QuickAction,
+  TaskProject,
   TaskSchedule,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -64,6 +66,7 @@ interface FulltextSearchResult {
   memories: FulltextMemoryHit[];
   documents?: FulltextDocumentHit[];
   tasks?: FulltextTaskHit[];
+  wiki?: FulltextWikiHit[];
 }
 
 export interface CommandPaletteActionItem {
@@ -84,6 +87,7 @@ export function CommandPaletteModal({
   organizations = [],
   activeOrgId,
   agents,
+  projects = [],
   matters,
   documents,
   playbooks,
@@ -94,6 +98,7 @@ export function CommandPaletteModal({
   onSelectOrg,
   onOpenOrgSwitcher,
   onSelectAgent,
+  onSelectProject,
   onSelectMatter,
   onSelectDocument,
   onRunPlaybook,
@@ -102,6 +107,7 @@ export function CommandPaletteModal({
   onSelectMemory,
   onRunTool,
   onNewTask,
+  onNewProject,
   onNewPartner,
   onNewSchedule,
   onNewPlaybook,
@@ -114,6 +120,7 @@ export function CommandPaletteModal({
   organizations?: Organization[];
   activeOrgId?: string;
   agents: AgentProfile[];
+  projects?: TaskProject[];
   matters: MatterSummary[];
   documents: MatterDocument[];
   playbooks: QuickAction[];
@@ -124,6 +131,7 @@ export function CommandPaletteModal({
   onSelectOrg?: (orgId: string) => void;
   onOpenOrgSwitcher?: () => void;
   onSelectAgent: (agentId: string) => void;
+  onSelectProject?: (projectId: string, opts?: { openWiki?: boolean; wikiPath?: string; wikiRootKey?: string }) => void;
   onSelectMatter: (taskId: string) => void;
   onSelectDocument: (doc: MatterDocument) => void;
   onRunPlaybook: (playbook: QuickAction) => void;
@@ -132,6 +140,7 @@ export function CommandPaletteModal({
   onSelectMemory?: (hit: { scope: string; key: string }) => void;
   onRunTool?: (tool: ToolRegistryRecord) => void;
   onNewTask: () => void;
+  onNewProject?: () => void;
   onNewPartner: () => void;
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
@@ -186,6 +195,7 @@ export function CommandPaletteModal({
               memories: Array.isArray(res.memories) ? res.memories : [],
               documents: Array.isArray(res.documents) ? res.documents : [],
               tasks: Array.isArray(res.tasks) ? res.tasks : [],
+              wiki: Array.isArray(res.wiki) ? res.wiki : [],
             });
           }
         })
@@ -215,6 +225,16 @@ export function CommandPaletteModal({
         keywords: ["task", "renwu", "新建", "任务", "派发"],
         onSelect: onNewTask,
       },
+      ...(onNewProject
+        ? [{
+            id: "cmd:new-project",
+            group: "快捷操作",
+            title: "新建项目空间",
+            subtitle: "隔离业务目录、AGENTS.md 规范、Wiki 资料库与任务流",
+            keywords: ["project", "xiangmu", "wiki", "agents", "新建项目", "项目", "空间"],
+            onSelect: onNewProject,
+          }]
+        : []),
       {
         id: "cmd:new-partner",
         group: "快捷操作",
@@ -486,6 +506,34 @@ export function CommandPaletteModal({
       });
     }
 
+    // 5.6 Projects & Project Wikis
+    if (onSelectProject && projects.length > 0) {
+      const matchedProjects = projects
+        .filter((p) => !p.archived)
+        .filter((p) => matchesSimple(p.name, p.description, [p.slug ?? "", "项目", "project", "wiki", "agents"]))
+        .slice(0, q ? 6 : 4);
+      for (const proj of matchedProjects) {
+        out.push({
+          id: `proj:${proj.id}`,
+          group: "项目",
+          title: proj.name,
+          subtitle: proj.description || proj.defaultCwd || "进入项目任务盘面",
+          badge: proj.activeMatterCount ? `${proj.activeMatterCount} 进行中` : "项目",
+          onSelect: () => onSelectProject(proj.id),
+        });
+        if (q && (q.includes("wiki") || q.includes("agent") || q.includes("资料") || q.includes("规范") || proj.name.toLowerCase().includes(q))) {
+          out.push({
+            id: `proj-wiki:${proj.id}`,
+            group: "项目",
+            title: `${proj.name} · 资料库（AGENTS.md & Wiki）`,
+            subtitle: "查看或编辑项目规范与文档型 Wiki",
+            badge: "Wiki",
+            onSelect: () => onSelectProject(proj.id, { openWiki: true, wikiPath: "AGENTS.md" }),
+          });
+        }
+      }
+    }
+
     // 5.7 Organizations (when switching between multiple orgs)
     if (organizations.length > 1 && onSelectOrg) {
       for (const org of organizations) {
@@ -502,8 +550,24 @@ export function CommandPaletteModal({
       }
     }
 
-    // 5.8 Fulltext History Messages, Tasks, Documents & Memories (FTS5 Hybrid)
+    // 5.8 Fulltext History Messages, Tasks, Documents, Project Wiki & Memories (FTS5 Hybrid)
     if (canFulltext) {
+      if (onSelectProject) {
+        for (const hit of (fulltext.wiki ?? []).slice(0, 6)) {
+          out.push({
+            id: `ft-wiki:${hit.projectId}:${hit.relativePath}`,
+            group: "全文命中 · 项目 Wiki",
+            title: `${hit.title}`,
+            subtitle: `${hit.projectName} · ${hit.relativePath}${hit.snippet ? ` — ${hit.snippet}` : ""}`,
+            badge: hit.relativePath === "AGENTS.md" ? "AGENTS.md" : "Wiki",
+            onSelect: () => onSelectProject(hit.projectId, {
+              openWiki: true,
+              wikiRootKey: hit.rootKey,
+              wikiPath: hit.relativePath,
+            }),
+          });
+        }
+      }
       const seenTaskIds = new Set(matchedMatters.map((m) => m.task.id));
       for (const hit of (fulltext.tasks ?? []).slice(0, 5)) {
         if (seenTaskIds.has(hit.taskId)) continue;
@@ -584,6 +648,7 @@ export function CommandPaletteModal({
     modKey,
     caps.screenshotOverlay,
     agents,
+    projects,
     matters,
     documents,
     playbooks,
@@ -594,6 +659,7 @@ export function CommandPaletteModal({
     onSelectOrg,
     onOpenOrgSwitcher,
     onSelectAgent,
+    onSelectProject,
     onSelectMatter,
     onSelectDocument,
     onRunPlaybook,
@@ -602,6 +668,7 @@ export function CommandPaletteModal({
     onSelectMemory,
     onRunTool,
     onNewTask,
+    onNewProject,
     onNewPartner,
     onNewSchedule,
     onNewPlaybook,

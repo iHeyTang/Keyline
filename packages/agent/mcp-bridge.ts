@@ -30,6 +30,13 @@ import {
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import {
+  buildProjectWikiTree,
+  ensureProjectWikiScaffold,
+  readProjectWikiFile,
+  searchProjectWikiDirect,
+  writeProjectWikiFile,
+} from "./project-wiki.ts";
+import {
   clearToolDataDir,
   ensureToolSourcesRoot,
   exportMicroToolPackage,
@@ -243,6 +250,9 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "watcher_list",
   "quick_action_list",
   "project_list",
+  "project_wiki_list",
+  "project_wiki_read",
+  "project_wiki_search",
   "skill_list",
   "skill_read",
   "mcp_server_list",
@@ -1604,6 +1614,7 @@ export class LocalMcpBridge {
               description: { type: "string" },
               color: { type: "string" },
               defaultCwd: { type: "string", description: "Optional default repository/directory path for tasks in this project." },
+              wikiDir: { type: "string", description: "Optional custom directory for the project's AGENTS.md & Wiki files (omit to use Keyline's clean managed folder)." },
               defaultAgentId: { type: "string", description: "Optional default owner partner ID for this project." },
               archived: { type: "boolean" },
             },
@@ -1612,6 +1623,66 @@ export class LocalMcpBridge {
           },
         },
       );
+    }
+
+    if (policy.artifacts || policy.team || policy.partnerAdmin) {
+      tools.push(
+        {
+          name: "project_wiki_list",
+          description: "List a Keyline project's AGENTS.md, Wiki markdown files, repo AGENTS.md, and reference paths. Omit projectId inside a project task to inspect the current project.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectId: { type: "string", description: "Project ID (optional when running inside a task belonging to a project)." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "project_wiki_read",
+          description: "Read a markdown/text document from a project's Wiki (e.g. 'AGENTS.md' or 'wiki/architecture.md') or its repo AGENTS.md (rootKey='repo').",
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectId: { type: "string", description: "Project ID (optional when running inside a project task)." },
+              relativePath: { type: "string", description: "Relative file path inside the project Wiki, e.g. 'AGENTS.md' or 'wiki/architecture.md'." },
+              rootKey: { type: "string", description: "Root key: 'wiki' (default), 'repo', or 'ref:<index>'." },
+            },
+            required: ["relativePath"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "project_wiki_search",
+          description: "Search across a project's AGENTS.md and Wiki markdown documents (or all projects in the current org if projectId is omitted).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Keywords or phrase to search." },
+              projectId: { type: "string", description: "Optional project ID to restrict search scope." },
+              limit: { type: "number", description: "Max hits (1-20, default 8)." },
+            },
+            required: ["query"],
+            additionalProperties: false,
+          },
+        },
+      );
+      if (trustScope === "owner") {
+        tools.push({
+          name: "project_wiki_write",
+          description: "Create or update a markdown file in a project's Wiki (such as 'AGENTS.md' or 'wiki/architecture.md'). Never pollutes the project's Git repo unless the user explicitly bound wikiDir to it.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectId: { type: "string", description: "Project ID (optional when running inside a project task)." },
+              relativePath: { type: "string", description: "Relative path inside project Wiki, e.g. 'AGENTS.md' or 'wiki/decisions/001-sidebar.md'." },
+              content: { type: "string", description: "Full UTF-8 Markdown content to write." },
+            },
+            required: ["relativePath", "content"],
+            additionalProperties: false,
+          },
+        });
+      }
     }
 
     if (policy.partnerAdmin) {
@@ -4209,6 +4280,9 @@ export class LocalMcpBridge {
         const defaultCwd = typeof args.defaultCwd === "string" && args.defaultCwd.trim()
           ? resolveGrantPath(grant, args.defaultCwd)
           : undefined;
+        const wikiDir = typeof args.wikiDir === "string" && args.wikiDir.trim()
+          ? resolveGrantPath(grant, args.wikiDir)
+          : undefined;
         const defaultAgentId = typeof args.defaultAgentId === "string" && args.defaultAgentId.trim()
           ? args.defaultAgentId.trim()
           : undefined;
@@ -4220,11 +4294,96 @@ export class LocalMcpBridge {
           ...(typeof args.description === "string" ? { description: args.description.trim() } : {}),
           ...(typeof args.color === "string" && args.color.trim() ? { color: args.color.trim() } : {}),
           ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+          ...(wikiDir !== undefined ? { wikiDir } : {}),
           ...(defaultAgentId !== undefined ? { defaultAgentId } : {}),
           ...(typeof args.archived === "boolean" ? { archived: args.archived } : {}),
         });
+        try {
+          ensureProjectWikiScaffold(this.store.orgWorkspaceRoot(saved.orgId), saved);
+          this.store.syncProjectWikiFts(saved);
+        } catch {
+          // Best-effort
+        }
         this.callbacks.onMatterChanged?.(grant.channelId);
         return { saved: true, project: saved };
+      }
+
+      case "project_wiki_list": {
+        const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const inferredId = !requestedId && grant.rootTaskId
+          ? this.store.background.findTask(grant.rootTaskId)?.projectId
+          : undefined;
+        const projectId = requestedId || inferredId;
+        if (!projectId) {
+          throw new Error("请提供 projectId（可先调用 project_list 查看项目列表）。");
+        }
+        const project = ws.getProject(projectId);
+        const tree = buildProjectWikiTree({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+        });
+        return tree;
+      }
+
+      case "project_wiki_read": {
+        const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const inferredId = !requestedId && grant.rootTaskId
+          ? this.store.background.findTask(grant.rootTaskId)?.projectId
+          : undefined;
+        const projectId = requestedId || inferredId;
+        if (!projectId) {
+          throw new Error("请提供 projectId（可先调用 project_list 查看项目列表）。");
+        }
+        const relativePath = typeof args.relativePath === "string" ? args.relativePath.trim() : "";
+        if (!relativePath) throw new Error("请提供 relativePath。");
+        const rootKey = typeof args.rootKey === "string" && args.rootKey.trim() ? args.rootKey.trim() : "wiki";
+        const project = ws.getProject(projectId);
+        return readProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, rootKey, relativePath);
+      }
+
+      case "project_wiki_write": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前外部会话权限不允许直接写入项目 Wiki。");
+        }
+        const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const inferredId = !requestedId && grant.rootTaskId
+          ? this.store.background.findTask(grant.rootTaskId)?.projectId
+          : undefined;
+        const projectId = requestedId || inferredId;
+        if (!projectId) {
+          throw new Error("请提供 projectId（可先调用 project_list 查看项目列表）。");
+        }
+        const relativePath = typeof args.relativePath === "string" ? args.relativePath.trim() : "";
+        if (!relativePath) throw new Error("请提供 relativePath。");
+        if (typeof args.content !== "string") throw new Error("content 必须是字符串。");
+        const project = ws.getProject(projectId);
+        const savedDoc = writeProjectWikiFile(
+          this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          relativePath,
+          args.content,
+        );
+        this.store.syncProjectWikiFts(project);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+        return { saved: true, document: savedDoc };
+      }
+
+      case "project_wiki_search": {
+        const query = typeof args.query === "string" ? args.query.trim() : "";
+        if (!query) throw new Error("请提供搜索关键词（query）。");
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.max(1, Math.min(20, args.limit)) : 8;
+        const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
+        const targetProjects = requestedId
+          ? [ws.getProject(requestedId)]
+          : ws.listProjects(false, orgId);
+        const hits = searchProjectWikiDirect({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(orgId),
+          projects: targetProjects,
+          query,
+          limit,
+        });
+        return { query, hits };
       }
 
       case "mcp_server_list": {

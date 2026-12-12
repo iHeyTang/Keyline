@@ -93,3 +93,18 @@ test("PaperclipViews task rail uses TaskRailFilterPopover without legacy dual Ca
   assert.doesNotMatch(src, /pp-task-rail-filters/);
   assert.doesNotMatch(src, /pp-task-rail-filter-btn/);
 });
+
+test("sidebar-scoped project hides redundant project filter badge and chip", () => {
+  assert.equal(countActiveTaskRailFilters("proj-1", "all", { ignoreProject: true }), 0);
+  assert.equal(countActiveTaskRailFilters("proj-1", "agent-1", { ignoreProject: true }), 1);
+  assert.deepEqual(
+    buildTaskRailFilterChips({
+      projectFilter: "proj-1",
+      agentFilter: "agent-1",
+      selectedProject: { id: "proj-1", name: "superun", color: "#2563eb", archived: false },
+      activeFilterAgent: { id: "agent-1", name: "开发工程师" },
+      hideProjectChip: true,
+    }),
+    [{ id: "agent", label: "开发工程师", title: "伙伴 · 开发工程师" }],
+  );
+});

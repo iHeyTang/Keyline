@@ -6,6 +6,7 @@ import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from ".
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
 import { WorkspaceFtsIndex } from "./fts-search.ts";
+import { collectProjectWikiIndexEntries, searchProjectWikiDirect } from "./project-wiki.ts";
 import { SkillSyncService } from "./skill-sync.ts";
 import { SkillStore } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
@@ -18,8 +19,8 @@ import {
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
-  type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskReview,
-  type ThinkingStep, type ToolExecution,
+  type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
+  type ThinkingStep, type ToolExecution, type FulltextWikiHit,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
@@ -3318,10 +3319,30 @@ export class AgentStore {
     }));
   }
 
+  syncProjectWikiFts(project: TaskProject): void {
+    this.fts.removeByPrefix("wiki", `${project.id}::`);
+    const orgWorkspaceDir = this.orgWorkspaceRoot(project.orgId);
+    const entries = collectProjectWikiIndexEntries(orgWorkspaceDir, project);
+    for (const entry of entries) {
+      this.fts.upsert({
+        kind: "wiki",
+        entityId: entry.entityId,
+        orgId: project.orgId,
+        title: `${entry.title} ${entry.relativePath}`,
+        body: entry.body,
+        updatedAt: entry.updatedAt,
+      });
+    }
+  }
+
+  removeProjectWikiFts(projectId: string): void {
+    this.fts.removeByPrefix("wiki", `${projectId}::`);
+  }
+
   workspaceFulltextSearch(rawQuery: string, orgId?: string, limit = 10) {
     const query = rawQuery.trim();
     if (query.length < 2) {
-      return { messages: [], memories: [], documents: [], tasks: [] };
+      return { messages: [], memories: [], documents: [], tasks: [], wiki: [] as FulltextWikiHit[] };
     }
     this.fts.backfillIfEmpty();
     const cap = Math.max(1, Math.min(20, Math.floor(limit)));
@@ -3481,7 +3502,57 @@ export class AgentStore {
       updatedAt: m.lastDeliveredAt ?? m.task.updatedAt,
     }));
 
-    return { messages, memories, documents, tasks };
+    // 5. Project Wiki (FTS5 + live disk fallback for externally edited files)
+    const activeOrgProjects = this.workspace.listProjects(false, orgId);
+    const projectsById = new Map(activeOrgProjects.map((p) => [p.id, p]));
+    const wikiMap = new Map<string, FulltextWikiHit>();
+    const ftsWikiHits = this.fts.search({ query, kind: "wiki", orgId, limit: cap });
+    for (const h of ftsWikiHits) {
+      const sepIdx = h.entityId.indexOf("::");
+      if (sepIdx <= 0) continue;
+      const pid = h.entityId.slice(0, sepIdx);
+      const relPath = h.entityId.slice(sepIdx + 2);
+      const proj = projectsById.get(pid);
+      if (!proj) continue;
+      const displayTitle = h.title.endsWith(` ${relPath}`)
+        ? h.title.slice(0, h.title.length - relPath.length - 1).trim() || relPath
+        : h.title;
+      wikiMap.set(h.entityId, {
+        projectId: proj.id,
+        projectName: proj.name,
+        projectColor: proj.color,
+        rootKey: "wiki",
+        relativePath: relPath,
+        title: displayTitle,
+        snippet: buildExcerpt(h.body),
+        updatedAt: h.updatedAt,
+      });
+    }
+    // Group by orgWorkspaceDir so multi-org fallback works accurately
+    const projectsByRoot = new Map<string, TaskProject[]>();
+    for (const proj of activeOrgProjects) {
+      const rootDir = this.orgWorkspaceRoot(proj.orgId);
+      const bucket = projectsByRoot.get(rootDir) ?? [];
+      bucket.push(proj);
+      projectsByRoot.set(rootDir, bucket);
+    }
+    for (const [rootDir, bucket] of projectsByRoot) {
+      const directHits = searchProjectWikiDirect({
+        orgWorkspaceDir: rootDir,
+        projects: bucket,
+        query,
+        limit: cap,
+      });
+      for (const hit of directHits) {
+        const key = `${hit.projectId}::${hit.relativePath}`;
+        if (!wikiMap.has(key)) {
+          wikiMap.set(key, hit);
+        }
+      }
+    }
+    const wiki = [...wikiMap.values()].slice(0, cap);
+
+    return { messages, memories, documents, tasks, wiki };
   }
 
   close() {

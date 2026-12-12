@@ -20,9 +20,10 @@ export interface TaskRailFilterChip {
 export function countActiveTaskRailFilters(
   projectFilter: string,
   agentFilter: string,
+  options?: { ignoreProject?: boolean },
 ): number {
   let count = 0;
-  if (projectFilter && projectFilter !== "all") count += 1;
+  if (!options?.ignoreProject && projectFilter && projectFilter !== "all") count += 1;
   if (agentFilter && agentFilter !== "all") count += 1;
   return count;
 }
@@ -37,29 +38,33 @@ export function buildTaskRailFilterChips({
   agentFilter,
   selectedProject,
   activeFilterAgent,
+  hideProjectChip = false,
 }: {
   projectFilter: string;
   agentFilter: string;
   selectedProject?: TaskRailFilterProjectLike | null;
   activeFilterAgent?: TaskRailFilterAgentLike | null;
+  hideProjectChip?: boolean;
 }): TaskRailFilterChip[] {
   const chips: TaskRailFilterChip[] = [];
 
-  if (projectFilter === "unassigned") {
-    chips.push({
-      id: "project",
-      label: "未分类",
-      title: "仅显示未分类任务",
-    });
-  } else if (projectFilter !== "all" && selectedProject) {
-    chips.push({
-      id: "project",
-      label: selectedProject.name,
-      color: selectedProject.color,
-      title: selectedProject.archived
-        ? `已归档项目 · ${selectedProject.name}`
-        : `项目 · ${selectedProject.name}`,
-    });
+  if (!hideProjectChip) {
+    if (projectFilter === "unassigned") {
+      chips.push({
+        id: "project",
+        label: "未分类",
+        title: "仅显示未分类任务",
+      });
+    } else if (projectFilter !== "all" && selectedProject) {
+      chips.push({
+        id: "project",
+        label: selectedProject.name,
+        color: selectedProject.color,
+        title: selectedProject.archived
+          ? `已归档项目 · ${selectedProject.name}`
+          : `项目 · ${selectedProject.name}`,
+      });
+    }
   }
 
   if (agentFilter !== "all" && activeFilterAgent) {

@@ -382,13 +382,17 @@ export interface OrganizationInput {
 export interface TaskProject {
   id: string;
   orgId: string;
+  /** Safe folder slug under `<orgWorkspaceDir>/projects/<slug>/`. */
+  slug?: string;
   name: string;
   description: string;
-  /** Standing project conventions / rules injected into every task in this project (like project-level AGENTS.md). */
+  /** Legacy / synced standing project conventions (superseded by project `AGENTS.md`). */
   instructions?: string;
+  /** Optional explicit Wiki root directory. When omitted, defaults to managed `<orgWorkspaceDir>/projects/<slug>/`. */
+  wikiDir?: string;
   /** Pinned local directory or file paths automatically referenced by tasks in this project. */
   referencePaths?: string[];
-  /** MatterDocument IDs promoted into this project's shared reference library. */
+  /** Legacy MatterDocument IDs promoted into this project's shared reference library. */
   pinnedDocIds?: string[];
   color: string;
   defaultCwd?: string;
@@ -404,9 +408,11 @@ export interface TaskProject {
 export interface TaskProjectInput {
   id?: string;
   orgId?: string;
+  slug?: string;
   name: string;
   description?: string;
   instructions?: string | null;
+  wikiDir?: string | null;
   referencePaths?: string[];
   pinnedDocIds?: string[];
   color?: string;
@@ -414,6 +420,82 @@ export interface TaskProjectInput {
   defaultAgentId?: string | null;
   archived?: boolean;
   sortOrder?: number;
+}
+
+export type ProjectWikiEntrySource = "wiki" | "repo_agents" | "reference";
+
+export interface ProjectWikiNode {
+  name: string;
+  relativePath: string;
+  kind: "file" | "dir";
+  source: ProjectWikiEntrySource;
+  rootKey: string;
+  title?: string;
+  size?: number;
+  updatedAt?: number;
+  readonly?: boolean;
+  children?: ProjectWikiNode[];
+}
+
+export interface ProjectWikiReferenceGroup {
+  rootKey: string;
+  label: string;
+  displayPath: string;
+  exists: boolean;
+  isFile: boolean;
+  nodes: ProjectWikiNode[];
+}
+
+export interface ProjectWikiLegacyPinnedDoc {
+  id: string;
+  title: string;
+  docKey: string;
+  kind: MatterDocumentKind;
+  updatedAt: number;
+  rootTaskId?: string;
+}
+
+export interface ProjectWikiTreeResult {
+  projectId: string;
+  wikiRootPath: string;
+  isCustomWikiDir: boolean;
+  defaultCreatePrefix: string;
+  agentsFileExists: boolean;
+  agentsUpdatedAt?: number;
+  repoAgentsFile: {
+    rootKey: string;
+    relativePath: string;
+    displayPath: string;
+    updatedAt?: number;
+    size?: number;
+  } | null;
+  wikiNodes: ProjectWikiNode[];
+  referenceGroups: ProjectWikiReferenceGroup[];
+  legacyPinnedDocs: ProjectWikiLegacyPinnedDoc[];
+}
+
+export interface ProjectWikiDocument {
+  projectId: string;
+  rootKey: string;
+  source: ProjectWikiEntrySource;
+  relativePath: string;
+  absolutePath: string;
+  title: string;
+  content: string;
+  readonly: boolean;
+  updatedAt: number;
+  size: number;
+}
+
+export interface FulltextWikiHit {
+  projectId: string;
+  projectName: string;
+  projectColor: string;
+  rootKey: string;
+  relativePath: string;
+  title: string;
+  snippet: string;
+  updatedAt: number;
 }
 
 export interface MatterDocument {
@@ -1536,7 +1618,7 @@ export interface MatterXray {
   hasActiveLeadTurn?: boolean;
 }
 
-export type WorkspaceFileScope = "agent" | "matter" | "org";
+export type WorkspaceFileScope = "agent" | "matter" | "org" | "project";
 
 export type WorkspaceRootKind =
   | "agent"
@@ -1545,7 +1627,10 @@ export type WorkspaceRootKind =
   | "task_cwd"
   | "run"
   | "owner_agent"
-  | "org_shared";
+  | "org_shared"
+  | "project_wiki"
+  | "project_repo"
+  | "project_ref";
 
 export interface WorkspaceRootInfo {
   rootKey: string;

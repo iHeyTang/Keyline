@@ -43,6 +43,7 @@ import {
 import { StreamCard, StreamCardPill } from "../shared/StreamCard";
 import { TaskRailFilterPopover } from "./TaskRailFilterPopover";
 import { buildTaskRailFilterChips } from "./task-rail-filter-model";
+import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
@@ -457,6 +458,14 @@ export function TasksView({
   onSelectMatter,
   showAutomations = false,
   onShowAutomationsChange,
+  showWiki = false,
+  onShowWikiChange,
+  wikiRevealRequest = null,
+  onConsumeWikiRevealRequest,
+  onOpenLink,
+  onCreateTaskFromWiki,
+  onProjectsChanged,
+  projectScopedBySidebar = false,
   revealListSeq = 0,
   renderMatterDetail,
   agentFilter = "all",
@@ -506,6 +515,14 @@ export function TasksView({
   onSelectMatter?: (rootTaskId: string) => void;
   showAutomations?: boolean;
   onShowAutomationsChange?: (show: boolean) => void;
+  showWiki?: boolean;
+  onShowWikiChange?: (show: boolean) => void;
+  wikiRevealRequest?: ProjectWikiRevealRequest | null;
+  onConsumeWikiRevealRequest?: () => void;
+  onOpenLink?: (url: string) => void;
+  onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
+  onProjectsChanged?: () => void;
+  projectScopedBySidebar?: boolean;
   revealListSeq?: number;
   renderMatterDetail?: (matterId: string, ctx: { sidebarToggle: ReactNode }) => ReactNode;
   agentFilter?: string;
@@ -549,6 +566,10 @@ export function TasksView({
   const [localShowAutomations, setLocalShowAutomations] = useState(showAutomations);
   const automationsActive = onShowAutomationsChange ? showAutomations : localShowAutomations;
   const setAutomationsActive = onShowAutomationsChange ?? setLocalShowAutomations;
+
+  const [localShowWiki, setLocalShowWiki] = useState(showWiki);
+  const wikiActive = onShowWikiChange ? showWiki : localShowWiki;
+  const setWikiActive = onShowWikiChange ?? setLocalShowWiki;
 
   const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
   const [myTurnOpen, setMyTurnOpen] = useState(true);
@@ -678,6 +699,11 @@ export function TasksView({
       return true;
     });
   }, [matters, effectiveProjectFilter, projectsById, archivedProjectIds]);
+
+  const projectScopedMatterIds = useMemo(
+    () => new Set(projectScopedMatters.map((m) => m.task.id)),
+    [projectScopedMatters],
+  );
 
   const agentScopedMatters = useMemo(() => {
     let list = projectScopedMatters;
@@ -815,13 +841,15 @@ export function TasksView({
   );
 
   const activeStage:
+    | { kind: "wiki"; project: TaskProject }
     | { kind: "automations" }
     | { kind: "external"; item: InboxItem }
     | { kind: "matter"; matterId: string }
     | { kind: "empty" } = useMemo(() => {
+    if (wikiActive && selectedProject) return { kind: "wiki", project: selectedProject };
     if (automationsActive) return { kind: "automations" };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
-    if (selectedMatterId && mattersById.has(selectedMatterId)) {
+    if (selectedMatterId && projectScopedMatterIds.has(selectedMatterId)) {
       return { kind: "matter", matterId: selectedMatterId };
     }
     if (scopedExternalPending.length > 0) {
@@ -831,7 +859,7 @@ export function TasksView({
       return { kind: "matter", matterId: firstMatterId };
     }
     return { kind: "empty" };
-  }, [automationsActive, selectedExternalItem, selectedMatterId, mattersById, scopedExternalPending, firstMatterId]);
+  }, [wikiActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterId, projectScopedMatterIds, scopedExternalPending, firstMatterId]);
 
   const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
 
@@ -857,12 +885,14 @@ export function TasksView({
   const handleSelectMatterItem = (matterId: string) => {
     setSelectedExternalItemId(null);
     if (automationsActive) setAutomationsActive(false);
+    if (wikiActive) setWikiActive(false);
     if (onSelectMatter) onSelectMatter(matterId);
     else onOpenMatterXray(matterId);
   };
 
   const handleSelectExternalItem = (itemId: string) => {
     if (automationsActive) setAutomationsActive(false);
+    if (wikiActive) setWikiActive(false);
     setSelectedExternalItemId(itemId);
   };
 
@@ -1027,22 +1057,50 @@ export function TasksView({
   );
 
   const closedGroupExpanded = closedOpenOverride ?? (openTasksCount === 0);
+  const hideProjectFilterChrome = Boolean(projectScopedBySidebar && selectedProject);
   const activeFilterChips = useMemo(
     () => buildTaskRailFilterChips({
       projectFilter: effectiveProjectFilter,
       agentFilter: effectiveAgentFilter,
       selectedProject,
       activeFilterAgent,
+      hideProjectChip: hideProjectFilterChrome,
     }),
-    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, selectedProject],
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject],
   );
 
   return (
     <div className="pp-view-shell">
+      {activeStage.kind === "wiki" && (
+        <DeskHeader
+          leading={sidebarToggle}
+          title={`${activeStage.project.name} · 资料库`}
+          badge={(
+            <span className="pp-phase-pill">
+              <span className="pp-project-dot-xs" style={{ background: activeStage.project.color }} aria-hidden="true" />
+              <span>AGENTS.md & Wiki</span>
+            </span>
+          )}
+          actions={(
+            <div className="pp-header-action-group">
+              {onEditProject && (
+                <Button variant="glass" onClick={() => onEditProject(activeStage.project)}>项目设置</Button>
+              )}
+              <Button
+                variant="glass"
+                onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
+              >
+                + 新建任务
+              </Button>
+            </div>
+          )}
+        />
+      )}
+
       {activeStage.kind === "automations" && (
         <DeskHeader
           leading={sidebarToggle}
-          title="自动化与流程"
+          title={selectedProject ? `${selectedProject.name} · 自动化与流程` : "自动化与流程"}
           actions={(
             <div className="pp-header-action-group">
               {selectedProject && onEditProject && (
@@ -1148,6 +1206,7 @@ export function TasksView({
                   activeProjects={activeProjects}
                   archivedProjects={archivedProjects}
                   activeAgents={activeAgents}
+                  hideProjectSection={hideProjectFilterChrome}
                   onProjectFilterChange={setCurrentProjectFilter}
                   onAgentFilterChange={setCurrentAgentFilter}
                   onCreateProject={onCreateProject}
@@ -1193,7 +1252,11 @@ export function TasksView({
               className="pp-task-rail-foot-btn"
               aria-current={activeStage.kind === "automations" ? "page" : undefined}
               data-active={activeStage.kind === "automations" || undefined}
-              onClick={() => setAutomationsActive(!automationsActive)}
+              onClick={() => {
+                const next = !automationsActive;
+                if (next && wikiActive) setWikiActive(false);
+                setAutomationsActive(next);
+              }}
             >
               <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
@@ -1206,25 +1269,47 @@ export function TasksView({
             </button>
           )}
         >
-          {selectedProject && (selectedProject.archived || selectedProject.description.trim() || selectedProject.defaultCwd) && (
-            <div className="pp-task-rail-proj-note">
-              <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
-              <span
-                className="pp-task-rail-proj-note-text"
-                title={selectedProject.defaultCwd || selectedProject.description}
+          {selectedProject && (
+            <div className="pp-task-rail-project-head">
+              <button
+                type="button"
+                className="pp-task-rail-wiki-btn"
+                aria-current={activeStage.kind === "wiki" ? "page" : undefined}
+                data-active={activeStage.kind === "wiki" || undefined}
+                onClick={() => {
+                  const next = !wikiActive;
+                  if (next && automationsActive) setAutomationsActive(false);
+                  setWikiActive(next);
+                }}
               >
-                {selectedProject.archived
-                  ? "已归档项目"
-                  : selectedProject.description.trim() || shortFolderTail(selectedProject.defaultCwd ?? "")}
-              </span>
+                <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
+                  <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
+                </svg>
+                <span className="pp-task-rail-wiki-copy">
+                  <span className="pp-task-rail-wiki-label">项目资料库</span>
+                  <span
+                    className="pp-task-rail-wiki-sub"
+                    title={selectedProject.defaultCwd || "AGENTS.md 与项目文档型 Wiki"}
+                  >
+                    {selectedProject.defaultCwd
+                      ? `AGENTS.md · ${shortFolderTail(selectedProject.defaultCwd)}`
+                      : "AGENTS.md & Wiki"}
+                  </span>
+                </span>
+              </button>
               {selectedProject.archived && onToggleProjectArchived && (
-                <button
-                  type="button"
-                  className="pp-text-link"
-                  onClick={() => { void onToggleProjectArchived(selectedProject); }}
-                >
-                  恢复
-                </button>
+                <div className="pp-task-rail-proj-note">
+                  <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
+                  <span className="pp-task-rail-proj-note-text">已归档项目</span>
+                  <button
+                    type="button"
+                    className="pp-text-link"
+                    onClick={() => { void onToggleProjectArchived(selectedProject); }}
+                  >
+                    恢复
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -1397,8 +1482,18 @@ export function TasksView({
           )}
         </DeskListSidebar>
 
-      <section className="pp-tasks-md-stage" aria-label="任务详情区">
-        {activeStage.kind === "matter" && renderMatterDetail ? (
+      <section className="pp-tasks-md-stage" aria-label={activeStage.kind === "wiki" ? "项目资料库" : "任务详情区"}>
+        {activeStage.kind === "wiki" ? (
+          <ProjectWikiView
+            project={activeStage.project}
+            revealRequest={wikiRevealRequest}
+            onConsumeRevealRequest={onConsumeWikiRevealRequest}
+            onOpenLink={onOpenLink ?? (() => {})}
+            onEditProject={onEditProject}
+            onCreateTaskFromDoc={onCreateTaskFromWiki}
+            onProjectsChanged={onProjectsChanged}
+          />
+        ) : activeStage.kind === "matter" && renderMatterDetail ? (
           renderMatterDetail(activeStage.matterId, { sidebarToggle })
         ) : activeStage.kind === "external" ? (() => {
           const item = activeStage.item;
@@ -1951,9 +2046,23 @@ export function TasksView({
               {normalizedQuery ? (
                 <Button variant="glass" size="small" onClick={() => setSearchQuery("")}>清空搜索</Button>
               ) : (
-                <Button variant="glass" size="small" onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}>
-                  + 新建任务
-                </Button>
+                <>
+                  <Button variant="glass" size="small" onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}>
+                    + 新建任务
+                  </Button>
+                  {selectedProject && (
+                    <Button
+                      variant="glass"
+                      size="small"
+                      onClick={() => {
+                        if (automationsActive) setAutomationsActive(false);
+                        setWikiActive(true);
+                      }}
+                    >
+                      编辑 AGENTS.md / 资料库
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
