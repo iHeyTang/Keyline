@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
 import { ORG_COLORS } from "./OnboardingFlow";
+import { resolveAutoProjectName } from "./project-editor-model";
 
 const PROJECT_INSPIRATIONS = [
   { label: "产品研发", name: "产品研发", color: "#2563eb" },
@@ -45,6 +46,7 @@ export function ProjectEditorModal({
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const autoFilledNameRef = useRef<string | null>(null);
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const selectedAgent = useMemo(
@@ -73,6 +75,7 @@ export function ProjectEditorModal({
       setRunBootstrap(activeAgents.length > 0);
       setShowAdvanced(false);
     }
+    autoFilledNameRef.current = null;
     setConfirmDelete(false);
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
@@ -81,9 +84,31 @@ export function ProjectEditorModal({
   if (!open) return null;
 
   const applyInspiration = (preset: (typeof PROJECT_INSPIRATIONS)[number]) => {
+    autoFilledNameRef.current = null;
     setName(preset.name);
     setColor(preset.color);
     requestAnimationFrame(() => nameRef.current?.focus());
+  };
+
+  const applyCwdChange = (nextPath: string, opts?: { fromPicker?: boolean }) => {
+    setDefaultCwd(nextPath);
+    const resolved = resolveAutoProjectName({
+      currentName: name,
+      lastAutoName: autoFilledNameRef.current,
+      nextPath,
+      isEditing,
+      requireSeparator: !opts?.fromPicker,
+    });
+    autoFilledNameRef.current = resolved.nextAutoName;
+    if (resolved.nextName !== name) {
+      setName(resolved.nextName);
+    }
+    if (opts?.fromPicker && resolved.didAutoFill) {
+      requestAnimationFrame(() => {
+        nameRef.current?.focus();
+        nameRef.current?.select();
+      });
+    }
   };
 
   const handlePickDirectory = async (kind: "cwd" | "wiki") => {
@@ -94,7 +119,7 @@ export function ProjectEditorModal({
         title: kind === "cwd" ? "选择项目默认工作目录" : "选择项目 Wiki 根目录",
       });
       if (picked && picked.trim()) {
-        if (kind === "cwd") setDefaultCwd(picked.trim());
+        if (kind === "cwd") applyCwdChange(picked.trim(), { fromPicker: true });
         else setWikiDir(picked.trim());
       }
     } catch {
@@ -195,25 +220,34 @@ export function ProjectEditorModal({
       )}
     >
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
-        {!isEditing && (
-          <div className="pp-project-presets" role="group" aria-label="常见场景模板">
-            <span className="pp-onboard-presets-label">快速参考</span>
-            <div className="pp-onboard-chip-row">
-              {PROJECT_INSPIRATIONS.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  className="pp-onboard-chip"
-                  data-selected={name.trim() === item.name || undefined}
-                  onClick={() => applyInspiration(item)}
-                >
-                  <span className="pp-project-dot-sm" style={{ background: item.color }} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
+        <div className="pp-onboard-field">
+          <label className="pp-onboard-label" htmlFor="pp-project-cwd">
+            默认工作目录
+            <span className="pp-onboard-optional">
+              {isEditing
+                ? "选填 · 代码仓库或工作目录，不污染原仓库"
+                : "选填 · 选择目录后会自动用目录名填充项目名称，不污染原仓库"}
+            </span>
+          </label>
+          <div className="pp-project-dir-row">
+            <input
+              id="pp-project-cwd"
+              type="text"
+              className="pp-onboard-input"
+              value={defaultCwd}
+              placeholder="例如 ~/Documents/CodeRepo/superun"
+              onChange={(e) => applyCwdChange(e.target.value, { fromPicker: false })}
+            />
+            <button
+              type="button"
+              className="pp-org-ghost-btn pp-project-dir-btn"
+              disabled={pickingDir !== null || saving}
+              onClick={() => { void handlePickDirectory("cwd"); }}
+            >
+              {pickingDir === "cwd" ? "选择中…" : "选择目录"}
+            </button>
           </div>
-        )}
+        </div>
 
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-name">
@@ -228,10 +262,31 @@ export function ProjectEditorModal({
               className="pp-onboard-input"
               value={name}
               maxLength={80}
-              placeholder="例如：Keyline 2.0 研发、客户 A 交付、Q4 营销…"
-              onChange={(e) => setName(e.target.value)}
+              placeholder="例如：Keyline、superun、客户 A 交付…"
+              onChange={(e) => {
+                autoFilledNameRef.current = null;
+                setName(e.target.value);
+              }}
             />
           </div>
+          {!isEditing && (
+            <div className="pp-project-presets" role="group" aria-label="常见场景模板">
+              <div className="pp-onboard-chip-row">
+                {PROJECT_INSPIRATIONS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="pp-onboard-chip"
+                    data-selected={name.trim() === item.name || undefined}
+                    onClick={() => applyInspiration(item)}
+                  >
+                    <span className="pp-project-dot-sm" style={{ background: item.color }} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="pp-onboard-swatches" role="radiogroup" aria-label="项目色标">
             {ORG_COLORS.map((swatch) => (
               <Tooltip key={swatch.hex} content={swatch.label} placement="up" delay="instant" renderAnchor={(props) => (
@@ -289,31 +344,6 @@ export function ProjectEditorModal({
             </div>
           </div>
         )}
-
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pp-project-cwd">
-            默认工作目录
-            <span className="pp-onboard-optional">选填 · 代码仓库或工作目录，不污染原仓库</span>
-          </label>
-          <div className="pp-project-dir-row">
-            <input
-              id="pp-project-cwd"
-              type="text"
-              className="pp-onboard-input"
-              value={defaultCwd}
-              placeholder="例如 ~/Documents/CodeRepo/MyProject"
-              onChange={(e) => setDefaultCwd(e.target.value)}
-            />
-            <button
-              type="button"
-              className="pp-org-ghost-btn pp-project-dir-btn"
-              disabled={pickingDir !== null || saving}
-              onClick={() => { void handlePickDirectory("cwd"); }}
-            >
-              {pickingDir === "cwd" ? "选择中…" : "选择目录"}
-            </button>
-          </div>
-        </div>
 
         {activeAgents.length > 0 && (
           <div className="pp-onboard-field">
