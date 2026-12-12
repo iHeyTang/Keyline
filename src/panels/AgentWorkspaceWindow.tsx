@@ -2306,11 +2306,11 @@ export function AgentWorkspaceWindow({
       });
       await loadBundle();
       if (disposition === "closed") {
-        showDotWhisper("任务已结案");
+        showDotWhisper("任务已完成");
       } else if (disposition === "waiting") {
-        showDotWhisper("已转入「等待中」");
+        showDotWhisper("已移入「等待中」");
       } else if (disposition === "needs_action") {
-        showDotWhisper("已恢复到「球在我手里」");
+        showDotWhisper("已移回「待我处理」");
       }
       if ((disposition === "closed" || disposition === "waiting") && xrayMatterId === rootTaskId) {
         if (taskQueueIds.length > 0) {
@@ -2341,9 +2341,9 @@ export function AgentWorkspaceWindow({
       }
       await loadBundle();
       if (res?.kind === "closed") {
-        showDotWhisper("任务已结案");
+        showDotWhisper("任务已完成");
       } else if (res?.kind === "waiting") {
-        showDotWhisper("已转入「等待中」");
+        showDotWhisper("已移入「等待中」");
       } else {
         showDotWhisper("已把下一步交给伙伴推进");
       }
@@ -4442,9 +4442,9 @@ export function AgentWorkspaceWindow({
                     <span className="pp-rail-matter-text">
                       {tasksNavBadge.total > 0
                         ? (activeMatterCount > 0
-                          ? `${tasksNavBadge.total} 项球在你手里 · ${activeMatterCount} 件推进中`
-                          : `${tasksNavBadge.total} 项球在你手里`)
-                        : `${activeMatterCount} 件任务推进中`}
+                          ? `${tasksNavBadge.total} 项待处理 · ${activeMatterCount} 项推进中`
+                          : `${tasksNavBadge.total} 项待处理`)
+                        : `${activeMatterCount} 项任务推进中`}
                     </span>
                     <span className="pp-mono">→</span>
                   </button>

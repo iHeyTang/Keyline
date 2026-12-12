@@ -115,7 +115,7 @@ export function WaitMatterModal({
     >
       <div className="pp-wait-modal-body">
         <p className="pp-wait-modal-lead">
-          将此任务移入「等待中」，不占眼前待办；条件达成或到点后会自动浮回「球在我手里」。
+          将此任务移入「等待中」，不占眼前待办；条件达成或到点后会自动回到「待我处理」。
         </p>
 
         {candidateDeps.length > 0 && (
@@ -186,7 +186,7 @@ export function WaitMatterModal({
               />
               <span>
                 <strong>条件达成后自动续跑下一步</strong>
-                <small>不勾选时默认浮回「球在我手里」等你确认</small>
+                <small>不勾选时默认回到「待我处理」等你确认</small>
               </span>
             </label>
             {autoResume && (

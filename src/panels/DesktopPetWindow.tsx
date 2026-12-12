@@ -965,7 +965,7 @@ export function DesktopPetWindow() {
     : totalLiveProgress > 0
       ? `${totalLiveProgress} 项进展中`
       : tasksNavBadge.total > 0
-        ? `${tasksNavBadge.total} 项球在你手里`
+        ? `${tasksNavBadge.total} 项待处理`
         : celebrating
           ? "刚刚完成"
           : "待命中";
@@ -1697,7 +1697,7 @@ export function DesktopPetWindow() {
                         <span className="dp-status-dot" data-tone="warn" />
                         <div className="dp-hub-item-copy">
                           <strong>还有 {pendingApprovals.length - 2} 项待拍板审批</strong>
-                          <span>点击打开「任务 · 球在我手里」集中处理 →</span>
+                          <span>点击打开「任务 · 待我处理」集中处理 →</span>
                         </div>
                       </button>
                     )}
@@ -1716,7 +1716,7 @@ export function DesktopPetWindow() {
                       <span className="dp-status-dot" data-tone="warn" />
                       <div className="dp-hub-item-copy">
                         <strong>{urgentInboxItems[0]?.title || `有 ${urgentInboxItems.length} 份方案待审阅`}</strong>
-                        <span>点击前往「任务 · 球在我手里」审阅 →</span>
+                        <span>点击前往「任务 · 待我处理」审阅 →</span>
                       </div>
                     </button>
                   </div>
@@ -1785,7 +1785,7 @@ export function DesktopPetWindow() {
 
                 {(tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount) > 0 && (
                   <div className="dp-hub-group">
-                    <div className="dp-hub-group-label">球在你手里</div>
+                    <div className="dp-hub-group-label">待我处理</div>
                     <button
                       type="button"
                       className="dp-hub-item"
@@ -1794,11 +1794,11 @@ export function DesktopPetWindow() {
                     >
                       <span className="dp-status-dot" data-tone="ready" />
                       <div className="dp-hub-item-copy">
-                        <strong>{tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount} 项任务待你拍板或结案</strong>
+                        <strong>{tasksNavBadge.unseenCount + tasksNavBadge.viewedPendingCount} 项任务待你确认或完成</strong>
                         <span>
                           {tasksNavBadge.viewedPendingCount > 0
-                            ? `含 ${tasksNavBadge.viewedPendingCount} 项已看未决 · 打开「任务」处理 →`
-                            : "打开「任务 · 球在我手里」处理 →"}
+                            ? `含 ${tasksNavBadge.viewedPendingCount} 项已看未处理 · 打开「任务」处理 →`
+                            : "打开「任务 · 待我处理」→"}
                         </span>
                       </div>
                     </button>

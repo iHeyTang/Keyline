@@ -230,10 +230,10 @@ export function CommandPaletteModal({
       {
         id: "cmd:inbox",
         group: "快捷操作",
-        title: "打开任务 · 球在我手里",
-        subtitle: "集中处理待拍板审批、待验收交付与已看未决事项",
+        title: "打开任务 · 待我处理",
+        subtitle: "集中处理待拍板审批、待验收交付与已看未处理事项",
         shortcut: `${modKey}1`,
-        keywords: ["inbox", "shoujianxiang", "收件箱", "任务", "球在我手里", "审批", "待办"],
+        keywords: ["inbox", "shoujianxiang", "收件箱", "任务", "待我处理", "审批", "待办"],
         onSelect: () => onNavigate("inbox"),
       },
       {

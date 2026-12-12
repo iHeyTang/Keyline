@@ -137,11 +137,11 @@ export function usePartnerTasksExtension({
     const owner = agentsById.get(matter.ownerAgentId);
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     const dispLabel = disp === "needs_action"
-      ? (unseen ? "新动态 · 球在你手里" : "已看未决 · 球在你手里")
+      ? (unseen ? "新回复 · 待处理" : "已看未处理")
       : disp === "waiting"
         ? "等待中"
         : disp === "closed"
-          ? "已结案"
+          ? "已完成"
           : phaseMeta.label;
     const dispTone = disp === "needs_action"
       ? (unseen ? "warn" : "ready")
@@ -189,7 +189,7 @@ export function usePartnerTasksExtension({
             )}
           </div>
           <p className="pp-partner-task-preview-hint">
-            为避免与伙伴直聊混淆，任务的追问、验收与搁置操作统一在「任务」工作盘中进行。
+            为避免与伙伴直聊混淆，任务的追问、确认与搁置操作统一在「任务」中进行。
           </p>
           {onOpenTaskInWorkbench && (
             <div className="pp-partner-task-preview-actions">
@@ -261,11 +261,11 @@ export function usePartnerTasksExtension({
               const owner = agentsById.get(matter.ownerAgentId);
               const isSelected = isSplitView && effectiveTaskId === matter.task.id;
               const statusLabel = disp === "needs_action"
-                ? (unseen ? "新动态" : "已看未决")
+                ? (unseen ? "新回复" : "已看未处理")
                 : disp === "waiting"
                   ? "等待中"
                   : disp === "closed"
-                    ? "已结案"
+                    ? "已完成"
                     : phaseMeta.label;
               const dotState = disp === "needs_action"
                 ? (unseen ? "warn" : "ready")
