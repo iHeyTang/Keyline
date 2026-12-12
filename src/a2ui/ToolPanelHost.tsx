@@ -78,6 +78,23 @@ export function ToolPanelHost({
           if (saved) showToast(`已保存 ${eff.filename}`, "ok");
         } else if (eff.type === "open_url") {
           await invoke("agent_open_link", { url: eff.url });
+        } else if (eff.type === "send_to_partner") {
+          const attachments = eff.imageBase64
+            ? [{
+                id: crypto.randomUUID(),
+                name: eff.imageName || "clipboard.png",
+                type: "image/png",
+                base64: eff.imageBase64,
+              }]
+            : undefined;
+          await invoke("agent_workspace_open", {
+            target: {
+              section: "chat",
+              draftText: eff.text ?? "",
+              ...(attachments ? { attachments } : {}),
+            },
+          });
+          showToast("已带入伙伴对话草稿", "ok");
         } else if (eff.type === "open_tool") {
           if (onOpenToolRef.current) {
             onOpenToolRef.current(eff.toolId, eff.initialInput, eff.pinned);

@@ -85,6 +85,110 @@ fn validate_launch(launch: &Value) -> Result<(String, String, f64, f64), String>
     Ok((tool_id, title, width, height))
 }
 
+pub(super) async fn open_or_toggle_tool_window(
+    app: &AppHandle,
+    launch: Value,
+    always_on_top: bool,
+) -> Result<(), String> {
+    let (tool_id, title, width, height) = validate_launch(&launch)?;
+
+    let existing_label = app
+        .state::<PinnedTools>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|windows| {
+            windows
+                .iter()
+                .find(|(_, entry)| entry.tool_id == tool_id)
+                .map(|(label, _)| label.clone())
+        });
+
+    if let Some(label) = existing_label {
+        if let Some(existing) = app.get_webview_window(&label) {
+            if existing.is_visible().unwrap_or(false) && existing.is_focused().unwrap_or(false) {
+                let _ = existing.close();
+                return Ok(());
+            }
+            let target = existing.clone();
+            let _ = existing.run_on_main_thread(move || {
+                let _ = target.show();
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = platform::focus_interactive_window(&target);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = target.set_focus();
+                }
+            });
+            return Ok(());
+        } else {
+            destroy(app, &label);
+        }
+    }
+
+    let label = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+    let (boot, receive) = channel(1);
+    app.state::<PinnedTools>()
+        .0
+        .lock()
+        .map_err(friendly)?
+        .insert(
+            label.clone(),
+            PinnedTool {
+                tool_id,
+                boot: Some(receive),
+                always_on_top,
+            },
+        );
+
+    let result = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
+        .title(title)
+        .inner_size(width, height)
+        .min_inner_size(520.0, 380.0)
+        .center()
+        .visible(false)
+        .focused(false)
+        .decorations(!cfg!(target_os = "macos"))
+        .transparent(cfg!(target_os = "macos"))
+        .accept_first_mouse(cfg!(target_os = "macos"))
+        .disable_drag_drop_handler()
+        .build();
+    let pinned = match result {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            destroy(app, &label);
+            return Err(friendly(error));
+        }
+    };
+    if let Err(error) = show_window(&pinned).await {
+        destroy(app, &label);
+        let _ = pinned.destroy();
+        return Err(error);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if always_on_top {
+        let _ = pinned.set_always_on_top(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let target = pinned.clone();
+        let _ = pinned.run_on_main_thread(move || {
+            let _ = platform::focus_interactive_window(&target);
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pinned.set_focus();
+
+    if boot.send(launch).await.is_err() {
+        destroy(app, &label);
+        let _ = pinned.destroy();
+        return Err("无法加载独立工具窗口。".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(super) async fn open_pinned_tool(
     window: WebviewWindow,

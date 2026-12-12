@@ -467,6 +467,7 @@ pub struct QuickClipboardItem {
     pub height: Option<u64>,
     pub bytes: Option<u64>,
     pub created_at: u64,
+    pub pinned: bool,
 }
 
 #[derive(Serialize)]
@@ -474,7 +475,24 @@ pub struct QuickClipboardItem {
 pub struct ClipboardHistorySnapshot {
     pub recording: bool,
     pub total_count: usize,
+    pub pinned_count: usize,
     pub items: Vec<QuickClipboardItem>,
+}
+
+const CLIPBOARD_PINS_FILE: &str = "clipboard-pins.json";
+
+pub(crate) fn load_pinned_fingerprints(app: &AppHandle) -> Result<BTreeSet<String>, String> {
+    let path = data_path(app, CLIPBOARD_PINS_FILE)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => read_json(&path, MAX_METADATA_BYTES),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(friendly(error)),
+    }
+}
+
+fn save_pinned_fingerprints(app: &AppHandle, pins: &BTreeSet<String>) -> Result<(), String> {
+    let path = data_path(app, CLIPBOARD_PINS_FILE)?;
+    save_json(&path, pins, MAX_METADATA_BYTES)
 }
 
 fn collect_clipboard_items(
@@ -482,24 +500,36 @@ fn collect_clipboard_items(
     q: &str,
     kind_filter: Option<&str>,
     cap: usize,
-) -> (usize, Vec<QuickClipboardItem>) {
+) -> (usize, usize, Vec<QuickClipboardItem>) {
     let records = match list_records(app, CLIPBOARD_NAMESPACE) {
         Ok(list) => list,
-        Err(_) => return (0, Vec::new()),
+        Err(_) => return (0, 0, Vec::new()),
     };
+    let pinned_fps = load_pinned_fingerprints(app).unwrap_or_default();
     let mut total_count = 0usize;
+    let mut pinned_count = 0usize;
     let mut items = Vec::new();
     for rec in records {
         let Some(obj) = rec.metadata.as_object() else {
             continue;
         };
         let kind = obj.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let fp = obj.get("fingerprint").and_then(Value::as_str);
+        let is_pinned = fp.is_some_and(|f| pinned_fps.contains(f));
         if kind == "clipboard.text" {
             let Some(text) = obj.get("text").and_then(Value::as_str) else {
                 continue;
             };
             total_count += 1;
-            if kind_filter.is_some_and(|k| k != "all" && k != "text") {
+            if is_pinned {
+                pinned_count += 1;
+            }
+            if kind_filter.is_some_and(|k| match k {
+                "all" => false,
+                "pinned" => !is_pinned,
+                "text" => false,
+                _ => true,
+            }) {
                 continue;
             }
             if !q.is_empty() && !text.to_lowercase().contains(q) {
@@ -513,13 +543,22 @@ fn collect_clipboard_items(
                 height: None,
                 bytes: Some(text.len() as u64),
                 created_at: rec.created_at,
+                pinned: is_pinned,
             });
         } else if kind == "clipboard.image" {
             let width = obj.get("width").and_then(Value::as_u64);
             let height = obj.get("height").and_then(Value::as_u64);
             let bytes = obj.get("bytes").and_then(Value::as_u64);
             total_count += 1;
-            if kind_filter.is_some_and(|k| k != "all" && k != "image") {
+            if is_pinned {
+                pinned_count += 1;
+            }
+            if kind_filter.is_some_and(|k| match k {
+                "all" => false,
+                "pinned" => !is_pinned,
+                "image" => false,
+                _ => true,
+            }) {
                 continue;
             }
             if !q.is_empty() && !"图片 image screenshot 截图 png".contains(q) {
@@ -533,12 +572,13 @@ fn collect_clipboard_items(
                 height,
                 bytes,
                 created_at: rec.created_at,
+                pinned: is_pinned,
             });
         }
     }
-    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    items.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.created_at.cmp(&a.created_at)));
     items.truncate(cap);
-    (total_count, items)
+    (total_count, pinned_count, items)
 }
 
 fn normalize_clipboard_query(raw: &str) -> String {
@@ -566,7 +606,7 @@ pub async fn quick_list_clipboard(
     let q = normalize_clipboard_query(&query.unwrap_or_default());
     let cap = limit.unwrap_or(18).clamp(1, 100);
     store_job(window.app_handle().clone(), move |app| {
-        let (_, mut items) = collect_clipboard_items(app, &q, None, cap);
+        let (_, _, mut items) = collect_clipboard_items(app, &q, None, cap);
         // Always surface current live system clipboard text at the top if not already present
         // (covers text copied before Keyline launched or while history capture is paused).
         let live = crate::system_clipboard::read_preview();
@@ -593,6 +633,7 @@ pub async fn quick_list_clipboard(
                             height: None,
                             bytes: Some(bytes),
                             created_at: now_ms,
+                            pinned: false,
                         },
                     );
                     items.truncate(cap);
@@ -617,10 +658,12 @@ pub async fn clipboard_history_list(
     let cap = limit.unwrap_or(100).clamp(1, 200);
     store_job(window.app_handle().clone(), move |app| {
         let recording = crate::system_clipboard::is_capture_enabled(app)?;
-        let (total_count, items) = collect_clipboard_items(app, &q, kind_filter.as_deref(), cap);
+        let (total_count, pinned_count, items) =
+            collect_clipboard_items(app, &q, kind_filter.as_deref(), cap);
         Ok(ClipboardHistorySnapshot {
             recording,
             total_count,
+            pinned_count,
             items,
         })
     })
@@ -707,6 +750,56 @@ pub async fn copy_image_base64(window: WebviewWindow, base64: String) -> Result<
     .map_err(friendly)?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardPasteResult {
+    pub kind: String,
+    pub pasted: bool,
+}
+
+#[tauri::command]
+pub async fn clipboard_history_toggle_pin(
+    window: WebviewWindow,
+    record_id: String,
+) -> Result<bool, String> {
+    ensure_host_window(&window)?;
+    store_job(window.app_handle().clone(), move |app| {
+        let store = records_for(app, CLIPBOARD_NAMESPACE)?;
+        let record = store.get(&record_id)?;
+        let fp = record
+            .metadata
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .ok_or("该记录不支持置顶。")?
+            .to_owned();
+        let mut pins = load_pinned_fingerprints(app)?;
+        let now_pinned = if pins.contains(&fp) {
+            pins.remove(&fp);
+            false
+        } else {
+            pins.insert(fp);
+            true
+        };
+        save_pinned_fingerprints(app, &pins)?;
+        notify_changed(app, CLIPBOARD_NAMESPACE);
+        Ok(now_pinned)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clipboard_history_paste(
+    window: WebviewWindow,
+    record_id: String,
+) -> Result<ClipboardPasteResult, String> {
+    ensure_host_window(&window)?;
+    let kind = clipboard_history_copy(window.clone(), record_id).await?;
+    let app = window.app_handle().clone();
+    let is_pinned_win = is_pinned_label(window.label());
+    let pasted = crate::launcher::paste_into_previous_focus(&app, is_pinned_win.then_some(window)).await;
+    Ok(ClipboardPasteResult { kind, pasted })
+}
+
 #[tauri::command]
 pub async fn clipboard_history_delete(
     window: WebviewWindow,
@@ -714,6 +807,16 @@ pub async fn clipboard_history_delete(
 ) -> Result<(), String> {
     ensure_host_window(&window)?;
     store_job(window.app_handle().clone(), move |app| {
+        let store = records_for(app, CLIPBOARD_NAMESPACE)?;
+        if let Ok(record) = store.get(&record_id) {
+            if let Some(fp) = record.metadata.get("fingerprint").and_then(Value::as_str) {
+                if let Ok(mut pins) = load_pinned_fingerprints(app) {
+                    if pins.remove(fp) {
+                        let _ = save_pinned_fingerprints(app, &pins);
+                    }
+                }
+            }
+        }
         delete_record(app, CLIPBOARD_NAMESPACE, &record_id)
     })
     .await
@@ -724,10 +827,20 @@ pub async fn clipboard_history_clear(window: WebviewWindow) -> Result<usize, Str
     ensure_host_window(&window)?;
     store_job(window.app_handle().clone(), move |app| {
         let store = records_for(app, CLIPBOARD_NAMESPACE)?;
+        let pins = load_pinned_fingerprints(app).unwrap_or_default();
         let all = store.list()?;
-        let count = all.len();
+        let mut count = 0usize;
         for rec in all {
+            let is_pinned = rec
+                .metadata
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .is_some_and(|fp| pins.contains(fp));
+            if is_pinned {
+                continue;
+            }
             store.delete(&rec.id)?;
+            count += 1;
         }
         if count > 0 {
             notify_changed(app, CLIPBOARD_NAMESPACE);

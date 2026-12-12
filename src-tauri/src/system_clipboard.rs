@@ -44,6 +44,74 @@ const MAX_IMAGE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_CAPTURE_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PREFERENCES_BYTES: u64 = 512 * 1024;
 
+const BUILTIN_IGNORED_APP_IDS: &[&str] = &[
+    "com.agilebits.onepassword7",
+    "com.1password.1password",
+    "com.bitwarden.desktop",
+    "com.apple.keychainaccess",
+    "com.lastpass.lastpass",
+    "org.keepassxc.keepassxc",
+    "com.dashlane.dashlanephonefinal",
+    "com.enpass.enpass",
+];
+
+fn normalize_ignored_app_list(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in raw {
+        let clean = entry.trim();
+        if clean.is_empty() || clean.len() > 160 {
+            continue;
+        }
+        let lower = clean.to_lowercase();
+        if !out.iter().any(|existing: &String| existing.to_lowercase() == lower) {
+            out.push(clean.to_owned());
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out
+}
+
+fn load_ignored_apps(app: &AppHandle) -> Result<Vec<String>, String> {
+    let path = records::data_path(app, "clipboard-ignored-apps.json")?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Ok(normalize_ignored_app_list(records::read_json(
+            &path,
+            MAX_PREFERENCES_BYTES,
+        )?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(records::friendly(error)),
+    }
+}
+
+fn app_matches_ignored_list(
+    bundle_id: Option<&str>,
+    app_name: Option<&str>,
+    custom_ignored: &[String],
+) -> bool {
+    let bid_lower = bundle_id.map(|s| s.trim().to_lowercase());
+    let name_lower = app_name.map(|s| s.trim().to_lowercase());
+    if let Some(ref bid) = bid_lower {
+        if BUILTIN_IGNORED_APP_IDS.iter().any(|b| bid == b) {
+            return true;
+        }
+    }
+    for rule in custom_ignored {
+        let r = rule.trim().to_lowercase();
+        if r.is_empty() {
+            continue;
+        }
+        if bid_lower.as_deref().is_some_and(|b| b == r || b.contains(&r)) {
+            return true;
+        }
+        if name_lower.as_deref().is_some_and(|n| n == r || n.contains(&r)) {
+            return true;
+        }
+    }
+    false
+}
+
 enum ClipboardRead {
     Retry,
     Skip,
@@ -170,6 +238,7 @@ fn capture_sizes(metadata: &Value) -> Option<(usize, usize)> {
 
 fn store_capture(app: &AppHandle, id: &str, capture: &Capture) -> Result<(), String> {
     let previous = records::list_records(app, id)?;
+    let pinned_fps = records::load_pinned_fingerprints(app).unwrap_or_default();
     let attachments = capture.png.as_deref().map(|png| [("png", png)]);
     records::create_record(
         app,
@@ -185,7 +254,12 @@ fn store_capture(app: &AppHandle, id: &str, capture: &Capture) -> Result<(), Str
         let Some((text, image)) = capture_sizes(&record.metadata) else {
             continue;
         };
+        let rec_fp = record.metadata.get("fingerprint").and_then(Value::as_str);
         if record.metadata.get("fingerprint") != fingerprint {
+            // Pinned items are protected from rolling eviction
+            if rec_fp.is_some_and(|fp| pinned_fps.contains(fp)) {
+                continue;
+            }
             text_bytes = text_bytes.saturating_add(text);
             image_bytes = image_bytes.saturating_add(image);
             entries += 1;
@@ -379,6 +453,11 @@ fn commit_capture(
     if state.stopped.load(Ordering::Acquire) || crate::coexistence::is_yielding() {
         return Ok(());
     }
+    let custom_ignored = load_ignored_apps(app).unwrap_or_default();
+    let frontmost = native::frontmost_app_identity();
+    let frontmost_ignored = frontmost.as_ref().is_some_and(|(bid, name)| {
+        app_matches_ignored_list(bid.as_deref(), name.as_deref(), &custom_ignored)
+    });
     let mut recorders = state.recorders.lock().map_err(records::friendly)?;
     for (id, generation) in targets {
         let Some(recorder) = recorders.get_mut(&id) else {
@@ -388,6 +467,9 @@ fn commit_capture(
             continue;
         }
         recorder.sequence = Some(sequence);
+        if frontmost_ignored {
+            continue;
+        }
         if let Some(capture) = capture
             .as_ref()
             .filter(|capture| !recorder.ignores(sequence, capture))
@@ -487,6 +569,27 @@ pub async fn clipboard_set_capture(window: WebviewWindow, enabled: bool) -> Resu
         }
         let _ = state.notify.try_send(());
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clipboard_ignored_apps_get(window: WebviewWindow) -> Result<Vec<String>, String> {
+    capture_window(&window)?;
+    records::store_job(window.app_handle().clone(), load_ignored_apps).await
+}
+
+#[tauri::command]
+pub async fn clipboard_ignored_apps_set(
+    window: WebviewWindow,
+    apps: Vec<String>,
+) -> Result<Vec<String>, String> {
+    capture_window(&window)?;
+    let normalized = normalize_ignored_app_list(apps);
+    records::store_job(window.app_handle().clone(), move |app| {
+        let path = records::data_path(app, "clipboard-ignored-apps.json")?;
+        records::save_json(&path, &normalized, MAX_PREFERENCES_BYTES)?;
+        Ok(normalized)
     })
     .await
 }
