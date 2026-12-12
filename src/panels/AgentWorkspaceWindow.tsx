@@ -619,7 +619,6 @@ export function AgentWorkspaceWindow({
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [sentExternalMsgIds, setSentExternalMsgIds] = useState<Record<string, boolean>>({});
   const [pendingExternalSend, setPendingExternalSend] = useState<{
     messageId: string;
@@ -1733,27 +1732,6 @@ export function AgentWorkspaceWindow({
     }
     const rendered = applyPlaybookVariables(template, {}, trimmed);
     void runRenderedPlaybook(rendered, playbook.defaultMode === "task" ? "task" : "chat", playbook);
-  };
-
-  const handleSaveMessageToNote = async (id: string, text: string, fallbackTitle?: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    try {
-      const titleLine = clean.split(/\r?\n/).find((l) => l.trim())?.replace(/^[#>*\-\d.\s]+/, "").trim() || fallbackTitle || "对话笔记";
-      await invoke("quick_save_note", {
-        title: titleLine.slice(0, 48),
-        text: clean,
-        tags: ["Keyline"],
-        image: null,
-      });
-      setSavedNoteMsgId(id);
-      showDotWhisper("已存入「笔记」");
-      window.setTimeout(() => {
-        setSavedNoteMsgId((curr) => (curr === id ? null : curr));
-      }, 1800);
-    } catch (failure) {
-      setError(errorText(failure));
-    }
   };
 
   const openSavePlaybookEditor = (title: string, promptTemplate: string, agentId?: string, defaultMode: QuickActionRunMode = "chat") => {
@@ -5170,25 +5148,6 @@ export function AgentWorkspaceWindow({
                                                 onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
                                               >
                                                 <CopyActionIcon copied={copiedMsgId === msg.id} />
-                                              </button>
-                                            )}
-                                          />
-                                          <Tooltip
-                                            content={savedNoteMsgId === msg.id ? "已存入笔记" : "一键存入「笔记」"}
-                                            placement="up"
-                                            renderAnchor={(props) => (
-                                              <button
-                                                {...props}
-                                                type="button"
-                                                className="pp-msg-action-btn pp-msg-icon-btn"
-                                                data-copied={savedNoteMsgId === msg.id || undefined}
-                                                aria-label={savedNoteMsgId === msg.id ? "已存入笔记" : "存入笔记"}
-                                                onClick={() => { void handleSaveMessageToNote(msg.id, msg.text, runAgent?.name); }}
-                                              >
-                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                  <path d="M3.5 2.4h6.3l2.7 2.7v8.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1Z" />
-                                                  <path d="M5.5 8h5M5.5 10.7h3.5" />
-                                                </svg>
                                               </button>
                                             )}
                                           />
