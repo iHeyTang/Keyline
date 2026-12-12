@@ -13,7 +13,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -616,7 +616,7 @@ export class AgentEngine {
           return null;
         }
       },
-      listMattersForRemote: () => this.store.listMatters(undefined, 60),
+      listMattersForRemote: () => this.store.listMatters({ limit: 60 }),
       onTriggerMatterNextAction: (rootTaskId, actionId) => this.handle("matter_trigger_next_action", { taskId: rootTaskId, actionId }),
       onSetMatterDisposition: (rootTaskId, disposition, note) => this.handle("matter_set_disposition", {
         taskId: rootTaskId,
@@ -629,7 +629,7 @@ export class AgentEngine {
         const encodedAttachments = (attachments ?? []).map((att) => ({
           name: att.name,
           mimeType: att.mime,
-          base64: att.bytes.toString("base64"),
+          base64: att.base64,
         }));
         const created = await Promise.resolve(this.handle("matter_create", {
           title: cleanTitle,
@@ -647,7 +647,7 @@ export class AgentEngine {
       },
       onStopMatter: async (query) => {
         const clean = query.trim().toLowerCase();
-        const active = this.store.listMatters(undefined, 60).filter((m) => (m.disposition ?? "in_progress") === "in_progress");
+        const active = this.store.listMatters({ limit: 60 }).filter((m) => (m.disposition ?? "in_progress") === "in_progress");
         const matched = active.find((m) =>
           m.task.id.toLowerCase().includes(clean) || m.task.title.toLowerCase().includes(clean),
         );
