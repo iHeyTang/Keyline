@@ -1558,6 +1558,14 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return saved;
       }
+      case "project_pin_document": {
+        const projectId = validation(args.projectId, "项目标识", 64);
+        const documentId = validation(args.documentId, "文档标识", 64);
+        const pin = args.pin !== false;
+        const saved = this.store.workspace.pinDocumentToProject(projectId, documentId, pin);
+        this.publish(this.snapshot());
+        return saved;
+      }
       case "project_set_archived": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
         if (typeof args.archived !== "boolean") throw new Error("项目归档状态无效。");
@@ -1848,6 +1856,14 @@ export class AgentEngine {
         const saved = this.store.workspace.upsertDocument({
           ...(args as unknown as MatterDocumentInput),
           authorType: args.authorType === "agent" || args.authorType === "system" ? args.authorType : "user",
+        });
+        this.store.fts.upsert({
+          kind: "document",
+          entityId: saved.id,
+          orgId: saved.orgId ?? null,
+          title: `${saved.title} ${saved.docKey}`,
+          body: saved.content,
+          updatedAt: saved.updatedAt,
         });
         this.publish(this.snapshot(undefined, saved.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
         return saved;
@@ -4816,11 +4832,35 @@ export class AgentEngine {
     }
     const projectPrefix = taskProject
       ? [
-        [
-          `【所属项目/场景】${taskProject.name}`,
-          ...(taskProject.description.trim() ? [`项目背景与约束：${taskProject.description.trim()}`] : []),
-          ...(taskProject.defaultCwd?.trim() ? [`项目默认工作目录：${taskProject.defaultCwd.trim()}`] : []),
-        ].join("\n"),
+        (() => {
+          const lines: string[] = [
+            `【所属项目/场景】${taskProject.name}`,
+            ...(taskProject.description.trim() ? [`项目背景与约束：${taskProject.description.trim()}`] : []),
+            ...(taskProject.instructions?.trim() ? [`项目常驻规范（务必遵循）：\n${boundText(taskProject.instructions.trim(), 3_600)}`] : []),
+            ...(taskProject.defaultCwd?.trim() ? [`项目默认工作目录：${taskProject.defaultCwd.trim()}`] : []),
+            ...(taskProject.referencePaths?.length
+              ? [`项目常驻参考目录/文件：\n${taskProject.referencePaths.map((p) => `- ${p}`).join("\n")}`]
+              : []),
+          ];
+          if (taskProject.pinnedDocIds?.length) {
+            const docSnippets: string[] = [];
+            for (const docId of taskProject.pinnedDocIds.slice(0, 8)) {
+              try {
+                const doc = this.store.workspace.getDocument(docId);
+                if (doc.status === "archived") continue;
+                docSnippets.push(
+                  `- 《${doc.title}》(docId: ${doc.id}, docKey: ${doc.docKey})：${boundText(doc.content.replace(/\s+/g, " ").trim(), 220)}`,
+                );
+              } catch {
+                // Skip deleted doc
+              }
+            }
+            if (docSnippets.length > 0) {
+              lines.push(`项目沉淀参考文档（可用 matter_doc_read 按 docId 读取完整正文）：\n${docSnippets.join("\n")}`);
+            }
+          }
+          return lines.join("\n");
+        })(),
       ]
       : [];
     const activeOrgProjects = agentProfile.orgId

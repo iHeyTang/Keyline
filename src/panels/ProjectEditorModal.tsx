@@ -51,6 +51,8 @@ export function ProjectEditorModal({
   const isEditing = Boolean(project);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [referencePathsText, setReferencePathsText] = useState("");
   const [color, setColor] = useState<string>(ORG_COLORS[2].hex);
   const [defaultCwd, setDefaultCwd] = useState("");
   const [defaultAgentId, setDefaultAgentId] = useState("");
@@ -70,12 +72,16 @@ export function ProjectEditorModal({
     if (project) {
       setName(project.name);
       setDescription(project.description);
+      setInstructions(project.instructions ?? "");
+      setReferencePathsText((project.referencePaths ?? []).join("\n"));
       setColor(project.color || ORG_COLORS[2].hex);
       setDefaultCwd(project.defaultCwd ?? "");
       setDefaultAgentId(project.defaultAgentId ?? "");
     } else {
       setName("");
       setDescription("");
+      setInstructions("");
+      setReferencePathsText("");
       setColor(ORG_COLORS[2].hex);
       setDefaultCwd("");
       setDefaultAgentId("");
@@ -116,10 +122,16 @@ export function ProjectEditorModal({
     if (!name.trim() || saving) return;
     setSaving(true);
     try {
+      const referencePaths = referencePathsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
       await onSave({
         ...(project ? { id: project.id } : {}),
         name: name.trim(),
         description: description.trim(),
+        instructions: instructions.trim() || null,
+        referencePaths,
         color,
         defaultCwd: defaultCwd.trim() || null,
         defaultAgentId: defaultAgentId || null,
@@ -264,6 +276,37 @@ export function ProjectEditorModal({
                 void handleSubmit();
               }
             }}
+          />
+        </div>
+
+        <div className="pp-onboard-field">
+          <label className="pp-onboard-label" htmlFor="pp-project-instructions">
+            项目常驻规范
+            <span className="pp-onboard-optional">选填 · 类似项目级 AGENTS.md，每条任务自动继承</span>
+          </label>
+          <textarea
+            id="pp-project-instructions"
+            className="pp-onboard-textarea"
+            rows={4}
+            value={instructions}
+            maxLength={16384}
+            placeholder="例如：代码提交前必须跑单测；对外文档保持简洁直白；默认改动放独立分支…"
+            onChange={(e) => setInstructions(e.target.value)}
+          />
+        </div>
+
+        <div className="pp-onboard-field">
+          <label className="pp-onboard-label" htmlFor="pp-project-ref-paths">
+            常驻参考目录 / 文档路径
+            <span className="pp-onboard-optional">选填 · 每行一个路径{project?.pinnedDocIds?.length ? ` · 已沉淀 ${project.pinnedDocIds.length} 份参考文档` : ""}</span>
+          </label>
+          <textarea
+            id="pp-project-ref-paths"
+            className="pp-onboard-textarea"
+            rows={2}
+            value={referencePathsText}
+            placeholder="每行填写一个本地文档或知识目录路径，例如：/Users/.../docs/architecture.md"
+            onChange={(e) => setReferencePathsText(e.target.value)}
           />
         </div>
 

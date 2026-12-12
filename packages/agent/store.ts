@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
+import { WorkspaceFtsIndex } from "./fts-search.ts";
 import { SkillSyncService } from "./skill-sync.ts";
 import { SkillStore } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
@@ -274,6 +275,7 @@ export class AgentStore {
   readonly skills: SkillStore;
   readonly skillSync: SkillSyncService;
   readonly workspace: WorkspaceStore;
+  readonly fts: WorkspaceFtsIndex;
 
   constructor(directory: string) {
     this.dataDir = directory;
@@ -288,6 +290,7 @@ export class AgentStore {
     this.background = new BackgroundStore(this.db);
     this.workspace = new WorkspaceStore(this.db, directory);
     this.connectors = new ConnectorStore(this.db);
+    this.fts = new WorkspaceFtsIndex(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -377,6 +380,7 @@ export class AgentStore {
       this.background.initialize();
       this.workspace.initialize();
       this.connectors.initialize();
+      this.fts.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],
@@ -2683,6 +2687,22 @@ export class AgentStore {
     this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
       VALUES (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
       .run(assistantId, runId, text, Date.now(), owner?.channelId ?? DEFAULT_CHANNEL_ID, owner?.agentId ?? DEFAULT_AGENT_ID);
+    let ch: { orgId?: string; title?: string } | undefined;
+    if (owner?.channelId) {
+      try {
+        ch = this.workspace.getChannel(owner.channelId);
+      } catch {
+        ch = undefined;
+      }
+    }
+    this.fts.upsert({
+      kind: "message",
+      entityId: assistantId,
+      orgId: ch?.orgId ?? null,
+      title: ch?.title ?? "",
+      body: text,
+      updatedAt: Date.now(),
+    });
   }
 
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
@@ -3301,12 +3321,24 @@ export class AgentStore {
   workspaceFulltextSearch(rawQuery: string, orgId?: string, limit = 10) {
     const query = rawQuery.trim();
     if (query.length < 2) {
-      return { messages: [], memories: [] };
+      return { messages: [], memories: [], documents: [], tasks: [] };
     }
+    this.fts.backfillIfEmpty();
     const cap = Math.max(1, Math.min(20, Math.floor(limit)));
     const escaped = query.replace(/[\\%_]/g, "\\$&");
     const likePattern = `%${escaped}%`;
+    const lowerQ = query.toLowerCase();
+    const buildExcerpt = (full: string): string => {
+      const flat = full.replace(/\s+/g, " ").trim();
+      const idx = flat.toLowerCase().indexOf(lowerQ);
+      if (idx < 0) return boundText(flat, 110);
+      const start = Math.max(0, idx - 26);
+      const end = Math.min(flat.length, idx + query.length + 72);
+      return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
+    };
 
+    // 1. Messages: hybrid FTS5 BM25 + LIKE fallback
+    const ftsMsgIds = this.fts.search({ query, kind: "message", orgId, limit: cap }).map((h) => h.entityId);
     const msgSql = orgId
       ? `SELECT m.id AS messageId, m.run_id AS runId, m.channel_id AS channelId,
                 COALESCE(m.sender_agent_id, r.agent_id) AS agentId,
@@ -3332,9 +3364,7 @@ export class AgentStore {
          ORDER BY m.created_at DESC
          LIMIT ?`;
 
-    const rawMsgs = (orgId
-      ? this.db.prepare(msgSql).all(orgId, likePattern, cap)
-      : this.db.prepare(msgSql).all(likePattern, cap)) as Array<{
+    type MsgHitRow = {
       messageId: string;
       runId: string;
       channelId: string | null;
@@ -3343,19 +3373,34 @@ export class AgentStore {
       text: string;
       createdAt: number;
       channelTitle: string;
-    }>;
-
-    const lowerQ = query.toLowerCase();
-    const buildExcerpt = (full: string): string => {
-      const flat = full.replace(/\s+/g, " ").trim();
-      const idx = flat.toLowerCase().indexOf(lowerQ);
-      if (idx < 0) return boundText(flat, 110);
-      const start = Math.max(0, idx - 26);
-      const end = Math.min(flat.length, idx + query.length + 72);
-      return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
     };
+    const msgMap = new Map<string, MsgHitRow>();
+    if (ftsMsgIds.length > 0) {
+      const placeholders = ftsMsgIds.map(() => "?").join(", ");
+      const ftsRows = this.db.prepare(`
+        SELECT m.id AS messageId, m.run_id AS runId, m.channel_id AS channelId,
+               COALESCE(m.sender_agent_id, r.agent_id) AS agentId,
+               m.role AS role, m.text AS text, m.created_at AS createdAt,
+               COALESCE(c.title, '') AS channelTitle
+        FROM messages m
+        JOIN runs r ON r.id = m.run_id
+        LEFT JOIN channels c ON c.id = m.channel_id
+        WHERE m.id IN (${placeholders}) AND r.background_task_id IS NULL
+      `).all(...ftsMsgIds) as MsgHitRow[];
+      const byId = new Map(ftsRows.map((r) => [r.messageId, r]));
+      for (const id of ftsMsgIds) {
+        const hit = byId.get(id);
+        if (hit) msgMap.set(hit.messageId, hit);
+      }
+    }
+    const likeMsgs = (orgId
+      ? this.db.prepare(msgSql).all(orgId, likePattern, cap)
+      : this.db.prepare(msgSql).all(likePattern, cap)) as MsgHitRow[];
+    for (const row of likeMsgs) {
+      if (!msgMap.has(row.messageId)) msgMap.set(row.messageId, row);
+    }
 
-    const messages = rawMsgs.map((row) => ({
+    const messages = [...msgMap.values()].slice(0, cap).map((row) => ({
       messageId: row.messageId,
       runId: row.runId,
       channelId: row.channelId ?? DEFAULT_CHANNEL_ID,
@@ -3366,22 +3411,77 @@ export class AgentStore {
       createdAt: Number(row.createdAt),
     }));
 
+    // 2. Memories (hybrid token + substring match)
+    const queryTerms = lowerQ.split(/\s+/).filter((t) => t.length >= 2);
     const memories = this.listMemory()
-      .filter((mem) =>
-        mem.key.toLowerCase().includes(lowerQ)
-        || mem.value.toLowerCase().includes(lowerQ)
-        || mem.scope.toLowerCase().includes(lowerQ),
-      )
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((mem) => {
+        const hay = `${mem.key} ${mem.value} ${mem.scope}`.toLowerCase();
+        let score = hay.includes(lowerQ) ? 4 : 0;
+        for (const t of queryTerms) {
+          if (hay.includes(t)) score += 1;
+        }
+        return { mem, score };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || b.mem.updatedAt - a.mem.updatedAt)
       .slice(0, cap)
-      .map((mem) => ({
+      .map(({ mem }) => ({
         scope: mem.scope,
         key: mem.key,
         value: boundText(mem.value, 140),
         updatedAt: mem.updatedAt,
       }));
 
-    return { messages, memories };
+    // 3. Documents (FTS5 + LIKE)
+    const ftsDocHits = this.fts.search({ query, kind: "document", orgId, limit: cap });
+    const docIds = new Set<string>(ftsDocHits.map((h) => h.entityId));
+    const allDocs = this.workspace.listDocuments({ ...(orgId ? { orgId } : {}), limit: 120 });
+    const docById = new Map(allDocs.map((d) => [d.id, d]));
+    const orderedDocs = [];
+    for (const id of docIds) {
+      const d = docById.get(id);
+      if (d) orderedDocs.push(d);
+    }
+    for (const d of allDocs) {
+      if (docIds.has(d.id)) continue;
+      if (`${d.title} ${d.docKey} ${d.content}`.toLowerCase().includes(lowerQ)) {
+        orderedDocs.push(d);
+      }
+    }
+    const documents = orderedDocs.slice(0, cap).map((d) => ({
+      documentId: d.id,
+      title: d.title,
+      docKey: d.docKey,
+      kind: d.kind,
+      ...(d.rootTaskId ? { rootTaskId: d.rootTaskId } : {}),
+      snippet: buildExcerpt(d.content),
+      updatedAt: d.updatedAt,
+    }));
+
+    // 4. Tasks / Matters (FTS5 + LIKE)
+    const ftsTaskHits = this.fts.search({ query, kind: "task", orgId, limit: cap });
+    const taskIds = new Set<string>(ftsTaskHits.map((h) => h.entityId));
+    const allMatters = this.listMatters({ ...(orgId ? { orgId } : {}), limit: 120 });
+    const matterById = new Map(allMatters.map((m) => [m.task.id, m]));
+    const orderedMatters = [];
+    for (const id of taskIds) {
+      const m = matterById.get(id);
+      if (m) orderedMatters.push(m);
+    }
+    for (const m of allMatters) {
+      if (taskIds.has(m.task.id)) continue;
+      const hay = `${m.task.title} ${m.task.text} ${m.bossSummary} ${m.handoffBrief?.currentState ?? ""}`.toLowerCase();
+      if (hay.includes(lowerQ)) orderedMatters.push(m);
+    }
+    const tasks = orderedMatters.slice(0, cap).map((m) => ({
+      taskId: m.task.id,
+      title: m.task.title,
+      snippet: buildExcerpt(m.handoffBrief?.currentState || m.bossSummary || m.task.text),
+      disposition: m.disposition ?? "in_progress",
+      updatedAt: m.lastDeliveredAt ?? m.task.updatedAt,
+    }));
+
+    return { messages, memories, documents, tasks };
   }
 
   close() {
