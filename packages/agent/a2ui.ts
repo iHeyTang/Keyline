@@ -292,7 +292,8 @@ export type A2UIEffect =
   | { type: "copy_image"; base64: string }
   | { type: "save_file"; filename: string; text?: string; base64?: string }
   | { type: "open_tool"; toolId: string; initialInput?: Record<string, unknown>; pinned?: boolean }
-  | { type: "open_url"; url: string };
+  | { type: "open_url"; url: string }
+  | { type: "send_to_partner"; text?: string; imageBase64?: string; imageName?: string };
 
 export interface A2UIResponse {
   sessionId?: string;

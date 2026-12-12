@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod autostart;
 mod browser;
 mod browser_favicons;
 mod browser_import;

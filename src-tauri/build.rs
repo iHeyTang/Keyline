@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/platform/macos/webview_bridge.m");
         println!("cargo:rerun-if-changed=src/platform/macos/chrome_import.m");
         println!("cargo:rerun-if-changed=src/platform/macos/favicons.m");
+        println!("cargo:rerun-if-changed=src/platform/macos/autostart.m");
         cc::Build::new()
             .file("src/context/pointer_color.m")
             .file("src/context/menu_cursor.m")
@@ -21,6 +22,7 @@ fn main() {
             .file("src/platform/macos/webview_bridge.m")
             .file("src/platform/macos/chrome_import.m")
             .file("src/platform/macos/favicons.m")
+            .file("src/platform/macos/autostart.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=13.0")
             .compile("keyline_pointer_color");
@@ -33,6 +35,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
         println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=ServiceManagement");
         for framework in ["Foundation", "Security"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

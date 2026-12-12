@@ -130,11 +130,13 @@ interface RawClipboardItem {
   height?: number | null;
   bytes?: number | null;
   createdAt: number;
+  pinned?: boolean;
 }
 
 interface ClipboardSnapshotPayload {
   recording: boolean;
   totalCount: number;
+  pinnedCount?: number;
   items: RawClipboardItem[];
 }
 
@@ -164,40 +166,45 @@ function buildClipboardSurface(
   snap: ClipboardSnapshotPayload,
   state: {
     query: string;
-    filterKind: "all" | "text" | "image";
+    filterKind: "all" | "pinned" | "text" | "image";
     selectedId: string;
     confirmClear: boolean;
+    invokedFromGlobalShortcut?: boolean;
     selectedImageBase64?: string | null;
   },
 ): A2UIMessage[] {
   const allItems = snap.items;
   const visible = state.filterKind === "all"
     ? allItems
-    : allItems.filter((it) => it.kind === state.filterKind);
+    : state.filterKind === "pinned"
+      ? allItems.filter((it) => Boolean(it.pinned))
+      : allItems.filter((it) => it.kind === state.filterKind);
 
   const selected = visible.find((it) => it.id === state.selectedId) ?? visible[0] ?? null;
   const selectedId = selected?.id ?? "";
+  const selectedPinned = Boolean(selected?.pinned);
 
   const listItems: A2UIListItem[] = visible.map((it): A2UIListItem => {
+    const pinPrefix = it.pinned ? "★ " : "";
     if (it.kind === "image") {
       const dim = it.width && it.height ? `${it.width}×${it.height}` : "图片";
       return {
         id: it.id,
-        title: `图片 · ${dim}`,
+        title: `${pinPrefix}图片 · ${dim}`,
         subtitle: it.bytes ? formatBytes(it.bytes) : "PNG",
-        meta: formatRelativeTime(it.createdAt),
+        meta: it.pinned ? "已置顶" : formatRelativeTime(it.createdAt),
         icon: "image",
       };
     }
     const raw = (it.text ?? "").trim();
     const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const title = (lines[0] || "(空白文本)").slice(0, 72);
+    const title = `${pinPrefix}${(lines[0] || "(空白文本)").slice(0, 70)}`;
     const subtitle = lines.length > 1 ? `${lines.length} 行 · ${raw.length} 字` : `${raw.length} 字`;
     return {
       id: it.id,
       title,
       subtitle,
-      meta: formatRelativeTime(it.createdAt),
+      meta: it.pinned ? "已置顶" : formatRelativeTime(it.createdAt),
       icon: looksLikeJson(raw) ? "code" : looksLikeUrl(raw) ? "link" : "text",
     };
   });
@@ -253,6 +260,7 @@ function buildClipboardSurface(
       action: { name: "filter" },
       options: [
         { value: "all", label: "全部" },
+        { value: "pinned", label: snap.pinnedCount ? `置顶 (${snap.pinnedCount})` : "置顶" },
         { value: "text", label: "文本" },
         { value: "image", label: "图片" },
       ],
@@ -263,10 +271,18 @@ function buildClipboardSurface(
       items: { path: "/items" },
       selectedId: { path: "/selectedId" },
       selectAction: { name: "select" },
-      activateAction: { name: "copy_selected" },
+      activateAction: { name: state.invokedFromGlobalShortcut ? "paste_selected" : "copy_selected" },
       keyboardNav: true,
-      emptyTitle: state.query.trim() ? "未找到匹配记录" : "暂无剪贴板记录",
-      emptyDescription: state.query.trim() ? undefined : "复制文本或截图后会自动记录在这里",
+      emptyTitle: state.query.trim()
+        ? "未找到匹配记录"
+        : state.filterKind === "pinned"
+          ? "还没有置顶记录"
+          : "暂无剪贴板记录",
+      emptyDescription: state.query.trim()
+        ? undefined
+        : state.filterKind === "pinned"
+          ? "选中常用内容点击「置顶」，清空历史时会自动保留"
+          : "复制文本或截图后会自动记录在这里",
     },
     {
       id: "left_footer",
@@ -294,7 +310,7 @@ function buildClipboardSurface(
     {
       id: "clear_confirm_btn",
       type: "Button",
-      label: "确认清空",
+      label: "清空未置顶",
       variant: "filled",
       tone: "danger",
       size: "small",
@@ -346,7 +362,16 @@ function buildClipboardSurface(
       type: "Toolbar",
       border: "top",
       leftIds: ["detail_caption"],
-      rightIds: ["btn_handoff_json", "btn_handoff_qr_gen", "btn_handoff_qr_decode", "btn_delete", "btn_copy"],
+      rightIds: [
+        "btn_pin",
+        "btn_send_partner",
+        "btn_handoff_json",
+        "btn_handoff_qr_gen",
+        "btn_handoff_qr_decode",
+        "btn_delete",
+        "btn_copy",
+        "btn_paste",
+      ],
       visible: { path: "/hasSelection" },
     },
     {
@@ -354,6 +379,22 @@ function buildClipboardSurface(
       type: "Text",
       text: { path: "/detail/caption" },
       variant: "caption",
+    },
+    {
+      id: "btn_pin",
+      type: "Button",
+      label: selectedPinned ? "取消置顶" : "置顶",
+      variant: "text",
+      size: "small",
+      action: { name: "toggle_pin" },
+    },
+    {
+      id: "btn_send_partner",
+      type: "Button",
+      label: "交给伙伴",
+      variant: "glass",
+      size: "small",
+      action: { name: "send_to_partner" },
     },
     {
       id: "btn_handoff_json",
@@ -395,9 +436,18 @@ function buildClipboardSurface(
       id: "btn_copy",
       type: "Button",
       label: "复制",
-      variant: "filled",
+      variant: state.invokedFromGlobalShortcut ? "glass" : "filled",
       size: "small",
       action: { name: "copy_selected" },
+    },
+    {
+      id: "btn_paste",
+      type: "Button",
+      label: "粘贴回原窗口",
+      variant: "filled",
+      size: "small",
+      action: { name: "paste_selected" },
+      visible: { path: "/canDirectPaste" },
     },
   ];
 
@@ -414,7 +464,9 @@ function buildClipboardSurface(
           items: listItems,
           selectedId,
           confirmClear: state.confirmClear,
-          canAskClear: !state.confirmClear && snap.totalCount > 0,
+          invokedFromGlobalShortcut: Boolean(state.invokedFromGlobalShortcut),
+          canDirectPaste: Boolean(state.invokedFromGlobalShortcut),
+          canAskClear: !state.confirmClear && snap.totalCount > (snap.pinnedCount ?? 0),
           hasSelection: Boolean(selected),
           hasNoSelection: !selected,
           detail: {
@@ -450,6 +502,7 @@ export const clipboardHistoryController: BuiltinA2UIController = {
   refreshEvent: "clipboard-history-changed",
   async init(initialInput = {}) {
     const query = typeof initialInput.query === "string" ? initialInput.query : "";
+    const invokedFromGlobalShortcut = Boolean(initialInput.invokedFromGlobalShortcut);
     const snap = await fetchClipboardSnapshot(query);
     const first = snap.items[0];
     const selectedImageBase64 = first?.kind === "image" ? await loadClipboardImageBase64(first.id) : null;
@@ -459,6 +512,7 @@ export const clipboardHistoryController: BuiltinA2UIController = {
         filterKind: "all",
         selectedId: first?.id ?? "",
         confirmClear: false,
+        invokedFromGlobalShortcut,
         selectedImageBase64,
       }),
     };
@@ -466,7 +520,12 @@ export const clipboardHistoryController: BuiltinA2UIController = {
   async onAction(action) {
     const dm = action.dataModel;
     const query = typeof dm.query === "string" ? dm.query : "";
-    const filterKind = (dm.filterKind === "text" || dm.filterKind === "image" ? dm.filterKind : "all") as "all" | "text" | "image";
+    const filterKind = (
+      dm.filterKind === "pinned" || dm.filterKind === "text" || dm.filterKind === "image"
+        ? dm.filterKind
+        : "all"
+    ) as "all" | "pinned" | "text" | "image";
+    const invokedFromGlobalShortcut = Boolean(dm.invokedFromGlobalShortcut);
     let selectedId = typeof dm.selectedId === "string" ? dm.selectedId : "";
     let confirmClear = Boolean(dm.confirmClear);
     const effects: A2UIEffect[] = [];
@@ -485,16 +544,50 @@ export const clipboardHistoryController: BuiltinA2UIController = {
       clipboardImageCache.clear();
       confirmClear = false;
       selectedId = "";
-      effects.push({ type: "toast", tone: "ok", text: `已清空 ${removed} 条记录` });
+      effects.push({ type: "toast", tone: "ok", text: `已清空 ${removed} 条未置顶记录` });
     } else if (action.actionName === "toggle_recording") {
       const next = Boolean(action.context.checked);
       await invoke("clipboard_set_capture", { enabled: next });
       effects.push({ type: "toast", tone: "info", text: next ? "已开启自动记录" : "已暂停自动记录" });
+    } else if (action.actionName === "toggle_pin") {
+      if (selectedId) {
+        const pinned = await invoke<boolean>("clipboard_history_toggle_pin", { recordId: selectedId });
+        effects.push({ type: "toast", tone: "ok", text: pinned ? "已置顶（清空历史时会保留）" : "已取消置顶" });
+      }
     } else if (action.actionName === "copy_selected") {
       const targetId = String(action.context.id ?? selectedId);
       if (targetId) {
         const copiedKind = await invoke<string>("clipboard_history_copy", { recordId: targetId });
         effects.push({ type: "toast", tone: "ok", text: copiedKind === "image" ? "已复制图片" : "已复制" });
+      }
+      return { messages: [], effects };
+    } else if (action.actionName === "paste_selected") {
+      const targetId = String(action.context.id ?? selectedId);
+      if (targetId) {
+        const res = await invoke<{ kind: string; pasted: boolean }>("clipboard_history_paste", { recordId: targetId });
+        if (!res.pasted) {
+          effects.push({
+            type: "toast",
+            tone: "ok",
+            text: res.kind === "image" ? "已复制图片（授权辅助功能后可自动粘贴）" : "已复制（授权辅助功能后可自动粘贴）",
+          });
+        }
+      }
+      return { messages: [], effects };
+    } else if (action.actionName === "send_to_partner") {
+      const detail = dm.detail as { isImage?: boolean; text?: string; imageBase64?: string } | undefined;
+      if (detail?.isImage && detail.imageBase64) {
+        effects.push({
+          type: "send_to_partner",
+          text: "请帮我分析或处理这张图片：",
+          imageBase64: detail.imageBase64,
+          imageName: "clipboard.png",
+        });
+      } else if (detail?.text) {
+        effects.push({
+          type: "send_to_partner",
+          text: detail.text,
+        });
       }
       return { messages: [], effects };
     } else if (action.actionName === "delete_selected") {
@@ -536,7 +629,11 @@ export const clipboardHistoryController: BuiltinA2UIController = {
     }
 
     const snap = await fetchClipboardSnapshot(query);
-    const filtered = filterKind === "all" ? snap.items : snap.items.filter((it) => it.kind === filterKind);
+    const filtered = filterKind === "all"
+      ? snap.items
+      : filterKind === "pinned"
+        ? snap.items.filter((it) => Boolean(it.pinned))
+        : snap.items.filter((it) => it.kind === filterKind);
     const active = filtered.find((it) => it.id === selectedId) ?? filtered[0] ?? null;
     const selectedImageBase64 = active?.kind === "image" ? await loadClipboardImageBase64(active.id) : null;
 
@@ -546,6 +643,7 @@ export const clipboardHistoryController: BuiltinA2UIController = {
         filterKind,
         selectedId: active?.id ?? "",
         confirmClear,
+        invokedFromGlobalShortcut,
         selectedImageBase64,
       }),
       effects,

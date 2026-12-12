@@ -787,7 +787,7 @@ export function Launcher() {
     }
     const matchesInstant = (hit: ClipboardQuickSuggestion | null): hit is ClipboardQuickSuggestion => {
       if (!hit) return false;
-      if ((hit.kind === "math" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
+      if ((hit.kind === "math" || hit.kind === "unit" || hit.kind === "datetime" || hit.kind === "decode" || hit.kind === "timestamp" || hit.kind === "color" || hit.kind === "json") && hit.copyText) {
         return true;
       }
       if (hit.kind === "url" && enabledBuiltinIds.has("keyline.qr-code")) {

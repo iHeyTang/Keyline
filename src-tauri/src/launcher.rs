@@ -2829,6 +2829,46 @@ fn resize_launcher(
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn request_global_clipboard(app: &AppHandle) {
+    let handle = app.clone();
+    *handle.state::<PreviousFocus>().0.lock().unwrap() = platform::capture_focus();
+    tauri::async_runtime::spawn(async move {
+        let launch = serde_json::json!({
+            "toolId": "keyline.clipboard-history",
+            "title": "剪贴板历史",
+            "width": 860,
+            "height": 560,
+            "initialInput": { "invokedFromGlobalShortcut": true }
+        });
+        if let Err(error) = pinned::open_or_toggle_tool_window(&handle, launch, true).await {
+            eprintln!("Could not open global clipboard window: {error}");
+        }
+    });
+}
+
+pub(crate) async fn paste_into_previous_focus(
+    app: &AppHandle,
+    close_window: Option<WebviewWindow>,
+) -> bool {
+    let focus = app.state::<PreviousFocus>().0.lock().unwrap().take();
+    if let Some(win) = close_window {
+        let _ = win.close();
+    }
+    let Some(target_focus) = focus else {
+        return false;
+    };
+    let handle = app.clone();
+    let _ = handle.run_on_main_thread(move || {
+        platform::restore_focus(target_focus);
+    });
+    tauri::async_runtime::spawn_blocking(|| {
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        platform::synthesize_paste()
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[tauri::command]
 fn trigger_launcher_open(app: AppHandle) {
     request_show(&app);
@@ -2895,6 +2935,7 @@ pub fn run() {
         .manage(geometry::LauncherGeometry::default())
         .manage(shortcut::LauncherShortcut::default())
         .manage(shortcut::ScreenshotShortcut::default())
+        .manage(shortcut::ClipboardShortcut::default())
         .manage(shortcut::PttShortcut::default())
         .manage(PendingScreenshot::default())
         .manage(ScreenshotOverlayState::default())
@@ -2921,6 +2962,8 @@ pub fn run() {
                             request_show(app);
                         } else if shortcut::matches_screenshot(app, shortcut) {
                             request_global_screenshot(app);
+                        } else if shortcut::matches_clipboard(app, shortcut) {
+                            request_global_clipboard(app);
                         }
                     }
                 })
@@ -2945,8 +2988,12 @@ pub fn run() {
             shortcut::set_launcher_shortcut,
             shortcut::screenshot_shortcut_settings,
             shortcut::set_screenshot_shortcut,
+            shortcut::clipboard_shortcut_settings,
+            shortcut::set_clipboard_shortcut,
             shortcut::ptt_shortcut_settings,
             shortcut::set_ptt_shortcut,
+            crate::autostart::autostart_status,
+            crate::autostart::set_autostart_enabled,
             take_pending_screenshot,
             screenshot_overlay_session,
             screenshot_overlay_copy_region,
@@ -2965,6 +3012,8 @@ pub fn run() {
             crate::system_clipboard::read_clipboard_text,
             crate::system_clipboard::clipboard_capture_status,
             crate::system_clipboard::clipboard_set_capture,
+            crate::system_clipboard::clipboard_ignored_apps_get,
+            crate::system_clipboard::clipboard_ignored_apps_set,
             context_snapshot,
             context_image,
             open_context_in_launcher,
@@ -3069,6 +3118,8 @@ pub fn run() {
             records::quick_read_clipboard_image,
             records::clipboard_history_list,
             records::clipboard_history_copy,
+            records::clipboard_history_paste,
+            records::clipboard_history_toggle_pin,
             records::clipboard_history_delete,
             records::clipboard_history_clear,
             records::copy_image_base64,
