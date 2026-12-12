@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-export type FtsEntityKind = "message" | "memory" | "document" | "task";
+export type FtsEntityKind = "message" | "memory" | "document" | "task" | "wiki";
 
 export interface FtsSearchHit {
   kind: FtsEntityKind;
@@ -125,6 +125,17 @@ export class WorkspaceFtsIndex {
     try {
       this.db.prepare("DELETE FROM workspace_fts WHERE kind = ? AND entity_id = ?")
         .run(kind, entityId);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  removeByPrefix(kind: FtsEntityKind, prefix: string): void {
+    if (!this.enabled || !prefix) return;
+    const escaped = prefix.replace(/[\\%_]/g, "\\$&");
+    try {
+      this.db.prepare("DELETE FROM workspace_fts WHERE kind = ? AND entity_id LIKE ? ESCAPE '\\'")
+        .run(kind, `${escaped}%`);
     } catch {
       // Non-fatal
     }

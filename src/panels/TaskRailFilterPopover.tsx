@@ -16,6 +16,7 @@ export interface TaskRailFilterPopoverProps {
   activeProjects: TaskProject[];
   archivedProjects: TaskProject[];
   activeAgents: AgentProfile[];
+  hideProjectSection?: boolean;
   onProjectFilterChange: (value: string) => void;
   onAgentFilterChange: (value: string) => void;
   onCreateProject?: () => void;
@@ -65,6 +66,7 @@ export function TaskRailFilterPopover({
   activeProjects,
   archivedProjects,
   activeAgents,
+  hideProjectSection = false,
   onProjectFilterChange,
   onAgentFilterChange,
   onCreateProject,
@@ -79,8 +81,11 @@ export function TaskRailFilterPopover({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
-  const activeCount = countActiveTaskRailFilters(projectFilter, agentFilter);
-  const hasAnyProjects = activeProjects.length > 0 || archivedProjects.length > 0 || projectFilter !== "all";
+  const activeCount = countActiveTaskRailFilters(projectFilter, agentFilter, {
+    ignoreProject: hideProjectSection,
+  });
+  const hasAnyProjects = !hideProjectSection
+    && (activeProjects.length > 0 || archivedProjects.length > 0 || projectFilter !== "all");
 
   const updatePosition = useCallback(() => {
     const anchor = triggerRef.current;
@@ -131,7 +136,9 @@ export function TaskRailFilterPopover({
   }, [open, updatePosition]);
 
   const handleReset = () => {
-    onProjectFilterChange("all");
+    if (!hideProjectSection) {
+      onProjectFilterChange("all");
+    }
     onAgentFilterChange("all");
   };
 
@@ -315,7 +322,7 @@ export function TaskRailFilterPopover({
             )}
           </div>
 
-          {onCreateProject && (
+          {onCreateProject && !hideProjectSection && (
             <div className="pp-task-filter-foot">
               <button
                 type="button"

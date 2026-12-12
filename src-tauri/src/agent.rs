@@ -2983,10 +2983,11 @@ fn resolve_workspace_target_blocking(
     agent_id: Option<&str>,
     task_id: Option<&str>,
     org_id: Option<&str>,
+    project_id: Option<&str>,
     root_key: Option<&str>,
     relative_path: Option<&str>,
 ) -> Result<(WorkspaceResolvedTarget, PathBuf), String> {
-    if !matches!(scope, "agent" | "matter" | "org") {
+    if !matches!(scope, "agent" | "matter" | "org" | "project") {
         return Err("无效的工作区范围。".into());
     }
     let mut payload = json!({ "scope": scope });
@@ -2998,6 +2999,9 @@ fn resolve_workspace_target_blocking(
     }
     if let Some(id) = org_id.filter(|s| !s.trim().is_empty()) {
         payload["orgId"] = json!(id.trim());
+    }
+    if let Some(id) = project_id.filter(|s| !s.trim().is_empty()) {
+        payload["projectId"] = json!(id.trim());
     }
     if let Some(key) = root_key.filter(|s| !s.trim().is_empty()) {
         payload["rootKey"] = json!(key.trim());
@@ -3028,6 +3032,7 @@ pub(crate) async fn agent_workspace_reveal(
     agent_id: Option<String>,
     task_id: Option<String>,
     org_id: Option<String>,
+    project_id: Option<String>,
     root_key: Option<String>,
     relative_path: Option<String>,
 ) -> Result<(), String> {
@@ -3039,6 +3044,7 @@ pub(crate) async fn agent_workspace_reveal(
             agent_id.as_deref(),
             task_id.as_deref(),
             org_id.as_deref(),
+            project_id.as_deref(),
             root_key.as_deref(),
             relative_path.as_deref(),
         )?;
@@ -3075,6 +3081,7 @@ pub(crate) async fn agent_workspace_open_file(
     agent_id: Option<String>,
     task_id: Option<String>,
     org_id: Option<String>,
+    project_id: Option<String>,
     root_key: Option<String>,
     relative_path: String,
 ) -> Result<(), String> {
@@ -3089,6 +3096,7 @@ pub(crate) async fn agent_workspace_open_file(
             agent_id.as_deref(),
             task_id.as_deref(),
             org_id.as_deref(),
+            project_id.as_deref(),
             root_key.as_deref(),
             Some(&relative_path),
         )?;
@@ -3128,6 +3136,7 @@ pub(crate) async fn agent_workspace_save_file(
     agent_id: Option<String>,
     task_id: Option<String>,
     org_id: Option<String>,
+    project_id: Option<String>,
     root_key: Option<String>,
     relative_path: String,
 ) -> Result<bool, String> {
@@ -3143,6 +3152,7 @@ pub(crate) async fn agent_workspace_save_file(
             agent_id.as_deref(),
             task_id.as_deref(),
             org_id.as_deref(),
+            project_id.as_deref(),
             root_key.as_deref(),
             Some(&relative_path),
         )
@@ -3187,6 +3197,7 @@ fn serve_workspace_file_protocol(
         query.agent_id.as_deref(),
         query.task_id.as_deref(),
         query.org_id.as_deref(),
+        None,
         query.root_key.as_deref(),
         Some(&query.relative_path),
     ) else {

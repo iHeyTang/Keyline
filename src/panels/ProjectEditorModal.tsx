@@ -37,6 +37,7 @@ export function ProjectEditorModal({
   agents,
   onClose,
   onSave,
+  onOpenWiki,
   onToggleArchived,
   onDelete,
 }: {
@@ -45,18 +46,20 @@ export function ProjectEditorModal({
   agents: AgentProfile[];
   onClose: () => void;
   onSave: (input: TaskProjectInput) => Promise<void> | void;
+  onOpenWiki?: (project: TaskProject) => void;
   onToggleArchived?: (project: TaskProject) => Promise<void> | void;
   onDelete?: (project: TaskProject) => Promise<void> | void;
 }) {
   const isEditing = Boolean(project);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [instructions, setInstructions] = useState("");
+  const [wikiDir, setWikiDir] = useState("");
   const [referencePathsText, setReferencePathsText] = useState("");
   const [color, setColor] = useState<string>(ORG_COLORS[2].hex);
   const [defaultCwd, setDefaultCwd] = useState("");
   const [defaultAgentId, setDefaultAgentId] = useState("");
-  const [pickingDir, setPickingDir] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [pickingDir, setPickingDir] = useState<null | "cwd" | "wiki">(null);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -72,19 +75,21 @@ export function ProjectEditorModal({
     if (project) {
       setName(project.name);
       setDescription(project.description);
-      setInstructions(project.instructions ?? "");
+      setWikiDir(project.wikiDir ?? "");
       setReferencePathsText((project.referencePaths ?? []).join("\n"));
       setColor(project.color || ORG_COLORS[2].hex);
       setDefaultCwd(project.defaultCwd ?? "");
       setDefaultAgentId(project.defaultAgentId ?? "");
+      setShowAdvanced(Boolean(project.wikiDir?.trim() || (project.referencePaths?.length ?? 0) > 0));
     } else {
       setName("");
       setDescription("");
-      setInstructions("");
+      setWikiDir("");
       setReferencePathsText("");
       setColor(ORG_COLORS[2].hex);
       setDefaultCwd("");
       setDefaultAgentId("");
+      setShowAdvanced(false);
     }
     setConfirmDelete(false);
     setSaving(false);
@@ -100,20 +105,21 @@ export function ProjectEditorModal({
     requestAnimationFrame(() => nameRef.current?.focus());
   };
 
-  const handlePickDirectory = async () => {
+  const handlePickDirectory = async (kind: "cwd" | "wiki") => {
     if (pickingDir) return;
-    setPickingDir(true);
+    setPickingDir(kind);
     try {
       const picked = await invoke<string | null>("agent_pick_directory", {
-        title: "选择项目默认工作目录",
+        title: kind === "cwd" ? "选择项目默认工作目录" : "选择项目 Wiki 根目录",
       });
       if (picked && picked.trim()) {
-        setDefaultCwd(picked.trim());
+        if (kind === "cwd") setDefaultCwd(picked.trim());
+        else setWikiDir(picked.trim());
       }
     } catch {
       // Ignore cancelled picker
     } finally {
-      setPickingDir(false);
+      setPickingDir(null);
     }
   };
 
@@ -130,7 +136,7 @@ export function ProjectEditorModal({
         ...(project ? { id: project.id } : {}),
         name: name.trim(),
         description: description.trim(),
-        instructions: instructions.trim() || null,
+        wikiDir: wikiDir.trim() || null,
         referencePaths,
         color,
         defaultCwd: defaultCwd.trim() || null,
@@ -259,16 +265,18 @@ export function ProjectEditorModal({
 
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-desc">
-            背景说明与约束
-            <span className="pp-onboard-optional">选填 · 自动注入给执行伙伴</span>
+            项目简介
+            <span className="pp-onboard-optional">
+              {isEditing ? "选填 · 简短描述项目边界" : "选填 · 创建后自动生成初始 AGENTS.md"}
+            </span>
           </label>
           <textarea
             id="pp-project-desc"
             className="pp-onboard-textarea"
-            rows={3}
+            rows={2}
             value={description}
             maxLength={2000}
-            placeholder="例如：目标、背景资料、技术栈约定或输出风格；该项目下的所有任务会自动带入这段上下文…"
+            placeholder="例如：Keyline 桌面工作台，聚焦异步任务交付、伙伴协同与本地微工具…"
             onChange={(e) => setDescription(e.target.value)}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && name.trim() && !saving) {
@@ -279,41 +287,31 @@ export function ProjectEditorModal({
           />
         </div>
 
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pp-project-instructions">
-            项目常驻规范
-            <span className="pp-onboard-optional">选填 · 类似项目级 AGENTS.md，每条任务自动继承</span>
-          </label>
-          <textarea
-            id="pp-project-instructions"
-            className="pp-onboard-textarea"
-            rows={4}
-            value={instructions}
-            maxLength={16384}
-            placeholder="例如：代码提交前必须跑单测；对外文档保持简洁直白；默认改动放独立分支…"
-            onChange={(e) => setInstructions(e.target.value)}
-          />
-        </div>
-
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pp-project-ref-paths">
-            常驻参考目录 / 文档路径
-            <span className="pp-onboard-optional">选填 · 每行一个路径{project?.pinnedDocIds?.length ? ` · 已沉淀 ${project.pinnedDocIds.length} 份参考文档` : ""}</span>
-          </label>
-          <textarea
-            id="pp-project-ref-paths"
-            className="pp-onboard-textarea"
-            rows={2}
-            value={referencePathsText}
-            placeholder="每行填写一个本地文档或知识目录路径，例如：/Users/.../docs/architecture.md"
-            onChange={(e) => setReferencePathsText(e.target.value)}
-          />
-        </div>
+        {isEditing && project && onOpenWiki && (
+          <div className="pp-project-wiki-callout">
+            <div className="pp-project-wiki-callout-copy">
+              <span className="pp-project-wiki-callout-title">常驻规范与项目资料库</span>
+              <span className="pp-project-wiki-callout-sub">
+                项目规范统一维护在标准 AGENTS.md 与 Wiki Markdown 文档中，支持伙伴按需检索与共写。
+              </span>
+            </div>
+            <button
+              type="button"
+              className="pp-org-ghost-btn"
+              onClick={() => {
+                onClose();
+                onOpenWiki(project);
+              }}
+            >
+              打开资料库 →
+            </button>
+          </div>
+        )}
 
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-cwd">
             默认工作目录
-            <span className="pp-onboard-optional">选填 · 项目下任务优先继承</span>
+            <span className="pp-onboard-optional">选填 · 代码仓库或工作目录，不污染原仓库</span>
           </label>
           <div className="pp-project-dir-row">
             <input
@@ -327,10 +325,10 @@ export function ProjectEditorModal({
             <button
               type="button"
               className="pp-org-ghost-btn pp-project-dir-btn"
-              disabled={pickingDir || saving}
-              onClick={() => { void handlePickDirectory(); }}
+              disabled={pickingDir !== null || saving}
+              onClick={() => { void handlePickDirectory("cwd"); }}
             >
-              {pickingDir ? "选择中…" : "选择目录"}
+              {pickingDir === "cwd" ? "选择中…" : "选择目录"}
             </button>
           </div>
         </div>
@@ -356,6 +354,75 @@ export function ProjectEditorModal({
             </CapsuleSelect>
           </div>
         )}
+
+        <div className="pp-project-advanced-wrap">
+          <button
+            type="button"
+            className="pp-project-advanced-toggle"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ transform: showAdvanced ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+              aria-hidden="true"
+            >
+              <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+            </svg>
+            <span>高级：Wiki 存放目录与参考路径</span>
+          </button>
+
+          {showAdvanced && (
+            <div className="pp-project-advanced-body">
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="pp-project-wiki-dir">
+                  自定义 Wiki 根目录
+                  <span className="pp-onboard-optional">留空默认由 Keyline 独立托管，不污染业务仓库</span>
+                </label>
+                <div className="pp-project-dir-row">
+                  <input
+                    id="pp-project-wiki-dir"
+                    type="text"
+                    className="pp-onboard-input"
+                    value={wikiDir}
+                    placeholder="默认：组织工作空间/projects/<项目名>/"
+                    onChange={(e) => setWikiDir(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="pp-org-ghost-btn pp-project-dir-btn"
+                    disabled={pickingDir !== null || saving}
+                    onClick={() => { void handlePickDirectory("wiki"); }}
+                  >
+                    {pickingDir === "wiki" ? "选择中…" : "选择目录"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="pp-project-ref-paths">
+                  常驻参考目录 / 文档路径
+                  <span className="pp-onboard-optional">选填 · 每行一个只读挂载路径</span>
+                </label>
+                <textarea
+                  id="pp-project-ref-paths"
+                  className="pp-onboard-textarea"
+                  rows={2}
+                  value={referencePathsText}
+                  placeholder="每行填写一个本地文档或知识目录路径，例如：/Users/.../docs/architecture.md"
+                  onChange={(e) => setReferencePathsText(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+        </div>
 
         {isEditing && project && (onToggleArchived || onDelete) && (
           <div className="pp-org-danger-zone">

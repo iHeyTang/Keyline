@@ -8,6 +8,7 @@ import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
+import { slugifyProjectName } from "./project-wiki.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
@@ -385,9 +386,11 @@ type OrganizationRow = {
 type TaskProjectRow = {
   id: string;
   org_id: string;
+  slug?: string | null;
   name: string;
   description: string;
   instructions?: string | null;
+  wiki_dir?: string | null;
   reference_paths_json?: string | null;
   pinned_doc_ids_json?: string | null;
   color: string;
@@ -497,9 +500,11 @@ function taskProjectFromRow(row: TaskProjectRow): TaskProject {
   return {
     id: row.id,
     orgId: row.org_id,
+    ...(row.slug?.trim() ? { slug: row.slug.trim() } : {}),
     name: row.name,
     description: row.description,
     ...(row.instructions?.trim() ? { instructions: row.instructions } : {}),
+    ...(row.wiki_dir?.trim() ? { wikiDir: row.wiki_dir.trim() } : {}),
     ...(referencePaths.length > 0 ? { referencePaths } : {}),
     ...(pinnedDocIds.length > 0 ? { pinnedDocIds } : {}),
     color: row.color || "#2563eb",
@@ -1339,8 +1344,14 @@ export class WorkspaceStore {
       this.db.exec("ALTER TABLE agents ADD COLUMN fallback_runtime_provider_ids_json TEXT NOT NULL DEFAULT '[]'");
     }
     const projectCols = this.db.prepare("PRAGMA table_info(task_projects)").all() as { name: string }[];
+    if (!projectCols.some(({ name }) => name === "slug")) {
+      this.db.exec("ALTER TABLE task_projects ADD COLUMN slug TEXT NOT NULL DEFAULT ''");
+    }
     if (!projectCols.some(({ name }) => name === "instructions")) {
       this.db.exec("ALTER TABLE task_projects ADD COLUMN instructions TEXT NOT NULL DEFAULT ''");
+    }
+    if (!projectCols.some(({ name }) => name === "wiki_dir")) {
+      this.db.exec("ALTER TABLE task_projects ADD COLUMN wiki_dir TEXT");
     }
     if (!projectCols.some(({ name }) => name === "reference_paths_json")) {
       this.db.exec("ALTER TABLE task_projects ADD COLUMN reference_paths_json TEXT NOT NULL DEFAULT '[]'");
@@ -2128,6 +2139,24 @@ export class WorkspaceStore {
     return project;
   }
 
+  private allocateUniqueProjectSlug(orgId: string, desired: string, excludeId?: string): string {
+    const base = slugifyProjectName(desired, excludeId);
+    const existingRows = this.db.prepare(
+      "SELECT id, slug FROM task_projects WHERE org_id = ?",
+    ).all(orgId) as Array<{ id: string; slug?: string | null }>;
+    const taken = new Set(
+      existingRows
+        .filter((r) => r.id !== excludeId && r.slug && r.slug.trim())
+        .map((r) => r.slug!.trim().toLowerCase()),
+    );
+    if (!taken.has(base.toLowerCase())) return base;
+    for (let n = 2; n < 500; n += 1) {
+      const candidate = `${base}-${n}`;
+      if (!taken.has(candidate.toLowerCase())) return candidate;
+    }
+    return `${base}-${randomUUID().slice(0, 6)}`;
+  }
+
   upsertProject(input: TaskProjectInput, at = Date.now()): TaskProject {
     const id = input.id ? assertId(input.id, "项目标识") : `proj:${randomUUID().slice(0, 10)}`;
     const existing = this.findProject(id);
@@ -2138,10 +2167,16 @@ export class WorkspaceStore {
     this.getOrganization(orgId);
 
     const name = assertText(input.name, "项目名称", 80);
+    const slug = input.slug !== undefined && input.slug.trim()
+      ? this.allocateUniqueProjectSlug(orgId, input.slug, id)
+      : (existing?.slug?.trim() || this.allocateUniqueProjectSlug(orgId, name, id));
     const description = assertText(input.description ?? existing?.description ?? "", "项目背景与约束", 2_000, true);
     const instructions = input.instructions !== undefined
       ? assertText(input.instructions ?? "", "项目常驻规范", 16_384, true)
       : (existing?.instructions ?? "");
+    const wikiDir = input.wikiDir !== undefined
+      ? assertOptionalPath(input.wikiDir, "项目 Wiki 目录")
+      : (existing?.wikiDir ?? null);
     const referencePaths = input.referencePaths !== undefined
       ? [...new Set(input.referencePaths.map((p) => p.trim()).filter((p) => p.length > 0 && p.length <= 2_048))].slice(0, 24)
       : (existing?.referencePaths ?? []);
@@ -2174,12 +2209,14 @@ export class WorkspaceStore {
       ));
 
     this.db.prepare(`INSERT INTO task_projects
-      (id, org_id, name, description, instructions, reference_paths_json, pinned_doc_ids_json, color, default_cwd, default_agent_id, archived, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, org_id, slug, name, description, instructions, wiki_dir, reference_paths_json, pinned_doc_ids_json, color, default_cwd, default_agent_id, archived, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        slug = excluded.slug,
         name = excluded.name,
         description = excluded.description,
         instructions = excluded.instructions,
+        wiki_dir = excluded.wiki_dir,
         reference_paths_json = excluded.reference_paths_json,
         pinned_doc_ids_json = excluded.pinned_doc_ids_json,
         color = excluded.color,
@@ -2189,11 +2226,61 @@ export class WorkspaceStore {
         sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
       .run(
-        id, orgId, name, description, instructions, JSON.stringify(referencePaths), JSON.stringify(pinnedDocIds),
+        id, orgId, slug, name, description, instructions, wikiDir, JSON.stringify(referencePaths), JSON.stringify(pinnedDocIds),
         color, defaultCwd, defaultAgentId, archived, sortOrder, existing?.createdAt ?? at, at,
       );
 
     return this.getProject(id);
+  }
+
+  reorderProjects(projectIds: string[], orgId?: string, at = Date.now()): TaskProject[] {
+    if (!Array.isArray(projectIds)) throw new Error("项目排序列表无效。");
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of projectIds) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      const cleanId = assertId(raw, "项目标识");
+      if (seen.has(cleanId)) continue;
+      seen.add(cleanId);
+      deduped.push(cleanId);
+    }
+
+    let effectiveOrgId = orgId ? assertId(orgId, "组织标识") : undefined;
+    if (!effectiveOrgId && deduped.length > 0) {
+      for (const id of deduped) {
+        const found = this.findProject(id);
+        if (found?.orgId) {
+          effectiveOrgId = found.orgId;
+          break;
+        }
+      }
+    }
+    if (!effectiveOrgId) {
+      effectiveOrgId = this.getActiveOrganizationId() ?? undefined;
+    }
+    const scopedAll = this.listProjects(true, effectiveOrgId);
+    const activeById = new Map(scopedAll.filter((p) => !p.archived).map((p) => [p.id, p]));
+    const orderedIds: string[] = [];
+    for (const id of deduped) {
+      if (activeById.has(id)) orderedIds.push(id);
+    }
+    for (const proj of scopedAll) {
+      if (!proj.archived && !seen.has(proj.id)) {
+        orderedIds.push(proj.id);
+      }
+    }
+    const updateStmt = this.db.prepare("UPDATE task_projects SET sort_order = ?, updated_at = ? WHERE id = ?");
+    this.db.exec("BEGIN");
+    try {
+      orderedIds.forEach((id, index) => {
+        updateStmt.run(index, at, id);
+      });
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.listProjects(true, effectiveOrgId);
   }
 
   pinDocumentToProject(projectId: string, documentId: string, pin = true, at = Date.now()): TaskProject {

@@ -904,8 +904,206 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 12px;
   padding: 0 10px;
+  overflow: hidden;
+}
+
+.pp-sidebar-nav-primary {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-sidebar-projects {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pp-hairline);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.pp-sidebar-projects::-webkit-scrollbar {
+  display: none;
+}
+
+.pp-sidebar-section-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 2px 10px;
+}
+
+.pp-sidebar-section-title {
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--pp-ink-faint);
+  letter-spacing: 0.02em;
+}
+
+.pp-sidebar-section-add {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-sidebar-section-add:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-sidebar-project-empty {
+  appearance: none;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px dashed var(--pp-hairline-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.pp-sidebar-project-empty:hover {
+  border-color: var(--pp-ink-faint);
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-sidebar-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-project-nav-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+
+.pp-project-nav-wrap[data-dragging="true"] {
+  z-index: 4;
+  border-radius: 8px;
+  background: var(--pp-paper-bg);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 12%);
+}
+
+.pp-project-nav-item {
+  height: 30px;
+  padding-right: 8px;
+}
+
+.pp-project-nav-wrap:hover .pp-project-nav-item {
+  padding-right: 26px;
+}
+
+.pp-project-nav-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  margin: 0 3.5px;
+}
+
+.pp-project-nav-count {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pp-ink-faint);
+}
+
+.pp-project-nav-wrap:hover .pp-project-nav-count,
+.pp-project-nav-wrap:hover .pp-tab-badge {
+  opacity: 0;
+}
+
+.pp-project-nav-edit {
+  appearance: none;
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.pp-project-nav-wrap:hover .pp-project-nav-edit,
+.pp-project-nav-edit:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pp-project-nav-edit:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-sidebar-archived-wrap {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-sidebar-archived-toggle {
+  appearance: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: color 110ms ease, background-color 110ms ease;
+}
+
+.pp-sidebar-archived-toggle:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-project-nav-wrap[data-archived="true"] .pp-nav-label {
+  opacity: 0.72;
 }
 
 .pp-nav-item {
@@ -17629,6 +17827,139 @@ button.pp-list-row[aria-selected="true"],
 .pp-task-filter-create:hover {
   background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
+}
+
+.pp-task-rail-project-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 2px 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.pp-task-rail-wiki-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--pp-radius-row);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-task-rail-wiki-btn svg {
+  flex: none;
+  opacity: 0.78;
+}
+
+.pp-task-rail-wiki-btn:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.pp-task-rail-wiki-btn[data-active="true"] {
+  background: var(--pp-row-selected);
+  color: var(--keyline-text-primary);
+}
+
+.pp-task-rail-wiki-btn[data-active="true"] svg {
+  opacity: 1;
+}
+
+.pp-task-rail-wiki-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pp-task-rail-wiki-label {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  line-height: 1.25;
+}
+
+.pp-task-rail-wiki-sub {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-project-wiki-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--pp-hairline);
+}
+
+.pp-project-wiki-callout-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-project-wiki-callout-title {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+}
+
+.pp-project-wiki-callout-sub {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-project-advanced-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pp-project-advanced-toggle {
+  appearance: none;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  cursor: pointer;
+}
+
+.pp-project-advanced-toggle:hover {
+  color: var(--keyline-text-primary);
+}
+
+.pp-project-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--pp-hairline);
 }
 
 .pp-task-rail-proj-note {

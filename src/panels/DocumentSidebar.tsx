@@ -226,23 +226,26 @@ export function DocumentSidebar({
     ? (pinnedOverride[activeDoc.id] ?? pinnedDocIds.includes(activeDoc.id))
     : false;
 
-  const handleTogglePinToProject = async () => {
+  const handlePromoteToProjectWiki = async () => {
     if (!projectId || !activeDoc || pinBusy) return;
-    const nextPin = !isActiveDocPinned;
     setPinBusy(true);
     try {
-      await invoke("agent_workspace_rpc", {
-        method: "project_pin_document",
+      const res = await invoke<{ document: { relativePath: string }; updatedExisting?: boolean }>("agent_workspace_rpc", {
+        method: "project_wiki_promote_doc",
         args: {
           projectId,
           documentId: activeDoc.id,
-          pin: nextPin,
         },
       });
-      setPinnedOverride((prev) => ({ ...prev, [activeDoc.id]: nextPin }));
-      setFeedback(nextPin ? "已沉淀为项目参考文档，后续任务将自动继承" : "已从项目参考库移除");
+      setPinnedOverride((prev) => ({ ...prev, [activeDoc.id]: true }));
+      const pathHint = res?.document?.relativePath ? `（${res.document.relativePath}）` : "";
+      setFeedback(
+        res?.updatedExisting
+          ? `已同步更新项目 Wiki${pathHint}`
+          : `已归档到项目 Wiki${pathHint}，后续任务将自动索引`,
+      );
     } catch {
-      setFeedback("操作失败，请重试");
+      setFeedback("归档到项目 Wiki 失败，请重试");
     } finally {
       setPinBusy(false);
     }
@@ -457,9 +460,9 @@ export function DocumentSidebar({
                   variant="text"
                   size="small"
                   disabled={pinBusy}
-                  onClick={() => { void handleTogglePinToProject(); }}
+                  onClick={() => { void handlePromoteToProjectWiki(); }}
                 >
-                  {isActiveDocPinned ? "已沉淀到项目" : "沉淀到项目"}
+                  {isActiveDocPinned ? "更新到 Wiki" : "归档到 Wiki"}
                 </Button>
               )}
               <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>

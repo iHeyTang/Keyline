@@ -132,6 +132,7 @@ import {
   type FirstAgentPayload,
 } from "./OnboardingFlow";
 import { ProjectEditorModal } from "./ProjectEditorModal";
+import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   findCanonicalDirectChannel,
@@ -444,7 +445,11 @@ export function AgentWorkspaceWindow({
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
   const [taskWorkbenchView, setTaskWorkbenchView] = useState<TasksWorkbenchView>("my_turn");
+  const [projectWikiActive, setProjectWikiActive] = useState(false);
+  const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
+  const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
+  const projectReorderSeqRef = useRef(0);
   const [waitModalMatter, setWaitModalMatter] = useState<MatterSummary | null>(null);
   const [waitModalBusy, setWaitModalBusy] = useState(false);
   const openTasksNavRef = useRef<() => void>(() => {});
@@ -1145,6 +1150,8 @@ export function AgentWorkspaceWindow({
     setSidebarTaskId(null);
     setTaskAgentFilter("all");
     setTaskProjectFilter("all");
+    setProjectWikiActive(false);
+    setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
     setDocSidebarVisible(false);
@@ -1206,6 +1213,8 @@ export function AgentWorkspaceWindow({
     setSidebarTaskId(null);
     setTaskAgentFilter("all");
     setTaskProjectFilter("all");
+    setProjectWikiActive(false);
+    setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
     setDocSidebarVisible(false);
@@ -1971,14 +1980,23 @@ export function AgentWorkspaceWindow({
     rootTaskId: string,
     opts?: { approvalId?: string; documentId?: string; queueIds?: string[] },
   ) => {
+    const matchedMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId);
+    if (
+      matchedMatter
+      && taskProjectFilter !== "all"
+      && matchedMatter.task.projectId !== taskProjectFilter
+    ) {
+      setTaskProjectFilter(matchedMatter.task.projectId ?? "all");
+    }
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
     setTaskWorkbenchView("my_turn");
+    setProjectWikiActive(false);
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterDocId(opts?.documentId ?? null);
     setSection("tasks");
     void loadMatterXray(rootTaskId);
-  }, [loadMatterXray, setSection]);
+  }, [bundle?.matters, loadMatterXray, setSection, taskProjectFilter]);
 
   const openChannelTarget = useCallback((target: {
     channelId?: string;
@@ -2591,6 +2609,8 @@ export function AgentWorkspaceWindow({
 
   const projects = useMemo(() => bundle?.projects ?? [], [bundle?.projects]);
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
+  const activeProjectIds = useMemo(() => activeProjects.map((p) => p.id), [activeProjects]);
 
   const handleSaveProject = useCallback(async (input: TaskProjectInput) => {
     try {
@@ -2601,7 +2621,12 @@ export function AgentWorkspaceWindow({
       await loadBundle();
       if (!input.id) {
         setTaskProjectFilter(saved.id);
-        showDotWhisper(`已创建项目「${saved.name}」`);
+        setTaskWorkbenchView("my_turn");
+        setProjectWikiActive(false);
+        setSelectedTaskId(null);
+        setXrayMatterId(null);
+        setSection("tasks");
+        showDotWhisper(`已创建项目「${saved.name}」，已初始化 AGENTS.md`);
       } else {
         showDotWhisper(`已保存项目「${saved.name}」`);
       }
@@ -2609,7 +2634,53 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
       throw failure;
     }
-  }, [activeOrgId, loadBundle, showDotWhisper]);
+  }, [activeOrgId, loadBundle, setSection, showDotWhisper]);
+
+  const handleReorderProjects = useCallback((nextIds: string[]) => {
+    const seq = ++projectReorderSeqRef.current;
+    bundleSyncEpochRef.current += 1;
+    setBundle((prev) => {
+      if (!prev) return prev;
+      const existingProjects = prev.projects ?? [];
+      const byId = new Map(existingProjects.map((p) => [p.id, p]));
+      const nextActive: TaskProject[] = [];
+      const seen = new Set<string>();
+      for (const id of nextIds) {
+        const found = byId.get(id);
+        if (found && !found.archived) {
+          seen.add(id);
+          nextActive.push(found);
+        }
+      }
+      for (const p of existingProjects) {
+        if (!p.archived && !seen.has(p.id)) nextActive.push(p);
+      }
+      const archived = existingProjects.filter((p) => p.archived);
+      return {
+        ...prev,
+        projects: [...nextActive.map((p, idx) => ({ ...p, sortOrder: idx })), ...archived],
+      };
+    });
+    void workspaceRpc<TaskProject[]>("projects_reorder", {
+      projectIds: nextIds,
+      ...(activeOrgId ? { orgId: activeOrgId } : {}),
+    })
+      .then((reordered) => {
+        if (seq !== projectReorderSeqRef.current) return;
+        setBundle((prev) => (prev ? { ...prev, projects: reordered } : prev));
+      })
+      .catch((failure) => {
+        if (seq !== projectReorderSeqRef.current) return;
+        setError(errorText(failure));
+        void loadBundle();
+      });
+  }, [activeOrgId, loadBundle]);
+
+  const projectDrag = usePartnerListDragReorder({
+    orderedIds: activeProjectIds,
+    enabled: activeProjects.length > 1,
+    onReorder: handleReorderProjects,
+  });
 
   const handleToggleProjectArchived = useCallback(async (project: TaskProject) => {
     try {
@@ -2628,7 +2699,11 @@ export function AgentWorkspaceWindow({
   const handleDeleteProject = useCallback(async (project: TaskProject) => {
     try {
       await workspaceRpc("project_delete", { projectId: project.id });
-      if (taskProjectFilter === project.id) setTaskProjectFilter("all");
+      if (taskProjectFilter === project.id) {
+        setTaskProjectFilter("all");
+        setProjectWikiActive(false);
+        setWikiRevealRequest(null);
+      }
       await loadBundle();
       showDotWhisper(`已删除项目「${project.name}」，原有任务保留在「未分类」`);
     } catch (failure) {
@@ -3693,9 +3768,53 @@ export function AgentWorkspaceWindow({
     }
     return counts;
   }, [matters]);
+  const projectBadgeCounts = useMemo(() => {
+    const counts = new Map<string, { pending: number; active: number }>();
+    for (const m of matters) {
+      const pid = m.task.projectId;
+      if (!pid) continue;
+      const disp = resolveMatterDisposition(m);
+      if (disp === "closed") continue;
+      const prev = counts.get(pid) ?? { pending: 0, active: 0 };
+      if (disp === "needs_action") prev.pending += 1;
+      else prev.active += 1;
+      counts.set(pid, prev);
+    }
+    return counts;
+  }, [matters]);
+
+  const openProjectNav = useCallback((
+    projectId: string,
+    opts?: { openWiki?: boolean; wikiPath?: string; wikiRootKey?: string },
+  ) => {
+    setPartnerConfigMode(null);
+    setTaskProjectFilter(projectId);
+    setTaskWorkbenchView("my_turn");
+    setProjectWikiActive(Boolean(opts?.openWiki));
+    if (opts?.wikiPath) {
+      setWikiRevealRequest({
+        projectId,
+        rootKey: opts.wikiRootKey ?? "wiki",
+        relativePath: opts.wikiPath,
+        nonce: Date.now(),
+      });
+    }
+    const currentMatter = (xrayMatterId ?? selectedTaskId)
+      ? matters.find((m) => m.task.id === (xrayMatterId ?? selectedTaskId))
+      : undefined;
+    if (currentMatter && currentMatter.task.projectId !== projectId) {
+      setXrayMatterId(null);
+      setSelectedTaskId(null);
+    }
+    setTasksRailRevealSeq((n) => n + 1);
+    setSection("tasks");
+  }, [matters, selectedTaskId, setSection, xrayMatterId]);
+
   const openTasksNav = useCallback(() => {
     setTasksRailRevealSeq((n) => n + 1);
+    setTaskProjectFilter("all");
     setTaskWorkbenchView("my_turn");
+    setProjectWikiActive(false);
     if (section !== "tasks") {
       if (tasksNavBadge.total > 0) {
         setXrayMatterId(null);
@@ -3857,49 +3976,212 @@ export function AgentWorkspaceWindow({
         </div>
 
         <nav className="pp-sidebar-nav" aria-label="主功能导航">
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`任务工作台 (${macShortcut}1)`}
-            aria-current={!showFirstAgentOnboarding && section === "tasks" ? "page" : undefined}
-            disabled={activeAgents.length === 0}
-            onClick={openTasksNav}
-          >
-            <NavIcon kind="tasks" />
-            <span className="pp-nav-label">任务</span>
-            {tasksNavBadge.total > 0 && (
-              <span className="pp-tab-badge" data-tone="warn">
-                {tasksNavBadge.total}
-              </span>
-            )}
-          </button>
+          <div className="pp-sidebar-nav-primary">
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={`全部任务总盘面 (${macShortcut}1)`}
+              aria-current={
+                !showFirstAgentOnboarding
+                && section === "tasks"
+                && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
+                  ? "page"
+                  : undefined
+              }
+              disabled={activeAgents.length === 0}
+              onClick={openTasksNav}
+            >
+              <NavIcon kind="tasks" />
+              <span className="pp-nav-label">任务</span>
+              {tasksNavBadge.total > 0 && (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {tasksNavBadge.total}
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`伙伴 (${macShortcut}2)`}
-            aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
-            disabled={activeAgents.length === 0}
-            onClick={() => setSection("chat")}
-          >
-            <NavIcon kind="chat" />
-            <span className="pp-nav-label">伙伴</span>
-          </button>
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={`伙伴 (${macShortcut}2)`}
+              aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
+              disabled={activeAgents.length === 0}
+              onClick={() => setSection("chat")}
+            >
+              <NavIcon kind="chat" />
+              <span className="pp-nav-label">伙伴</span>
+            </button>
 
-          <button
-            type="button"
-            className="pp-nav-item"
-            title={`工具 (${macShortcut}3)`}
-            aria-current={section === "tools" ? "page" : undefined}
-            onClick={() => {
-              setXrayMatterId(null);
-              setPartnerConfigMode(null);
-              setSection("tools");
-            }}
-          >
-            <NavIcon kind="tools" />
-            <span className="pp-nav-label">工具</span>
-          </button>
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={`工具 (${macShortcut}3)`}
+              aria-current={section === "tools" ? "page" : undefined}
+              onClick={() => {
+                setXrayMatterId(null);
+                setPartnerConfigMode(null);
+                setSection("tools");
+              }}
+            >
+              <NavIcon kind="tools" />
+              <span className="pp-nav-label">工具</span>
+            </button>
+          </div>
+
+          {!showFirstAgentOnboarding && activeAgents.length > 0 && (
+            <div className="pp-sidebar-projects" aria-label="项目空间">
+              <div className="pp-sidebar-section-head">
+                <span className="pp-sidebar-section-title">项目</span>
+                <Tooltip content="新建项目（隔离目录、AGENTS.md 与 Wiki）" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-sidebar-section-add"
+                    aria-label="新建项目"
+                    onClick={() => setProjectModal({ mode: "create" })}
+                  >
+                    +
+                  </button>
+                )} />
+              </div>
+
+              {activeProjects.length === 0 ? (
+                <button
+                  type="button"
+                  className="pp-sidebar-project-empty"
+                  onClick={() => setProjectModal({ mode: "create" })}
+                >
+                  <span aria-hidden="true">+</span>
+                  <span>新建项目空间</span>
+                </button>
+              ) : (
+                <div
+                  ref={projectDrag.listRef}
+                  className="pp-sidebar-project-list"
+                  data-reorderable={activeProjects.length > 1 || undefined}
+                  data-dragging={projectDrag.isDragging || undefined}
+                >
+                  {activeProjects.map((proj, projIndex) => {
+                    const isSelected = section === "tasks" && taskProjectFilter === proj.id;
+                    const badge = projectBadgeCounts.get(proj.id);
+                    const isDraggingSelf = projectDrag.draggingAgentId === proj.id;
+                    return (
+                      <div
+                        key={proj.id}
+                        ref={(node) => projectDrag.setItemRef(proj.id, node)}
+                        className="pp-project-nav-wrap"
+                        data-selected={isSelected || undefined}
+                        data-dragging={isDraggingSelf || undefined}
+                        style={projectDrag.getItemDragStyle(proj.id, projIndex)}
+                      >
+                        <button
+                          type="button"
+                          className="pp-nav-item pp-project-nav-item"
+                          aria-current={isSelected ? "page" : undefined}
+                          title={proj.description || proj.defaultCwd || proj.name}
+                          draggable={false}
+                          onDragStart={(e) => {
+                            if (activeProjects.length > 1) e.preventDefault();
+                          }}
+                          onPointerDown={(e) => projectDrag.handleRowPointerDown(proj.id, e)}
+                          onKeyDown={(e) => projectDrag.handleRowKeyDown(proj.id, e)}
+                          onClick={() => {
+                            if (projectDrag.consumeSuppressedClick()) return;
+                            openProjectNav(proj.id);
+                          }}
+                        >
+                          <span
+                            className="pp-project-nav-dot"
+                            style={{ background: proj.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="pp-nav-label">{proj.name}</span>
+                          {badge && badge.pending > 0 ? (
+                            <span className="pp-tab-badge" data-tone="warn">
+                              {badge.pending}
+                            </span>
+                          ) : badge && badge.active > 0 ? (
+                            <span className="pp-project-nav-count">
+                              {badge.active}
+                            </span>
+                          ) : null}
+                        </button>
+                        <Tooltip content={`项目设置 · ${proj.name}`} placement="down" renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-project-nav-edit"
+                            aria-label={`编辑项目 ${proj.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setProjectModal({ mode: "edit", project: proj });
+                            }}
+                          >
+                            <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <circle cx="8" cy="8" r="2.1" />
+                              <path d="M8 2.4v1.3m0 8.6v1.3M2.4 8h1.3m8.6 0h1.3" />
+                            </svg>
+                          </button>
+                        )} />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {archivedProjects.length > 0 && (
+                <div className="pp-sidebar-archived-wrap">
+                  <button
+                    type="button"
+                    className="pp-sidebar-archived-toggle"
+                    aria-expanded={archivedProjectsOpen}
+                    onClick={() => setArchivedProjectsOpen((v) => !v)}
+                  >
+                    <svg
+                      width="9.5"
+                      height="9.5"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      style={{ transform: archivedProjectsOpen ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                      aria-hidden="true"
+                    >
+                      <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                    </svg>
+                    <span>已归档 ({archivedProjects.length})</span>
+                  </button>
+                  {archivedProjectsOpen && (
+                    <div className="pp-sidebar-project-list">
+                      {archivedProjects.map((proj) => {
+                        const isSelected = section === "tasks" && taskProjectFilter === proj.id;
+                        return (
+                          <div key={proj.id} className="pp-project-nav-wrap" data-selected={isSelected || undefined} data-archived="true">
+                            <button
+                              type="button"
+                              className="pp-nav-item pp-project-nav-item"
+                              aria-current={isSelected ? "page" : undefined}
+                              title={`已归档 · ${proj.name}`}
+                              onClick={() => openProjectNav(proj.id)}
+                            >
+                              <span
+                                className="pp-project-nav-dot"
+                                style={{ background: proj.color, opacity: 0.45 }}
+                                aria-hidden="true"
+                              />
+                              <span className="pp-nav-label">{proj.name}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {/* Bottom App Controls: Background Runtime Updates + System Settings */}
@@ -3987,6 +4269,14 @@ export function AgentWorkspaceWindow({
             }}
             showAutomations={taskWorkbenchView === "automations"}
             onShowAutomationsChange={(show) => setTaskWorkbenchView(show ? "automations" : "my_turn")}
+            showWiki={projectWikiActive}
+            onShowWikiChange={(show) => setProjectWikiActive(show)}
+            wikiRevealRequest={wikiRevealRequest}
+            onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
+            onOpenLink={openExternalLink}
+            onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
+            onProjectsChanged={() => { void loadBundle(); }}
+            projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
             revealListSeq={tasksRailRevealSeq}
             renderMatterDetail={(matterId, { sidebarToggle }) => {
               const activeMatterSummary = xrayByMatter[matterId]?.matter ?? matters.find((m) => m.task.id === matterId);
@@ -6268,6 +6558,7 @@ export function AgentWorkspaceWindow({
         organizations={organizations}
         activeOrgId={activeOrg?.id}
         agents={bundle?.agents ?? []}
+        projects={projects}
         matters={matters}
         documents={channelDocs}
         playbooks={agentPlaybooks}
@@ -6286,6 +6577,7 @@ export function AgentWorkspaceWindow({
             .then(() => requestAnimationFrame(() => composerRef.current?.focus()))
             .catch((failure) => setError(errorText(failure)));
         }}
+        onSelectProject={(projectId, opts) => openProjectNav(projectId, opts)}
         onSelectMatter={(taskId) => openMatterXray(taskId)}
         onSelectDocument={(doc) => {
           setSection("chat");
@@ -6340,6 +6632,7 @@ export function AgentWorkspaceWindow({
           setDocSidebarVisible(true);
         }}
         onNewTask={() => openNewTaskModal()}
+        onNewProject={() => setProjectModal({ mode: "create" })}
         onNewPartner={() => openCreatePartner()}
         onNewSchedule={() => openNewScheduleModal()}
         onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
@@ -6432,6 +6725,7 @@ export function AgentWorkspaceWindow({
         agents={bundle?.agents ?? []}
         onClose={() => setProjectModal(null)}
         onSave={handleSaveProject}
+        onOpenWiki={(proj) => openProjectNav(proj.id, { openWiki: true, wikiPath: "AGENTS.md" })}
         onToggleArchived={handleToggleProjectArchived}
         onDelete={handleDeleteProject}
       />

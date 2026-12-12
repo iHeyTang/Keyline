@@ -41,6 +41,18 @@ import {
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import {
+  buildProjectContextPromptSection,
+  buildProjectWikiTree,
+  createProjectWikiFolder,
+  deleteProjectWikiEntry,
+  ensureProjectWikiScaffold,
+  promoteMatterDocumentToWiki,
+  readProjectWikiFile,
+  renameProjectWikiEntry,
+  resolveProjectRootForKey,
+  writeProjectWikiFile,
+} from "./project-wiki.ts";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
 import type { BrowserNativeEvent, BrowserNavigateAction } from "./browser/types.ts";
 import {
@@ -1602,8 +1614,26 @@ export class AgentEngine {
       }
       case "project_upsert": {
         const saved = this.store.workspace.upsertProject(args as unknown as TaskProjectInput);
+        try {
+          ensureProjectWikiScaffold(this.store.orgWorkspaceRoot(saved.orgId), saved);
+          this.store.syncProjectWikiFts(saved);
+        } catch {
+          // Best-effort scaffold & index sync
+        }
         this.publish(this.snapshot());
         return saved;
+      }
+      case "projects_reorder": {
+        if (!Array.isArray(args.projectIds)) {
+          throw new Error("项目排序列表无效。");
+        }
+        const rawIds = args.projectIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const projects = this.store.workspace.reorderProjects(rawIds, orgId);
+        this.publish(this.snapshot());
+        return projects;
       }
       case "project_pin_document": {
         const projectId = validation(args.projectId, "项目标识", 64);
@@ -1612,6 +1642,75 @@ export class AgentEngine {
         const saved = this.store.workspace.pinDocumentToProject(projectId, documentId, pin);
         this.publish(this.snapshot());
         return saved;
+      }
+      case "project_wiki_tree": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const orgWorkspaceDir = this.store.orgWorkspaceRoot(project.orgId);
+        const legacyPinnedDocs = (project.pinnedDocIds ?? [])
+          .map((docId) => {
+            try {
+              const doc = this.store.workspace.getDocument(docId);
+              if (doc.status === "archived") return null;
+              return {
+                id: doc.id,
+                title: doc.title,
+                docKey: doc.docKey,
+                kind: doc.kind,
+                updatedAt: doc.updatedAt,
+                ...(doc.rootTaskId ? { rootTaskId: doc.rootTaskId } : {}),
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+        const tree = buildProjectWikiTree({ orgWorkspaceDir, project, legacyPinnedDocs });
+        this.store.syncProjectWikiFts(project);
+        return tree;
+      }
+      case "project_wiki_read": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const rootKey = typeof args.rootKey === "string" && args.rootKey.trim() ? args.rootKey.trim() : "wiki";
+        const relativePath = validation(args.relativePath, "文档路径", 2_048);
+        return readProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, rootKey, relativePath);
+      }
+      case "project_wiki_write": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = validation(args.relativePath, "文档路径", 2_048);
+        if (typeof args.content !== "string") throw new Error("文档内容必须是字符串。");
+        const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relativePath, args.content);
+        this.store.syncProjectWikiFts(project);
+        return doc;
+      }
+      case "project_wiki_mkdir": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = validation(args.relativePath, "文件夹路径", 2_048);
+        return createProjectWikiFolder(this.store.orgWorkspaceRoot(project.orgId), project, relativePath);
+      }
+      case "project_wiki_rename": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const fromPath = validation(args.fromPath, "原路径", 2_048);
+        const toPath = validation(args.toPath, "目标路径", 2_048);
+        const res = renameProjectWikiEntry(this.store.orgWorkspaceRoot(project.orgId), project, fromPath, toPath);
+        this.store.syncProjectWikiFts(project);
+        return res;
+      }
+      case "project_wiki_delete": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = validation(args.relativePath, "文档路径", 2_048);
+        const res = deleteProjectWikiEntry(this.store.orgWorkspaceRoot(project.orgId), project, relativePath);
+        this.store.syncProjectWikiFts(project);
+        return res;
+      }
+      case "project_wiki_promote_doc": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const doc = this.store.workspace.getDocument(validation(args.documentId, "文档标识", 64));
+        const promoted = promoteMatterDocumentToWiki(this.store.orgWorkspaceRoot(project.orgId), project, doc);
+        // Also ensure pinnedDocIds records it for seamless backward-compat UI badges
+        this.store.workspace.pinDocumentToProject(project.id, doc.id, true);
+        this.store.syncProjectWikiFts(project);
+        this.publish(this.snapshot());
+        return promoted;
       }
       case "project_set_archived": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
@@ -1623,6 +1722,7 @@ export class AgentEngine {
       case "project_delete": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
         const res = this.store.workspace.deleteProject(projectId);
+        this.store.removeProjectWikiFts(projectId);
         this.publish(this.snapshot());
         return res;
       }
@@ -3549,7 +3649,7 @@ export class AgentEngine {
     roots: WorkspaceRootInfo[];
   } {
     const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
-    if (rawScope !== "agent" && rawScope !== "matter" && rawScope !== "org") {
+    if (rawScope !== "agent" && rawScope !== "matter" && rawScope !== "org" && rawScope !== "project") {
       throw new Error("无效的工作区范围。");
     }
     const scope: WorkspaceFileScope = rawScope;
@@ -3652,6 +3752,23 @@ export class AgentEngine {
             pushRoot("owner_agent", `${owner.name} 工作区`, "owner_agent", ownerDir);
           }
         } catch { /* ignore missing owner */ }
+      }
+    } else if (scope === "project") {
+      const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+      const orgWorkspaceDir = this.store.orgWorkspaceRoot(project.orgId);
+      const { wikiRootPath } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+      pushRoot("wiki", `${project.name} · 资料库`, "project_wiki", wikiRootPath);
+      if (project.defaultCwd?.trim()) {
+        pushRoot("repo", `${project.name} · 仓库目录`, "project_repo", project.defaultCwd);
+      }
+      for (let i = 0; i < (project.referencePaths ?? []).length; i += 1) {
+        const key = `ref:${i}`;
+        try {
+          const resolvedRef = resolveProjectRootForKey(orgWorkspaceDir, project, key);
+          pushRoot(key, `参考目录 #${i + 1}`, "project_ref", resolvedRef.rootDir);
+        } catch {
+          // Ignore missing reference path
+        }
       }
     } else {
       const orgId = typeof args.orgId === "string" && args.orgId.trim()
@@ -5099,35 +5216,17 @@ export class AgentEngine {
     }
     const projectPrefix = taskProject
       ? [
-        (() => {
-          const lines: string[] = [
-            `【所属项目/场景】${taskProject.name}`,
-            ...(taskProject.description.trim() ? [`项目背景与约束：${taskProject.description.trim()}`] : []),
-            ...(taskProject.instructions?.trim() ? [`项目常驻规范（务必遵循）：\n${boundText(taskProject.instructions.trim(), 3_600)}`] : []),
-            ...(taskProject.defaultCwd?.trim() ? [`项目默认工作目录：${taskProject.defaultCwd.trim()}`] : []),
-            ...(taskProject.referencePaths?.length
-              ? [`项目常驻参考目录/文件：\n${taskProject.referencePaths.map((p) => `- ${p}`).join("\n")}`]
-              : []),
-          ];
-          if (taskProject.pinnedDocIds?.length) {
-            const docSnippets: string[] = [];
-            for (const docId of taskProject.pinnedDocIds.slice(0, 8)) {
-              try {
-                const doc = this.store.workspace.getDocument(docId);
-                if (doc.status === "archived") continue;
-                docSnippets.push(
-                  `- 《${doc.title}》(docId: ${doc.id}, docKey: ${doc.docKey})：${boundText(doc.content.replace(/\s+/g, " ").trim(), 220)}`,
-                );
-              } catch {
-                // Skip deleted doc
-              }
+        buildProjectContextPromptSection({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(taskProject.orgId),
+          project: taskProject,
+          getDocument: (docId) => {
+            try {
+              return this.store.workspace.getDocument(docId);
+            } catch {
+              return undefined;
             }
-            if (docSnippets.length > 0) {
-              lines.push(`项目沉淀参考文档（可用 matter_doc_read 按 docId 读取完整正文）：\n${docSnippets.join("\n")}`);
-            }
-          }
-          return lines.join("\n");
-        })(),
+          },
+        }),
       ]
       : [];
     const activeOrgProjects = agentProfile.orgId
