@@ -182,8 +182,14 @@ test("direct chat boss_ask_decision pauses synchronously, persists remembered pr
   });
 
   // 1. Owner direct chat gets boss_ask_decision; untrusted external does NOT; solo Matter gets team_escalate_to_boss
+  const startedRun = store.begin({
+    requestId: "req-direct-1",
+    text: "帮我整理本周研发进展",
+    channelId: "channel:general",
+    agentId: coder.id,
+  }, "帮我整理本周研发进展");
   const directGrant = await engine.mcp.issueToken({
-    runId: "run-direct-1",
+    runId: startedRun.id,
     channelId: "channel:general",
     agentId: coder.id,
     role: "leader",
@@ -326,6 +332,73 @@ test("direct chat boss_ask_decision pauses synchronously, persists remembered pr
   const privateMem = store.listMemory().find((m) => m.key === "pref_article_tone");
   assert.ok(privateMem);
   assert.equal(privateMem.scope, `agent:${privateAgent.id}`);
+
+  // 4. Verify Matter team_escalate_to_boss + approval_resolve(rememberPreference: true) injects remembered preference into follow-up prompt
+  const createdMatter = await engine.handle("matter_create", {
+    requestId: "req-matter-esc-1",
+    title: "数据库变更方案",
+    text: "评估是否给订单表加索引",
+    ownerAgentId: coder.id,
+  });
+  const matterId = createdMatter.task.id;
+  const matterGrant = await engine.mcp.issueToken({
+    runId: startedRun.id,
+    channelId: createdMatter.task.channelId ?? "channel:general",
+    agentId: coder.id,
+    taskId: matterId,
+    rootTaskId: matterId,
+    role: "leader",
+    agent: coder,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const escResp = await mcpPost(matterGrant.url, matterGrant.token, {
+    jsonrpc: "2.0",
+    id: 5,
+    method: "tools/call",
+    params: {
+      name: "team_escalate_to_boss",
+      arguments: {
+        rootTaskId: matterId,
+        title: "索引变更窗口确认",
+        summary: "建索引耗时约 3 分钟，请确认上线策略。",
+        questionKind: "judgment",
+        recommendation: "建议用 CONCURRENTLY 在线执行，业务零中断。",
+        reversibility: "one_way",
+        preferenceKey: "db_index_online",
+        options: [
+          {
+            id: "online",
+            label: "在线 CONCURRENTLY 执行",
+            description: "业务无锁表中断",
+            recommended: true,
+            preferenceRule: "线上建索引默认采用 CONCURRENTLY 在线执行",
+          },
+          { id: "cancel", label: "暂缓变更", tone: "destructive" },
+        ],
+      },
+    },
+  });
+  assert.equal(escResp.status, 200);
+  const escApproval = store.workspace.listApprovals({ rootTaskId: matterId, status: "pending", limit: 5 })[0];
+  assert.ok(escApproval);
+  assert.equal(escApproval.detail.questionKind, "judgment");
+  assert.equal(escApproval.detail.reversibility, "one_way");
+
+  await engine.handle("approval_resolve", {
+    approvalId: escApproval.id,
+    status: "approved",
+    chosenOptionId: "online",
+    rememberPreference: true,
+  });
+
+  const dbIndexMem = store.listMemory().find((m) => m.key === "pref_db_index_online");
+  assert.ok(dbIndexMem);
+  assert.equal(dbIndexMem.value, "线上建索引默认采用 CONCURRENTLY 在线执行");
+
+  const followups = store.listFollowupsForMatter(matterId, false);
+  assert.ok(followups.some((f) => f.text.includes("记住此偏好") && f.text.includes("pref_db_index_online")));
 });
 
 test("remote approval highlights recommendation and accepts 推荐 / 按推荐 replies on mobile", () => {
