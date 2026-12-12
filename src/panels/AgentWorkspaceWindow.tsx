@@ -4001,7 +4001,7 @@ export function AgentWorkspaceWindow({
                 className="pp-sidebar-dev-anchor"
                 placement="down"
                 content={platformCaps.yieldingToRelease
-                  ? "Keyline Dev · 共存避让中（热键、随境与剪贴板由正式版接管，数据目录独立隔离）"
+                  ? "Keyline Dev · 共存避让中（闪派热键、右键手势与剪贴板由正式版接管，数据目录独立隔离）"
                   : "Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）"}
                 renderAnchor={(tooltipProps) => (
                   <span
@@ -4509,6 +4509,7 @@ export function AgentWorkspaceWindow({
               setPendingToolsShortcuts(true);
               setSection("tools");
             }}
+            onContentVisibilityChanged={() => { void loadBundle(); }}
             pendingRuntimeLoginRequest={pendingRuntimeLoginRequest}
             onConsumePendingRuntimeLogin={() => setPendingRuntimeLoginRequest(null)}
           />
@@ -6803,7 +6804,7 @@ export function AgentWorkspaceWindow({
         onClose={() => setPlaybookEditorDraft(null)}
         onSaved={() => {
           void loadBundle();
-          showDotWhisper("快捷指令已保存，在对话输入 /、随境与截屏中均可调用");
+          showDotWhisper("快捷指令已保存，在对话 / 与闪派中均可调用");
         }}
         onDeleted={() => { void loadBundle(); }}
       />

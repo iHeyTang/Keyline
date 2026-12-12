@@ -357,7 +357,7 @@ export function ContextPanel() {
           setPlaybooks(quickActionList);
           setPlaybooksLoaded(true);
         }
-        if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled));
+        if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled && t.showInLauncher));
         setDefaultAgentId(routingSnap?.resolvedDefaultAgentId?.trim() || "");
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
@@ -768,7 +768,7 @@ export function ContextPanel() {
             mode: "decode",
             imageBase64: bytesToBase64(bytes),
             imageMime: img.type || "image/png",
-            imageName: img.name || "随境截图.png",
+            imageName: img.name || "闪派截图.png",
           },
         });
       } else {
@@ -882,12 +882,12 @@ export function ContextPanel() {
         }
         const folderPaths = (snapshot.selectedFolders ?? []).map((f) => f.path).filter(Boolean);
         const firstLine = selectedText
-          ? (selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "随境任务")
+          ? (selectedText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "闪派任务")
           : snapshot.selectedFolders?.length
             ? `处理文件夹：${snapshot.selectedFolders.map((f) => f.name).slice(0, 2).join("、")}`
             : snapshot.selectedFiles?.length
               ? `处理文件：${snapshot.selectedFiles.map((f) => f.name).slice(0, 2).join("、")}`
-              : `处理图片：${snapshot.selectedImage?.name ?? "随境截图"}`;
+              : `处理图片：${snapshot.selectedImage?.name ?? "闪派截图"}`;
         const title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
         const bodyLead = snapshot.appName ? `来源应用：${snapshot.appName}\n\n` : "";
         const folderBlock = folderPaths.length > 0 ? `目标文件夹：\n${folderPaths.join("\n")}\n\n` : "";
@@ -1075,7 +1075,7 @@ export function ContextPanel() {
       await invoke("quick_save_note", {
         title: `${inlineRun.action.label} · ${(orig || inlineRun.output).slice(0, 36)}`,
         text: noteText,
-        tags: ["Keyline", "随境"],
+        tags: ["Keyline", "闪派"],
         image: null,
       });
       setInlineRun((prev) => (prev ? { ...prev, savedNote: true, notice: "已存入「笔记」" } : prev));
@@ -1214,7 +1214,7 @@ export function ContextPanel() {
       tabIndex={-1}
       className="launcher context-panel"
       data-inline-result={Boolean(inlineRun) || undefined}
-      aria-label="随境伙伴路由"
+      aria-label="闪派菜单"
       onKeyDown={keyDown}
       onPointerMove={(event) => {
         if (snapshot && event.pointerType === "mouse") {
@@ -1224,7 +1224,7 @@ export function ContextPanel() {
       onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}
     >
       {inlineRun ? (
-        <section className="context-inline-result" aria-label={`原地快办：${inlineRun.action.label}`}>
+        <section className="context-inline-result" aria-label={`闪派快办：${inlineRun.action.label}`}>
           <header className="context-inline-head">
             <button
               type="button"
@@ -1374,7 +1374,7 @@ export function ContextPanel() {
         <>
           <header ref={panelHeader} className="context-panel-head">
             <span className="context-panel-heading">
-              {detected.summary ? `随境 · ${detected.summary}` : "随境"}
+              {detected.summary ? `闪派 · ${detected.summary}` : "闪派"}
               {orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
             </span>
           </header>

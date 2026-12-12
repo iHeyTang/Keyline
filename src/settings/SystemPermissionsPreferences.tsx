@@ -214,7 +214,7 @@ export function SystemPermissionsPreferences() {
                 </div>
                 <div className="perm-summary-sub">
                   {allGranted
-                    ? "语音输入、全局截屏、随境面板与桌面提醒均可正常使用。"
+                    ? "语音输入、截屏与右键闪派、桌面提醒均可正常使用。"
                     : "点击对应项即可申请或直达 macOS 隐私设置；开启后切回 Keyline 将自动刷新。"}
                 </div>
               </div>

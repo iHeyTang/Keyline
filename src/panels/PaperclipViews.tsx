@@ -1940,8 +1940,8 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
   {
     title: "系统交互",
     items: [
-      { id: "shortcuts", label: "快捷键", summary: "自定义闪派指令框与全局框选截屏的系统快捷键。" },
-      { id: "context", label: "随境 · 截屏 · 快答", summary: "配置随境手势与随境/截屏/闪派快答的承接伙伴。" },
+      { id: "shortcuts", label: "快捷键", summary: "自定义浮窗闪派与截屏闪派的系统快捷键。" },
+      { id: "context", label: "闪派", summary: "统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。" },
       { id: "notifications", label: "通知与提醒", summary: "管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。" },
       { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。" },
       { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
@@ -2041,6 +2041,7 @@ export function SettingsView({
   backLabel,
   onBack,
   onOpenShortcuts,
+  onContentVisibilityChanged,
   pendingRuntimeLoginRequest,
   onConsumePendingRuntimeLogin,
 }: {
@@ -2049,6 +2050,7 @@ export function SettingsView({
   backLabel?: string;
   onBack?: () => void;
   onOpenShortcuts?: () => void;
+  onContentVisibilityChanged?: () => void;
   pendingRuntimeLoginRequest?: { preset: RuntimePreset; nonce: number } | null;
   onConsumePendingRuntimeLogin?: () => void;
 }) {
@@ -2121,6 +2123,8 @@ export function SettingsView({
                 <ContextPreferences
                   onOpenPermissions={() => onChangePage("permissions")}
                   onOpenShortcuts={onOpenShortcuts}
+                  onOpenShortcutKeys={() => onChangePage("shortcuts")}
+                  onContentVisibilityChanged={onContentVisibilityChanged}
                 />
               )}
               {activePage === "notifications" && (

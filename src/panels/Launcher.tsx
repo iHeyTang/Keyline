@@ -737,7 +737,7 @@ export function Launcher() {
   const playbookMatches = useMemo<QuickAction[]>(() => {
     if (!slashMatch) return [];
     const candidates = (overview?.quickActions ?? []).filter(
-      (qa) => qa.kind === "agent_prompt" && qa.showInLauncher !== false && Boolean(qa.promptTemplate?.trim()),
+      (qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false && Boolean(qa.promptTemplate?.trim()),
     );
     return candidates
       .map((pb) => ({ pb, rank: matchPlaybookQuery(pb, slashMatch.query) }))
@@ -1626,7 +1626,7 @@ export function Launcher() {
     // Check if user typed `/slug arg` directly and pressed Enter
     if (slashMatch) {
       const exact = (overview?.quickActions ?? []).find(
-        (qa) => qa.kind === "agent_prompt" && qa.showInLauncher !== false
+        (qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false
           && ((qa.slashSlug ?? "").toLowerCase() === slashMatch.query.toLowerCase() || qa.title.toLowerCase() === slashMatch.query.toLowerCase()),
       ) ?? playbookMatches[0];
       if (exact && (slashMatch.trailing || playbooksDrawerOpen)) {

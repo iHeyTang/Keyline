@@ -88,6 +88,12 @@ function matchesAcceptedExtensions(
   });
 }
 
+export function isQuickActionVisibleInFlash(
+  qa: { showInContext?: boolean; showInLauncher?: boolean },
+): boolean {
+  return qa.showInContext !== false && qa.showInLauncher !== false;
+}
+
 function resolveUnifiedBaseActions(
   ids: readonly Exclude<BaseInlineContextActionId, "to_task">[],
   playbooks?: readonly QuickAction[],
@@ -116,7 +122,7 @@ function resolveUnifiedBaseActions(
   for (const id of ids) {
     const stored = byActionKey.get(id);
     if (!stored) continue; // User deleted this built-in shortcut
-    if (!stored.showInContext) continue; // User hid this shortcut from Context Panel
+    if (!isQuickActionVisibleInFlash(stored)) continue; // User hid this shortcut from Flash Dispatch
     if (stored.acceptsInput === "file" && !matchesAcceptedExtensions(stored.acceptExtensions, fileExtensions)) {
       continue;
     }
@@ -144,7 +150,7 @@ export function buildContextPlaybookActions(
   if (!hasAny) return [];
   const out: InlineContextQuickAction[] = [];
   for (const pb of playbooks) {
-    if (pb.isBuiltin || pb.kind !== "agent_prompt" || !pb.showInContext || !pb.promptTemplate?.trim()) continue;
+    if (pb.isBuiltin || pb.kind !== "agent_prompt" || !isQuickActionVisibleInFlash(pb) || !pb.promptTemplate?.trim()) continue;
     const accepts = pb.acceptsInput ?? "any";
     if (accepts === "text" && !opts.hasText) continue;
     if (accepts === "image" && !opts.hasImage) continue;

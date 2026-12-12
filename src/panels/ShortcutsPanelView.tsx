@@ -125,7 +125,7 @@ export function ShortcutsPanelView({
     <div className="pp-scroll tools-shortcuts-scroll">
       <div className="pp-scroll-centered pp-shortcuts-stage">
         <div className="pp-auto-section-bar">
-          <span className="pp-auto-section-label">在对话输入 /、右键随境与截屏中统一生效</span>
+          <span className="pp-auto-section-label">在对话输入 / 与右键、截屏、浮窗闪派中统一生效</span>
           {playbooks.length > 0 && (
             <span className="pp-auto-section-meta">{filteredPlaybooks.length} 条</span>
           )}
@@ -161,7 +161,7 @@ export function ShortcutsPanelView({
                 ? `没有找到包含「${query.trim()}」的快捷指令。`
                 : categoryFilter !== "all"
                   ? "该分类下暂无快捷指令。"
-                  : "把常用的提问、翻译、识图或固定步骤保存为快捷指令，在对话 /、随境与截屏中一键调用。"}
+                  : "把常用的提问、翻译、识图或固定步骤保存为快捷指令，在对话 / 与闪派中一键调用。"}
             </p>
             {!query.trim() && categoryFilter === "all" && onCreatePlaybook && (
               <Button variant="glass" size="small" onClick={onCreatePlaybook}>

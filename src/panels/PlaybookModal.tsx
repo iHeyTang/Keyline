@@ -11,6 +11,7 @@ import {
   applyPlaybookVariables,
   extractPlaybookVariables,
 } from "../../packages/agent/composer-commands.ts";
+import { isQuickActionVisibleInFlash } from "../shared/context-quick-actions";
 import {
   formatShortcutAcceptsLabel,
   normalizeExtensionListKey,
@@ -31,6 +32,7 @@ export interface PlaybookInitialDraft {
   defaultMode?: QuickActionRunMode;
   promptTemplate?: string;
   showInContext?: boolean;
+  showInLauncher?: boolean;
   acceptsInput?: QuickActionAcceptsInput;
   acceptExtensions?: string[];
 }
@@ -91,7 +93,7 @@ export function PlaybookEditorModal({
     );
     setShowCustomExtInput(Boolean(initExtText) && !matchesPreset);
     setPromptTemplate(initial?.promptTemplate ?? "");
-    setShowInContext(initial?.showInContext ?? true);
+    setShowInContext(initial ? isQuickActionVisibleInFlash(initial) : true);
     setShowMore(false);
     setConfirmDelete(false);
     setError("");
@@ -139,7 +141,7 @@ export function PlaybookEditorModal({
         ...(agentId ? { agentId } : {}),
         promptTemplate: promptTemplate.trim(),
         autoSend: true,
-        showInLauncher: true,
+        showInLauncher: showInContext,
         showInContext,
         acceptsInput,
         acceptExtensions: acceptsInput === "file" ? parsedExtensions : [],
@@ -335,7 +337,7 @@ export function PlaybookEditorModal({
                 <div className="pp-onboard-field">
                   <label className="pp-onboard-label" htmlFor="pb-file-exts">
                     限定文件类型
-                    <span className="pp-onboard-optional">选填 · 仅选中匹配后缀的文件时在随境出现</span>
+                    <span className="pp-onboard-optional">选填 · 仅选中匹配后缀的文件时在闪派中出现</span>
                   </label>
                   <div className="pp-shortcut-ext-presets" role="group" aria-label="常用文件类型预设">
                     {SHORTCUT_FILE_EXTENSION_PRESETS.map((preset) => {
@@ -414,12 +416,12 @@ export function PlaybookEditorModal({
 
               <div className="pp-auto-flat-switch">
                 <div className="pp-auto-flat-switch-copy">
-                  <span className="pp-auto-flat-switch-title">在随境与截屏中显示</span>
-                  <span className="pp-auto-flat-switch-sub">选中文本、截图、文件或文件夹时自动出现在快捷浮条中</span>
+                  <span className="pp-auto-flat-switch-title">在闪派中显示</span>
+                  <span className="pp-auto-flat-switch-sub">开启后在右键闪派、截屏闪派与浮窗闪派中自动展示</span>
                 </div>
                 <Switch
                   checked={showInContext}
-                  aria-label="在随境与截屏中显示"
+                  aria-label="在闪派中显示"
                   onChange={(e) => setShowInContext(e.target.checked)}
                 />
               </div>
