@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   useCallback, useEffect, useMemo, useRef, useState,
-  type CSSProperties,
+  type CSSProperties, type ReactNode,
 } from "react";
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
@@ -336,6 +336,7 @@ export function MatterXrayView({
   onSelectSwitcherTask,
   onCreateTask,
   onChangeProject,
+  headerLeading,
   onBack,
   onOpenFullPage,
   onRefresh,
@@ -389,6 +390,7 @@ export function MatterXrayView({
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
+  headerLeading?: ReactNode;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
@@ -513,6 +515,9 @@ export function MatterXrayView({
   useEffect(() => {
     if (prevMatterIdRef.current === matterId) return;
     prevMatterIdRef.current = matterId;
+    setInstructionDraft(emptyAgentDraft());
+    setPreviewArtifact(null);
+    setHandoffBusyKey(null);
     setExpandedSubtaskId(null);
     setEmbeddedSubtasksOpen(false);
     setTaskSwitcherOpen(false);
@@ -830,7 +835,7 @@ export function MatterXrayView({
     return (
       <div className="pp-view-shell">
         <DeskHeader
-          leading={onBack ? <Button variant="glass" onClick={onBack}>← 返回任务</Button> : undefined}
+          leading={headerLeading ?? (onBack ? <Button variant="glass" onClick={onBack}>← 返回任务</Button> : undefined)}
           title="任务详情"
           subtitle="正在读取任务进展…"
         />
@@ -2808,7 +2813,7 @@ export function MatterXrayView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        leading={onBack ? (
+        leading={headerLeading ?? (onBack ? (
           <div className="pp-xray-header-leading-group">
             <Tooltip content="返回任务列表 (Esc)" placement="down" delay="slow" renderAnchor={(props) => (
               <Button {...props} variant="glass" onClick={onBack}>
@@ -2843,7 +2848,7 @@ export function MatterXrayView({
               </div>
             )}
           </div>
-        ) : undefined}
+        ) : undefined)}
         title={matter.task.title}
         badge={(() => {
           const disp = resolveMatterDisposition(matter);
