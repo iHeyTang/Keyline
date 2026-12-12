@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 
@@ -230,14 +230,37 @@ export function AutomationNLComposer({
             ×
           </button>
         )}
-        <Button
-          variant="filled"
-          size="small"
-          disabled={!prompt.trim() || drafting || applying}
-          onClick={() => { void handleGenerate(); }}
-        >
-          {drafting ? "生成中…" : "生成"}
-        </Button>
+        <Tooltip content={drafting ? "生成中…" : "回车发送"} placement="up" renderAnchor={(props) => (
+          <Button
+            {...props}
+            variant="filled"
+            iconOnly
+            type="button"
+            className="pp-nl-auto-send-btn"
+            disabled={!prompt.trim() || drafting || applying}
+            aria-label={drafting ? "生成中" : "发送"}
+            aria-keyshortcuts="Enter"
+            onClick={() => { void handleGenerate(); }}
+          >
+            {drafting ? (
+              <span className="pp-nl-auto-spinner" aria-hidden="true" />
+            ) : (
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" />
+              </svg>
+            )}
+          </Button>
+        )} />
       </div>
 
       {showInspirationPills && (
