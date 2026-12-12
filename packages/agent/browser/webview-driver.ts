@@ -1,6 +1,9 @@
 import {
   buildClickScript,
+  buildDiagnosticsHookScript,
+  buildExtractPageContextScript,
   buildPageMetaScript,
+  buildReadDiagnosticsScript,
   buildScrollScript,
   buildSnapshotScript,
   buildTypeScript,
@@ -9,7 +12,9 @@ import {
   assertSafeHttpUrl,
   type BrowserClickResult,
   type BrowserClickTarget,
+  type BrowserDiagnosticsResult,
   type BrowserNavigateAction,
+  type BrowserPageContextResult,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
   type BrowserScreenshotResult,
@@ -166,6 +171,33 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
       base64: res.base64,
       mimeType: "image/png",
     };
+  }
+
+  async installDiagnosticsHook(tabId: string): Promise<void> {
+    await this.hostCall("browser_tab_eval", { tabId, script: buildDiagnosticsHookScript() }).catch(() => {});
+  }
+
+  async readDiagnostics(
+    tabId: string,
+    opts?: { includeWarnings?: boolean; limit?: number },
+  ): Promise<BrowserDiagnosticsResult> {
+    await this.installDiagnosticsHook(tabId);
+    return this.evalJson<BrowserDiagnosticsResult>(
+      tabId,
+      buildReadDiagnosticsScript(opts),
+      { url: "", title: "", hookInstalled: false, entries: [], errorCount: 0, warnCount: 0 },
+    );
+  }
+
+  async extractPageContext(
+    tabId: string,
+    opts?: { maxTextChars?: number },
+  ): Promise<BrowserPageContextResult> {
+    return this.evalJson<BrowserPageContextResult>(
+      tabId,
+      buildExtractPageContextScript(opts),
+      { url: "", title: "", selection: "", headings: [], mainText: "", errorCount: 0 },
+    );
   }
 
   async closeTab(tabId: string): Promise<void> {

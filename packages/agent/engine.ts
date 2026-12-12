@@ -2952,6 +2952,55 @@ export class AgentEngine {
           context: { actor: "human" },
         }).then(() => this.browser.getStatus());
       }
+      case "browser_extract_context": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        const maxTextChars = typeof args.maxTextChars === "number" && Number.isFinite(args.maxTextChars)
+          ? args.maxTextChars
+          : 3_200;
+        return this.browser.extractTabContext({
+          ...(tabId ? { tabId } : {}),
+          maxTextChars,
+          context: { actor: "human" },
+        });
+      }
+      case "browser_diagnostics": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.getDiagnostics({
+          ...(tabId ? { tabId } : {}),
+          includeWarnings: args.includeWarnings === true,
+          limit: typeof args.limit === "number" ? args.limit : 30,
+          context: { actor: "human" },
+        });
+      }
+      case "browser_watch_page": {
+        const rawUrl = validation(args.url, "网页地址", 2_048);
+        const pageTitle = typeof args.title === "string" && args.title.trim()
+          ? boundText(args.title.trim(), 60)
+          : boundText(rawUrl.replace(/^https?:\/\//i, ""), 60);
+        const cadence = args.cadence === "hourly" || args.cadence === "daily" || args.cadence === "weekdays" || args.cadence === "weekly"
+          ? args.cadence
+          : "daily";
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const timeZone = resolveValidTimeZone(typeof args.timeZone === "string" ? args.timeZone : undefined);
+        const startsAt = Date.now() + (cadence === "hourly" ? 60 * 60_000 : 24 * 60 * 60_000);
+        const saved = this.store.createSchedule({
+          requestId: typeof args.requestId === "string" && args.requestId.trim() ? args.requestId.trim() : randomUUID(),
+          ...(orgId ? { orgId } : {}),
+          ...(typeof args.projectId === "string" && args.projectId.trim() ? { projectId: args.projectId.trim() } : {}),
+          ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { targetAgentId: args.agentId.trim() } : {}),
+          title: `网页监控：${pageTitle}`,
+          text: `请检查网页 ${rawUrl} 的最新内容变化，提炼核心更新点；若与上次相比没有实质变化，请简短说明无变化。`,
+          startsAt,
+          timeZone,
+          cadence,
+          onlyNotifyOnChange: true,
+        });
+        this.publish(this.snapshot());
+        return saved;
+      }
       case "browser_tabs_close_scope": {
         const scopeKey = validation(args.scopeKey, "任务分组标识", 180);
         return this.browser.closeScopeTabs(scopeKey);
