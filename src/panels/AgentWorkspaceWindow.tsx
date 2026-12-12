@@ -93,6 +93,18 @@ import {
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
+import { ShortcutCheatsheetModal } from "./ShortcutCheatsheetModal";
+import { QuickStartGuideCard, QuickStartGuideModal } from "./QuickStartGuideCard";
+import {
+  computeQuickStartProgress,
+  loadQuickStartState,
+  markQuickStartStepDone,
+  reopenQuickStartGuide,
+  saveQuickStartState,
+  toggleQuickStartStep,
+  type QuickStartGuideState,
+  type QuickStartStepId,
+} from "../shared/quick-start-guide";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import { MicroToolRunnerModal } from "./MicroToolModals";
 import {
@@ -505,6 +517,38 @@ export function AgentWorkspaceWindow({
   const [taskModalIntent, setTaskModalIntent] = useState<"task" | "micro_tool">("task");
   const [taskModalSourceContext, setTaskModalSourceContext] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const [quickStartModalOpen, setQuickStartModalOpen] = useState(false);
+  const [quickStartState, setQuickStartState] = useState<QuickStartGuideState>(() =>
+    loadQuickStartState(typeof window !== "undefined" ? window.localStorage : null),
+  );
+  const quickStartProgress = useMemo(() => computeQuickStartProgress(quickStartState), [quickStartState]);
+
+  const updateQuickStartState = useCallback((updater: (prev: QuickStartGuideState) => QuickStartGuideState) => {
+    setQuickStartState((prev) => {
+      const next = updater(prev);
+      saveQuickStartState(typeof window !== "undefined" ? window.localStorage : null, next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const sub = listen<string>("quickstart-signal", ({ payload }) => {
+      if (!active) return;
+      if (payload === "launcher") {
+        updateQuickStartState((prev) => markQuickStartStepDone(prev, "flash_launcher"));
+      } else if (payload === "screenshot") {
+        updateQuickStartState((prev) => markQuickStartStepDone(prev, "screenshot_ask"));
+      } else if (payload === "context") {
+        updateQuickStartState((prev) => markQuickStartStepDone(prev, "context_menu"));
+      }
+    });
+    return () => {
+      active = false;
+      void sub.then((fn) => fn()).catch(() => {});
+    };
+  }, [updateQuickStartState]);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
   const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
@@ -3629,6 +3673,8 @@ export function AgentWorkspaceWindow({
     return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${settledAt}:${channelDocs.length}`;
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
   const browserOccluded = commandPaletteOpen
+    || cheatsheetOpen
+    || quickStartModalOpen
     || orgSwitcherOpen
     || Boolean(modal)
     || runtimeInstallModalOpen
@@ -3973,6 +4019,9 @@ export function AgentWorkspaceWindow({
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
+      } else if (key === "/" || event.code === "Slash") {
+        event.preventDefault();
+        setCheatsheetOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -4262,9 +4311,40 @@ export function AgentWorkspaceWindow({
           )}
         </nav>
 
-        {/* Bottom App Controls: Background Runtime Updates + System Settings */}
+        {/* Bottom App Controls: Quick-Start Progress + Background Runtime Updates + Cheatsheet & Settings */}
         <div className="pp-sidebar-foot">
+          {!showFirstAgentOnboarding && activeAgents.length > 0 && !quickStartState.dismissed && !quickStartProgress.allDone && matters.length > 0 && (
+            <button
+              type="button"
+              className="qs-sidebar-pill"
+              title="查看 3 分钟快速上手进度"
+              onClick={() => setQuickStartModalOpen(true)}
+            >
+              <span className="qs-sidebar-pill-lead">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m8 2 1.6 3.7 3.9 1.4-3.9 1.4L8 12.2 6.4 8.5 2.5 7.1l3.9-1.4L8 2Z" />
+                </svg>
+                <span>上手指南</span>
+              </span>
+              <span className="qs-sidebar-pill-badge">
+                {quickStartProgress.done}/{quickStartProgress.total}
+              </span>
+            </button>
+          )}
           <RuntimeBackgroundUpdateCard />
+          <button
+            type="button"
+            className="pp-nav-item"
+            title={`快捷键与玩法速查 (${macShortcut}/)`}
+            onClick={() => setCheatsheetOpen(true)}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="1.8" y="3.5" width="12.4" height="9" rx="2" />
+              <path d="M4.5 6.8h1M7.5 6.8h1M10.5 6.8h1M5.2 9.6h5.6" />
+            </svg>
+            <span className="pp-nav-label">快捷键</span>
+            <span className="pp-foot-shortcut">{macShortcut}/</span>
+          </button>
           <button
             type="button"
             className="pp-nav-item"
@@ -4353,6 +4433,25 @@ export function AgentWorkspaceWindow({
             onOpenLink={openExternalLink}
             onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
             onProjectsChanged={() => { void loadBundle(); }}
+            emptyGuide={!quickStartState.dismissed ? (
+              <QuickStartGuideCard
+                state={quickStartState}
+                variant="inline"
+                onToggleStep={(stepId: QuickStartStepId) => updateQuickStartState((prev) => toggleQuickStartStep(prev, stepId))}
+                onMarkStepDone={(stepId: QuickStartStepId) => updateQuickStartState((prev) => markQuickStartStepDone(prev, stepId))}
+                onDismiss={() => updateQuickStartState((prev) => ({ ...prev, dismissed: true }))}
+                onOpenCheatsheet={() => setCheatsheetOpen(true)}
+                onOpenComposer={() => {
+                  setSection("chat");
+                  setPartnerConfigMode(null);
+                  requestAnimationFrame(() => composerRef.current?.focus());
+                }}
+                onOpenContextSettings={() => {
+                  setSettingsPage("context");
+                  setSection("settings");
+                }}
+              />
+            ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
             revealListSeq={tasksRailRevealSeq}
             renderMatterDetail={(matterId, { sidebarToggle }) => {
@@ -6697,6 +6796,11 @@ export function AgentWorkspaceWindow({
         tools={bundle?.tools ?? []}
         petOpen={desktopPetVisible}
         onOpenBrowser={() => openEmbeddedBrowser()}
+        onOpenCheatsheet={() => setCheatsheetOpen(true)}
+        onOpenQuickStart={() => {
+          updateQuickStartState((prev) => reopenQuickStartGuide(prev));
+          setQuickStartModalOpen(true);
+        }}
         onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
         onOpenOrgSwitcher={() => setOrgSwitcherOpen(true)}
         onSelectAgent={(agentId) => {
@@ -6836,6 +6940,38 @@ export function AgentWorkspaceWindow({
           setSection("chat");
           setPartnerConfigMode(null);
           void ensureDirectChannel(saved);
+        }}
+      />
+
+      <ShortcutCheatsheetModal
+        open={cheatsheetOpen}
+        onClose={() => setCheatsheetOpen(false)}
+        onOpenShortcutSettings={() => {
+          setSettingsPage("shortcuts");
+          setSection("settings");
+        }}
+        onOpenQuickStart={() => {
+          updateQuickStartState((prev) => reopenQuickStartGuide(prev));
+          setQuickStartModalOpen(true);
+        }}
+      />
+
+      <QuickStartGuideModal
+        open={quickStartModalOpen}
+        state={quickStartState}
+        onClose={() => setQuickStartModalOpen(false)}
+        onToggleStep={(stepId) => updateQuickStartState((prev) => toggleQuickStartStep(prev, stepId))}
+        onMarkStepDone={(stepId) => updateQuickStartState((prev) => markQuickStartStepDone(prev, stepId))}
+        onDismiss={() => updateQuickStartState((prev) => ({ ...prev, dismissed: true }))}
+        onOpenCheatsheet={() => setCheatsheetOpen(true)}
+        onOpenComposer={() => {
+          setSection("chat");
+          setPartnerConfigMode(null);
+          requestAnimationFrame(() => composerRef.current?.focus());
+        }}
+        onOpenContextSettings={() => {
+          setSettingsPage("context");
+          setSection("settings");
         }}
       />
 

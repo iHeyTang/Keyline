@@ -1304,6 +1304,7 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
     {
         return;
     }
+    let _ = app.emit("quickstart-signal", "screenshot");
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         struct ResetGuard;
@@ -1920,6 +1921,7 @@ fn show_context_window(
         return Err(error);
     }
     window.emit("context-opened", ())?;
+    let _ = app.emit("quickstart-signal", "context");
     #[cfg(target_os = "macos")]
     if let Ok(Some(bounds)) = platform::context_menu_bounds(&window) {
         context::set_passive_menu(&window, Some((id, bounds)));
@@ -2827,6 +2829,16 @@ fn resize_launcher(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn trigger_launcher_open(app: AppHandle) {
+    request_show(&app);
+}
+
+#[tauri::command]
+fn trigger_screenshot_capture(app: AppHandle) {
+    request_global_screenshot(&app);
+}
+
 fn show_launcher(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("launcher") else {
         return Ok(());
@@ -2834,6 +2846,8 @@ fn show_launcher(app: &AppHandle) -> tauri::Result<()> {
     if !panel_needs_open(&window)? {
         return Ok(());
     }
+
+    let _ = app.emit("quickstart-signal", "launcher");
 
     *app.state::<PreviousFocus>().0.lock().unwrap() = platform::capture_focus();
     let suspended = window.state::<LauncherSuspended>();
@@ -2938,6 +2952,8 @@ pub fn run() {
             screenshot_overlay_copy_region,
             screenshot_overlay_crop,
             screenshot_overlay_dismiss,
+            trigger_launcher_open,
+            trigger_screenshot_capture,
             dismiss_launcher,
             resize_launcher,
             launch_app,
