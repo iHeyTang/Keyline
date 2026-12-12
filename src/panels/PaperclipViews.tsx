@@ -463,7 +463,7 @@ export function TasksView({
   const [myTurnOpen, setMyTurnOpen] = useState(true);
   const [inProgressOpen, setInProgressOpen] = useState(true);
   const [waitingOpen, setWaitingOpen] = useState(true);
-  const [closedOpen, setClosedOpen] = useState(false);
+  const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
 
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
@@ -750,11 +750,16 @@ export function TasksView({
     }
   }, [effectiveMatterId, selectedMatterId, onSelectMatter]);
 
+  const prevEffectiveMatterIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!effectiveMatterId) return;
+    if (!effectiveMatterId || effectiveMatterId === prevEffectiveMatterIdRef.current) {
+      prevEffectiveMatterIdRef.current = effectiveMatterId;
+      return;
+    }
+    prevEffectiveMatterIdRef.current = effectiveMatterId;
     const m = mattersById.get(effectiveMatterId);
     if (m && resolveMatterDisposition(m) === "closed") {
-      setClosedOpen(true);
+      setClosedOpenOverride(true);
     }
   }, [effectiveMatterId, mattersById]);
 
@@ -930,7 +935,7 @@ export function TasksView({
     />
   );
 
-  const closedGroupExpanded = openTasksCount === 0 || closedOpen;
+  const closedGroupExpanded = closedOpenOverride ?? (openTasksCount === 0);
   const selectedProjectLabel = effectiveProjectFilter === "all"
     ? "全部项目"
     : effectiveProjectFilter === "unassigned"
@@ -1299,7 +1304,7 @@ export function TasksView({
                     type="button"
                     className="pp-task-rail-group-btn"
                     aria-expanded={closedGroupExpanded}
-                    onClick={() => setClosedOpen((v) => !v)}
+                    onClick={() => setClosedOpenOverride(!closedGroupExpanded)}
                   >
                     <svg className="pp-task-rail-chevron" data-expanded={closedGroupExpanded || undefined} width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M4.3 2.5 7.8 6 4.3 9.5" />
