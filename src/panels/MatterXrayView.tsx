@@ -2212,33 +2212,6 @@ export function MatterXrayView({
                 </section>
               );
             }
-            if (disp === "closed") {
-              return (
-                <section className="pp-handoff-card pp-handoff-card-closed" aria-label="已完成状态">
-                  <div className="pp-handoff-card-head">
-                    <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state="ready" aria-hidden="true" />
-                      <span>已完成</span>
-                    </span>
-                    {onSetDisposition && (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("reopen", () => onSetDisposition(matter.task.id, "needs_action"));
-                        }}
-                      >
-                        重新打开
-                      </button>
-                    )}
-                  </div>
-                  <div className="pp-handoff-reason">
-                    如需继续迭代，可以直接在下方输入框补充要求，系统会自动重新激活本任务。
-                  </div>
-                </section>
-              );
-            }
             return null;
           })()}
           </div>
@@ -2943,11 +2916,6 @@ export function MatterXrayView({
               {(disp === "needs_action" || disp === "waiting") && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "closed"); }}>
                   标记完成
-                </Button>
-              )}
-              {disp === "closed" && onSetDisposition && (
-                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
-                  重新打开
                 </Button>
               )}
               {matterDocs.length > 0 && (
