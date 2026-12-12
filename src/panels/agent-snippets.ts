@@ -40,9 +40,35 @@ export interface ScheduleSnippetCard {
   type: "schedule";
   title: string;
   text: string;
+  reason?: string;
   cadence?: "once" | "hourly" | "daily" | "weekdays" | "weekly";
   time?: string;
   weekday?: number;
+  agentId?: string;
+  actionLabel?: string;
+}
+
+export interface PlaybookSnippetCard {
+  type: "playbook";
+  title: string;
+  prompt: string;
+  reason?: string;
+  description?: string;
+  slashSlug?: string;
+  defaultMode?: "chat" | "task";
+  taskId?: string;
+  agentId?: string;
+  actionLabel?: string;
+}
+
+export interface MicroToolSnippetCard {
+  type: "micro_tool";
+  title: string;
+  brief: string;
+  reason?: string;
+  description?: string;
+  sourceContext?: string;
+  taskId?: string;
   agentId?: string;
   actionLabel?: string;
 }
@@ -66,6 +92,8 @@ export type AgentSnippetCardData =
   | PartnerSnippetCard
   | TaskSnippetCard
   | ScheduleSnippetCard
+  | PlaybookSnippetCard
+  | MicroToolSnippetCard
   | ConnectorQrSnippetCard
   | ActionSnippetCard;
 
@@ -141,6 +169,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     const title = cleanString(rec.title ?? rec.name, 160);
     const text = cleanString(rec.text ?? rec.prompt ?? rec.instruction ?? rec.description, 1200);
     if (!title && !text) return null;
+    const reason = cleanString(rec.reason ?? rec.summary, 240);
     const rawCadence = cleanString(rec.cadence ?? rec.repeat, 24)?.toLowerCase();
     const cadence = rawCadence === "once" || rawCadence === "hourly" || rawCadence === "daily" || rawCadence === "weekdays" || rawCadence === "weekly"
       ? rawCadence
@@ -157,9 +186,59 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
       type: "schedule",
       title: title || text!.slice(0, 36),
       text: text || title!,
+      ...(reason ? { reason } : {}),
       cadence,
       ...(time ? { time } : {}),
       ...(weekday !== undefined ? { weekday } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(actionLabel ? { actionLabel } : {}),
+    };
+  }
+
+  if (rawType === "playbook" || rawType === "workflow" || rawType === "quick_action" || rawType === "routine") {
+    const title = cleanString(rec.title ?? rec.name, 120);
+    const prompt = cleanString(rec.prompt ?? rec.promptTemplate ?? rec.template ?? rec.text ?? rec.instruction, 2_400);
+    if (!title && !prompt) return null;
+    const reason = cleanString(rec.reason ?? rec.summary, 260);
+    const description = cleanString(rec.description, 260);
+    const rawSlug = cleanString(rec.slashSlug ?? rec.slug ?? rec.command, 64)?.replace(/^\/+/, "");
+    const rawMode = cleanString(rec.defaultMode ?? rec.mode, 16)?.toLowerCase();
+    const defaultMode: "chat" | "task" | undefined = rawMode === "task" ? "task" : rawMode === "chat" ? "chat" : undefined;
+    const taskId = cleanString(rec.taskId ?? rec.matterId, 120);
+    const agentId = cleanString(rec.agentId ?? rec.targetAgentId, 120);
+    const actionLabel = cleanString(rec.actionLabel ?? rec.cta, 40);
+    return {
+      type: "playbook",
+      title: title || prompt!.slice(0, 28),
+      prompt: prompt || title!,
+      ...(reason ? { reason } : {}),
+      ...(description ? { description } : {}),
+      ...(rawSlug ? { slashSlug: rawSlug } : {}),
+      ...(defaultMode ? { defaultMode } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(actionLabel ? { actionLabel } : {}),
+    };
+  }
+
+  if (rawType === "micro_tool" || rawType === "microtool" || rawType === "tool_suggestion" || rawType === "vibe_tool" || rawType === "create_tool") {
+    const title = cleanString(rec.title ?? rec.name, 120);
+    const brief = cleanString(rec.brief ?? rec.spec ?? rec.prompt ?? rec.description ?? rec.summary, 1_200);
+    if (!title && !brief) return null;
+    const reason = cleanString(rec.reason ?? rec.summary, 260);
+    const description = cleanString(rec.description, 260);
+    const sourceContext = cleanString(rec.sourceContext ?? rec.context, 3_600);
+    const taskId = cleanString(rec.taskId ?? rec.matterId, 120);
+    const agentId = cleanString(rec.agentId ?? rec.authorAgentId ?? rec.targetAgentId, 120);
+    const actionLabel = cleanString(rec.actionLabel ?? rec.cta, 40);
+    return {
+      type: "micro_tool",
+      title: title || brief!.slice(0, 28),
+      brief: brief || title!,
+      ...(reason ? { reason } : {}),
+      ...(description ? { description } : {}),
+      ...(sourceContext ? { sourceContext } : {}),
+      ...(taskId ? { taskId } : {}),
       ...(agentId ? { agentId } : {}),
       ...(actionLabel ? { actionLabel } : {}),
     };

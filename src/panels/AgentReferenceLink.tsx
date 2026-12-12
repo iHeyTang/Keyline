@@ -17,6 +17,8 @@ const hints: Record<ReferenceKind, string> = {
   agent: "跳转到伙伴对话",
   inbox: "打开任务 · 待我处理",
   tool: "在工具工作台打开",
+  tool_new: "做成常驻小工具",
+  playbook_new: "存为常用流程",
   schedule_new: "创建定时任务",
 };
 

@@ -3,6 +3,8 @@ const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
 const toolsLink = /^keyline:\/\/tools\/?$/u;
 const toolLink = /^keyline:\/\/tool\/([^/?#\s]+)$/u;
+const toolNewLink = /^keyline:\/\/tool\/new(?:\?([^#\s]*))?$/u;
+const playbookNewLink = /^keyline:\/\/playbook\/new(?:\?([^#\s]*))?$/u;
 const agentLink = /^keyline:\/\/(?:agent|partner)\/([^/?#\s]+)(?:\/(chat|config))?(?:\?([^#\s]*))?(?:#(config))?$/u;
 const scheduleNewLink = /^keyline:\/\/schedule\/new(?:\?([^#\s]*))?$/u;
 
@@ -12,6 +14,24 @@ export type AgentInternalLink =
   | { kind: "task"; id: string }
   | { kind: "inbox" }
   | { kind: "tool"; id?: string }
+  | {
+      kind: "tool_new";
+      title?: string;
+      brief?: string;
+      sourceContext?: string;
+      taskId?: string;
+      agentId?: string;
+    }
+  | {
+      kind: "playbook_new";
+      title?: string;
+      prompt?: string;
+      slashSlug?: string;
+      description?: string;
+      defaultMode?: "chat" | "task";
+      taskId?: string;
+      agentId?: string;
+    }
   | { kind: "agent"; id: string; view: "chat" | "config"; prefill?: string }
   | {
       kind: "schedule_new";
@@ -34,6 +54,47 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
 
   if (toolsLink.test(trimmed)) {
     return { kind: "tool" };
+  }
+
+  const toolNewMatch = toolNewLink.exec(trimmed);
+  if (toolNewMatch && toolNewMatch[0] === trimmed) {
+    const params = new URLSearchParams(toolNewMatch[1] ?? "");
+    const title = params.get("title")?.trim().slice(0, 120) || undefined;
+    const brief = params.get("brief")?.trim().slice(0, 1_200) || undefined;
+    const sourceContext = params.get("sourceContext")?.trim().slice(0, 4_000) || undefined;
+    const taskId = params.get("taskId")?.trim().slice(0, 120) || undefined;
+    const agentId = params.get("agentId")?.trim().slice(0, 120) || undefined;
+    return {
+      kind: "tool_new",
+      ...(title ? { title } : {}),
+      ...(brief ? { brief } : {}),
+      ...(sourceContext ? { sourceContext } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
+  }
+
+  const playbookNewMatch = playbookNewLink.exec(trimmed);
+  if (playbookNewMatch && playbookNewMatch[0] === trimmed) {
+    const params = new URLSearchParams(playbookNewMatch[1] ?? "");
+    const title = params.get("title")?.trim().slice(0, 120) || undefined;
+    const prompt = (params.get("prompt") ?? params.get("promptTemplate"))?.trim().slice(0, 2_400) || undefined;
+    const slashSlug = params.get("slashSlug")?.trim().replace(/^\/+/, "").slice(0, 64) || undefined;
+    const description = params.get("description")?.trim().slice(0, 240) || undefined;
+    const rawMode = params.get("mode")?.trim().toLowerCase();
+    const defaultMode: "chat" | "task" | undefined = rawMode === "task" ? "task" : rawMode === "chat" ? "chat" : undefined;
+    const taskId = params.get("taskId")?.trim().slice(0, 120) || undefined;
+    const agentId = params.get("agentId")?.trim().slice(0, 120) || undefined;
+    return {
+      kind: "playbook_new",
+      ...(title ? { title } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(slashSlug ? { slashSlug } : {}),
+      ...(description ? { description } : {}),
+      ...(defaultMode ? { defaultMode } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
   }
 
   const toolMatch = toolLink.exec(trimmed);

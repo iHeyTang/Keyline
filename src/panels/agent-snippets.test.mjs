@@ -156,3 +156,70 @@ test("resolveAgentRef matches partners by id, slug, @slug, or exact Chinese name
   assert.equal(resolveAgentRef(agents, { name: "幕僚长" })?.id, "agent:chief");
   assert.equal(resolveAgentRef(agents, "不存在的伙伴"), undefined);
 });
+
+test("agentInternalLink and parseAgentSnippetBlock support proactive playbook and micro_tool suggestion cards", () => {
+  assert.deepEqual(
+    agentInternalLink("keyline://playbook/new?title=%E5%91%A8%E6%8A%A5%E6%8F%90%E7%82%BC&slashSlug=weekly&mode=task&prompt=%E6%B1%87%E6%80%BB%7B%7B%E6%9D%90%E6%96%99%7D%7D"),
+    {
+      kind: "playbook_new",
+      title: "周报提炼",
+      slashSlug: "weekly",
+      defaultMode: "task",
+      prompt: "汇总{{材料}}",
+    },
+  );
+  assert.deepEqual(
+    agentInternalLink("keyline://tool/new?title=DNS+%E4%BD%93%E6%A3%80&brief=%E6%A3%80%E6%9F%A5%E5%9F%9F%E5%90%8D%E8%A7%A3%E6%9E%90&agentId=agent%3Acoder"),
+    {
+      kind: "tool_new",
+      title: "DNS 体检",
+      brief: "检查域名解析",
+      agentId: "agent:coder",
+    },
+  );
+
+  const cards = parseAgentSnippetBlock(JSON.stringify([
+    {
+      type: "playbook",
+      title: "周报三点提炼",
+      slashSlug: "/weekly",
+      reason: "每周都要按同样格式整理周报，固化后直接敲 /weekly 就能生成",
+      prompt: "请将以下周报素材提炼为 3 条核心结论与风险提醒：{{素材}}",
+      defaultMode: "chat",
+    },
+    {
+      type: "micro_tool",
+      title: "域名连通性体检",
+      reason: "做成独立小工具后，填个域名点一下就能直接出排查结论",
+      brief: "输入域名，检查本地 DNS 与 HTTPS 握手状态并输出排查建议",
+      agentId: "agent:coder",
+    },
+    {
+      type: "schedule",
+      title: "每日接口巡检",
+      reason: "每天早上自动检查一次核心接口，有异常再提醒",
+      cadence: "daily",
+      time: "09:00",
+      text: "检查核心接口健康状态",
+    },
+  ]));
+
+  assert.equal(cards?.length, 3);
+  assert.deepEqual(cards?.[0], {
+    type: "playbook",
+    title: "周报三点提炼",
+    slashSlug: "weekly",
+    reason: "每周都要按同样格式整理周报，固化后直接敲 /weekly 就能生成",
+    prompt: "请将以下周报素材提炼为 3 条核心结论与风险提醒：{{素材}}",
+    defaultMode: "chat",
+  });
+  assert.deepEqual(cards?.[1], {
+    type: "micro_tool",
+    title: "域名连通性体检",
+    reason: "做成独立小工具后，填个域名点一下就能直接出排查结论",
+    brief: "输入域名，检查本地 DNS 与 HTTPS 握手状态并输出排查建议",
+    agentId: "agent:coder",
+  });
+  assert.equal(cards?.[2]?.type, "schedule");
+  assert.equal(cards?.[2]?.reason, "每天早上自动检查一次核心接口，有异常再提醒");
+});

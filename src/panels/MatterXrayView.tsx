@@ -349,8 +349,6 @@ export function MatterXrayView({
   onDeleteTask,
   onLoadLogs,
   onOpenLink,
-  onSaveAsPlaybook,
-  onDistillMicroTool,
   onMarkViewed,
   onSetDisposition,
   onRequestWait,
@@ -415,8 +413,6 @@ export function MatterXrayView({
   onDeleteTask?: (matter: MatterSummary) => void;
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
-  onSaveAsPlaybook?: (title: string, prompt: string, agentId?: string) => void;
-  onDistillMicroTool?: (taskId: string) => void;
   onMarkViewed?: (rootTaskId: string) => void;
   onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition) => Promise<void> | void;
   onRequestWait?: (matter: MatterSummary) => void;
@@ -2903,11 +2899,6 @@ export function MatterXrayView({
           const disp = resolveMatterDisposition(matter);
           return (
             <>
-              {disp === "needs_action" && onRequestWait && (
-                <Button variant="glass" onClick={() => onRequestWait(matter)}>
-                  搁置
-                </Button>
-              )}
               {disp === "waiting" && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
                   恢复
@@ -2929,31 +2920,6 @@ export function MatterXrayView({
                   文档 ({matterDocs.length})
                 </Button>
               )}
-              {onSaveAsPlaybook && (
-                <Button
-                  variant="glass"
-                  onClick={() => onSaveAsPlaybook(matter.task.title, matter.task.text, matter.ownerAgentId)}
-                >
-                  存为流程
-                </Button>
-              )}
-              {onDistillMicroTool && (matter.matterPhase === "completed" || matter.disposition === "closed" || matter.disposition === "needs_action") && (
-                <Button
-                  variant="glass"
-                  onClick={() => onDistillMicroTool(matter.task.id)}
-                >
-                  固化为小工具
-                </Button>
-              )}
-              <Button
-                variant="glass"
-                onClick={() => {
-                  setWorkspaceRefreshSeq((n) => n + 1);
-                  onRefresh(matter.task.id);
-                }}
-              >
-                刷新
-              </Button>
             </>
           );
         })()}
