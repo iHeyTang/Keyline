@@ -18671,3 +18671,80 @@ button.pp-list-row[aria-selected="true"],
   line-height: 1.55;
   color: var(--keyline-text-secondary);
 }
+
+/* Simplified Schedule & Folder Watcher Modals */
+.pp-sched-timing-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-sched-cadence-select {
+  flex: 1 1 0;
+  min-width: 112px;
+}
+
+.pp-sched-date-input {
+  flex: 1 1 0;
+  min-width: 132px;
+}
+
+.pp-sched-time-input {
+  flex: 0 0 116px;
+  width: 116px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-sched-next-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-auto-linked-chip {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-regular, 400);
+}
+
+.pp-auto-advanced-badge {
+  margin-left: 2px;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-auto-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pp-auto-flat-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+.pp-auto-flat-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pp-auto-flat-switch-title {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-text-primary);
+}
+
+.pp-auto-flat-switch-sub {
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}

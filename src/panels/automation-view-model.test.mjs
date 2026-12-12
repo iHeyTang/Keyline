@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildAutomationStarterScenarios,
+  countScheduleAdvancedOptions,
+  countWatcherAdvancedOptions,
+  deriveScheduleTitle,
+  deriveWatcherTitle,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
+  isPresetWatcherExtensions,
   sortUnifiedAutomationRules,
   summarizePlaybookCopy,
 } from "./automation-view-model.ts";
@@ -63,5 +68,42 @@ test("summarizePlaybookCopy prefers human description and strips template variab
       promptTemplate: "请把以下内容翻译成自然中文：{{input}}",
     }),
     "请把以下内容翻译成自然中文：",
+  );
+});
+
+test("deriveScheduleTitle and deriveWatcherTitle fill sensible defaults when optional titles are blank", () => {
+  assert.equal(deriveScheduleTitle("工作日晨报", "汇总昨日进展"), "工作日晨报");
+  assert.equal(deriveScheduleTitle("", "汇总昨日重要消息和代码进展。补充细节"), "汇总昨日重要消息和代码进展");
+  assert.equal(deriveScheduleTitle("", "", "发票提取器"), "定时运行 发票提取器");
+  assert.equal(deriveWatcherTitle("发票归档", "~/Downloads"), "发票归档");
+  assert.equal(deriveWatcherTitle("", "~/Downloads"), "监听 下载文件夹");
+  assert.equal(deriveWatcherTitle("", "/Users/alice/Documents/Contracts"), "监听 Contracts");
+  assert.equal(deriveWatcherTitle("", ""), "");
+});
+
+test("preset extension matching and advanced option counts stay accurate", () => {
+  assert.equal(isPresetWatcherExtensions(""), true);
+  assert.equal(isPresetWatcherExtensions(".pdf, .docx, .md, .txt"), true);
+  assert.equal(isPresetWatcherExtensions("pdf docx md txt"), true);
+  assert.equal(isPresetWatcherExtensions(".json, .yaml"), false);
+
+  assert.equal(countScheduleAdvancedOptions({}), 0);
+  assert.equal(
+    countScheduleAdvancedOptions({
+      notifyConnectorBindingId: "b1",
+      onlyNotifyOnChange: true,
+      playbookId: "pb1",
+    }),
+    3,
+  );
+
+  assert.equal(countWatcherAdvancedOptions({ extensionsText: ".pdf, .docx, .md, .txt" }), 0);
+  assert.equal(
+    countWatcherAdvancedOptions({
+      extensionsText: ".json",
+      globPattern: "invoice-*.json",
+      recursive: true,
+    }),
+    3,
   );
 });
