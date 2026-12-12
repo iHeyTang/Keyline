@@ -759,6 +759,21 @@ fn collect_clipboard_items(
     (total_count, items)
 }
 
+fn normalize_clipboard_query(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    for prefix in ["clipboard", "clip", "剪贴板", "粘贴板", "粘贴", "copy"] {
+        if trimmed == prefix {
+            return String::new();
+        }
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            if rest.starts_with(char::is_whitespace) || rest.starts_with(':') || rest.starts_with('/') {
+                return rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '/').to_string();
+            }
+        }
+    }
+    trimmed
+}
+
 #[tauri::command]
 pub async fn quick_list_clipboard(
     window: WebviewWindow,
@@ -766,10 +781,42 @@ pub async fn quick_list_clipboard(
     limit: Option<usize>,
 ) -> Result<Vec<QuickClipboardItem>, String> {
     ensure_host_window(&window)?;
-    let q = query.unwrap_or_default().trim().to_lowercase();
+    let q = normalize_clipboard_query(&query.unwrap_or_default());
     let cap = limit.unwrap_or(18).clamp(1, 100);
     store_job(window.app_handle().clone(), move |app| {
-        let (_, items) = collect_clipboard_items(app, &q, None, cap);
+        let (_, mut items) = collect_clipboard_items(app, &q, None, cap);
+        // Always surface current live system clipboard text at the top if not already present
+        // (covers text copied before Keyline launched or while history capture is paused).
+        let live = crate::system_clipboard::read_preview();
+        if live.kind == "text" {
+            if let Some(live_text) = live.text.filter(|t| !t.trim().is_empty()) {
+                let matches_query = q.is_empty() || live_text.to_lowercase().contains(&q);
+                let already_top = items
+                    .first()
+                    .and_then(|item| item.text.as_deref())
+                    .is_some_and(|existing| existing == live_text);
+                if matches_query && !already_top {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let bytes = live_text.len() as u64;
+                    items.insert(
+                        0,
+                        QuickClipboardItem {
+                            id: "__live_clipboard__".into(),
+                            kind: "text".into(),
+                            text: Some(live_text),
+                            width: None,
+                            height: None,
+                            bytes: Some(bytes),
+                            created_at: now_ms,
+                        },
+                    );
+                    items.truncate(cap);
+                }
+            }
+        }
         Ok(items)
     })
     .await
@@ -949,5 +996,16 @@ mod tests {
 
         let entries = records.list().unwrap();
         assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn normalizes_clip_trigger_prefixes() {
+        assert_eq!(normalize_clipboard_query("clip"), "");
+        assert_eq!(normalize_clipboard_query("CLIPBOARD"), "");
+        assert_eq!(normalize_clipboard_query("剪贴板"), "");
+        assert_eq!(normalize_clipboard_query("clip error 429"), "error 429");
+        assert_eq!(normalize_clipboard_query("clip:hello"), "hello");
+        assert_eq!(normalize_clipboard_query("剪贴板 会议纪要"), "会议纪要");
+        assert_eq!(normalize_clipboard_query("regular query"), "regular query");
     }
 }
