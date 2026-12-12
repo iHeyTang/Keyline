@@ -208,6 +208,8 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
       bindingId?: string;
       endpointId?: string;
       delaySeconds?: number;
+      syncMatterHandoffs?: boolean;
+      handoffDelaySeconds?: number;
     },
     savedMessage = "已保存",
   ) {
@@ -574,6 +576,27 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
                 <Button variant="capsule" size="small" type="submit" disabled={remoteBusy}>保存</Button>
               )}
             </form>
+          </SettingsRow>
+        )}
+
+        {remoteSettings && remoteSettings.mode !== "disabled" && (
+          <SettingsRow
+            label="离桌同步待处理任务"
+            tooltip="任务本轮交付后若你在电脑端未及时查看，将把简明进展与快捷选项同步到指定手机渠道；在飞书/微信私聊中也支持 /盘面、/简报、/停、/派 等远程指令。"
+          >
+            <div className="settings-inline-controls">
+              <SettingsSwitch
+                checked={remoteSettings.syncMatterHandoffs !== false}
+                disabled={remoteBusy}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  void saveRemoteApprovalSettings(
+                    { syncMatterHandoffs: checked },
+                    checked ? "已开启离桌任务同步" : "已关闭离桌任务同步",
+                  );
+                }}
+              />
+            </div>
           </SettingsRow>
         )}
 

@@ -508,6 +508,9 @@ export class AgentEngine {
       onApprovalResolved: (approval, meta) => {
         void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
       },
+      onMatterDelivered: (matter) => {
+        void this.connectors.notifyMatterHandoffReady(matter);
+      },
     });
     this.connectors = new ConnectorManager({
       store: store.connectors,
@@ -606,6 +609,54 @@ export class AgentEngine {
       },
       getRemoteApprovalSettings: () => this.readRemoteApprovalSettings(),
       getApproval: (approvalId) => this.store.workspace.getApproval(approvalId),
+      getMatterSummary: (rootTaskId) => {
+        try {
+          return this.store.getMatterXray(rootTaskId).matter;
+        } catch {
+          return null;
+        }
+      },
+      listMattersForRemote: () => this.store.listMatters(undefined, 60),
+      onTriggerMatterNextAction: (rootTaskId, actionId) => this.handle("matter_trigger_next_action", { taskId: rootTaskId, actionId }),
+      onSetMatterDisposition: (rootTaskId, disposition, note) => this.handle("matter_set_disposition", {
+        taskId: rootTaskId,
+        disposition,
+        ...(disposition === "waiting" && note ? { waitingMeta: { reason: note } } : {}),
+      }),
+      onInstructMatter: (rootTaskId, instruction) => this.handleMatterInstruct(rootTaskId, instruction, [], "queue"),
+      onCreateMobileTask: async ({ text, agentId, attachments }) => {
+        const cleanTitle = boundText(text.replace(/\s+/g, " ").trim(), 48) || "来自手机的新任务";
+        const encodedAttachments = (attachments ?? []).map((att) => ({
+          name: att.name,
+          mimeType: att.mime,
+          base64: att.bytes.toString("base64"),
+        }));
+        const created = await Promise.resolve(this.handle("matter_create", {
+          title: cleanTitle,
+          text,
+          ...(agentId ? { ownerAgentId: agentId } : {}),
+          ...(encodedAttachments.length > 0 ? { attachments: encodedAttachments } : {}),
+        })) as MatterSummary;
+        let ownerName: string | undefined;
+        try {
+          ownerName = this.store.workspace.getAgent(created.ownerAgentId).name;
+        } catch {
+          ownerName = undefined;
+        }
+        return { taskId: created.task.id, title: created.task.title, ownerName };
+      },
+      onStopMatter: async (query) => {
+        const clean = query.trim().toLowerCase();
+        const active = this.store.listMatters(undefined, 60).filter((m) => (m.disposition ?? "in_progress") === "in_progress");
+        const matched = active.find((m) =>
+          m.task.id.toLowerCase().includes(clean) || m.task.title.toLowerCase().includes(clean),
+        );
+        if (!matched) {
+          return { message: `未找到包含「${query}」的进行中任务。发 /盘面 可查看当前任务列表。` };
+        }
+        await Promise.resolve(this.handle("stop_task", { taskId: matched.task.id }));
+        return { stoppedTitle: matched.task.title, message: `⏹ 已停止任务「${matched.task.title}」。` };
+      },
       onNotifyUser: (notice) => {
         if (notice.channelId) {
           this.publish(this.snapshot(undefined, notice.channelId));
@@ -2401,6 +2452,7 @@ export class AgentEngine {
         const id = validation(args.taskId, "任务标识", 64);
         const updated = this.store.markMatterViewed(id, Date.now());
         if (updated) {
+          this.connectors.notifyMatterHandoffHandled(updated.task.id);
           this.publish(this.snapshot(undefined, updated.task.channelId));
         }
         return updated ?? null;
@@ -2452,6 +2504,9 @@ export class AgentEngine {
           };
         }
         const updated = this.store.setMatterDisposition(rootId, disposition, { waitingMeta });
+        if (disposition !== "needs_action") {
+          this.connectors.notifyMatterHandoffHandled(rootId);
+        }
         if (disposition === "closed") {
           this.orchestrator.wakeDependentMatters(rootId);
         }
@@ -2953,6 +3008,12 @@ export class AgentEngine {
         const saved = normalizeRemoteApprovalDeliverySettings({
           mode: nextMode,
           delaySeconds: nextDelay,
+          syncMatterHandoffs: typeof args.syncMatterHandoffs === "boolean"
+            ? args.syncMatterHandoffs
+            : current.syncMatterHandoffs,
+          handoffDelaySeconds: typeof args.handoffDelaySeconds === "number" && Number.isFinite(args.handoffDelaySeconds)
+            ? args.handoffDelaySeconds
+            : current.handoffDelaySeconds,
           ...(nextBindingId ? { bindingId: nextBindingId } : {}),
           ...(nextEndpointId ? { endpointId: nextEndpointId } : {}),
         });

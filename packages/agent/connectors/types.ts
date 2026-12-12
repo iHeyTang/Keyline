@@ -66,6 +66,10 @@ export interface RemoteApprovalDeliverySettings {
   endpointId?: string;
   /** Delay in seconds after desktop notification before forwarding unresolved approvals (0..600, default: 15). */
   delaySeconds: number;
+  /** Whether to forward newly delivered `needs_action` task handoff cards when away/unviewed on desktop (default: true). */
+  syncMatterHandoffs?: boolean;
+  /** Delay / idle threshold in seconds before forwarding an unviewed delivered task to mobile IM (0..1800, default: 120). */
+  handoffDelaySeconds?: number;
 }
 
 export interface RemoteApprovalCandidate {
@@ -89,10 +93,14 @@ export interface RemoteApprovalSettingsSnapshot {
 
 export const DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS = 15;
 export const MAX_REMOTE_APPROVAL_DELAY_SECONDS = 600;
+export const DEFAULT_REMOTE_HANDOFF_DELAY_SECONDS = 120;
+export const MAX_REMOTE_HANDOFF_DELAY_SECONDS = 1_800;
 
 export const DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS: RemoteApprovalDeliverySettings = {
   mode: "auto",
   delaySeconds: DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS,
+  syncMatterHandoffs: true,
+  handoffDelaySeconds: DEFAULT_REMOTE_HANDOFF_DELAY_SECONDS,
 };
 
 export function normalizeRemoteApprovalDeliverySettings(
@@ -105,6 +113,11 @@ export function normalizeRemoteApprovalDeliverySettings(
     ? Math.round(input.delaySeconds)
     : DEFAULT_REMOTE_APPROVAL_DELAY_SECONDS;
   const delaySeconds = Math.max(0, Math.min(MAX_REMOTE_APPROVAL_DELAY_SECONDS, rawDelay));
+  const syncMatterHandoffs = input?.syncMatterHandoffs !== false;
+  const rawHandoffDelay = typeof input?.handoffDelaySeconds === "number" && Number.isFinite(input.handoffDelaySeconds)
+    ? Math.round(input.handoffDelaySeconds)
+    : DEFAULT_REMOTE_HANDOFF_DELAY_SECONDS;
+  const handoffDelaySeconds = Math.max(0, Math.min(MAX_REMOTE_HANDOFF_DELAY_SECONDS, rawHandoffDelay));
   const bindingId = typeof input?.bindingId === "string" && input.bindingId.trim()
     ? input.bindingId.trim()
     : undefined;
@@ -112,11 +125,13 @@ export function normalizeRemoteApprovalDeliverySettings(
     ? input.endpointId.trim()
     : undefined;
   if (mode === "connector" && !bindingId && !endpointId) {
-    return { mode: "disabled", delaySeconds };
+    return { mode: "disabled", delaySeconds, syncMatterHandoffs, handoffDelaySeconds };
   }
   return {
     mode,
     delaySeconds,
+    syncMatterHandoffs,
+    handoffDelaySeconds,
     ...(mode === "connector" && bindingId ? { bindingId } : {}),
     ...(mode === "connector" && endpointId ? { endpointId } : {}),
   };

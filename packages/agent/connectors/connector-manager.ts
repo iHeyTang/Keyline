@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ApprovalRequest } from "../protocol.ts";
+import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../protocol.ts";
 import { ConnectorStore } from "./connector-store.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
@@ -17,6 +17,17 @@ import {
   parseOwnerApprovalReply,
   type PendingRemoteApprovalRef,
 } from "./remote-approval.ts";
+import {
+  buildRemoteHandoffOptions,
+  formatRemoteDigestSummary,
+  formatRemoteMatterHandoffPrompt,
+  formatRemotePlateSummary,
+  getDesktopIdleSeconds,
+  parseOwnerHandoffReply,
+  parseOwnerRemoteCommand,
+  type PendingRemoteMatterHandoffRef,
+  type RemoteHandoffOption,
+} from "./remote-task-control.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS,
@@ -148,6 +159,25 @@ export interface ConnectorManagerDeps {
    */
   getApproval?: (approvalId: string) => ApprovalRequest | null;
   /**
+   * Optional remote task control hooks for away-from-desk handoff forwarding & mobile DM commands.
+   */
+  getMatterSummary?: (rootTaskId: string) => MatterSummary | null;
+  listMattersForRemote?: () => MatterSummary[];
+  onTriggerMatterNextAction?: (rootTaskId: string, actionId: string) => Promise<unknown> | unknown;
+  onSetMatterDisposition?: (
+    rootTaskId: string,
+    disposition: MatterDisposition,
+    note?: string,
+  ) => Promise<unknown> | unknown;
+  onInstructMatter?: (rootTaskId: string, instruction: string) => Promise<unknown> | unknown;
+  onCreateMobileTask?: (params: {
+    text: string;
+    agentId?: string;
+    attachments?: DownloadedAttachment[];
+  }) => Promise<{ title: string; ownerName?: string; taskId: string }>;
+  onStopMatter?: (query: string) => Promise<{ stoppedTitle?: string; message: string }>;
+  getDesktopIdleSeconds?: () => Promise<number | null>;
+  /**
    * Milliseconds per configured delay second (defaults to 1000; overridable in unit tests).
    */
   remoteApprovalDelayUnitMs?: number;
@@ -208,6 +238,21 @@ function stableChannelId(platform: ConnectorPlatform, endpointId: string, extern
   return `ext:${platform}:${digest}`;
 }
 
+interface RemoteMatterHandoffDelivery {
+  rootTaskId: string;
+  shortCode: string;
+  taskTitle: string;
+  agentName?: string;
+  options: RemoteHandoffOption[];
+  endpointId: string;
+  platform: ConnectorPlatform;
+  externalChatId: string;
+  externalThreadId?: string;
+  replyContext?: Record<string, unknown>;
+  deliveredAt: number;
+  createdAt: number;
+}
+
 export class ConnectorManager {
   readonly store: ConnectorStore;
   private readonly deps: ConnectorManagerDeps;
@@ -221,6 +266,9 @@ export class ConnectorManager {
   private readonly remoteApprovalsById = new Map<string, RemoteApprovalDelivery[]>();
   private readonly pendingApprovalTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private nextRemoteApprovalSeq = 1;
+  private readonly remoteHandoffsByTaskId = new Map<string, RemoteMatterHandoffDelivery>();
+  private readonly pendingHandoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private nextRemoteHandoffSeq = 1;
   private closed = false;
 
   constructor(deps: ConnectorManagerDeps) {
@@ -648,6 +696,10 @@ export class ConnectorManager {
       clearTimeout(timer);
     }
     this.pendingApprovalTimers.clear();
+    for (const timer of this.pendingHandoffTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingHandoffTimers.clear();
     for (const id of [...this.running.keys()]) {
       this.stopEndpoint(id);
     }
@@ -1189,13 +1241,32 @@ export class ConnectorManager {
       if (!inserted) continue;
       anyInserted = true;
 
-      // 7.5 Mobile IM Remote Approval interception (owner DM replies to pending decision cards)
+      // 7.5 Mobile IM Remote Approval, Remote Task Commands & Handoff Reply interception (owner DM)
       if (effectiveSourceKind === "owner_dm") {
         const handledAsApproval = await this.tryHandleOwnerApprovalReply(
           { ...event, sourceKind: effectiveSourceKind },
           channelLink,
         );
         if (handledAsApproval) {
+          this.store.markEventHandled(record.id);
+          continue;
+        }
+        const handledAsRemoteCmd = await this.tryHandleOwnerRemoteCommand(
+          { ...event, sourceKind: effectiveSourceKind },
+          channelLink,
+          endpoint,
+          binding,
+        );
+        if (handledAsRemoteCmd) {
+          this.store.markEventHandled(record.id);
+          continue;
+        }
+        const handledAsHandoff = await this.tryHandleOwnerHandoffReply(
+          { ...event, sourceKind: effectiveSourceKind },
+          channelLink,
+          endpoint,
+        );
+        if (handledAsHandoff) {
           this.store.markEventHandled(record.id);
           continue;
         }
@@ -2003,6 +2074,319 @@ export class ConnectorManager {
       // Already resolved/expired or invalid state: clean stale entry and avoid triggering a spurious turn
       this.remoteApprovalsById.delete(match.approvalId);
       console.warn(`[connectors] mobile approval resolution failed (${match.approvalId}):`, err);
+      return true;
+    }
+  }
+
+  private cancelPendingHandoffTimer(rootTaskId: string): void {
+    const timer = this.pendingHandoffTimers.get(rootTaskId);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingHandoffTimers.delete(rootTaskId);
+    }
+  }
+
+  /**
+   * Schedules away-from-desk mobile IM forwarding when a task enters `needs_action`.
+   * Skips automatically if the user views or handles the task on desktop before the delay expires.
+   */
+  async notifyMatterHandoffReady(matter: MatterSummary): Promise<void> {
+    if (this.closed) return;
+    const rootTaskId = matter.task.id;
+    const deliveredAt = matter.lastDeliveredAt ?? matter.task.updatedAt;
+    const existing = this.remoteHandoffsByTaskId.get(rootTaskId);
+    if (existing && existing.deliveredAt >= deliveredAt) return;
+
+    const settings = this.readRemoteApprovalSettings();
+    if (settings.mode === "disabled" || settings.syncMatterHandoffs === false) return;
+    const { target } = this.resolveDesignatedOwnerDmTarget(settings);
+    if (!target) return;
+
+    this.cancelPendingHandoffTimer(rootTaskId);
+    const unitMs = typeof this.deps.remoteApprovalDelayUnitMs === "number" && this.deps.remoteApprovalDelayUnitMs > 0
+      ? this.deps.remoteApprovalDelayUnitMs
+      : 1000;
+    const delaySec = settings.handoffDelaySeconds ?? 120;
+    const delayMs = Math.max(0, Math.round(delaySec * unitMs));
+
+    if (delayMs === 0) {
+      await this.dispatchRemoteMatterHandoffNow(matter, target);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      this.pendingHandoffTimers.delete(rootTaskId);
+      void this.dispatchScheduledMatterHandoff(rootTaskId, deliveredAt, matter, 0);
+    }, delayMs);
+    timer.unref?.();
+    this.pendingHandoffTimers.set(rootTaskId, timer);
+  }
+
+  notifyMatterHandoffHandled(rootTaskId: string): void {
+    this.cancelPendingHandoffTimer(rootTaskId);
+    this.remoteHandoffsByTaskId.delete(rootTaskId);
+  }
+
+  private async dispatchScheduledMatterHandoff(
+    rootTaskId: string,
+    expectedDeliveredAt: number,
+    fallbackMatter: MatterSummary,
+    retryCount: number,
+  ): Promise<void> {
+    if (this.closed) return;
+    const live = this.deps.getMatterSummary ? this.deps.getMatterSummary(rootTaskId) : fallbackMatter;
+    if (!live) return;
+    const disposition = live.disposition ?? (live.matterPhase === "completed" || live.matterPhase === "needs_boss" || live.matterPhase === "interrupted" ? "needs_action" : "in_progress");
+    if (disposition !== "needs_action") return;
+    // Skip if already viewed on desktop after delivery
+    if (live.lastViewedAt && live.lastViewedAt >= expectedDeliveredAt) return;
+
+    const settings = this.readRemoteApprovalSettings();
+    if (settings.mode === "disabled" || settings.syncMatterHandoffs === false) return;
+    const { target } = this.resolveDesignatedOwnerDmTarget(settings);
+    if (!target) return;
+
+    // If user is actively typing on desktop right now (idle < 10s), defer once instead of interrupting phone
+    const idleReader = this.deps.getDesktopIdleSeconds ?? getDesktopIdleSeconds;
+    const idleSec = await idleReader().catch(() => null);
+    if (idleSec !== null && idleSec < 10 && retryCount === 0) {
+      const unitMs = typeof this.deps.remoteApprovalDelayUnitMs === "number" && this.deps.remoteApprovalDelayUnitMs > 0
+        ? this.deps.remoteApprovalDelayUnitMs
+        : 1000;
+      const delayMs = Math.max(100, Math.round((settings.handoffDelaySeconds ?? 120) * unitMs));
+      const timer = setTimeout(() => {
+        this.pendingHandoffTimers.delete(rootTaskId);
+        void this.dispatchScheduledMatterHandoff(rootTaskId, expectedDeliveredAt, live, 1);
+      }, delayMs);
+      timer.unref?.();
+      this.pendingHandoffTimers.set(rootTaskId, timer);
+      return;
+    }
+
+    await this.dispatchRemoteMatterHandoffNow(live, target);
+  }
+
+  private async dispatchRemoteMatterHandoffNow(
+    matter: MatterSummary,
+    target: { endpoint: PlatformEndpoint; link: ExternalChannelLink },
+  ): Promise<void> {
+    if (this.closed) return;
+    const rootTaskId = matter.task.id;
+    const deliveredAt = matter.lastDeliveredAt ?? matter.task.updatedAt;
+    const existing = this.remoteHandoffsByTaskId.get(rootTaskId);
+    const shortCode = existing?.shortCode ?? `#T${this.nextRemoteHandoffSeq++}`;
+    const options = buildRemoteHandoffOptions(matter.handoffBrief);
+    const agentName = this.deps.getAgentName(matter.ownerAgentId);
+    const replyContext = this.buildProactiveReplyContext(target.endpoint.platform, target.link.metadata);
+    const delivery: RemoteMatterHandoffDelivery = {
+      rootTaskId,
+      shortCode,
+      taskTitle: matter.task.title,
+      agentName,
+      options,
+      endpointId: target.endpoint.id,
+      platform: target.endpoint.platform,
+      externalChatId: target.link.externalChatId,
+      ...(target.link.externalThreadId ? { externalThreadId: target.link.externalThreadId } : {}),
+      ...(replyContext ? { replyContext } : {}),
+      deliveredAt,
+      createdAt: Date.now(),
+    };
+    this.remoteHandoffsByTaskId.set(rootTaskId, delivery);
+
+    const promptText = formatRemoteMatterHandoffPrompt({
+      shortCode,
+      matter,
+      agentName,
+      options,
+    });
+    try {
+      await this.sendViaEndpoint(
+        target.endpoint.id,
+        {
+          externalChatId: target.link.externalChatId,
+          ...(target.link.externalThreadId ? { externalThreadId: target.link.externalThreadId } : {}),
+          sourceKind: "owner_dm",
+          ...(replyContext ? { replyContext } : {}),
+        },
+        { text: promptText, format: "markdown" },
+      );
+    } catch (err) {
+      this.remoteHandoffsByTaskId.delete(rootTaskId);
+      console.warn(`[connectors] remote handoff push failed (${target.endpoint.id}):`, err);
+    }
+  }
+
+  private listPendingRemoteHandoffsForChat(
+    endpointId: string,
+    externalChatId: string,
+  ): PendingRemoteMatterHandoffRef[] {
+    const out: PendingRemoteMatterHandoffRef[] = [];
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const [taskId, d] of this.remoteHandoffsByTaskId.entries()) {
+      if (d.createdAt < cutoff) {
+        this.remoteHandoffsByTaskId.delete(taskId);
+        continue;
+      }
+      if (d.endpointId === endpointId && d.externalChatId === externalChatId) {
+        out.push({
+          shortCode: d.shortCode,
+          rootTaskId: d.rootTaskId,
+          taskTitle: d.taskTitle,
+          agentName: d.agentName,
+          options: d.options,
+          createdAt: d.createdAt,
+        });
+      }
+    }
+    return out;
+  }
+
+  private async replyInOwnerDm(
+    endpoint: PlatformEndpoint,
+    channelLink: ExternalChannelLink,
+    replyToMessageId: string | undefined,
+    text: string,
+    replyContext?: Record<string, unknown>,
+  ): Promise<void> {
+    await this.sendViaEndpoint(
+      endpoint.id,
+      {
+        externalChatId: channelLink.externalChatId,
+        ...(channelLink.externalThreadId ? { externalThreadId: channelLink.externalThreadId } : {}),
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        sourceKind: "owner_dm",
+        ...(replyContext ? { replyContext } : {}),
+      },
+      { text, format: "markdown" },
+    );
+  }
+
+  private async tryHandleOwnerRemoteCommand(
+    event: NormalizedInboundEvent,
+    channelLink: ExternalChannelLink,
+    endpoint: PlatformEndpoint,
+    binding: PartnerBinding,
+  ): Promise<boolean> {
+    const cmd = parseOwnerRemoteCommand(event.text);
+    if (!cmd) return false;
+    const replyContext = event.replyContext ?? this.buildProactiveReplyContext(endpoint.platform, channelLink.metadata);
+
+    if (cmd.kind === "status" && this.deps.listMattersForRemote) {
+      const matters = this.deps.listMattersForRemote();
+      const shortCodes = new Map<string, string>();
+      for (const h of this.listPendingRemoteHandoffsForChat(endpoint.id, channelLink.externalChatId)) {
+        shortCodes.set(h.rootTaskId, h.shortCode);
+      }
+      const reply = formatRemotePlateSummary(matters, (id) => this.deps.getAgentName(id), shortCodes);
+      await this.replyInOwnerDm(endpoint, channelLink, event.externalMessageId, reply, replyContext);
+      return true;
+    }
+
+    if (cmd.kind === "digest" && this.deps.listMattersForRemote) {
+      const matters = this.deps.listMattersForRemote();
+      const reply = formatRemoteDigestSummary(matters, (id) => this.deps.getAgentName(id));
+      await this.replyInOwnerDm(endpoint, channelLink, event.externalMessageId, reply, replyContext);
+      return true;
+    }
+
+    if (cmd.kind === "stop" && this.deps.onStopMatter) {
+      const res = await this.deps.onStopMatter(cmd.query);
+      await this.replyInOwnerDm(endpoint, channelLink, event.externalMessageId, res.message, replyContext);
+      return true;
+    }
+
+    if (cmd.kind === "create_task" && this.deps.onCreateMobileTask) {
+      const downloaded = event.attachments?.length
+        ? await this.downloadInboundAttachments(endpoint, event.attachments)
+        : [];
+      const created = await this.deps.onCreateMobileTask({
+        text: cmd.text,
+        agentId: binding.agentId,
+        ...(downloaded.length > 0 ? { attachments: downloaded } : {}),
+      });
+      const reply = `✅ 已新建后台任务「${created.title}」${created.ownerName ? `（负责人：${created.ownerName}）` : ""}，推进完成后会同步给你。`;
+      await this.replyInOwnerDm(endpoint, channelLink, event.externalMessageId, reply, replyContext);
+      return true;
+    }
+
+    return false;
+  }
+
+  private async tryHandleOwnerHandoffReply(
+    event: NormalizedInboundEvent,
+    channelLink: ExternalChannelLink,
+    endpoint: PlatformEndpoint,
+  ): Promise<boolean> {
+    const pending = this.listPendingRemoteHandoffsForChat(channelLink.endpointId, channelLink.externalChatId);
+    if (pending.length === 0) return false;
+    if (event.attachments?.length && !/^\s*[#＃]?T\d+[\s:：,，、\-]/i.test(event.text)) {
+      return false;
+    }
+    const match = parseOwnerHandoffReply(event.text, pending);
+    if (!match) return false;
+    const replyContext = event.replyContext ?? this.buildProactiveReplyContext(endpoint.platform, channelLink.metadata);
+
+    try {
+      if (match.kind === "next_action" && match.actionId && this.deps.onTriggerMatterNextAction) {
+        await this.deps.onTriggerMatterNextAction(match.rootTaskId, match.actionId);
+        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.replyInOwnerDm(
+          endpoint,
+          channelLink,
+          event.externalMessageId,
+          `✅ [${match.shortCode}] 已在「${match.taskTitle}」执行下一步：${match.label ?? "继续推进"}`,
+          replyContext,
+        );
+        return true;
+      }
+      if (match.kind === "close" && this.deps.onSetMatterDisposition) {
+        await this.deps.onSetMatterDisposition(match.rootTaskId, "closed", match.note);
+        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.replyInOwnerDm(
+          endpoint,
+          channelLink,
+          event.externalMessageId,
+          `✅ [${match.shortCode}] 已将「${match.taskTitle}」标记完成。`,
+          replyContext,
+        );
+        return true;
+      }
+      if (match.kind === "wait" && this.deps.onSetMatterDisposition) {
+        await this.deps.onSetMatterDisposition(match.rootTaskId, "waiting", match.note);
+        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.replyInOwnerDm(
+          endpoint,
+          channelLink,
+          event.externalMessageId,
+          `⏸ [${match.shortCode}] 已将「${match.taskTitle}」移入等待中${match.note ? `（${match.note}）` : ""}。`,
+          replyContext,
+        );
+        return true;
+      }
+      if (match.kind === "followup" && match.note && this.deps.onInstructMatter) {
+        await this.deps.onInstructMatter(match.rootTaskId, match.note);
+        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.replyInOwnerDm(
+          endpoint,
+          channelLink,
+          event.externalMessageId,
+          `▶ [${match.shortCode}] 已将补充要求派发给「${match.taskTitle}」继续推进。`,
+          replyContext,
+        );
+        return true;
+      }
+      return false;
+    } catch (err) {
+      this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+      console.warn(`[connectors] mobile handoff action failed (${match.rootTaskId}):`, err);
+      await this.replyInOwnerDm(
+        endpoint,
+        channelLink,
+        event.externalMessageId,
+        `⚠ [${match.shortCode}] 操作未完成：${err instanceof Error ? err.message : "任务状态已变化"}`,
+        replyContext,
+      ).catch(() => {});
       return true;
     }
   }
