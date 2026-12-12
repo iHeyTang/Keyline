@@ -34,6 +34,11 @@ test("reads Agent Skills frontmatter and protects built-ins, existing imports an
   assert.ok(microToolSkill.files.some((f) => f.relativePath === "references/manifest-and-runtime.md"));
   assert.ok(microToolSkill.files.some((f) => f.relativePath === "references/a2ui-components.md"));
   assert.match(skills.readPackageFile("keyline-micro-tools", "references/a2ui-components.md").content, /Keyline A2UI/);
+  const partnerAdminSkill = skills.get("keyline-partner-admin");
+  assert.ok(partnerAdminSkill);
+  assert.equal(partnerAdminSkill.source, "builtin");
+  assert.ok(partnerAdminSkill.files.some((f) => f.relativePath === "references/mofli-appearance.md"));
+  assert.match(skills.readPackageFile("keyline-partner-admin", "references/mofli-appearance.md").content, /appearance\.material/);
   const body = "a".repeat(4095) + "😀结束";
   const added = skills.import("\uFEFF" + document("reconcile", body).replaceAll("\n", "\r\n"));
   assert.equal(added.name, "财务核对");
