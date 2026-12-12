@@ -125,15 +125,28 @@ describe("remote mobile IM task control", () => {
     let emitInbound = null;
     const fakePlugin = {
       platform: "feishu",
-      displayName: "飞书",
-      verify: async () => ({ ok: true, detail: "ok" }),
-      start: async (_ctx, callbacks) => {
-        emitInbound = callbacks.onEvent;
-        callbacks.onStatus("connected");
+      label: "飞书",
+      capabilities: {
+        inboundStream: true,
+        inboundPoll: false,
+        outboundSend: true,
+        supportsThreads: true,
+        supportsMentions: true,
+        supportsMarkdown: true,
+        supportsGroups: true,
+        supportsAttachments: true,
+        maxMessageLength: 4000,
       },
-      sendMessage: async (_ctx, target, content) => {
+      verify: async () => ({ ok: true, detail: "ok" }),
+      startStream: async (_ctx, emit, signal) => {
+        emitInbound = emit;
+        await new Promise((resolve) => {
+          signal.addEventListener("abort", resolve, { once: true });
+        });
+      },
+      send: async (_ctx, target, content) => {
         sentMessages.push({ target, text: content.text });
-        return { externalMessageId: `msg-${sentMessages.length}` };
+        return { externalMessageId: `msg-${sentMessages.length}`, chunksSent: 1 };
       },
     };
 
@@ -143,6 +156,7 @@ describe("remote mobile IM task control", () => {
     const manager = new ConnectorManager({
       store,
       getAgentName: () => "老码",
+      getAgentOrgId: () => undefined,
       ensureChannelRecord: () => {},
       hostSecretGet: async () => JSON.stringify({ appId: "cli_test", appSecret: "sec" }),
       hostSecretSet: async () => {},
@@ -184,11 +198,18 @@ describe("remote mobile IM task control", () => {
         platform: "feishu",
         label: "测试飞书",
         modes: ["interactive"],
-        config: { appId: "cli_test" },
+        scope: { allowDm: true, dmPolicy: "owner_only", ownerCanonicalIds: ["ou_owner"] },
+        config: { appId: "cli_test", ownerOpenIds: ["ou_owner"] },
         secrets: { appId: "cli_test", appSecret: "sec" },
       });
 
-      // Seed owner_dm link
+      // Seed owner_dm channel & link and start stream
+      agentStore.workspace.createChannel({
+        id: "ext:feishu:owner",
+        kind: "direct",
+        title: "老板私聊",
+        primaryAgentId: "agent:dev",
+      });
       store.upsertChannelLink({
         endpointId: rec.endpoint.id,
         agentId: "agent:dev",
@@ -199,6 +220,8 @@ describe("remote mobile IM task control", () => {
         externalTitle: "老板私聊",
         channelId: "ext:feishu:owner",
       });
+      manager.startEndpoint(rec.endpoint.id);
+      await new Promise((r) => setTimeout(r, 30));
 
       // 1. Trigger away-from-desk handoff forwarding
       await manager.notifyMatterHandoffReady(matter);
@@ -208,13 +231,18 @@ describe("remote mobile IM task control", () => {
 
       // 2. Simulate owner DM reply "1" -> triggers next_action
       await emitInbound({
+        endpointId: rec.endpoint.id,
         platform: "feishu",
         sourceKind: "owner_dm",
         externalChatId: "oc_owner_dm",
+        externalEventId: "ev-1",
         externalMessageId: "in-1",
-        senderId: "ou_owner",
+        senderOpenId: "ou_owner",
         senderName: "老板",
         text: "1",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
         timestamp: Date.now(),
       });
       assert.deepEqual(actionsLog[0], { op: "next", rootTaskId: "matter-remote-1", actionId: "run-e2e" });
@@ -222,26 +250,36 @@ describe("remote mobile IM task control", () => {
 
       // 3. Simulate /盘面 command
       await emitInbound({
+        endpointId: rec.endpoint.id,
         platform: "feishu",
         sourceKind: "owner_dm",
         externalChatId: "oc_owner_dm",
+        externalEventId: "ev-2",
         externalMessageId: "in-2",
-        senderId: "ou_owner",
+        senderOpenId: "ou_owner",
         senderName: "老板",
         text: "/盘面",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
         timestamp: Date.now(),
       });
       assert.match(sentMessages.at(-1).text, /任务概览/);
 
       // 4. Simulate /派 command
       await emitInbound({
+        endpointId: rec.endpoint.id,
         platform: "feishu",
         sourceKind: "owner_dm",
         externalChatId: "oc_owner_dm",
+        externalEventId: "ev-3",
         externalMessageId: "in-3",
-        senderId: "ou_owner",
+        senderOpenId: "ou_owner",
         senderName: "老板",
         text: "/派 帮我整理周报",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
         timestamp: Date.now(),
       });
       assert.deepEqual(actionsLog.at(-1), { op: "create", text: "帮我整理周报" });

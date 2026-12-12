@@ -51,6 +51,7 @@ import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.t
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import {
   computeTasksNavBadgeSummary,
+  partitionMyTurnMatters,
   resolveMatterDisposition,
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
@@ -437,7 +438,7 @@ export function AgentWorkspaceWindow({
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
   const [taskWorkbenchView, setTaskWorkbenchView] = useState<TasksWorkbenchView>("my_turn");
-  const [taskQueueIds, setTaskQueueIds] = useState<string[]>([]);
+  const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
   const [waitModalMatter, setWaitModalMatter] = useState<MatterSummary | null>(null);
   const [waitModalBusy, setWaitModalBusy] = useState(false);
   const openTasksNavRef = useRef<() => void>(() => {});
@@ -1350,11 +1351,12 @@ export function AgentWorkspaceWindow({
         const nextSection = normalizeSection(target.section);
         if (target.section === "inbox") {
           setXrayMatterId(null);
-          setTaskQueueIds([]);
+          setSelectedTaskId(null);
           setTaskWorkbenchView("my_turn");
+          setTasksRailRevealSeq((n) => n + 1);
         } else if (nextSection === "tasks") {
-          setXrayMatterId(null);
-          setTaskQueueIds([]);
+          setTaskWorkbenchView("my_turn");
+          setTasksRailRevealSeq((n) => n + 1);
         }
         setSection(nextSection);
         if (nextSection === "settings") return;
@@ -1838,7 +1840,7 @@ export function AgentWorkspaceWindow({
   ) => {
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
-    setTaskQueueIds(opts?.queueIds ?? []);
+    setTaskWorkbenchView("my_turn");
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterDocId(opts?.documentId ?? null);
     setSection("tasks");
@@ -2007,8 +2009,9 @@ export function AgentWorkspaceWindow({
       }
       if (internal.kind === "inbox") {
         setXrayMatterId(null);
-        setTaskQueueIds([]);
+        setSelectedTaskId(null);
         setTaskWorkbenchView("my_turn");
+        setTasksRailRevealSeq((n) => n + 1);
         setSection("tasks");
         return;
       }
@@ -2225,29 +2228,18 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const advanceOrExitQueueAfterDisposition = useCallback((handledTaskId: string) => {
-    if (xrayMatterId !== handledTaskId || taskQueueIds.length === 0) return;
-    const mattersMap = new Map(matters.map((m) => [m.task.id, m]));
-    const currentIdx = taskQueueIds.indexOf(handledTaskId);
-    const remaining = taskQueueIds.filter((id) => {
-      if (id === handledTaskId) return false;
-      const m = mattersMap.get(id);
-      return Boolean(m && resolveMatterDisposition(m) === "needs_action");
-    });
-    if (remaining.length === 0) {
-      setXrayMatterId(null);
-      setTaskQueueIds([]);
-      return;
-    }
-    const orderedAfter = currentIdx >= 0
-      ? [
-          ...taskQueueIds.slice(currentIdx + 1),
-          ...taskQueueIds.slice(0, currentIdx),
-        ].filter((id) => remaining.includes(id))
-      : remaining;
-    const nextId = orderedAfter[0] ?? remaining[0]!;
-    openMatterXray(nextId, { queueIds: remaining });
-  }, [matters, openMatterXray, taskQueueIds, xrayMatterId]);
+  const advanceNextPendingMatter = useCallback((handledTaskId: string): boolean => {
+    const activeId = xrayMatterId ?? selectedTaskId;
+    if (activeId !== handledTaskId) return false;
+    const prevMatter = matters.find((m) => m.task.id === handledTaskId);
+    if (!prevMatter || resolveMatterDisposition(prevMatter) !== "needs_action") return false;
+    const nextPending = partitionMyTurnMatters(matters).allMyTurn.find((m) => m.task.id !== handledTaskId);
+    if (!nextPending) return false;
+    setSelectedTaskId(nextPending.task.id);
+    setXrayMatterId(nextPending.task.id);
+    void loadMatterXray(nextPending.task.id);
+    return true;
+  }, [loadMatterXray, matters, selectedTaskId, xrayMatterId]);
 
   const handleMarkMatterViewed = useCallback((rootTaskId: string) => {
     const now = Date.now();
@@ -2316,19 +2308,16 @@ export function AgentWorkspaceWindow({
       } else if (disposition === "needs_action") {
         showDotWhisper("已移回「待我处理」");
       }
-      if ((disposition === "closed" || disposition === "waiting") && xrayMatterId === rootTaskId) {
-        if (taskQueueIds.length > 0) {
-          advanceOrExitQueueAfterDisposition(rootTaskId);
-        } else {
-          await loadMatterXray(rootTaskId);
-        }
-      } else if (xrayMatterId === rootTaskId) {
+      const advanced = (disposition === "closed" || disposition === "waiting")
+        ? advanceNextPendingMatter(rootTaskId)
+        : false;
+      if (!advanced && (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId)) {
         await loadMatterXray(rootTaskId);
       }
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [advanceOrExitQueueAfterDisposition, loadBundle, loadMatterXray, showDotWhisper, taskQueueIds.length, xrayMatterId]);
+  }, [advanceNextPendingMatter, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
 
   const handleTriggerMatterNextAction = useCallback(async (rootTaskId: string, actionId: string) => {
     try {
@@ -2351,15 +2340,14 @@ export function AgentWorkspaceWindow({
       } else {
         showDotWhisper("已把下一步交给伙伴推进");
       }
-      if (xrayMatterId === rootTaskId && taskQueueIds.length > 0) {
-        advanceOrExitQueueAfterDisposition(rootTaskId);
-      } else if (xrayMatterId === rootTaskId && !res?.xray) {
+      const advanced = advanceNextPendingMatter(rootTaskId);
+      if (!advanced && (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) && !res?.xray) {
         await loadMatterXray(rootTaskId);
       }
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [advanceOrExitQueueAfterDisposition, loadBundle, loadMatterXray, showDotWhisper, taskQueueIds.length, xrayMatterId]);
+  }, [advanceNextPendingMatter, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
 
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
@@ -3526,52 +3514,30 @@ export function AgentWorkspaceWindow({
     return counts;
   }, [matters]);
   const openTasksNav = useCallback(() => {
+    setTasksRailRevealSeq((n) => n + 1);
+    setTaskWorkbenchView("my_turn");
     if (section !== "tasks") {
-      setXrayMatterId(null);
-      setTaskQueueIds([]);
       if (tasksNavBadge.total > 0) {
-        setTaskWorkbenchView("my_turn");
-      } else if (taskWorkbenchView === "my_turn" && activeMatterCount > 0) {
-        setTaskWorkbenchView("in_progress");
+        setXrayMatterId(null);
+        setSelectedTaskId(null);
       }
       setSection("tasks");
       return;
     }
-    if (xrayMatterId) {
-      setXrayMatterId(null);
-      setTaskQueueIds([]);
-      return;
-    }
     if (tasksNavBadge.total > 0) {
-      setTaskWorkbenchView("my_turn");
+      setXrayMatterId(null);
+      setSelectedTaskId(null);
     }
-  }, [activeMatterCount, section, setSection, taskWorkbenchView, tasksNavBadge.total, xrayMatterId]);
+  }, [section, setSection, tasksNavBadge.total]);
   openTasksNavRef.current = openTasksNav;
-
-  const activeQueueContext = useMemo(() => {
-    if (!xrayMatterId || taskQueueIds.length <= 1) return null;
-    const knownIds = new Set(matters.map((m) => m.task.id));
-    const validIds = taskQueueIds.filter((id) => id === xrayMatterId || knownIds.has(id));
-    const currentIndex = validIds.indexOf(xrayMatterId);
-    if (currentIndex < 0 || validIds.length <= 1) return null;
-    return {
-      currentIndex,
-      total: validIds.length,
-      onPrev: currentIndex > 0
-        ? () => openMatterXray(validIds[currentIndex - 1]!, { queueIds: validIds })
-        : undefined,
-      onNext: currentIndex < validIds.length - 1
-        ? () => openMatterXray(validIds[currentIndex + 1]!, { queueIds: validIds })
-        : undefined,
-    };
-  }, [matters, openMatterXray, taskQueueIds, xrayMatterId]);
 
   const openPartnerTasks = useCallback((agentId: string) => {
     setTaskAgentFilter(agentId);
     setTaskProjectFilter("all");
     setTaskWorkbenchView("all");
     setXrayMatterId(null);
-    setTaskQueueIds([]);
+    setSelectedTaskId(null);
+    setTasksRailRevealSeq((n) => n + 1);
     setSection("tasks");
   }, [setSection]);
   const backstageExpertCount = useMemo(
@@ -3820,84 +3786,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && xrayMatterId && (() => {
-          const activeMatterSummary = xrayByMatter[xrayMatterId]?.matter ?? matters.find((m) => m.task.id === xrayMatterId);
-          const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
-          const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
-          return (
-          <MatterXrayView
-            xray={xrayByMatter[xrayMatterId]}
-            fallbackMatter={matters.find((m) => m.task.id === xrayMatterId)}
-            allMatters={matters}
-            agents={bundle?.agents ?? []}
-            projects={projects}
-            approvals={pendingApprovals}
-            logsByRun={logsByRun}
-            focusedApprovalId={focusedApprovalId}
-            onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
-            initialDocumentId={focusedMatterDocId}
-            onConsumeInitialDocument={() => setFocusedMatterDocId(null)}
-            ownerProvider={matterOwnerProvider}
-            safetyOverrideMode={resolveTaskSafetyOverride(xrayMatterId, activeMatterSummary)}
-            savingPartnerSafetyMode={savingPartnerSafetyMode}
-            onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(xrayMatterId, mode); }}
-            onResetSafetyMode={() => { void handleSetMatterSafetyMode(xrayMatterId, null); }}
-            onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: xrayMatterId })}
-            onChangeProject={handleMoveMatterToProject}
-            onBack={() => {
-              setXrayMatterId(null);
-              setTaskQueueIds([]);
-            }}
-            onRefresh={(rootTaskId) => {
-              void loadBundle();
-              void loadMatterXray(rootTaskId);
-            }}
-            onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
-            onInstructMatter={handleInstructMatter}
-            onPrioritizeFollowup={handlePrioritizeFollowup}
-            onCancelFollowup={handleCancelFollowup}
-            onStopTask={(taskId) => (
-              invoke("agent_task_stop", { taskId })
-                .then(() => Promise.all([loadBundle(), loadMatterXray(xrayMatterId)]))
-                .then(() => {})
-                .catch((f) => setError(errorText(f)))
-            )}
-            onRetryTask={(taskId) => {
-              void invoke("agent_task_retry", { taskId })
-                .then(() => Promise.all([loadBundle(), loadMatterXray(xrayMatterId)]))
-                .catch((f) => setError(errorText(f)));
-            }}
-            onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
-            onLoadLogs={(runId) => { void loadRunLogs(runId); }}
-            onOpenLink={openExternalLink}
-            onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
-            onMarkViewed={handleMarkMatterViewed}
-            onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
-            onRequestWait={(m) => setWaitModalMatter(m)}
-            onTriggerNextAction={handleTriggerMatterNextAction}
-            runtimeProviders={bundle.providers}
-            onRetryWithRuntime={handleRetryMatterWithRuntime}
-            queueContext={activeQueueContext}
-            availableSkills={availableComposerSkills}
-            playbooks={agentPlaybooks}
-            browserSnapshot={browserSnapshot}
-            onBrowserSnapshotChange={setBrowserSnapshot}
-            onOpenBrowserSettings={openBrowserSettings}
-            preferredBrowserTabId={
-              matterBrowserReveal?.matterId === xrayMatterId
-                ? (matterBrowserReveal.tabId ?? preferredBrowserTabId)
-                : preferredBrowserTabId
-            }
-            browserRevealRequest={
-              matterBrowserReveal?.matterId === xrayMatterId ? matterBrowserReveal : null
-            }
-            onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
-            browserOccluded={browserOccluded}
-          />
-          );
-        })()}
-
-        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && !xrayMatterId && (
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && (
           <TasksView
             matters={matters}
             projects={projects}
@@ -3910,8 +3799,87 @@ export function AgentWorkspaceWindow({
             playbooks={agentPlaybooks}
             connectors={bundle?.connectors ?? []}
             approvals={pendingApprovals}
-            workbenchView={taskWorkbenchView}
-            onWorkbenchViewChange={setTaskWorkbenchView}
+            selectedMatterId={xrayMatterId ?? selectedTaskId}
+            onSelectMatter={(matterId) => {
+              setSelectedTaskId(matterId);
+              setXrayMatterId(matterId);
+              void loadMatterXray(matterId);
+            }}
+            showAutomations={taskWorkbenchView === "automations"}
+            onShowAutomationsChange={(show) => setTaskWorkbenchView(show ? "automations" : "my_turn")}
+            revealListSeq={tasksRailRevealSeq}
+            renderMatterDetail={(matterId, { sidebarToggle }) => {
+              const activeMatterSummary = xrayByMatter[matterId]?.matter ?? matters.find((m) => m.task.id === matterId);
+              const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
+              const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
+              return (
+                <MatterXrayView
+                  headerLeading={sidebarToggle}
+                  xray={xrayByMatter[matterId]}
+                  fallbackMatter={matters.find((m) => m.task.id === matterId)}
+                  allMatters={matters}
+                  agents={bundle?.agents ?? []}
+                  projects={projects}
+                  approvals={pendingApprovals}
+                  logsByRun={logsByRun}
+                  focusedApprovalId={focusedApprovalId}
+                  onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
+                  initialDocumentId={focusedMatterDocId}
+                  onConsumeInitialDocument={() => setFocusedMatterDocId(null)}
+                  ownerProvider={matterOwnerProvider}
+                  safetyOverrideMode={resolveTaskSafetyOverride(matterId, activeMatterSummary)}
+                  savingPartnerSafetyMode={savingPartnerSafetyMode}
+                  onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(matterId, mode); }}
+                  onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, null); }}
+                  onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: matterId })}
+                  onChangeProject={handleMoveMatterToProject}
+                  onRefresh={(rootTaskId) => {
+                    void loadBundle();
+                    void loadMatterXray(rootTaskId);
+                  }}
+                  onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
+                  onInstructMatter={handleInstructMatter}
+                  onPrioritizeFollowup={handlePrioritizeFollowup}
+                  onCancelFollowup={handleCancelFollowup}
+                  onStopTask={(taskId) => (
+                    invoke("agent_task_stop", { taskId })
+                      .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
+                      .then(() => {})
+                      .catch((f) => setError(errorText(f)))
+                  )}
+                  onRetryTask={(taskId) => {
+                    void invoke("agent_task_retry", { taskId })
+                      .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
+                      .catch((f) => setError(errorText(f)));
+                  }}
+                  onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
+                  onLoadLogs={(runId) => { void loadRunLogs(runId); }}
+                  onOpenLink={openExternalLink}
+                  onSaveAsPlaybook={(title, prompt, agentId) => openSavePlaybookEditor(title, prompt, agentId, "task")}
+                  onMarkViewed={handleMarkMatterViewed}
+                  onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
+                  onRequestWait={(m) => setWaitModalMatter(m)}
+                  onTriggerNextAction={handleTriggerMatterNextAction}
+                  runtimeProviders={bundle.providers}
+                  onRetryWithRuntime={handleRetryMatterWithRuntime}
+                  availableSkills={availableComposerSkills}
+                  playbooks={agentPlaybooks}
+                  browserSnapshot={browserSnapshot}
+                  onBrowserSnapshotChange={setBrowserSnapshot}
+                  onOpenBrowserSettings={openBrowserSettings}
+                  preferredBrowserTabId={
+                    matterBrowserReveal?.matterId === matterId
+                      ? (matterBrowserReveal.tabId ?? preferredBrowserTabId)
+                      : preferredBrowserTabId
+                  }
+                  browserRevealRequest={
+                    matterBrowserReveal?.matterId === matterId ? matterBrowserReveal : null
+                  }
+                  onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
+                  browserOccluded={browserOccluded}
+                />
+              );
+            }}
             agentFilter={taskAgentFilter}
             onAgentFilterChange={setTaskAgentFilter}
             projectFilter={taskProjectFilter}
@@ -3919,12 +3887,9 @@ export function AgentWorkspaceWindow({
             onCreateProject={() => setProjectModal({ mode: "create" })}
             onEditProject={(project) => setProjectModal({ mode: "edit", project })}
             onToggleProjectArchived={handleToggleProjectArchived}
-            onMoveMatterToProject={handleMoveMatterToProject}
             onOpenMatterXray={openMatterXray}
             onOpenChannel={openChannelTarget}
             onSetMatterDisposition={handleSetMatterDisposition}
-            onTriggerMatterNextAction={handleTriggerMatterNextAction}
-            onRequestWaitMatter={(m) => setWaitModalMatter(m)}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             onResolveApproval={(id, status, chosenOptionId, note, extra) => {
               void resolveApproval(id, status, chosenOptionId, note, extra);
@@ -4454,8 +4419,9 @@ export function AgentWorkspaceWindow({
                     className="pp-rail-matter-btn"
                     onClick={() => {
                       setXrayMatterId(null);
-                      setTaskQueueIds([]);
-                      setTaskWorkbenchView(tasksNavBadge.total > 0 ? "my_turn" : "in_progress");
+                      setSelectedTaskId(null);
+                      setTaskWorkbenchView("my_turn");
+                      setTasksRailRevealSeq((n) => n + 1);
                       setSection("tasks");
                     }}
                   >
@@ -6165,9 +6131,8 @@ export function AgentWorkspaceWindow({
         }}
         onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
         onSelectSchedule={() => {
-          setXrayMatterId(null);
-          setTaskQueueIds([]);
           setTaskWorkbenchView("automations");
+          setTasksRailRevealSeq((n) => n + 1);
           setSection("tasks");
         }}
         onRunTool={(tool) => {
@@ -6215,10 +6180,11 @@ export function AgentWorkspaceWindow({
         onNewMicroTool={() => openNewMicroToolTask()}
         onNavigate={(nextSection, nextSettingsPage) => {
           setPartnerConfigMode(null);
-          setXrayMatterId(null);
-          setTaskQueueIds([]);
           if (nextSection === "inbox") {
+            setXrayMatterId(null);
+            setSelectedTaskId(null);
             setTaskWorkbenchView("my_turn");
+            setTasksRailRevealSeq((n) => n + 1);
             setSection("tasks");
             return;
           }

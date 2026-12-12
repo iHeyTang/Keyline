@@ -384,6 +384,12 @@ export interface TaskProject {
   orgId: string;
   name: string;
   description: string;
+  /** Standing project conventions / rules injected into every task in this project (like project-level AGENTS.md). */
+  instructions?: string;
+  /** Pinned local directory or file paths automatically referenced by tasks in this project. */
+  referencePaths?: string[];
+  /** MatterDocument IDs promoted into this project's shared reference library. */
+  pinnedDocIds?: string[];
   color: string;
   defaultCwd?: string;
   defaultAgentId?: string;
@@ -400,6 +406,9 @@ export interface TaskProjectInput {
   orgId?: string;
   name: string;
   description?: string;
+  instructions?: string | null;
+  referencePaths?: string[];
+  pinnedDocIds?: string[];
   color?: string;
   defaultCwd?: string | null;
   defaultAgentId?: string | null;

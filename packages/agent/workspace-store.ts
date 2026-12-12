@@ -387,6 +387,9 @@ type TaskProjectRow = {
   org_id: string;
   name: string;
   description: string;
+  instructions?: string | null;
+  reference_paths_json?: string | null;
+  pinned_doc_ids_json?: string | null;
   color: string;
   default_cwd: string | null;
   default_agent_id: string | null;
@@ -485,11 +488,20 @@ function organizationFromRow(row: OrganizationRow): Organization {
 }
 
 function taskProjectFromRow(row: TaskProjectRow): TaskProject {
+  const referencePaths = row.reference_paths_json
+    ? parseJson<string[]>(row.reference_paths_json, []).filter((p) => typeof p === "string" && p.trim().length > 0)
+    : [];
+  const pinnedDocIds = row.pinned_doc_ids_json
+    ? parseJson<string[]>(row.pinned_doc_ids_json, []).filter((d) => typeof d === "string" && d.trim().length > 0)
+    : [];
   return {
     id: row.id,
     orgId: row.org_id,
     name: row.name,
     description: row.description,
+    ...(row.instructions?.trim() ? { instructions: row.instructions } : {}),
+    ...(referencePaths.length > 0 ? { referencePaths } : {}),
+    ...(pinnedDocIds.length > 0 ? { pinnedDocIds } : {}),
     color: row.color || "#2563eb",
     ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
     ...(row.default_agent_id ? { defaultAgentId: row.default_agent_id } : {}),
@@ -1326,6 +1338,16 @@ export class WorkspaceStore {
     if (!agentSafetyCols.some(({ name }) => name === "fallback_runtime_provider_ids_json")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN fallback_runtime_provider_ids_json TEXT NOT NULL DEFAULT '[]'");
     }
+    const projectCols = this.db.prepare("PRAGMA table_info(task_projects)").all() as { name: string }[];
+    if (!projectCols.some(({ name }) => name === "instructions")) {
+      this.db.exec("ALTER TABLE task_projects ADD COLUMN instructions TEXT NOT NULL DEFAULT ''");
+    }
+    if (!projectCols.some(({ name }) => name === "reference_paths_json")) {
+      this.db.exec("ALTER TABLE task_projects ADD COLUMN reference_paths_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!projectCols.some(({ name }) => name === "pinned_doc_ids_json")) {
+      this.db.exec("ALTER TABLE task_projects ADD COLUMN pinned_doc_ids_json TEXT NOT NULL DEFAULT '[]'");
+    }
     if (!agentSafetyCols.some(({ name }) => name === "execution_safety_mode")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'");
     }
@@ -2117,6 +2139,15 @@ export class WorkspaceStore {
 
     const name = assertText(input.name, "项目名称", 80);
     const description = assertText(input.description ?? existing?.description ?? "", "项目背景与约束", 2_000, true);
+    const instructions = input.instructions !== undefined
+      ? assertText(input.instructions ?? "", "项目常驻规范", 16_384, true)
+      : (existing?.instructions ?? "");
+    const referencePaths = input.referencePaths !== undefined
+      ? [...new Set(input.referencePaths.map((p) => p.trim()).filter((p) => p.length > 0 && p.length <= 2_048))].slice(0, 24)
+      : (existing?.referencePaths ?? []);
+    const pinnedDocIds = input.pinnedDocIds !== undefined
+      ? [...new Set(input.pinnedDocIds.map((d) => d.trim()).filter((d) => d.length > 0 && SAFE_ID.test(d)))].slice(0, 32)
+      : (existing?.pinnedDocIds ?? []);
     const color = typeof input.color === "string" && /^#[0-9a-f]{6}$/i.test(input.color.trim())
       ? input.color.trim()
       : (existing?.color ?? "#2563eb");
@@ -2143,20 +2174,38 @@ export class WorkspaceStore {
       ));
 
     this.db.prepare(`INSERT INTO task_projects
-      (id, org_id, name, description, color, default_cwd, default_agent_id, archived, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, org_id, name, description, instructions, reference_paths_json, pinned_doc_ids_json, color, default_cwd, default_agent_id, archived, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         description = excluded.description,
+        instructions = excluded.instructions,
+        reference_paths_json = excluded.reference_paths_json,
+        pinned_doc_ids_json = excluded.pinned_doc_ids_json,
         color = excluded.color,
         default_cwd = excluded.default_cwd,
         default_agent_id = excluded.default_agent_id,
         archived = excluded.archived,
         sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
-      .run(id, orgId, name, description, color, defaultCwd, defaultAgentId, archived, sortOrder, existing?.createdAt ?? at, at);
+      .run(
+        id, orgId, name, description, instructions, JSON.stringify(referencePaths), JSON.stringify(pinnedDocIds),
+        color, defaultCwd, defaultAgentId, archived, sortOrder, existing?.createdAt ?? at, at,
+      );
 
     return this.getProject(id);
+  }
+
+  pinDocumentToProject(projectId: string, documentId: string, pin = true, at = Date.now()): TaskProject {
+    const project = this.getProject(projectId);
+    const doc = this.getDocument(documentId);
+    const existing = project.pinnedDocIds ?? [];
+    const next = pin
+      ? [...new Set([...existing, doc.id])].slice(0, 32)
+      : existing.filter((id) => id !== doc.id);
+    this.db.prepare("UPDATE task_projects SET pinned_doc_ids_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(next), at, project.id);
+    return this.getProject(project.id);
   }
 
   setProjectArchived(id: string, archived: boolean, at = Date.now()): TaskProject {

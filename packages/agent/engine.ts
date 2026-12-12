@@ -13,7 +13,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
@@ -622,7 +622,7 @@ export class AgentEngine {
           return null;
         }
       },
-      listMattersForRemote: () => this.store.listMatters(undefined, 60),
+      listMattersForRemote: () => this.store.listMatters({ limit: 60 }),
       onTriggerMatterNextAction: (rootTaskId, actionId) => this.handle("matter_trigger_next_action", { taskId: rootTaskId, actionId }),
       onSetMatterDisposition: (rootTaskId, disposition, note) => this.handle("matter_set_disposition", {
         taskId: rootTaskId,
@@ -635,7 +635,7 @@ export class AgentEngine {
         const encodedAttachments = (attachments ?? []).map((att) => ({
           name: att.name,
           mimeType: att.mime,
-          base64: att.bytes.toString("base64"),
+          base64: att.base64,
         }));
         const created = await Promise.resolve(this.handle("matter_create", {
           title: cleanTitle,
@@ -653,7 +653,7 @@ export class AgentEngine {
       },
       onStopMatter: async (query) => {
         const clean = query.trim().toLowerCase();
-        const active = this.store.listMatters(undefined, 60).filter((m) => (m.disposition ?? "in_progress") === "in_progress");
+        const active = this.store.listMatters({ limit: 60 }).filter((m) => (m.disposition ?? "in_progress") === "in_progress");
         const matched = active.find((m) =>
           m.task.id.toLowerCase().includes(clean) || m.task.title.toLowerCase().includes(clean),
         );
@@ -1582,6 +1582,14 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return saved;
       }
+      case "project_pin_document": {
+        const projectId = validation(args.projectId, "项目标识", 64);
+        const documentId = validation(args.documentId, "文档标识", 64);
+        const pin = args.pin !== false;
+        const saved = this.store.workspace.pinDocumentToProject(projectId, documentId, pin);
+        this.publish(this.snapshot());
+        return saved;
+      }
       case "project_set_archived": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
         if (typeof args.archived !== "boolean") throw new Error("项目归档状态无效。");
@@ -1872,6 +1880,14 @@ export class AgentEngine {
         const saved = this.store.workspace.upsertDocument({
           ...(args as unknown as MatterDocumentInput),
           authorType: args.authorType === "agent" || args.authorType === "system" ? args.authorType : "user",
+        });
+        this.store.fts.upsert({
+          kind: "document",
+          entityId: saved.id,
+          orgId: saved.orgId ?? null,
+          title: `${saved.title} ${saved.docKey}`,
+          body: saved.content,
+          updatedAt: saved.updatedAt,
         });
         this.publish(this.snapshot(undefined, saved.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
         return saved;
@@ -4895,11 +4911,35 @@ export class AgentEngine {
     }
     const projectPrefix = taskProject
       ? [
-        [
-          `【所属项目/场景】${taskProject.name}`,
-          ...(taskProject.description.trim() ? [`项目背景与约束：${taskProject.description.trim()}`] : []),
-          ...(taskProject.defaultCwd?.trim() ? [`项目默认工作目录：${taskProject.defaultCwd.trim()}`] : []),
-        ].join("\n"),
+        (() => {
+          const lines: string[] = [
+            `【所属项目/场景】${taskProject.name}`,
+            ...(taskProject.description.trim() ? [`项目背景与约束：${taskProject.description.trim()}`] : []),
+            ...(taskProject.instructions?.trim() ? [`项目常驻规范（务必遵循）：\n${boundText(taskProject.instructions.trim(), 3_600)}`] : []),
+            ...(taskProject.defaultCwd?.trim() ? [`项目默认工作目录：${taskProject.defaultCwd.trim()}`] : []),
+            ...(taskProject.referencePaths?.length
+              ? [`项目常驻参考目录/文件：\n${taskProject.referencePaths.map((p) => `- ${p}`).join("\n")}`]
+              : []),
+          ];
+          if (taskProject.pinnedDocIds?.length) {
+            const docSnippets: string[] = [];
+            for (const docId of taskProject.pinnedDocIds.slice(0, 8)) {
+              try {
+                const doc = this.store.workspace.getDocument(docId);
+                if (doc.status === "archived") continue;
+                docSnippets.push(
+                  `- 《${doc.title}》(docId: ${doc.id}, docKey: ${doc.docKey})：${boundText(doc.content.replace(/\s+/g, " ").trim(), 220)}`,
+                );
+              } catch {
+                // Skip deleted doc
+              }
+            }
+            if (docSnippets.length > 0) {
+              lines.push(`项目沉淀参考文档（可用 matter_doc_read 按 docId 读取完整正文）：\n${docSnippets.join("\n")}`);
+            }
+          }
+          return lines.join("\n");
+        })(),
       ]
       : [];
     const activeOrgProjects = agentProfile.orgId
