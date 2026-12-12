@@ -2612,14 +2612,64 @@ export function AgentWorkspaceWindow({
   const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
   const activeProjectIds = useMemo(() => activeProjects.map((p) => p.id), [activeProjects]);
 
-  const handleSaveProject = useCallback(async (input: TaskProjectInput) => {
+  const handleBootstrapProject = useCallback(async (project: TaskProject) => {
+    try {
+      const created = await workspaceRpc<MatterSummary>("project_bootstrap_task", {
+        projectId: project.id,
+      });
+      await loadBundle();
+      setTaskProjectFilter(project.id);
+      setTaskWorkbenchView("my_turn");
+      setProjectWikiActive(false);
+      if (created?.task?.id) {
+        setSelectedTaskId(created.task.id);
+        setXrayMatterId(created.task.id);
+        void loadMatterXray(created.task.id);
+      }
+      setTasksRailRevealSeq((n) => n + 1);
+      setSection("tasks");
+      showDotWhisper(`已发起「${project.name}」AI 初始化任务`);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray, setSection, showDotWhisper]);
+
+  const handleSaveProject = useCallback(async (
+    input: TaskProjectInput,
+    options?: { runBootstrap?: boolean },
+  ) => {
     try {
       const saved = await workspaceRpc<TaskProject>("project_upsert", {
         ...input,
         ...(activeOrgId && !input.orgId ? { orgId: activeOrgId } : {}),
       });
-      await loadBundle();
       if (!input.id) {
+        if (options?.runBootstrap) {
+          try {
+            const created = await workspaceRpc<MatterSummary>("project_bootstrap_task", {
+              projectId: saved.id,
+            });
+            await loadBundle();
+            setTaskProjectFilter(saved.id);
+            setTaskWorkbenchView("my_turn");
+            setProjectWikiActive(false);
+            if (created?.task?.id) {
+              setSelectedTaskId(created.task.id);
+              setXrayMatterId(created.task.id);
+              void loadMatterXray(created.task.id);
+            } else {
+              setSelectedTaskId(null);
+              setXrayMatterId(null);
+            }
+            setTasksRailRevealSeq((n) => n + 1);
+            setSection("tasks");
+            showDotWhisper(`已创建项目「${saved.name}」并启动 AI 初始化任务`);
+            return;
+          } catch (bootstrapErr) {
+            setError(errorText(bootstrapErr));
+          }
+        }
+        await loadBundle();
         setTaskProjectFilter(saved.id);
         setTaskWorkbenchView("my_turn");
         setProjectWikiActive(false);
@@ -2628,13 +2678,14 @@ export function AgentWorkspaceWindow({
         setSection("tasks");
         showDotWhisper(`已创建项目「${saved.name}」，已初始化 AGENTS.md`);
       } else {
+        await loadBundle();
         showDotWhisper(`已保存项目「${saved.name}」`);
       }
     } catch (failure) {
       setError(errorText(failure));
       throw failure;
     }
-  }, [activeOrgId, loadBundle, setSection, showDotWhisper]);
+  }, [activeOrgId, loadBundle, loadMatterXray, setSection, showDotWhisper]);
 
   const handleReorderProjects = useCallback((nextIds: string[]) => {
     const seq = ++projectReorderSeqRef.current;
@@ -4078,7 +4129,7 @@ export function AgentWorkspaceWindow({
                           type="button"
                           className="pp-nav-item pp-project-nav-item"
                           aria-current={isSelected ? "page" : undefined}
-                          title={proj.description || proj.defaultCwd || proj.name}
+                          title={proj.summary || proj.defaultCwd || proj.name}
                           draggable={false}
                           onDragStart={(e) => {
                             if (activeProjects.length > 1) e.preventDefault();
@@ -4355,6 +4406,7 @@ export function AgentWorkspaceWindow({
             onProjectFilterChange={setTaskProjectFilter}
             onCreateProject={() => setProjectModal({ mode: "create" })}
             onEditProject={(project) => setProjectModal({ mode: "edit", project })}
+            onBootstrapProject={handleBootstrapProject}
             onToggleProjectArchived={handleToggleProjectArchived}
             onOpenMatterXray={openMatterXray}
             onOpenChannel={openChannelTarget}
@@ -6726,6 +6778,7 @@ export function AgentWorkspaceWindow({
         onClose={() => setProjectModal(null)}
         onSave={handleSaveProject}
         onOpenWiki={(proj) => openProjectNav(proj.id, { openWiki: true, wikiPath: "AGENTS.md" })}
+        onBootstrapProject={handleBootstrapProject}
         onToggleArchived={handleToggleProjectArchived}
         onDelete={handleDeleteProject}
       />

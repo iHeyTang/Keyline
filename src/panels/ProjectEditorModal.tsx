@@ -1,34 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
 import { ORG_COLORS } from "./OnboardingFlow";
 
 const PROJECT_INSPIRATIONS = [
-  {
-    label: "产品研发",
-    name: "产品研发",
-    description: "围绕版本需求、架构设计、代码实现与测试发布推进，任务默认遵循本仓库代码规范与验证标准。",
-    color: "#2563eb",
-  },
-  {
-    label: "客户交付",
-    name: "客户交付",
-    description: "统筹客户需求对接、定制方案产出、里程碑跟进与交付文档沉淀，对外输出保持专业严谨。",
-    color: "#0f766e",
-  },
-  {
-    label: "内容与增长",
-    name: "内容与增长",
-    description: "聚焦选题策划、文案视频制作、渠道分发与数据复盘，保持统一的品牌语气与视觉风格。",
-    color: "#6d28d9",
-  },
-  {
-    label: "日常运营",
-    name: "日常运营",
-    description: "汇总周期例行检查、周报月报、资料整理与杂项跟进，让日常事务与核心项目互不干扰。",
-    color: "#b45309",
-  },
+  { label: "产品研发", name: "产品研发", color: "#2563eb" },
+  { label: "客户交付", name: "客户交付", color: "#0f766e" },
+  { label: "内容与增长", name: "内容与增长", color: "#6d28d9" },
+  { label: "日常运营", name: "日常运营", color: "#b45309" },
 ] as const;
 
 export function ProjectEditorModal({
@@ -38,6 +18,7 @@ export function ProjectEditorModal({
   onClose,
   onSave,
   onOpenWiki,
+  onBootstrapProject,
   onToggleArchived,
   onDelete,
 }: {
@@ -45,19 +26,20 @@ export function ProjectEditorModal({
   project: TaskProject | null;
   agents: AgentProfile[];
   onClose: () => void;
-  onSave: (input: TaskProjectInput) => Promise<void> | void;
+  onSave: (input: TaskProjectInput, options?: { runBootstrap?: boolean }) => Promise<void> | void;
   onOpenWiki?: (project: TaskProject) => void;
+  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onToggleArchived?: (project: TaskProject) => Promise<void> | void;
   onDelete?: (project: TaskProject) => Promise<void> | void;
 }) {
   const isEditing = Boolean(project);
   const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
   const [wikiDir, setWikiDir] = useState("");
   const [referencePathsText, setReferencePathsText] = useState("");
   const [color, setColor] = useState<string>(ORG_COLORS[2].hex);
   const [defaultCwd, setDefaultCwd] = useState("");
   const [defaultAgentId, setDefaultAgentId] = useState("");
+  const [runBootstrap, setRunBootstrap] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [pickingDir, setPickingDir] = useState<null | "cwd" | "wiki">(null);
   const [saving, setSaving] = useState(false);
@@ -74,33 +56,32 @@ export function ProjectEditorModal({
     if (!open) return;
     if (project) {
       setName(project.name);
-      setDescription(project.description);
       setWikiDir(project.wikiDir ?? "");
       setReferencePathsText((project.referencePaths ?? []).join("\n"));
       setColor(project.color || ORG_COLORS[2].hex);
       setDefaultCwd(project.defaultCwd ?? "");
       setDefaultAgentId(project.defaultAgentId ?? "");
+      setRunBootstrap(false);
       setShowAdvanced(Boolean(project.wikiDir?.trim() || (project.referencePaths?.length ?? 0) > 0));
     } else {
       setName("");
-      setDescription("");
       setWikiDir("");
       setReferencePathsText("");
       setColor(ORG_COLORS[2].hex);
       setDefaultCwd("");
       setDefaultAgentId("");
+      setRunBootstrap(activeAgents.length > 0);
       setShowAdvanced(false);
     }
     setConfirmDelete(false);
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
-  }, [open, project]);
+  }, [open, project, activeAgents.length]);
 
   if (!open) return null;
 
   const applyInspiration = (preset: (typeof PROJECT_INSPIRATIONS)[number]) => {
     setName(preset.name);
-    setDescription(preset.description);
     setColor(preset.color);
     requestAnimationFrame(() => nameRef.current?.focus());
   };
@@ -132,16 +113,18 @@ export function ProjectEditorModal({
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
-      await onSave({
-        ...(project ? { id: project.id } : {}),
-        name: name.trim(),
-        description: description.trim(),
-        wikiDir: wikiDir.trim() || null,
-        referencePaths,
-        color,
-        defaultCwd: defaultCwd.trim() || null,
-        defaultAgentId: defaultAgentId || null,
-      });
+      await onSave(
+        {
+          ...(project ? { id: project.id } : {}),
+          name: name.trim(),
+          wikiDir: wikiDir.trim() || null,
+          referencePaths,
+          color,
+          defaultCwd: defaultCwd.trim() || null,
+          defaultAgentId: defaultAgentId || null,
+        },
+        { runBootstrap: !isEditing && runBootstrap && activeAgents.length > 0 },
+      );
       onClose();
     } finally {
       setSaving(false);
@@ -174,10 +157,10 @@ export function ProjectEditorModal({
     <Modal
       open={open}
       className="pp-org-modal pp-project-modal"
-      title={isEditing ? "项目与场景设置" : "新建项目 / 场景"}
+      title={isEditing ? "项目设置" : "新建项目"}
       description={isEditing
-        ? "调整项目名称、背景约束或默认目录；同一组织下的所有伙伴均可在此协同推进。"
-        : "用来归拢同一项目或场景下的多个任务与自动化；只需填名称即可创建，其余均可按需补充。"}
+        ? "调整项目名称、目录边界与默认负责人；项目规范统一维护在资料库的 AGENTS.md 与 Wiki 中。"
+        : "用项目隔离不同业务的目录、AGENTS.md 规范、Wiki 与任务流；只需填名称即可创建。"}
       onCancel={() => {
         if (!saving) onClose();
       }}
@@ -200,7 +183,13 @@ export function ProjectEditorModal({
             disabled={!name.trim() || saving}
             onClick={() => { void handleSubmit(); }}
           >
-            {saving ? "保存中…" : isEditing ? "保存修改" : "创建项目"}
+            {saving
+              ? "保存中…"
+              : isEditing
+                ? "保存修改"
+                : runBootstrap && activeAgents.length > 0
+                  ? "创建并初始化"
+                  : "创建项目"}
           </button>
         </div>
       )}
@@ -263,48 +252,41 @@ export function ProjectEditorModal({
           </div>
         </div>
 
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="pp-project-desc">
-            项目简介
-            <span className="pp-onboard-optional">
-              {isEditing ? "选填 · 简短描述项目边界" : "选填 · 创建后自动生成初始 AGENTS.md"}
-            </span>
-          </label>
-          <textarea
-            id="pp-project-desc"
-            className="pp-onboard-textarea"
-            rows={2}
-            value={description}
-            maxLength={2000}
-            placeholder="例如：Keyline 桌面工作台，聚焦异步任务交付、伙伴协同与本地微工具…"
-            onChange={(e) => setDescription(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && name.trim() && !saving) {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
-          />
-        </div>
-
-        {isEditing && project && onOpenWiki && (
+        {isEditing && project && (onOpenWiki || onBootstrapProject) && (
           <div className="pp-project-wiki-callout">
             <div className="pp-project-wiki-callout-copy">
-              <span className="pp-project-wiki-callout-title">常驻规范与项目资料库</span>
+              <span className="pp-project-wiki-callout-title">项目资料库（AGENTS.md & Wiki）</span>
               <span className="pp-project-wiki-callout-sub">
-                项目规范统一维护在标准 AGENTS.md 与 Wiki Markdown 文档中，支持伙伴按需检索与共写。
+                项目背景、规范与推荐协作分工统一维护在 AGENTS.md 与 Wiki 文档中。
               </span>
             </div>
-            <button
-              type="button"
-              className="pp-org-ghost-btn"
-              onClick={() => {
-                onClose();
-                onOpenWiki(project);
-              }}
-            >
-              打开资料库 →
-            </button>
+            <div className="pp-project-wiki-callout-actions">
+              {onBootstrapProject && activeAgents.length > 0 && (
+                <button
+                  type="button"
+                  className="pp-org-ghost-btn"
+                  disabled={saving}
+                  onClick={() => {
+                    onClose();
+                    void onBootstrapProject(project);
+                  }}
+                >
+                  AI 重新梳理
+                </button>
+              )}
+              {onOpenWiki && (
+                <button
+                  type="button"
+                  className="pp-org-ghost-btn"
+                  onClick={() => {
+                    onClose();
+                    onOpenWiki(project);
+                  }}
+                >
+                  打开资料库 →
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -337,21 +319,50 @@ export function ProjectEditorModal({
           <div className="pp-onboard-field">
             <label className="pp-onboard-label" htmlFor="pp-project-agent">
               默认负责伙伴
-              <span className="pp-onboard-optional">选填 · 新建任务时默认指派</span>
+              <span className="pp-onboard-optional">
+                {!isEditing && runBootstrap ? "留空则由 AI 初始化任务自动评估推荐" : "选填 · 新建任务时默认指派"}
+              </span>
             </label>
             <CapsuleSelect
               id="pp-project-agent"
               className="pp-onboard-select"
               variant="compact"
-              selectedLabel={selectedAgent ? selectedAgent.name : "不指定（自动指派）"}
+              selectedLabel={
+                selectedAgent
+                  ? selectedAgent.name
+                  : !isEditing && runBootstrap
+                    ? "交给 AI 初始化判断"
+                    : "不指定（自动指派）"
+              }
               value={selectedAgent ? defaultAgentId : ""}
               onChange={(e) => setDefaultAgentId(e.target.value)}
             >
-              <option value="">不指定（自动指派）</option>
+              <option value="">
+                {!isEditing && runBootstrap ? "交给 AI 初始化判断" : "不指定（自动指派）"}
+              </option>
               {activeAgents.map((ag) => (
                 <option key={ag.id} value={ag.id}>{ag.name}</option>
               ))}
             </CapsuleSelect>
+          </div>
+        )}
+
+        {!isEditing && activeAgents.length > 0 && (
+          <div className="pp-project-bootstrap-card" data-enabled={runBootstrap || undefined}>
+            <div className="pp-project-bootstrap-copy">
+              <div className="pp-project-bootstrap-title-row">
+                <span className="pp-project-bootstrap-title">创建后发起「项目初始化」任务</span>
+                <span className="pp-project-bootstrap-pill">推荐</span>
+              </div>
+              <span className="pp-project-bootstrap-sub">
+                由伙伴自动巡检目录与资料、提炼项目核心内容并撰写 AGENTS.md / 初始 Wiki，同时评估推荐参与的智能体与默认负责人。
+              </span>
+            </div>
+            <Switch
+              checked={runBootstrap}
+              aria-label="创建后发起项目初始化任务"
+              onChange={(e) => setRunBootstrap(e.target.checked)}
+            />
           </div>
         )}
 

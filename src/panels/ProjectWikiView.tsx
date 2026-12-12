@@ -146,6 +146,7 @@ export function ProjectWikiView({
   onConsumeRevealRequest,
   onOpenLink,
   onEditProject,
+  onBootstrapProject,
   onCreateTaskFromDoc,
   onProjectsChanged,
 }: {
@@ -154,6 +155,7 @@ export function ProjectWikiView({
   onConsumeRevealRequest?: () => void;
   onOpenLink: (url: string) => void;
   onEditProject?: (project: TaskProject) => void;
+  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onCreateTaskFromDoc?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
 }) {
@@ -1010,6 +1012,16 @@ export function ProjectWikiView({
                   {saving ? "保存中…" : "保存"}
                 </Button>
               </>
+            )}
+
+            {doc && !doc.readonly && doc.relativePath === "AGENTS.md" && onBootstrapProject && (
+              <Button
+                variant="glass"
+                size="small"
+                onClick={() => { void onBootstrapProject(project); }}
+              >
+                AI 自动梳理
+              </Button>
             )}
 
             {doc && onCreateTaskFromDoc && (

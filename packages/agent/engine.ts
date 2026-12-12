@@ -42,11 +42,13 @@ import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import {
+  buildProjectBootstrapTaskPrompt,
   buildProjectContextPromptSection,
   buildProjectWikiTree,
   createProjectWikiFolder,
   deleteProjectWikiEntry,
   ensureProjectWikiScaffold,
+  extractProjectSummaryFromAgentsFile,
   promoteMatterDocumentToWiki,
   readProjectWikiFile,
   renameProjectWikiEntry,
@@ -1610,7 +1612,10 @@ export class AgentEngine {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
           : (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        return this.store.workspace.listProjects(Boolean(args.includeArchived), orgId);
+        return this.store.workspace.listProjects(Boolean(args.includeArchived), orgId).map((p) => {
+          const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
+          return summary ? { ...p, summary } : p;
+        });
       }
       case "project_upsert": {
         const saved = this.store.workspace.upsertProject(args as unknown as TaskProjectInput);
@@ -1621,7 +1626,38 @@ export class AgentEngine {
           // Best-effort scaffold & index sync
         }
         this.publish(this.snapshot());
-        return saved;
+        const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(saved.orgId), saved);
+        return summary ? { ...saved, summary } : saved;
+      }
+      case "project_bootstrap_task": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const orgWorkspaceDir = this.store.orgWorkspaceRoot(project.orgId);
+        try {
+          ensureProjectWikiScaffold(orgWorkspaceDir, project);
+        } catch {
+          // Non-fatal
+        }
+        const orgAgents = this.store.workspace.listAgents(false, project.orgId);
+        if (orgAgents.length === 0) {
+          throw new Error("请先为当前组织添加至少一位伙伴，才能执行项目初始化任务。");
+        }
+        const explicitOwner = project.defaultAgentId
+          ? orgAgents.find((a) => a.id === project.defaultAgentId)
+          : undefined;
+        const secretary = orgAgents.find((a) => a.isSecretary);
+        const owner = explicitOwner ?? secretary ?? orgAgents[0]!;
+        const { title, text } = buildProjectBootstrapTaskPrompt(project, {
+          hasExplicitOwner: Boolean(explicitOwner),
+        });
+        const created: MatterSummary = this.handle("matter_create", {
+          orgId: project.orgId,
+          projectId: project.id,
+          ownerAgentId: owner.id,
+          requestId: randomUUID(),
+          title,
+          text,
+        }) as MatterSummary;
+        return created;
       }
       case "projects_reorder": {
         if (!Array.isArray(args.projectIds)) {
@@ -1962,7 +1998,12 @@ export class AgentEngine {
           quickActionRouting: this.store.workspace.getQuickActionRouting(orgScope),
           launcherPins: this.store.workspace.getLauncherPins(),
           matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
-          projects: orgScope ? this.store.workspace.listProjects(true, orgScope) : [],
+          projects: orgScope
+            ? this.store.workspace.listProjects(true, orgScope).map((p) => {
+                const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
+                return summary ? { ...p, summary } : p;
+              })
+            : [],
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
           schedules: this.store.listTaskSchedules(undefined, orgScope),
           watchers: this.store.background.listWatchers(orgScope),
@@ -5233,7 +5274,8 @@ export class AgentEngine {
       ? this.store.workspace.listProjects(false, agentProfile.orgId)
       : [];
     const projectRosterLines = activeOrgProjects.map((p) => {
-      const desc = p.description.trim() ? `：${boundText(p.description.trim(), 120)}` : "";
+      const liveSummary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
+      const desc = liveSummary ? `：${boundText(liveSummary, 120)}` : "";
       const cwd = p.defaultCwd?.trim() ? `（目录：${p.defaultCwd.trim()}）` : "";
       return `- ${p.name} (projectId: ${p.id})${cwd}${desc}`;
     });

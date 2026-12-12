@@ -474,6 +474,7 @@ export function TasksView({
   onProjectFilterChange,
   onCreateProject,
   onEditProject,
+  onBootstrapProject,
   onToggleProjectArchived,
   onOpenMatterXray,
   onOpenChannel,
@@ -531,6 +532,7 @@ export function TasksView({
   onProjectFilterChange?: (projectId: string) => void;
   onCreateProject?: () => void;
   onEditProject?: (project: TaskProject) => void;
+  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
   onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; queueIds?: string[] }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
@@ -1490,6 +1492,7 @@ export function TasksView({
             onConsumeRevealRequest={onConsumeWikiRevealRequest}
             onOpenLink={onOpenLink ?? (() => {})}
             onEditProject={onEditProject}
+            onBootstrapProject={onBootstrapProject}
             onCreateTaskFromDoc={onCreateTaskFromWiki}
             onProjectsChanged={onProjectsChanged}
           />
@@ -2050,6 +2053,15 @@ export function TasksView({
                   <Button variant="glass" size="small" onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}>
                     + 新建任务
                   </Button>
+                  {selectedProject && onBootstrapProject && activeAgents.length > 0 && (
+                    <Button
+                      variant="glass"
+                      size="small"
+                      onClick={() => { void onBootstrapProject(selectedProject); }}
+                    >
+                      AI 自动初始化项目
+                    </Button>
+                  )}
                   {selectedProject && (
                     <Button
                       variant="glass"
