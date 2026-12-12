@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -9,7 +9,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -18,7 +18,6 @@ use uuid::Uuid;
 use crate::launcher::pinned::is_pinned_label;
 
 pub(crate) const CLIPBOARD_NAMESPACE: &str = "keyline.clipboard-history";
-pub(crate) const NOTES_NAMESPACE: &str = "keyline.snippets";
 
 const MAX_BLOB_BYTES: usize = 96 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 512 * 1024;
@@ -136,7 +135,7 @@ fn ensure_directory(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 fn namespace_directory(app: &AppHandle, namespace: &str) -> Result<PathBuf, String> {
-    if !matches!(namespace, CLIPBOARD_NAMESPACE | NOTES_NAMESPACE) {
+    if namespace != CLIPBOARD_NAMESPACE {
         return Err("不支持的本地记录命名空间。".into());
     }
     let root = data_path(app, "keyline-extensions")?;
@@ -458,33 +457,6 @@ fn ensure_host_window(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickNoteImageInput {
-    pub name: String,
-    pub mime: String,
-    pub base64: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickSavedNoteResult {
-    pub record_id: String,
-    pub uid: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickNoteSummary {
-    pub id: String,
-    pub uid: String,
-    pub title: String,
-    pub text: String,
-    pub tags: Vec<String>,
-    pub updated_at: u64,
-    pub created_at: u64,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickClipboardItem {
@@ -503,196 +475,6 @@ pub struct ClipboardHistorySnapshot {
     pub recording: bool,
     pub total_count: usize,
     pub items: Vec<QuickClipboardItem>,
-}
-
-#[tauri::command]
-pub async fn quick_save_note(
-    window: WebviewWindow,
-    title: Option<String>,
-    text: String,
-    tags: Option<Vec<String>>,
-    image: Option<QuickNoteImageInput>,
-) -> Result<QuickSavedNoteResult, String> {
-    ensure_host_window(&window)?;
-    let clean_text = text.trim().to_owned();
-    if clean_text.is_empty() && image.is_none() {
-        return Err("笔记内容不能为空。".into());
-    }
-    let clean_title = title
-        .map(|s| s.trim().chars().take(120).collect::<String>())
-        .filter(|s| !s.is_empty());
-    let clean_tags: Vec<String> = tags
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.trim().trim_start_matches('#').to_owned())
-        .filter(|t| !t.is_empty() && t.len() <= 48)
-        .take(8)
-        .collect();
-    let decoded_image: Option<(String, String, Vec<u8>)> = if let Some(img) = image {
-        let bytes = STANDARD
-            .decode(img.base64.trim())
-            .map_err(|_| "图片数据无效。".to_owned())?;
-        if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
-            return Err("图片超过 16 MB 上限。".into());
-        }
-        let mime = if img.mime.starts_with("image/") {
-            img.mime
-        } else {
-            "image/png".to_owned()
-        };
-        let name = if img.name.trim().is_empty() {
-            "screenshot.png".to_owned()
-        } else {
-            img.name.trim().chars().take(120).collect()
-        };
-        Some((name, mime, bytes))
-    } else {
-        None
-    };
-
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let uid = Uuid::new_v4().to_string();
-
-    store_job(window.app_handle().clone(), move |app| {
-        let mut attachments_meta = Vec::new();
-        let mut blobs: Vec<(&str, &[u8])> = Vec::new();
-        if let Some((ref name, ref mime, ref bytes)) = decoded_image {
-            attachments_meta.push(json!({
-                "key": "img1",
-                "name": name,
-                "type": mime,
-            }));
-            blobs.push(("img1", bytes.as_slice()));
-        }
-        let mut meta = json!({
-            "kind": "note",
-            "uid": uid,
-            "text": clean_text,
-            "tags": clean_tags,
-            "revision": 1,
-            "createdAt": now_ms,
-            "updatedAt": now_ms,
-        });
-        if let Some(title) = clean_title {
-            meta["title"] = json!(title);
-        }
-        if !attachments_meta.is_empty() {
-            meta["attachments"] = json!(attachments_meta);
-        }
-        let record_id = create_record(app, NOTES_NAMESPACE, meta, &blobs)?;
-        Ok(QuickSavedNoteResult { record_id, uid })
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn quick_list_notes(
-    window: WebviewWindow,
-    query: Option<String>,
-    limit: Option<usize>,
-) -> Result<Vec<QuickNoteSummary>, String> {
-    ensure_host_window(&window)?;
-    let q = query.unwrap_or_default().trim().to_lowercase();
-    let cap = limit.unwrap_or(18).clamp(1, 50);
-    store_job(window.app_handle().clone(), move |app| {
-        let records = match list_records(app, NOTES_NAMESPACE) {
-            Ok(list) => list,
-            Err(_) => return Ok(Vec::new()),
-        };
-        let mut latest: BTreeMap<String, (u64, QuickNoteSummary)> = BTreeMap::new();
-        for rec in records {
-            let Some(obj) = rec.metadata.as_object() else {
-                continue;
-            };
-            if obj.get("kind").and_then(Value::as_str) != Some("note") {
-                continue;
-            }
-            let uid = obj
-                .get("uid")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&rec.id)
-                .to_owned();
-            let revision = obj.get("revision").and_then(Value::as_u64).unwrap_or(1);
-            let text = obj
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let title = obj
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    text.lines()
-                        .find(|line| !line.trim().is_empty())
-                        .unwrap_or("无标题笔记")
-                        .trim()
-                        .chars()
-                        .take(48)
-                        .collect()
-                });
-            let tags: Vec<String> = obj
-                .get("tags")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let updated_at = obj
-                .get("updatedAt")
-                .and_then(Value::as_u64)
-                .unwrap_or(rec.created_at);
-            let created_at = obj
-                .get("createdAt")
-                .and_then(Value::as_u64)
-                .unwrap_or(rec.created_at);
-            let candidate = QuickNoteSummary {
-                id: rec.id,
-                uid: uid.clone(),
-                title,
-                text,
-                tags,
-                updated_at,
-                created_at,
-            };
-            match latest.get(&uid) {
-                Some((prev_rev, prev_note))
-                    if revision < *prev_rev
-                        || (revision == *prev_rev && candidate.updated_at <= prev_note.updated_at) =>
-                {
-                    continue;
-                }
-                _ => {
-                    latest.insert(uid, (revision, candidate));
-                }
-            }
-        }
-        let mut notes: Vec<QuickNoteSummary> = latest
-            .into_values()
-            .map(|(_, note)| note)
-            .filter(|note| {
-                if q.is_empty() {
-                    return true;
-                }
-                note.title.to_lowercase().contains(&q)
-                    || note.text.to_lowercase().contains(&q)
-                    || note.tags.iter().any(|t| t.to_lowercase().contains(&q))
-            })
-            .collect();
-        notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        notes.truncate(cap);
-        Ok(notes)
-    })
-    .await
 }
 
 fn collect_clipboard_items(
@@ -957,6 +739,8 @@ pub async fn clipboard_history_clear(window: WebviewWindow) -> Result<usize, Str
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

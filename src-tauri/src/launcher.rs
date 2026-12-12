@@ -3049,8 +3049,6 @@ pub fn run() {
             file_dialogs::tool_save_file,
             file_dialogs::tool_pick_image,
             qr_decode::decode_qr_image,
-            records::quick_save_note,
-            records::quick_list_notes,
             records::quick_list_clipboard,
             records::quick_read_clipboard_image,
             records::clipboard_history_list,

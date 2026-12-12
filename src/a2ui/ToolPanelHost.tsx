@@ -76,14 +76,6 @@ export function ToolPanelHost({
             base64: eff.base64 ?? null,
           });
           if (saved) showToast(`已保存 ${eff.filename}`, "ok");
-        } else if (eff.type === "save_note") {
-          await invoke("quick_save_note", {
-            title: eff.title ?? null,
-            text: eff.text,
-            tags: eff.tags ?? null,
-            image: null,
-          });
-          showToast("已保存到快速笔记", "ok");
         } else if (eff.type === "open_url") {
           await invoke("agent_open_link", { url: eff.url });
         } else if (eff.type === "open_tool") {
