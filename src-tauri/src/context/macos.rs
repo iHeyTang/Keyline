@@ -531,7 +531,7 @@ impl AxReader {
         }
         let name = ax_attribute_name(attribute)?;
         let mut result = ptr::null_mut();
-        if unsafe {
+        let array = if unsafe {
             AXUIElementCopyAttributeValues(
                 element.as_ptr(),
                 name.as_ptr(),
@@ -539,11 +539,14 @@ impl AxReader {
                 limit as isize,
                 &mut result,
             )
-        } != 0
+        } == 0
         {
-            return None;
-        }
-        let array = CfObject::from_owned(result)?;
+            CfObject::from_owned(result)?
+        } else {
+            // Some AppKit/Finder controls (e.g. AXOutline AXSelectedRows) reject ranged CopyAttributeValues
+            // while succeeding via single-shot AXUIElementCopyAttributeValue.
+            self.attribute(element, attribute)?
+        };
         unsafe {
             if CFGetTypeID(array.as_ptr()) != CFArrayGetTypeID() {
                 return None;
@@ -565,6 +568,7 @@ impl AxReader {
 
     fn children(&self, element: &CfObject, limit: usize) -> Vec<CfObject> {
         self.element_list(element, c"AXVisibleChildren", limit)
+            .filter(|items| !items.is_empty())
             .or_else(|| self.element_list(element, c"AXChildren", limit))
             .unwrap_or_default()
     }
@@ -917,7 +921,16 @@ fn describe_hit(
                 snapshot.selected_image = hit_path.as_deref().and_then(image::file_image);
             }
             if demand.contains(&SelectedFiles) {
-                let (files, folders) = image::finder_items(reader, &path, window, pid, hit_path);
+                let (files, folders) = image::finder_items(reader, &path, window, pid, hit_path.clone());
+                #[cfg(debug_assertions)]
+                if files.is_empty() && folders.is_empty() {
+                    let roles = path.iter().map(|n| n.role.as_str()).collect::<Vec<_>>().join(" > ");
+                    let doc = window.and_then(|w| reader.url_string(w, c"AXDocument", URL_LIMIT));
+                    eprintln!(
+                        "[context][finder] empty capture: roles=[{roles}] has_window={} doc={doc:?} hit={hit_path:?}",
+                        window.is_some(),
+                    );
+                }
                 snapshot.selected_files = files;
                 snapshot.selected_folders = folders;
             }

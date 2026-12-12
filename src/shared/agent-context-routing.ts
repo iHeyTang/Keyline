@@ -185,9 +185,12 @@ export function matchContextAgents(
 
     // 3) Resource type match
     const isGeneralist = Boolean(agent.isSecretary || agent.id === "agent:general");
-    const declaredResources = rules?.resources ?? ["text", "image", "file", "url"];
+    const declaredResources = rules?.resources ?? ["text", "image", "file", "folder", "url"];
     const specificResources = detected.resources.filter((r) => r !== "text");
-    const matchedSpecific = specificResources.filter((r) => declaredResources.includes(r));
+    const matchedSpecific = specificResources.filter((r) => (
+      declaredResources.includes(r)
+      || (r === "folder" && (declaredResources.includes("file") || isGeneralist))
+    ));
     if (matchedSpecific.length > 0) {
       score += 30 + matchedSpecific.length * 8;
       if (reasons.length === 0) {
@@ -198,8 +201,8 @@ export function matchContextAgents(
       if (reasons.length === 0) {
         reasons.push("响应文本");
       }
-    } else if (isGeneralist && declaredResources.includes("text") && detected.resources.includes("text")) {
-      // Keep coordinator/generalist available as a low-priority fallback for text/code resources
+    } else if (isGeneralist && (declaredResources.includes("text") || detected.resources.includes("folder"))) {
+      // Keep coordinator/generalist available as a low-priority fallback
       score += 12;
       if (reasons.length === 0) {
         reasons.push("通用处理");
