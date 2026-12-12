@@ -302,9 +302,9 @@ export function PlaybookEditorModal({
                     onChange={(e) => setAcceptsInput(e.target.value as QuickActionAcceptsInput)}
                   >
                     <option value="any">任意内容</option>
-                    <option value="text">文字与代码</option>
-                    <option value="image">图片与截屏</option>
-                    <option value="file">文件</option>
+                    <option value="text">文本（选区文字、代码与对话）</option>
+                    <option value="image">图片（截屏、剪贴板图或图片文件）</option>
+                    <option value="file">文件（文档、表格、代码文件等）</option>
                   </CapsuleSelect>
                 </div>
               </div>

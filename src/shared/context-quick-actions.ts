@@ -156,7 +156,7 @@ export function selectInlineContextActions(
     if (hasFiles) {
       const hasCode = resources.includes("code");
       const baseIds: Exclude<BaseInlineContextActionId, "to_task">[] = hasImage
-        ? ["ocr_image", "explain_image", "summarize_file"]
+        ? ["ocr_image", "translate_image", "explain_image", "summarize_file"]
         : hasCode
           ? ["summarize_file", "explain_error", "improve_code"]
           : ["summarize_file", "translate"];
