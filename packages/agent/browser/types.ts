@@ -96,6 +96,33 @@ export type BrowserNativeEvent =
       tabId: string;
     };
 
+export interface BrowserDiagnosticEntry {
+  kind: "console_error" | "console_warn" | "page_error" | "network_error";
+  message: string;
+  at: number;
+  url?: string;
+  status?: number;
+  method?: string;
+}
+
+export interface BrowserDiagnosticsResult {
+  url: string;
+  title: string;
+  hookInstalled: boolean;
+  entries: BrowserDiagnosticEntry[];
+  errorCount: number;
+  warnCount: number;
+}
+
+export interface BrowserPageContextResult {
+  url: string;
+  title: string;
+  selection: string;
+  headings: string[];
+  mainText: string;
+  errorCount: number;
+}
+
 export interface EmbeddedBrowserDriver {
   createTab(tabId: string, url: string, opts?: { waitForSettle?: boolean }): Promise<BrowserPageLocation>;
   navigate(
@@ -109,6 +136,9 @@ export interface EmbeddedBrowserDriver {
   type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
   screenshot(tabId: string): Promise<BrowserScreenshotResult>;
+  installDiagnosticsHook?(tabId: string): Promise<void>;
+  readDiagnostics?(tabId: string, opts?: { includeWarnings?: boolean; limit?: number }): Promise<BrowserDiagnosticsResult>;
+  extractPageContext?(tabId: string, opts?: { maxTextChars?: number }): Promise<BrowserPageContextResult>;
   closeTab(tabId: string): Promise<void>;
   closeAllTabs(): Promise<void>;
   revealTab(payload: BrowserTabRevealPayload): Promise<void>;

@@ -109,6 +109,25 @@ import {
   inspectWorkspaceDiff,
 } from "./workspace-diff.ts";
 import {
+  capturePreTurnSnapshot,
+  finalizeTurnSnapshot,
+  listTaskSnapshots,
+  rollbackTaskSnapshot,
+  type PendingTurnSnapshot,
+} from "./workspace-snapshots.ts";
+import {
+  distillTaskToMicroToolDraft,
+  distillTaskToPlaybookDraft,
+  evaluateTwoStageGate,
+  normalizeToolGateMode,
+} from "./automation-pipeline.ts";
+import {
+  exportWorkspaceBackup,
+  inspectWorkspaceBackup,
+  restoreWorkspaceBackup,
+} from "./workspace-backup.ts";
+import { applyPlaybookVariables } from "./composer-commands.ts";
+import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
   resolveWorkspaceTargetInfo, searchWorkspaceFiles,
 } from "./workspace-files.ts";
@@ -252,6 +271,7 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
   const onlyNotifyOnChange = args.onlyNotifyOnChange === undefined ? undefined
     : typeof args.onlyNotifyOnChange === "boolean" ? args.onlyNotifyOnChange
     : (() => { throw new Error("定时任务变化提醒选项无效。"); })();
+  const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     ...(args.projectId === null || args.projectId === ""
@@ -267,6 +287,7 @@ function scheduleInput(args: Record<string, unknown>): TaskScheduleInput {
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
     ...(toolId ? { toolId } : {}),
     ...(toolInputJson ? { toolInputJson } : {}),
+    ...(toolGateMode ? { toolGateMode } : {}),
     ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
       ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() } : {}),
     ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
@@ -295,6 +316,7 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
     ? boundText(args.globPattern.trim(), 240)
     : undefined;
   const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
+  const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
   return {
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     ...(args.projectId === null || args.projectId === ""
@@ -310,6 +332,7 @@ function watcherInput(args: Record<string, unknown>): FolderWatcherInput {
     promptTemplate,
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),
     ...(toolId ? { toolId } : {}),
+    ...(toolGateMode ? { toolGateMode } : {}),
     ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
     ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
     ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
@@ -2932,6 +2955,82 @@ export class AgentEngine {
         return this.handleAutomationDraftFromText(args);
       case "automation_apply_draft":
         return this.handleAutomationApplyDraft(args);
+      case "matter_distill_draft": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const target = args.target === "micro_tool" ? "micro_tool" : "playbook";
+        const task = this.store.background.task(taskId);
+        if (target === "micro_tool") {
+          return {
+            target: "micro_tool" as const,
+            draft: distillTaskToMicroToolDraft({
+              title: task.title,
+              text: task.text,
+              bossSummary: task.bossSummary,
+            }),
+          };
+        }
+        return {
+          target: "playbook" as const,
+          draft: distillTaskToPlaybookDraft({
+            title: task.title,
+            text: task.text,
+            bossSummary: task.bossSummary,
+            ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId,
+          }),
+        };
+      }
+      case "automation_webhook_trigger":
+        return this.handleAutomationWebhookTrigger(args);
+      case "usage_analytics_summary": {
+        const days = typeof args.days === "number" && Number.isFinite(args.days) ? args.days : 30;
+        const analytics = this.store.workspace.getUsageAnalytics(days);
+        const allOrgs = this.store.workspace.listOrganizations();
+        const agentsById = new Map<string, AgentProfile>();
+        const projectsById = new Map<string, TaskProject>();
+        for (const o of allOrgs) {
+          for (const a of this.store.workspace.listAgents(true, o.id)) agentsById.set(a.id, a);
+          for (const p of this.store.workspace.listProjects(true, o.id)) projectsById.set(p.id, p);
+        }
+        for (const a of this.store.workspace.listAgents(true)) agentsById.set(a.id, a);
+        for (const p of this.store.workspace.listProjects(true)) projectsById.set(p.id, p);
+        const providersById = new Map(this.store.workspace.listProviders().map((p) => [p.id, p]));
+        return {
+          ...analytics,
+          byProvider: analytics.byProvider.map((row) => ({
+            ...row,
+            name: providersById.get(row.providerId)?.name ?? row.providerId,
+          })),
+          byAgent: analytics.byAgent.map((row) => ({
+            ...row,
+            name: agentsById.get(row.agentId)?.name ?? row.agentId,
+          })),
+          byProject: analytics.byProject.map((row) => ({
+            ...row,
+            name: row.projectId === "__unassigned__"
+              ? "未归类项目"
+              : (projectsById.get(row.projectId)?.name ?? row.projectId),
+          })),
+        };
+      }
+      case "workspace_backup_export": {
+        const exported = exportWorkspaceBackup(this.store);
+        return {
+          filename: exported.filename,
+          json: exported.json,
+          summary: exported.summary,
+        };
+      }
+      case "workspace_backup_inspect": {
+        const rawJson = validation(args.json, "备份数据", 8_000_000);
+        return inspectWorkspaceBackup(rawJson);
+      }
+      case "workspace_backup_restore": {
+        const rawJson = validation(args.json, "备份数据", 8_000_000);
+        const result = restoreWorkspaceBackup(this.store, rawJson);
+        this.folderWatchers.sync();
+        this.publish(this.snapshot());
+        return result;
+      }
       case "browser_status":
         return this.browser.getStatus();
       case "browser_tab_create": {
@@ -2979,6 +3078,55 @@ export class AgentEngine {
           ...(tabId ? { tabId } : {}),
           context: { actor: "human" },
         }).then(() => this.browser.getStatus());
+      }
+      case "browser_extract_context": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        const maxTextChars = typeof args.maxTextChars === "number" && Number.isFinite(args.maxTextChars)
+          ? args.maxTextChars
+          : 3_200;
+        return this.browser.extractTabContext({
+          ...(tabId ? { tabId } : {}),
+          maxTextChars,
+          context: { actor: "human" },
+        });
+      }
+      case "browser_diagnostics": {
+        const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        return this.browser.getDiagnostics({
+          ...(tabId ? { tabId } : {}),
+          includeWarnings: args.includeWarnings === true,
+          limit: typeof args.limit === "number" ? args.limit : 30,
+          context: { actor: "human" },
+        });
+      }
+      case "browser_watch_page": {
+        const rawUrl = validation(args.url, "网页地址", 2_048);
+        const pageTitle = typeof args.title === "string" && args.title.trim()
+          ? boundText(args.title.trim(), 60)
+          : boundText(rawUrl.replace(/^https?:\/\//i, ""), 60);
+        const cadence = args.cadence === "hourly" || args.cadence === "daily" || args.cadence === "weekdays" || args.cadence === "weekly"
+          ? args.cadence
+          : "daily";
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const timeZone = resolveValidTimeZone(typeof args.timeZone === "string" ? args.timeZone : undefined);
+        const startsAt = Date.now() + (cadence === "hourly" ? 60 * 60_000 : 24 * 60 * 60_000);
+        const saved = this.store.createSchedule({
+          requestId: typeof args.requestId === "string" && args.requestId.trim() ? args.requestId.trim() : randomUUID(),
+          ...(orgId ? { orgId } : {}),
+          ...(typeof args.projectId === "string" && args.projectId.trim() ? { projectId: args.projectId.trim() } : {}),
+          ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? { targetAgentId: args.agentId.trim() } : {}),
+          title: `网页监控：${pageTitle}`,
+          text: `请检查网页 ${rawUrl} 的最新内容变化，提炼核心更新点；若与上次相比没有实质变化，请简短说明无变化。`,
+          startsAt,
+          timeZone,
+          cadence,
+          onlyNotifyOnChange: true,
+        });
+        this.publish(this.snapshot());
+        return saved;
       }
       case "browser_tabs_close_scope": {
         const scopeKey = validation(args.scopeKey, "任务分组标识", 180);
@@ -3112,6 +3260,15 @@ export class AgentEngine {
         const taskId = validation(args.taskId, "任务标识", 64);
         const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
         return discardWorkspaceChanges(workspaceDir, targetDir);
+      }
+      case "matter_list_snapshots": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        return listTaskSnapshots(this.store.dataDir, taskId);
+      }
+      case "matter_rollback_snapshot": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const snapshotId = validation(args.snapshotId, "快照标识", 128);
+        return rollbackTaskSnapshot(this.store.dataDir, taskId, snapshotId);
       }
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
@@ -4232,6 +4389,7 @@ export class AgentEngine {
     let lastPublish = 0;
     let publishTimer: NodeJS.Timeout | undefined;
     let workspaceCleanup = () => {};
+    let pendingTurnSnapshot: PendingTurnSnapshot | null = null;
     let mcpToken: string | undefined;
     let externalUsage: RunUsage | undefined;
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
@@ -4287,6 +4445,19 @@ export class AgentEngine {
       };
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
+      if (!executionWorkspace.usedWorktree) {
+        try {
+          pendingTurnSnapshot = capturePreTurnSnapshot({
+            dataDir: this.store.dataDir,
+            taskId: rootTaskId ?? backgroundTaskId ?? runId,
+            runId,
+            workspacePath: executionWorkspace.cwd,
+            label: boundText(request.text, 72),
+          });
+        } catch {
+          pendingTurnSnapshot = null;
+        }
+      }
 
       const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, agent.id);
       const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, boundSkills, {
@@ -4772,6 +4943,23 @@ export class AgentEngine {
       clearTimeout(publishTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       this.browser.markRunCompleted(runId);
+      if (pendingTurnSnapshot) {
+        try {
+          const savedSnapshot = finalizeTurnSnapshot(pendingTurnSnapshot);
+          if (savedSnapshot) {
+            this.store.event(runId, "turn_snapshot", {
+              snapshotId: savedSnapshot.id,
+              workspacePath: savedSnapshot.workspacePath,
+              created: savedSnapshot.created.length,
+              modified: savedSnapshot.modified.length,
+              deleted: savedSnapshot.deleted.length,
+            });
+          }
+        } catch {
+          // Best-effort snapshot finalization should never abort run completion
+        }
+        pendingTurnSnapshot = null;
+      }
       workspaceCleanup();
       if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
         status = "interrupted";
@@ -5681,6 +5869,117 @@ export class AgentEngine {
     return { kind: "watcher" as const, watcher };
   }
 
+  private async handleAutomationWebhookTrigger(args: Record<string, unknown>) {
+    const orgId = typeof args.orgId === "string" && args.orgId.trim()
+      ? args.orgId.trim()
+      : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+    const projectId = typeof args.projectId === "string" && args.projectId.trim()
+      ? args.projectId.trim()
+      : undefined;
+    const rawParams = args.params && typeof args.params === "object" && !Array.isArray(args.params)
+      ? Object.fromEntries(
+          Object.entries(args.params as Record<string, unknown>)
+            .filter(([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+            .map(([k, v]) => [k, String(v)]),
+        )
+      : {};
+    const payloadObj = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+      ? args.payload as Record<string, unknown>
+      : {};
+
+    // 1. Optional 0-Token local micro-tool stage
+    const toolIdArg = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
+    const toolSlugArg = typeof args.toolSlug === "string" && args.toolSlug.trim() ? args.toolSlug.trim().toLowerCase() : undefined;
+    const tool = toolIdArg
+      ? this.store.workspace.listTools().find((t) => t.id === toolIdArg)
+      : toolSlugArg
+        ? this.store.workspace.listTools().find((t) => t.slug.toLowerCase() === toolSlugArg)
+        : undefined;
+
+    let toolOutputText = "";
+    let toolRawOutput: unknown = undefined;
+    if (tool) {
+      const ran = await this.executeRegisteredTool({
+        toolId: tool.id,
+        input: { ...payloadObj, ...rawParams },
+        actor: "agent",
+      });
+      toolRawOutput = ran.output;
+      toolOutputText = formatMicroToolOutputText(ran.output);
+    }
+
+    // 2. Resolve optional Playbook or explicit task prompt
+    const playbookIdArg = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
+    const playbookSlugArg = typeof args.playbookSlug === "string" && args.playbookSlug.trim()
+      ? args.playbookSlug.trim().replace(/^\/+/, "").toLowerCase()
+      : undefined;
+    const playbook = playbookIdArg
+      ? this.store.workspace.listQuickActions().find((q) => q.id === playbookIdArg)
+      : playbookSlugArg
+        ? this.store.workspace.listQuickActions().find((q) => (q.slashSlug ?? "").replace(/^\/+/, "").toLowerCase() === playbookSlugArg)
+        : undefined;
+
+    const explicitText = typeof args.text === "string" ? args.text.trim() : "";
+    const basePrompt = playbook?.promptTemplate?.trim()
+      ? applyPlaybookVariables(playbook.promptTemplate.trim(), { ...rawParams, ...(toolOutputText ? { toolOutput: toolOutputText } : {}) })
+      : explicitText;
+
+    if (!basePrompt) {
+      if (tool) {
+        return {
+          status: "tool_only" as const,
+          toolId: tool.id,
+          toolTitle: tool.title,
+          toolOutput: toolRawOutput,
+          toolOutputText,
+        };
+      }
+      throw new Error("请提供要触发的流程（playbookSlug / playbookId）、本地工具（toolSlug / toolId）或任务内容（text）。");
+    }
+
+    // 3. Optional two-stage 0-Token gate before waking LLM
+    const gateMode = normalizeToolGateMode(args.toolGateMode);
+    if (tool && gateMode !== "always") {
+      const gate = evaluateTwoStageGate({
+        mode: gateMode,
+        toolOutputText,
+        rawOutput: toolRawOutput,
+      });
+      if (!gate.shouldWakeAgent) {
+        return {
+          status: "skipped_by_gate" as const,
+          toolId: tool.id,
+          skipReason: gate.skipReason,
+          toolOutputText,
+        };
+      }
+    }
+
+    const finalText = toolOutputText && !basePrompt.includes(toolOutputText)
+      ? `${basePrompt}\n\n【本地工具预筛结果（${tool?.title ?? "0 Token"}）】\n${toolOutputText}`
+      : basePrompt;
+    const title = typeof args.title === "string" && args.title.trim()
+      ? boundText(args.title.trim(), 120)
+      : boundText(playbook?.title ?? explicitText.split(/\r?\n/)[0] ?? "外部触发任务", 120);
+
+    const matter = await this.handle("matter_create", {
+      ...(orgId ? { orgId } : {}),
+      ...(projectId ? { projectId } : {}),
+      requestId: typeof args.requestId === "string" && args.requestId.trim()
+        ? args.requestId.trim()
+        : `webhook:${Date.now()}:${randomUUID().slice(0, 8)}`,
+      title,
+      text: finalText,
+      ...(playbook?.agentId ? { ownerAgentId: playbook.agentId } : {}),
+    }) as { task?: { id: string } };
+
+    return {
+      status: "dispatched" as const,
+      taskId: matter?.task?.id,
+      ...(tool ? { toolId: tool.id, toolOutputText } : {}),
+    };
+  }
+
   private hydrateSchedulePlaybookArgs(args: Record<string, unknown>): Record<string, unknown> {
     const playbookId = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
     if (!playbookId) return args;
@@ -5708,6 +6007,7 @@ export class AgentEngine {
   ) {
     const tokens = formatDateTokens();
     let toolOutputText = "";
+    let toolRawOutput: unknown = undefined;
     let toolTitle = "";
     if (schedule.toolId) {
       let parsedInput: Record<string, unknown> = {};
@@ -5729,6 +6029,7 @@ export class AgentEngine {
           input: { ...parsedInput, date: tokens.date, time: tokens.time },
           actor: "agent",
         });
+        toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
       } catch (err) {
         const msg = `定时小工具执行失败：${errorMessage(err)}`;
@@ -5746,6 +6047,29 @@ export class AgentEngine {
       playbook?.promptTemplate?.trim() || "",
       schedule.text.trim() && schedule.text.trim() !== playbook?.promptTemplate?.trim() ? schedule.text.trim() : "",
     ].filter(Boolean).join("\n\n");
+
+    // Two-stage 0-token gate: skip waking LLM agent when pre-filter micro-tool finds no change / empty output.
+    if (schedule.toolId && rawPrompt) {
+      const gate = evaluateTwoStageGate({
+        mode: schedule.toolGateMode ?? "always",
+        toolOutputText,
+        rawOutput: toolRawOutput,
+        previousHash: schedule.lastToolOutputHash,
+      });
+      const now = Date.now();
+      this.store.background.recordScheduleToolOutputHash(schedule.id, gate.hash, !gate.shouldWakeAgent, now);
+      if (!gate.shouldWakeAgent) {
+        const skipSummary = gate.skipReason || "本地预筛未命中触发条件，已跳过大模型调用（0 Token）。";
+        this.store.background.updateMatterMeta(task.id, {
+          status: "completed",
+          matterPhase: "completed",
+          bossSummary: boundText(skipSummary, 320),
+          finishedAt: now,
+        }, now);
+        this.publish(this.snapshot(undefined, channelId));
+        return;
+      }
+    }
 
     // Pure 0-token schedule: micro-tool only, no Agent prompt / Playbook needed.
     if (schedule.toolId && !rawPrompt) {
@@ -5908,6 +6232,7 @@ export class AgentEngine {
       : undefined;
 
     let toolOutputText = "";
+    let toolRawOutput: unknown = undefined;
     let toolTitle = "";
     if (watcher.toolId) {
       try {
@@ -5924,6 +6249,7 @@ export class AgentEngine {
           },
           actor: "agent",
         });
+        toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
       } catch (err) {
         const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
@@ -5949,6 +6275,18 @@ export class AgentEngine {
     const hasAgentStep = Boolean(playbook?.promptTemplate?.trim() || watcher.promptTemplate.trim());
     const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
     const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
+
+    // Two-stage 0-token gate for folder watchers: if pre-filter tool says skip / empty, do not wake LLM.
+    if (watcher.toolId && hasAgentStep && watcher.toolGateMode && watcher.toolGateMode !== "always") {
+      const gate = evaluateTwoStageGate({
+        mode: watcher.toolGateMode,
+        toolOutputText,
+        rawOutput: toolRawOutput,
+      });
+      if (!gate.shouldWakeAgent) {
+        return;
+      }
+    }
 
     // Pure 0-token folder watcher: micro-tool ran deterministically, complete immediately with zero LLM cost.
     if (watcher.toolId && !hasAgentStep) {

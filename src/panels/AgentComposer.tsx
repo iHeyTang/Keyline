@@ -13,7 +13,7 @@ import {
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { Button, Tooltip } from "../../packages/ui/index.js";
-import type { QuickAction, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
+import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
 import {
   agentMonogram,
   matchAgentMentionQuery,
@@ -44,7 +44,7 @@ export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 
-type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "note" | "clipboard" | "command";
+type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "note" | "clipboard" | "browser" | "command";
 
 interface QuickNoteSummary {
   id: string;
@@ -74,7 +74,8 @@ type PaletteItem =
   | { kind: "file"; key: string; group: string; entry: WorkspaceFileEntry }
   | { kind: "doc"; key: string; group: string; doc: ComposerDocumentItem }
   | { kind: "note"; key: string; group: string; note: QuickNoteSummary }
-  | { kind: "clipboard"; key: string; group: string; clip: QuickClipboardItem };
+  | { kind: "clipboard"; key: string; group: string; clip: QuickClipboardItem }
+  | { kind: "browser_tab"; key: string; group: string; tab: BrowserTabSnapshot };
 
 const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "upload", "attach", "file", "image"];
 
@@ -284,6 +285,7 @@ export function AgentComposer({
   const [searchingFiles, setSearchingFiles] = useState(false);
   const [quickNotes, setQuickNotes] = useState<QuickNoteSummary[]>([]);
   const [quickClipboard, setQuickClipboard] = useState<QuickClipboardItem[]>([]);
+  const [browserTabs, setBrowserTabs] = useState<BrowserTabSnapshot[]>([]);
   const [isComposing, setIsComposing] = useState(false);
 
   const mainIme = useImeCompositionGuard();
@@ -420,7 +422,27 @@ export function AgentComposer({
     return () => window.clearTimeout(timer);
   }, [shouldSearchFiles, activeQuery, onSearchWorkspaceFiles]);
 
-  // Load recent Notes & Clipboard entries whenever `+` or `@` resource palette is open
+  // Listen for one-click "引用到对话" events emitted from the EmbeddedBrowserView toolbar
+  useEffect(() => {
+    const onQuoteBrowserContext = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ snippet?: string }>).detail;
+      const snippet = detail?.snippet?.trim();
+      if (!snippet) return;
+      // Only insert into a mounted, visible composer
+      const el = composer.current;
+      if (!el || el.offsetParent === null) return;
+      onDraftChange((current) => {
+        const prefix = current.text.trimEnd();
+        const nextText = prefix ? `${prefix}\n\n${snippet}\n` : `${snippet}\n`;
+        return { ...current, text: nextText, requestId: crypto.randomUUID() };
+      });
+      requestAnimationFrame(() => el.focus({ preventScroll: true }));
+    };
+    window.addEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
+    return () => window.removeEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
+  }, [composer, onDraftChange]);
+
+  // Load recent Notes, Clipboard & Open Browser Tabs whenever `+` or `@` resource palette is open
   const shouldLoadExtResources = paletteMode === "plus" || paletteMode === "@";
   useEffect(() => {
     if (!shouldLoadExtResources) return;
@@ -430,10 +452,13 @@ export function AgentComposer({
       void Promise.all([
         invoke<QuickNoteSummary[]>("quick_list_notes", { query: activeQuery || null, limit: 12 }).catch(() => []),
         invoke<QuickClipboardItem[]>("quick_list_clipboard", { query: activeQuery || null, limit: 12 }).catch(() => []),
-      ]).then(([notes, clips]) => {
+        invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", { method: "browser_status", args: {} }).catch(() => null),
+      ]).then(([notes, clips, browserSnap]) => {
         if (!active) return;
         setQuickNotes(Array.isArray(notes) ? notes : []);
         setQuickClipboard(Array.isArray(clips) ? clips : []);
+        const liveTabs = (browserSnap?.tabs ?? []).filter((t) => /^https?:\/\//i.test(t.url));
+        setBrowserTabs(liveTabs);
       });
     }, delay);
     return () => {
@@ -506,6 +531,26 @@ export function AgentComposer({
     const out: PaletteItem[] = [];
     const isPlus = paletteMode === "plus";
     const isAll = activeTab === "all";
+    const qLowerTrim = q.trim().toLowerCase();
+    const isClipPriorityQuery =
+      qLowerTrim === "clip"
+      || qLowerTrim === "clipboard"
+      || qLowerTrim.startsWith("clip ")
+      || qLowerTrim.startsWith("clip:")
+      || qLowerTrim === "剪贴板"
+      || qLowerTrim.startsWith("剪贴板 ")
+      || qLowerTrim === "粘贴";
+
+    if (isClipPriorityQuery && (isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
+      for (const clip of quickClipboard.slice(0, 8)) {
+        out.push({
+          kind: "clipboard",
+          key: `clip:${clip.id}`,
+          group: "最近剪贴板",
+          clip,
+        });
+      }
+    }
 
     if (isPlus && (isAll || activeTab === "file") && matchesUploadQuery(q)) {
       out.push({
@@ -572,13 +617,29 @@ export function AgentComposer({
       }
     }
 
-    if ((isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
+    if (!isClipPriorityQuery && (isAll || activeTab === "clipboard") && quickClipboard.length > 0) {
       for (const clip of quickClipboard.slice(0, isAll ? 3 : 10)) {
         out.push({
           kind: "clipboard",
           key: `clip:${clip.id}`,
           group: "最近剪贴板",
           clip,
+        });
+      }
+    }
+
+    if ((isAll || activeTab === "browser") && browserTabs.length > 0) {
+      const qLower = q.trim().toLowerCase();
+      const tabKeyword = !qLower || "tab".startsWith(qLower) || "网页".includes(qLower) || "浏览器".includes(qLower);
+      const matchedTabs = browserTabs
+        .filter((tab) => tabKeyword || tab.title.toLowerCase().includes(qLower) || tab.url.toLowerCase().includes(qLower))
+        .slice(0, isAll ? 4 : 10);
+      for (const tab of matchedTabs) {
+        out.push({
+          kind: "browser_tab",
+          key: `btab:${tab.tabId}`,
+          group: "内置浏览器页签",
+          tab,
         });
       }
     }
@@ -643,6 +704,7 @@ export function AgentComposer({
     mentionDocuments,
     quickNotes,
     quickClipboard,
+    browserTabs,
     pending,
     picking,
     draft.attachments.length,
@@ -886,6 +948,40 @@ export function AgentComposer({
           .catch(() => setError("无法读取剪贴板图片记录。"));
         focusCaret(nextCaret);
       }
+      return;
+    }
+
+    if (item.kind === "browser_tab") {
+      const fallbackText = `[网页引用：${item.tab.title || item.tab.url}](${item.tab.url})`;
+      const { nextText, nextCaret } = applyTextInsertion("");
+      setCaret(nextCaret);
+      onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+      void invoke<{ markdownSnippet?: string }>("agent_workspace_rpc", {
+        method: "browser_extract_context",
+        args: { tabId: item.tab.tabId },
+      })
+        .then((ctx) => {
+          const snippet = ctx?.markdownSnippet?.trim() || fallbackText;
+          onDraftChange((current) => {
+            const prefix = current.text.trimEnd();
+            return {
+              ...current,
+              text: prefix ? `${prefix}\n\n${snippet}\n` : `${snippet}\n`,
+              requestId: crypto.randomUUID(),
+            };
+          });
+        })
+        .catch(() => {
+          onDraftChange((current) => {
+            const prefix = current.text.trimEnd();
+            return {
+              ...current,
+              text: prefix ? `${prefix}\n\n${fallbackText}\n` : `${fallbackText}\n`,
+              requestId: crypto.randomUUID(),
+            };
+          });
+        });
+      focusCaret(nextCaret);
     }
   };
 
@@ -1012,6 +1108,7 @@ export function AgentComposer({
           { id: "all", label: "全部" },
           { id: "file", label: "文件" },
           ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
+          ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: "网页" }] : []),
           ...(quickNotes.length > 0 ? [{ id: "note" as const, label: "笔记" }] : []),
           ...(mentionAgents.length > 0 ? [{ id: "agent" as const, label: "伙伴" }] : []),
           ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
@@ -1025,6 +1122,7 @@ export function AgentComposer({
             ...(onSearchWorkspaceFiles ? [{ id: "file" as const, label: "文件" }] : []),
             ...(quickNotes.length > 0 ? [{ id: "note" as const, label: "笔记" }] : []),
             ...(quickClipboard.length > 0 ? [{ id: "clipboard" as const, label: "剪贴板" }] : []),
+            ...(browserTabs.length > 0 ? [{ id: "browser" as const, label: "网页" }] : []),
             ...(mentionDocuments.length > 0 ? [{ id: "doc" as const, label: "文档" }] : []),
             ...(availableSkills.length > 0 ? [{ id: "skill" as const, label: "技能" }] : []),
           ]
@@ -1431,7 +1529,22 @@ export function AgentComposer({
                                 </span>
                               )}
                             </span>
-                            <span className="agent-cmd-tag">剪贴板</span>
+                            <span className="agent-cmd-tag">
+                              {item.clip.id === "__live_clipboard__" ? "当前剪贴板" : "剪贴板"}
+                            </span>
+                          </>
+                        )}
+
+                        {item.kind === "browser_tab" && (
+                          <>
+                            <span className="agent-cmd-glyph" data-kind="doc" aria-hidden="true">🌐</span>
+                            <span className="agent-cmd-copy">
+                              <span className="agent-cmd-title-row">
+                                <span className="agent-cmd-name">{item.tab.title || item.tab.url}</span>
+                              </span>
+                              <span className="agent-cmd-sub">{item.tab.url}</span>
+                            </span>
+                            <span className="agent-cmd-tag">网页</span>
                           </>
                         )}
                       </button>

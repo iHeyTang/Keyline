@@ -4297,6 +4297,174 @@ export class WorkspaceStore {
     return out;
   }
 
+  getUsageAnalytics(days = 30, now = Date.now()): {
+    days: number;
+    since: number;
+    totals: {
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+      totalDurationMs: number;
+      zeroTokenToolRuns: number;
+    };
+    byDay: {
+      date: string;
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    }[];
+    byProvider: {
+      providerId: string;
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+      totalDurationMs: number;
+    }[];
+    byAgent: {
+      agentId: string;
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+      totalDurationMs: number;
+    }[];
+    byProject: {
+      projectId: string;
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    }[];
+  } {
+    const clampedDays = Math.max(1, Math.min(365, Math.round(days) || 30));
+    const since = now - clampedDays * 24 * 60 * 60 * 1000;
+
+    const totalRow = this.db.prepare(`SELECT
+      COUNT(*) AS runs,
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
+      COALESCE(SUM(duration_ms), 0) AS totalDurationMs
+      FROM usage_ledger WHERE created_at >= ?`).get(since) as {
+      runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
+    } | undefined;
+
+    let zeroTokenToolRuns = 0;
+    try {
+      const toolRow = this.db.prepare(`SELECT COALESCE(SUM(run_count), 0) AS cnt FROM tool_registry`)
+        .get() as { cnt: number } | undefined;
+      zeroTokenToolRuns = Number(toolRow?.cnt ?? 0);
+    } catch {
+      zeroTokenToolRuns = 0;
+    }
+
+    const dayRows = this.db.prepare(`SELECT
+      strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime') AS date,
+      COUNT(*) AS runs,
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd
+      FROM usage_ledger
+      WHERE created_at >= ?
+      GROUP BY date
+      ORDER BY date ASC`).all(since) as {
+      date: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
+    }[];
+
+    const providerRows = this.db.prepare(`SELECT
+      provider_id AS providerId,
+      COUNT(*) AS runs,
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
+      COALESCE(SUM(duration_ms), 0) AS totalDurationMs
+      FROM usage_ledger
+      WHERE created_at >= ? AND provider_id IS NOT NULL AND TRIM(provider_id) != ''
+      GROUP BY provider_id
+      ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as {
+      providerId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
+    }[];
+
+    const agentRows = this.db.prepare(`SELECT
+      agent_id AS agentId,
+      COUNT(*) AS runs,
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
+      COALESCE(SUM(duration_ms), 0) AS totalDurationMs
+      FROM usage_ledger
+      WHERE created_at >= ? AND agent_id IS NOT NULL AND TRIM(agent_id) != ''
+      GROUP BY agent_id
+      ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as {
+      agentId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
+    }[];
+
+    let projectRows: {
+      projectId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
+    }[] = [];
+    try {
+      projectRows = this.db.prepare(`SELECT
+        COALESCE(bt.project_id, '__unassigned__') AS projectId,
+        COUNT(*) AS runs,
+        COALESCE(SUM(u.input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+        COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd
+        FROM usage_ledger u
+        LEFT JOIN background_tasks bt ON bt.id = u.root_task_id
+        WHERE u.created_at >= ?
+        GROUP BY projectId
+        ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as typeof projectRows;
+    } catch {
+      projectRows = [];
+    }
+
+    return {
+      days: clampedDays,
+      since,
+      totals: {
+        runs: Number(totalRow?.runs ?? 0),
+        inputTokens: Number(totalRow?.inputTokens ?? 0),
+        outputTokens: Number(totalRow?.outputTokens ?? 0),
+        estimatedCostUsd: Number(totalRow?.estimatedCostUsd ?? 0),
+        totalDurationMs: Number(totalRow?.totalDurationMs ?? 0),
+        zeroTokenToolRuns,
+      },
+      byDay: dayRows.map((r) => ({
+        date: String(r.date),
+        runs: Number(r.runs ?? 0),
+        inputTokens: Number(r.inputTokens ?? 0),
+        outputTokens: Number(r.outputTokens ?? 0),
+        estimatedCostUsd: Number(r.estimatedCostUsd ?? 0),
+      })),
+      byProvider: providerRows.map((r) => ({
+        providerId: String(r.providerId),
+        runs: Number(r.runs ?? 0),
+        inputTokens: Number(r.inputTokens ?? 0),
+        outputTokens: Number(r.outputTokens ?? 0),
+        estimatedCostUsd: Number(r.estimatedCostUsd ?? 0),
+        totalDurationMs: Number(r.totalDurationMs ?? 0),
+      })),
+      byAgent: agentRows.map((r) => ({
+        agentId: String(r.agentId),
+        runs: Number(r.runs ?? 0),
+        inputTokens: Number(r.inputTokens ?? 0),
+        outputTokens: Number(r.outputTokens ?? 0),
+        estimatedCostUsd: Number(r.estimatedCostUsd ?? 0),
+        totalDurationMs: Number(r.totalDurationMs ?? 0),
+      })),
+      byProject: projectRows.map((r) => ({
+        projectId: String(r.projectId),
+        runs: Number(r.runs ?? 0),
+        inputTokens: Number(r.inputTokens ?? 0),
+        outputTokens: Number(r.outputTokens ?? 0),
+        estimatedCostUsd: Number(r.estimatedCostUsd ?? 0),
+      })),
+    };
+  }
+
   getWorkspaceSettingJson<T>(key: string): T | null {
     const row = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
       .get(key) as { value_json: string } | undefined;

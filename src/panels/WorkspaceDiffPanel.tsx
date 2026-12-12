@@ -6,6 +6,10 @@ import type {
   WorkspaceDiffFile,
   WorkspaceDiffSummary,
 } from "../../packages/agent/workspace-diff.ts";
+import type {
+  SnapshotRollbackResult,
+  TurnFileSnapshot,
+} from "../../packages/agent/workspace-snapshots.ts";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -64,6 +68,10 @@ export function WorkspaceDiffPanel({
   onApplied?: () => void;
 }) {
   const [summary, setSummary] = useState<WorkspaceDiffSummary | null>(null);
+  const [snapshots, setSnapshots] = useState<TurnFileSnapshot[]>([]);
+  const [snapshotsExpanded, setSnapshotsExpanded] = useState(false);
+  const [confirmRollbackId, setConfirmRollbackId] = useState<string | null>(null);
+  const [expandedSnapIds, setExpandedSnapIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
@@ -80,12 +88,16 @@ export function WorkspaceDiffPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await workspaceRpc<WorkspaceDiffSummary>("matter_workspace_diff", { taskId });
-      setSummary(res);
-      const nextSelected = new Set(res.files.map((f) => f.path));
-      setSelectedPaths(nextSelected);
-    } catch {
-      setSummary(null);
+      const [diffRes, snapRes] = await Promise.all([
+        workspaceRpc<WorkspaceDiffSummary>("matter_workspace_diff", { taskId }).catch(() => null),
+        workspaceRpc<TurnFileSnapshot[]>("matter_list_snapshots", { taskId }).catch(() => []),
+      ]);
+      setSummary(diffRes);
+      if (diffRes) {
+        const nextSelected = new Set(diffRes.files.map((f) => f.path));
+        setSelectedPaths(nextSelected);
+      }
+      setSnapshots(Array.isArray(snapRes) ? snapRes : []);
     } finally {
       setLoading(false);
     }
@@ -94,26 +106,64 @@ export function WorkspaceDiffPanel({
   useEffect(() => {
     setCollapsed(defaultCollapsed);
     setExpandedPaths(new Set());
+    setSnapshotsExpanded(false);
+    setConfirmRollbackId(null);
+    setExpandedSnapIds(new Set());
   }, [taskId, defaultCollapsed]);
 
   useEffect(() => {
     setConfirmMode(null);
+    setConfirmRollbackId(null);
     setNotice(null);
     void loadDiff();
   }, [loadDiff, refreshSeq]);
 
   const isReviewable = Boolean(summary && (summary.canApply || summary.isGitWorktree) && summary.files.length > 0);
-  if (loading && !summary) return null;
-  if (!summary || (!isReviewable && !notice)) return null;
+  const hasSnapshots = snapshots.length > 0;
+  if (loading && !summary && !hasSnapshots) return null;
+  if (!isReviewable && !hasSnapshots && !notice) return null;
 
   const isCollapsedBar = collapsible && collapsed && isReviewable && !notice && !error && !confirmMode;
+
+  const handleRollbackSnapshot = async (snapshotId: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await workspaceRpc<SnapshotRollbackResult>("matter_rollback_snapshot", {
+        taskId,
+        snapshotId,
+      });
+      setConfirmRollbackId(null);
+      const totalTouched = res.restoredFiles.length + res.removedFiles.length;
+      setNotice(
+        `已回滚 ${totalTouched} 个文件（恢复 ${res.restoredFiles.length}，移除新增 ${res.removedFiles.length}）`
+        + (res.safetySnapshotId ? "，已自动保存回滚前快照，可随时撤销。" : "。"),
+      );
+      await loadDiff();
+      onApplied?.();
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "文件回滚失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleExpandSnap = (snapId: string) => {
+    setExpandedSnapIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(snapId)) next.delete(snapId);
+      else next.add(snapId);
+      return next;
+    });
+  };
 
   const openPanel = (nextConfirmMode?: "apply" | "branch" | "discard") => {
     setCollapsed(false);
     if (nextConfirmMode) {
       setConflicts([]);
       setConfirmMode(nextConfirmMode);
-    } else if (summary.files.length === 1 && expandedPaths.size === 0) {
+    } else if (summary && summary.files.length === 1 && expandedPaths.size === 0) {
       setExpandedPaths(new Set([summary.files[0]!.path]));
     }
   };
@@ -137,7 +187,7 @@ export function WorkspaceDiffPanel({
   };
 
   const handleApply = async (opts?: { force?: boolean; branchName?: string }) => {
-    if (!summary.canApply || selectedPaths.size === 0 || busy) return;
+    if (!summary || !summary.canApply || selectedPaths.size === 0 || busy) return;
     setBusy(true);
     setError(null);
     setConflicts([]);
@@ -198,9 +248,147 @@ export function WorkspaceDiffPanel({
   };
 
   const handleOpenFolder = () => {
-    if (!summary.workspacePath) return;
-    void invoke("agent_open_org_dir", { path: summary.workspacePath }).catch(() => { /* ignore */ });
+    const dir = summary?.workspacePath ?? snapshots[0]?.workspacePath;
+    if (!dir) return;
+    void invoke("agent_open_org_dir", { path: dir }).catch(() => { /* ignore */ });
   };
+
+  const renderSnapshotsBlock = () => {
+    if (!hasSnapshots) return null;
+    const latest = snapshots[0]!;
+    const latestChangedCount = latest.created.length + latest.modified.length + latest.deleted.length;
+    return (
+      <div className="pp-diff-snapshots" style={{ marginTop: isReviewable ? 10 : 0 }}>
+        <div className="pp-diff-collapsed-bar">
+          <button
+            type="button"
+            className="pp-diff-collapsed-lead"
+            aria-expanded={snapshotsExpanded}
+            onClick={() => setSnapshotsExpanded((v) => !v)}
+          >
+            <span className="pp-diff-chev" aria-hidden="true">{snapshotsExpanded ? "▾" : "›"}</span>
+            <span className="pp-diff-title">文件快照 · 时光机</span>
+            <span className="pp-diff-stats">
+              <span>{snapshots.length} 个还原点</span>
+              <span>最近 {latestChangedCount} 个文件变动</span>
+            </span>
+          </button>
+          <div className="pp-diff-collapsed-actions">
+            <button
+              type="button"
+              className="pp-text-link"
+              onClick={() => setSnapshotsExpanded((v) => !v)}
+            >
+              {snapshotsExpanded ? "收起 ▴" : "查看快照 ▾"}
+            </button>
+            <Button
+              variant="glass"
+              size="small"
+              disabled={busy}
+              onClick={() => {
+                setSnapshotsExpanded(true);
+                setConfirmRollbackId(latest.id);
+              }}
+            >
+              撤销最近一轮
+            </Button>
+          </div>
+        </div>
+        {snapshotsExpanded && (
+          <div className="pp-diff-file-list" style={{ marginTop: 8 }}>
+            {snapshots.map((snap) => {
+              const isSnapExpanded = expandedSnapIds.has(snap.id);
+              const isConfirming = confirmRollbackId === snap.id;
+              const timeStr = new Date(snap.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+              return (
+                <div key={snap.id} className="pp-diff-file-item">
+                  <div className="pp-diff-file-row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="pp-diff-file-toggle"
+                      onClick={() => toggleExpandSnap(snap.id)}
+                      style={{ flex: 1, textAlign: "left" }}
+                    >
+                      <span className="pp-diff-chev" aria-hidden="true">{isSnapExpanded ? "▾" : "›"}</span>
+                      <span className="pp-diff-file-path" title={snap.label}>
+                        {snap.kind === "pre_rollback" ? "🛡 " : ""}
+                        {snap.label}
+                      </span>
+                      <span className="pp-diff-stats" style={{ marginLeft: 8 }}>
+                        <span>{timeStr}</span>
+                        {snap.created.length > 0 && <span className="pp-diff-stat-add">+{snap.created.length} 新增</span>}
+                        {snap.modified.length > 0 && <span>~{snap.modified.length} 修改</span>}
+                        {snap.deleted.length > 0 && <span className="pp-diff-stat-del">-{snap.deleted.length} 删除</span>}
+                      </span>
+                    </button>
+                    {isConfirming ? (
+                      <div className="pp-diff-action-btns">
+                        <Button
+                          variant="filled"
+                          size="small"
+                          disabled={busy}
+                          onClick={() => void handleRollbackSnapshot(snap.id)}
+                        >
+                          {busy ? "回滚中..." : "确认回滚"}
+                        </Button>
+                        <Button
+                          variant="text"
+                          size="small"
+                          disabled={busy}
+                          onClick={() => setConfirmRollbackId(null)}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        variant="glass"
+                        size="small"
+                        disabled={busy}
+                        onClick={() => setConfirmRollbackId(snap.id)}
+                      >
+                        回滚到此轮之前
+                      </Button>
+                    )}
+                  </div>
+                  {isSnapExpanded && (
+                    <div className="pp-diff-code" style={{ padding: "6px 12px" }}>
+                      {snap.created.map((p) => (
+                        <div key={`c:${p}`} className="pp-diff-line" data-kind="add">+ 新增：{p}</div>
+                      ))}
+                      {snap.modified.map((p) => (
+                        <div key={`m:${p}`} className="pp-diff-line" data-kind="hunk">~ 修改：{p}</div>
+                      ))}
+                      {snap.deleted.map((p) => (
+                        <div key={`d:${p}`} className="pp-diff-line" data-kind="del">- 删除：{p}</div>
+                      ))}
+                      <div className="pp-diff-line" data-kind="meta">
+                        工作目录：{shortDirLabel(snap.workspacePath)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (!summary || !isReviewable) {
+    return (
+      <section
+        className={className ? `pp-diff-panel ${className}` : "pp-diff-panel"}
+        data-compact={compact || undefined}
+        aria-label="非 Git 工作区文件快照回滚"
+      >
+        {notice && <div className="pp-diff-notice" role="status">{notice}</div>}
+        {error && <div className="pp-diff-error" role="alert">{error}</div>}
+        {renderSnapshotsBlock()}
+      </section>
+    );
+  }
 
   return (
     <section
@@ -466,6 +654,7 @@ export function WorkspaceDiffPanel({
           )}
         </>
       )}
+      {renderSnapshotsBlock()}
     </section>
   );
 }
