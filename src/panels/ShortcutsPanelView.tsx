@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
 import { Button, Menu, type MenuGroup } from "../../packages/ui/index.js";
 import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
-import { summarizePlaybookCopy } from "./automation-view-model";
+import {
+  classifyShortcutCategory,
+  isDirectRunnableShortcut,
+  summarizePlaybookCopy,
+  type ShortcutCategoryFilter,
+} from "./automation-view-model";
 
 function MoreDotsGlyph() {
   return (
@@ -12,6 +17,53 @@ function MoreDotsGlyph() {
     </svg>
   );
 }
+
+function ShortcutRowGlyph({ pb }: { pb: QuickAction }) {
+  const category = classifyShortcutCategory(pb);
+  if (category === "image") {
+    return (
+      <span className="pp-auto-rule-icon" data-kind="shortcut-image" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
+          <circle cx="5.8" cy="6.3" r="1.1" />
+          <path d="m2.8 11.4 3.1-2.8 2.4 2.1 2.2-2.2 2.7 2.9" />
+        </svg>
+      </span>
+    );
+  }
+  if (pb.acceptsInput === "file") {
+    return (
+      <span className="pp-auto-rule-icon" data-kind="shortcut-file" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4.2 2.2h4.9l2.9 2.9v8.7a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 13.8V3.4a1.2 1.2 0 0 1 1.2-1.2Z" />
+          <path d="M9 2.2v3h3" />
+          <path d="M5.5 8.5h5M5.5 11.2h3.4" />
+        </svg>
+      </span>
+    );
+  }
+  if (category === "code_file") {
+    return (
+      <span className="pp-auto-rule-icon" data-kind="shortcut-code" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m5.5 4.8-3 3.2 3 3.2" />
+          <path d="m10.5 4.8 3 3.2-3 3.2" />
+          <path d="m8.8 3.6-1.6 8.8" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className="pp-auto-rule-icon" data-kind="shortcut" aria-hidden="true">/</span>
+  );
+}
+
+const CATEGORY_TABS: readonly { id: ShortcutCategoryFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "text", label: "文字" },
+  { id: "image", label: "图片" },
+  { id: "code_file", label: "代码与文件" },
+];
 
 export interface ShortcutsPanelViewProps {
   playbooks: readonly QuickAction[];
@@ -34,13 +86,14 @@ export function ShortcutsPanelView({
   onDeletePlaybook,
   onPlaybookToSchedule,
 }: ShortcutsPanelViewProps) {
+  const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryFilter>("all");
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
-  const filteredPlaybooks = useMemo(() => {
+  const queryMatched = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return playbooks;
     return playbooks.filter((pb) => {
@@ -49,24 +102,67 @@ export function ShortcutsPanelView({
     });
   }, [playbooks, query]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<ShortcutCategoryFilter, number> = {
+      all: queryMatched.length,
+      text: 0,
+      image: 0,
+      code_file: 0,
+    };
+    for (const pb of queryMatched) {
+      counts[classifyShortcutCategory(pb)] += 1;
+    }
+    return counts;
+  }, [queryMatched]);
+
+  const filteredPlaybooks = useMemo(() => {
+    if (categoryFilter === "all") return queryMatched;
+    return queryMatched.filter((pb) => classifyShortcutCategory(pb) === categoryFilter);
+  }, [categoryFilter, queryMatched]);
+
   return (
     <div className="pp-scroll tools-shortcuts-scroll">
       <div className="pp-scroll-centered pp-shortcuts-stage">
         <div className="pp-auto-section-bar">
-          <span className="pp-auto-section-label">在对话中输入 / 即可随时调用</span>
+          <span className="pp-auto-section-label">在对话输入 /、右键随境与截屏中统一生效</span>
           {playbooks.length > 0 && (
             <span className="pp-auto-section-meta">{filteredPlaybooks.length} 条</span>
           )}
         </div>
+
+        {playbooks.length > 0 && (
+          <div className="pp-shortcuts-filters" role="tablist" aria-label="快捷指令分类">
+            {CATEGORY_TABS.map((tab) => {
+              const count = categoryCounts[tab.id];
+              const active = categoryFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="pp-shortcuts-filter-pill"
+                  data-active={active || undefined}
+                  onClick={() => setCategoryFilter(tab.id)}
+                >
+                  <span>{tab.label}</span>
+                  {count > 0 && <span className="pp-shortcuts-filter-count">{count}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {filteredPlaybooks.length === 0 ? (
           <div className="pp-shortcuts-empty">
             <p className="pp-shortcuts-empty-copy">
               {query.trim()
                 ? `没有找到包含「${query.trim()}」的快捷指令。`
-                : "把常用的提问或固定步骤保存为快捷指令，在任意对话输入 / 就能一键调用。"}
+                : categoryFilter !== "all"
+                  ? "该分类下暂无快捷指令。"
+                  : "把常用的提问、翻译、识图或固定步骤保存为快捷指令，在对话 /、随境与截屏中一键调用。"}
             </p>
-            {!query.trim() && onCreatePlaybook && (
+            {!query.trim() && categoryFilter === "all" && onCreatePlaybook && (
               <Button variant="glass" size="small" onClick={onCreatePlaybook}>
                 + 新建快捷指令
               </Button>
@@ -77,27 +173,27 @@ export function ShortcutsPanelView({
             {filteredPlaybooks.map((pb, index) => {
               const pbAgent = pb.agentId ? agentsById.get(pb.agentId) : undefined;
               const summary = summarizePlaybookCopy(pb);
+              const directRunnable = isDirectRunnableShortcut(pb);
               const isConfirming = confirmDeleteId === pb.id;
               const isDeleting = deletingId === pb.id;
               const isLast = index === filteredPlaybooks.length - 1 && filteredPlaybooks.length > 2;
 
+              const primaryActions = [
+                ...(directRunnable && onEditPlaybook
+                  ? [{
+                      title: "编辑",
+                      onSelect: () => onEditPlaybook(pb),
+                    }]
+                  : []),
+                ...(directRunnable && onPlaybookToSchedule
+                  ? [{
+                      title: "设为定时运行",
+                      onSelect: () => onPlaybookToSchedule(pb),
+                    }]
+                  : []),
+              ];
               const menuGroups: MenuGroup[] = [
-                {
-                  actions: [
-                    ...(onEditPlaybook
-                      ? [{
-                          title: "编辑",
-                          onSelect: () => onEditPlaybook(pb),
-                        }]
-                      : []),
-                    ...(onPlaybookToSchedule
-                      ? [{
-                          title: "设为定时运行",
-                          onSelect: () => onPlaybookToSchedule(pb),
-                        }]
-                      : []),
-                  ],
-                },
+                ...(primaryActions.length > 0 ? [{ actions: primaryActions }] : []),
                 ...(onDeletePlaybook
                   ? [{
                       actions: [
@@ -115,12 +211,15 @@ export function ShortcutsPanelView({
                 <div key={pb.id} className="pp-schedule-row-group">
                   <div className="pp-list-row pp-auto-rule-row">
                     <div className="pp-row-lead">
-                      <span className="pp-auto-rule-icon" data-kind="shortcut" aria-hidden="true">/</span>
+                      <ShortcutRowGlyph pb={pb} />
                       <div className="pp-row-copy">
                         <span className="pp-row-title-line">
                           <span className="pp-row-title">{pb.title}</span>
                           {pbAgent && (
                             <span className="pp-auto-badge">{pbAgent.name}</span>
+                          )}
+                          {!pb.showInContext && (
+                            <span className="pp-auto-status-chip">仅对话</span>
                           )}
                         </span>
                         <span className="pp-row-sub">{summary}</span>
@@ -158,7 +257,7 @@ export function ShortcutsPanelView({
                         </span>
                       ) : (
                         <>
-                          {onRunPlaybook && (
+                          {directRunnable && onRunPlaybook ? (
                             <Button
                               variant="glass"
                               size="small"
@@ -166,8 +265,16 @@ export function ShortcutsPanelView({
                             >
                               运行
                             </Button>
-                          )}
-                          {(onEditPlaybook || onPlaybookToSchedule || onDeletePlaybook) && (
+                          ) : onEditPlaybook ? (
+                            <Button
+                              variant="glass"
+                              size="small"
+                              onClick={() => onEditPlaybook(pb)}
+                            >
+                              编辑
+                            </Button>
+                          ) : null}
+                          {menuGroups.length > 0 && (
                             <Menu
                               open={openMenuId === pb.id}
                               onOpenChange={(next) => setOpenMenuId(next ? pb.id : null)}

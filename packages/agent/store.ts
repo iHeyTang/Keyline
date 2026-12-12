@@ -451,7 +451,7 @@ export class AgentStore {
         this.db.exec("PRAGMA user_version = 2;");
       }
       if (version < 3) {
-        this.workspace.seedQuickActions(Date.now());
+        this.workspace.seedQuickActions(Date.now(), true);
         this.db.exec("PRAGMA user_version = 3;");
       }
       if (version < 4) {
@@ -526,6 +526,9 @@ export class AgentStore {
       // fresh and upgraded databases (preserves user enabled/launcher/run counters
       // and prunes retired legacy builtin extension entries).
       this.workspace.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, Date.now());
+      // Ensure unified quick actions & legacy per-action routing migration run once
+      // on both fresh and upgraded databases (idempotent via quick_actions.unified_v1_migrated).
+      this.workspace.seedQuickActions(Date.now());
     });
     this.recover();
   }

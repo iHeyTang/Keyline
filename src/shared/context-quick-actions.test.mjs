@@ -46,3 +46,104 @@ test("selectInlineContextActions supports image, file, and user playbooks", () =
   });
   assert.equal(withPlaybook.some((a) => a.id === "playbook:pb-1" && a.kind === "playbook_ai"), true);
 });
+
+test("selectInlineContextActions reflects unified built-in renames, context visibility, deletions, and custom image/file actions", () => {
+  const makeBuiltin = (key, title, overrides = {}) => ({
+    id: `qa:${key}`,
+    title,
+    description: "",
+    kind: "agent_prompt",
+    promptTemplate: `Prompt for ${key}`,
+    autoSend: true,
+    openInWindow: false,
+    showInLauncher: true,
+    showInContext: true,
+    acceptsInput: "text",
+    pinned: true,
+    sortOrder: 10,
+    isBuiltin: true,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  });
+
+  const unifiedList = [
+    makeBuiltin("translate", "地道中译", { agentId: "agent:translator" }),
+    makeBuiltin("polish", "润色表达", { showInContext: false }),
+    makeBuiltin("summarize", "3 句总结"),
+    // draft_reply intentionally omitted (simulating user deletion)
+    makeBuiltin("ocr_image", "极速识字", { acceptsInput: "image" }),
+    makeBuiltin("explain_image", "看图答疑", { acceptsInput: "image" }),
+    {
+      id: "qa:custom-palette",
+      title: "提取配色",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "分析图片中的主色调色值",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "image",
+      pinned: true,
+      sortOrder: 100,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+    {
+      id: "qa:custom-contract",
+      title: "审合同风险",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "逐条排查合同风险点",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "file",
+      pinned: true,
+      sortOrder: 101,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+  ];
+
+  const prose = selectInlineContextActions(["text"], "Hello world", {
+    playbooks: unifiedList,
+    strictBuiltins: true,
+  });
+  assert.deepEqual(prose.map((a) => `${a.id}:${a.label}`), [
+    "translate:地道中译",
+    "summarize:3 句总结",
+    "to_task:后台任务",
+  ]);
+  assert.equal(prose[0].playbook?.agentId, "agent:translator");
+
+  const image = selectInlineContextActions(["image"], "", {
+    hasImage: true,
+    playbooks: unifiedList,
+    strictBuiltins: true,
+  });
+  assert.deepEqual(image.map((a) => `${a.id}:${a.label}`), [
+    "ocr_image:极速识字",
+    "explain_image:看图答疑",
+    "playbook:qa:custom-palette:提取配色",
+    "to_task:后台任务",
+  ]);
+
+  const file = selectInlineContextActions(["file"], "", {
+    hasFiles: true,
+    playbooks: unifiedList,
+    strictBuiltins: true,
+  });
+  assert.equal(file.some((a) => a.id === "playbook:qa:custom-contract" && a.label === "审合同风险"), true);
+  assert.equal(file.some((a) => a.id === "playbook:qa:custom-palette"), false);
+
+  const emptyStrict = selectInlineContextActions(["text"], "Hello", {
+    playbooks: [],
+    strictBuiltins: true,
+  });
+  assert.deepEqual(emptyStrict.map((a) => a.id), ["to_task"]);
+});

@@ -434,6 +434,7 @@ export function AgentWorkspaceWindow({
 }: AgentWorkspaceProps = {}) {
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
+  const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
@@ -4504,6 +4505,10 @@ export function AgentWorkspaceWindow({
             onChangePage={setSettingsPage}
             backLabel={needsFirstOrg ? "返回创建组织" : needsFirstAgent ? "返回添加伙伴" : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
+            onOpenShortcuts={() => {
+              setPendingToolsShortcuts(true);
+              setSection("tools");
+            }}
             pendingRuntimeLoginRequest={pendingRuntimeLoginRequest}
             onConsumePendingRuntimeLogin={() => setPendingRuntimeLoginRequest(null)}
           />
@@ -4515,6 +4520,8 @@ export function AgentWorkspaceWindow({
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
             launchRequest={toolsLaunchRequest}
+            openShortcuts={pendingToolsShortcuts}
+            onConsumeOpenShortcuts={() => setPendingToolsShortcuts(false)}
             onCreateMicroTool={() => openNewMicroToolTask()}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
@@ -4522,6 +4529,7 @@ export function AgentWorkspaceWindow({
               setPlaybookEditorDraft({
                 defaultMode: "chat",
                 showInContext: true,
+                acceptsInput: "any",
               });
             }}
             onEditPlaybook={(playbook) => {
@@ -4534,6 +4542,7 @@ export function AgentWorkspaceWindow({
                 defaultMode: playbook.defaultMode,
                 promptTemplate: playbook.promptTemplate,
                 showInContext: playbook.showInContext,
+                acceptsInput: playbook.acceptsInput,
               });
             }}
             onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
@@ -6793,7 +6802,7 @@ export function AgentWorkspaceWindow({
         onClose={() => setPlaybookEditorDraft(null)}
         onSaved={() => {
           void loadBundle();
-          showDotWhisper("常用流程已保存，可在输入框输入 / 或按 ⌘K 唤起");
+          showDotWhisper("快捷指令已保存，在对话输入 /、随境与截屏中均可调用");
         }}
         onDeleted={() => { void loadBundle(); }}
       />

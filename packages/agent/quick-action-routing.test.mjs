@@ -130,3 +130,136 @@ test("AgentEngine exposes quick_action_routing_get, quick_action_routing_update,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("unified quick_actions seed canonical 10 prompt actions, resolve per-action agentId, and preserve edits/deletions on restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-qa-unified-"));
+  try {
+    const store1 = new AgentStore(dir);
+    const org = store1.workspace.upsertOrganization({ name: "统一测试部", mission: "验证合一" });
+    store1.workspace.setActiveOrganizationId(org.id);
+    const defaultAgent = store1.workspace.upsertAgent({ orgId: org.id, name: "默认伙伴", description: "通用" });
+    const translator = store1.workspace.upsertAgent({ orgId: org.id, name: "翻译官", description: "专精翻译" });
+
+    const seeded = store1.workspace.listQuickActions();
+    const promptIds = seeded.filter((a) => a.kind === "agent_prompt").map((a) => a.id);
+    for (const id of [
+      "qa:translate",
+      "qa:polish",
+      "qa:summarize",
+      "qa:draft_reply",
+      "qa:explain_error",
+      "qa:improve_code",
+      "qa:ocr_image",
+      "qa:translate_image",
+      "qa:explain_image",
+      "qa:summarize_file",
+    ]) {
+      assert.ok(promptIds.includes(id), `expected canonical built-in ${id}`);
+    }
+    assert.equal(promptIds.includes("qa:translate-polish"), false);
+
+    // Assigning a partner directly on qa:translate overrides default resolution for both "translate" and "qa:translate".
+    const translateQa = store1.workspace.findQuickActionByActionId("translate");
+    assert.ok(translateQa);
+    store1.workspace.upsertQuickAction({
+      id: translateQa.id,
+      title: "地道中译",
+      kind: "agent_prompt",
+      agentId: translator.id,
+      promptTemplate: "自定义翻译指令\n\n{{input}}",
+    });
+    assert.equal(store1.workspace.resolveQuickActionAgent("translate", { orgId: org.id })?.id, translator.id);
+    assert.equal(store1.workspace.resolveQuickActionAgent("qa:translate", { orgId: org.id })?.id, translator.id);
+    assert.equal(store1.workspace.resolveQuickActionAgent("polish", { orgId: org.id })?.id, defaultAgent.id);
+
+    // Clearing agentId returns cleanly to default agent, while preserving acceptsInput ("text").
+    const cleared = store1.workspace.upsertQuickAction({
+      id: translateQa.id,
+      title: "地道中译",
+      kind: "agent_prompt",
+      promptTemplate: "自定义翻译指令\n\n{{input}}",
+    });
+    assert.equal(cleared.agentId, undefined);
+    assert.equal(cleared.acceptsInput, "text");
+    assert.equal(store1.workspace.resolveQuickActionAgent("translate", { orgId: org.id })?.id, defaultAgent.id);
+
+    // Deleting a built-in shortcut must NOT resurrect it after restart.
+    store1.workspace.deleteQuickAction("qa:draft_reply");
+    store1.close();
+
+    const store2 = new AgentStore(dir);
+    try {
+      const afterRestart = store2.workspace.listQuickActions();
+      assert.equal(afterRestart.some((a) => a.id === "qa:draft_reply"), false);
+      assert.equal(store2.workspace.findQuickActionByActionId("translate")?.title, "地道中译");
+    } finally {
+      store2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrates legacy routing overrides onto quick_actions", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-qa-legacy-upgrade-"));
+  try {
+    const store1 = new AgentStore(dir);
+    const org = store1.workspace.upsertOrganization({ name: "旧版组织", mission: "升级验证" });
+    store1.workspace.setActiveOrganizationId(org.id);
+    const general = store1.workspace.upsertAgent({ orgId: org.id, name: "默认伙伴", description: "默认" });
+    const ocrExpert = store1.workspace.upsertAgent({ orgId: org.id, name: "识图专家", description: "OCR" });
+
+    // Simulate pre-unification schema & data: old CHECK without 'file', colliding built-ins, and legacy routing override.
+    store1.db.exec(`
+      DROP TABLE quick_actions;
+      CREATE TABLE quick_actions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL CHECK(kind IN ('agent_prompt', 'extension', 'transform_copy')),
+        agent_id TEXT,
+        channel_id TEXT,
+        prompt_template TEXT,
+        auto_send INTEGER NOT NULL DEFAULT 1,
+        extension_id TEXT,
+        open_in_window INTEGER NOT NULL DEFAULT 0,
+        transform TEXT,
+        show_in_launcher INTEGER NOT NULL DEFAULT 1,
+        show_in_context INTEGER NOT NULL DEFAULT 1,
+        accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'none')),
+        pinned INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      INSERT INTO quick_actions (id, title, description, kind, prompt_template, is_builtin, created_at, updated_at)
+      VALUES
+        ('qa:translate-polish', '翻译并润色', '旧版', 'agent_prompt', '旧提示词', 1, 100, 100),
+        ('qa:debug-code', '我改过的查错', '用户改过', 'agent_prompt', '自定义查错', 1, 100, 200);
+      DELETE FROM agent_workspace_settings WHERE key = 'quick_actions.unified_v1_migrated';
+    `);
+    store1.workspace.setQuickActionRouting({
+      defaultAgentId: general.id,
+      actionAgents: { ocr_image: ocrExpert.id },
+    }, org.id);
+    store1.close();
+
+    const store2 = new AgentStore(dir);
+    try {
+      const actions = store2.workspace.listQuickActions();
+      assert.equal(actions.some((a) => a.id === "qa:summarize_file" && a.acceptsInput === "file"), true);
+      assert.equal(actions.some((a) => a.id === "qa:translate-polish"), false, "untouched colliding built-in should be removed");
+      assert.equal(actions.some((a) => a.id === "qa:debug-code" && a.title === "我改过的查错"), true, "user-edited built-in must be preserved");
+
+      const ocrQa = store2.workspace.findQuickActionByActionId("ocr_image");
+      assert.equal(ocrQa?.agentId, ocrExpert.id, "legacy actionAgents override should migrate onto qa:ocr_image.agent_id");
+      assert.equal(store2.workspace.resolveQuickActionAgent("ocr_image", { orgId: org.id })?.id, ocrExpert.id);
+      assert.equal(store2.workspace.getQuickActionRouting(org.id).actionAgents.ocr_image, undefined, "migrated override should be cleared from legacy routing map");
+    } finally {
+      store2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

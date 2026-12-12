@@ -18582,6 +18582,36 @@ button.pp-list-row[aria-selected="true"],
   font-family: var(--keyline-font-mono);
 }
 
+.pp-auto-rule-icon[data-kind="shortcut-image"] {
+  background: color-mix(in srgb, #8b5cf6 10%, transparent);
+  color: #7c3aed;
+}
+
+.pp-auto-rule-icon[data-kind="shortcut-code"] {
+  background: color-mix(in srgb, #2563eb 10%, transparent);
+  color: #2563eb;
+}
+
+.pp-auto-rule-icon[data-kind="shortcut-file"] {
+  background: color-mix(in srgb, #0d9488 10%, transparent);
+  color: #0d9488;
+}
+
+[data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-image"] {
+  background: color-mix(in srgb, #a78bfa 16%, transparent);
+  color: #c4b5fd;
+}
+
+[data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-code"] {
+  background: color-mix(in srgb, #60a5fa 16%, transparent);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-file"] {
+  background: color-mix(in srgb, #2dd4bf 16%, transparent);
+  color: #5eead4;
+}
+
 .pp-auto-rule-trail {
   gap: 8px;
 }
@@ -18630,6 +18660,53 @@ button.pp-list-row[aria-selected="true"],
   gap: 12px;
   padding-top: 16px;
   padding-bottom: 56px;
+}
+
+.pp-shortcuts-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-shortcuts-filter-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  line-height: 1;
+  padding: 5px 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.pp-shortcuts-filter-pill:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-shortcuts-filter-pill[data-active="true"] {
+  background: var(--pp-surface-subtle);
+  border-color: var(--pp-hairline);
+  color: var(--keyline-text-primary);
+}
+
+.pp-shortcuts-filter-pill:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 1px;
+}
+
+.pp-shortcuts-filter-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pp-ink-faint);
 }
 
 .pp-shortcuts-empty {

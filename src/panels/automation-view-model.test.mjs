@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildAutomationStarterScenarios,
+  classifyShortcutCategory,
   countScheduleAdvancedOptions,
   countWatcherAdvancedOptions,
   deriveScheduleTitle,
   deriveWatcherTitle,
+  formatShortcutAcceptsLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
+  isDirectRunnableShortcut,
   isPresetWatcherExtensions,
   sortUnifiedAutomationRules,
   summarizePlaybookCopy,
@@ -106,4 +109,22 @@ test("preset extension matching and advanced option counts stay accurate", () =>
     }),
     3,
   );
+});
+
+test("unified shortcut category classification, labels, and direct-run checks", () => {
+  assert.equal(classifyShortcutCategory({ id: "qa:translate", acceptsInput: "text" }), "text");
+  assert.equal(classifyShortcutCategory({ id: "qa:ocr_image", acceptsInput: "image" }), "image");
+  assert.equal(classifyShortcutCategory({ id: "qa:explain_error", acceptsInput: "text" }), "code_file");
+  assert.equal(classifyShortcutCategory({ id: "qa:summarize_file", acceptsInput: "file" }), "code_file");
+  assert.equal(classifyShortcutCategory({ id: "qa:custom", acceptsInput: "any" }), "text");
+
+  assert.equal(isDirectRunnableShortcut({ acceptsInput: "text" }), true);
+  assert.equal(isDirectRunnableShortcut({ acceptsInput: "any" }), true);
+  assert.equal(isDirectRunnableShortcut({ acceptsInput: "image" }), false);
+  assert.equal(isDirectRunnableShortcut({ acceptsInput: "file" }), false);
+
+  assert.equal(formatShortcutAcceptsLabel("any"), "任意内容");
+  assert.equal(formatShortcutAcceptsLabel("text"), "文字与代码");
+  assert.equal(formatShortcutAcceptsLabel("image"), "图片与截屏");
+  assert.equal(formatShortcutAcceptsLabel("file"), "文件");
 });

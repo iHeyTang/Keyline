@@ -53,7 +53,7 @@ const QUICK_ACTION_KINDS: QuickActionKind[] = ["agent_prompt", "extension", "tra
 const QUICK_ACTION_TRANSFORMS: QuickActionTransform[] = [
   "strip_formatting", "json_format", "json_minify", "url_decode", "url_encode",
 ];
-const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "none"];
+const QUICK_ACTION_ACCEPTS: QuickActionAcceptsInput[] = ["any", "text", "image", "file", "none"];
 const CONTEXT_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "url"];
 
 function normalizeMofliConfig(raw: unknown): AgentMofliConfig {
@@ -1060,7 +1060,7 @@ export class WorkspaceStore {
         transform TEXT,
         show_in_launcher INTEGER NOT NULL DEFAULT 1,
         show_in_context INTEGER NOT NULL DEFAULT 1,
-        accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'none')),
+        accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'none')),
         pinned INTEGER NOT NULL DEFAULT 1,
         sort_order INTEGER NOT NULL DEFAULT 100,
         is_builtin INTEGER NOT NULL DEFAULT 0,
@@ -1083,6 +1083,45 @@ export class WorkspaceStore {
     }
     if (!quickActionCols.some(({ name }) => name === "default_mode")) {
       this.db.exec("ALTER TABLE quick_actions ADD COLUMN default_mode TEXT NOT NULL DEFAULT 'chat'");
+    }
+    const quickActionsDdl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'quick_actions'").get() as { sql?: string } | undefined)?.sql ?? "");
+    if (quickActionsDdl && !quickActionsDdl.includes("'file'")) {
+      this.db.exec(`
+        CREATE TABLE quick_actions_v2 (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL CHECK(kind IN ('agent_prompt', 'extension', 'transform_copy')),
+          slash_slug TEXT,
+          default_mode TEXT NOT NULL DEFAULT 'chat',
+          agent_id TEXT,
+          channel_id TEXT,
+          prompt_template TEXT,
+          auto_send INTEGER NOT NULL DEFAULT 1,
+          extension_id TEXT,
+          open_in_window INTEGER NOT NULL DEFAULT 0,
+          transform TEXT,
+          show_in_launcher INTEGER NOT NULL DEFAULT 1,
+          show_in_context INTEGER NOT NULL DEFAULT 1,
+          accepts_input TEXT NOT NULL DEFAULT 'text' CHECK(accepts_input IN ('any', 'text', 'image', 'file', 'none')),
+          pinned INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          is_builtin INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+        INSERT INTO quick_actions_v2
+          (id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
+           extension_id, open_in_window, transform, show_in_launcher, show_in_context,
+           accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
+        SELECT id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
+           extension_id, open_in_window, transform, show_in_launcher, show_in_context,
+           accepts_input, pinned, sort_order, is_builtin, created_at, updated_at
+        FROM quick_actions;
+        DROP TABLE quick_actions;
+        ALTER TABLE quick_actions_v2 RENAME TO quick_actions;
+        CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
+      `);
     }
     if (!agentCols.some(({ name }) => name === "role_title")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN role_title TEXT NOT NULL DEFAULT ''");
@@ -1832,7 +1871,7 @@ export class WorkspaceStore {
     `);
   }
 
-  seedQuickActions(at: number) {
+  seedQuickActions(at: number, force = false) {
     // Also ensure existing v2 databases normalize legacy coder policy to automatic isolation.
     this.db.prepare(`UPDATE agents
       SET workspace_policy = 'isolated_dir'
@@ -1844,13 +1883,33 @@ export class WorkspaceStore {
       SET agent_id = NULL
       WHERE is_builtin = 1 AND agent_id = ?`).run(DEFAULT_AGENT_ID);
 
+    const migratedRow = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
+      .get("quick_actions.unified_v1_migrated") as { value_json: string } | undefined;
+    if (!force && migratedRow?.value_json === '"1"') return;
+
+    // Clean up untouched legacy colliding built-in templates before seeding unified canonical set.
+    this.db.prepare(`DELETE FROM quick_actions
+      WHERE is_builtin = 1
+        AND id IN ('qa:translate-polish', 'qa:debug-code', 'qa:ppt-outline')
+        AND created_at = updated_at`).run();
+
+    // Update untouched legacy qa:summarize title & prompt to match unified canonical set.
+    this.db.prepare(`UPDATE quick_actions
+      SET title = ?, description = ?, prompt_template = ?, sort_order = 30
+      WHERE id = 'qa:summarize' AND is_builtin = 1 AND created_at = updated_at`).run(
+      "提炼要点",
+      "快速提炼核心结论与行动项",
+      "你是信息提炼专家。用中文提炼 3-5 条最关键的要点或行动结论，每条简洁有力，直接输出要点列表。\n\n{{input}}",
+    );
+
     const builtinQuickActions: Omit<QuickAction, "createdAt" | "updatedAt">[] = [
+      // Text & Writing
       {
-        id: "qa:summarize",
-        title: "3 句话提炼要点",
-        description: "将剪贴板或选中内容提炼为 3 条结论与行动项",
+        id: "qa:translate",
+        title: "译为中文",
+        description: "自动识别语种并默认译为简体中文",
         kind: "agent_prompt",
-        promptTemplate: "请用 3 条简洁要点提炼以下内容的核心结论与下一步行动：\n\n{{input}}",
+        promptTemplate: "你是专业的多语种翻译助手。自动检测输入文本的语种，默认将其翻译为自然、准确、流畅的简体中文（除非用户在输入中明确指定其他目标语言）；如果原文已经是中文，则保留原意整理为清晰通顺的中文，不要擅自翻译成英文或其他外语。只输出译文正文，不要解释、不要加前缀。\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
         showInLauncher: true,
@@ -1861,11 +1920,11 @@ export class WorkspaceStore {
         isBuiltin: true,
       },
       {
-        id: "qa:translate-polish",
-        title: "翻译并润色",
-        description: "自动识别语种并默认翻译润色为自然流畅的中文",
+        id: "qa:polish",
+        title: "润色表达",
+        description: "保留原意并提升流畅度与专业质感",
         kind: "agent_prompt",
-        promptTemplate: "请自动识别以下内容的语种，默认将其翻译并润色为自然、准确、流畅的简体中文（除非明确指定其他目标语言；若原文已是中文则直接润色表达）：\n\n{{input}}",
+        promptTemplate: "你是精炼克制的文字润色专家。保留原意与语种，提升流畅度、清晰度与专业质感。只输出润色后的正文，不要解释、不要加引号或前缀。\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
         showInLauncher: true,
@@ -1876,11 +1935,11 @@ export class WorkspaceStore {
         isBuiltin: true,
       },
       {
-        id: "qa:debug-code",
-        title: "排查报错与代码",
-        description: "定位代码或报错根因并给出修复方案",
+        id: "qa:summarize",
+        title: "提炼要点",
+        description: "快速提炼核心结论与行动项",
         kind: "agent_prompt",
-        promptTemplate: "请分析以下代码或报错信息的根因，并给出清晰、可直接执行的修复方案：\n\n{{input}}",
+        promptTemplate: "你是信息提炼专家。用中文提炼 3-5 条最关键的要点或行动结论，每条简洁有力，直接输出要点列表。\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
         showInLauncher: true,
@@ -1891,11 +1950,11 @@ export class WorkspaceStore {
         isBuiltin: true,
       },
       {
-        id: "qa:ppt-outline",
-        title: "转为演示大纲",
-        description: "将内容提炼为结构化分页大纲与要点",
+        id: "qa:draft_reply",
+        title: "拟定回复",
+        description: "结合上下文草拟自然得体的简短回复",
         kind: "agent_prompt",
-        promptTemplate: "请将以下内容整理成结构化的分页演示大纲，给出每页标题、核心论点与视觉建议：\n\n{{input}}",
+        promptTemplate: "你是高效沟通助手。根据下面消息内容，用相同语种拟定一条礼貌、自然、直接可用的简短回复。只输出回复正文，不要加前缀。\n\n{{input}}",
         autoSend: true,
         openInWindow: false,
         showInLauncher: true,
@@ -1905,6 +1964,100 @@ export class WorkspaceStore {
         sortOrder: 40,
         isBuiltin: true,
       },
+      // Code & Errors
+      {
+        id: "qa:explain_error",
+        title: "解释报错",
+        description: "定位代码或报错根因并给出最短修复路径",
+        kind: "agent_prompt",
+        promptTemplate: "你是资深工程师。用中文直接点明下面代码、文件或报错的根本原因，并给出最短可行的修复步骤或代码片段，克制精炼。\n\n{{input}}",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 50,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:improve_code",
+        title: "优化代码",
+        description: "指出关键可改进点并给出精简代码片段",
+        kind: "agent_prompt",
+        promptTemplate: "你是资深工程师。指出下面代码最值得改进的 1-3 个点，并给出优化后的简洁代码片段。\n\n{{input}}",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "text",
+        pinned: true,
+        sortOrder: 60,
+        isBuiltin: true,
+      },
+      // Image & Screenshot
+      {
+        id: "qa:ocr_image",
+        title: "提取文字",
+        description: "高精度识别截图或图片中的全部文字与排版",
+        kind: "agent_prompt",
+        promptTemplate: "你是高精度图文提取助手。请准确提取图片中的全部文字内容，尽量保留原有排版、列表与段落结构；不要添加多余寒暄或解释。",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "image",
+        pinned: true,
+        sortOrder: 70,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:translate_image",
+        title: "翻译图文",
+        description: "识别图中文字并默认翻译为自然流畅的中文",
+        kind: "agent_prompt",
+        promptTemplate: "你是高精度多语种图文翻译助手。先准确识别图片中的所有文字并自动检测源语种，默认统一翻译为自然、准确、流畅的简体中文（除非用户在附带说明中明确指定其他目标语言）；若图中文字本身已是中文，请保留中文并自然处理夹杂的外文内容，不要擅自翻成英文。直接输出清晰的中文译文，保留段落结构，不要多余解释。",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "image",
+        pinned: true,
+        sortOrder: 80,
+        isBuiltin: true,
+      },
+      {
+        id: "qa:explain_image",
+        title: "解释界面",
+        description: "解读截图中的界面、图表、代码或报错弹窗",
+        kind: "agent_prompt",
+        promptTemplate: "你是视觉与工程分析助手。用中文清晰解读图片或截图的关键信息；如果是报错弹窗、代码、图表或界面问题，直接指出核心原因并给出最短可行的操作或修复步骤。",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "image",
+        pinned: true,
+        sortOrder: 90,
+        isBuiltin: true,
+      },
+      // File
+      {
+        id: "qa:summarize_file",
+        title: "总结文件",
+        description: "提炼文档或代码文件的核心内容与结论",
+        kind: "agent_prompt",
+        promptTemplate: "你是文档分析助手。用中文提炼所附文件的核心内容、关键数据与可行动要点，条理清晰、克制精炼；如果文件无法直接读取全文，明确说明并建议转入后台任务深度处理。",
+        autoSend: true,
+        openInWindow: false,
+        showInLauncher: true,
+        showInContext: true,
+        acceptsInput: "file",
+        pinned: true,
+        sortOrder: 100,
+        isBuiltin: true,
+      },
+      // Local 0-Token Clipboard Transforms
       {
         id: "qa:json-format-copy",
         title: "格式化 JSON 并复制",
@@ -1917,7 +2070,7 @@ export class WorkspaceStore {
         showInContext: true,
         acceptsInput: "text",
         pinned: true,
-        sortOrder: 50,
+        sortOrder: 110,
         isBuiltin: true,
       },
       {
@@ -1932,7 +2085,7 @@ export class WorkspaceStore {
         showInContext: true,
         acceptsInput: "text",
         pinned: false,
-        sortOrder: 60,
+        sortOrder: 120,
         isBuiltin: true,
       },
     ];
@@ -1950,6 +2103,45 @@ export class WorkspaceStore {
         qa.isBuiltin ? 1 : 0, at, at,
       );
     }
+
+    // Migrate any legacy per-action routing overrides from Settings onto unified quick_actions.agent_id.
+    const activeOrgId = this.getActiveOrganizationId();
+    const existingRouting = this.getQuickActionRouting(activeOrgId);
+    const remainingActionAgents: Record<string, string> = {};
+    let migratedAnyRouting = false;
+    for (const [actionKey, targetAgentId] of Object.entries(existingRouting.actionAgents)) {
+      const qaId = actionKey.startsWith("qa:") ? actionKey : `qa:${actionKey}`;
+      const existingRow = this.db.prepare("SELECT id, agent_id FROM quick_actions WHERE id = ?")
+        .get(qaId) as { id: string; agent_id: string | null } | undefined;
+      if (existingRow) {
+        if (!existingRow.agent_id) {
+          this.db.prepare("UPDATE quick_actions SET agent_id = ?, updated_at = ? WHERE id = ?")
+            .run(targetAgentId, at, qaId);
+        }
+        migratedAnyRouting = true;
+      } else {
+        remainingActionAgents[actionKey] = targetAgentId;
+      }
+    }
+    if (migratedAnyRouting) {
+      const routingKey = this.quickActionRoutingKey(activeOrgId);
+      this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+        .run(
+          routingKey,
+          JSON.stringify({
+            ...(existingRouting.defaultAgentId ? { defaultAgentId: existingRouting.defaultAgentId } : {}),
+            actionAgents: remainingActionAgents,
+          }),
+          at,
+        );
+    }
+
+    this.db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run("quick_actions.unified_v1_migrated", '"1"', at);
   }
 
   // --- Organizations ---
@@ -2948,6 +3140,18 @@ export class WorkspaceStore {
     }
   }
 
+  findQuickActionByActionId(actionId?: string): QuickAction | undefined {
+    const clean = actionId?.trim();
+    if (!clean) return undefined;
+    const candidates = clean.startsWith("qa:") ? [clean] : [clean, `qa:${clean}`];
+    for (const candidate of candidates) {
+      const row = this.db.prepare("SELECT * FROM quick_actions WHERE id = ?")
+        .get(candidate) as unknown as QuickActionRow | undefined;
+      if (row) return quickActionFromRow(row);
+    }
+    return undefined;
+  }
+
   resolveQuickActionAgent(
     actionId?: string,
     opts?: { explicitAgentId?: string; orgId?: string | null },
@@ -2963,10 +3167,22 @@ export class WorkspaceStore {
       if (found && !found.archived) return found;
     }
 
-    const routing = this.getQuickActionRouting(scope);
     const cleanAction = actionId?.trim();
-    if (cleanAction && routing.actionAgents[cleanAction]) {
-      const routed = byId.get(routing.actionAgents[cleanAction]!);
+    if (cleanAction) {
+      const qa = this.findQuickActionByActionId(cleanAction);
+      if (qa?.agentId) {
+        const qaAgent = byId.get(qa.agentId);
+        if (qaAgent) return qaAgent;
+      }
+    }
+
+    const routing = this.getQuickActionRouting(scope);
+    const bareAction = cleanAction?.replace(/^qa:/, "");
+    const routedId = cleanAction
+      ? (routing.actionAgents[cleanAction] ?? (bareAction ? routing.actionAgents[bareAction] : undefined))
+      : undefined;
+    if (routedId) {
+      const routed = byId.get(routedId);
       if (routed) return routed;
     }
     if (routing.defaultAgentId) {
@@ -3481,7 +3697,9 @@ export class WorkspaceStore {
     if (input.kind === "transform_copy" && !transform) {
       throw new Error("本地转换动作需要指定转换方式。");
     }
-    const acceptsInput = input.acceptsInput ?? (input.kind === "transform_copy" ? "text" : "any");
+    const acceptsInput = input.acceptsInput
+      ?? (existing?.accepts_input as QuickActionAcceptsInput | undefined)
+      ?? (input.kind === "transform_copy" ? "text" : "any");
     if (!QUICK_ACTION_ACCEPTS.includes(acceptsInput)) throw new Error("输入类型设置无效。");
     const autoSend = input.autoSend ?? existing?.auto_send !== 0;
     const openInWindow = input.openInWindow ?? (existing ? existing.open_in_window !== 0 : false);

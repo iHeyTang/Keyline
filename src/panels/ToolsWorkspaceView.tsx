@@ -136,6 +136,8 @@ export function ToolsWorkspaceView({
   playbooks = [],
   agents = [],
   launchRequest,
+  openShortcuts,
+  onConsumeOpenShortcuts,
   onCreateMicroTool,
   onToolsChanged,
   onOpenLink,
@@ -149,6 +151,8 @@ export function ToolsWorkspaceView({
   playbooks?: readonly QuickAction[];
   agents?: readonly AgentProfile[];
   launchRequest?: ToolsWorkspaceLaunchRequest | null;
+  openShortcuts?: boolean;
+  onConsumeOpenShortcuts?: () => void;
   onCreateMicroTool: () => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
@@ -161,7 +165,7 @@ export function ToolsWorkspaceView({
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
   const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
   const [query, setQuery] = useState("");
-  const [shortcutsActive, setShortcutsActive] = useState(false);
+  const [shortcutsActive, setShortcutsActive] = useState(() => Boolean(openShortcuts));
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
   const [handoffState, setHandoffState] = useState<{
@@ -214,6 +218,12 @@ export function ToolsWorkspaceView({
   useEffect(() => {
     void loadTools();
   }, [loadTools]);
+
+  useEffect(() => {
+    if (!openShortcuts) return;
+    setShortcutsActive(true);
+    onConsumeOpenShortcuts?.();
+  }, [openShortcuts, onConsumeOpenShortcuts]);
 
   useEffect(() => {
     if (!launchRequest?.toolId) return;

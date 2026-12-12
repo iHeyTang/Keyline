@@ -120,6 +120,42 @@ export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "pro
   return fallback || "一键运行的常用指令";
 }
 
+export type ShortcutCategory = "text" | "image" | "code_file";
+export type ShortcutCategoryFilter = "all" | ShortcutCategory;
+
+const CODE_SHORTCUT_IDS = new Set(["qa:explain_error", "qa:improve_code"]);
+
+export function classifyShortcutCategory(
+  pb: Pick<QuickAction, "id" | "acceptsInput">,
+): ShortcutCategory {
+  if (pb.acceptsInput === "image") return "image";
+  if (pb.acceptsInput === "file" || CODE_SHORTCUT_IDS.has(pb.id)) return "code_file";
+  return "text";
+}
+
+export function isDirectRunnableShortcut(
+  pb: Pick<QuickAction, "acceptsInput">,
+): boolean {
+  return pb.acceptsInput !== "image" && pb.acceptsInput !== "file";
+}
+
+export function formatShortcutAcceptsLabel(
+  acceptsInput?: QuickAction["acceptsInput"],
+): string {
+  switch (acceptsInput) {
+    case "image":
+      return "图片与截屏";
+    case "file":
+      return "文件";
+    case "text":
+      return "文字与代码";
+    case "none":
+      return "无需输入";
+    default:
+      return "任意内容";
+  }
+}
+
 export interface WatcherExtensionPreset {
   readonly label: string;
   readonly value: string;
