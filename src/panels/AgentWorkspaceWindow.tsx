@@ -9,7 +9,7 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact,
-  BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem, LightBrainConfig,
+  BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
   MailboxMessage, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterXray, Organization,
   QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
@@ -156,7 +156,6 @@ interface WorkspaceBundle {
   agents: AgentProfile[];
   secretaryAgentId?: string;
   providers: RuntimeProviderRecord[];
-  lightBrain: LightBrainConfig;
   approvals: ApprovalRequest[];
   mailbox: MailboxMessage[];
   matters?: MatterSummary[];

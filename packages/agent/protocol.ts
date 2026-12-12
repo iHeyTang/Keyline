@@ -91,7 +91,6 @@ export type ApprovalActionKind =
   | "cross_channel_history"
   | "browser_takeover";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
-export type LightBrainMode = "auto" | "api" | "local_cli" | "disabled";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
 
 export type BrowserTakeoverReason =
@@ -1072,14 +1071,6 @@ export interface ApprovalDecisionResult {
   status: "approved" | "rejected";
   chosenOptionId?: string;
   note?: string;
-}
-
-export interface LightBrainConfig {
-  mode: LightBrainMode;
-  fallbackProviderId?: string;
-  enableMemoryReview: boolean;
-  enableContextSummary: boolean;
-  enableAutoRouting: boolean;
 }
 
 export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";
