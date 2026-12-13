@@ -179,6 +179,7 @@ import {
 import {
   buildAutonomyProtocolLines,
   buildDecisionPreferenceMemoryEntry,
+  buildSecretRequestTurnGuidance,
   type AutonomyPromptMode,
 } from "./autonomy-protocol.ts";
 
@@ -1271,6 +1272,11 @@ export class AgentEngine {
           allowAll
             ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（完整开发、自测、安装与管理规范见内置技能 `keyline-micro-tools`）。"
             : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建或导入工具请先阅读内置技能 \`keyline-micro-tools\`）。`,
+        );
+      }
+      if (trustScope === "owner") {
+        toolLines.push(
+          "- Keyline 内置机密盲填卡（`boss_request_secret`）：需要用户录入令牌/API Key/密码/钥匙串项时直接调用此 MCP 工具在输入框上方弹出安全密码框，由 Rust 直写本机系统钥匙串且明文不进上下文（严禁打开 Terminal、写 `.command`/`osascript` 脚本或让用户手开「钥匙串访问」）。",
         );
       }
       if (enabledMcpServers.length > 0) {
@@ -5629,9 +5635,13 @@ export class AgentEngine {
       const effectiveSafetyMode = parseOptionalSafetyMode(request.executionSafetyMode)
         ?? agent.executionSafetyMode;
 
+      const secretTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider)
+        ? buildSecretRequestTurnGuidance(request.text)
+        : undefined;
       const perTurnContext = [
         ...explicitSkillBlocks,
         ...connectorGuidance,
+        ...(secretTurnGuidance ? [secretTurnGuidance] : []),
       ].filter(Boolean).join("\n\n");
 
       const orderedChain = providerChain.length > 0 ? providerChain : [provider];

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { buildAutonomyProtocolLines } from "./autonomy-protocol.ts";
+import { buildAutonomyProtocolLines, buildSecretRequestTurnGuidance } from "./autonomy-protocol.ts";
+import { buildCodexAppServerSpawnArgs } from "./codex-app-server-adapter.ts";
 import { AgentEngine } from "./engine.ts";
 import {
   createInMemoryToolSecretStore,
@@ -67,7 +68,7 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
     store.close();
   });
 
-  // Ensure autonomy prompt instructs agents to use boss_request_secret
+  // Ensure autonomy prompt instructs agents to use boss_request_secret and forbids Terminal/.command workarounds
   const promptText = buildAutonomyProtocolLines({
     mode: "matter_owner",
     trustScope: "owner",
@@ -75,6 +76,22 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
     canWriteMemory: true,
   }).join("\n");
   assert.match(promptText, /boss_request_secret/);
+  assert.match(promptText, /Terminal/);
+
+  // Per-turn secret reminder triggers for secret/token prompts (even on resumed threads) and stays silent on ordinary turns
+  const turnHint = buildSecretRequestTurnGuidance("你再试一次，帮我配置这个token");
+  assert.ok(turnHint);
+  assert.match(turnHint, /boss_request_secret/);
+  assert.match(turnHint, /Terminal/);
+  assert.equal(buildSecretRequestTurnGuidance("帮我总结一下今天的会议纪要"), undefined);
+
+  // Codex MCP spawn args extend keyline tool_timeout_sec so interactive secret cards don't time out at 60s
+  const codexArgs = buildCodexAppServerSpawnArgs({
+    mcpEndpoint: { url: "http://127.0.0.1:43210/mcp", token: "t", configFilePath: "/tmp/mcp.json" },
+    mcpInjectMode: "codex_config",
+    appendCodexMcpServerFlags: () => {},
+  });
+  assert.ok(codexArgs.includes("mcp_servers.keyline.tool_timeout_sec=600"));
 
   // Ensure runtime permission classifier auto-allows boss_request_secret (no double prompt)
   assert.deepEqual(
@@ -107,6 +124,12 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
   });
   const directToolNames = directList.json.result.tools.map((tool) => tool.name);
   assert.ok(directToolNames.includes("boss_request_secret"));
+  assert.equal(
+    directToolNames.filter((n) => n === "boss_request_secret").length,
+    1,
+    "tools/list must never expose duplicate boss_request_secret descriptors",
+  );
+  assert.equal(new Set(directToolNames).size, directToolNames.length, "tools/list must have unique tool names");
 
   const extGrant = await engine.mcp.issueToken({
     agentId: chief.id,

@@ -200,6 +200,23 @@ export function buildDecisionPreferenceMemoryEntry(params: {
  * 5. Intent & Assumption Transparency (report defaults in handoff `assumptions`)
  * 6. Earned Autonomy via Memory (remember reusable preferences so the same question is asked once)
  */
+const SECRET_REQUEST_INTENT_RE = /(?:token|secret|api[ _-]?key|access[ _-]?key|password|passphrase|credential|keychain|令牌|密钥|秘钥|密码|凭据|凭证|钥匙串|盲填|口令|私钥)/i;
+
+/**
+ * Lightweight per-turn reminder injected ONLY when the owner's message mentions
+ * tokens/secrets/credentials/keychain. Guarantees resumed multi-turn threads always
+ * route secret collection through Keyline's native `boss_request_secret` dock card
+ * instead of spawning Terminal / `.command` / osascript / Keychain Access workarounds.
+ */
+export function buildSecretRequestTurnGuidance(promptText: string): string | undefined {
+  if (!promptText || !SECRET_REQUEST_INTENT_RE.test(promptText)) return undefined;
+  return [
+    "【Keyline 内置机密盲填强约束】",
+    "本次若需要用户输入任何令牌、API Key、密码或钥匙串凭据，必须直接调用 Keyline 原生 MCP 工具 `boss_request_secret`（在 Keyline 输入框上方弹出内置加密卡片，由桌面宿主 Rust 直写系统钥匙串，明文绝不进入对话上下文；工具已使用 `ctx.secrets` 时传 `targetKind=\"tool_secret\"`，沿用既有系统钥匙串项时传 `targetKind=\"keychain_generic\"` + `service` + `account`）。",
+    "严禁打开 Terminal / 终端窗口、严禁创建或执行 `.command` / shell / `osascript` / `swift` 输入脚本、严禁调用交互式 `security add-generic-password`、严禁让用户手动打开「钥匙串访问」或把明文粘贴进聊天框。",
+  ].join(" ");
+}
+
 export function buildAutonomyProtocolLines(params: {
   mode: AutonomyPromptMode;
   trustScope?: ConnectorTrustScope;
@@ -258,7 +275,7 @@ export function buildAutonomyProtocolLines(params: {
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
     lines.push(
-      `${lines.length}. 机密凭据走「盲填卡」，绝不让用户手配钥匙串或发到聊天框：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，立即调用 \`boss_request_secret\` 在输入框上方弹出本机安全密码框（支持 \`tool_secret\` / \`keychain_generic\` / \`mcp_secret\` / \`connector_secret\`），由 Keyline 桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证，禁止让用户手动开「钥匙串访问」或把明文粘贴进聊天里。`,
+      `${lines.length}. 机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 \`boss_request_secret\` 在输入框上方弹出本机安全密码框（支持 \`tool_secret\` / \`keychain_generic\` / \`mcp_secret\` / \`connector_secret\`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 \`.command\` / shell / \`osascript\` / \`swift\` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。`,
     );
     lines.push(
       `${lines.length}. 主动识别可沉淀能力（宁缺毋滥，不要每轮都推）：一次性问答或偶发排障无需提议；只有当你真正发现这次工作具备高复用价值时，才在回复末尾顺手附 1 张 \`\`\`keyline-card JSON 建议卡，用大白话说明好处（禁用“0 Token”等内部术语），让用户一键决定要不要沉淀：`,

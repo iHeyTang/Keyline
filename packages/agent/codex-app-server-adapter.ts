@@ -69,6 +69,8 @@ export function buildCodexAppServerSpawnArgs(params: {
       'mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"',
       "-c",
       'mcp_servers.keyline.default_tools_approval_mode="approve"',
+      "-c",
+      "mcp_servers.keyline.tool_timeout_sec=600",
     );
   }
   if (params.mcpInjectMode === "codex_config" && params.extraMcpServers?.length) {
