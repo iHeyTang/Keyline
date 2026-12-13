@@ -52,7 +52,9 @@ import {
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import {
+  computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
+  formatProjectNavStatusSummary,
   partitionMyTurnMatters,
   resolveMatterDisposition,
   type TasksWorkbenchView,
@@ -4218,20 +4220,10 @@ export function AgentWorkspaceWindow({
     }
     return counts;
   }, [matters]);
-  const projectBadgeCounts = useMemo(() => {
-    const counts = new Map<string, { pending: number; active: number }>();
-    for (const m of matters) {
-      const pid = m.task.projectId;
-      if (!pid) continue;
-      const disp = resolveMatterDisposition(m);
-      if (disp === "closed") continue;
-      const prev = counts.get(pid) ?? { pending: 0, active: 0 };
-      if (disp === "needs_action") prev.pending += 1;
-      else prev.active += 1;
-      counts.set(pid, prev);
-    }
-    return counts;
-  }, [matters]);
+  const projectNavActivity = useMemo(
+    () => computeProjectNavActivityMap(matters),
+    [matters],
+  );
 
   const openProjectNav = useCallback((
     projectId: string,
@@ -4572,7 +4564,12 @@ export function AgentWorkspaceWindow({
                 >
                   {activeProjects.map((proj, projIndex) => {
                     const isSelected = section === "tasks" && taskProjectFilter === proj.id;
-                    const badge = projectBadgeCounts.get(proj.id);
+                    const activity = projectNavActivity.get(proj.id);
+                    const dotStatus = activity?.state ?? "idle";
+                    const statusSummary = formatProjectNavStatusSummary(activity);
+                    const projectTooltip = [statusSummary, proj.summary || proj.defaultCwd || proj.name]
+                      .filter(Boolean)
+                      .join(" · ");
                     const isDraggingSelf = projectDrag.draggingAgentId === proj.id;
                     const isTaskDropHovered = taskProjectDrag.hoverProjectId === proj.id;
                     const isTaskDropTarget = isTaskDropHovered
@@ -4594,7 +4591,8 @@ export function AgentWorkspaceWindow({
                           type="button"
                           className="pp-nav-item pp-project-nav-item"
                           aria-current={isSelected ? "page" : undefined}
-                          title={proj.summary || proj.defaultCwd || proj.name}
+                          aria-label={statusSummary ? `${proj.name}（${statusSummary}）` : undefined}
+                          title={projectTooltip}
                           draggable={false}
                           onDragStart={(e) => {
                             if (activeProjects.length > 1) e.preventDefault();
@@ -4608,19 +4606,10 @@ export function AgentWorkspaceWindow({
                         >
                           <span
                             className="pp-project-nav-dot"
-                            style={{ background: proj.color }}
+                            data-status={dotStatus}
                             aria-hidden="true"
                           />
                           <span className="pp-nav-label">{proj.name}</span>
-                          {badge && badge.pending > 0 ? (
-                            <span className="pp-tab-badge" data-tone="warn">
-                              {badge.pending}
-                            </span>
-                          ) : badge && badge.active > 0 ? (
-                            <span className="pp-project-nav-count">
-                              {badge.active}
-                            </span>
-                          ) : null}
                         </button>
                         <Tooltip content={`项目设置 · ${proj.name}`} placement="down" renderAnchor={(props) => (
                           <button
@@ -4673,18 +4662,25 @@ export function AgentWorkspaceWindow({
                     <div className="pp-sidebar-project-list">
                       {archivedProjects.map((proj) => {
                         const isSelected = section === "tasks" && taskProjectFilter === proj.id;
+                        const activity = projectNavActivity.get(proj.id);
+                        const dotStatus = activity?.state ?? "idle";
+                        const statusSummary = formatProjectNavStatusSummary(activity);
+                        const archivedTooltip = ["已归档", proj.name, statusSummary]
+                          .filter(Boolean)
+                          .join(" · ");
                         return (
                           <div key={proj.id} className="pp-project-nav-wrap" data-selected={isSelected || undefined} data-archived="true">
                             <button
                               type="button"
                               className="pp-nav-item pp-project-nav-item"
                               aria-current={isSelected ? "page" : undefined}
-                              title={`已归档 · ${proj.name}`}
+                              aria-label={statusSummary ? `已归档 ${proj.name}（${statusSummary}）` : undefined}
+                              title={archivedTooltip}
                               onClick={() => openProjectNav(proj.id)}
                             >
                               <span
                                 className="pp-project-nav-dot"
-                                style={{ background: proj.color, opacity: 0.45 }}
+                                data-status={dotStatus}
                                 aria-hidden="true"
                               />
                               <span className="pp-nav-label">{proj.name}</span>
