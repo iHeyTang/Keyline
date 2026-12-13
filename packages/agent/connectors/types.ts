@@ -143,6 +143,9 @@ export interface ConnectorSecretPayload {
   appSecret?: string;
   userAccessToken?: string;
   userRefreshToken?: string;
+  userAccessTokenExpiresAt?: string;
+  userRefreshTokenExpiresAt?: string;
+  userOAuthScopes?: string;
   // DingTalk
   clientId?: string;
   clientSecret?: string;
@@ -171,6 +174,8 @@ export interface PlatformEndpointConfig {
   useRssFallback?: boolean;
   ownerCanonicalIds?: string[];
   ownerOpenIds?: string[];
+  userOAuthAuthorizedAt?: number;
+  userOAuthScopes?: string[];
   robotCode?: string;
   subreddits?: string[];
   keywords?: string[];

@@ -129,6 +129,33 @@ test("parseAgentSnippetBlock parses connector_qr cards and rejects unsafe URLs o
     feishuRegion: "lark",
   }]);
 
+  const feishuOAuthCard = parseAgentSnippetBlock(JSON.stringify({
+    type: "connector_qr",
+    flow: "feishu_user_oauth",
+    platform: "feishu",
+    sessionId: "oauth-fs-1",
+    endpointId: "ep:feishu-1",
+    verificationUri: "https://accounts.feishu.cn/device?user_code=DOC-999",
+    userCode: "DOC-999",
+    agentId: "agent:secretary",
+    agentName: "办公秘书",
+    scopes: ["docx:document:readonly", "wiki:wiki:readonly", "offline_access"],
+    title: "扫码授权飞书个人文档权限",
+  }));
+  assert.deepEqual(feishuOAuthCard, [{
+    type: "connector_qr",
+    flow: "feishu_user_oauth",
+    platform: "feishu",
+    sessionId: "oauth-fs-1",
+    endpointId: "ep:feishu-1",
+    verificationUri: "https://accounts.feishu.cn/device?user_code=DOC-999",
+    userCode: "DOC-999",
+    agentId: "agent:secretary",
+    agentName: "办公秘书",
+    scopes: ["docx:document:readonly", "wiki:wiki:readonly", "offline_access"],
+    title: "扫码授权飞书个人文档权限",
+  }]);
+
   // Unsafe URI or unsupported platform must be rejected
   assert.equal(parseAgentSnippetBlock(JSON.stringify({
     type: "connector_qr",

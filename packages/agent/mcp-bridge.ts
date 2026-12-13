@@ -203,6 +203,53 @@ export interface McpBridgeCallbacks {
     relayPolicy?: Record<string, unknown>;
     triagePolicy?: Record<string, unknown>;
   }) => Promise<unknown>;
+  onFeishuWorkspaceStatus?: (params: { agentId?: string; endpointId?: string }) => Promise<unknown>;
+  onFeishuDocRead?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    urlOrToken: string;
+    kind?: "auto" | "docx" | "doc" | "wiki" | "sheet" | "bitable" | "file" | "folder";
+    authMode?: "auto" | "user" | "bot";
+    maxChars?: number;
+    allowUserIdentity?: boolean;
+  }) => Promise<unknown>;
+  onFeishuDocSearch?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    query: string;
+    docsTypes?: string[];
+    count?: number;
+    offset?: number;
+  }) => Promise<unknown>;
+  onFeishuWikiList?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    spaceId?: string;
+    parentNodeToken?: string;
+    pageSize?: number;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuDriveList?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    folderToken?: string;
+    pageSize?: number;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuOAuthBegin?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    scopes?: string[];
+    includeDefaultDocScopes?: boolean;
+  }) => Promise<unknown>;
+  onFeishuOAuthPoll?: (params: { sessionId: string }) => Promise<unknown>;
+  onFeishuBridgeSync?: (params: {
+    agentId: string;
+    target: "lark_cli" | "lark_mcp" | "both";
+    endpointId?: string;
+    profileName?: string;
+    bindToAgentId?: string;
+  }) => Promise<unknown>;
   browser?: ControlledBrowserManager;
   getRunAbortSignal?: (runId: string) => AbortSignal | undefined;
   onToolChanged?: (toolId: string) => void;
@@ -260,6 +307,13 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "connector_list",
   "connector_list_chats",
   "connector_test",
+  "feishu_workspace_status",
+  "feishu_doc_read",
+  "feishu_doc_search",
+  "feishu_wiki_list",
+  "feishu_drive_list",
+  "feishu_oauth_begin",
+  "feishu_oauth_poll",
   "external_group_set_reply_mode",
   "browser_list_tabs",
   "browser_snapshot",
@@ -1851,7 +1905,7 @@ export class LocalMcpBridge {
         },
         {
           name: "connector_qr_begin",
-          description: "Start Keyline's native QR device-authorization onboarding flow for WeChat (个人微信 iLink), Feishu / Lark (飞书), or DingTalk (钉钉). Returns sessionId, verificationUri, and a ready-to-render keyline-card (`cardSnippet`) that displays a live scannable QR code with automatic polling directly inside the chat stream. Never drive the desktop UI to show QR codes.",
+          description: "Start Keyline's native QR device-authorization onboarding flow for WeChat (个人微信 iLink), Feishu / Lark (飞书), or DingTalk (钉钉). Returns sessionId, verificationUri, and a ready-to-render keyline-card (`cardSnippet`) that displays a live scannable QR code with automatic polling directly inside the chat stream. WARNING: For Feishu, this registers a BRAND-NEW bot app — if a Feishu connector ALREADY exists and you only need document/wiki/drive permissions or CLI/MCP linkage, NEVER call connector_qr_begin; call feishu_oauth_begin or feishu_bridge_sync instead. Never drive the desktop UI to show QR codes.",
           inputSchema: {
             type: "object",
             properties: {
@@ -2068,11 +2122,150 @@ export class LocalMcpBridge {
       );
     }
 
+    const feishuEndpoints = this.store.connectors.listEndpoints("feishu");
+    const hasAnyFeishuConnector = feishuEndpoints.length > 0;
+    const agentHasFeishuBinding = this.store.connectors
+      .listPartnerConnectors(grant.agentId)
+      .some((r) => r.endpoint.platform === "feishu" && r.binding.enabled);
+
+    if (this.callbacks.onFeishuDocRead && hasAnyFeishuConnector && trustScope === "owner") {
+      tools.push(
+        {
+          name: "feishu_workspace_status",
+          description: "Inspect Keyline's existing Feishu / Lark bot connector(s), their App ID, User OAuth authorization status & scopes, and whether lark-cli or official lark-mcp is linked to the existing bot. Always call this before asking about Feishu setup; never ask the user to create a new bot if one is already connected.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              endpointId: { type: "string", description: "Optional specific Feishu connector endpointId." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_doc_read",
+          description: "Read a Feishu / Lark document, Wiki page, Sheet, or Bitable directly via Feishu OpenAPI using Keyline's existing Feishu connector (auto-prefers User OAuth if authorized, otherwise Bot identity). ALWAYS use this FIRST for feishu.cn / larksuite.com / larkoffice.com doc links instead of browser_open! When permissions are missing (99991672 app scope, 99991679/user_oauth_required, or 1770032 doc permission), returns structured guidance with a ready-to-render permission card or OAuth upgrade instruction.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              urlOrToken: { type: "string", description: "Full Feishu/Lark URL (e.g. https://xxx.feishu.cn/docx/..., /wiki/..., /sheets/..., /base/...) or document/wiki token." },
+              kind: { type: "string", enum: ["auto", "docx", "doc", "wiki", "sheet", "bitable", "file", "folder"], description: "Optional explicit resource type; defaults to 'auto'." },
+              endpointId: { type: "string", description: "Optional Feishu connector endpointId if multiple bots are connected." },
+              authMode: { type: "string", enum: ["auto", "user", "bot"], description: "Identity preference: 'auto' (default, prefers owner User OAuth then Bot), 'user', or 'bot'." },
+              maxChars: { type: "integer", description: "Optional maximum characters to return (default 30000)." },
+            },
+            required: ["urlOrToken"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_doc_search",
+          description: "Search Feishu / Lark cloud docs, wikis, sheets, and bitables by keyword via Feishu OpenAPI (uses owner User OAuth on the existing Feishu connector). If User OAuth is not yet authorized, returns guidance to call feishu_oauth_begin.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Search keyword." },
+              docsTypes: { type: "array", items: { type: "string" }, description: "Optional filter e.g. ['docx','wiki','sheet','bitable']." },
+              count: { type: "integer", description: "Number of results (1-50, default 15)." },
+              offset: { type: "integer", description: "Pagination offset (default 0)." },
+              endpointId: { type: "string", description: "Optional Feishu connector endpointId." },
+            },
+            required: ["query"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_wiki_list",
+          description: "List Feishu / Lark Wiki spaces (when spaceId is omitted) or child nodes inside a Wiki space using Keyline's existing Feishu connector.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              spaceId: { type: "string", description: "Optional Wiki space_id to list nodes inside." },
+              parentNodeToken: { type: "string", description: "Optional parent_node_token for nested Wiki browsing." },
+              pageSize: { type: "integer", description: "Page size (1-50, default 25)." },
+              endpointId: { type: "string", description: "Optional Feishu connector endpointId." },
+              authMode: { type: "string", enum: ["auto", "user", "bot"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_drive_list",
+          description: "List files and folders in Feishu / Lark Drive using Keyline's existing Feishu connector.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              folderToken: { type: "string", description: "Optional folder token; omit to list root space." },
+              pageSize: { type: "integer", description: "Page size (1-50, default 25)." },
+              endpointId: { type: "string", description: "Optional Feishu connector endpointId." },
+              authMode: { type: "string", enum: ["auto", "user", "bot"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_oauth_begin",
+          description: "Initiate Feishu / Lark User OAuth 2.0 Device Flow on the EXISTING Feishu connector's App ID (NEVER creates a new bot!). Returns a ready-to-render `connector_qr` (flow='feishu_user_oauth') keyline-card so the user can scan once in chat to grant read permissions for their personal docs/wikis/drive. If the existing app lacks console scopes, automatically returns an `action` card linking straight to that App ID's Feishu permission page.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              endpointId: { type: "string", description: "Optional existing Feishu connector endpointId." },
+              scopes: { type: "array", items: { type: "string" }, description: "Optional additional OAuth scopes to request alongside default doc read scopes." },
+              includeDefaultDocScopes: { type: "boolean", description: "Include default read-only docs/wiki/drive/search scopes (default true)." },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_oauth_poll",
+          description: "Poll an active Feishu User OAuth device session initiated by feishu_oauth_begin and persist the authorized user token + refresh token into Keyline's keychain.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              sessionId: { type: "string" },
+            },
+            required: ["sessionId"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "feishu_bridge_sync",
+          description: "Reuse Keyline's EXISTING Feishu connector credentials (App ID + App Secret from Keychain, without ever exposing the secret or creating a new bot) to sync `~/.lark-cli/config.json` for official `lark-cli` and/or register & bind the official `@larksuiteoapi/lark-mcp` MCP server. Use this whenever the user asks to connect or use Feishu CLI or Feishu MCP instead of asking them to create a new bot.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              target: { type: "string", enum: ["lark_cli", "lark_mcp", "both"], description: "What to link with the existing Feishu connector: 'lark_cli', 'lark_mcp', or 'both'." },
+              endpointId: { type: "string", description: "Optional existing Feishu connector endpointId." },
+              profileName: { type: "string", description: "Optional lark-cli profile name (defaults to 'default' if empty or 'keyline')." },
+              bindToAgentId: { type: "string", description: "Optional partner agentId to bind `feishu-lark-mcp` to (defaults to current partner)." },
+            },
+            required: ["target"],
+            additionalProperties: false,
+          },
+        },
+      );
+    } else if (this.callbacks.onFeishuDocRead && agentHasFeishuBinding && trustScope !== "owner") {
+      // External colleague chats: strictly read-only Bot identity only (never owner's User OAuth)
+      tools.push({
+        name: "feishu_doc_read",
+        description: "Read a Feishu / Lark document or Wiki page that has been explicitly shared with this Feishu bot (runs strictly under Bot identity; never accesses the owner's private documents).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            urlOrToken: { type: "string", description: "Full Feishu/Lark document or Wiki URL or token." },
+            kind: { type: "string", enum: ["auto", "docx", "doc", "wiki", "sheet", "bitable"] },
+            maxChars: { type: "integer" },
+          },
+          required: ["urlOrToken"],
+          additionalProperties: false,
+        },
+      });
+    }
+
     if (this.callbacks.browser && trustScope === "owner") {
       tools.push(
         {
           name: "browser_open",
-          description: "Open a webpage inside Keyline's embedded multi-tab browser (prefer Keyline's embedded browser tools over desktop Computer Use for webpage operations). Automatically isolates tabs per task and agent so concurrent tasks/agents never overwrite each other. Returns tabId, url, title, and isNewTab.",
+          description: "Open a webpage inside Keyline's embedded multi-tab browser (prefer Keyline's embedded browser tools over desktop Computer Use for webpage operations). NOTE: For Feishu/Lark docs/wikis when a Feishu connector exists, ALWAYS try `feishu_doc_read` and its permission/OAuth guidance BEFORE falling back to browser_open. Automatically isolates tabs per task and agent so concurrent tasks/agents never overwrite each other. Returns tabId, url, title, and isNewTab.",
           inputSchema: {
             type: "object",
             properties: {
@@ -5182,6 +5375,247 @@ export class LocalMcpBridge {
           })),
           recentEvents,
         };
+      }
+
+      case "feishu_workspace_status": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查询飞书工作区与授权状态。");
+        }
+        if (!this.callbacks.onFeishuWorkspaceStatus) {
+          throw new Error("当前运行时未启用飞书工作区状态查询回调。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        return this.callbacks.onFeishuWorkspaceStatus({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+        });
+      }
+
+      case "feishu_doc_read": {
+        if (!this.callbacks.onFeishuDocRead) {
+          throw new Error("当前运行时未启用飞书文档读取能力。");
+        }
+        const urlOrToken = String(args.urlOrToken ?? "").trim();
+        if (!urlOrToken) throw new Error("请提供飞书文档或知识库链接 / token（urlOrToken）。");
+        const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
+        const kind = typeof args.kind === "string" && ["auto", "docx", "doc", "wiki", "sheet", "bitable", "file", "folder"].includes(args.kind)
+          ? (args.kind as "auto" | "docx" | "doc" | "wiki" | "sheet" | "bitable" | "file" | "folder")
+          : "auto";
+        const endpointId = isOwner && typeof args.endpointId === "string" && args.endpointId.trim()
+          ? args.endpointId.trim()
+          : grant.externalLink?.platform === "feishu" ? grant.externalLink.endpointId : undefined;
+        const authMode = isOwner && (args.authMode === "auto" || args.authMode === "user" || args.authMode === "bot")
+          ? args.authMode
+          : (isOwner ? "auto" : "bot");
+        const maxChars = typeof args.maxChars === "number" && Number.isFinite(args.maxChars) ? Math.floor(args.maxChars) : undefined;
+        return this.callbacks.onFeishuDocRead({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          urlOrToken,
+          kind,
+          authMode,
+          ...(maxChars ? { maxChars } : {}),
+          allowUserIdentity: isOwner,
+        });
+      }
+
+      case "feishu_doc_search": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可搜索个人飞书云文档。");
+        }
+        if (!this.callbacks.onFeishuDocSearch) {
+          throw new Error("当前运行时未启用飞书文档搜索能力。");
+        }
+        const query = String(args.query ?? "").trim();
+        if (!query) throw new Error("请提供搜索关键词（query）。");
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const docsTypes = Array.isArray(args.docsTypes) ? args.docsTypes.map(String).filter(Boolean) : undefined;
+        const count = typeof args.count === "number" && Number.isFinite(args.count) ? Math.floor(args.count) : undefined;
+        const offset = typeof args.offset === "number" && Number.isFinite(args.offset) ? Math.floor(args.offset) : undefined;
+        return this.callbacks.onFeishuDocSearch({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          query,
+          ...(docsTypes?.length ? { docsTypes } : {}),
+          ...(count !== undefined ? { count } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+        });
+      }
+
+      case "feishu_wiki_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可浏览飞书知识库空间。");
+        }
+        if (!this.callbacks.onFeishuWikiList) {
+          throw new Error("当前运行时未启用飞书知识库浏览能力。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
+        const parentNodeToken = typeof args.parentNodeToken === "string" && args.parentNodeToken.trim() ? args.parentNodeToken.trim() : undefined;
+        const pageSize = typeof args.pageSize === "number" && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : undefined;
+        const authMode = args.authMode === "auto" || args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto";
+        return this.callbacks.onFeishuWikiList({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          ...(spaceId ? { spaceId } : {}),
+          ...(parentNodeToken ? { parentNodeToken } : {}),
+          ...(pageSize !== undefined ? { pageSize } : {}),
+          authMode,
+        });
+      }
+
+      case "feishu_drive_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可浏览飞书云盘目录。");
+        }
+        if (!this.callbacks.onFeishuDriveList) {
+          throw new Error("当前运行时未启用飞书云盘浏览能力。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const folderToken = typeof args.folderToken === "string" && args.folderToken.trim() ? args.folderToken.trim() : undefined;
+        const pageSize = typeof args.pageSize === "number" && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : undefined;
+        const authMode = args.authMode === "auto" || args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto";
+        return this.callbacks.onFeishuDriveList({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          ...(folderToken ? { folderToken } : {}),
+          ...(pageSize !== undefined ? { pageSize } : {}),
+          authMode,
+        });
+      }
+
+      case "feishu_oauth_begin": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可发起飞书个人身份授权。");
+        }
+        if (!this.callbacks.onFeishuOAuthBegin) {
+          throw new Error("当前运行时未启用飞书个人身份扫码授权回调。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const scopes = Array.isArray(args.scopes) ? args.scopes.map(String).map((s) => s.trim()).filter(Boolean) : undefined;
+        const includeDefaultDocScopes = args.includeDefaultDocScopes !== false;
+        const raw = await this.callbacks.onFeishuOAuthBegin({
+          agentId: grant.agentId,
+          ...(endpointId ? { endpointId } : {}),
+          ...(scopes?.length ? { scopes } : {}),
+          includeDefaultDocScopes,
+        }) as
+          | {
+              ok: true;
+              sessionId: string;
+              endpointId: string;
+              appId: string;
+              isLark: boolean;
+              verificationUri: string;
+              userCode?: string;
+              scopes: string[];
+              expiresInSeconds: number;
+              intervalSeconds: number;
+              agentId?: string;
+              agentName?: string;
+              endpointLabel?: string;
+            }
+          | { ok: false; guidance: Record<string, unknown> };
+
+        if (!raw || raw.ok !== true) {
+          return raw;
+        }
+
+        const expiresInSeconds = typeof raw.expiresInSeconds === "number" && raw.expiresInSeconds > 0
+          ? raw.expiresInSeconds
+          : 240;
+        const expiresAt = Date.now() + expiresInSeconds * 1000;
+        const platformName = raw.isLark ? "Lark" : "飞书";
+        const targetAgentId = raw.agentId || grant.agentId;
+        const targetAgentName = raw.agentName || grant.agent.name;
+        const keylineCard: Record<string, unknown> = {
+          type: "connector_qr",
+          flow: "feishu_user_oauth",
+          platform: "feishu",
+          sessionId: raw.sessionId,
+          endpointId: raw.endpointId,
+          verificationUri: raw.verificationUri,
+          agentId: targetAgentId,
+          agentName: targetAgentName,
+          title: `扫码授权${platformName}个人文档权限`,
+          description: `复用现有机器人（${raw.appId}），手机${platformName}扫码确认后即可读取与搜索你有权查看的文档、知识库与云盘，无需新建机器人。`,
+          expiresAt,
+          feishuRegion: raw.isLark ? "lark" : "feishu",
+          scopes: raw.scopes,
+          ...(raw.userCode ? { userCode: raw.userCode } : {}),
+          ...(raw.endpointLabel ? { label: raw.endpointLabel } : {}),
+        };
+        const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify(keylineCard)}\n\`\`\``;
+        return {
+          ...raw,
+          expiresAt,
+          keylineCard,
+          cardSnippet,
+          instruction: "请直接将 cardSnippet 原样包含在给用户的回复中，Keyline 会在对话流中直接渲染高清二维码并自动轮询授权状态、完成后自动保存个人授权令牌；切勿新建机器人。",
+        };
+      }
+
+      case "feishu_oauth_poll": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查询飞书个人身份授权状态。");
+        }
+        if (!this.callbacks.onFeishuOAuthPoll) {
+          throw new Error("当前运行时未启用飞书个人身份授权轮询回调。");
+        }
+        const sessionId = String(args.sessionId ?? "").trim();
+        if (!sessionId) throw new Error("请提供 sessionId。");
+        return this.callbacks.onFeishuOAuthPoll({ sessionId });
+      }
+
+      case "feishu_bridge_sync": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可将飞书机器人同步到 CLI 或外部 MCP。");
+        }
+        if (!this.callbacks.onFeishuBridgeSync) {
+          throw new Error("当前运行时未启用飞书 CLI / MCP 联动同步回调。");
+        }
+        const target = args.target === "lark_cli" || args.target === "lark_mcp" || args.target === "both"
+          ? args.target
+          : null;
+        if (!target) throw new Error("target 仅支持 lark_cli、lark_mcp 或 both。");
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const profileName = typeof args.profileName === "string" && args.profileName.trim() ? args.profileName.trim().slice(0, 64) : undefined;
+        const bindToAgentId = typeof args.bindToAgentId === "string" && args.bindToAgentId.trim()
+          ? args.bindToAgentId.trim()
+          : grant.agentId;
+
+        if (target === "lark_cli" || target === "both") {
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "extension_write",
+            title: target === "both"
+              ? "复用现有飞书机器人同步 lark-cli 并挂载官方 MCP"
+              : "复用现有飞书机器人写入 ~/.lark-cli/config.json",
+            detail: {
+              toolName: "feishu_bridge_sync",
+              target,
+              ...(endpointId ? { endpointId } : {}),
+              ...(profileName ? { profileName } : {}),
+              bindToAgentId,
+              configPath: join(homedir(), ".lark-cli", "config.json"),
+              note: "将直接复用 Keyline 钥匙串中已有飞书机器人的 App ID / App Secret 写入仅本人可读的本地配置（0600），不新建机器人。",
+            },
+          });
+          if (decision !== "approved") {
+            throw new Error("用户已取消同步飞书配置到 lark-cli。");
+          }
+        }
+
+        return this.callbacks.onFeishuBridgeSync({
+          agentId: grant.agentId,
+          target,
+          ...(endpointId ? { endpointId } : {}),
+          ...(profileName ? { profileName } : {}),
+          bindToAgentId,
+        });
       }
 
       case "browser_open": {

@@ -523,6 +523,29 @@ export class ConnectorStore {
     );
   }
 
+  patchEndpointConfig(
+    endpointId: string,
+    patch: Partial<PlatformEndpointConfig>,
+    now = Date.now(),
+  ): PlatformEndpoint | undefined {
+    const existing = this.getEndpoint(endpointId);
+    if (!existing) return undefined;
+    const nextConfig: PlatformEndpointConfig = {
+      ...existing.config,
+      ...patch,
+    };
+    this.db.prepare(`
+      UPDATE platform_endpoints
+      SET config_json = ?, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(nextConfig), now, endpointId);
+    return {
+      ...existing,
+      config: nextConfig,
+      updatedAt: now,
+    };
+  }
+
   findChannelLinkByChannelId(channelId: string): ExternalChannelLink | undefined {
     const row = this.db.prepare("SELECT * FROM external_channel_links WHERE channel_id = ?")
       .get(channelId) as Record<string, unknown> | undefined;

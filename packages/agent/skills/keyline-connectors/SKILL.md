@@ -17,10 +17,11 @@ metadata:
 
 ## 2. 扫码接入渠道（个人微信 / 飞书 / 钉钉）
 
-适用于 `wechat`、`feishu`、`dingtalk`：
+适用于 `wechat`、`feishu`、`dingtalk`（首次新建接入）：
 1. 在当前对话直接调用 `connector_qr_begin(platform, agentId)`（无需后台立项）。
 2. 将工具返回的 `cardSnippet`（`type: "connector_qr"`）**原样输出**在回复里。Keyline 会在对话气泡中直接渲染高清二维码并自动轮询授权结果，完成后自动绑定并启动连接。
 3. 切勿只贴原始链接或让用户手动去菜单里配置。
+4. **飞书防重复建机器人红线**：`connector_qr_begin(platform="feishu")` 会注册一个全新的飞书机器人应用。若目标伙伴或组织已经接入飞书机器人，只是需要**开通文档/知识库权限、做个人身份扫码授权（User OAuth）或联动 `lark-cli` / 官方飞书 MCP**，**严禁再次调用 `connector_qr_begin`**，应改用 `feishu_workspace_status`、`feishu_oauth_begin` 或 `feishu_bridge_sync` 复用现有机器人。
 
 ## 3. 凭证配置渠道（企业微信 / 手动 Token / Webhook）
 
