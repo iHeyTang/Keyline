@@ -687,7 +687,6 @@ export function ProjectWikiView({
   );
 
   const isAgentsSelected = activeSelection.rootKey === "wiki" && activeSelection.relativePath === "AGENTS.md";
-  const isRepoAgentsSelected = activeSelection.rootKey === "repo" && activeSelection.relativePath === "AGENTS.md";
 
   return (
     <div className="pw-shell" data-tree-open={treeOpen || undefined}>
@@ -824,27 +823,6 @@ export function ProjectWikiView({
                   <span className="pw-tree-pill">规范</span>
                 </button>
               </div>
-
-              {tree?.repoAgentsFile && (
-                <div className="pw-tree-row-wrap" data-selected={isRepoAgentsSelected || undefined}>
-                  <button
-                    type="button"
-                    className="pw-tree-row"
-                    aria-current={isRepoAgentsSelected ? "page" : undefined}
-                    title={tree.repoAgentsFile.displayPath}
-                    onClick={() => requestSelectDoc("repo", tree.repoAgentsFile!.relativePath)}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <circle cx="5" cy="4.2" r="1.5" />
-                      <circle cx="5" cy="11.8" r="1.5" />
-                      <circle cx="11.5" cy="6.2" r="1.5" />
-                      <path d="M5 5.7v4.6M11.5 7.7c0 2-1.8 2.6-6.5 2.6" />
-                    </svg>
-                    <span className="pw-tree-label">仓库 AGENTS.md</span>
-                    <span className="pw-tree-pill" data-tone="muted">只读</span>
-                  </button>
-                </div>
-              )}
             </div>
 
             {/* Wiki Markdown Tree */}
