@@ -179,6 +179,7 @@ export function ToolsWorkspaceView({
   const [query, setQuery] = useState("");
   const [shortcutsActive, setShortcutsActive] = useState(() => Boolean(openShortcuts));
   const [projectToolsExpanded, setProjectToolsExpanded] = useState(false);
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [previewProjectId, setPreviewProjectId] = useState<string>("");
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
@@ -207,6 +208,7 @@ export function ToolsWorkspaceView({
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+  const lastAutoExpandedProjectToolRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (externalTools && externalTools.length > 0) {
@@ -241,6 +243,7 @@ export function ToolsWorkspaceView({
 
   useEffect(() => {
     if (!launchRequest?.toolId) return;
+    lastAutoExpandedProjectToolRef.current = null;
     setShortcutsActive(false);
     setSelectedId(launchRequest.toolId);
     writeStoredToolId(launchRequest.toolId);
@@ -379,6 +382,14 @@ export function ToolsWorkspaceView({
       writeStoredToolId(selectedTool.id);
     }
   }, [selectedId, selectedTool]);
+
+  useEffect(() => {
+    if (!selectedToolProject || !selectedTool) return;
+    if (lastAutoExpandedProjectToolRef.current === selectedTool.id) return;
+    lastAutoExpandedProjectToolRef.current = selectedTool.id;
+    setProjectToolsExpanded(true);
+    setCollapsedProjectIds((prev) => prev.filter((id) => id !== selectedToolProject.id));
+  }, [selectedTool, selectedToolProject]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -1186,12 +1197,15 @@ export function ToolsWorkspaceView({
                 )}
 
                 {totalFilteredProjectTools > 0 && (() => {
-                  const expanded = Boolean(query.trim()) || projectToolsExpanded || Boolean(selectedToolProject);
+                  const isSearching = Boolean(query.trim());
+                  const expanded = isSearching || projectToolsExpanded;
+                  const hasActiveProjectTool = !shortcutsActive && Boolean(selectedToolProject);
                   return (
-                    <div className="tools-ws-group">
+                    <div className="tools-ws-group is-project-section">
                       <button
                         type="button"
                         className="tools-ws-group-toggle"
+                        data-has-active={(!expanded && hasActiveProjectTool) || undefined}
                         aria-expanded={expanded}
                         onClick={() => setProjectToolsExpanded((v) => !v)}
                       >
@@ -1211,40 +1225,88 @@ export function ToolsWorkspaceView({
                           <path d="M4.3 2.5 7.8 6 4.3 9.5" />
                         </svg>
                         <span>项目专属</span>
+                        {!expanded && hasActiveProjectTool && selectedToolProject && (
+                          <span
+                            className="pp-project-dot-xs tools-ws-group-active-dot"
+                            style={{ background: selectedToolProject.color }}
+                            title={`当前正在查看「${selectedToolProject.name}」的工具`}
+                            aria-hidden="true"
+                          />
+                        )}
                         <span className="tools-ws-group-count">{totalFilteredProjectTools}</span>
                       </button>
 
-                      {expanded && filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => (
-                        <div key={grpProject.id} className="tools-ws-group">
-                          <div className="tools-ws-proj-subhead">
-                            <span className="pp-project-dot-xs" style={{ background: grpProject.color }} aria-hidden="true" />
-                            <span>{grpProject.name}</span>
-                          </div>
-                          {grpTools.map((tool) => {
-                            const active = !shortcutsActive && selectedTool?.id === tool.id;
+                      {expanded && (
+                        <div className="tools-ws-proj-tree" role="group" aria-label="按项目分组的专属工具">
+                          {filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => {
+                            const projExpanded = isSearching || !collapsedProjectIds.includes(grpProject.id);
+                            const projHasActive = !shortcutsActive && selectedToolProject?.id === grpProject.id;
                             return (
-                              <div
-                                key={tool.id}
-                                className="tools-ws-nav-row"
-                                data-selected={active || undefined}
-                                data-disabled={!tool.enabled || undefined}
-                              >
+                              <div key={grpProject.id} className="tools-ws-proj-branch">
                                 <button
                                   type="button"
-                                  className="tools-ws-nav-item"
-                                  aria-current={active ? "page" : undefined}
-                                  onClick={() => selectTool(tool.id)}
+                                  className="tools-ws-proj-folder-toggle"
+                                  data-has-active={(!projExpanded && projHasActive) || undefined}
+                                  aria-expanded={projExpanded}
+                                  onClick={() => {
+                                    setCollapsedProjectIds((prev) =>
+                                      prev.includes(grpProject.id)
+                                        ? prev.filter((id) => id !== grpProject.id)
+                                        : [...prev, grpProject.id],
+                                    );
+                                  }}
                                 >
-                                  <span className="tools-ws-nav-icon">
-                                    <ToolGlyph tool={tool} />
-                                  </span>
-                                  <span className="tools-ws-nav-text">{tool.title}</span>
+                                  <svg
+                                    className="pp-task-rail-chevron"
+                                    data-expanded={projExpanded || undefined}
+                                    width="9"
+                                    height="9"
+                                    viewBox="0 0 12 12"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.6"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                                  </svg>
+                                  <span className="pp-project-dot-xs" style={{ background: grpProject.color }} aria-hidden="true" />
+                                  <span className="tools-ws-proj-folder-name">{grpProject.name}</span>
+                                  <span className="tools-ws-group-count">{grpTools.length}</span>
                                 </button>
+                                {projExpanded && (
+                                  <div className="tools-ws-proj-children">
+                                    {grpTools.map((tool) => {
+                                      const active = !shortcutsActive && selectedTool?.id === tool.id;
+                                      return (
+                                        <div
+                                          key={tool.id}
+                                          className="tools-ws-nav-row is-nested"
+                                          data-selected={active || undefined}
+                                          data-disabled={!tool.enabled || undefined}
+                                        >
+                                          <button
+                                            type="button"
+                                            className="tools-ws-nav-item"
+                                            aria-current={active ? "page" : undefined}
+                                            onClick={() => selectTool(tool.id)}
+                                          >
+                                            <span className="tools-ws-nav-icon">
+                                              <ToolGlyph tool={tool} />
+                                            </span>
+                                            <span className="tools-ws-nav-text">{tool.title}</span>
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
                         </div>
-                      ))}
+                      )}
                     </div>
                   );
                 })()}
