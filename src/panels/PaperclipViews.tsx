@@ -1353,20 +1353,7 @@ export function TasksView({
               <span>AGENTS.md & Wiki</span>
             </span>
           )}
-          actions={(
-            <div className="pp-header-action-group">
-              {onEditProject && (
-                <Button variant="glass" onClick={() => onEditProject(activeStage.project)}>项目设置</Button>
-              )}
-              <Button
-                variant="glass"
-                onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
-              >
-                + 新建任务
-              </Button>
-              {projectWikiHeaderButton}
-            </div>
-          )}
+          actions={projectWikiHeaderButton ?? undefined}
         />
       )}
 
@@ -1376,9 +1363,6 @@ export function TasksView({
           title={selectedProject ? `${selectedProject.name} · 自动化` : "自动化"}
           actions={(
             <div className="pp-header-action-group">
-              {selectedProject && onEditProject && (
-                <Button variant="glass" onClick={() => onEditProject(selectedProject)}>项目设置</Button>
-              )}
               {(onCreateWatcher || onCreateGitHubWatcher) ? (
                 <Menu
                   open={createAutoMenuOpen}
@@ -1428,17 +1412,7 @@ export function TasksView({
               <span>{activeStage.item.kind === "decision" ? "待拍板" : "待审方案"}</span>
             </span>
           )}
-          actions={(
-            <div className="pp-header-action-group">
-              <Button
-                variant="glass"
-                onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
-              >
-                + 新建任务
-              </Button>
-              {projectWikiHeaderButton}
-            </div>
-          )}
+          actions={projectWikiHeaderButton ?? undefined}
         />
       )}
 
@@ -1446,20 +1420,7 @@ export function TasksView({
         <DeskHeader
           leading={sidebarToggle}
           title={selectedProject ? selectedProject.name : "任务"}
-          actions={(
-            <div className="pp-header-action-group">
-              {selectedProject && onEditProject && (
-                <Button variant="glass" onClick={() => onEditProject(selectedProject)}>项目设置</Button>
-              )}
-              <Button
-                variant="glass"
-                onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
-              >
-                + 新建任务
-              </Button>
-              {projectWikiHeaderButton}
-            </div>
-          )}
+          actions={projectWikiHeaderButton ?? undefined}
         />
       )}
 
@@ -2113,7 +2074,6 @@ export function TasksView({
             revealRequest={wikiRevealRequest}
             onConsumeRevealRequest={onConsumeWikiRevealRequest}
             onOpenLink={onOpenLink ?? (() => {})}
-            onEditProject={onEditProject}
             onBootstrapProject={onBootstrapProject}
             onCreateTaskFromDoc={onCreateTaskFromWiki}
             onProjectsChanged={onProjectsChanged}
