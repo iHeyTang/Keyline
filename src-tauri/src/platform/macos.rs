@@ -306,6 +306,7 @@ pub fn desktop_material() -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn configure_management_sidebar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let marker = MainThreadMarker::new().expect("window setup must run on the main thread");
     let pointer = window.ns_window()?;
@@ -806,6 +807,7 @@ fn app_icon(path: &NSString) -> Option<String> {
     Some(format!("data:image/png;base64,{encoded}"))
 }
 
+#[allow(dead_code)]
 pub(crate) fn application_icon(path: &Path) -> Option<String> {
     autoreleasepool(|_| app_icon(&NSString::from_str(path.to_str()?)))
 }

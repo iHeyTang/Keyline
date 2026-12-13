@@ -1,0 +1,604 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
+import {
+  inferDecisionQuestionKind,
+  isDecisionQuestionKind,
+  isDecisionReversibility,
+  normalizeStructuredDecisionOptions,
+} from "../autonomy-protocol.ts";
+import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
+import { CREDENTIAL_IN_MEMORY } from "../memory.ts";
+import {
+  compilePartnerAppearance,
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  MOFLI_VALID_EYES,
+  MOFLI_VALID_MATERIALS,
+  MOFLI_VALID_SHAPE_IDS,
+  MOFLI_VALID_SKIN_IDS,
+  MOFLI_VALID_TEMPERAMENTS,
+  normalizePartnerAppearanceSpec,
+  type PartnerAppearanceSpec,
+  type PartnerPaletteUsage,
+} from "../mofli-appearance.ts";
+import { normalizeOrgNameMentionsToVariable } from "../org-prompt.ts";
+import { runBuiltinToolHeadless } from "../builtin-tools.ts";
+import {
+  buildProjectWikiTree,
+  ensureProjectWikiScaffold,
+  readProjectWikiFile,
+  resolveProjectWikiRoot,
+  searchProjectWikiDirect,
+  writeProjectWikiFile,
+} from "../project-wiki.ts";
+import {
+  clearToolDataDir,
+  ensureToolSourcesRoot,
+  exportMicroToolPackage,
+  importMicroToolArchive,
+  importMicroToolPackage,
+  inspectMicroToolImport,
+  MICRO_TOOL_DATA_DIR_NAME,
+  MICRO_TOOL_PACKAGES_DIR_NAME,
+  removeToolPackageDir,
+  resolveToolDataDir,
+  runMicroToolSandbox,
+  testMicroToolDraft,
+  testMicroToolPackageDir,
+  validateToolSecretKeyName,
+  type MicroToolSecretStore,
+} from "../micro-tool-runner.ts";
+import {
+  isBuiltinAdminOnlySkill,
+  renderSkillTemplateVars,
+  resolveEffectiveAgentSkills,
+} from "../skills.ts";
+import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
+import {
+  DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
+  type BrowserTakeoverReason, type ChannelRole,
+  type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
+  type ExternalChannelLink, type HostToolResult,
+  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
+  type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
+  type SecretInputFieldSpec, type SecretInputTarget,
+  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
+} from "../protocol.ts";
+import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
+import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
+import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
+import { platformDisplayName } from "../connectors/outbound-renderer.ts";
+import type {
+  ConnectorPlatform,
+  ConnectorSecretPayload,
+  ConnectorVerifyResult,
+  PartnerConnectorRecord,
+  PartnerConnectorUpsertInput,
+} from "../connectors/types.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
+import type { AgentStore } from "../store.ts";
+import { selectBestOwnerLocally } from "../task-router.ts";
+import type { PartnerCapabilityProfile } from "../partner-capabilities.ts";
+import {
+  resolveForgettableMemoryScopes,
+  resolveReadableMemoryScopes,
+  resolveWritableMemoryScope,
+} from "../unified-memory.ts";
+import {
+  ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
+  resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
+} from "../workspace-isolation.ts";
+
+export const UNHANDLED_MCP_TOOL = Symbol("UNHANDLED_MCP_TOOL");
+
+export interface McpRunGrant {
+  token: string;
+  runId: string;
+  channelId: string;
+  agentId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  role: ChannelRole;
+  agent: AgentProfile;
+  taskDir: string;
+  cwd: string;
+  sharedDir?: string;
+  externalTrustScope?: ConnectorTrustScope;
+  externalLink?: ExternalChannelLink;
+  externalInboundMessageId?: string;
+  externalInboundInThread?: boolean;
+  externalSupportsThreads?: boolean;
+  relayContext?: RelayRuntimeContext;
+  sameGroupPeers?: SameGroupPeerInfo[];
+  rootHumanMessageId?: string;
+}
+
+export interface McpBridgeCallbacks {
+  hostCall: (method: string, args: object) => Promise<unknown>;
+  onTaskCreated: (taskId: string, channelId: string) => void;
+  onMailSent: (mailId: string, channelId: string, toAgentId?: string, autoWake?: boolean) => void;
+  onSubmitReview: (args: {
+    taskId: string;
+    reviewerAgentId: string;
+    verdict: Exclude<ReviewVerdict, "pending">;
+    summary: string;
+    issues: string[];
+  }) => unknown;
+  requestApproval: (input: {
+    channelId: string;
+    taskId?: string;
+    runId: string;
+    agentId: string;
+    actionKind: ApprovalActionKind;
+    title: string;
+    detail: Record<string, unknown>;
+  }) => Promise<"approved" | "rejected">;
+  requestDecisionCard?: (
+    input: {
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      runId: string;
+      agentId: string;
+      title: string;
+      summary: string;
+      options: DecisionOption[];
+      detail: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ) => Promise<ApprovalDecisionResult>;
+  requestSecretInput?: (
+    input: {
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      runId: string;
+      agentId: string;
+      title: string;
+      summary: string;
+      options: DecisionOption[];
+      detail: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ) => Promise<ApprovalDecisionResult>;
+  requestCapabilityGrant?: (
+    input: {
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      runId: string;
+      agentId: string;
+      title: string;
+      summary: string;
+      options: DecisionOption[];
+      detail: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ) => Promise<ApprovalDecisionResult>;
+  onCapabilityGranted?: (event: {
+    runId: string;
+    channelId: string;
+    taskId?: string;
+    rootTaskId?: string;
+    agentId: string;
+    capability: PartnerCapabilityKey;
+    capabilityLabel: string;
+    unlockedTools: string[];
+    needsSessionRefresh: boolean;
+    nextStep?: string;
+  }) => void;
+  toolSecretStore?: MicroToolSecretStore;
+  onEscalateToBoss?: (params: {
+    rootTaskId: string;
+    taskId?: string;
+    ownerAgentId: string;
+    title: string;
+    summary: string;
+    attempted?: string[];
+    options?: DecisionOption[];
+    questionKind?: DecisionQuestionKind;
+    recommendation?: string;
+    reversibility?: DecisionReversibility;
+    preferenceKey?: string;
+  }) => unknown;
+  onMatterChanged?: (channelId: string) => void;
+  onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
+  listRunningAgentCounts: () => Record<string, number>;
+  getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;
+  onExecuteGroupRelay?: (params: {
+    fromAgentId: string;
+    fromChannelId: string;
+    toAgentId: string;
+    message: string;
+    handoffSummary?: string;
+    activeRelay?: RelayRuntimeContext;
+    rootHumanMessageId?: string;
+  }) => Promise<unknown>;
+  onSetExternalReplyMode?: (params: {
+    runId: string;
+    channelId: string;
+    mode: ConnectorReplyMode;
+    reason?: string;
+  }) => void;
+  onConnectorQrBegin?: (params: { platform: "feishu" | "dingtalk" | "wechat"; feishuRegion?: "feishu" | "lark" }) => Promise<unknown>;
+  onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
+  onConnectorUpsert?: (input: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>;
+  onConnectorTest?: (params: {
+    bindingId?: string;
+    endpointId?: string;
+    platform?: ConnectorPlatform;
+    config?: Record<string, unknown>;
+    secrets?: ConnectorSecretPayload;
+    externalAppId?: string;
+  }) => Promise<ConnectorVerifyResult>;
+  onConnectorDelete?: (bindingId: string) => Promise<{ ok: boolean }>;
+  onConnectorSyncChats?: (params: { agentId?: string; endpointId?: string }) => Promise<{ discoveredCount: number; changedCount: number }>;
+  onConnectorUpdateBinding?: (params: {
+    bindingId: string;
+    enabled?: boolean;
+    modes?: string[];
+    scope?: Record<string, unknown>;
+    outboundPolicy?: string;
+    relayPolicy?: Record<string, unknown>;
+    triagePolicy?: Record<string, unknown>;
+  }) => Promise<unknown>;
+  onFeishuWorkspaceStatus?: (params: { agentId?: string; endpointId?: string }) => Promise<unknown>;
+  onFeishuDocRead?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    urlOrToken: string;
+    kind?: "auto" | "docx" | "doc" | "wiki" | "sheet" | "bitable" | "file" | "folder";
+    authMode?: "auto" | "user" | "bot";
+    maxChars?: number;
+    tableId?: string;
+    viewId?: string;
+    sheetId?: string;
+    range?: string;
+    pageSize?: number;
+    maxRecords?: number;
+    pageToken?: string;
+    fieldNames?: string[];
+    filter?: Record<string, unknown>;
+    sort?: Array<{ field_name: string; desc?: boolean }>;
+    allowUserIdentity?: boolean;
+  }) => Promise<unknown>;
+  onFeishuDocSearch?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    query: string;
+    docsTypes?: string[];
+    count?: number;
+    offset?: number;
+  }) => Promise<unknown>;
+  onFeishuWikiList?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    spaceId?: string;
+    parentNodeToken?: string;
+    pageSize?: number;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuDriveList?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    folderToken?: string;
+    pageSize?: number;
+    authMode?: "auto" | "user" | "bot";
+  }) => Promise<unknown>;
+  onFeishuOAuthBegin?: (params: {
+    agentId?: string;
+    endpointId?: string;
+    scopes?: string[];
+    includeDefaultDocScopes?: boolean;
+  }) => Promise<unknown>;
+  onFeishuOAuthPoll?: (params: { sessionId: string }) => Promise<unknown>;
+  onFeishuBridgeSync?: (params: {
+    agentId: string;
+    target: "lark_cli" | "lark_mcp" | "both";
+    endpointId?: string;
+    profileName?: string;
+    bindToAgentId?: string;
+  }) => Promise<unknown>;
+  onGitHubStatus?: (params: { endpointId?: string }) => Promise<unknown>;
+  onGitHubRepoList?: (params: { endpointId?: string; query?: string; perPage?: number; page?: number }) => Promise<unknown>;
+  onGitHubIssueList?: (params: {
+    endpointId?: string;
+    repo: string;
+    state?: "open" | "closed" | "all";
+    labels?: string[];
+    perPage?: number;
+    includePullRequests?: boolean;
+  }) => Promise<unknown>;
+  onGitHubIssueRead?: (params: {
+    endpointId?: string;
+    repo: string;
+    issueNumber: number;
+    includeComments?: boolean;
+    maxComments?: number;
+  }) => Promise<unknown>;
+  onGitHubPrRead?: (params: {
+    endpointId?: string;
+    repo: string;
+    pullNumber: number;
+    includeFiles?: boolean;
+    maxFiles?: number;
+  }) => Promise<unknown>;
+  onGitHubIssueSearch?: (params: {
+    endpointId?: string;
+    query: string;
+    repo?: string;
+    perPage?: number;
+  }) => Promise<unknown>;
+  onGitHubIssueComment?: (params: {
+    endpointId?: string;
+    repo: string;
+    issueNumber: number;
+    body: string;
+  }) => Promise<unknown>;
+  onGitHubIssueCreate?: (params: {
+    endpointId?: string;
+    repo: string;
+    title: string;
+    body?: string;
+    labels?: string[];
+  }) => Promise<unknown>;
+  onGitHubWatchersChanged?: () => void;
+  onGitHubWatcherPollNow?: (watcherId: string) => Promise<{ triggered: number; seeded: boolean; error?: string }>;
+  browser?: ControlledBrowserManager;
+  getRunAbortSignal?: (runId: string) => AbortSignal | undefined;
+  onToolChanged?: (toolId: string) => void;
+  onScheduleTriggered?: () => void;
+  onWatchersChanged?: () => void;
+  onWatcherScanNow?: (watcherId: string) => number;
+  onMcpServerTest?: (params: Record<string, unknown>) => Promise<{
+    ok: boolean;
+    latencyMs: number;
+    tools: { name: string; description?: string }[];
+    message: string;
+  }>;
+  onMcpServerDelete?: (id: string) => Promise<{ deleted: boolean }>;
+}
+
+export interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint?: boolean;
+  openWorldHint: boolean;
+}
+
+export interface McpToolDescriptor {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
+}
+
+export const MCP_READ_ONLY_TOOLS = new Set([
+  "team_list_agents",
+  "team_get_task",
+  "team_read_mail",
+  "artifact_list",
+  "artifact_read",
+  "shared_workspace_list",
+  "matter_doc_list",
+  "matter_doc_read",
+  "memory_search",
+  "partner_list_channel_threads",
+  "partner_search_channel_history",
+  "keyline_list_tools",
+  "keyline_inspect_tool_package",
+  "schedule_list",
+  "watcher_list",
+  "quick_action_list",
+  "project_list",
+  "project_wiki_list",
+  "project_wiki_read",
+  "project_wiki_search",
+  "skill_list",
+  "skill_read",
+  "mcp_server_list",
+  "mcp_server_test",
+  "connector_list",
+  "connector_list_chats",
+  "connector_test",
+  "feishu_workspace_status",
+  "feishu_doc_read",
+  "feishu_doc_search",
+  "feishu_wiki_list",
+  "feishu_drive_list",
+  "feishu_oauth_begin",
+  "feishu_oauth_poll",
+  "github_connections_status",
+  "github_repo_list",
+  "github_issue_list",
+  "github_issue_read",
+  "github_pr_read",
+  "github_issue_search",
+  "github_watcher_list",
+  "external_group_set_reply_mode",
+  "browser_list_tabs",
+  "browser_snapshot",
+  "browser_screenshot",
+  "browser_diagnostics",
+]);
+
+export const MCP_OPEN_WORLD_TOOLS = new Set([
+  "external_group_relay",
+  "keyline_run_tool",
+  "browser_open",
+  "browser_switch_tab",
+  "browser_click",
+  "browser_type",
+  "browser_scroll",
+  "browser_navigate",
+  "browser_request_takeover",
+  "browser_close",
+]);
+
+export function annotateKeylineMcpTool(tool: McpToolDescriptor): McpToolDescriptor {
+  if (tool.annotations) return tool;
+  if (MCP_READ_ONLY_TOOLS.has(tool.name)) {
+    return {
+      ...tool,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    };
+  }
+  return {
+    ...tool,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: MCP_OPEN_WORLD_TOOLS.has(tool.name),
+    },
+  };
+}
+
+export const MAX_BODY_BYTES = 2 * 1024 * 1024;
+export const MAX_KLTOOL_ARCHIVE_BYTES = 32 * 1024 * 1024;
+
+export function isPathInside(root: string, candidate: string): boolean {
+  try {
+    const resolvedRoot = realpathSync(root);
+    const resolvedTarget = realpathSync(candidate);
+    return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + sep);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveGrantPath(grant: McpRunGrant, rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "";
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return resolve(homedir(), trimmed.slice(2));
+  }
+  if (isAbsolute(trimmed)) return resolve(trimmed);
+  return resolve(grant.cwd, trimmed);
+}
+
+export function resolveToolPackageSource(
+  grant: McpRunGrant,
+  args: Record<string, unknown>,
+): { kind: "directory"; sourceDir: string; displayPath: string } | { kind: "archive"; data: Buffer; displayPath?: string } {
+  if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
+    const resolvedDir = resolveGrantPath(grant, args.sourceDir);
+    if (!existsSync(resolvedDir)) {
+      throw new Error(`找不到指定的微工具文件夹：${resolvedDir}`);
+    }
+    return { kind: "directory", sourceDir: resolvedDir, displayPath: resolvedDir };
+  }
+  if (typeof args.archivePath === "string" && args.archivePath.trim()) {
+    const resolvedFile = resolveGrantPath(grant, args.archivePath);
+    if (!existsSync(resolvedFile)) {
+      throw new Error(`找不到指定的 .kltool 插件包文件：${resolvedFile}`);
+    }
+    const stat = statSync(resolvedFile);
+    if (!stat.isFile()) {
+      throw new Error(`指定路径不是有效的插件包文件：${resolvedFile}`);
+    }
+    if (stat.size <= 0 || stat.size > MAX_KLTOOL_ARCHIVE_BYTES) {
+      throw new Error(".kltool 文件为空或超出 32 MiB 大小限制。");
+    }
+    return { kind: "archive", data: readFileSync(resolvedFile), displayPath: resolvedFile };
+  }
+  if (typeof args.archiveBase64 === "string" && args.archiveBase64.trim()) {
+    const data = Buffer.from(args.archiveBase64.trim(), "base64");
+    if (data.length === 0 || data.length > MAX_KLTOOL_ARCHIVE_BYTES) {
+      throw new Error(".kltool 包内容为空或超出 32 MiB 大小限制。");
+    }
+    return { kind: "archive", data };
+  }
+  throw new Error("请提供 sourceDir（本地插件目录）、archivePath（.kltool 文件路径）或 archiveBase64。");
+}
+
+export function requiresToolImportApproval(
+  preview: KltoolImportPreview,
+  existing: ToolRegistryRecord | undefined,
+  agentId: string,
+): boolean {
+  if (preview.riskLevel === "elevated") return true;
+  if ((preview.exec?.scripts?.length ?? 0) > 0 || (preview.exec?.commands?.length ?? 0) > 0) return true;
+  if (preview.isUpgrade && existing && existing.authorAgentId !== agentId) return true;
+  return false;
+}
+
+export function formatToolImportApprovalReason(preview: KltoolImportPreview): string {
+  const parts: string[] = [];
+  parts.push(
+    preview.isUpgrade
+      ? `升级现有工具（v${preview.existingVersion ?? "?"} → v${preview.version}）`
+      : `全新安装工具（v${preview.version}）`,
+  );
+  if (preview.permissions.length > 0) {
+    parts.push(`申请权限：${preview.permissions.join("、")}`);
+  } else {
+    parts.push("申请权限：标准沙盒");
+  }
+  if (preview.exec?.scripts?.length) {
+    parts.push(`包内脚本白名单：${preview.exec.scripts.join("、")}`);
+  }
+  if (preview.exec?.commands?.length) {
+    parts.push(`外部命令白名单：${preview.exec.commands.join("、")}`);
+  }
+  parts.push(`包内文件：${preview.fileCount} 个${preview.checksumVerified ? " · SHA-256 校验通过" : ""}`);
+  return parts.join("；");
+}
+
+export function buildToolCardSnippet(tool: Pick<ToolRegistryRecord, "id" | "slug" | "title" | "description" | "version">, actionLabel = "打开工具") {
+  const toolUrl = `keyline://tool/${tool.id}`;
+  const card = {
+    type: "action",
+    title: tool.title,
+    ...(tool.description ? { description: tool.description } : {}),
+    badge: `v${tool.version}`,
+    actions: [
+      { label: actionLabel, href: toolUrl, tone: "primary" },
+    ],
+  };
+  const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify(card)}\n\`\`\``;
+  return { toolUrl, cardSnippet };
+}
+
+export function parseTimeOfDay(raw?: string): { hour: number; minute: number } | undefined {
+  if (typeof raw !== "string") return undefined;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+  if (!match) return undefined;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return undefined;
+  }
+  return { hour, minute };
+}
+
+export function resolveBridgeScript(): string {
+  const besideRunner = resolve(fileURLToPath(new URL("../mcp-stdio-bridge.mjs", import.meta.url)));
+  if (existsSync(besideRunner)) return besideRunner;
+  const bundled = resolve(process.cwd(), "src-tauri", "runtime-dist", "mcp-stdio-bridge.mjs");
+  if (existsSync(bundled)) return bundled;
+  const sibling = resolve(fileURLToPath(new URL("../../../runtime/mcp-stdio-bridge.mjs", import.meta.url)));
+  if (existsSync(sibling)) return sibling;
+  return besideRunner;
+}
+
+export interface McpToolContext {
+  store: AgentStore;
+  callbacks: McpBridgeCallbacks;
+  skillTemplateVars: () => Record<string, string>;
+  syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
+  refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
+}

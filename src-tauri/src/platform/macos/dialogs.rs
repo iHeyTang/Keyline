@@ -65,6 +65,7 @@ pub(crate) fn run_panel_modal<T: Send + 'static>(
     result.recv().map_err(|_| OPEN_ERROR)?
 }
 
+#[allow(dead_code)]
 pub(crate) fn panel_confirm(
     window: &WebviewWindow,
     title: String,

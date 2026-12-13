@@ -20,8 +20,13 @@ use crate::context::{self, ContextFile, ContextFolder, ContextImage, ContextSnap
 use crate::platform::{self, AppEntry, FocusAnchor};
 use crate::{agent, file_dialogs, qr_decode, records, shortcut};
 
+mod deep_links;
 mod geometry;
 pub(crate) mod pinned;
+
+use deep_links::{dispatch_deep_link, PendingDeepLink};
+#[cfg(test)]
+use deep_links::parse_deep_link_url;
 
 pub(crate) const AGENT_WORKSPACE_WINDOW_LABEL: &str = "agent-workspace";
 pub(crate) const DESKTOP_PET_WINDOW_LABEL: &str = "desktop-pet";
@@ -29,76 +34,6 @@ pub(crate) const SCREENSHOT_WINDOW_LABEL: &str = "screenshot";
 
 #[derive(Default)]
 struct AgentWorkspaceTarget(Mutex<Option<Value>>);
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DeepLinkCommand {
-    action: String,
-    raw_url: String,
-    params: std::collections::BTreeMap<String, String>,
-}
-
-#[derive(Default)]
-struct PendingDeepLink(Mutex<Option<DeepLinkCommand>>);
-
-fn parse_deep_link_url(raw: &str) -> Option<DeepLinkCommand> {
-    let trimmed = raw.trim();
-    let parsed = tauri::Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "keyline" {
-        return None;
-    }
-    let host = parsed.host_str().unwrap_or_default().trim().to_lowercase();
-    let path_segment = parsed
-        .path()
-        .trim_start_matches('/')
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
-    let action = if !host.is_empty() {
-        host
-    } else if !path_segment.is_empty() {
-        path_segment
-    } else {
-        "open".to_string()
-    };
-    if !matches!(action.as_str(), "task" | "run" | "open") {
-        return None;
-    }
-    let mut params = std::collections::BTreeMap::new();
-    for (k, v) in parsed.query_pairs() {
-        let key = k.trim();
-        if !key.is_empty() {
-            params.insert(key.to_string(), v.into_owned());
-        }
-    }
-    Some(DeepLinkCommand {
-        action,
-        raw_url: trimmed.to_string(),
-        params,
-    })
-}
-
-fn dispatch_deep_link(app: &AppHandle, raw: &str) {
-    let Some(cmd) = parse_deep_link_url(raw) else {
-        return;
-    };
-    if let Ok(mut pending) = app.state::<PendingDeepLink>().0.lock() {
-        *pending = Some(cmd.clone());
-    }
-    let handle = app.clone();
-    let payload = cmd;
-    let _ = app.run_on_main_thread(move || {
-        let _ = show_agent_workspace_window(&handle, None);
-        let _ = handle.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "keyline-deep-link", payload);
-    });
-}
-
-#[tauri::command]
-fn take_pending_deep_link(app: AppHandle) -> Option<DeepLinkCommand> {
-    app.state::<PendingDeepLink>().0.lock().ok()?.take()
-}
 
 #[derive(Default)]
 struct PendingScreenshot(Mutex<Option<CapturedScreenshot>>);
@@ -784,6 +719,7 @@ struct OpenContext {
     id: String,
     snapshot: ContextSnapshot,
     previous_focus: Option<FocusAnchor>,
+    #[allow(dead_code)]
     inherits_launcher_focus: bool,
     point: PhysicalPosition<i32>,
     handing_off: bool,
@@ -856,6 +792,7 @@ fn app_catalog(catalog: State<'_, Catalog>) -> Result<Option<Vec<AppResult>>, St
 }
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 pub(crate) fn read_application_catalog<T>(
     app: &AppHandle,
     read: impl FnOnce(&[AppEntry]) -> T,
@@ -1966,6 +1903,7 @@ fn resize_context_panel(
     platform::set_panel_frame(window, origin, logical_size, scale)
 }
 
+#[allow(dead_code)]
 fn build_management_window(
     app: &AppHandle,
     label: &str,
@@ -3043,7 +2981,7 @@ pub fn run() {
             show_settings,
             agent_workspace_open,
             agent_workspace_take_target,
-            take_pending_deep_link,
+            deep_links::take_pending_deep_link,
             agent_workspace_set_always_on_top,
             desktop_pet_settings,
             desktop_pet_save_settings,
