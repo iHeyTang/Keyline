@@ -1485,12 +1485,12 @@
   background: color-mix(in srgb, var(--keyline-text-secondary) 40%, transparent);
 }
 
-.pp-dot[data-state="ready"] { background: var(--keyline-status-success); }
+.pp-dot[data-state="ready"] { background: var(--keyline-status-success-dot, var(--keyline-status-success)); }
 .pp-dot[data-state="busy"] {
   background: var(--keyline-accent);
 }
-.pp-dot[data-state="warn"] { background: var(--keyline-status-warning); }
-.pp-dot[data-state="error"] { background: var(--keyline-status-error); }
+.pp-dot[data-state="warn"] { background: var(--keyline-status-warning-dot, var(--keyline-status-warning)); }
+.pp-dot[data-state="error"] { background: var(--keyline-status-error-dot, var(--keyline-status-error)); }
 
 .pp-mono {
   font-family: var(--keyline-font-mono);
@@ -17386,22 +17386,26 @@ button.pp-list-row[aria-selected="true"],
   margin-top: 1px;
   border-radius: 8px;
   flex: none;
-  background: var(--pp-surface-control);
+  background: var(--pp-paper-bg);
+  border: 1px solid var(--pp-hairline-strong);
   color: var(--keyline-text-secondary);
 }
 
 .pp-handoff-icon[data-tone="warn"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 13%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #b76e00) 13%, transparent));
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #b76e00) 14%, transparent);
+  color: var(--keyline-status-warning, #b76e00);
 }
 
 .pp-handoff-icon[data-tone="ready"] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 12%, transparent));
-  color: var(--keyline-status-success, #168049);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #15803d) 12%, transparent));
+  border-color: color-mix(in srgb, var(--keyline-status-success, #15803d) 14%, transparent);
+  color: var(--keyline-status-success, #15803d);
 }
 
 .pp-handoff-icon[data-tone="accent"] {
   background: color-mix(in srgb, var(--keyline-accent, #007aff) 11%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent, #007aff) 14%, transparent);
   color: var(--keyline-accent, #007aff);
 }
 
@@ -17429,8 +17433,30 @@ button.pp-list-row[aria-selected="true"],
   min-width: 0;
 }
 
-.pp-handoff-pill {
+.kl-sc-pill.pp-handoff-pill {
   flex: none;
+  height: 21px;
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: 6px;
+}
+
+.kl-sc-pill.pp-handoff-pill[data-tone="neutral"] {
+  background: var(--pp-paper-bg);
+  border: 1px solid var(--pp-hairline-strong);
+  color: var(--keyline-text-secondary);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-handoff-icon[data-tone="neutral"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kl-sc-pill.pp-handoff-pill[data-tone="neutral"] {
+    background: var(--pp-surface-control);
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-handoff-icon[data-tone="neutral"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kl-sc-pill.pp-handoff-pill[data-tone="neutral"] {
+  background: var(--pp-surface-control);
 }
 
 .pp-handoff-subtitle {
