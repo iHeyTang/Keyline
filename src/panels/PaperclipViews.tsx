@@ -18,7 +18,9 @@ import {
   isMatterUnseen,
   partitionMyTurnMatters,
   resolveMatterDisposition,
+  resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
+  type MatterStatusIconKind,
 } from "../shared/matter-disposition";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
@@ -161,8 +163,8 @@ export const MATTER_PHASE_META: Record<MatterPhase, { label: string; tone: "busy
   cancelled: { label: "已终止", tone: "muted" },
 };
 
-function MatterStatusGlyph({ phase }: { phase: MatterPhase }) {
-  if (phase === "completed") {
+function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
+  if (kind === "closed") {
     return (
       <svg className="pp-subtask-status-icon" data-tone="ready" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
@@ -170,7 +172,31 @@ function MatterStatusGlyph({ phase }: { phase: MatterPhase }) {
       </svg>
     );
   }
-  if (phase === "interrupted") {
+  if (kind === "unseen_reply") {
+    return (
+      <svg className="pp-subtask-status-icon" data-tone="busy" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.45" />
+        <circle cx="8" cy="8" r="2.75" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (kind === "seen_pending") {
+    return (
+      <svg className="pp-subtask-status-icon" data-tone="muted" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
+      </svg>
+    );
+  }
+  if (kind === "decision") {
+    return (
+      <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
+        <path d="M8 5.1v3.4" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+        <circle cx="8" cy="10.9" r="0.95" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (kind === "interrupted") {
     return (
       <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
@@ -178,18 +204,19 @@ function MatterStatusGlyph({ phase }: { phase: MatterPhase }) {
       </svg>
     );
   }
-  if (phase === "needs_boss") {
+  if (kind === "waiting") {
     return (
-      <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg className="pp-subtask-status-icon" data-tone="muted" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-        <path d="M5.3 8h5.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <path d="M8 4.9v3.2l2.2 1.3" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
   }
-  if (phase === "cancelled") {
+  if (kind === "cancelled") {
     return (
       <svg className="pp-subtask-status-icon" data-tone="muted" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M5.5 8h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
       </svg>
     );
   }
@@ -1173,7 +1200,7 @@ export function TasksView({
         }}
       >
         <span className="pp-task-rail-glyph" aria-hidden="true">
-          <MatterStatusGlyph phase={matter.matterPhase} />
+          <MatterStatusGlyph kind={resolveMatterStatusIconKind(matter)} />
         </span>
 
         <div className="pp-task-rail-copy">
@@ -2035,7 +2062,7 @@ export function TasksView({
                               }}
                             >
                               <span className="pp-task-rail-glyph" aria-hidden="true">
-                                <span className="pp-dot" data-state="warn" />
+                                <MatterStatusGlyph kind="decision" />
                               </span>
                               <div className="pp-task-rail-copy">
                                 <div className="pp-task-rail-top">

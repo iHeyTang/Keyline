@@ -15,6 +15,7 @@ import {
   partitionMyTurnMatters,
   resolveHandoffCardPresentation,
   resolveMatterDisposition,
+  resolveMatterStatusIconKind,
 } from "./matter-disposition.ts";
 
 function makeMatter(id, overrides = {}) {
@@ -263,4 +264,52 @@ test("handling a pending matter does not auto-switch to another pending matter",
   assert.doesNotMatch(dispositionBody, /\bsetXrayMatterId\s*\(/);
   assert.doesNotMatch(nextActionBody, /\bsetSelectedTaskId\s*\(/);
   assert.doesNotMatch(nextActionBody, /\bsetXrayMatterId\s*\(/);
+});
+
+test("resolveMatterStatusIconKind maps each task rail state to one unambiguous icon without stacking an unread dot", () => {
+  assert.equal(resolveMatterStatusIconKind(makeMatter("unseen", {
+    disposition: "needs_action",
+    matterPhase: "completed",
+    lastDeliveredAt: 2000,
+    lastViewedAt: undefined,
+  })), "unseen_reply");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("seen", {
+    disposition: "needs_action",
+    matterPhase: "completed",
+    lastDeliveredAt: 2000,
+    lastViewedAt: 2500,
+  })), "seen_pending");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("decision", {
+    disposition: "needs_action",
+    matterPhase: "needs_boss",
+    pendingDecisionCount: 1,
+  })), "decision");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("interrupted", {
+    disposition: "needs_action",
+    matterPhase: "interrupted",
+  })), "interrupted");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("running", {
+    disposition: "in_progress",
+    matterPhase: "running",
+    task: { status: "running" },
+  })), "in_progress");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("waiting", {
+    disposition: "waiting",
+    matterPhase: "completed",
+  })), "waiting");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("closed", {
+    disposition: "closed",
+    matterPhase: "completed",
+  })), "closed");
+
+  assert.equal(resolveMatterStatusIconKind(makeMatter("cancelled", {
+    disposition: "closed",
+    matterPhase: "cancelled",
+  })), "cancelled");
 });
