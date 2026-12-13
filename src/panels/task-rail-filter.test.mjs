@@ -143,4 +143,9 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   const wikiHeaderMatch = viewsSrc.match(/activeStage\.kind === "wiki" && \([\s\S]*?<DeskHeader[\s\S]*?\/>\s*\)/);
   assert.ok(wikiHeaderMatch, "Expected wiki DeskHeader block in PaperclipViews.tsx");
   assert.doesNotMatch(wikiHeaderMatch[0], /项目设置|\+ 新建任务/);
+
+  // Task rail items use a single unified status glyph and never stack a separate ::before unread dot
+  assert.match(viewsSrc, /<MatterStatusGlyph kind=\{resolveMatterStatusIconKind\(matter\)\} \/>/);
+  assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
+  assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 });

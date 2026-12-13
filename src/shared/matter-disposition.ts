@@ -357,3 +357,38 @@ export function formatWaitingSummary(
   }
   return parts.join(" · ") || "已搁置，等待后续继续";
 }
+
+export type MatterStatusIconKind =
+  | "closed"
+  | "cancelled"
+  | "decision"
+  | "interrupted"
+  | "unseen_reply"
+  | "seen_pending"
+  | "waiting"
+  | "in_progress";
+
+/**
+ * Resolves a single canonical status icon for a Matter row in the Tasks rail,
+ * combining disposition, phase, pending decisions, and unseen reply state so a
+ * row never stacks a separate unread dot next to a contradictory status glyph.
+ */
+export function resolveMatterStatusIconKind(matter: MatterSummary): MatterStatusIconKind {
+  const disp = resolveMatterDisposition(matter);
+  if (disp === "closed") {
+    return matter.matterPhase === "cancelled" ? "cancelled" : "closed";
+  }
+  if (disp === "waiting") {
+    return "waiting";
+  }
+  if (disp === "in_progress") {
+    return "in_progress";
+  }
+  if (matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss") {
+    return "decision";
+  }
+  if (matter.matterPhase === "interrupted") {
+    return "interrupted";
+  }
+  return isMatterUnseen(matter) ? "unseen_reply" : "seen_pending";
+}

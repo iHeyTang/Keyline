@@ -4535,16 +4535,8 @@
   outline-offset: -2px;
 }
 
-.pp-task-rail-item[data-unseen="true"]::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 14px;
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: 999px;
-  background: var(--keyline-status-warning);
-  pointer-events: none;
+.pp-task-rail-item[data-unseen="true"] .pp-task-rail-title {
+  font-weight: var(--keyline-font-weight-semibold);
 }
 
 .pp-task-rail-glyph {
