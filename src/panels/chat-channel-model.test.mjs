@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readDeskCss } from "./read-desk-css.mjs";
 import test from "node:test";
 import {
   findCanonicalDirectChannel,
@@ -241,7 +242,7 @@ test("partner sidebar external toggle renders as a consistent capsule with count
     /\{!isExtExpanded && \(\s*<span className="pp-partner-ext-count">/,
   );
 
-  const deskCss = readFileSync(join(import.meta.dirname, "paperclip-desk.css"), "utf8");
+  const deskCss = readDeskCss(join(import.meta.dirname, "paperclip-desk.css"));
   assert.match(
     deskCss,
     /\.pp-partner-ext-toggle\s*\{[^}]*border:\s*1px solid var\(--pp-ext-toggle-border\);[^}]*border-radius:\s*999px;/,

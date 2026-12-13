@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { readDeskCss } from "../panels/read-desk-css.mjs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -231,7 +232,7 @@ test("sidebar project items use dot slot for live task status instead of project
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = path.resolve(here, "../..");
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
-  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/paperclip-desk.css"), "utf8");
+  const cssSrc = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
 
   assert.match(workspaceSrc, /computeProjectNavActivityMap/);
   assert.match(workspaceSrc, /className="pp-project-nav-dot"\s+data-status=\{dotStatus\}/);

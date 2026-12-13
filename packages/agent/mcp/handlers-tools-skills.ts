@@ -1,0 +1,1194 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
+import {
+  inferDecisionQuestionKind,
+  isDecisionQuestionKind,
+  isDecisionReversibility,
+  normalizeStructuredDecisionOptions,
+} from "../autonomy-protocol.ts";
+import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
+import { CREDENTIAL_IN_MEMORY } from "../memory.ts";
+import {
+  compilePartnerAppearance,
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  MOFLI_VALID_EYES,
+  MOFLI_VALID_MATERIALS,
+  MOFLI_VALID_SHAPE_IDS,
+  MOFLI_VALID_SKIN_IDS,
+  MOFLI_VALID_TEMPERAMENTS,
+  normalizePartnerAppearanceSpec,
+  type PartnerAppearanceSpec,
+  type PartnerPaletteUsage,
+} from "../mofli-appearance.ts";
+import { normalizeOrgNameMentionsToVariable } from "../org-prompt.ts";
+import { runBuiltinToolHeadless } from "../builtin-tools.ts";
+import {
+  buildProjectWikiTree,
+  ensureProjectWikiScaffold,
+  readProjectWikiFile,
+  resolveProjectWikiRoot,
+  searchProjectWikiDirect,
+  writeProjectWikiFile,
+} from "../project-wiki.ts";
+import {
+  clearToolDataDir,
+  ensureToolSourcesRoot,
+  exportMicroToolPackage,
+  importMicroToolArchive,
+  importMicroToolPackage,
+  inspectMicroToolImport,
+  MICRO_TOOL_DATA_DIR_NAME,
+  MICRO_TOOL_PACKAGES_DIR_NAME,
+  removeToolPackageDir,
+  resolveToolDataDir,
+  runMicroToolSandbox,
+  testMicroToolDraft,
+  testMicroToolPackageDir,
+  validateToolSecretKeyName,
+  type MicroToolSecretStore,
+} from "../micro-tool-runner.ts";
+import {
+  isBuiltinAdminOnlySkill,
+  renderSkillTemplateVars,
+  resolveEffectiveAgentSkills,
+} from "../skills.ts";
+import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
+import {
+  DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
+  type BrowserTakeoverReason, type ChannelRole,
+  type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
+  type ExternalChannelLink, type HostToolResult,
+  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
+  type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
+  type SecretInputFieldSpec, type SecretInputTarget,
+  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
+} from "../protocol.ts";
+import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
+import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
+import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
+import { platformDisplayName } from "../connectors/outbound-renderer.ts";
+import type {
+  ConnectorPlatform,
+  ConnectorSecretPayload,
+  ConnectorVerifyResult,
+  PartnerConnectorRecord,
+  PartnerConnectorUpsertInput,
+} from "../connectors/types.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
+import type { AgentStore } from "../store.ts";
+import { selectBestOwnerLocally } from "../task-router.ts";
+import type { PartnerCapabilityProfile } from "../partner-capabilities.ts";
+import {
+  resolveForgettableMemoryScopes,
+  resolveReadableMemoryScopes,
+  resolveWritableMemoryScope,
+} from "../unified-memory.ts";
+import {
+  ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
+  resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
+} from "../workspace-isolation.ts";
+import {
+  MAX_KLTOOL_ARCHIVE_BYTES,
+  UNHANDLED_MCP_TOOL,
+  buildToolCardSnippet,
+  formatToolImportApprovalReason,
+  isPathInside,
+  parseTimeOfDay,
+  requiresToolImportApproval,
+  resolveGrantPath,
+  resolveToolPackageSource,
+  type McpRunGrant,
+  type McpToolContext,
+} from "./types.ts";
+
+export async function handleToolsAndSkillsMcpTool(
+  ctx: McpToolContext,
+  grant: McpRunGrant,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const ws = ctx.store.workspace;
+  switch (name) {
+      case "keyline_list_tools": {
+        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const allowAll = latestAgent.extensionIds.includes("*");
+        const allowedSet = new Set(latestAgent.extensionIds);
+        const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
+        const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
+          || rawSource === "community_package" || rawSource === "community_mcp"
+          ? rawSource : undefined;
+        const includeDisabled = args.includeDisabled === true;
+        const includeAllProjects = args.includeAllProjects === true;
+        const requestedProjectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+        const projectsById = new Map(ws.listProjects(true).map((p) => [p.id, p]));
+        const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
+        const sourcesRootDir = isOwner ? ensureToolSourcesRoot(ctx.store.dataDir) : undefined;
+        const dataRootDir = isOwner ? join(ctx.store.dataDir, MICRO_TOOL_DATA_DIR_NAME) : undefined;
+        const tools = ws.listTools({
+          enabledOnly: !includeDisabled,
+          ...(sourceKind ? { sourceKind } : {}),
+          ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
+        }).filter((tool) => {
+          if (!allowAll && !allowedSet.has(tool.id) && !allowedSet.has(tool.slug)) return false;
+          const mode = tool.scopeMode ?? (tool.projectId ? "project" : "global");
+          if (requestedProjectId === "global") {
+            return mode === "global";
+          }
+          if (requestedProjectId) {
+            return mode === "project_bound" || tool.projectId === requestedProjectId;
+          }
+          if (includeAllProjects) return true;
+          if (mode === "global" || mode === "project_bound") return true;
+          if (!tool.projectId) return true;
+          const proj = projectsById.get(tool.projectId);
+          if (proj?.archived) return false;
+          return Boolean(grantProjectId && tool.projectId === grantProjectId);
+        });
+        return {
+          ...(sourcesRootDir ? { sourcesRootDir } : {}),
+          ...(dataRootDir ? { dataRootDir } : {}),
+          ...(grantProjectId ? { currentProjectId: grantProjectId } : {}),
+          tools: tools.map((tool) => {
+            const mode = tool.scopeMode ?? (tool.projectId ? "project" : "global");
+            const boundProject = tool.projectId ? projectsById.get(tool.projectId) : undefined;
+            const existingSourceDir = isOwner && tool.sourceKind !== "builtin" && tool.sourceRef && existsSync(tool.sourceRef)
+              ? tool.sourceRef
+              : undefined;
+            const dataScopeProjectId = mode === "project_bound"
+              ? (requestedProjectId && requestedProjectId !== "global" ? requestedProjectId : grantProjectId)
+              : undefined;
+            const resolvedDataDir = isOwner && tool.sourceKind !== "builtin" && dataRootDir
+              ? (() => { try { return resolveToolDataDir(dataRootDir, tool.slug, dataScopeProjectId); } catch { return undefined; } })()
+              : undefined;
+            return {
+              id: tool.id,
+              slug: tool.slug,
+              title: tool.title,
+              description: tool.description,
+              sourceKind: tool.sourceKind,
+              version: tool.version,
+              scopeMode: mode,
+              ...(tool.projectId ? { projectId: tool.projectId } : {}),
+              ...(boundProject ? { projectName: boundProject.name } : {}),
+              enabled: tool.enabled,
+              showInLauncher: tool.showInLauncher,
+              hasCustomView: tool.hasCustomView,
+              inputSchema: tool.inputSchema,
+              permissions: tool.permissions,
+              humanRunCount: tool.humanRunCount,
+              agentRunCount: tool.agentRunCount,
+              ...(existingSourceDir ? { sourceDir: existingSourceDir } : {}),
+              ...(isOwner && tool.sourceKind !== "builtin" && tool.packageDir ? { packageDir: tool.packageDir } : {}),
+              ...(resolvedDataDir ? { dataDir: resolvedDataDir } : {}),
+              toolUrl: `keyline://tool/${tool.id}`,
+            };
+          }),
+        };
+      }
+
+      case "keyline_run_tool": {
+        const toolId = String(args.toolId ?? "").trim();
+        if (!toolId) throw new Error("请提供小工具标识（toolId 或 slug）。");
+        const tool = ws.getTool(toolId);
+        if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用。`);
+        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const allowAll = latestAgent.extensionIds.includes("*");
+        if (!allowAll && !latestAgent.extensionIds.includes(tool.id) && !latestAgent.extensionIds.includes(tool.slug)) {
+          throw new Error(`当前伙伴未被授权使用小工具：${tool.title}`);
+        }
+        const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? args.input : {}) as Record<string, unknown>;
+        if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
+          try {
+            const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+              ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+            const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+            const effectiveProjectId = tool.scopeMode === "project_bound"
+              ? (explicitProjectId ?? grantProjectId)
+              : tool.projectId;
+            const boundProject = effectiveProjectId ? ws.findProject(effectiveProjectId) : undefined;
+            const projectContext = boundProject
+              ? {
+                  id: boundProject.id,
+                  name: boundProject.name,
+                  ...(boundProject.slug ? { slug: boundProject.slug } : {}),
+                  ...(boundProject.defaultCwd ? { defaultCwd: boundProject.defaultCwd } : {}),
+                  wikiDir: resolveProjectWikiRoot(ctx.store.orgWorkspaceRoot(boundProject.orgId), boundProject).path,
+                  ...(boundProject.referencePaths?.length ? { referencePaths: [...boundProject.referencePaths] } : {}),
+                }
+              : undefined;
+            const ran = await runMicroToolSandbox(tool, input, {
+              actor: "agent",
+              rootDataDir: join(ctx.store.dataDir, "micro-tools-data"),
+              ...(ctx.callbacks.toolSecretStore ? { secretStore: ctx.callbacks.toolSecretStore } : {}),
+              ...(projectContext ? { projectContext } : {}),
+            });
+            const artifacts = ran.artifacts.map((art) =>
+              ctx.store.putArtifact(
+                grant.runId,
+                art.name,
+                art.mimeType,
+                art.text !== undefined ? Buffer.from(art.text, "utf8") : Buffer.from(art.base64 ?? "", "base64"),
+              ),
+            );
+            ws.recordToolRun(tool.id, "agent", null);
+            return {
+              toolId: tool.id,
+              slug: tool.slug,
+              actor: "agent",
+              output: ran.output,
+              artifacts: artifacts.map((a) => ({ ...a, previewLink: `keyline://artifact/${a.id}` })),
+              durationMs: ran.durationMs,
+            };
+          } catch (err) {
+            ws.recordToolRun(tool.id, "agent", errorMessage(err));
+            throw err;
+          }
+        }
+        if (tool.sourceKind === "builtin") {
+          try {
+            const ran = runBuiltinToolHeadless(tool.id, input);
+            const artifacts = ran.artifacts.map((artifact) =>
+              ctx.store.putArtifact(
+                grant.runId,
+                artifact.name,
+                artifact.mimeType,
+                artifact.text !== undefined
+                  ? Buffer.from(artifact.text, "utf8")
+                  : Buffer.from(artifact.base64 ?? "", "base64"),
+              ),
+            );
+            ws.recordToolRun(tool.id, "agent", null);
+            return {
+              toolId: tool.id,
+              slug: tool.slug,
+              actor: "agent",
+              output: ran.output,
+              artifacts: artifacts.map((a) => ({ ...a, previewLink: `keyline://artifact/${a.id}` })),
+              durationMs: ran.durationMs,
+            };
+          } catch (err) {
+            ws.recordToolRun(tool.id, "agent", errorMessage(err));
+            throw err;
+          }
+        }
+        throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
+      }
+
+      case "keyline_inspect_tool_package": {
+        const source = resolveToolPackageSource(grant, args);
+        const existingTools = ws.listTools();
+        const preview = inspectMicroToolImport(
+          source.kind === "directory"
+            ? { kind: "directory", sourceDir: source.sourceDir }
+            : { kind: "archive", data: source.data },
+          existingTools,
+        );
+        const existing = existingTools.find((t) => t.id === preview.id || t.slug === preview.slug);
+        const needsApproval = requiresToolImportApproval(preview, existing, grant.agent.id);
+        return {
+          ...preview,
+          iconDataUrl: undefined,
+          hasIcon: Boolean(preview.iconDataUrl),
+          requiresApproval: needsApproval,
+          ...(source.displayPath ? { sourcePath: source.displayPath } : {}),
+        };
+      }
+
+      case "keyline_test_micro_tool": {
+        const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? args.input : {}) as Record<string, unknown>;
+        const rawTestAction = args.testAction && typeof args.testAction === "object" && !Array.isArray(args.testAction)
+          ? args.testAction as Record<string, unknown>
+          : undefined;
+        const testAction = rawTestAction && typeof rawTestAction.actionName === "string" && rawTestAction.actionName.trim()
+          ? {
+              actionName: rawTestAction.actionName.trim(),
+              ...(typeof rawTestAction.sourceComponentId === "string" && rawTestAction.sourceComponentId.trim()
+                ? { sourceComponentId: rawTestAction.sourceComponentId.trim() }
+                : {}),
+              dataModel: (rawTestAction.dataModel && typeof rawTestAction.dataModel === "object" && !Array.isArray(rawTestAction.dataModel)
+                ? rawTestAction.dataModel : {}) as Record<string, unknown>,
+              context: (rawTestAction.context && typeof rawTestAction.context === "object" && !Array.isArray(rawTestAction.context)
+                ? rawTestAction.context : {}) as Record<string, unknown>,
+            }
+          : undefined;
+        const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+          ? Math.max(1_000, Math.min(Math.round(args.timeoutMs), 60_000))
+          : undefined;
+        const waitForUpdateMs = typeof args.waitForUpdateMs === "number" && Number.isFinite(args.waitForUpdateMs)
+          ? Math.max(0, Math.min(Math.round(args.waitForUpdateMs), 10_000))
+          : undefined;
+        const testProjectId = (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined)
+          ?? (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+        const testProject = testProjectId ? ws.findProject(testProjectId) : undefined;
+        const testProjectContext = testProject
+          ? {
+              id: testProject.id,
+              name: testProject.name,
+              ...(testProject.slug ? { slug: testProject.slug } : {}),
+              ...(testProject.defaultCwd ? { defaultCwd: testProject.defaultCwd } : {}),
+              wikiDir: resolveProjectWikiRoot(ctx.store.orgWorkspaceRoot(testProject.orgId), testProject).path,
+              ...(testProject.referencePaths?.length ? { referencePaths: [...testProject.referencePaths] } : {}),
+            }
+          : undefined;
+
+        if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
+          const resolvedDir = resolveGrantPath(grant, args.sourceDir);
+          const mode = args.mode === "a2ui" || args.mode === "schema" || args.mode === "auto" ? args.mode : "auto";
+          return await testMicroToolPackageDir({
+            sourceDir: resolvedDir,
+            input,
+            mode,
+            testAction,
+            timeoutMs,
+            waitForUpdateMs,
+            ...(testProjectContext ? { projectContext: testProjectContext } : {}),
+          });
+        }
+
+        const slug = String(args.slug ?? "draft-preview").trim().slice(0, 64) || "draft-preview";
+        const title = String(args.title ?? "草稿试跑").trim().slice(0, 120) || "草稿试跑";
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
+        const code = String(args.code ?? "").trim();
+        if (!code) throw new Error("请提供多文件包目录（sourceDir）或单文件脚本代码（code）。");
+        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
+          ? args.inputSchema as Record<string, unknown>
+          : { type: "object", properties: {} };
+        const permissions = Array.isArray(args.permissions)
+          ? args.permissions.filter((p): p is string => typeof p === "string")
+          : [];
+        return await testMicroToolDraft({
+          slug,
+          title,
+          description,
+          ui,
+          inputSchema,
+          permissions,
+          code,
+          input,
+          testAction,
+          timeoutMs,
+          waitForUpdateMs,
+          ...(testProjectContext ? { projectContext: testProjectContext } : {}),
+        });
+      }
+
+      case "keyline_save_micro_tool": {
+        const slug = String(args.slug ?? "").trim();
+        const title = String(args.title ?? "").trim();
+        const description = typeof args.description === "string" ? args.description.trim() : "";
+        const ui = args.ui === "a2ui" || args.ui === "schema" ? args.ui : undefined;
+        const code = String(args.code ?? "").trim();
+        if (!slug || !title || !code) {
+          throw new Error("保存微工具需要提供 slug、title 和 code。");
+        }
+        const inputSchema = args.inputSchema && typeof args.inputSchema === "object" && !Array.isArray(args.inputSchema)
+          ? args.inputSchema as Record<string, unknown>
+          : { type: "object", properties: {} };
+        const permissions = Array.isArray(args.permissions)
+          ? args.permissions.filter((p): p is string => typeof p === "string")
+          : [];
+        const showInLauncher = args.showInLauncher !== false;
+        const rootToolsDir = join(ctx.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
+        const rootSourcesDir = ensureToolSourcesRoot(ctx.store.dataDir);
+        const toolInput = publishVibeMicroTool({
+          rootToolsDir,
+          rootSourcesDir,
+          slug,
+          title,
+          description,
+          ui,
+          inputSchema,
+          permissions,
+          code,
+          authorAgentId: grant.agent.id,
+          showInLauncher,
+        });
+        if (args.projectId !== undefined) {
+          toolInput.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
+        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
+          toolInput.scopeMode = args.scopeMode as ToolScopeMode;
+        }
+        if (toolInput.id) ctx.callbacks.onToolChanged?.(toolInput.id);
+        const saved = ws.upsertTool(toolInput);
+        const latestAuthorAgent = ws.findAgent(grant.agentId) ?? grant.agent;
+        if (
+          !latestAuthorAgent.extensionIds.includes("*")
+          && !latestAuthorAgent.extensionIds.includes(saved.id)
+          && !latestAuthorAgent.extensionIds.includes(saved.slug)
+        ) {
+          const nextExtensionIds = [...latestAuthorAgent.extensionIds, saved.id];
+          ws.setAgentExtensions(latestAuthorAgent.id, nextExtensionIds);
+          grant.agent.extensionIds = nextExtensionIds;
+        }
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        const { toolUrl, cardSnippet } = buildToolCardSnippet(saved);
+        const dataDir = resolveToolDataDir(join(ctx.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), saved.slug);
+        return {
+          saved: true,
+          tool: {
+            id: saved.id,
+            slug: saved.slug,
+            title: saved.title,
+            description: saved.description,
+            scopeMode: saved.scopeMode ?? (saved.projectId ? "project" : "global"),
+            ...(saved.projectId ? { projectId: saved.projectId } : {}),
+            hasCustomView: saved.hasCustomView,
+            showInLauncher: saved.showInLauncher,
+            permissions: saved.permissions,
+            ...(saved.sourceRef ? { sourceDir: saved.sourceRef } : {}),
+            ...(saved.packageDir ? { packageDir: saved.packageDir } : {}),
+            dataDir,
+          },
+          toolUrl,
+          cardSnippet,
+        };
+      }
+
+      case "keyline_import_tool_package": {
+        const source = resolveToolPackageSource(grant, args);
+        const existingTools = ws.listTools();
+        const preview = inspectMicroToolImport(
+          source.kind === "directory"
+            ? { kind: "directory", sourceDir: source.sourceDir }
+            : { kind: "archive", data: source.data },
+          existingTools,
+        );
+        const existing = existingTools.find((t) => t.id === preview.id || t.slug === preview.slug);
+        const needsApproval = requiresToolImportApproval(preview, existing, grant.agent.id);
+        if (needsApproval) {
+          const decision = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "tool_publish",
+            title: preview.isUpgrade
+              ? `允许「${grant.agent.name}」升级工具「${preview.title}」(v${preview.version})？`
+              : `允许「${grant.agent.name}」安装工具「${preview.title}」(v${preview.version})？`,
+            detail: {
+              toolName: `${preview.title} (${preview.slug})`,
+              toolId: preview.id,
+              slug: preview.slug,
+              version: preview.version,
+              format: preview.format,
+              isUpgrade: preview.isUpgrade,
+              ...(preview.existingVersion ? { existingVersion: preview.existingVersion } : {}),
+              riskLevel: preview.riskLevel,
+              permissions: preview.permissions,
+              ...(preview.exec?.scripts?.length ? { execScripts: preview.exec.scripts } : {}),
+              ...(preview.exec?.commands?.length ? { execCommands: preview.exec.commands } : {}),
+              ...(source.displayPath ? { paths: [source.displayPath] } : {}),
+              reason: formatToolImportApprovalReason(preview),
+            },
+          });
+          if (decision !== "approved") {
+            return {
+              installed: false,
+              approved: false,
+              preview: {
+                id: preview.id,
+                slug: preview.slug,
+                title: preview.title,
+                version: preview.version,
+                riskLevel: preview.riskLevel,
+                permissions: preview.permissions,
+              },
+              message: "用户未批准安装该工具包，已取消导入。",
+            };
+          }
+        }
+
+        const rootToolsDir = join(ctx.store.dataDir, "micro-tools");
+        const explicitSourceKind = args.sourceKind === "agent_authored" || args.sourceKind === "community_package"
+          ? args.sourceKind
+          : undefined;
+        const resolvedSourceKind = explicitSourceKind ?? (source.kind === "directory" ? "agent_authored" : "community_package");
+        const authorAgentId = resolvedSourceKind === "agent_authored" ? grant.agent.id : undefined;
+        const toolInput = source.kind === "directory"
+          ? importMicroToolPackage(source.sourceDir, rootToolsDir, resolvedSourceKind, authorAgentId)
+          : importMicroToolArchive(source.data, rootToolsDir, resolvedSourceKind, authorAgentId);
+        if (typeof args.showInLauncher === "boolean") {
+          toolInput.showInLauncher = args.showInLauncher;
+        }
+        if (args.projectId !== undefined) {
+          toolInput.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
+        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
+          toolInput.scopeMode = args.scopeMode as ToolScopeMode;
+        }
+        if (toolInput.id) ctx.callbacks.onToolChanged?.(toolInput.id);
+        const saved = ws.upsertTool(toolInput);
+
+        if (args.enableForSelf !== false) {
+          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+          if (!latestAgent.extensionIds.includes("*") && !latestAgent.extensionIds.includes(saved.id) && !latestAgent.extensionIds.includes(saved.slug)) {
+            const nextExtensionIds = [...latestAgent.extensionIds, saved.id];
+            ws.setAgentExtensions(latestAgent.id, nextExtensionIds);
+            grant.agent.extensionIds = nextExtensionIds;
+          }
+        }
+
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        const { toolUrl, cardSnippet } = buildToolCardSnippet(saved, preview.isUpgrade ? "打开已升级工具" : "打开工具");
+        const dataDir = resolveToolDataDir(join(ctx.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), saved.slug);
+        const existingSourceDir = saved.sourceRef && existsSync(saved.sourceRef) ? saved.sourceRef : undefined;
+        return {
+          installed: true,
+          approved: true,
+          upgraded: preview.isUpgrade,
+          tool: {
+            id: saved.id,
+            slug: saved.slug,
+            title: saved.title,
+            description: saved.description,
+            version: saved.version,
+            sourceKind: saved.sourceKind,
+            scopeMode: saved.scopeMode ?? (saved.projectId ? "project" : "global"),
+            ...(saved.projectId ? { projectId: saved.projectId } : {}),
+            hasCustomView: saved.hasCustomView,
+            showInLauncher: saved.showInLauncher,
+            permissions: saved.permissions,
+            ...(existingSourceDir ? { sourceDir: existingSourceDir } : {}),
+            packageDir: saved.packageDir,
+            dataDir,
+          },
+          toolUrl,
+          cardSnippet,
+        };
+      }
+
+      case "keyline_export_tool_package": {
+        const toolId = String(args.toolId ?? "").trim();
+        if (!toolId) throw new Error("请提供要导出的工具标识（toolId 或 slug）。");
+        const tool = ws.getTool(toolId);
+        const exported = exportMicroToolPackage(tool);
+        const rawBytes = Buffer.from(exported.archiveBase64, "base64");
+        if (typeof args.outputPath === "string" && args.outputPath.trim()) {
+          const resolvedTarget = resolveGrantPath(grant, args.outputPath);
+          let destFile = resolvedTarget;
+          if (existsSync(resolvedTarget) && statSync(resolvedTarget).isDirectory()) {
+            destFile = join(resolvedTarget, exported.filename);
+          } else {
+            mkdirSync(dirname(destFile), { recursive: true });
+          }
+          writeFileSync(destFile, rawBytes);
+          return {
+            exported: true,
+            toolId: tool.id,
+            slug: tool.slug,
+            format: exported.format,
+            filename: exported.filename,
+            path: destFile,
+            fileCount: exported.fileCount,
+            sizeBytes: exported.sizeBytes,
+          };
+        }
+        const artifact = ctx.store.putArtifact(grant.runId, exported.filename, "application/zip", rawBytes);
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          exported: true,
+          toolId: tool.id,
+          slug: tool.slug,
+          format: exported.format,
+          filename: exported.filename,
+          fileCount: exported.fileCount,
+          sizeBytes: exported.sizeBytes,
+          artifactId: artifact.id,
+          previewLink: `keyline://artifact/${artifact.id}`,
+        };
+      }
+
+      case "keyline_manage_tool": {
+        const toolId = String(args.toolId ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!toolId) throw new Error("请提供工具标识（toolId 或 slug）。");
+        const existing = ws.getTool(toolId);
+        if (action === "enable" || action === "disable") {
+          const enabled = action === "enable";
+          if (!enabled) ctx.callbacks.onToolChanged?.(existing.id);
+          const updated = ws.setToolEnabled(existing.id, enabled);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: { id: updated.id, slug: updated.slug, title: updated.title, enabled: updated.enabled, showInLauncher: updated.showInLauncher },
+          };
+        }
+        if (action === "set_launcher") {
+          if (typeof args.showInLauncher !== "boolean") {
+            throw new Error("action='set_launcher' 时必须提供布尔参数 showInLauncher。");
+          }
+          const updated = ws.setToolLauncherVisibility(existing.id, args.showInLauncher);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: { id: updated.id, slug: updated.slug, title: updated.title, enabled: updated.enabled, showInLauncher: updated.showInLauncher },
+          };
+        }
+        if (action === "set_project") {
+          const nextProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+          ctx.callbacks.onToolChanged?.(existing.id);
+          const updated = ws.setToolProject(existing.id, nextProjectId);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: {
+              id: updated.id,
+              slug: updated.slug,
+              title: updated.title,
+              scopeMode: updated.scopeMode ?? (updated.projectId ? "project" : "global"),
+              ...(updated.projectId ? { projectId: updated.projectId } : {}),
+              enabled: updated.enabled,
+              showInLauncher: updated.showInLauncher,
+            },
+          };
+        }
+        if (action === "set_scope") {
+          const rawScope = typeof args.scopeMode === "string" ? args.scopeMode.trim() : "";
+          if (!["global", "project", "project_bound"].includes(rawScope)) {
+            throw new Error("action='set_scope' 时必须提供有效的 scopeMode（global | project | project_bound）。");
+          }
+          const nextProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+          ctx.callbacks.onToolChanged?.(existing.id);
+          const updated = ws.setToolScope(existing.id, rawScope as ToolScopeMode, nextProjectId);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: {
+              id: updated.id,
+              slug: updated.slug,
+              title: updated.title,
+              scopeMode: updated.scopeMode ?? "global",
+              ...(updated.projectId ? { projectId: updated.projectId } : {}),
+              enabled: updated.enabled,
+              showInLauncher: updated.showInLauncher,
+            },
+          };
+        }
+        if (action === "delete") {
+          if (existing.sourceKind === "builtin") {
+            throw new Error(`「${existing.title}」为 Keyline 内置工具，不支持删除（可通过 action='disable' 停用）。`);
+          }
+          const purgeData = args.purgeData === true;
+          const decision = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "tool_publish",
+            title: `允许「${grant.agent.name}」删除工具「${existing.title}」？`,
+            detail: {
+              toolName: `${existing.title} (${existing.slug})`,
+              toolId: existing.id,
+              purgeData,
+              reason: purgeData
+                ? `将卸载工具「${existing.title}」并清空其托管数据目录`
+                : `将卸载工具「${existing.title}」（保留数据目录）`,
+            },
+          });
+          if (decision !== "approved") {
+            return { deleted: false, approved: false, message: "用户未批准删除该工具。" };
+          }
+          ctx.callbacks.onToolChanged?.(existing.id);
+          const res = ws.deleteTool(existing.id);
+          if (res.deleted) {
+            removeToolPackageDir(join(ctx.store.dataDir, "micro-tools"), existing.slug);
+            if (purgeData) {
+              clearToolDataDir(join(ctx.store.dataDir, "micro-tools-data"), existing.id, existing.slug);
+            }
+          }
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { deleted: res.deleted, approved: true, purgedData: Boolean(res.deleted && purgeData) };
+        }
+        throw new Error(`不支持的工具管理动作：${action}`);
+      }
+
+      case "skill_list": {
+        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const selfSkills = new Set(latestAgent.skillIds);
+        const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
+        const skills = ctx.store.skills.list().map((s) => ({
+          id: s.id,
+          name: s.name,
+          description: s.description,
+          enabled: s.enabled,
+          source: s.source,
+          fileCount: s.fileCount,
+          resourceSummary: s.resourceSummary,
+          files: s.files.map((f) => f.relativePath),
+          boundToSelf: selfSkills.has(s.id)
+            || (s.source === "builtin" && (!isBuiltinAdminOnlySkill(s.id) || isAdmin)),
+          ...(s.upstream ? {
+            upstream: {
+              kind: s.upstream.kind,
+              source: s.upstream.repoSlug ?? s.upstream.repoUrl,
+              ...(s.upstream.installedVersion ? { installedVersion: s.upstream.installedVersion } : {}),
+              ...(s.upstream.upstreamVersion ? { upstreamVersion: s.upstream.upstreamVersion } : {}),
+              updateAvailable: s.upstream.updateAvailable,
+              localModified: s.upstream.localModified,
+            },
+          } : {}),
+        }));
+        const includeLocal = args.includeLocal === true;
+        return {
+          skills,
+          ...(includeLocal ? {
+            localSkills: discoverLocalFilesystemSkills().map((item) => ({
+              id: item.id,
+              name: item.name,
+              description: item.description,
+              sourceDir: item.sourceDir,
+              sourcePath: item.sourcePath,
+              packageDir: item.packageDir,
+              fileCount: item.fileCount,
+              resourceSummary: item.resourceSummary,
+            })),
+          } : {}),
+        };
+      }
+
+      case "skill_read": {
+        const id = String(args.id ?? "").trim();
+        if (!id) throw new Error("请提供要读取的技能标识（id）。");
+        const skill = ctx.store.skills.get(id);
+        if (!skill || !skill.enabled) {
+          throw new Error(`技能「${id}」不存在或已停用。`);
+        }
+        const filePath = typeof args.filePath === "string" && args.filePath.trim()
+          ? args.filePath.trim()
+          : "SKILL.md";
+        const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
+          ? args.offset
+          : 0;
+        const file = ctx.store.skills.readPackageFile(id, filePath, offset);
+        const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
+        const content = !file.isBinary && isOwner && skill.source === "builtin"
+          ? renderSkillTemplateVars(file.content, ctx.skillTemplateVars())
+          : file.content;
+        return {
+          id: skill.id,
+          name: skill.name,
+          source: skill.source,
+          filePath: file.relativePath,
+          isBinary: file.isBinary,
+          size: file.size,
+          offset: file.offset,
+          nextOffset: file.nextOffset,
+          content,
+          files: skill.files.map((f) => f.relativePath),
+        };
+      }
+
+      case "skill_search_remote": {
+        const query = String(args.query ?? "").trim();
+        if (!query) throw new Error("请提供搜索关键词或仓库/SkillHub 链接。");
+        const limit = typeof args.limit === "number" && Number.isSafeInteger(args.limit)
+          ? Math.min(Math.max(1, args.limit), 25)
+          : 10;
+        const result = await ctx.store.skillSync.browseOrSearchRemote(query, { limit, forceRefresh: true });
+        return {
+          sourceKind: result.sourceKind ?? "skillhub",
+          total: result.total ?? result.items.length,
+          items: result.items.slice(0, limit).map((item) => ({
+            id: item.id,
+            ...(item.slug ? { slug: item.slug } : {}),
+            name: item.name,
+            description: item.description,
+            sourceKind: item.sourceKind ?? result.sourceKind,
+            ...(item.version ? { version: item.version } : {}),
+            ...(typeof item.downloads === "number" ? { downloads: item.downloads } : {}),
+            ...(item.publisher ? { publisher: item.publisher } : {}),
+            ...(item.securityStatus ? { securityStatus: item.securityStatus } : {}),
+            repoUrl: item.repoUrl,
+            subpath: item.subpath,
+            installed: item.installed,
+            updateAvailable: item.updateAvailable,
+          })),
+        };
+      }
+
+      case "skill_install": {
+        const target = String(args.target ?? "").trim();
+        if (!target) throw new Error("请提供要安装的技能标识（如 SkillHub slug、@namespace/slug、GitHub 链接或本地目录）。");
+        const source = (args.source === "skillhub" || args.source === "git" || args.source === "local")
+          ? args.source
+          : "auto";
+        const subpath = typeof args.subpath === "string" && args.subpath.trim() ? args.subpath.trim() : undefined;
+        const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
+        const requestedAgentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? args.agentId.trim()
+          : undefined;
+        if (requestedAgentId && requestedAgentId !== grant.agentId && !grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能为其他伙伴绑定技能。");
+        }
+
+        const installed = await ctx.store.skillSync.installFromAny({
+          target,
+          source,
+          subpath,
+          ref,
+          replace: args.replace !== false,
+        });
+        if ("conflict" in installed) return installed;
+
+        const targetAgentId = requestedAgentId ?? (args.bindToSelf !== false ? grant.agentId : undefined);
+        let boundAgentId: string | undefined;
+        let runtimeSkillPath: string | undefined;
+        if (targetAgentId) {
+          const targetAgent = ws.getAgent(targetAgentId);
+          if (targetAgent) {
+            const nextSkillIds = targetAgent.skillIds.includes(installed.id)
+              ? targetAgent.skillIds
+              : [...targetAgent.skillIds, installed.id];
+            const updatedAgent = ws.upsertAgent({
+              id: targetAgent.id,
+              orgId: targetAgent.orgId,
+              name: targetAgent.name,
+              skillIds: nextSkillIds,
+            });
+            boundAgentId = updatedAgent.id;
+            const synced = ctx.syncPartnerSkills(updatedAgent);
+            runtimeSkillPath = synced.find((s) => s.id === installed.id)?.path;
+          }
+        }
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          installed: true,
+          boundAgentId,
+          ...(runtimeSkillPath ? { runtimeSkillPath } : {}),
+          skill: {
+            id: installed.id,
+            name: installed.name,
+            description: installed.description,
+            fileCount: installed.fileCount,
+            files: installed.files.map((f) => f.relativePath),
+            ...(installed.upstream ? {
+              upstream: {
+                kind: installed.upstream.kind,
+                source: installed.upstream.repoSlug ?? installed.upstream.repoUrl,
+                version: installed.upstream.installedVersion ?? installed.upstream.installedCommitSha.slice(0, 7),
+              },
+            } : {}),
+          },
+        };
+      }
+
+      case "skill_bind": {
+        const skillId = String(args.skillId ?? "").trim();
+        if (!skillId) throw new Error("请提供技能标识（skillId）。");
+        const skill = ctx.store.skills.get(skillId);
+        if (!skill) throw new Error(`技能「${skillId}」尚未安装，请先调用 skill_install 安装。`);
+        const requestedAgentId = typeof args.agentId === "string" && args.agentId.trim()
+          ? args.agentId.trim()
+          : grant.agentId;
+        if (requestedAgentId !== grant.agentId && !grant.agent.mcpPolicy.partnerAdmin) {
+          throw new Error("只有拥有伙伴管理权限的伙伴才能修改其他伙伴的技能绑定。");
+        }
+        const targetAgent = ws.getAgent(requestedAgentId);
+        if (!targetAgent) throw new Error("找不到指定的伙伴。");
+        const shouldEnable = args.enabled !== false;
+        if (skill.source === "builtin") {
+          if (!shouldEnable) {
+            throw new Error("内置技能默认对所有伙伴开启，不可解绑或关闭。");
+          }
+          return {
+            agentId: targetAgent.id,
+            skillId,
+            bound: true,
+            builtinAlwaysEnabled: true,
+            skillIds: targetAgent.skillIds,
+          };
+        }
+        const nextSkillIds = shouldEnable
+          ? (targetAgent.skillIds.includes(skillId) ? targetAgent.skillIds : [...targetAgent.skillIds, skillId])
+          : targetAgent.skillIds.filter((id) => id !== skillId);
+        const updatedAgent = ws.upsertAgent({
+          id: targetAgent.id,
+          orgId: targetAgent.orgId,
+          name: targetAgent.name,
+          skillIds: nextSkillIds,
+        });
+        ctx.syncPartnerSkills(updatedAgent);
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          agentId: updatedAgent.id,
+          skillId,
+          bound: shouldEnable,
+          skillIds: updatedAgent.skillIds,
+        };
+      }
+
+      case "skill_check_updates": {
+        const ids = Array.isArray(args.ids)
+          ? args.ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : undefined;
+        const result = await ctx.store.skillSync.checkForUpdates({
+          ids,
+          force: args.force !== false,
+        });
+        const outdated = ctx.store.skills.list()
+          .filter((s) => s.upstream?.updateAvailable)
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            kind: s.upstream!.kind,
+            source: s.upstream!.repoSlug ?? s.upstream!.repoUrl,
+            installedVersion: s.upstream!.installedVersion ?? s.upstream!.installedCommitSha.slice(0, 7),
+            upstreamVersion: s.upstream!.upstreamVersion ?? s.upstream!.upstreamCommitSha?.slice(0, 7),
+            changelog: s.upstream!.upstreamCommitMessage,
+            localModified: s.upstream!.localModified,
+          }));
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          checkedCount: result.checkedCount,
+          outdatedCount: outdated.length,
+          outdated,
+          errors: result.errors,
+        };
+      }
+
+      case "skill_sync": {
+        const syncAll = args.syncAll === true;
+        const targetId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        const syncBoundWorkspaces = (updatedIds: readonly string[]) => {
+          if (!updatedIds.length) return;
+          const updatedSet = new Set(updatedIds);
+          for (const partner of ws.listAgents(false, grant.agent.orgId)) {
+            if (!partner.skillIds.some((sid) => updatedSet.has(sid))) continue;
+            ctx.syncPartnerSkills(partner);
+          }
+        };
+
+        if (syncAll) {
+          const batch = await ctx.store.skillSync.syncAllOutdatedSkills();
+          syncBoundWorkspaces(batch.updatedIds);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return batch;
+        }
+        if (!targetId) throw new Error("请指定要同步的技能 id，或传入 syncAll=true 同步全部有更新的技能。");
+        const synced = await ctx.store.skillSync.syncSkillFromUpstream(targetId, {
+          forceOverwriteLocal: args.forceOverwriteLocal === true,
+        });
+        if ("localConflict" in synced) return synced;
+        syncBoundWorkspaces([synced.id]);
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          synced: true,
+          skill: {
+            id: synced.id,
+            name: synced.name,
+            fileCount: synced.fileCount,
+            version: synced.upstream?.installedVersion ?? synced.upstream?.installedCommitSha.slice(0, 7),
+          },
+        };
+      }
+
+
+      case "mcp_server_list": {
+        const selfIds = new Set(grant.agent.mcpPolicy.serverIds ?? []);
+        const servers = ws.listMcpServers(args.enabledOnly === true).map((srv) => ({
+          id: srv.id,
+          name: srv.name,
+          transport: srv.transport,
+          ...(srv.command ? { command: srv.command } : {}),
+          args: srv.args,
+          ...(srv.url ? { url: srv.url } : {}),
+          envKeys: srv.envKeys,
+          headerKeys: Object.keys(srv.headers ?? {}),
+          enabled: srv.enabled,
+          boundToSelf: selfIds.has(srv.id),
+        }));
+        return { servers };
+      }
+
+      case "mcp_server_test": {
+        if (!ctx.callbacks.onMcpServerTest) {
+          throw new Error("当前运行环境未挂载 MCP 连通性测试回调。");
+        }
+        const serverId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        if (serverId) {
+          const existing = ws.getMcpServer(serverId);
+          return ctx.callbacks.onMcpServerTest({
+            id: existing.id,
+            transport: existing.transport,
+            command: existing.command,
+            args: existing.args,
+            url: existing.url,
+            env: existing.env,
+            headers: existing.headers,
+          });
+        }
+        return ctx.callbacks.onMcpServerTest(args);
+      }
+
+      case "skill_manage": {
+        const id = String(args.id ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!id) throw new Error("请提供技能标识（id）。");
+        const syncBoundWorkspacesForSkill = () => {
+          for (const partner of ws.listAgents(false, grant.agent.orgId)) {
+            if (!partner.skillIds.includes(id)) continue;
+            ctx.syncPartnerSkills(partner);
+          }
+        };
+        if (action === "enable" || action === "disable") {
+          const updated = ctx.store.skills.setEnabled(id, action === "enable");
+          syncBoundWorkspacesForSkill();
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { updated: true, skill: { id: updated.id, name: updated.name, enabled: updated.enabled } };
+        }
+        if (action === "remove") {
+          const existing = ctx.store.skills.list().find((s) => s.id === id);
+          if (!existing) throw new Error(`未找到技能：${id}`);
+          const decision = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "extension_write",
+            title: `允许「${grant.agent.name}」移除共享技能「${existing.name}」？`,
+            detail: {
+              toolName: "skill_manage",
+              skillId: existing.id,
+              reason: `将从 Keyline 共享技能库移除技能「${existing.name} (${existing.id})」`,
+            },
+          });
+          if (decision !== "approved") {
+            return { removed: false, approved: false, message: "用户未批准移除该技能。" };
+          }
+          const removed = ctx.store.skills.remove(id);
+          syncBoundWorkspacesForSkill();
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { removed: true, approved: true, result: removed };
+        }
+        throw new Error(`不支持的技能管理操作：${action}`);
+      }
+
+      case "skill_upsert": {
+        const sourceDir = typeof args.sourceDir === "string" && args.sourceDir.trim() ? args.sourceDir.trim() : undefined;
+        let saved;
+        if (sourceDir) {
+          const imported = ctx.store.skills.importDirectory(sourceDir, args.replace !== false);
+          if ("conflict" in imported) return imported;
+          saved = (await ctx.store.skillSync.attachDetectedLocalProvenance(imported.id, sourceDir)) ?? imported;
+        } else {
+          const id = String(args.id ?? "").trim();
+          const description = String(args.description ?? "").trim();
+          const instructions = String(args.instructions ?? "").trim();
+          const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+          if (!id || !description || !instructions) {
+            throw new Error("技能标识（id）、简介（description）与正文（instructions）不能为空（或提供 sourceDir 导入完整技能目录）。");
+          }
+          const markdown = buildSkillMarkdown({ id, name, description, instructions });
+          const imported = ctx.store.skills.import(markdown, args.replace !== false);
+          if ("conflict" in imported) return imported;
+          saved = imported;
+          if (args.files && typeof args.files === "object" && !Array.isArray(args.files)) {
+            for (const [relPath, fileContent] of Object.entries(args.files as Record<string, unknown>)) {
+              if (typeof fileContent !== "string") continue;
+              const isScript = relPath.startsWith("scripts/") || /\.(?:sh|bash|zsh|py)$/i.test(relPath);
+              saved = ctx.store.skills.writePackageFile(saved.id, relPath, fileContent, isScript);
+            }
+          }
+        }
+        // Refresh managed read-only runtime skills for any active partner already binding this skill.
+        for (const partner of ws.listAgents(false, grant.agent.orgId)) {
+          if (!partner.skillIds.includes(saved.id)) continue;
+          ctx.syncPartnerSkills(partner);
+        }
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          skill: {
+            id: saved.id,
+            name: saved.name,
+            description: saved.description,
+            enabled: saved.enabled,
+            source: saved.source,
+            fileCount: saved.fileCount,
+            resourceSummary: saved.resourceSummary,
+            files: saved.files.map((f) => f.relativePath),
+          },
+        };
+      }
+
+      case "mcp_server_upsert": {
+        const name = String(args.name ?? "").trim();
+        const transport = (args.transport === "streamable_http" || args.transport === "sse" ? args.transport : "stdio") as McpServerTransport;
+        if (!name) throw new Error("MCP 服务名称不能为空。");
+        const saved = ws.upsertMcpServer({
+          ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
+          name,
+          transport,
+          ...(typeof args.command === "string" ? { command: args.command } : {}),
+          ...(Array.isArray(args.args) ? { args: args.args.map(String) } : {}),
+          ...(typeof args.url === "string" ? { url: args.url } : {}),
+          ...(args.env && typeof args.env === "object" && !Array.isArray(args.env)
+            ? { env: args.env as Record<string, string> }
+            : {}),
+          ...(args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
+            ? { headers: args.headers as Record<string, string> }
+            : {}),
+          ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
+        });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          server: {
+            id: saved.id,
+            name: saved.name,
+            transport: saved.transport,
+            ...(saved.command ? { command: saved.command } : {}),
+            args: saved.args,
+            ...(saved.url ? { url: saved.url } : {}),
+            envKeys: saved.envKeys,
+            headerKeys: Object.keys(saved.headers ?? {}),
+            enabled: saved.enabled,
+          },
+        };
+      }
+
+      case "mcp_server_delete": {
+        const id = String(args.id ?? "").trim();
+        if (!id) throw new Error("请提供 MCP 服务标识（id）。");
+        const existing = ws.getMcpServer(id);
+        const decision = await ctx.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "extension_write",
+          title: `允许「${grant.agent.name}」删除外部 MCP 服务「${existing.name}」？`,
+          detail: {
+            toolName: "mcp_server_delete",
+            extensionId: existing.id,
+            reason: `将删除共享外部 MCP 服务「${existing.name} (${existing.id})」并清理关联密钥`,
+          },
+        });
+        if (decision !== "approved") {
+          return { deleted: false, approved: false, message: "用户未批准删除该 MCP 服务。" };
+        }
+        const res = ctx.callbacks.onMcpServerDelete
+          ? await ctx.callbacks.onMcpServerDelete(existing.id)
+          : ws.deleteMcpServer(existing.id);
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return { deleted: res.deleted, approved: true, id: existing.id };
+      }
+
+    default:
+      return UNHANDLED_MCP_TOOL;
+  }
+}

@@ -43,6 +43,7 @@ const MAX_RPC_LINE: usize = 48 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 6;
 const MAX_CONTEXT_GRANTS: usize = 12;
 const MAX_TOTAL_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
+#[allow(dead_code)]
 const MAX_TOOL_CALLS: usize = 4;
 const BACKGROUND_TICK_INTERVAL: Duration = Duration::from_secs(3);
 const BACKGROUND_RETRY_INTERVAL: Duration = Duration::from_secs(30);
@@ -104,6 +105,7 @@ struct Client {
     live: AtomicBool,
     // Stop, disconnect and the final native write all pass through this gate.
     stopped_runs: Mutex<VecDeque<String>>,
+    #[allow(dead_code)]
     tool_count: AtomicUsize,
 }
 
@@ -991,6 +993,7 @@ impl Client {
         }
     }
 
+    #[allow(dead_code)]
     fn stopped(&self, run_id: &str) -> bool {
         self.stopped_runs
             .lock()
@@ -999,6 +1002,7 @@ impl Client {
             .any(|id| id == run_id)
     }
 
+    #[allow(dead_code)]
     fn commit_effect(
         &self,
         run_id: Option<&str>,

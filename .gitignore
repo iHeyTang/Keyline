@@ -6,3 +6,5 @@ src-tauri/gen/
 src-tauri/binaries/
 src-tauri/runtime-dist/
 src-tauri/staged-extensions/
+
+node_modules

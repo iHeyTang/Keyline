@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { readDeskCss } from "./read-desk-css.mjs";
 
 test("sidebar DEV badge renders frosted capsule with live indicator dot, Tooltip, and yielding state", () => {
   const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
@@ -14,7 +15,7 @@ test("sidebar DEV badge renders frosted capsule with live indicator dot, Tooltip
     /className="pp-sidebar-dev-sep"[\s\S]*?className="pp-sidebar-dev-state">避让<\/span>/,
   );
 
-  const deskCss = readFileSync(join(import.meta.dirname, "paperclip-desk.css"), "utf8");
+  const deskCss = readDeskCss(join(import.meta.dirname, "paperclip-desk.css"));
   assert.match(
     deskCss,
     /\.pp-sidebar-dev-pill\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*999px;/,

@@ -1,0 +1,1366 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
+import {
+  inferDecisionQuestionKind,
+  isDecisionQuestionKind,
+  isDecisionReversibility,
+  normalizeStructuredDecisionOptions,
+} from "../autonomy-protocol.ts";
+import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
+import { CREDENTIAL_IN_MEMORY } from "../memory.ts";
+import {
+  compilePartnerAppearance,
+  describePartnerAppearance,
+  designDistinctPartnerAppearance,
+  extractMofliPaletteUsage,
+  MOFLI_VALID_EYES,
+  MOFLI_VALID_MATERIALS,
+  MOFLI_VALID_SHAPE_IDS,
+  MOFLI_VALID_SKIN_IDS,
+  MOFLI_VALID_TEMPERAMENTS,
+  normalizePartnerAppearanceSpec,
+  type PartnerAppearanceSpec,
+  type PartnerPaletteUsage,
+} from "../mofli-appearance.ts";
+import { normalizeOrgNameMentionsToVariable } from "../org-prompt.ts";
+import { runBuiltinToolHeadless } from "../builtin-tools.ts";
+import {
+  buildProjectWikiTree,
+  ensureProjectWikiScaffold,
+  readProjectWikiFile,
+  resolveProjectWikiRoot,
+  searchProjectWikiDirect,
+  writeProjectWikiFile,
+} from "../project-wiki.ts";
+import {
+  clearToolDataDir,
+  ensureToolSourcesRoot,
+  exportMicroToolPackage,
+  importMicroToolArchive,
+  importMicroToolPackage,
+  inspectMicroToolImport,
+  MICRO_TOOL_DATA_DIR_NAME,
+  MICRO_TOOL_PACKAGES_DIR_NAME,
+  removeToolPackageDir,
+  resolveToolDataDir,
+  runMicroToolSandbox,
+  testMicroToolDraft,
+  testMicroToolPackageDir,
+  validateToolSecretKeyName,
+  type MicroToolSecretStore,
+} from "../micro-tool-runner.ts";
+import {
+  isBuiltinAdminOnlySkill,
+  renderSkillTemplateVars,
+  resolveEffectiveAgentSkills,
+} from "../skills.ts";
+import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
+import {
+  DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
+  type BrowserTakeoverReason, type ChannelRole,
+  type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
+  type ExternalChannelLink, type HostToolResult,
+  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
+  type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
+  type SecretInputFieldSpec, type SecretInputTarget,
+  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
+} from "../protocol.ts";
+import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
+import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
+import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
+import { platformDisplayName } from "../connectors/outbound-renderer.ts";
+import type {
+  ConnectorPlatform,
+  ConnectorSecretPayload,
+  ConnectorVerifyResult,
+  PartnerConnectorRecord,
+  PartnerConnectorUpsertInput,
+} from "../connectors/types.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
+import type { AgentStore } from "../store.ts";
+import { selectBestOwnerLocally } from "../task-router.ts";
+import type { PartnerCapabilityProfile } from "../partner-capabilities.ts";
+import {
+  resolveForgettableMemoryScopes,
+  resolveReadableMemoryScopes,
+  resolveWritableMemoryScope,
+} from "../unified-memory.ts";
+import {
+  ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
+  resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
+} from "../workspace-isolation.ts";
+import {
+  MAX_KLTOOL_ARCHIVE_BYTES,
+  UNHANDLED_MCP_TOOL,
+  buildToolCardSnippet,
+  formatToolImportApprovalReason,
+  isPathInside,
+  parseTimeOfDay,
+  requiresToolImportApproval,
+  resolveGrantPath,
+  resolveToolPackageSource,
+  type McpRunGrant,
+  type McpToolContext,
+} from "./types.ts";
+
+export async function handleTeamMcpTool(
+  ctx: McpToolContext,
+  grant: McpRunGrant,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const ws = ctx.store.workspace;
+  switch (name) {
+      case "team_list_agents": {
+        const channel = ws.getChannel(grant.channelId);
+        const loads = ctx.callbacks.listRunningAgentCounts();
+        const rawEntries = channel.kind === "team" && channel.members?.length
+          ? channel.members.map((member) => ({ profile: ws.getAgent(member.agentId), role: member.role }))
+          : ws.listAgents(false, grant.agent.orgId).map((profile) => ({ profile, role: "worker" }));
+        const capabilities = ctx.callbacks.getPartnerCapabilities?.(rawEntries.map((item) => item.profile)) ?? {};
+        const formatAgentRow = (profile: AgentProfile, role: string) => {
+          const effectiveMofli = profile.avatar?.mofli ?? designDistinctPartnerAppearance({
+            id: profile.id,
+            name: profile.name,
+            roleTitle: profile.roleTitle,
+            description: profile.description,
+            isSecretary: profile.isSecretary,
+          }).mofli;
+          const appearance = describePartnerAppearance(effectiveMofli);
+          const cap = capabilities[profile.id];
+          return {
+            id: profile.id, slug: profile.slug, name: profile.name,
+            ...(profile.roleTitle ? { roleTitle: profile.roleTitle } : {}),
+            description: profile.description, role,
+            isSecretary: Boolean(profile.isSecretary),
+            canManagePartners: Boolean(profile.mcpPolicy?.partnerAdmin),
+            ...(cap?.skills.length ? { skills: cap.skills } : {}),
+            ...(cap?.mcpServers.length ? { mcpServers: cap.mcpServers } : {}),
+            ...(cap?.connectors.length ? { connectors: cap.connectors } : {}),
+            ...(cap?.defaultCwd ? { defaultCwd: cap.defaultCwd } : {}),
+            workspacePolicy: profile.workspacePolicy,
+            ...(cap?.runtimeHealth ? { runtime: cap.runtimeHealth } : {}),
+            ...(appearance ? { appearance: appearance.summary, color: appearance.colorId ?? appearance.colorHex, material: appearance.material } : {}),
+            activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
+            chatLink: `keyline://agent/${profile.id}`,
+            configLink: `keyline://agent/${profile.id}/config`,
+          };
+        };
+        return rawEntries.map(({ profile, role }) => formatAgentRow(profile, role));
+      }
+
+      case "team_create_task": {
+        const title = String(args.title ?? "").trim();
+        const text = String(args.text ?? "").trim();
+        if (!title || !text) throw new Error("任务标题和内容不能为空。");
+        const channel = ws.getChannel(grant.channelId);
+        const assigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
+          ? args.assigneeAgentId.trim() : grant.agentId;
+        ws.getAgent(assigneeAgentId);
+        const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
+          ? args.reviewerAgentId.trim() : undefined;
+        if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+        const task = ctx.store.createBackgroundTask({
+          requestId: `mcp:${grant.runId}:${randomBytes(6).toString("hex")}`,
+          title, text,
+          channelId: grant.channelId,
+          creatorAgentId: grant.agentId,
+          assigneeAgentId,
+          reviewerAgentId,
+          parentTaskId: grant.taskId,
+          workspaceMode: typeof args.workspaceMode === "string"
+            ? args.workspaceMode as "shared" | "isolated_dir" | "git_worktree" : undefined,
+          maxReviewRounds: channel.guardrails.maxReviewRounds,
+          priority: typeof args.priority === "number" ? args.priority : 0,
+        });
+        const deps = Array.isArray(args.dependsOnTaskIds) ? args.dependsOnTaskIds : [];
+        for (const dep of deps) {
+          if (typeof dep === "string" && dep.trim()) ws.addDependency(task.id, dep.trim());
+        }
+        ctx.callbacks.onTaskCreated(task.id, grant.channelId);
+        return { taskId: task.id, status: task.status, assigneeAgentId, reviewerAgentId, dependsOn: ws.listDependencies(task.id) };
+      }
+
+      case "team_get_task": {
+        const taskId = String(args.taskId ?? "").trim();
+        const detail = ctx.store.backgroundDetail(taskId, false);
+        if (detail.task.channelId && detail.task.channelId !== grant.channelId) {
+          throw new Error("不能跨频道访问该任务。");
+        }
+        return {
+          task: detail.task,
+          reviews: ws.listReviews(taskId),
+          dependenciesMet: ws.areDependenciesMet(taskId),
+        };
+      }
+
+      case "team_send_mail": {
+        const mail = ws.sendMail({
+          channelId: grant.channelId,
+          taskId: typeof args.taskId === "string" ? args.taskId : grant.taskId,
+          fromAgentId: grant.agentId,
+          toAgentId: typeof args.toAgentId === "string" ? args.toAgentId : undefined,
+          kind: args.kind as "delegate" | "question" | "answer" | "handoff" | "review_request" | "status",
+          subject: String(args.subject ?? ""),
+          body: String(args.body ?? ""),
+          artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
+          hopCount: typeof args.hopCount === "number" ? args.hopCount : 1,
+        });
+        ctx.callbacks.onMailSent(mail.id, grant.channelId, mail.toAgentId, args.autoWake === true);
+        return mail;
+      }
+
+      case "team_read_mail": {
+        const messages = ws.listMail({
+          channelId: grant.channelId,
+          toAgentId: grant.agentId,
+          unreadOnly: args.unreadOnly === true,
+          limit: typeof args.limit === "number" ? args.limit : 20,
+        });
+        if (args.markRead !== false && messages.length) {
+          ws.markMailRead(messages.map(({ id }) => id));
+        }
+        return { messages };
+      }
+
+      case "team_submit_review": {
+        return ctx.callbacks.onSubmitReview({
+          taskId: String(args.taskId ?? ""),
+          reviewerAgentId: grant.agentId,
+          verdict: args.verdict as Exclude<ReviewVerdict, "pending">,
+          summary: String(args.summary ?? ""),
+          issues: Array.isArray(args.issues) ? args.issues.map(String) : [],
+        });
+      }
+
+      case "matter_create":
+      case "secretary_create_matter": {
+        const title = String(args.title ?? "").trim();
+        const brief = String(args.brief ?? "").trim();
+        if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
+        const canDelegateTeam = grant.agent.mcpPolicy.team !== false;
+        const agents = ws.listAgents(false, grant.agent.orgId);
+        const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
+          ? args.ownerAgentId.trim() : undefined;
+        let ownerAgent: AgentProfile | undefined;
+        if (!canDelegateTeam) {
+          ownerAgent = grant.agent;
+        } else if (requestedOwner) {
+          ownerAgent = ws.getAgent(requestedOwner);
+        } else if (!grant.agent.isSecretary) {
+          // A specialist chatting directly with the user owns the task by default unless explicitly delegating.
+          ownerAgent = grant.agent;
+        } else if (agents.length > 0) {
+          const capabilities = ctx.callbacks.getPartnerCapabilities?.(agents);
+          ownerAgent = selectBestOwnerLocally(
+            agents,
+            title,
+            brief,
+            ctx.callbacks.listRunningAgentCounts(),
+            capabilities,
+          ).owner;
+        } else {
+          ownerAgent = agents.find((a) => a.id === DEFAULT_SECRETARY_AGENT_ID) ?? grant.agent;
+        }
+        const collaboratorIds = canDelegateTeam && Array.isArray(args.collaboratorAgentIds)
+          ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== ownerAgent!.id))]
+          : [];
+        for (const cid of collaboratorIds) ws.getAgent(cid);
+        const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
+          ? boundText(args.bossSummary.trim(), 180)
+          : (ownerAgent.id === grant.agentId ? `已由 ${ownerAgent.name} 开启后台推进` : `已交由 ${ownerAgent.name} 牵头推进`);
+        let resolvedProjectId: string | undefined;
+        if (typeof args.projectId === "string" && args.projectId.trim()) {
+          const foundProject = ws.findProject(args.projectId.trim());
+          if (foundProject && (!grant.agent.orgId || foundProject.orgId === grant.agent.orgId)) {
+            resolvedProjectId = foundProject.id;
+          }
+        }
+        const matter = ctx.store.createBackgroundTask({
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+          requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
+          title: boundText(title, 240),
+          text: brief,
+          sourceRunId: grant.runId,
+          channelId: grant.channelId,
+          creatorAgentId: grant.agentId,
+          assigneeAgentId: ownerAgent.id,
+          ownerAgentId: ownerAgent.id,
+          collaboratorIds,
+          taskKind: "matter",
+          matterPhase: "planning",
+          bossSummary,
+        });
+        ws.sendMail({
+          channelId: grant.channelId,
+          taskId: matter.id,
+          rootTaskId: matter.id,
+          fromAgentId: grant.agentId,
+          toAgentId: ownerAgent.id,
+          kind: "delegate",
+          subject: ownerAgent.id === grant.agentId ? `开启任务：${matter.title}` : `任务指派：${matter.title}`,
+          body: brief,
+          metadata: { collaboratorIds },
+        });
+        ctx.callbacks.onTaskCreated(matter.id, grant.channelId);
+        return {
+          matterId: matter.id,
+          title: matter.title,
+          ownerAgentId: ownerAgent.id,
+          ownerName: ownerAgent.name,
+          collaboratorIds,
+          matterPhase: matter.matterPhase,
+          taskLink: `keyline://task/${matter.id}`,
+          ownerChatLink: `keyline://agent/${ownerAgent.id}`,
+        };
+      }
+
+      case "team_plan_subtasks": {
+        const currentTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : (currentTask?.rootTaskId ?? currentTask?.id);
+        if (!rootTaskId) throw new Error("请指定需要拆解的顶层事项标识（rootTaskId）。");
+        const matter = ctx.store.background.task(rootTaskId);
+        const steps = Array.isArray(args.steps) ? args.steps as Record<string, unknown>[] : [];
+        if (!steps.length) throw new Error("至少需要拆解 1 个子步骤。");
+        const channel = ws.getChannel(grant.channelId);
+        const keyToTaskId = new Map<string, string>();
+        const created: { key: string; taskId: string; title: string; assigneeAgentId: string; dependsOn: string[] }[] = [];
+
+        for (const step of steps) {
+          const key = String(step.key ?? "").trim();
+          const title = String(step.title ?? "").trim();
+          const text = String(step.text ?? "").trim();
+          if (!key || !title || !text) throw new Error("每个子步骤必须包含 key、title 和 text。");
+          const assigneeAgentId = typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim()
+            ? step.assigneeAgentId.trim() : grant.agentId;
+          ws.getAgent(assigneeAgentId);
+          const reviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
+            ? step.reviewerAgentId.trim() : undefined;
+          if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+          const sub = ctx.store.createBackgroundTask({
+            requestId: `plan:${rootTaskId}:${key}:${randomBytes(4).toString("hex")}`,
+            title, text,
+            channelId: grant.channelId,
+            creatorAgentId: grant.agentId,
+            assigneeAgentId,
+            reviewerAgentId,
+            parentTaskId: matter.id,
+            rootTaskId: matter.id,
+            taskKind: "subtask",
+            maxReviewRounds: channel.guardrails.maxReviewRounds,
+            priority: typeof step.priority === "number" ? step.priority : 0,
+          });
+          keyToTaskId.set(key, sub.id);
+          ws.sendMail({
+            channelId: grant.channelId,
+            taskId: sub.id,
+            rootTaskId: matter.id,
+            fromAgentId: grant.agentId,
+            toAgentId: assigneeAgentId,
+            kind: "delegate",
+            subject: `分工子任务：${title}`,
+            body: text,
+            metadata: { stepKey: key, reviewerAgentId },
+          });
+          created.push({ key, taskId: sub.id, title, assigneeAgentId, dependsOn: [] });
+        }
+
+        for (let i = 0; i < steps.length; i++) {
+          const depKeys = Array.isArray(steps[i]?.dependsOnKeys) ? steps[i]!.dependsOnKeys as unknown[] : [];
+          const entry = created[i]!;
+          for (const dk of depKeys) {
+            if (typeof dk === "string" && keyToTaskId.has(dk.trim())) {
+              const depId = keyToTaskId.get(dk.trim())!;
+              ws.addDependency(entry.taskId, depId);
+              entry.dependsOn.push(depId);
+            }
+          }
+        }
+
+        ctx.store.recomputeMatterProgress(matter.id);
+        ctx.store.updateMatterMeta(matter.id, {
+          matterPhase: "running",
+          bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+            ? boundText(args.bossSummary.trim(), 180)
+            : `已拆解为 ${created.length} 项步骤并启动协作`,
+        });
+        ctx.callbacks.onTaskCreated(created[0]!.taskId, grant.channelId);
+        return { rootTaskId: matter.id, created };
+      }
+
+      case "team_handoff": {
+        const toAgentId = String(args.toAgentId ?? "").trim();
+        const subject = String(args.subject ?? "").trim();
+        const summary = String(args.summary ?? "").trim();
+        if (!toAgentId || !subject || !summary) throw new Error("交接对象、主题与摘要不能为空。");
+        ws.getAgent(toAgentId);
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
+        const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : (currentTask?.rootTaskId ?? currentTask?.id);
+        const nextAction = typeof args.nextAction === "string" && args.nextAction.trim() ? args.nextAction.trim() : undefined;
+        const mail = ws.sendMail({
+          channelId: grant.channelId,
+          taskId,
+          rootTaskId,
+          fromAgentId: grant.agentId,
+          toAgentId,
+          kind: "handoff",
+          subject,
+          body: nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary,
+          artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
+          metadata: { ...(nextAction ? { nextAction } : {}) },
+          hopCount: 1,
+        });
+        ctx.callbacks.onMailSent(mail.id, grant.channelId, toAgentId, args.autoWake === true);
+        return mail;
+      }
+
+      case "team_retry_subtask": {
+        const taskId = String(args.taskId ?? "").trim();
+        const feedback = String(args.feedback ?? "").trim();
+        if (!taskId || !feedback) throw new Error("请提供需要自救的子任务标识与修正说明。");
+        const target = ctx.store.background.task(taskId);
+        const rootTaskId = target.rootTaskId ?? target.id;
+        const reassignTo = typeof args.reassignToAgentId === "string" && args.reassignToAgentId.trim()
+          ? args.reassignToAgentId.trim() : undefined;
+        if (reassignTo) ws.getAgent(reassignTo);
+        if (rootTaskId !== taskId) {
+          ctx.store.cancelQueuedRecoveries(rootTaskId, "负责人已重新调度该步骤", taskId);
+        }
+        const updated = reassignTo
+          ? ctx.store.reassignBackgroundTask(taskId, reassignTo, feedback)
+          : ctx.store.requeueTaskWithFeedback(taskId, feedback);
+        ws.sendMail({
+          channelId: grant.channelId,
+          taskId: updated.id,
+          rootTaskId,
+          fromAgentId: grant.agentId,
+          toAgentId: updated.assigneeAgentId,
+          kind: "recovery_action",
+          subject: reassignTo ? `负责人自救（更换执行人）：${updated.title}` : `负责人自救（补充思路重试）：${updated.title}`,
+          body: feedback,
+          metadata: { reassignTo },
+        });
+        ctx.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "running",
+          bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
+            ? boundText(args.bossSummary.trim(), 180)
+            : `负责人已完成内部排查并重新调度「${boundText(updated.title, 48)}」`,
+        });
+        ctx.callbacks.onTaskCreated(updated.id, grant.channelId);
+        return { taskId: updated.id, status: updated.status, assigneeAgentId: updated.assigneeAgentId };
+      }
+
+      case "team_skip_subtask": {
+        const taskId = String(args.taskId ?? "").trim();
+        const reason = String(args.reason ?? "").trim();
+        if (!taskId || !reason) throw new Error("请提供需要跳过的子任务标识与跳过原因。");
+        const target = ctx.store.background.task(taskId);
+        if (target.channelId && target.channelId !== grant.channelId) {
+          throw new Error("不能跨频道操作该子任务。");
+        }
+        if (target.taskKind !== "subtask" || !target.rootTaskId || target.rootTaskId === target.id) {
+          throw new Error("只能跳过顶层事项下的子步骤，不能跳过主任务。");
+        }
+        if (target.status === "running") {
+          throw new Error("该子步骤正在执行中，无法跳过。");
+        }
+        const rootTaskId = target.rootTaskId;
+        if (target.status === "completed") {
+          return { taskId: target.id, rootTaskId, status: target.status, skipped: false, alreadyCompleted: true };
+        }
+        ctx.store.cancelQueuedRecoveries(rootTaskId, reason, taskId);
+        const updated = ctx.store.skipBackgroundTask(taskId, reason);
+        ws.sendMail({
+          channelId: grant.channelId,
+          taskId: updated.id,
+          rootTaskId,
+          fromAgentId: grant.agentId,
+          toAgentId: updated.assigneeAgentId,
+          kind: "recovery_action",
+          subject: `负责人跳过/关闭子步骤：${updated.title}`,
+          body: reason,
+          metadata: { action: "skip" },
+        });
+        if (ctx.callbacks.onSubtaskSkipped) {
+          ctx.callbacks.onSubtaskSkipped(updated.id, grant.channelId, reason);
+        } else {
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+        }
+        return { taskId: updated.id, rootTaskId, status: updated.status, skipped: true };
+      }
+
+      case "team_escalate_to_boss": {
+        const currentTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim() : (currentTask?.rootTaskId ?? currentTask?.id);
+        if (!rootTaskId) throw new Error("找不到关联的顶层事项。");
+        const title = String(args.title ?? "").trim();
+        const summary = String(args.summary ?? "").trim();
+        if (!title || !summary) throw new Error("决策卡标题和摘要不能为空。");
+        const attempted = Array.isArray(args.attempted) ? args.attempted.map(String) : undefined;
+        const explicitQuestionKind = isDecisionQuestionKind(args.questionKind) ? args.questionKind : undefined;
+        const normalizedOptions = normalizeStructuredDecisionOptions(args.options, {
+          questionKind: explicitQuestionKind,
+          inferRecommended: true,
+        });
+        const options = normalizedOptions.length > 0 ? normalizedOptions : undefined;
+        const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
+        const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          : undefined;
+        const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
+        const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
+          ? args.preferenceKey.trim().slice(0, 80)
+          : undefined;
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
+        if (ctx.callbacks.onEscalateToBoss) {
+          const escalated = ctx.callbacks.onEscalateToBoss({
+            rootTaskId,
+            taskId,
+            ownerAgentId: grant.agentId,
+            title,
+            summary,
+            attempted,
+            options,
+            questionKind,
+            recommendation,
+            reversibility,
+            preferenceKey,
+          });
+          return {
+            ...(escalated && typeof escalated === "object" ? escalated as Record<string, unknown> : { approval: escalated }),
+            instruction: "决策卡已呈报给老板。请立即简短说明待确认事项并结束本轮运行；老板拍板后系统会自动唤醒你继续推进，切勿在等待期间继续轮询或重复操作。",
+          };
+        }
+        const approval = ws.createApproval({
+          channelId: grant.channelId,
+          taskId,
+          rootTaskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "owner_escalation",
+          title,
+          summary,
+          attempted,
+          options,
+          detail: {
+            rootTaskId,
+            taskId,
+            questionKind,
+            ...(recommendation ? { recommendation } : {}),
+            ...(reversibility ? { reversibility } : {}),
+            ...(preferenceKey ? { preferenceKey } : {}),
+          },
+        });
+        ctx.store.updateMatterMeta(rootTaskId, { matterPhase: "needs_boss", bossSummary: `待你拍板：${boundText(title, 120)}` });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return approval;
+      }
+
+      case "boss_ask_decision": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅允许在本人对话中发起结构化拍板卡。");
+        }
+        const title = String(args.title ?? "").trim();
+        const summary = String(args.summary ?? "").trim();
+        if (!title || !summary) throw new Error("决策卡标题和摘要不能为空。");
+        const explicitQuestionKind = isDecisionQuestionKind(args.questionKind) ? args.questionKind : undefined;
+        let options = normalizeStructuredDecisionOptions(args.options, {
+          questionKind: explicitQuestionKind ?? "judgment",
+          inferRecommended: true,
+        });
+        if (options.length === 0) {
+          options = normalizeStructuredDecisionOptions([], { questionKind: "judgment" });
+        }
+        const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
+        const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          : undefined;
+        const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
+        const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
+          ? args.preferenceKey.trim().slice(0, 80)
+          : undefined;
+        const detail: Record<string, unknown> = {
+          source: "direct_decision",
+          questionKind,
+          ...(recommendation ? { recommendation } : {}),
+          ...(reversibility ? { reversibility } : {}),
+          ...(preferenceKey ? { preferenceKey } : {}),
+        };
+        const abortSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
+        if (ctx.callbacks.requestDecisionCard) {
+          const decision = await ctx.callbacks.requestDecisionCard(
+            {
+              channelId: grant.channelId,
+              ...(grant.taskId ? { taskId: grant.taskId } : {}),
+              ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+              runId: grant.runId,
+              agentId: grant.agentId,
+              title,
+              summary,
+              options,
+              detail,
+            },
+            abortSignal,
+          );
+          const chosenOpt = decision.chosenOptionId
+            ? options.find((o) => o.id === decision.chosenOptionId)
+            : undefined;
+          return {
+            status: decision.status,
+            ...(decision.chosenOptionId ? { chosenOptionId: decision.chosenOptionId } : {}),
+            chosenLabel: chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用"),
+            ...(decision.note ? { note: decision.note } : {}),
+            ...(decision.rememberedPreference ? { rememberedPreference: decision.rememberedPreference } : {}),
+          };
+        }
+        const fallbackStatus = await ctx.callbacks.requestApproval({
+          channelId: grant.channelId,
+          ...(grant.taskId ? { taskId: grant.taskId } : {}),
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "owner_escalation",
+          title,
+          detail,
+        });
+        return { status: fallbackStatus };
+      }
+
+      case "boss_request_secret": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅允许在本人桌面对话或任务中发起机密盲填请求。");
+        }
+        if (!ctx.callbacks.requestSecretInput) {
+          throw new Error("当前运行环境暂不支持机密盲填卡片。");
+        }
+        const title = boundText(String(args.title ?? "").trim(), 80);
+        const summary = boundText(String(args.summary ?? "").trim(), 480);
+        const targetKind = String(args.targetKind ?? "").trim();
+        if (!title || !summary) throw new Error("机密录入卡的标题和说明不能为空。");
+        const rawFields = Array.isArray(args.fields) ? args.fields : [];
+        if (rawFields.length === 0 || rawFields.length > 8) {
+          throw new Error("请提供 1~8 个机密录入字段。");
+        }
+
+        const fields: SecretInputFieldSpec[] = [];
+        const seenFieldIds = new Set<string>();
+        for (const item of rawFields) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const obj = item as Record<string, unknown>;
+          const id = typeof obj.id === "string" ? obj.id.trim().slice(0, 64) : "";
+          const label = typeof obj.label === "string" ? boundText(obj.label.trim(), 80) : "";
+          if (!id || !label || seenFieldIds.has(id)) continue;
+          seenFieldIds.add(id);
+          const targetKey = typeof obj.targetKey === "string" && obj.targetKey.trim()
+            ? obj.targetKey.trim().slice(0, 64)
+            : id;
+          const placeholder = typeof obj.placeholder === "string" && obj.placeholder.trim()
+            ? boundText(obj.placeholder.trim(), 100)
+            : undefined;
+          const hint = typeof obj.hint === "string" && obj.hint.trim()
+            ? boundText(obj.hint.trim(), 180)
+            : undefined;
+          const required = obj.required === false ? false : true;
+          const mcpFieldKind = obj.mcpFieldKind === "header" ? "header" : (obj.mcpFieldKind === "env" ? "env" : undefined);
+          fields.push({
+            id,
+            label,
+            targetKey,
+            required,
+            ...(placeholder ? { placeholder } : {}),
+            ...(hint ? { hint } : {}),
+            ...(mcpFieldKind ? { mcpFieldKind } : {}),
+          });
+        }
+        if (fields.length === 0) {
+          throw new Error("请至少提供一个有效的机密字段（包含 id 和 label）。");
+        }
+
+        let target: SecretInputTarget;
+        let targetSummary: string;
+
+        if (targetKind === "tool_secret") {
+          const toolRef = String(args.toolId ?? "").trim();
+          if (!toolRef) throw new Error("targetKind='tool_secret' 时必须指定 toolId 或 slug。");
+          const tool = ws.getTool(toolRef);
+          if (!tool.permissions.includes("secrets")) {
+            throw new Error(`微工具「${tool.title}」尚未声明 secrets 权限。请先为工具添加 secrets 权限并使用 ctx.secrets，或若该工具直接读取系统钥匙串，请改用 targetKind='keychain_generic'。`);
+          }
+          for (const field of fields) {
+            validateToolSecretKeyName(field.targetKey ?? field.id);
+          }
+          const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+            ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+          const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+          const projectScope = tool.scopeMode === "project_bound"
+            ? (explicitProjectId ?? grantProjectId ?? undefined)
+            : undefined;
+          target = {
+            kind: "tool_secret",
+            toolId: tool.id,
+            toolSlug: tool.slug,
+            toolTitle: tool.title,
+            ...(projectScope ? { projectScope } : {}),
+          };
+          targetSummary = projectScope
+            ? `Keyline 工具密钥库 · ${tool.title}（${tool.slug} · 项目隔离）`
+            : `Keyline 工具密钥库 · ${tool.title}（${tool.slug}）`;
+        } else if (targetKind === "keychain_generic") {
+          const service = String(args.service ?? "").trim();
+          const account = String(args.account ?? "").trim();
+          const controlRe = /[\u0000-\u001f\u007f]/;
+          if (!service || service.length > 128 || controlRe.test(service)) {
+            throw new Error("targetKind='keychain_generic' 需要有效的 service（1~128 个非控制字符）。");
+          }
+          if (!account || account.length > 128 || controlRe.test(account)) {
+            throw new Error("targetKind='keychain_generic' 需要有效的 account（1~128 个非控制字符）。");
+          }
+          const lowerSvc = service.toLowerCase();
+          const reserved = new Set([
+            "login", "system", "icloud", "airport",
+            "chrome safe storage", "chromium safe storage", "brave safe storage",
+            "microsoft edge safe storage", "arc safe storage", "opera safe storage",
+            "1password", "bitwarden", "keepass", "keepassxc", "keyline",
+          ]);
+          if (lowerSvc.startsWith("com.apple.") || lowerSvc.startsWith("apple.") || lowerSvc.startsWith("dev.keyline") || reserved.has(lowerSvc)) {
+            throw new Error("安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。");
+          }
+          if (fields.length !== 1) {
+            throw new Error("targetKind='keychain_generic' 仅支持录入单个密码/令牌字段。");
+          }
+          target = { kind: "keychain_generic", service, account };
+          targetSummary = `系统钥匙串 · ${service} / ${account}`;
+        } else if (targetKind === "mcp_secret") {
+          const serverRef = String(args.mcpServerId ?? "").trim();
+          if (!serverRef) throw new Error("targetKind='mcp_secret' 时必须指定 mcpServerId。");
+          const server = ws.listMcpServers(false).find((s) => s.id === serverRef || s.name === serverRef);
+          if (!server) throw new Error(`未找到 MCP 服务：${serverRef}`);
+          for (const field of fields) {
+            const key = (field.targetKey ?? field.id).trim();
+            if (!key || /[\s\u0000-\u001f]/.test(key)) {
+              throw new Error(`MCP 密钥字段名无效：${field.id}`);
+            }
+          }
+          target = { kind: "mcp_secret", serverId: server.id, serverName: server.name };
+          targetSummary = `Keyline MCP 密钥库 · ${server.name}`;
+        } else if (targetKind === "connector_secret") {
+          const epRef = String(args.endpointId ?? "").trim();
+          if (!epRef) throw new Error("targetKind='connector_secret' 时必须指定 endpointId。");
+          const endpoint = ctx.store.connectors.getEndpoint(epRef)
+            ?? (() => {
+              const binding = ctx.store.connectors.getBinding(epRef);
+              return binding ? ctx.store.connectors.getEndpoint(binding.endpointId) : undefined;
+            })();
+          if (!endpoint) throw new Error(`未找到连接器端点：${epRef}`);
+          target = {
+            kind: "connector_secret",
+            endpointId: endpoint.id,
+            credentialKey: endpoint.credentialKey,
+            platform: endpoint.platform,
+            endpointLabel: endpoint.label,
+          };
+          targetSummary = `Keyline 连接器密钥库 · ${endpoint.label}（${platformDisplayName(endpoint.platform)}）`;
+        } else {
+          throw new Error(`不支持的机密写入目标类型：${targetKind}`);
+        }
+
+        const options: DecisionOption[] = [
+          {
+            id: "secret_saved",
+            label: "安全保存至本机钥匙串",
+            description: "由桌面宿主直写系统钥匙串，不进入对话上下文",
+            tone: "primary",
+            recommended: true,
+          },
+          {
+            id: "cancel",
+            label: "暂不配置",
+            tone: "destructive",
+          },
+        ];
+
+        const detail: Record<string, unknown> = {
+          desktopOnly: true,
+          target,
+          targetSummary,
+          fields,
+        };
+        const abortSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
+        const decision = await ctx.callbacks.requestSecretInput(
+          {
+            channelId: grant.channelId,
+            ...(grant.taskId ? { taskId: grant.taskId } : {}),
+            ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+            runId: grant.runId,
+            agentId: grant.agentId,
+            title,
+            summary,
+            options,
+            detail,
+          },
+          abortSignal,
+        );
+
+        if (decision.status === "approved" && decision.secretFulfilled) {
+          return {
+            status: "saved",
+            configured: true,
+            targetKind: target.kind,
+            targetSummary,
+            savedFieldIds: decision.secretFulfilled.savedFieldIds,
+          };
+        }
+        return {
+          status: "cancelled",
+          configured: false,
+          targetKind: target.kind,
+          targetSummary,
+        };
+      }
+
+      case "boss_request_capability": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅允许在本人会话或任务中向主人申请开通 Keyline 宿主权限。");
+        }
+        const rawCap = String(args.capability ?? "").trim();
+        if (rawCap !== "extensions" && rawCap !== "partner_admin" && rawCap !== "team" && rawCap !== "memory_write") {
+          throw new Error(`不支持申请的权限类型：${rawCap || "(空)"}。可选值：extensions、partner_admin、team、memory_write。`);
+        }
+        const capability: PartnerCapabilityKey = rawCap;
+        const reason = boundText(String(args.reason ?? "").trim(), 480);
+        if (!reason) {
+          throw new Error("申请开通权限时必须说明原因（reason）。");
+        }
+        const nextStep = typeof args.nextStep === "string" && args.nextStep.trim()
+          ? boundText(args.nextStep.trim(), 200)
+          : undefined;
+        const requestedToolRef = capability === "extensions" && typeof args.toolId === "string" && args.toolId.trim()
+          ? args.toolId.trim()
+          : undefined;
+
+        const CAPABILITY_META: Record<PartnerCapabilityKey, {
+          label: string;
+          description: string;
+          unlockedTools: string[];
+        }> = {
+          extensions: {
+            label: "Keyline 微工具与扩展",
+            description: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具",
+            unlockedTools: [
+              "keyline_list_tools",
+              "keyline_run_tool",
+              "keyline_inspect_tool_package",
+              "keyline_test_micro_tool",
+              "keyline_save_micro_tool",
+              "keyline_import_tool_package",
+              "keyline_export_tool_package",
+              "keyline_manage_tool",
+            ],
+          },
+          partner_admin: {
+            label: "伙伴与工作台管理",
+            description: "创建或修改伙伴、接入外部渠道、管理技能与外部 MCP 服务",
+            unlockedTools: [
+              "team_upsert_agent",
+              "connector_upsert",
+              "connector_qr_begin",
+              "skill_upsert",
+              "skill_manage",
+              "mcp_server_upsert",
+            ],
+          },
+          team: {
+            label: "团队协作与委派",
+            description: "查看团队伙伴、发起跨伙伴任务与内部交接",
+            unlockedTools: [
+              "team_list_agents",
+              "team_create_task",
+              "team_get_task",
+              "team_send_mail",
+            ],
+          },
+          memory_write: {
+            label: "长期记忆写入",
+            description: "记录和更新你的工作偏好与长期记忆",
+            unlockedTools: ["memory_propose"],
+          },
+        };
+
+        const meta = CAPABILITY_META[capability];
+        const latestAgent = ws.findAgent(grant.agentId) ?? grant.agent;
+        const resolvedTool = requestedToolRef
+          ? (() => {
+              try {
+                return ws.getTool(requestedToolRef);
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined;
+
+        const alreadyEnabledPolicy = capability === "extensions"
+          ? latestAgent.mcpPolicy.extensions !== false
+          : capability === "partner_admin"
+            ? Boolean(latestAgent.mcpPolicy.partnerAdmin)
+            : capability === "team"
+              ? latestAgent.mcpPolicy.team !== false
+              : Boolean(latestAgent.mcpPolicy.memoryWrite);
+
+        const alreadyHasToolAccess = capability !== "extensions"
+          ? alreadyEnabledPolicy
+          : alreadyEnabledPolicy && (
+              requestedToolRef
+                ? (
+                    latestAgent.extensionIds.includes("*")
+                    || latestAgent.extensionIds.includes(requestedToolRef)
+                    || (resolvedTool ? (latestAgent.extensionIds.includes(resolvedTool.id) || latestAgent.extensionIds.includes(resolvedTool.slug)) : false)
+                  )
+                : latestAgent.extensionIds.length > 0
+            );
+
+        if (alreadyHasToolAccess) {
+          return {
+            status: "already_granted",
+            approved: true,
+            granted: true,
+            capability,
+            capabilityLabel: meta.label,
+            needsSessionRefresh: false,
+            sessionWillAutoResume: false,
+            instruction: `当前伙伴已拥有「${meta.label}」权限，请直接调用对应工具继续执行。`,
+          };
+        }
+
+        const isSpecificToolWhitelistUpgrade = capability === "extensions" && alreadyEnabledPolicy && Boolean(requestedToolRef);
+        const title = isSpecificToolWhitelistUpgrade
+          ? `允许「${latestAgent.name}」使用小工具「${resolvedTool?.title ?? requestedToolRef}」？`
+          : `允许「${latestAgent.name}」开启「${meta.label}」权限？`;
+
+        const options: DecisionOption[] = [
+          {
+            id: "grant_capability",
+            label: "一键开通并继续",
+            description: "为该伙伴开启此项权限，并立即继续完成你的需求（可随时在伙伴设置中关闭）",
+            tone: "primary",
+            recommended: true,
+          },
+          {
+            id: "reject",
+            label: "暂不开通",
+            description: "保持当前权限不变，不开启此项能力",
+            tone: "destructive",
+          },
+        ];
+
+        const detail: Record<string, unknown> = {
+          capability,
+          capabilityLabel: meta.label,
+          capabilityDescription: meta.description,
+          agentId: latestAgent.id,
+          agentName: latestAgent.name,
+          reason,
+          ...(nextStep ? { nextStep } : {}),
+          ...(requestedToolRef ? { requestedToolId: resolvedTool?.id ?? requestedToolRef } : {}),
+          ...(resolvedTool ? { requestedToolTitle: resolvedTool.title } : {}),
+          unlockedTools: meta.unlockedTools,
+          reversibility: "two_way",
+        };
+
+        const abortSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
+        let decision: ApprovalDecisionResult;
+        if (ctx.callbacks.requestCapabilityGrant) {
+          decision = await ctx.callbacks.requestCapabilityGrant(
+            {
+              channelId: grant.channelId,
+              ...(grant.taskId ? { taskId: grant.taskId } : {}),
+              ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+              runId: grant.runId,
+              agentId: grant.agentId,
+              title,
+              summary: reason,
+              options,
+              detail,
+            },
+            abortSignal,
+          );
+        } else {
+          const simple = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            ...(grant.taskId ? { taskId: grant.taskId } : {}),
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "capability_grant",
+            title,
+            detail,
+          });
+          decision = { status: simple };
+        }
+
+        if (decision.status !== "approved") {
+          return {
+            status: "rejected",
+            approved: false,
+            granted: false,
+            capability,
+            capabilityLabel: meta.label,
+            needsSessionRefresh: false,
+            sessionWillAutoResume: false,
+            ...(decision.note ? { note: decision.note } : {}),
+            instruction: `主人暂未开通「${meta.label}」权限。请尊重决定，简短说明因未开通该权限暂无法完成目标操作，严禁擅自降级输出用户未要求的替代品（如独立 HTML 网页、源码 ZIP 或桌面操控脚本）。`,
+          };
+        }
+
+        const nextPolicy: AgentMcpPolicy = {
+          ...latestAgent.mcpPolicy,
+          ...(capability === "extensions" ? { extensions: true } : {}),
+          ...(capability === "partner_admin" ? { partnerAdmin: true } : {}),
+          ...(capability === "team" ? { team: true } : {}),
+          ...(capability === "memory_write" ? { memoryWrite: true } : {}),
+        };
+        let nextExtensionIds = [...latestAgent.extensionIds];
+        if (capability === "extensions") {
+          if (isSpecificToolWhitelistUpgrade && requestedToolRef) {
+            const addId = resolvedTool?.id ?? requestedToolRef;
+            if (!nextExtensionIds.includes("*") && !nextExtensionIds.includes(addId)) {
+              nextExtensionIds = [...nextExtensionIds, addId];
+            }
+          } else if (nextExtensionIds.length === 0) {
+            nextExtensionIds = ["*"];
+          }
+        }
+
+        const persistedAgent = ws.upsertAgent({
+          id: latestAgent.id,
+          orgId: latestAgent.orgId,
+          slug: latestAgent.slug,
+          name: latestAgent.name,
+          roleTitle: latestAgent.roleTitle,
+          description: latestAgent.description,
+          avatar: latestAgent.avatar,
+          runtimeProviderId: latestAgent.runtimeProviderId,
+          fallbackRuntimeProviderIds: latestAgent.fallbackRuntimeProviderIds,
+          runtimeOverride: latestAgent.runtimeOverride,
+          systemPrompt: latestAgent.systemPrompt,
+          workspacePolicy: latestAgent.workspacePolicy,
+          defaultCwd: latestAgent.defaultCwd,
+          executionSafetyMode: latestAgent.executionSafetyMode,
+          skillIds: latestAgent.skillIds,
+          extensionIds: nextExtensionIds,
+          mcpPolicy: nextPolicy,
+          contextRules: latestAgent.contextRules,
+          memoryMode: latestAgent.memoryMode,
+          maxConcurrency: latestAgent.maxConcurrency,
+          isSecretary: latestAgent.isSecretary,
+          monthlyBudgetUsd: latestAgent.monthlyBudgetUsd,
+          sortOrder: latestAgent.sortOrder,
+        });
+        grant.agent = persistedAgent;
+        ctx.refreshRunGrantAgent(grant.runId, persistedAgent);
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+
+        const needsSessionRefresh = !alreadyEnabledPolicy;
+        const sessionWillAutoResume = needsSessionRefresh && Boolean(ctx.callbacks.onCapabilityGranted);
+        ctx.callbacks.onCapabilityGranted?.({
+          runId: grant.runId,
+          channelId: grant.channelId,
+          ...(grant.taskId ? { taskId: grant.taskId } : {}),
+          ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+          agentId: grant.agentId,
+          capability,
+          capabilityLabel: meta.label,
+          unlockedTools: meta.unlockedTools,
+          needsSessionRefresh,
+          ...(nextStep ? { nextStep } : {}),
+        });
+
+        return {
+          status: "granted",
+          approved: true,
+          granted: true,
+          capability,
+          capabilityLabel: meta.label,
+          unlockedTools: meta.unlockedTools,
+          needsSessionRefresh,
+          sessionWillAutoResume,
+          instruction: sessionWillAutoResume
+            ? `主人已一键开通「${meta.label}」权限。因为当前 CLI 会话的 MCP 工具列表是在启动时缓存的，请勿降级交付或让用户重试，只需立即用一句话结束本轮（如“已获得权限，正在继续为你完成”），Keyline 宿主将自动用包含新工具的会话无缝续跑并完成用户的原始需求。`
+            : `主人已开通「${meta.label}」权限并立即生效，请直接调用对应工具继续完成用户的原始需求。`,
+        };
+      }
+
+
+      case "team_upsert_agent": {
+        const existingId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+        const existing = existingId ? ws.getAgent(existingId) : undefined;
+        if (existing && grant.agent.orgId && existing.orgId && existing.orgId !== grant.agent.orgId) {
+          throw new Error("不能跨组织修改其他组织的伙伴配置。");
+        }
+        const name = typeof args.name === "string" && args.name.trim()
+          ? args.name.trim()
+          : (existing?.name ?? "");
+        const description = typeof args.description === "string" && args.description.trim()
+          ? args.description.trim()
+          : (existing?.description ?? "");
+        const rawSystemPrompt = typeof args.systemPrompt === "string" && args.systemPrompt.trim()
+          ? args.systemPrompt.trim()
+          : (existing?.systemPrompt ?? "");
+        if (!name || !description || !rawSystemPrompt) {
+          throw new Error("创建新伙伴时，名称（name）、简介（description）与角色说明（systemPrompt）不能为空。");
+        }
+        const targetOrg = grant.agent.orgId ? ws.findOrganization(grant.agent.orgId) : undefined;
+        const systemPrompt = normalizeOrgNameMentionsToVariable(rawSystemPrompt, targetOrg?.name).text;
+
+        // Validate skillIds & mcpServerIds against the shared catalogs so typos fail clearly
+        const allSkillsById = new Map(ctx.store.skills.list().map((s) => [s.id, s]));
+        const skillIds = Array.isArray(args.skillIds)
+          ? [...new Set(args.skillIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+        if (skillIds) {
+          for (const sid of skillIds) {
+            if (!allSkillsById.has(sid)) {
+              throw new Error(`技能「${sid}」尚未在共享技能库中注册，请先调用 skill_upsert 创建。`);
+            }
+          }
+        }
+
+        const mcpServerIds = Array.isArray(args.mcpServerIds)
+          ? [...new Set(args.mcpServerIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+        if (mcpServerIds) {
+          for (const serverId of mcpServerIds) {
+            if (!ws.findMcpServer(serverId)) {
+              throw new Error(`外部 MCP 服务「${serverId}」尚未在共享目录中注册，请先调用 mcp_server_upsert 创建。`);
+            }
+          }
+        }
+
+        const extensionIds = Array.isArray(args.extensionIds)
+          ? [...new Set(args.extensionIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+
+        let runtimeProviderId: string = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+          ? args.runtimeProviderId.trim()
+          : (existing?.runtimeProviderId ?? "");
+        if (!runtimeProviderId) {
+          const allProviders = ws.listProviders();
+          const callerProvider = allProviders.find((p) => p.id === grant.agent.runtimeProviderId);
+          if (callerProvider && callerProvider.available) {
+            runtimeProviderId = callerProvider.id;
+          } else {
+            const readyExternal = allProviders.find((p) => p.available);
+            runtimeProviderId = readyExternal?.id ?? grant.agent.runtimeProviderId;
+          }
+        }
+        if (runtimeProviderId) {
+          ws.getProvider(runtimeProviderId);
+        }
+
+        const modelOverride = typeof args.model === "string" ? args.model.trim() : undefined;
+        let runtimeOverride: Record<string, unknown> | undefined = existing?.runtimeOverride;
+        if (modelOverride !== undefined) {
+          if (modelOverride) {
+            runtimeOverride = { ...(existing?.runtimeOverride ?? {}), model: modelOverride };
+          } else if (existing?.runtimeOverride) {
+            const rest = { ...existing.runtimeOverride };
+            delete rest.model;
+            runtimeOverride = Object.keys(rest).length > 0 ? rest : undefined;
+          } else {
+            runtimeOverride = undefined;
+          }
+        }
+
+        const basePolicy: AgentMcpPolicy = existing?.mcpPolicy ?? {
+          team: true,
+          artifacts: true,
+          memoryRead: true,
+          memoryWrite: true,
+          extensions: true,
+          partnerAdmin: false,
+          serverIds: [],
+        };
+        const nextPolicy: AgentMcpPolicy = {
+          ...basePolicy,
+          ...(typeof args.team === "boolean" ? { team: args.team } : {}),
+          ...(typeof args.extensions === "boolean" ? { extensions: args.extensions } : {}),
+          ...(typeof args.partnerAdmin === "boolean" ? { partnerAdmin: args.partnerAdmin } : {}),
+          ...(mcpServerIds !== undefined ? { serverIds: mcpServerIds } : {}),
+        };
+
+        const roleTitle = typeof args.roleTitle === "string" && args.roleTitle.trim()
+          ? args.roleTitle.trim()
+          : existing?.roleTitle;
+        const requestedAppearance = normalizePartnerAppearanceSpec(args.appearance);
+        const existingPalette = ws
+          .listAgents(false, grant.agent.orgId)
+          .filter((a) => !existing || a.id !== existing.id)
+          .map((a) => {
+            const mofli = a.avatar?.mofli ?? designDistinctPartnerAppearance({
+              id: a.id,
+              name: a.name,
+              roleTitle: a.roleTitle,
+              description: a.description,
+              isSecretary: a.isSecretary,
+            }).mofli;
+            return extractMofliPaletteUsage(mofli, a.name);
+          })
+          .filter((item): item is PartnerPaletteUsage => Boolean(item));
+
+        let nextAvatar = existing?.avatar;
+        if (!existing) {
+          const autoDesigned = designDistinctPartnerAppearance({
+            name,
+            roleTitle,
+            description,
+            existingPalette,
+          });
+          const mergedSpec: PartnerAppearanceSpec = requestedAppearance
+            ? {
+                ...autoDesigned.spec,
+                ...requestedAppearance,
+                color: requestedAppearance.color ?? autoDesigned.spec.color,
+                material: requestedAppearance.material ?? autoDesigned.spec.material,
+                ...(requestedAppearance.accessories !== undefined ? { accessories: requestedAppearance.accessories } : {}),
+              }
+            : autoDesigned.spec;
+          const nextMofli = compilePartnerAppearance(mergedSpec, autoDesigned.mofli);
+          nextAvatar = {
+            icon: "sparkles",
+            color: nextMofli.skin.colors.body,
+            mofli: nextMofli,
+          };
+        } else if (requestedAppearance) {
+          const baseMofli = existing.avatar?.mofli ?? designDistinctPartnerAppearance({
+            id: existing.id,
+            name: existing.name,
+            roleTitle: existing.roleTitle,
+            description: existing.description,
+            isSecretary: existing.isSecretary,
+            existingPalette,
+          }).mofli;
+          const nextMofli = compilePartnerAppearance(requestedAppearance, baseMofli);
+          nextAvatar = {
+            icon: existing.avatar?.icon || "sparkles",
+            color: nextMofli.skin.colors.body,
+            mofli: nextMofli,
+          };
+        }
+
+        const resolvedDefaultCwd = typeof args.defaultCwd === "string"
+          ? (args.defaultCwd.trim() || undefined)
+          : existing?.defaultCwd;
+        const resolvedWorkspacePolicy = args.workspacePolicy === "shared"
+          || args.workspacePolicy === "isolated_dir"
+          || args.workspacePolicy === "git_worktree"
+          ? args.workspacePolicy
+          : existing?.workspacePolicy;
+        const resolvedMemoryMode = args.memoryMode === "private_only"
+          || args.memoryMode === "read_global_write_private"
+          || args.memoryMode === "shared_global"
+          ? args.memoryMode
+          : existing?.memoryMode;
+
+        const upsertInput: AgentProfileInput = {
+          ...(existing ? {
+            id: existing.id,
+            slug: existing.slug,
+            ...(existing.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
+            ...(existing.executionSafetyMode ? { executionSafetyMode: existing.executionSafetyMode } : {}),
+            ...(existing.monthlyBudgetUsd !== undefined ? { monthlyBudgetUsd: existing.monthlyBudgetUsd } : {}),
+            ...(existing.contextRules ? { contextRules: existing.contextRules } : {}),
+            maxConcurrency: existing.maxConcurrency,
+          } : {}),
+          ...(nextAvatar ? { avatar: nextAvatar } : {}),
+          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          name,
+          ...(roleTitle ? { roleTitle } : {}),
+          description,
+          systemPrompt,
+          runtimeProviderId,
+          ...(runtimeOverride !== undefined ? { runtimeOverride } : {}),
+          ...(resolvedDefaultCwd ? { defaultCwd: resolvedDefaultCwd } : {}),
+          ...(resolvedWorkspacePolicy ? { workspacePolicy: resolvedWorkspacePolicy } : {}),
+          ...(resolvedMemoryMode ? { memoryMode: resolvedMemoryMode } : {}),
+          ...(skillIds !== undefined ? { skillIds } : {}),
+          ...(extensionIds !== undefined ? { extensionIds } : {}),
+          mcpPolicy: nextPolicy,
+        };
+        const saved = ws.upsertAgent(upsertInput);
+        ws.ensureAgentDirectChannel(saved);
+
+        const org = saved.orgId ? ws.findOrganization(saved.orgId) : undefined;
+        const dirs = org ? ws.ensureAgentDirectories(org, saved) : undefined;
+        const targetDir = saved.defaultCwd?.trim() || dirs?.workspaceDir || ctx.store.orgWorkspaceRoot(saved.orgId);
+
+        const syncedSkills = ctx.syncPartnerSkills(saved);
+
+        const seededFiles: { relativePath: string; path: string; size: number }[] = [];
+        if (Array.isArray(args.seedFiles) && args.seedFiles.length > 0) {
+          const MAX_SEED_FILE_BYTES = 512 * 1024;
+          for (const rawEntry of args.seedFiles.slice(0, 24)) {
+            if (!rawEntry || typeof rawEntry !== "object") continue;
+            const entry = rawEntry as { relativePath?: unknown; content?: unknown };
+            const rel = typeof entry.relativePath === "string" ? entry.relativePath.trim().replaceAll("\\", "/") : "";
+            const content = typeof entry.content === "string" ? entry.content : "";
+            if (!rel) throw new Error("seedFiles.relativePath 不能为空。");
+            const firstSeg = rel.split("/").filter(Boolean)[0];
+            if (firstSeg === ".git" || rel.startsWith(".agents/skills/") || basename(rel) === "mcp.json") {
+              throw new Error(`不允许通过 seedFiles 写入受保护路径：${rel}`);
+            }
+            const bytes = Buffer.from(content, "utf8");
+            if (bytes.length > MAX_SEED_FILE_BYTES) {
+              throw new Error(`预置文件「${rel}」超过 512 KiB 大小限制。`);
+            }
+            const mat = materializeArtifactToDir(
+              targetDir,
+              { name: basename(rel), mimeType: inferMimeType(rel) },
+              bytes,
+              rel,
+            );
+            seededFiles.push({ relativePath: mat.relativePath, path: mat.path, size: mat.size });
+          }
+        }
+
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        const chatLink = `keyline://agent/${saved.id}`;
+        const configLink = `keyline://agent/${saved.id}/config`;
+        const cardSnippet = [
+          "```keyline-card",
+          JSON.stringify({
+            type: "partner",
+            agentId: saved.id,
+            name: saved.name,
+            ...(saved.roleTitle ? { role: saved.roleTitle } : {}),
+            summary: saved.description,
+            actionLabel: `与${saved.name}对话`,
+          }),
+          "```",
+        ].join("\n");
+        return {
+          agent: saved,
+          appearance: describePartnerAppearance(saved.avatar?.mofli),
+          workspaceDir: targetDir,
+          syncedSkills: syncedSkills.map((s) => ({ id: s.id, name: s.name, path: s.path })),
+          boundMcpServerIds: saved.mcpPolicy.serverIds ?? [],
+          seededFiles,
+          chatLink,
+          configLink,
+          cardSnippet,
+        };
+      }
+
+    default:
+      return UNHANDLED_MCP_TOOL;
+  }
+}

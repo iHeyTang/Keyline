@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { readDeskCss } from "./read-desk-css.mjs";
 import {
   buildTaskRailFilterChips,
   computeTaskFilterPopoverPosition,
@@ -114,7 +115,7 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   const toolsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectToolsView.tsx"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
-  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/paperclip-desk.css"), "utf8");
+  const cssSrc = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
 
   // Wiki entry removed from task rail and placed in DeskHeader right actions across all project stages
   assert.doesNotMatch(viewsSrc, /pp-task-rail-project-nav/);

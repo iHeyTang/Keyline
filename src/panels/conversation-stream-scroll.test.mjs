@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readDeskCss } from "./read-desk-css.mjs";
 import test from "node:test";
 import {
   DEFAULT_PIN_BOTTOM_THRESHOLD,
@@ -136,7 +137,7 @@ test("scroll-to-bottom down arrow button is unified and styled as a circular con
     /\.keyline-button\.agent-latest\s*\{[^}]*border-radius:\s*var\(--keyline-radius-pill\)/,
   );
 
-  const deskCss = readFileSync(join(import.meta.dirname, "paperclip-desk.css"), "utf8");
+  const deskCss = readDeskCss(join(import.meta.dirname, "paperclip-desk.css"));
   assert.match(
     deskCss,
     /:root\[data-window="agent-workspace"\]\s+\.keyline-button\.agent-latest\s*\{[^}]*inline-size:\s*34px;[^}]*block-size:\s*34px;[^}]*border-radius:\s*var\(--keyline-radius-pill\)/,
