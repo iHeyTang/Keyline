@@ -15,6 +15,7 @@ import {
   searchFeishuDocs,
   syncFeishuConnectorToLarkCli,
   type FeishuAuthMode,
+  type FeishuDocReadOptions,
   type FeishuDocReadResponse,
   type FeishuDocSearchResponse,
   type FeishuDriveListResponse,
@@ -2990,13 +2991,9 @@ export class ConnectorManager {
     };
   }
 
-  async readFeishuDocument(params: {
+  async readFeishuDocument(params: FeishuDocReadOptions & {
     agentId?: string;
     endpointId?: string;
-    urlOrToken: string;
-    kind?: FeishuResourceKind | "auto";
-    authMode?: FeishuAuthMode;
-    maxChars?: number;
     allowUserIdentity?: boolean;
   }): Promise<FeishuDocReadResponse> {
     const allowUserIdentity = params.allowUserIdentity !== false;
@@ -3012,10 +3009,8 @@ export class ConnectorManager {
     // Strict security boundary: non-owner chats MUST NEVER use the owner's user_access_token
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return readFeishuDocument(ctx, {
-      urlOrToken: params.urlOrToken,
-      kind: params.kind,
+      ...params,
       authMode: effectiveAuthMode,
-      maxChars: params.maxChars,
     });
   }
 

@@ -31,6 +31,36 @@ export interface ParsedFeishuResourceRef {
   token: string;
   url?: string;
   regionHint?: "feishu" | "lark";
+  tableId?: string;
+  viewId?: string;
+  sheetId?: string;
+}
+
+export interface FeishuDocReadOptions {
+  urlOrToken: string;
+  kind?: FeishuResourceKind | "auto";
+  authMode?: FeishuAuthMode;
+  maxChars?: number;
+  /** Bitable: specific table_id to read (defaults to URL `?table=` when present). */
+  tableId?: string;
+  /** Bitable: specific view_id to apply view filtering & sorting (defaults to URL `?view=` when present). */
+  viewId?: string;
+  /** Spreadsheet: specific sheet_id to read (defaults to URL `?sheet=` when present). */
+  sheetId?: string;
+  /** Spreadsheet: A1 cell range (e.g. `A1:AZ200`). */
+  range?: string;
+  /** Bitable: API page size per request (1..500, default 500). */
+  pageSize?: number;
+  /** Bitable: max total records to auto-paginate in one call (1..2000, default 500 for single table). */
+  maxRecords?: number;
+  /** Bitable: pagination cursor from previous `meta.nextPageToken` to continue fetching beyond maxRecords. */
+  pageToken?: string;
+  /** Bitable: optional subset of column names to return. */
+  fieldNames?: string[];
+  /** Bitable: optional structured Feishu filter object (`{ conjunction, conditions }`). */
+  filter?: Record<string, unknown>;
+  /** Bitable: optional sort rules (`[{ field_name, desc }]`). */
+  sort?: Array<{ field_name: string; desc?: boolean }>;
 }
 
 export type FeishuPermissionFailureReason =
@@ -305,6 +335,14 @@ export function parseFeishuResourceRef(
       const regionHint: "feishu" | "lark" | undefined = host.includes("larksuite.com")
         ? "lark"
         : (host.includes("feishu.cn") || host.includes("larkoffice.com") ? "feishu" : undefined);
+      const tableId = parsed.searchParams.get("table")?.trim() || undefined;
+      const viewId = parsed.searchParams.get("view")?.trim() || undefined;
+      const sheetId = parsed.searchParams.get("sheet")?.trim() || undefined;
+      const queryExtras = {
+        ...(tableId ? { tableId } : {}),
+        ...(viewId ? { viewId } : {}),
+        ...(sheetId ? { sheetId } : {}),
+      };
       const segments = parsed.pathname.split("/").filter(Boolean);
       const extractAfter = (marker: string): string | undefined => {
         const idx = segments.findIndex((s) => s.toLowerCase() === marker);
@@ -313,23 +351,23 @@ export function parseFeishuResourceRef(
       };
 
       const docxToken = extractAfter("docx");
-      if (docxToken) return { raw, kind: overrideKind ?? "docx", token: docxToken, url: raw, regionHint };
+      if (docxToken) return { raw, kind: overrideKind ?? "docx", token: docxToken, url: raw, regionHint, ...queryExtras };
       const wikiToken = extractAfter("wiki");
-      if (wikiToken) return { raw, kind: overrideKind ?? "wiki", token: wikiToken, url: raw, regionHint };
+      if (wikiToken) return { raw, kind: overrideKind ?? "wiki", token: wikiToken, url: raw, regionHint, ...queryExtras };
       const docToken = extractAfter("docs");
-      if (docToken) return { raw, kind: overrideKind ?? "doc", token: docToken, url: raw, regionHint };
+      if (docToken) return { raw, kind: overrideKind ?? "doc", token: docToken, url: raw, regionHint, ...queryExtras };
       const sheetToken = extractAfter("sheets");
-      if (sheetToken) return { raw, kind: overrideKind ?? "sheet", token: sheetToken, url: raw, regionHint };
+      if (sheetToken) return { raw, kind: overrideKind ?? "sheet", token: sheetToken, url: raw, regionHint, ...queryExtras };
       const baseToken = extractAfter("base");
-      if (baseToken) return { raw, kind: overrideKind ?? "bitable", token: baseToken, url: raw, regionHint };
+      if (baseToken) return { raw, kind: overrideKind ?? "bitable", token: baseToken, url: raw, regionHint, ...queryExtras };
       const fileToken = extractAfter("file");
-      if (fileToken) return { raw, kind: overrideKind ?? "file", token: fileToken, url: raw, regionHint };
+      if (fileToken) return { raw, kind: overrideKind ?? "file", token: fileToken, url: raw, regionHint, ...queryExtras };
       const folderToken = extractAfter("folder");
-      if (folderToken) return { raw, kind: overrideKind ?? "folder", token: folderToken, url: raw, regionHint };
+      if (folderToken) return { raw, kind: overrideKind ?? "folder", token: folderToken, url: raw, regionHint, ...queryExtras };
 
       const lastSegment = segments[segments.length - 1]?.trim();
       if (lastSegment && /^[a-zA-Z0-9_-]{8,128}$/.test(lastSegment)) {
-        return { raw, kind: overrideKind ?? inferKindFromToken(lastSegment), token: lastSegment, url: raw, regionHint };
+        return { raw, kind: overrideKind ?? inferKindFromToken(lastSegment), token: lastSegment, url: raw, regionHint, ...queryExtras };
       }
       return null;
     } catch {
@@ -882,7 +920,7 @@ async function callFeishuOpenApi(
   };
 }
 
-function formatSheetValuesAsMarkdown(values: unknown[][], maxRows = 60): string {
+function formatSheetValuesAsMarkdown(values: unknown[][], maxRows = 200): string {
   const rows = values.slice(0, maxRows).map((row) =>
     (Array.isArray(row) ? row : [row]).map((cell) => {
       if (cell === null || cell === undefined) return "";
@@ -903,9 +941,75 @@ function formatSheetValuesAsMarkdown(values: unknown[][], maxRows = 60): string 
   return [header, sep, ...body].join("\n");
 }
 
+function simplifyBitableFieldValue(value: unknown): unknown {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return undefined;
+    // Feishu Bitable rich-text segment array: [{ type: "text"|"url"|"mention", text: "...", link?: "..." }]
+    if (value.every((el) => el && typeof el === "object" && !Array.isArray(el) && typeof (el as Record<string, unknown>).text === "string")) {
+      const joined = value
+        .map((el) => {
+          const rec = el as Record<string, unknown>;
+          const text = String(rec.text ?? "");
+          const link = typeof rec.link === "string" && rec.link.trim() ? rec.link.trim() : "";
+          return link && link !== text ? `${text} (${link})` : text;
+        })
+        .join("")
+        .trim();
+      return joined || undefined;
+    }
+    // Feishu Bitable person / group / attachment array: [{ name: "...", id?: "...", file_token?: "..." }]
+    if (value.every((el) => el && typeof el === "object" && !Array.isArray(el) && typeof (el as Record<string, unknown>).name === "string")) {
+      const names = value.map((el) => {
+        const rec = el as Record<string, unknown>;
+        const name = String(rec.name ?? "").trim();
+        return rec.file_token ? `[附件: ${name}]` : name;
+      }).filter(Boolean);
+      if (names.length === 0) return undefined;
+      return names.length === 1 ? names[0] : names;
+    }
+    const simplified = value.map(simplifyBitableFieldValue).filter((v) => v !== undefined);
+    return simplified.length > 0 ? simplified : undefined;
+  }
+  if (typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    // Link object: { text, link }
+    if (typeof rec.link === "string" && rec.link.trim()) {
+      const text = typeof rec.text === "string" && rec.text.trim() ? rec.text.trim() : "";
+      return text && text !== rec.link.trim() ? `${text} (${rec.link.trim()})` : rec.link.trim();
+    }
+    // Lookup / formula wrapper: { type, value: [...] }
+    if ("value" in rec && Object.keys(rec).length <= 3) {
+      return simplifyBitableFieldValue(rec.value);
+    }
+    // Person / option object: { name }
+    if (typeof rec.name === "string" && rec.name.trim()) {
+      return rec.name.trim();
+    }
+    if (typeof rec.text === "string" && rec.text.trim()) {
+      return rec.text.trim();
+    }
+    return rec;
+  }
+  return value;
+}
+
+function simplifyBitableFields(fields: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!fields || typeof fields !== "object") return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(fields)) {
+    const clean = simplifyBitableFieldValue(val);
+    if (clean !== undefined) out[key] = clean;
+  }
+  return out;
+}
+
 function boundDocumentContent(raw: string, maxChars: number): { content: string; truncated: boolean; totalChars: number } {
   const totalChars = raw.length;
-  const safeMax = Math.max(500, Math.min(80_000, Math.floor(maxChars)));
+  const safeMax = Math.max(500, Math.min(120_000, Math.floor(maxChars)));
   if (totalChars <= safeMax) {
     return { content: raw, truncated: false, totalChars };
   }
@@ -918,12 +1022,7 @@ function boundDocumentContent(raw: string, maxChars: number): { content: string;
 
 export async function readFeishuDocument(
   ctx: FeishuWorkspaceContext,
-  input: {
-    urlOrToken: string;
-    kind?: FeishuResourceKind | "auto";
-    authMode?: FeishuAuthMode;
-    maxChars?: number;
-  },
+  input: FeishuDocReadOptions,
 ): Promise<FeishuDocReadResponse> {
   const { appId, apiDomain } = getFeishuAppCredentials(ctx);
   const parsed = parseFeishuResourceRef(input.urlOrToken, input.kind);
@@ -1108,26 +1207,49 @@ export async function readFeishuDocument(
     const sheets = sheetsRes.ok
       ? (((sheetsRes.data.data as { sheets?: Array<Record<string, unknown>> } | undefined)?.sheets) ?? [])
       : [];
+    const requestedSheetId = input.sheetId?.trim() || parsed.sheetId;
+    const cellRange = input.range?.trim() || "A1:Z200";
+    const sheetDirectory = sheets.map((s) => {
+      const grid = (s.grid_properties && typeof s.grid_properties === "object"
+        ? (s.grid_properties as Record<string, unknown>)
+        : undefined);
+      return {
+        sheetId: typeof s.sheet_id === "string" ? s.sheet_id : "",
+        title: typeof s.title === "string" ? s.title : "",
+        ...(typeof grid?.row_count === "number" ? { rowCount: grid.row_count } : {}),
+        ...(typeof grid?.column_count === "number" ? { columnCount: grid.column_count } : {}),
+      };
+    }).filter((s) => Boolean(s.sheetId));
+
+    const targetSheets = requestedSheetId
+      ? sheets.filter((s) => s.sheet_id === requestedSheetId)
+      : sheets.slice(0, 3);
+    const effectiveSheets = targetSheets.length > 0
+      ? targetSheets
+      : (requestedSheetId ? [{ sheet_id: requestedSheetId, title: requestedSheetId }] : []);
+
     const sections: string[] = [];
-    for (const sheet of sheets.slice(0, 3)) {
+    for (const sheet of effectiveSheets) {
       const sheetId = typeof sheet.sheet_id === "string" ? sheet.sheet_id : "";
       const sheetTitle = typeof sheet.title === "string" ? sheet.title : sheetId;
       if (!sheetId) continue;
+      const rangeSpec = cellRange.includes("!") ? cellRange : `${sheetId}!${cellRange}`;
       const valRes = await callFeishuOpenApi(ctx, {
-        path: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(targetToken)}/values/${encodeURIComponent(`${sheetId}!A1:Z60`)}?valueRenderOption=ToString`,
+        path: `/open-apis/sheets/v2/spreadsheets/${encodeURIComponent(targetToken)}/values/${encodeURIComponent(rangeSpec)}?valueRenderOption=ToString`,
         authMode: identityUsed,
         requiredScopes: ["sheets:spreadsheet:readonly"],
         actionLabel: "读取工作表单元格",
       });
       if (!valRes.ok) continue;
       const valueRange = (valRes.data.data as { valueRange?: { values?: unknown[][] } } | undefined)?.valueRange;
-      const md = Array.isArray(valueRange?.values) ? formatSheetValuesAsMarkdown(valueRange!.values!) : "";
-      sections.push(`## 工作表：${sheetTitle}\n${md || "（空工作表）"}`);
+      const rowCount = Array.isArray(valueRange?.values) ? valueRange!.values!.length : 0;
+      const md = Array.isArray(valueRange?.values) ? formatSheetValuesAsMarkdown(valueRange!.values!, 250) : "";
+      sections.push(`## 工作表：${sheetTitle}（sheetId: ${sheetId}，范围 ${cellRange}，返回 ${rowCount} 行）\n${md || "（空工作表）"}`);
     }
     const contentRaw = sections.length > 0
       ? sections.join("\n\n")
       : `表格包含 ${sheets.length} 个工作表：${sheets.map((s) => String(s.title ?? s.sheet_id ?? "")).filter(Boolean).join("、")}`;
-    const bounded = boundDocumentContent(contentRaw, maxChars);
+    const bounded = boundDocumentContent(contentRaw, input.maxChars ?? 60_000);
     return {
       ok: true,
       endpointId: ctx.endpoint.id,
@@ -1141,7 +1263,12 @@ export async function readFeishuDocument(
       content: bounded.content,
       truncated: bounded.truncated,
       totalChars: bounded.totalChars,
-      meta: { sheetCount: sheets.length },
+      meta: {
+        sheetCount: sheets.length,
+        sheets: sheetDirectory,
+        ...(requestedSheetId ? { activeSheetId: requestedSheetId } : {}),
+        range: cellRange,
+      },
     };
   }
 
@@ -1156,32 +1283,243 @@ export async function readFeishuDocument(
     identityUsed = appRes.identity;
     const appObj = (appRes.data.data as { app?: Record<string, unknown> } | undefined)?.app ?? {};
     const title = (typeof appObj.name === "string" && appObj.name.trim()) ? appObj.name.trim() : resolvedTitle;
-    const tablesRes = await callFeishuOpenApi(ctx, {
-      path: `/open-apis/bitable/v1/apps/${encodeURIComponent(targetToken)}/tables?page_size=20`,
-      authMode: identityUsed,
-      requiredScopes: ["bitable:app:readonly"],
-      actionLabel: "列出多维表格数据表",
-    });
-    const tables = tablesRes.ok
-      ? (((tablesRes.data.data as { items?: Array<Record<string, unknown>> } | undefined)?.items) ?? [])
-      : [];
-    const sections: string[] = [];
-    for (const tbl of tables.slice(0, 3)) {
-      const tableId = typeof tbl.table_id === "string" ? tbl.table_id : "";
-      const tableName = typeof tbl.name === "string" ? tbl.name : tableId;
-      if (!tableId) continue;
-      const recRes = await callFeishuOpenApi(ctx, {
-        path: `/open-apis/bitable/v1/apps/${encodeURIComponent(targetToken)}/tables/${encodeURIComponent(tableId)}/records?page_size=30`,
+
+    // Paginate table list (up to 5 pages of 100 tables)
+    const tables: Array<Record<string, unknown>> = [];
+    let tableListCursor = "";
+    for (let page = 0; page < 5; page += 1) {
+      const qs = new URLSearchParams({ page_size: "100" });
+      if (tableListCursor) qs.set("page_token", tableListCursor);
+      const tablesRes = await callFeishuOpenApi(ctx, {
+        path: `/open-apis/bitable/v1/apps/${encodeURIComponent(targetToken)}/tables?${qs.toString()}`,
         authMode: identityUsed,
         requiredScopes: ["bitable:app:readonly"],
-        actionLabel: "读取多维表格记录",
+        actionLabel: "列出多维表格数据表",
       });
-      if (!recRes.ok) continue;
-      const records = ((recRes.data.data as { items?: Array<{ fields?: Record<string, unknown> }> } | undefined)?.items) ?? [];
-      const lines = records.map((r, idx) => `${idx + 1}. ${JSON.stringify(r.fields ?? {})}`);
-      sections.push(`## 数据表：${tableName}（共展示 ${records.length} 条）\n${lines.join("\n") || "（暂无记录）"}`);
+      if (!tablesRes.ok) break;
+      const body = (tablesRes.data.data ?? {}) as {
+        items?: Array<Record<string, unknown>>;
+        has_more?: boolean;
+        page_token?: string;
+      };
+      if (Array.isArray(body.items)) tables.push(...body.items);
+      if (!body.has_more || typeof body.page_token !== "string" || !body.page_token.trim()) break;
+      tableListCursor = body.page_token.trim();
     }
-    const bounded = boundDocumentContent(sections.join("\n\n") || `多维表格包含 ${tables.length} 张数据表。`, maxChars);
+
+    const tableDirectory = tables.map((t) => ({
+      tableId: typeof t.table_id === "string" ? t.table_id : "",
+      name: typeof t.name === "string" ? t.name : "",
+      ...(typeof t.revision === "number" ? { revision: t.revision } : {}),
+    })).filter((t) => Boolean(t.tableId));
+
+    const requestedTableId = input.tableId?.trim() || parsed.tableId;
+    const requestedViewId = input.viewId?.trim() || parsed.viewId;
+    const explicitSingleQuery = Boolean(
+      requestedTableId
+      || requestedViewId
+      || input.pageToken?.trim()
+      || input.filter
+      || input.sort?.length
+      || input.fieldNames?.length
+      || tables.length <= 1,
+    );
+
+    let tablesToRead: Array<{ tableId: string; name: string }> = [];
+    if (requestedTableId) {
+      const matched = tableDirectory.find((t) => t.tableId === requestedTableId);
+      tablesToRead = [matched ?? { tableId: requestedTableId, name: requestedTableId }];
+    } else if (explicitSingleQuery && tableDirectory.length > 0) {
+      tablesToRead = [tableDirectory[0]!];
+    } else {
+      tablesToRead = tableDirectory.slice(0, 3);
+    }
+
+    const perPageMax = Math.max(1, Math.min(500, Math.floor(input.pageSize ?? 500)));
+    const recordBudget = Math.max(
+      1,
+      Math.min(2_000, Math.floor(input.maxRecords ?? (tablesToRead.length <= 1 ? 500 : 150))),
+    );
+    const hasSearchOnlyParams = Boolean(input.filter || input.sort?.length || input.fieldNames?.length);
+
+    const fetchTableRecords = async (
+      tableId: string,
+      viewId: string | undefined,
+      budget: number,
+      initialPageToken: string | undefined,
+    ): Promise<{
+      records: Array<{ recordId?: string; fields: Record<string, unknown> }>;
+      total?: number;
+      hasMore: boolean;
+      nextPageToken?: string;
+      usedViewId?: string;
+      error?: FeishuPermissionGuidance;
+    }> => {
+      const collected: Array<{ recordId?: string; fields: Record<string, unknown> }> = [];
+      let cursor = initialPageToken?.trim() || "";
+      let total: number | undefined;
+      let hasMore = false;
+      let nextPageToken: string | undefined;
+      let useLegacyGet = false;
+
+      for (let page = 0; page < 20 && collected.length < budget; page += 1) {
+        const remaining = budget - collected.length;
+        const thisPageSize = Math.max(1, Math.min(perPageMax, remaining));
+        let recRes:
+          | { ok: true; data: Record<string, unknown>; identity: "user" | "bot" }
+          | { ok: false; guidance: FeishuPermissionGuidance };
+
+        if (!useLegacyGet) {
+          const searchQs = new URLSearchParams({ page_size: String(thisPageSize) });
+          if (cursor) searchQs.set("page_token", cursor);
+          const searchBody: Record<string, unknown> = {
+            ...(viewId ? { view_id: viewId } : {}),
+            ...(input.fieldNames?.length ? { field_names: input.fieldNames } : {}),
+            ...(input.filter ? { filter: input.filter } : {}),
+            ...(input.sort?.length ? { sort: input.sort } : {}),
+          };
+          recRes = await callFeishuOpenApi(ctx, {
+            method: "POST",
+            path: `/open-apis/bitable/v1/apps/${encodeURIComponent(targetToken)}/tables/${encodeURIComponent(tableId)}/records/search?${searchQs.toString()}`,
+            body: searchBody,
+            authMode: identityUsed,
+            requiredScopes: ["bitable:app:readonly"],
+            actionLabel: "查询多维表格记录",
+          });
+          // Fallback to GET /records if records/search endpoint isn't available and no POST-only filter/sort was requested
+          if (!recRes.ok && !hasSearchOnlyParams && recRes.guidance.reason === "not_found") {
+            useLegacyGet = true;
+          }
+        } else {
+          recRes = { ok: false, guidance: { reason: "not_found", missingScopes: [], recommendedScopes: [], canStartUserOAuth: false, message: "", nextSteps: [] } };
+        }
+
+        if (useLegacyGet) {
+          const getQs = new URLSearchParams({ page_size: String(thisPageSize) });
+          if (viewId) getQs.set("view_id", viewId);
+          if (cursor) getQs.set("page_token", cursor);
+          recRes = await callFeishuOpenApi(ctx, {
+            path: `/open-apis/bitable/v1/apps/${encodeURIComponent(targetToken)}/tables/${encodeURIComponent(tableId)}/records?${getQs.toString()}`,
+            authMode: identityUsed,
+            requiredScopes: ["bitable:app:readonly"],
+            actionLabel: "读取多维表格记录",
+          });
+        }
+
+        if (!recRes.ok) {
+          if (collected.length > 0) break;
+          return { records: [], hasMore: false, error: recRes.guidance };
+        }
+
+        const data = (recRes.data.data ?? {}) as {
+          items?: Array<{ record_id?: string; fields?: Record<string, unknown> }>;
+          total?: number;
+          has_more?: boolean;
+          page_token?: string;
+        };
+        if (typeof data.total === "number") total = data.total;
+        const pageItems = Array.isArray(data.items) ? data.items : [];
+        for (const item of pageItems) {
+          if (collected.length >= budget) break;
+          collected.push({
+            ...(typeof item.record_id === "string" && item.record_id.trim() ? { recordId: item.record_id.trim() } : {}),
+            fields: simplifyBitableFields(item.fields),
+          });
+        }
+        hasMore = Boolean(data.has_more);
+        nextPageToken = typeof data.page_token === "string" && data.page_token.trim()
+          ? data.page_token.trim()
+          : undefined;
+
+        if (!hasMore || !nextPageToken || pageItems.length === 0) {
+          break;
+        }
+        cursor = nextPageToken;
+      }
+
+      return {
+        records: collected,
+        ...(total !== undefined ? { total } : {}),
+        hasMore,
+        ...(hasMore && nextPageToken ? { nextPageToken } : {}),
+        ...(viewId ? { usedViewId: viewId } : {}),
+      };
+    };
+
+    const sections: string[] = [];
+    const tableSummaries: Array<Record<string, unknown>> = [];
+    let primaryViews: Array<{ viewId: string; viewName: string; viewType?: string }> | undefined;
+    let activeViewName: string | undefined;
+
+    // Best-effort view list on the primary targeted table so the model knows available views & active view name
+    if (tablesToRead.length === 1 && tablesToRead[0]?.tableId) {
+      const viewsRes = await callFeishuOpenApi(ctx, {
+        path: `/open-apis/bitable/v1/apps/${encodeURIComponent(targetToken)}/tables/${encodeURIComponent(tablesToRead[0]!.tableId)}/views?page_size=50`,
+        authMode: identityUsed,
+        requiredScopes: ["bitable:app:readonly"],
+        actionLabel: "列出多维表格视图",
+      });
+      if (viewsRes.ok) {
+        const items = ((viewsRes.data.data as { items?: Array<Record<string, unknown>> } | undefined)?.items) ?? [];
+        primaryViews = items
+          .map((v) => ({
+            viewId: typeof v.view_id === "string" ? v.view_id : "",
+            viewName: typeof v.view_name === "string" ? v.view_name : "",
+            ...(typeof v.view_type === "string" ? { viewType: v.view_type } : {}),
+          }))
+          .filter((v) => Boolean(v.viewId));
+        if (requestedViewId) {
+          activeViewName = primaryViews.find((v) => v.viewId === requestedViewId)?.viewName;
+        }
+      }
+    }
+
+    for (let i = 0; i < tablesToRead.length; i += 1) {
+      const tbl = tablesToRead[i]!;
+      const applyView = (requestedTableId ? tbl.tableId === requestedTableId : i === 0) ? requestedViewId : undefined;
+      const applyPageToken = i === 0 ? input.pageToken : undefined;
+      const fetched = await fetchTableRecords(tbl.tableId, applyView, recordBudget, applyPageToken);
+      if (fetched.error && tablesToRead.length === 1) {
+        return { ok: false, guidance: fetched.error };
+      }
+      if (fetched.error) continue;
+
+      const lines = fetched.records.map((r, idx) => `${idx + 1}. ${JSON.stringify(r.fields)}`);
+      const totalLabel = typeof fetched.total === "number" ? ` / 共 ${fetched.total} 条` : "";
+      const viewLabel = fetched.usedViewId
+        ? `，已应用视图筛选：${activeViewName ? `${activeViewName} (${fetched.usedViewId})` : fetched.usedViewId}`
+        : "";
+      const moreLabel = fetched.hasMore && fetched.nextPageToken
+        ? `，还有更多记录（可传 pageToken="${fetched.nextPageToken}" 继续翻页）`
+        : "，已全部读取";
+      sections.push(
+        `## 数据表：${tbl.name}（tableId: ${tbl.tableId}${viewLabel}，本次返回 ${fetched.records.length} 条${totalLabel}${moreLabel}）\n${lines.join("\n") || "（暂无记录）"}`,
+      );
+      tableSummaries.push({
+        tableId: tbl.tableId,
+        name: tbl.name,
+        ...(fetched.usedViewId ? { viewId: fetched.usedViewId, ...(activeViewName ? { viewName: activeViewName } : {}) } : {}),
+        returnedCount: fetched.records.length,
+        ...(typeof fetched.total === "number" ? { total: fetched.total } : {}),
+        hasMore: fetched.hasMore,
+        ...(fetched.nextPageToken ? { nextPageToken: fetched.nextPageToken } : {}),
+      });
+    }
+
+    if (tableDirectory.length > tablesToRead.length) {
+      const unreadTables = tableDirectory
+        .filter((t) => !tablesToRead.some((r) => r.tableId === t.tableId))
+        .map((t) => `${t.name} (${t.tableId})`);
+      if (unreadTables.length > 0) {
+        sections.push(`> 其他数据表（可通过 \`tableId\` 参数指定读取）：${unreadTables.join("、")}`);
+      }
+    }
+
+    const primarySummary = tableSummaries[0];
+    const bounded = boundDocumentContent(
+      sections.join("\n\n") || `多维表格包含 ${tableDirectory.length} 张数据表。`,
+      input.maxChars ?? 60_000,
+    );
     return {
       ok: true,
       endpointId: ctx.endpoint.id,
@@ -1195,7 +1533,20 @@ export async function readFeishuDocument(
       content: bounded.content,
       truncated: bounded.truncated,
       totalChars: bounded.totalChars,
-      meta: { tableCount: tables.length },
+      meta: {
+        tableCount: tableDirectory.length,
+        tables: tableDirectory,
+        ...(primaryViews ? { views: primaryViews } : {}),
+        ...(requestedTableId || tablesToRead[0]?.tableId ? { activeTableId: requestedTableId || tablesToRead[0]?.tableId } : {}),
+        ...(requestedViewId ? { activeViewId: requestedViewId, ...(activeViewName ? { activeViewName } : {}) } : {}),
+        ...(primarySummary ? {
+          returnedCount: primarySummary.returnedCount,
+          ...(typeof primarySummary.total === "number" ? { total: primarySummary.total } : {}),
+          hasMore: Boolean(primarySummary.hasMore),
+          ...(typeof primarySummary.nextPageToken === "string" ? { nextPageToken: primarySummary.nextPageToken } : {}),
+        } : {}),
+        tableSummaries,
+      },
     };
   }
 
