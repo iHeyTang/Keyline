@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TaskProject, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
-import { effectiveToolScopeMode, selectToolsForProjectToolbox } from "../shared/capability-scope";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import type { ConversationSidebarExtension } from "./ConversationSidebar";
+import { resolveConversationSidebarTools } from "./conversation-tool-routing";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
 function ToolboxManageGlyph() {
@@ -48,20 +48,26 @@ function ToolSparkMiniGlyph() {
 
 export interface UseConversationToolsExtensionOptions {
   project: TaskProject | null;
+  projects?: readonly TaskProject[];
   tools: readonly ToolRegistryRecord[];
   selectedToolId: string | null;
+  reloadNonce?: number;
   onSelectToolId: (toolId: string) => void;
   onOpenProjectTools?: (projectId: string, toolId?: string) => void;
+  onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
 }
 
 export function useConversationToolsExtension({
   project,
+  projects,
   tools,
   selectedToolId,
+  reloadNonce = 0,
   onSelectToolId,
   onOpenProjectTools,
+  onOpenGlobalTools,
   onToolsChanged,
   onOpenLink,
 }: UseConversationToolsExtensionOptions): {
@@ -69,19 +75,10 @@ export function useConversationToolsExtension({
   enabledTools: ToolRegistryRecord[];
   activeTool: ToolRegistryRecord | null;
 } {
-  const enabledTools = useMemo(() => {
-    if (!project) return [];
-    return selectToolsForProjectToolbox(tools, project.id).allTools.filter((t) => t.enabled);
-  }, [project, tools]);
-
-  const activeTool = useMemo(() => {
-    if (enabledTools.length === 0) return null;
-    if (selectedToolId) {
-      const matched = enabledTools.find((t) => t.id === selectedToolId || t.slug === selectedToolId);
-      if (matched) return matched;
-    }
-    return enabledTools[0] ?? null;
-  }, [enabledTools, selectedToolId]);
+  const { enabledTools, activeTool, activeToolScope, activeToolProject } = useMemo(
+    () => resolveConversationSidebarTools({ project, projects, tools, selectedToolId }),
+    [project, projects, selectedToolId, tools],
+  );
 
   const [schemaRunning, setSchemaRunning] = useState(false);
   const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
@@ -91,10 +88,10 @@ export function useConversationToolsExtension({
     setSchemaRunning(false);
     setSchemaResult(null);
     setSchemaError(null);
-  }, [activeTool?.id, project?.id]);
+  }, [activeTool?.id, activeToolProject?.id, reloadNonce]);
 
   const handleSchemaRun = useCallback(async (args: Record<string, unknown>) => {
-    if (!activeTool || !project || schemaRunning) return;
+    if (!activeTool || schemaRunning) return;
     setSchemaRunning(true);
     setSchemaError(null);
     try {
@@ -104,7 +101,7 @@ export function useConversationToolsExtension({
           toolId: activeTool.id,
           input: args,
           actor: "human",
-          projectId: project.id,
+          ...(activeToolProject ? { projectId: activeToolProject.id } : {}),
         },
       });
       setSchemaResult({
@@ -126,26 +123,32 @@ export function useConversationToolsExtension({
     } finally {
       setSchemaRunning(false);
     }
-  }, [activeTool, onToolsChanged, project, schemaRunning]);
+  }, [activeTool, activeToolProject, onToolsChanged, schemaRunning]);
 
   const handleOpenToolFromA2UI = useCallback((nextToolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => {
-    const inProject = enabledTools.find((t) => t.id === nextToolId);
-    if (!pinned && inProject) {
-      onSelectToolId(inProject.id);
+    const target = tools.find((t) => t.id === nextToolId || t.slug === nextToolId);
+    const hasInitialInput = Boolean(initialInput && Object.keys(initialInput).length > 0);
+    if (!pinned && !hasInitialInput && target?.enabled) {
+      onSelectToolId(target.id);
       return;
     }
-    const target = tools.find((t) => t.id === nextToolId);
     void openPinnedToolWindow({
-      toolId: nextToolId,
+      toolId: target?.id ?? nextToolId,
       title: target?.title,
       initialInput,
-      ...(project ? { projectId: project.id } : {}),
+      ...(activeToolProject ? { projectId: activeToolProject.id } : {}),
     }).catch(() => {});
-  }, [enabledTools, onSelectToolId, project, tools]);
+  }, [activeToolProject, onSelectToolId, tools]);
 
   const extension = useMemo<ConversationSidebarExtension | null>(() => {
-    if (!project || enabledTools.length === 0 || !activeTool) return null;
+    if (enabledTools.length === 0 || !activeTool) return null;
     const supportsA2UI = toolSupportsA2UIPanel(activeTool);
+    const openFullPage = activeToolProject && onOpenProjectTools
+      ? () => onOpenProjectTools(activeToolProject.id, activeTool.id)
+      : onOpenGlobalTools
+        ? () => onOpenGlobalTools(activeTool.id)
+        : null;
+    const hostKey = `${activeTool.id}:${activeToolProject?.id ?? "global"}:${activeTool.version ?? ""}:${reloadNonce}`;
 
     return {
       id: "tools",
@@ -153,14 +156,14 @@ export function useConversationToolsExtension({
       ...(enabledTools.length > 1 ? { badge: enabledTools.length } : {}),
       renderHeaderActions: ({ usesExternalHeader }) => (
         <>
-          {onOpenProjectTools && (
+          {openFullPage && (
             <Tooltip content="打开完整工具页（适用范围、数据与设置）" placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
                 aria-label="打开完整工具页"
-                onClick={() => onOpenProjectTools(project.id, activeTool.id)}
+                onClick={openFullPage}
               >
                 <ToolboxManageGlyph />
               </button>
@@ -171,7 +174,7 @@ export function useConversationToolsExtension({
       renderContent: ({ open, active }) => (
         open && active ? (
           <div className="pp-ws-tools-wrap">
-            <div className="pp-ws-tools-head" role={enabledTools.length > 1 ? "tablist" : undefined} aria-label={`${project.name} 项目工具`}>
+            <div className="pp-ws-tools-head" role={enabledTools.length > 1 ? "tablist" : undefined} aria-label={project ? `${project.name} 项目工具` : "侧栏工具"}>
               {enabledTools.length > 1 ? (
                 enabledTools.map((tool) => {
                   const isCurrent = tool.id === activeTool.id;
@@ -194,9 +197,11 @@ export function useConversationToolsExtension({
                 <div className="pp-ws-tools-single-title">
                   <ToolSparkMiniGlyph />
                   <span>{activeTool.title}</span>
-                  {effectiveToolScopeMode(activeTool) === "project_bound" && (
+                  {activeToolScope === "project_bound" ? (
                     <span className="pp-ws-tools-scope-tag">多项目</span>
-                  )}
+                  ) : activeToolScope === "project" && activeToolProject && activeToolProject.id !== project?.id ? (
+                    <span className="pp-ws-tools-scope-tag">{activeToolProject.name}</span>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -204,10 +209,10 @@ export function useConversationToolsExtension({
             {supportsA2UI ? (
               <div className="pp-ws-tools-a2ui">
                 <ToolPanelHost
-                  key={`${activeTool.id}:${project.id}`}
+                  key={hostKey}
                   toolId={activeTool.id}
                   title={activeTool.title}
-                  projectId={project.id}
+                  projectId={activeToolProject?.id}
                   onOpenTool={handleOpenToolFromA2UI}
                   onUsageChanged={onToolsChanged}
                 />
@@ -232,14 +237,18 @@ export function useConversationToolsExtension({
     };
   }, [
     activeTool,
+    activeToolProject,
+    activeToolScope,
     enabledTools,
     handleOpenToolFromA2UI,
     handleSchemaRun,
+    onOpenGlobalTools,
     onOpenLink,
     onOpenProjectTools,
     onSelectToolId,
     onToolsChanged,
     project,
+    reloadNonce,
     schemaError,
     schemaResult,
     schemaRunning,

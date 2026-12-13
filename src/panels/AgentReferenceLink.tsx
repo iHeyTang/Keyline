@@ -87,7 +87,11 @@ export function AgentReferenceLink({ href, onOpenLink, children, className }: {
     );
   }
 
-  return <Tooltip className="agent-reference-anchor" placement="up" delay="slow" content={hints[kind]} renderAnchor={(hint) =>
+  const tooltipText = parsed?.kind === "tool" && parsed.id
+    ? "在侧边栏打开工具"
+    : hints[kind];
+
+  return <Tooltip className="agent-reference-anchor" placement="up" delay="slow" content={tooltipText} renderAnchor={(hint) =>
     <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" ? "capsule" : "filled"}>
       <ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span>
     </Button>} />;
