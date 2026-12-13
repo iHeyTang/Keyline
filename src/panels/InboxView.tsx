@@ -1028,13 +1028,17 @@ export function InboxView({
                         <ApprovalDetailBlock approval={approval} />
                         {approval.chosenOptionId && (() => {
                           const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
-                          const fallbackLabel = approval.chosenOptionId === "approve_and_auto_send"
-                            ? "批准并以后自动发送"
-                            : approval.chosenOptionId === "approve_send"
-                              ? "批准发送"
-                              : approval.chosenOptionId === "reject"
-                                ? "取消发送"
-                                : undefined;
+                          const fallbackLabel = approval.chosenOptionId === "secret_saved"
+                            ? "已安全保存至本机钥匙串"
+                            : approval.chosenOptionId === "cancel" && approval.actionKind === "secret_input"
+                              ? "暂不配置"
+                              : approval.chosenOptionId === "approve_and_auto_send"
+                                ? "批准并以后自动发送"
+                                : approval.chosenOptionId === "approve_send"
+                                  ? "批准发送"
+                                  : approval.chosenOptionId === "reject"
+                                    ? "取消发送"
+                                    : undefined;
                           const label = chosen?.label ?? fallbackLabel;
                           return label ? (
                             <div className="pp-inbox-resolution-note">

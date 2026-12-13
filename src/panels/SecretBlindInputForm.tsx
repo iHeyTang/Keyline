@@ -1,0 +1,208 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { Button } from "../../packages/ui/index.js";
+import type { ApprovalRequest } from "../../packages/agent/protocol.ts";
+import type { ApprovalSecretInputMeta } from "../shared/approval-presentation.ts";
+
+export function SecretBlindInputForm({
+  approval,
+  secretMeta,
+  compact = false,
+  onSubmitted,
+  onCancel,
+}: {
+  approval: ApprovalRequest;
+  secretMeta: ApprovalSecretInputMeta;
+  compact?: boolean;
+  onSubmitted?: () => Promise<void> | void;
+  onCancel: () => Promise<void> | void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [errorText, setErrorText] = useState("");
+
+  useEffect(() => {
+    setValues({});
+    setRevealed({});
+    setSubmitting(false);
+    setErrorText("");
+  }, [approval.id]);
+
+  const missingRequired = secretMeta.fields.some(
+    (field) => field.required !== false && !(values[field.id] ?? "").trim(),
+  );
+  const hasAnyValue = secretMeta.fields.some((field) => Boolean((values[field.id] ?? "").trim()));
+  const canSubmit = !submitting && !missingRequired && hasAnyValue;
+
+  const handleSubmit = async () => {
+    if (!canSubmit) return;
+    setSubmitting(true);
+    setErrorText("");
+    const payload: Record<string, string> = {};
+    for (const field of secretMeta.fields) {
+      const trimmed = (values[field.id] ?? "").trim();
+      if (trimmed) payload[field.id] = trimmed;
+    }
+    try {
+      await invoke("agent_secret_approval_submit", {
+        approvalId: approval.id,
+        values: payload,
+      });
+      // Immediately clear plaintext from React memory once Rust writes to OS Keychain.
+      setValues({});
+      setRevealed({});
+      window.dispatchEvent(new CustomEvent("keyline:secret-approval-submitted", {
+        detail: {
+          approvalId: approval.id,
+          rootTaskId: approval.rootTaskId,
+        },
+      }));
+      if (secretMeta.targetKind === "tool_secret" && (secretMeta.toolId || secretMeta.toolSlug)) {
+        window.dispatchEvent(new CustomEvent("keyline:tool-secret-updated", {
+          detail: {
+            toolId: secretMeta.toolId,
+            toolSlug: secretMeta.toolSlug,
+          },
+        }));
+      } else if (secretMeta.targetKind === "keychain_generic") {
+        window.dispatchEvent(new CustomEvent("keyline:tool-secret-updated", {
+          detail: {
+            service: secretMeta.service,
+            account: secretMeta.account,
+          },
+        }));
+      }
+      await onSubmitted?.();
+    } catch (err) {
+      setErrorText(typeof err === "string" ? err : err instanceof Error ? err.message : "写入系统钥匙串失败。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setErrorText("");
+    setValues({});
+    setRevealed({});
+    try {
+      await onCancel();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      className="pp-secret-blind-form"
+      data-compact={compact || undefined}
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void handleSubmit();
+      }}
+    >
+      <div className="pp-secret-privacy-banner">
+        <svg
+          className="pp-secret-lock-icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75" />
+          <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+        </svg>
+        <span>本机钥匙串直存 · 输入内容绝不进入对话上下文、数据库或模型记忆</span>
+      </div>
+
+      <div className="pp-secret-target-row">
+        <span className="pp-secret-target-label">写入目标</span>
+        <span className="pp-secret-target-value pp-mono">{secretMeta.targetSummary}</span>
+      </div>
+
+      <div className="pp-secret-fields">
+        {secretMeta.fields.map((field, index) => {
+          const isShown = Boolean(revealed[field.id]);
+          const val = values[field.id] ?? "";
+          const inputId = `pp-secret-${approval.id}-${field.id}`;
+          return (
+            <div key={field.id} className="pp-secret-field">
+              <div className="pp-secret-field-head">
+                <label htmlFor={inputId} className="pp-secret-field-label">
+                  {field.label}
+                  {field.required !== false && <span className="pp-secret-required" aria-hidden="true">*</span>}
+                </label>
+                {field.targetKey && field.targetKey !== field.label && (
+                  <span className="pp-secret-field-key pp-mono">{field.targetKey}</span>
+                )}
+              </div>
+              <div className="pp-secret-input-wrap">
+                <input
+                  id={inputId}
+                  type={isShown ? "text" : "password"}
+                  className="pp-decision-note-input pp-secret-input"
+                  value={val}
+                  disabled={submitting}
+                  autoFocus={index === 0}
+                  autoComplete="new-password"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  placeholder={field.placeholder || `粘贴或输入 ${field.label}…`}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setValues((prev) => ({ ...prev, [field.id]: next }));
+                    if (errorText) setErrorText("");
+                  }}
+                />
+                <button
+                  type="button"
+                  className="pp-secret-reveal-btn"
+                  disabled={submitting}
+                  aria-label={isShown ? "隐藏明文" : "显示明文"}
+                  onClick={() => setRevealed((prev) => ({ ...prev, [field.id]: !prev[field.id] }))}
+                >
+                  {isShown ? "隐藏" : "显示"}
+                </button>
+              </div>
+              {field.hint && <div className="pp-secret-field-hint">{field.hint}</div>}
+            </div>
+          );
+        })}
+      </div>
+
+      {errorText && (
+        <div className="pp-secret-error" role="alert">
+          {errorText}
+        </div>
+      )}
+
+      <div className="pp-secret-actions">
+        <button
+          type="submit"
+          className="pp-btn-primary"
+          disabled={!canSubmit}
+        >
+          {submitting ? "正在加密写入…" : "安全保存至本机钥匙串"}
+        </button>
+        <Button
+          type="button"
+          variant="glass"
+          disabled={submitting}
+          data-destructive=""
+          onClick={() => { void handleCancel(); }}
+        >
+          暂不配置
+        </Button>
+      </div>
+    </form>
+  );
+}

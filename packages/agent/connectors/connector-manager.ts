@@ -617,6 +617,20 @@ export class ConnectorManager {
     };
   }
 
+  async refreshEndpointAfterBlindSecretSave(endpointId: string): Promise<void> {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (!endpoint) return;
+    this.memorySecrets.delete(endpoint.credentialKey);
+    const hasSecret = await this.hasStoredSecrets(endpoint);
+    if (endpoint.enabled && hasSecret) {
+      if (endpoint.platform === "github") {
+        this.setEndpointStatus(endpoint.id, "connected");
+      } else {
+        void this.restartEndpoint(endpoint.id);
+      }
+    }
+  }
+
   async toggleBinding(bindingId: string, enabled: boolean): Promise<PartnerConnectorRecord> {
     const record = this.store.setBindingEnabled(bindingId, enabled);
     if (enabled && record.endpoint.enabled && !this.running.has(record.endpoint.id)) {
@@ -2050,6 +2064,9 @@ export class ConnectorManager {
    */
   async notifyApprovalCreated(approval: ApprovalRequest): Promise<void> {
     if (this.closed || approval.status !== "pending") return;
+    // Security boundary: NEVER forward blind secret-input cards to remote IM channels
+    // (prevents users from accidentally replying with plaintext secrets in Feishu/WeChat).
+    if (approval.actionKind === "secret_input") return;
     if (this.remoteApprovalsById.has(approval.id) || this.pendingApprovalTimers.has(approval.id)) return;
     this.pruneStaleRemoteApprovals();
 

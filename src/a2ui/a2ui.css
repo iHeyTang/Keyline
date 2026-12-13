@@ -1355,3 +1355,125 @@
   overflow: hidden;
   background: var(--keyline-surface-canvas);
 }
+
+/* Native 0-Token Blind Secret Sheet inside A2UI ToolPanelHost */
+.a2ui-secret-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--keyline-surface-canvas) 68%, rgba(0, 0, 0, 0.28));
+  backdrop-filter: blur(6px);
+}
+
+.a2ui-secret-sheet {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px 14px;
+  border-radius: 12px;
+  background: var(--keyline-surface-dialog, var(--keyline-surface-canvas));
+  border: 1px solid var(--keyline-dialog-border, var(--keyline-surface-border));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+
+.a2ui-secret-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.a2ui-secret-title {
+  font-size: 14px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-secret-badge {
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  color: var(--keyline-accent);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+}
+
+.a2ui-secret-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.a2ui-secret-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-secret-key {
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  color: var(--keyline-text-tertiary);
+}
+
+.a2ui-secret-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.a2ui-secret-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 46px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--keyline-surface-border);
+  background: var(--a2ui-surface-input);
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-mono);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.a2ui-secret-input:focus {
+  border-color: var(--keyline-accent);
+}
+
+.a2ui-secret-reveal {
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.a2ui-secret-reveal:hover:not(:disabled) {
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-secret-error {
+  font-size: 11.5px;
+  color: var(--keyline-danger, #d93025);
+}
+
+.a2ui-secret-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}

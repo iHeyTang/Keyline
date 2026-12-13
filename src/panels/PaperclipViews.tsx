@@ -30,6 +30,7 @@ import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
+import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import {
   APPROVAL_ACTION_KIND_LABELS,
   extractApprovalDetailSummary,
@@ -340,97 +341,107 @@ export function DecisionCard({
         summaryText && <p className="pp-decision-summary">{summaryText}</p>
       )}
 
-      <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} />
-
-      {!compact && approval.attempted && approval.attempted.length > 0 && (
-        <details className="pp-decision-attempted">
-          <summary>负责人已尝试 {approval.attempted.length} 次内部自救</summary>
-          <ul>
-            {approval.attempted.map((item, idx) => (
-              <li key={idx}>{item}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-      {!compact && !meta.isConnectorExternalSend && (
+      {approval.actionKind === "secret_input" && meta.secretInput && !compact ? (
+        <SecretBlindInputForm
+          approval={approval}
+          secretMeta={meta.secretInput}
+          onCancel={() => onResolve(approval.id, "rejected", "cancel")}
+        />
+      ) : (
         <>
-          <input
-            type="text"
-            className="pp-decision-note-input"
-            value={note}
-            disabled={busy}
-            placeholder="可选：补充说明或拒绝理由（会反馈给伙伴）…"
-            onChange={(e) => setNote(e.target.value)}
-          />
-          {meta.canRememberPreference && (
-            <label className="pp-decision-remember-row">
+          <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} />
+
+          {!compact && approval.attempted && approval.attempted.length > 0 && (
+            <details className="pp-decision-attempted">
+              <summary>负责人已尝试 {approval.attempted.length} 次内部自救</summary>
+              <ul>
+                {approval.attempted.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {!compact && !meta.isConnectorExternalSend && (
+            <>
               <input
-                type="checkbox"
-                checked={rememberPreference}
+                type="text"
+                className="pp-decision-note-input"
+                value={note}
                 disabled={busy}
-                onChange={(e) => setRememberPreference(e.target.checked)}
+                placeholder="可选：补充说明或拒绝理由（会反馈给伙伴）…"
+                onChange={(e) => setNote(e.target.value)}
               />
-              <span>记住我的选择，以后同类情况默认按此处理</span>
-            </label>
+              {meta.canRememberPreference && (
+                <label className="pp-decision-remember-row">
+                  <input
+                    type="checkbox"
+                    checked={rememberPreference}
+                    disabled={busy}
+                    onChange={(e) => setRememberPreference(e.target.checked)}
+                  />
+                  <span>记住我的选择，以后同类情况默认按此处理</span>
+                </label>
+              )}
+            </>
+          )}
+
+          {choiceListOptions.length > 0 ? (
+            <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
+              {choiceListOptions.map((opt) => {
+                const isRec = opt.id === meta.recommendedOptionId;
+                const isReject = isRejectApprovalOption(opt);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="pp-decision-choice-item"
+                    data-recommended={isRec ? "true" : undefined}
+                    data-destructive={isReject ? "true" : undefined}
+                    disabled={busy}
+                    onClick={() => { void triggerOption(opt); }}
+                  >
+                    <span className="pp-decision-choice-head">
+                      <span className="pp-decision-choice-label">{busy ? "提交中…" : opt.label}</span>
+                      {isRec && <span className="pp-decision-rec-pill">推荐</span>}
+                    </span>
+                    {opt.description && (
+                      <span className="pp-decision-choice-desc">{opt.description}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="pp-decision-options">
+              {options.map((opt) => (
+                opt.tone === "primary" ? (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="pp-btn-primary"
+                    disabled={busy}
+                    title={opt.description}
+                    onClick={() => { void triggerOption(opt); }}
+                  >
+                    {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
+                  </button>
+                ) : (
+                  <Button
+                    key={opt.id}
+                    variant="glass"
+                    disabled={busy}
+                    data-destructive={opt.tone === "destructive" ? "" : undefined}
+                    title={opt.description}
+                    onClick={() => { void triggerOption(opt); }}
+                  >
+                    {opt.label}
+                  </Button>
+                )
+              ))}
+            </div>
           )}
         </>
-      )}
-
-      {choiceListOptions.length > 0 ? (
-        <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
-          {choiceListOptions.map((opt) => {
-            const isRec = opt.id === meta.recommendedOptionId;
-            const isReject = isRejectApprovalOption(opt);
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                className="pp-decision-choice-item"
-                data-recommended={isRec ? "true" : undefined}
-                data-destructive={isReject ? "true" : undefined}
-                disabled={busy}
-                onClick={() => { void triggerOption(opt); }}
-              >
-                <span className="pp-decision-choice-head">
-                  <span className="pp-decision-choice-label">{busy ? "提交中…" : opt.label}</span>
-                  {isRec && <span className="pp-decision-rec-pill">推荐</span>}
-                </span>
-                {opt.description && (
-                  <span className="pp-decision-choice-desc">{opt.description}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="pp-decision-options">
-          {options.map((opt) => (
-            opt.tone === "primary" ? (
-              <button
-                key={opt.id}
-                type="button"
-                className="pp-btn-primary"
-                disabled={busy}
-                title={opt.description}
-                onClick={() => { void triggerOption(opt); }}
-              >
-                {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
-              </button>
-            ) : (
-              <Button
-                key={opt.id}
-                variant="glass"
-                disabled={busy}
-                data-destructive={opt.tone === "destructive" ? "" : undefined}
-                title={opt.description}
-                onClick={() => { void triggerOption(opt); }}
-              >
-                {opt.label}
-              </Button>
-            )
-          ))}
-        </div>
       )}
     </StreamCard>
   );

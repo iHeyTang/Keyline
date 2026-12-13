@@ -15,6 +15,7 @@ import {
   type ApprovalDetailSummary,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation.ts";
+import { SecretBlindInputForm } from "./SecretBlindInputForm";
 
 export function ApprovalDetailBlock({
   approval,
@@ -45,7 +46,8 @@ export function ApprovalDetailBlock({
     || meta.toolInput
     || (approval.actionKind === "cross_channel_history" && (meta.requestedPlatform || meta.query))
     || (approval.actionKind === "extension_write" && meta.extensionId)
-    || approval.actionKind === "browser_takeover",
+    || approval.actionKind === "browser_takeover"
+    || (approval.actionKind === "secret_input" && Boolean(meta.secretInput)),
   );
   if (!hasDetail) return null;
 
@@ -157,6 +159,19 @@ export function ApprovalDetailBlock({
         </>
       )}
 
+      {approval.actionKind === "secret_input" && meta.secretInput && (
+        <>
+          <div className="pp-approval-detail-row">
+            <span className="pp-approval-detail-label">写入目标</span>
+            <span className="pp-mono pp-approval-path">{meta.secretInput.targetSummary}</span>
+          </div>
+          <div className="pp-approval-detail-row">
+            <span className="pp-approval-detail-label">配置字段</span>
+            <span>{meta.secretInput.fields.map((f) => f.label).join("、")}</span>
+          </div>
+        </>
+      )}
+
       {meta.toolName && !meta.command && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">调用工具</span>
@@ -187,6 +202,7 @@ export function ComposerApprovalDock({
   focusedApprovalId,
   onConsumeFocusedApproval,
   onResolve,
+  onSecretSubmitted,
   showAgentBadge = false,
   className,
 }: {
@@ -201,6 +217,7 @@ export function ComposerApprovalDock({
     note?: string,
     extra?: ApprovalResolveExtra,
   ) => Promise<void> | void;
+  onSecretSubmitted?: () => Promise<void> | void;
   showAgentBadge?: boolean;
   className?: string;
 }) {
@@ -360,7 +377,11 @@ export function ComposerApprovalDock({
       </div>
 
       {!collapsed && (
-        <div className="pp-approval-dock-panel" role="tabpanel">
+        <div
+          className="pp-approval-dock-panel"
+          role="tabpanel"
+          data-secret={current.actionKind === "secret_input" ? "true" : undefined}
+        >
           <div className="pp-approval-dock-scroll">
             <div className="pp-approval-dock-heading">
               <div className="pp-approval-dock-title">{current.title}</div>
@@ -420,7 +441,17 @@ export function ComposerApprovalDock({
               summaryText && <p className="pp-approval-dock-summary">{summaryText}</p>
             )}
 
-            <ApprovalDetailBlock approval={current} meta={meta} compact />
+            {current.actionKind === "secret_input" && meta.secretInput ? (
+              <SecretBlindInputForm
+                approval={current}
+                secretMeta={meta.secretInput}
+                compact
+                onSubmitted={onSecretSubmitted}
+                onCancel={() => onResolve(current.id, "rejected", "cancel")}
+              />
+            ) : (
+              <ApprovalDetailBlock approval={current} meta={meta} compact />
+            )}
 
             {current.attempted && current.attempted.length > 0 && (
               <details className="pp-decision-attempted">
@@ -462,89 +493,91 @@ export function ComposerApprovalDock({
             )}
           </div>
 
-          <div className="pp-approval-dock-footer">
-            {!meta.isConnectorExternalSend ? (
-              <div className="pp-approval-dock-note-col">
-                <input
-                  type="text"
-                  className="pp-decision-note-input pp-approval-dock-note"
-                  value={note}
-                  disabled={busy}
-                  placeholder={
-                    hasChoiceList
-                      ? "可选：补充说明或调整意见（点击上方选项时一并附带）…"
-                      : "可选：补充说明或拒绝理由…"
-                  }
-                  onChange={(e) => setNote(e.target.value)}
-                />
-                {meta.canRememberPreference && (
-                  <label className="pp-decision-remember-row">
-                    <input
-                      type="checkbox"
-                      checked={rememberPreference}
-                      disabled={busy}
-                      onChange={(e) => setRememberPreference(e.target.checked)}
-                    />
-                    <span>记住我的选择，以后同类情况默认按此处理</span>
-                  </label>
-                )}
-              </div>
-            ) : (
-              <span className="pp-approval-dock-spacer" />
-            )}
-
-            {!hasChoiceList && (
-              <div className="pp-approval-dock-actions">
-                {current.actionKind === "browser_takeover" && (
-                  <Button
-                    type="button"
-                    variant="glass"
+          {!(current.actionKind === "secret_input" && meta.secretInput) && (
+            <div className="pp-approval-dock-footer">
+              {!meta.isConnectorExternalSend ? (
+                <div className="pp-approval-dock-note-col">
+                  <input
+                    type="text"
+                    className="pp-decision-note-input pp-approval-dock-note"
+                    value={note}
                     disabled={busy}
-                    title="切到 Keyline 内置浏览器对应页签完成操作"
-                    onClick={() => {
-                      const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
-                      window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
-                        detail: {
-                          tabId,
-                          rootTaskId: current.rootTaskId,
-                          taskId: current.taskId,
-                          channelId: current.channelId,
-                          agentId: current.agentId,
-                        },
-                      }));
-                    }}
-                  >
-                    前往内置浏览器
-                  </Button>
-                )}
-                {orderedOptions.map((opt) => (
-                  opt.tone === "primary" ? (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className="pp-btn-primary"
-                      disabled={busy}
-                      title={opt.description}
-                      onClick={() => { void handleChoose(opt); }}
-                    >
-                      {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
-                    </button>
-                  ) : (
+                    placeholder={
+                      hasChoiceList
+                        ? "可选：补充说明或调整意见（点击上方选项时一并附带）…"
+                        : "可选：补充说明或拒绝理由…"
+                    }
+                    onChange={(e) => setNote(e.target.value)}
+                  />
+                  {meta.canRememberPreference && (
+                    <label className="pp-decision-remember-row">
+                      <input
+                        type="checkbox"
+                        checked={rememberPreference}
+                        disabled={busy}
+                        onChange={(e) => setRememberPreference(e.target.checked)}
+                      />
+                      <span>记住我的选择，以后同类情况默认按此处理</span>
+                    </label>
+                  )}
+                </div>
+              ) : (
+                <span className="pp-approval-dock-spacer" />
+              )}
+
+              {!hasChoiceList && (
+                <div className="pp-approval-dock-actions">
+                  {current.actionKind === "browser_takeover" && (
                     <Button
-                      key={opt.id}
+                      type="button"
                       variant="glass"
                       disabled={busy}
-                      data-destructive={opt.tone === "destructive" ? "" : undefined}
-                      title={opt.description}
-                      onClick={() => { void handleChoose(opt); }}
+                      title="切到 Keyline 内置浏览器对应页签完成操作"
+                      onClick={() => {
+                        const tabId = typeof current.detail?.tabId === "string" ? current.detail.tabId : undefined;
+                        window.dispatchEvent(new CustomEvent("keyline:open-browser-tab", {
+                          detail: {
+                            tabId,
+                            rootTaskId: current.rootTaskId,
+                            taskId: current.taskId,
+                            channelId: current.channelId,
+                            agentId: current.agentId,
+                          },
+                        }));
+                      }}
                     >
-                      {opt.label}
+                      前往内置浏览器
                     </Button>
-                  )
-                ))}
-              </div>
-            )}
-          </div>
+                  )}
+                  {orderedOptions.map((opt) => (
+                    opt.tone === "primary" ? (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="pp-btn-primary"
+                        disabled={busy}
+                        title={opt.description}
+                        onClick={() => { void handleChoose(opt); }}
+                      >
+                        {busy ? "提交中…" : (opt.id === meta.recommendedOptionId ? `推荐 · ${opt.label}` : opt.label)}
+                      </button>
+                    ) : (
+                      <Button
+                        key={opt.id}
+                        variant="glass"
+                        disabled={busy}
+                        data-destructive={opt.tone === "destructive" ? "" : undefined}
+                        title={opt.description}
+                        onClick={() => { void handleChoose(opt); }}
+                      >
+                        {opt.label}
+                      </Button>
+                    )
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>

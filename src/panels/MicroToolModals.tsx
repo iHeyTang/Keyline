@@ -14,6 +14,7 @@ import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaFor
 
 export const MICRO_TOOL_PERMISSION_LABELS: Record<string, string> = {
   storage: "托管本地持久化数据",
+  secrets: "安全密钥库（隔离读取本工具密钥）",
   "fs:read": "只读本地文件",
   "fs:write": "写入本地文件",
   "net:read": "只读网络请求（GET/HEAD）",

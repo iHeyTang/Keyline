@@ -2423,6 +2423,23 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  useEffect(() => {
+    const onSecretSubmitted = (event: Event) => {
+      const detail = (event as CustomEvent<{ rootTaskId?: string }>).detail;
+      void loadBundle();
+      if (detail?.rootTaskId) {
+        void loadMatterXray(detail.rootTaskId);
+      } else if (selectedTaskId) {
+        void loadMatterXray(selectedTaskId);
+      }
+      if (sidebarTaskId && sidebarTaskId !== selectedTaskId && sidebarTaskId !== detail?.rootTaskId) {
+        void loadMatterXray(sidebarTaskId);
+      }
+    };
+    window.addEventListener("keyline:secret-approval-submitted", onSecretSubmitted);
+    return () => window.removeEventListener("keyline:secret-approval-submitted", onSecretSubmitted);
+  }, [loadBundle, loadMatterXray, selectedTaskId, sidebarTaskId]);
+
   const handleSetMatterSafetyMode = useCallback(async (
     matterId: string,
     mode: ExecutionSafetyMode | null,
@@ -6322,6 +6339,11 @@ export function AgentWorkspaceWindow({
                     focusedApprovalId={focusedApprovalId}
                     onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
                     onResolve={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
+                    onSecretSubmitted={async () => {
+                      await loadBundle();
+                      if (selectedTaskId) await loadMatterXray(selectedTaskId);
+                      if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
+                    }}
                   />
                 </div>
               )}

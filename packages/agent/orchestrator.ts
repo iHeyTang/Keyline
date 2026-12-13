@@ -4,7 +4,7 @@ import {
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterHandoffBrief, type MatterInstructionDeliveryMode, type MatterPhase,
-  type MatterSummary, type ReviewVerdict, type Send, type TaskReview,
+  type MatterSummary, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import type { AgentStore } from "./store.ts";
@@ -52,7 +52,9 @@ export class TeamOrchestrator {
         disposition: "needs_action",
         lastDeliveredAt: Date.now(),
         waitingMeta: null,
-        bossSummary: `待你拍板：${boundText(approval.title, 120)}`,
+        bossSummary: approval.actionKind === "secret_input"
+          ? `待安全配置：${boundText(approval.title, 120)}`
+          : `待你拍板：${boundText(approval.title, 120)}`,
       });
     }
     this.callbacks.onStateChange(input.channelId);
@@ -97,6 +99,7 @@ export class TeamOrchestrator {
     source: "desktop" | "mobile" = "desktop",
     extra?: {
       rememberedPreference?: { scope: string; key: string; value: string };
+      secretFulfilled?: SecretFulfilledMeta;
     },
   ): ApprovalRequest {
     const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
@@ -107,26 +110,32 @@ export class TeamOrchestrator {
         ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
         ...(resolved.decisionNote ? { note: resolved.decisionNote } : {}),
         ...(extra?.rememberedPreference ? { rememberedPreference: extra.rememberedPreference } : {}),
+        ...(extra?.secretFulfilled ? { secretFulfilled: extra.secretFulfilled } : {}),
       });
     }
 
     if (resolved.rootTaskId) {
       if (waiter && resolved.actionKind !== "owner_escalation") {
-        // Live runtime / tool permission decision: resume the paused turn without mutating
-        // or cancelling the parent Matter as if it were an owner escalation decision.
+        // Live runtime / tool permission / blind secret decision: resume the paused turn without
+        // mutating or cancelling the parent Matter as if it were an owner escalation decision.
         const remaining = this.store.workspace.listApprovals({
           rootTaskId: resolved.rootTaskId,
           status: "pending",
           limit: 1,
         });
         if (remaining.length === 0) {
+          const isSecret = resolved.actionKind === "secret_input";
           this.store.updateMatterMeta(resolved.rootTaskId, {
             matterPhase: "running",
             disposition: "in_progress",
             waitingMeta: null,
             bossSummary: status === "approved"
-              ? `已批准「${boundText(resolved.title, 90)}」，继续执行中`
-              : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`,
+              ? (isSecret
+                ? `已安全保存「${boundText(resolved.title, 90)}」，继续执行中`
+                : `已批准「${boundText(resolved.title, 90)}」，继续执行中`)
+              : (isSecret
+                ? `已取消「${boundText(resolved.title, 90)}」配置，伙伴正在调整`
+                : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`),
           });
         }
       } else {
@@ -631,7 +640,7 @@ export class TeamOrchestrator {
       `可用处理手段：`,
       `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的伙伴重做）；`,
       `2. 调用 team_plan_subtasks 调整拆解方案，或对已无需执行/已被取代的子步骤调用 team_skip_subtask 跳过关闭；`,
-      `3. 仅当确实需要老板提供业务决策、外部凭据或权限时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报。`,
+      `3. 仅当确实需要老板提供业务决策或授权时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报；若是需要老板录入 API Key、令牌、密码等机密凭据，必须调用 boss_request_secret 弹出本机机密盲填卡直存钥匙串（绝不让老板贴进聊天框或手动开钥匙串访问）。`,
     ].join("\n");
 
     this.store.createBackgroundTask({

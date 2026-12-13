@@ -19944,3 +19944,144 @@ button.pp-list-row[aria-selected="true"],
   background: var(--pp-surface-control);
   color: var(--keyline-text-secondary);
 }
+
+/* ============================================================================
+ * Blind Secret Input Card (ApprovalDock & Inbox)
+ * ============================================================================ */
+.pp-approval-dock-panel[data-secret="true"] .pp-approval-dock-scroll {
+  max-height: 360px;
+}
+
+.pp-secret-blind-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pp-secret-privacy-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--keyline-accent) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 22%, transparent);
+  color: var(--keyline-text-primary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.pp-secret-lock-icon {
+  flex-shrink: 0;
+  color: var(--keyline-accent);
+}
+
+.pp-secret-target-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--pp-surface-muted, color-mix(in srgb, var(--keyline-text-primary) 4%, transparent));
+  font-size: 11.5px;
+}
+
+.pp-secret-target-label {
+  flex-shrink: 0;
+  color: var(--pp-ink-faint);
+  font-weight: var(--keyline-font-weight-medium, 500);
+}
+
+.pp-secret-target-value {
+  color: var(--keyline-text-secondary);
+  word-break: break-all;
+}
+
+.pp-secret-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-secret-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-secret-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-secret-field-label {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-text-primary);
+}
+
+.pp-secret-required {
+  margin-left: 3px;
+  color: var(--keyline-danger, #d93025);
+}
+
+.pp-secret-field-key {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-secret-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pp-secret-input {
+  width: 100%;
+  padding-right: 48px !important;
+  font-family: var(--keyline-font-mono);
+}
+
+.pp-secret-reveal-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.pp-secret-reveal-btn:hover:not(:disabled) {
+  color: var(--keyline-text-primary);
+  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+}
+
+.pp-secret-field-hint {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  line-height: 1.4;
+}
+
+.pp-secret-error {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--keyline-danger, #d93025) 10%, transparent);
+  color: var(--keyline-danger, #d93025);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.pp-secret-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}

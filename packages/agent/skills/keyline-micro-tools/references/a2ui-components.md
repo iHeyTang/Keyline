@@ -27,7 +27,7 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 
 ## 3. 交互输入组件
 
-- `TextField`: `{ id, type: "TextField", value, label?, placeholder?, inputType?: "text"|"search"|"number", mono?, autoFocus?, clearable?, grow?, changeAction?, submitAction?, debounceMs? }`
+- `TextField`: `{ id, type: "TextField", value, label?, placeholder?, inputType?: "text"|"search"|"number"|"password", mono?, autoFocus?, clearable?, grow?, changeAction?, submitAction?, debounceMs? }`（注意：真实令牌/密码请用 `prompt_secret` effect 配合 `ctx.secrets`，不要存在 `dataModel` 或 `ctx.storage`）
 - `TextArea`: `{ id, type: "TextArea", value, label?, meta?, placeholder?, rows?, mono?, grow?, readOnly?, changeAction?, debounceMs? }`
 - `Select`: `{ id, type: "Select", value, label?, options: [{ value, label, count? }], changeAction? }`
 - `Switch`: `{ id, type: "Switch", checked, label?, changeAction? }`
@@ -37,10 +37,12 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 ## 4. Action 与 Effects
 
 - **Action 写法**：`{ "name": "action_name", "context": { "key": "literal", "bound": { "path": "/field" } } }`
-- **全部 6 种 Effects**：
+- **全部 8 种 Effects**：
   - `{ type: "toast", text, tone?: "ok"|"info"|"warn"|"error" }`
   - `{ type: "copy_text", text }`
   - `{ type: "copy_image", base64 }`
   - `{ type: "save_file", filename, text?, base64? }`
   - `{ type: "open_tool", toolId, initialInput?, pinned? }`
   - `{ type: "open_url", url }`
+  - `{ type: "send_to_partner", text?, imageBase64?, imageName? }`
+  - `{ type: "prompt_secret", key, label, title?, description?, placeholder?, afterAction?: "refresh" }`（需声明 `secrets` 权限：弹出 Keyline 原生密码框，Rust 直写系统钥匙串后自动触发 `afterAction` 刷新面板）

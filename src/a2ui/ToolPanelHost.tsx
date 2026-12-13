@@ -25,6 +25,15 @@ export interface ToolPanelHostProps {
   onUsageChanged?: () => void;
 }
 
+interface PendingToolSecretPrompt {
+  key: string;
+  label: string;
+  title?: string;
+  description?: string;
+  placeholder?: string;
+  afterAction: string;
+}
+
 export function ToolPanelHost({
   toolId,
   initialInput,
@@ -39,6 +48,11 @@ export function ToolPanelHost({
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
   const [toast, setToast] = useState<{ tone: "ok" | "info" | "warn" | "error"; text: string } | null>(null);
+  const [secretPrompt, setSecretPrompt] = useState<PendingToolSecretPrompt | null>(null);
+  const [secretValue, setSecretValue] = useState("");
+  const [secretRevealed, setSecretRevealed] = useState(false);
+  const [secretSaving, setSecretSaving] = useState(false);
+  const [secretError, setSecretError] = useState("");
 
   const sessionIdRef = useRef<string | null>(null);
   const surfaceRef = useRef<A2UISurfaceState | null>(null);
@@ -98,6 +112,18 @@ export function ToolPanelHost({
             },
           });
           showToast("已带入伙伴对话草稿", "ok");
+        } else if (eff.type === "prompt_secret") {
+          setSecretValue("");
+          setSecretRevealed(false);
+          setSecretError("");
+          setSecretPrompt({
+            key: eff.key,
+            label: eff.label,
+            ...(eff.title ? { title: eff.title } : {}),
+            ...(eff.description ? { description: eff.description } : {}),
+            ...(eff.placeholder ? { placeholder: eff.placeholder } : {}),
+            afterAction: eff.afterAction?.trim() || "refresh",
+          });
         } else if (eff.type === "open_tool") {
           if (onOpenToolRef.current) {
             onOpenToolRef.current(eff.toolId, eff.initialInput, eff.pinned);
@@ -217,6 +243,68 @@ export function ToolPanelHost({
     }
   }, [applyResponse, controller, showToast]);
 
+  // Auto-refresh open custom A2UI tool panel when its secret is updated via chat blind-input.
+  useEffect(() => {
+    if (controller) return;
+    const onSecretUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ toolId?: string; toolSlug?: string; service?: string }>).detail;
+      const matchesTool = Boolean(
+        detail?.toolId === toolId
+        || (detail?.toolSlug && (toolId === `tool:${detail.toolSlug}` || toolId === detail.toolSlug))
+        || detail?.service,
+      );
+      if (!matchesTool || !surfaceRef.current || !sessionIdRef.current) return;
+      void handleUserAction({
+        surfaceId: surfaceRef.current.surfaceId,
+        actionName: "refresh",
+        sourceComponentId: "__host_secret__",
+        context: { secretUpdated: true },
+        dataModel: surfaceRef.current.dataModel,
+      });
+    };
+    window.addEventListener("keyline:tool-secret-updated", onSecretUpdated);
+    return () => window.removeEventListener("keyline:tool-secret-updated", onSecretUpdated);
+  }, [controller, handleUserAction, toolId]);
+
+  const handleSaveToolSecret = useCallback(async () => {
+    if (!secretPrompt || secretSaving) return;
+    const trimmed = secretValue.trim();
+    if (!trimmed) {
+      setSecretError(`请填写「${secretPrompt.label}」。`);
+      return;
+    }
+    setSecretSaving(true);
+    setSecretError("");
+    try {
+      await invoke("agent_tool_secret_set", {
+        toolId,
+        projectId: projectId ?? null,
+        key: secretPrompt.key,
+        value: trimmed,
+      });
+      const doneKey = secretPrompt.key;
+      const nextAction = secretPrompt.afterAction;
+      // Clear plaintext from React state immediately after Rust writes to OS Keychain.
+      setSecretValue("");
+      setSecretRevealed(false);
+      setSecretPrompt(null);
+      showToast("已安全保存至本机钥匙串", "ok");
+      if (surfaceRef.current) {
+        await handleUserAction({
+          surfaceId: surfaceRef.current.surfaceId,
+          actionName: nextAction,
+          sourceComponentId: "__host_secret__",
+          context: { secretKey: doneKey, configured: true },
+          dataModel: surfaceRef.current.dataModel,
+        });
+      }
+    } catch (err) {
+      setSecretError(typeof err === "string" ? err : err instanceof Error ? err.message : "写入系统钥匙串失败。");
+    } finally {
+      setSecretSaving(false);
+    }
+  }, [handleUserAction, projectId, secretPrompt, secretSaving, secretValue, showToast, toolId]);
+
   // Live refresh hook for host-backed tools like Clipboard History
   useEffect(() => {
     if (!controller?.refreshEvent || !isTauri()) return;
@@ -292,6 +380,95 @@ export function ToolPanelHost({
           onDataChange={handleDataChange}
           onUserAction={(action) => { void handleUserAction(action); }}
         />
+      )}
+      {secretPrompt && (
+        <div
+          className="a2ui-secret-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={secretPrompt.title || "配置工具密钥"}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !secretSaving) {
+              setSecretValue("");
+              setSecretRevealed(false);
+              setSecretPrompt(null);
+            }
+          }}
+        >
+          <form
+            className="a2ui-secret-sheet"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveToolSecret();
+            }}
+          >
+            <div className="a2ui-secret-header">
+              <div className="a2ui-secret-title">{secretPrompt.title || "配置工具密钥"}</div>
+              <div className="a2ui-secret-badge">本机钥匙串直存 · 仅此工具隔离读取</div>
+            </div>
+            {secretPrompt.description && (
+              <p className="a2ui-secret-desc">{secretPrompt.description}</p>
+            )}
+            <label className="a2ui-secret-label" htmlFor={`a2ui-secret-${secretPrompt.key}`}>
+              <span>{secretPrompt.label}</span>
+              <span className="a2ui-secret-key">{secretPrompt.key}</span>
+            </label>
+            <div className="a2ui-secret-input-wrap">
+              <input
+                id={`a2ui-secret-${secretPrompt.key}`}
+                type={secretRevealed ? "text" : "password"}
+                className="a2ui-secret-input"
+                value={secretValue}
+                disabled={secretSaving}
+                autoFocus
+                autoComplete="new-password"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                placeholder={secretPrompt.placeholder || `粘贴或输入 ${secretPrompt.label}…`}
+                onChange={(e) => {
+                  setSecretValue(e.target.value);
+                  if (secretError) setSecretError("");
+                }}
+              />
+              <button
+                type="button"
+                className="a2ui-secret-reveal"
+                disabled={secretSaving}
+                onClick={() => setSecretRevealed((v) => !v)}
+              >
+                {secretRevealed ? "隐藏" : "显示"}
+              </button>
+            </div>
+            {secretError && (
+              <div className="a2ui-secret-error" role="alert">{secretError}</div>
+            )}
+            <div className="a2ui-secret-actions">
+              <Button
+                type="button"
+                variant="glass"
+                size="small"
+                disabled={secretSaving}
+                onClick={() => {
+                  setSecretValue("");
+                  setSecretRevealed(false);
+                  setSecretPrompt(null);
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="filled"
+                size="small"
+                disabled={secretSaving || !secretValue.trim()}
+              >
+                {secretSaving ? "写入中…" : "安全保存"}
+              </Button>
+            </div>
+          </form>
+        </div>
       )}
       {toast && (
         <div className="a2ui-toast" data-tone={toast.tone} role="status">

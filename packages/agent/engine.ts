@@ -14,7 +14,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
@@ -78,6 +78,7 @@ import {
   removeToolPackageDir,
   runMicroToolSandbox,
   testMicroToolDraft,
+  type MicroToolSecretStore,
 } from "./micro-tool-runner.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
@@ -502,6 +503,7 @@ export class AgentEngine {
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
   private readonly githubWatchers: GitHubWatcherService;
+  private readonly toolSecretStore: MicroToolSecretStore;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly browser: ControlledBrowserManager;
   private readonly mcp: LocalMcpBridge;
@@ -525,7 +527,56 @@ export class AgentEngine {
     this.host = host;
     this.publish = publish;
     this.emitCustomEvent = emitCustomEvent;
-    this.a2uiSessions = new MicroToolA2UISessionManager(process.execPath, join(store.dataDir, "micro-tools-data"));
+    this.toolSecretStore = {
+      get: async (slug, projectScope, key) => {
+        const res = await host("tool.secret_get", {
+          slug,
+          ...(projectScope ? { projectScope } : {}),
+          key,
+        }) as { value?: string | null } | string | null;
+        if (typeof res === "string") return res;
+        return typeof res?.value === "string" ? res.value : null;
+      },
+      has: async (slug, projectScope, key) => {
+        const res = await host("tool.secret_has", {
+          slug,
+          ...(projectScope ? { projectScope } : {}),
+          key,
+        }) as { exists?: boolean } | boolean | null;
+        if (typeof res === "boolean") return res;
+        return res?.exists === true;
+      },
+      keys: async (slug, projectScope) => {
+        const res = await host("tool.secret_keys", {
+          slug,
+          ...(projectScope ? { projectScope } : {}),
+        }) as { keys?: string[] } | string[] | null;
+        if (Array.isArray(res)) return res.filter((k): k is string => typeof k === "string");
+        return Array.isArray(res?.keys) ? res.keys.filter((k): k is string => typeof k === "string") : [];
+      },
+      delete: async (slug, projectScope, key) => {
+        const res = await host("tool.secret_delete", {
+          slug,
+          ...(projectScope ? { projectScope } : {}),
+          key,
+        }) as { deleted?: boolean } | boolean | null;
+        if (typeof res === "boolean") return res;
+        return res?.deleted === true;
+      },
+      purge: async (slug, projectScope) => {
+        const res = await host("tool.secret_purge", {
+          slug,
+          ...(projectScope ? { projectScope } : {}),
+        }) as { removed?: number } | number | null;
+        if (typeof res === "number") return res;
+        return typeof res?.removed === "number" ? res.removed : 0;
+      },
+    };
+    this.a2uiSessions = new MicroToolA2UISessionManager(
+      process.execPath,
+      join(store.dataDir, "micro-tools-data"),
+      this.toolSecretStore,
+    );
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,
       onProviderUpsert: (input) => store.workspace.upsertProvider(input),
@@ -788,6 +839,25 @@ export class AgentEngine {
           signal ?? active?.externalAbort?.signal,
         );
       },
+      requestSecretInput: (input, signal) => {
+        const active = this.activeByRunId(input.runId);
+        return this.orchestrator.requestApprovalDecision(
+          {
+            channelId: input.channelId,
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+            runId: input.runId,
+            agentId: input.agentId,
+            actionKind: "secret_input",
+            title: input.title,
+            summary: input.summary,
+            options: input.options,
+            detail: input.detail,
+          },
+          signal ?? active?.externalAbort?.signal,
+        );
+      },
+      toolSecretStore: this.toolSecretStore,
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onSubtaskSkipped: (taskId, channelId, reason) => {
@@ -2522,6 +2592,7 @@ export class AgentEngine {
           removeToolPackageDir(join(this.store.dataDir, "micro-tools"), existing.slug);
           if (purgeData) {
             clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), existing.id, existing.slug);
+            void this.toolSecretStore.purge?.(existing.slug, undefined).catch(() => {});
           }
         }
         this.publish(this.snapshot());
@@ -2769,6 +2840,21 @@ export class AgentEngine {
         const toolId = validation(args.toolId, "工具标识", 120).trim();
         const errText = typeof args.error === "string" && args.error.trim() ? args.error.trim() : null;
         return this.store.workspace.recordToolRun(toolId, "human", errText) ?? null;
+      }
+      case "tool_secret_target_resolve": {
+        const toolId = validation(args.toolId, "工具标识", 120).trim();
+        const tool = this.store.workspace.getTool(toolId);
+        if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
+        const overrideProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const effectiveProjectId = this.effectiveProjectIdForTool(tool, overrideProjectId);
+        const projectScope = tool.scopeMode === "project_bound" ? effectiveProjectId : undefined;
+        return {
+          toolId: tool.id,
+          slug: tool.slug,
+          title: tool.title,
+          ...(projectScope ? { projectScope } : {}),
+          hasSecretsPermission: tool.permissions.includes("secrets"),
+        };
       }
       case "agent_set_secretary": {
         const saved = this.store.workspace.setSecretaryAgent(validation(args.agentId, "总秘书伙伴标识", 64));
@@ -3238,7 +3324,30 @@ export class AgentEngine {
         void this.connectors.notifyApprovalCreated(approval);
         return approval;
       }
+      case "approval_get": {
+        return this.store.workspace.getApproval(validation(args.approvalId, "审批标识", 64));
+      }
       case "approval_resolve": {
+        const rawFulfilled = args.secretFulfilled && typeof args.secretFulfilled === "object" && !Array.isArray(args.secretFulfilled)
+          ? (args.secretFulfilled as Record<string, unknown>)
+          : undefined;
+        const secretFulfilled: SecretFulfilledMeta | undefined = rawFulfilled && typeof rawFulfilled.targetKind === "string"
+          ? {
+              targetKind: rawFulfilled.targetKind as SecretFulfilledMeta["targetKind"],
+              savedFieldIds: Array.isArray(rawFulfilled.savedFieldIds)
+                ? rawFulfilled.savedFieldIds.filter((s): s is string => typeof s === "string")
+                : [],
+              ...(Array.isArray(rawFulfilled.mcpEnvKeys)
+                ? { mcpEnvKeys: rawFulfilled.mcpEnvKeys.filter((s): s is string => typeof s === "string") }
+                : {}),
+              ...(Array.isArray(rawFulfilled.mcpHeaderKeys)
+                ? { mcpHeaderKeys: rawFulfilled.mcpHeaderKeys.filter((s): s is string => typeof s === "string") }
+                : {}),
+              ...(Array.isArray(rawFulfilled.connectorUpdatedKeys)
+                ? { connectorUpdatedKeys: rawFulfilled.connectorUpdatedKeys.filter((s): s is string => typeof s === "string") }
+                : {}),
+            }
+          : undefined;
         return this.resolveApprovalWithSideEffects({
           approvalId: validation(args.approvalId, "审批标识", 64),
           status: args.status as Exclude<ApprovalStatus, "pending">,
@@ -3251,6 +3360,7 @@ export class AgentEngine {
           preferenceText: typeof args.preferenceText === "string" && args.preferenceText.trim()
             ? args.preferenceText.trim()
             : undefined,
+          ...(secretFulfilled ? { secretFulfilled } : {}),
           source: "desktop",
         });
       }
@@ -4695,12 +4805,29 @@ export class AgentEngine {
     overrideText?: string;
     rememberPreference?: boolean;
     preferenceText?: string;
+    secretFulfilled?: SecretFulfilledMeta;
     source?: "desktop" | "mobile";
   }) {
     const source = params.source ?? "desktop";
+    const pendingBefore = (() => {
+      try {
+        return this.store.workspace.getApproval(params.approvalId);
+      } catch {
+        return undefined;
+      }
+    })();
+    if (pendingBefore?.actionKind === "secret_input") {
+      if (source === "mobile") {
+        throw new Error("机密信息仅允许在 Keyline 桌面端安全录入，禁止通过外部聊天审批。");
+      }
+      if (params.status === "approved" && !params.secretFulfilled) {
+        throw new Error("请通过桌面端安全输入表单保存机密内容后再完成确认。");
+      }
+    }
+    const isSecretInput = pendingBefore?.actionKind === "secret_input";
     let rememberedPreference: { scope: string; key: string; value: string } | undefined;
-    if (params.rememberPreference && params.status !== "expired") {
-      const pending = this.store.workspace.getApproval(params.approvalId);
+    if (!isSecretInput && params.rememberPreference && params.status !== "expired") {
+      const pending = pendingBefore;
       if (pending && pending.status === "pending") {
         const chosenOpt = params.chosenOptionId
           ? pending.options?.find((o) => o.id === params.chosenOptionId)
@@ -4723,14 +4850,57 @@ export class AgentEngine {
         }
       }
     }
+    const safeNote = isSecretInput ? undefined : params.note;
     const resolved = this.orchestrator.resolveApproval(
       params.approvalId,
       params.status,
-      params.note,
+      safeNote,
       params.chosenOptionId,
       source,
-      rememberedPreference ? { rememberedPreference } : undefined,
+      (rememberedPreference || params.secretFulfilled)
+        ? {
+            ...(rememberedPreference ? { rememberedPreference } : {}),
+            ...(params.secretFulfilled ? { secretFulfilled: params.secretFulfilled } : {}),
+          }
+        : undefined,
     );
+    if (isSecretInput && resolved.status === "approved" && params.secretFulfilled) {
+      const target = resolved.detail && typeof resolved.detail.target === "object" && resolved.detail.target !== null
+        ? (resolved.detail.target as Record<string, unknown>)
+        : undefined;
+      if (params.secretFulfilled.targetKind === "mcp_secret" && typeof target?.serverId === "string") {
+        const existingSrv = this.store.workspace.listMcpServers(false).find((s) => s.id === target.serverId);
+        if (existingSrv) {
+          const nextEnv: Record<string, string> = { ...(existingSrv.env ?? {}) };
+          const nextHeaders: Record<string, string> = { ...(existingSrv.headers ?? {}) };
+          for (const k of params.secretFulfilled.mcpEnvKeys ?? []) {
+            nextEnv[k] = "__keychain__";
+          }
+          for (const k of params.secretFulfilled.mcpHeaderKeys ?? []) {
+            nextHeaders[k] = "__keychain__";
+          }
+          this.store.workspace.upsertMcpServer({
+            id: existingSrv.id,
+            name: existingSrv.name,
+            transport: existingSrv.transport,
+            command: existingSrv.command,
+            args: existingSrv.args,
+            url: existingSrv.url,
+            env: nextEnv,
+            headers: nextHeaders,
+            enabled: existingSrv.enabled,
+          });
+          this.publish(this.snapshot(undefined, resolved.channelId));
+        }
+      } else if (params.secretFulfilled.targetKind === "connector_secret" && typeof target?.endpointId === "string") {
+        const endpointId = target.endpointId;
+        return this.connectors.refreshEndpointAfterBlindSecretSave(endpointId).then(() => {
+          this.publish(this.snapshot(undefined, resolved.channelId));
+          return resolved;
+        });
+      }
+      return resolved;
+    }
     const isConnectorExternalSend = resolved.actionKind === "external_send"
       && typeof resolved.detail?.endpointId === "string"
       && Boolean(resolved.detail.endpointId.trim())
@@ -5831,6 +6001,7 @@ export class AgentEngine {
         const ran = await runMicroToolSandbox(tool, params.input, {
           actor: params.actor,
           rootDataDir: join(this.store.dataDir, "micro-tools-data"),
+          secretStore: this.toolSecretStore,
           ...(projectContext ? { projectContext } : {}),
         });
         const artifacts = ran.artifacts.map((art) => {

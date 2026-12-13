@@ -11,6 +11,8 @@ import type {
   InboxItem,
   InboxItemKind,
   MatterSummary,
+  SecretInputFieldSpec,
+  SecretInputTargetKind,
 } from "../../packages/agent/protocol.ts";
 
 export interface ApprovalResolveExtra {
@@ -44,6 +46,7 @@ export const APPROVAL_ACTION_KIND_LABELS: Record<ApprovalActionKind, string> = {
   external_send: "外部发送确认",
   cross_channel_history: "跨频道历史读取",
   browser_takeover: "网页接管",
+  secret_input: "机密盲填",
 };
 
 export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = {
@@ -59,7 +62,23 @@ export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = 
   external_send: "外发",
   cross_channel_history: "历史",
   browser_takeover: "接管",
+  secret_input: "机密",
 };
+
+export interface ApprovalSecretInputMeta {
+  targetKind: SecretInputTargetKind;
+  targetSummary: string;
+  fields: SecretInputFieldSpec[];
+  toolId?: string;
+  toolSlug?: string;
+  toolTitle?: string;
+  service?: string;
+  account?: string;
+  serverId?: string;
+  serverName?: string;
+  endpointId?: string;
+  endpointLabel?: string;
+}
 
 export interface ApprovalDetailSummary {
   engineLabel?: string;
@@ -88,6 +107,7 @@ export interface ApprovalDetailSummary {
   preferenceKey?: string;
   canRememberPreference: boolean;
   shouldRenderChoiceList: boolean;
+  secretInput?: ApprovalSecretInputMeta;
 }
 
 export function extractApprovalDetailSummary(approval: ApprovalRequest): ApprovalDetailSummary {
@@ -154,9 +174,66 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
   const recommendedOptionId = (explicitRecommended ?? inferredRecommended)?.id;
   const preferenceKey = str("preferenceKey");
   const hasOptionPreferenceRule = opts.some((o) => Boolean(o.preferenceRule?.trim()));
-  const canRememberPreference = approval.actionKind === "owner_escalation"
+  let secretInput: ApprovalSecretInputMeta | undefined;
+  if (approval.actionKind === "secret_input") {
+    const rawTarget = d.target && typeof d.target === "object" && !Array.isArray(d.target)
+      ? (d.target as Record<string, unknown>)
+      : undefined;
+    const rawFields = Array.isArray(d.fields) ? d.fields : [];
+    const parsedFields: SecretInputFieldSpec[] = [];
+    for (const item of rawFields) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const f = item as Record<string, unknown>;
+      const id = typeof f.id === "string" ? f.id.trim() : "";
+      const label = typeof f.label === "string" ? f.label.trim() : "";
+      if (!id || !label) continue;
+      parsedFields.push({
+        id,
+        label,
+        ...(typeof f.placeholder === "string" && f.placeholder.trim() ? { placeholder: f.placeholder.trim() } : {}),
+        ...(typeof f.hint === "string" && f.hint.trim() ? { hint: f.hint.trim() } : {}),
+        required: f.required === false ? false : true,
+        ...(typeof f.targetKey === "string" && f.targetKey.trim() ? { targetKey: f.targetKey.trim() } : {}),
+        ...(f.mcpFieldKind === "header" || f.mcpFieldKind === "env" ? { mcpFieldKind: f.mcpFieldKind } : {}),
+      });
+    }
+    const targetKind = rawTarget?.kind;
+    if (
+      (targetKind === "tool_secret"
+        || targetKind === "keychain_generic"
+        || targetKind === "mcp_secret"
+        || targetKind === "connector_secret")
+      && parsedFields.length > 0
+    ) {
+      const targetSummary = str("targetSummary")
+        ?? (targetKind === "keychain_generic"
+          ? `系统钥匙串 · ${String(rawTarget?.service ?? "")} / ${String(rawTarget?.account ?? "")}`
+          : targetKind === "tool_secret"
+            ? `Keyline 工具密钥库 · ${String(rawTarget?.toolTitle ?? rawTarget?.toolSlug ?? "")}`
+            : targetKind === "mcp_secret"
+              ? `Keyline MCP 密钥库 · ${String(rawTarget?.serverName ?? rawTarget?.serverId ?? "")}`
+              : `Keyline 连接器密钥库 · ${String(rawTarget?.endpointLabel ?? rawTarget?.endpointId ?? "")}`);
+      secretInput = {
+        targetKind,
+        targetSummary,
+        fields: parsedFields,
+        ...(typeof rawTarget?.toolId === "string" ? { toolId: rawTarget.toolId } : {}),
+        ...(typeof rawTarget?.toolSlug === "string" ? { toolSlug: rawTarget.toolSlug } : {}),
+        ...(typeof rawTarget?.toolTitle === "string" ? { toolTitle: rawTarget.toolTitle } : {}),
+        ...(typeof rawTarget?.service === "string" ? { service: rawTarget.service } : {}),
+        ...(typeof rawTarget?.account === "string" ? { account: rawTarget.account } : {}),
+        ...(typeof rawTarget?.serverId === "string" ? { serverId: rawTarget.serverId } : {}),
+        ...(typeof rawTarget?.serverName === "string" ? { serverName: rawTarget.serverName } : {}),
+        ...(typeof rawTarget?.endpointId === "string" ? { endpointId: rawTarget.endpointId } : {}),
+        ...(typeof rawTarget?.endpointLabel === "string" ? { endpointLabel: rawTarget.endpointLabel } : {}),
+      };
+    }
+  }
+  const canRememberPreference = approval.actionKind !== "secret_input" && (
+    approval.actionKind === "owner_escalation"
     || Boolean(preferenceKey)
-    || hasOptionPreferenceRule;
+    || hasOptionPreferenceRule
+  );
   const hasOptionDescriptions = opts.some((o) => Boolean(o.description?.trim()));
   const shouldRenderChoiceList = approval.actionKind === "owner_escalation"
     && opts.length >= 2
@@ -189,6 +266,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(preferenceKey ? { preferenceKey } : {}),
     canRememberPreference,
     shouldRenderChoiceList,
+    ...(secretInput ? { secretInput } : {}),
   };
 }
 
@@ -303,6 +381,12 @@ export function formatApprovalTabLabel(approval: ApprovalRequest): {
     } else {
       rawSnippet = approval.title;
     }
+  } else if (approval.actionKind === "secret_input" && meta.secretInput) {
+    rawSnippet = meta.secretInput.toolTitle
+      ?? meta.secretInput.service
+      ?? meta.secretInput.serverName
+      ?? meta.secretInput.endpointLabel
+      ?? approval.title;
   } else if (meta.networkHost) {
     rawSnippet = meta.networkHost;
   } else if (meta.toolName && !meta.command) {

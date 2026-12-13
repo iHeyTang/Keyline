@@ -187,7 +187,7 @@ export type A2UIComponentProps =
       value: A2UIValue<string>;
       label?: string;
       placeholder?: string;
-      inputType?: "text" | "search" | "number";
+      inputType?: "text" | "search" | "number" | "password";
       mono?: boolean;
       autoFocus?: boolean;
       clearable?: boolean;
@@ -293,7 +293,16 @@ export type A2UIEffect =
   | { type: "save_file"; filename: string; text?: string; base64?: string }
   | { type: "open_tool"; toolId: string; initialInput?: Record<string, unknown>; pinned?: boolean }
   | { type: "open_url"; url: string }
-  | { type: "send_to_partner"; text?: string; imageBase64?: string; imageName?: string };
+  | { type: "send_to_partner"; text?: string; imageBase64?: string; imageName?: string }
+  | {
+      type: "prompt_secret";
+      key: string;
+      label: string;
+      title?: string;
+      description?: string;
+      placeholder?: string;
+      afterAction?: string;
+    };
 
 export interface A2UIResponse {
   sessionId?: string;

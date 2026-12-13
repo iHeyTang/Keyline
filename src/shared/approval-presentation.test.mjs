@@ -299,4 +299,34 @@ test("extractApprovalDetailSummary surfaces upward-management question kind, rec
   assert.equal(cmdMeta.canRememberPreference, false);
 });
 
+test("extractApprovalDetailSummary parses secret_input metadata and suppresses preference memory", () => {
+  const secretApproval = makeApproval({
+    id: "ap-secret",
+    actionKind: "secret_input",
+    title: "配置 Mofli 官网下载统计令牌",
+    summary: "将直接写入本机钥匙串，绝不进入上下文。",
+    detail: {
+      desktopOnly: true,
+      targetSummary: "系统钥匙串 · Mofli Deskpet Stats / deskpet-stats",
+      target: {
+        kind: "keychain_generic",
+        service: "Mofli Deskpet Stats",
+        account: "deskpet-stats",
+      },
+      fields: [
+        { id: "DESKPET_STATS_TOKEN", label: "官网统计主令牌", required: true },
+      ],
+    },
+  });
+  const meta = extractApprovalDetailSummary(secretApproval);
+  assert.equal(meta.canRememberPreference, false);
+  assert.equal(meta.shouldRenderChoiceList, false);
+  assert.ok(meta.secretInput);
+  assert.equal(meta.secretInput.targetKind, "keychain_generic");
+  assert.equal(meta.secretInput.service, "Mofli Deskpet Stats");
+  assert.equal(meta.secretInput.account, "deskpet-stats");
+  assert.equal(meta.secretInput.fields.length, 1);
+  assert.equal(formatApprovalTabLabel(secretApproval).shortKind, "机密");
+});
+
 
