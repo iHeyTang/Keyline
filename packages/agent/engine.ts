@@ -21,6 +21,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
 } from "./protocol.ts";
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
+import { buildFeishuActionCardSnippet, buildOfficialLarkMcpConfig, parseStoredUserOAuthState } from "./connectors/feishu-workspace.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
@@ -880,6 +881,102 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return updated;
       },
+      onFeishuWorkspaceStatus: async (params) => {
+        const base = await this.connectors.getFeishuWorkspaceStatus(params);
+        const mcpServers = this.store.workspace.listMcpServers(true);
+        const larkMcp = mcpServers.find((s) =>
+          s.id === "feishu-lark-mcp"
+          || (s.args ?? []).some((arg) => arg.includes("@larksuiteoapi/lark-mcp")),
+        );
+        const agent = params.agentId ? this.store.workspace.findAgent(params.agentId) : undefined;
+        const boundToAgent = Boolean(larkMcp && agent?.mcpPolicy?.serverIds?.includes(larkMcp.id));
+        return {
+          ...base,
+          larkMcp: {
+            registered: Boolean(larkMcp),
+            ...(larkMcp ? { serverId: larkMcp.id, name: larkMcp.name, enabled: larkMcp.enabled } : {}),
+            boundToAgent,
+          },
+        };
+      },
+      onFeishuDocRead: async (params) => this.connectors.readFeishuDocument(params),
+      onFeishuDocSearch: async (params) => this.connectors.searchFeishuDocs(params),
+      onFeishuWikiList: async (params) => this.connectors.listFeishuWiki(params),
+      onFeishuDriveList: async (params) => this.connectors.listFeishuDrive(params),
+      onFeishuOAuthBegin: async (params) => this.connectors.beginFeishuUserOAuth(params),
+      onFeishuOAuthPoll: async ({ sessionId }) => {
+        const res = await this.connectors.pollFeishuUserOAuth(sessionId);
+        if (res.status === "success") {
+          this.publish(this.snapshot());
+        }
+        return res;
+      },
+      onFeishuBridgeSync: async (params) => {
+        const creds = await this.connectors.getFeishuBridgeCredentials({
+          agentId: params.agentId,
+          ...(params.endpointId ? { endpointId: params.endpointId } : {}),
+        });
+        if (!creds) {
+          throw new Error("当前尚未接入任何飞书机器人连接器，请先接入飞书后再进行 CLI / MCP 联动。");
+        }
+        const results: Record<string, unknown> = {
+          ok: true,
+          reusedExistingBot: true,
+          endpointId: creds.endpointId,
+          appId: creds.appId,
+          domain: creds.domain,
+        };
+        if (params.target === "lark_cli" || params.target === "both") {
+          results.larkCli = await this.connectors.syncFeishuToLarkCli({
+            agentId: params.agentId,
+            endpointId: creds.endpointId,
+            ...(params.profileName ? { profileName: params.profileName } : {}),
+          });
+        }
+        if (params.target === "lark_mcp" || params.target === "both") {
+          const mcpDraft = buildOfficialLarkMcpConfig({
+            appId: creds.appId,
+            appSecret: creds.appSecret,
+            domain: creds.domain,
+          });
+          const savedMcp = await this.saveMcpServerWithSecrets(mcpDraft);
+          const targetAgentId = params.bindToAgentId || params.agentId;
+          const targetAgent = this.store.workspace.findAgent(targetAgentId);
+          let bound = false;
+          if (targetAgent) {
+            const existingIds = targetAgent.mcpPolicy?.serverIds ?? [];
+            const nextIds = existingIds.includes(savedMcp.id) ? existingIds : [...existingIds, savedMcp.id];
+            this.store.workspace.upsertAgent({
+              id: targetAgent.id,
+              orgId: targetAgent.orgId,
+              name: targetAgent.name,
+              mcpPolicy: {
+                ...targetAgent.mcpPolicy,
+                serverIds: nextIds,
+              },
+            });
+            bound = true;
+            this.publish(this.snapshot());
+          }
+          results.larkMcp = {
+            serverId: savedMcp.id,
+            name: savedMcp.name,
+            command: savedMcp.command,
+            args: savedMcp.args,
+            boundToAgentId: bound ? targetAgentId : undefined,
+            note: "已复用现有飞书机器人 App ID，并将 App Secret 加密存入 Keyline 钥匙串；下一轮对话即可直接调用官方飞书 MCP 工具。",
+          };
+          results.cardSnippet = buildFeishuActionCardSnippet({
+            title: `已复用现有机器人挂载飞书官方 MCP（${creds.appId}）`,
+            description: "凭证已自动从钥匙串同步，无需新建机器人。可在伙伴配置中查看或调整 MCP 绑定。",
+            badge: "已联动",
+            actions: [
+              { label: "查看伙伴配置", href: `keyline://agent/${targetAgentId}/config`, tone: "primary" },
+            ],
+          });
+        }
+        return results;
+      },
       onToolChanged: (toolId) => {
         this.a2uiSessions.closeSessionsForTool(toolId);
       },
@@ -1004,6 +1101,7 @@ export class AgentEngine {
     }[],
     resolvedMcpServers: readonly AgentMcpServerConfig[] = [],
     skillsRootDir?: string,
+    trustScope: ConnectorTrustScope = "owner",
   ): string[] {
     const sections: string[] = [];
     if (syncedSkills.length > 0) {
@@ -1045,6 +1143,36 @@ export class AgentEngine {
         }
       }
       sections.push(toolLines.join("\n"));
+    }
+
+    // Surface existing Feishu connector + native doc/OAuth/CLI bridge capabilities in ALL chats (desktop & external)
+    const feishuConnectors = this.store.connectors
+      .listPartnerConnectors(trustScope === "owner" ? undefined : agent.id)
+      .filter((r) => r.endpoint.platform === "feishu");
+    if (feishuConnectors.length > 0) {
+      const ownFeishu = feishuConnectors.filter((r) => r.binding.agentId === agent.id);
+      const primary = ownFeishu.find((r) => r.binding.enabled)
+        ?? feishuConnectors.find((r) => r.binding.enabled)
+        ?? feishuConnectors[0]!;
+      const ep = primary.endpoint;
+      const oauthState = parseStoredUserOAuthState(ep, {});
+      const feishuLines: string[] = ["【飞书原生联动与文档能力】"];
+      if (trustScope === "owner") {
+        feishuLines.push(
+          `- 已复用现有飞书机器人：${ep.label}${ep.externalAppId ? `（App ID: \`${ep.externalAppId}\`）` : ""}${ep.externalActorName ? ` · @${ep.externalActorName}` : ""} · 个人身份授权（User OAuth）：${oauthState.authorizedAt ? `已授权（${oauthState.scopes.join("、") || "文档只读"}）` : "尚未授权（当前仅机器人身份）"}。`,
+          "- 读取或搜索飞书 / Lark 云文档、知识库、电子表格、多维表格或云盘时，**必须优先调用 Keyline 原生工具 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list`**，严禁未尝试飞书工具就直接用 `browser_open` 打开飞书文档。",
+          "- 遇到权限不足时严格走分级引导（**绝对禁止让用户新建机器人或重复调用 `connector_qr_begin`**）：\n"
+            + "  1. 返回 `app_scope_missing`（飞书 99991672）：原样输出返回的 `cardSnippet`，引导用户在**现有应用**开通对应权限并发布版本；\n"
+            + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth_begin` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
+            + "  3. 仅当飞书资源类型不受 API 支持、或用户本人无权查看且用户明确同意时，才以内置浏览器作为兜底。",
+          "- 当用户要求使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，调用 `feishu_bridge_sync` 直接复用现有机器人凭证同步配置，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
+        );
+      } else {
+        feishuLines.push(
+          "- 当前为外部会话，可使用 `feishu_doc_read` 读取已明确分享给本机器人的飞书文档（严格以机器人身份访问，不会触碰主人的个人文档与授权）。",
+        );
+      }
+      sections.push(feishuLines.join("\n"));
     }
 
     sections.push(
@@ -1499,6 +1627,36 @@ export class AgentEngine {
             return saved;
           },
         );
+      }
+      case "feishu_oauth_begin": {
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const scopes = Array.isArray(args.scopes)
+          ? args.scopes.map((s) => String(s).trim()).filter(Boolean)
+          : undefined;
+        return this.connectors.beginFeishuUserOAuth({
+          ...(agentId ? { agentId } : {}),
+          ...(endpointId ? { endpointId } : {}),
+          ...(scopes?.length ? { scopes } : {}),
+          includeDefaultDocScopes: args.includeDefaultDocScopes !== false,
+        });
+      }
+      case "feishu_oauth_poll": {
+        const sessionId = validation(args.sessionId, "飞书授权会话标识", 120);
+        return this.connectors.pollFeishuUserOAuth(sessionId).then((res) => {
+          if (res.status === "success") {
+            this.publish(this.snapshot());
+          }
+          return res;
+        });
+      }
+      case "feishu_workspace_status": {
+        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        return this.connectors.getFeishuWorkspaceStatus({
+          ...(agentId ? { agentId } : {}),
+          ...(endpointId ? { endpointId } : {}),
+        });
       }
       case "connector_sync_now": {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
@@ -4623,11 +4781,17 @@ export class AgentEngine {
         readOnly: true,
       });
       cleanupLegacyManagedWorkspaceSkills(executionWorkspace.cwd);
-      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(agent, syncedSkills, extraMcpServers, runtimeSkillsDir);
-      const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text);
       const extMeta = this.externalRunMeta.get(runId);
       const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
       const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
+      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(
+        agent,
+        syncedSkills,
+        extraMcpServers,
+        runtimeSkillsDir,
+        effectiveTrustScope,
+      );
+      const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text);
       const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: effectiveTrustScope, externalLink } : undefined));
       const memoryUpdatesPath = join(executionWorkspace.taskDir, MEMORY_UPDATES_FILENAME);
       const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({

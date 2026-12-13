@@ -5,6 +5,7 @@ export * from "./outbound-renderer.ts";
 export * from "./triage-engine.ts";
 export * from "./connector-manager.ts";
 export * from "./qr-onboarding.ts";
+export * from "./feishu-workspace.ts";
 export * from "./plugins/feishu-plugin.ts";
 export * from "./plugins/dingtalk-plugin.ts";
 export * from "./plugins/wechat-plugin.ts";

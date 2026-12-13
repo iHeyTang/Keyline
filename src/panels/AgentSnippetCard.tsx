@@ -632,6 +632,8 @@ interface QrCardPollResponse {
   scanned?: boolean;
   intervalSeconds?: number;
   error?: string;
+  appId?: string;
+  scopes?: string[];
   record?: {
     endpoint?: {
       label?: string;
@@ -641,12 +643,17 @@ interface QrCardPollResponse {
 }
 
 interface QrCardBeginResponse {
-  sessionId: string;
-  platform: "feishu" | "dingtalk" | "wechat";
-  verificationUri: string;
+  ok?: boolean;
+  sessionId?: string;
+  platform?: "feishu" | "dingtalk" | "wechat";
+  verificationUri?: string;
   userCode?: string;
-  intervalSeconds: number;
-  expiresInSeconds: number;
+  intervalSeconds?: number;
+  expiresInSeconds?: number;
+  guidance?: {
+    message?: string;
+    authConsoleUrl?: string;
+  };
 }
 
 function ConnectorQrCardView({
@@ -660,15 +667,20 @@ function ConnectorQrCardView({
   const resolvedAgent = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
   const targetAgentId = resolvedAgent?.id ?? card.agentId;
   const targetAgentName = resolvedAgent?.name ?? card.agentName;
+  const isFeishuUserOAuth = card.flow === "feishu_user_oauth";
   const meta = QR_PLATFORM_META[card.platform];
   const platformName = card.platform === "feishu" && card.feishuRegion === "lark" ? "Lark" : meta.name;
+  const defaultHint = isFeishuUserOAuth
+    ? `请使用手机${platformName}扫码确认个人文档权限`
+    : meta.scanHint;
 
   const [sessionId, setSessionId] = useState(card.sessionId);
   const [verificationUri, setVerificationUri] = useState(card.verificationUri);
   const [userCode, setUserCode] = useState(card.userCode);
   const [phase, setPhase] = useState<QrCardPhase>(card.sessionId ? "waiting" : "waiting");
-  const [statusMessage, setStatusMessage] = useState<string>(meta.scanHint);
+  const [statusMessage, setStatusMessage] = useState<string>(defaultHint);
   const [connectedLabel, setConnectedLabel] = useState<string | undefined>(undefined);
+  const [fallbackConsoleUrl, setFallbackConsoleUrl] = useState<string | undefined>(undefined);
   const [regenerating, setRegenerating] = useState(false);
   const pollRunRef = useRef(0);
 
@@ -677,9 +689,10 @@ function ConnectorQrCardView({
     setVerificationUri(card.verificationUri);
     setUserCode(card.userCode);
     setPhase("waiting");
-    setStatusMessage(meta.scanHint);
+    setStatusMessage(defaultHint);
     setConnectedLabel(undefined);
-  }, [card.sessionId, card.verificationUri, card.userCode, meta.scanHint]);
+    setFallbackConsoleUrl(undefined);
+  }, [card.sessionId, card.verificationUri, card.userCode, defaultHint]);
 
   const qrImageUrl = useMemo(() => {
     try {
@@ -690,7 +703,7 @@ function ConnectorQrCardView({
   }, [verificationUri]);
 
   useEffect(() => {
-    if (!sessionId || !targetAgentId) return;
+    if (!sessionId || (!isFeishuUserOAuth && !targetAgentId)) return;
     const runToken = ++pollRunRef.current;
     let cancelled = false;
 
@@ -702,20 +715,35 @@ function ConnectorQrCardView({
       let delayMs = card.platform === "wechat" ? 400 : 1800;
       while (!cancelled && pollRunRef.current === runToken) {
         try {
-          const res = await invoke<QrCardPollResponse>("agent_workspace_rpc", {
-            method: "connector_qr_poll",
-            args: {
-              sessionId,
-              agentId: targetAgentId,
-              ...(card.label ? { label: card.label } : {}),
-            },
-          });
+          const res = await invoke<QrCardPollResponse>("agent_workspace_rpc", isFeishuUserOAuth
+            ? {
+                method: "feishu_oauth_poll",
+                args: { sessionId },
+              }
+            : {
+                method: "connector_qr_poll",
+                args: {
+                  sessionId,
+                  agentId: targetAgentId,
+                  ...(card.label ? { label: card.label } : {}),
+                },
+              });
           if (cancelled || pollRunRef.current !== runToken) return;
           if (res.status === "success") {
             setPhase("success");
-            const epLabel = res.record?.endpoint?.externalActorName || res.record?.endpoint?.label;
-            setConnectedLabel(epLabel);
-            setStatusMessage(epLabel ? `已完成授权并启动连接（${epLabel}）` : "已完成扫码授权并启动连接");
+            if (isFeishuUserOAuth) {
+              const scopeCount = Array.isArray(res.scopes) ? res.scopes.length : 0;
+              setConnectedLabel(`${platformName}个人文档权限已授权`);
+              setStatusMessage(
+                scopeCount > 0
+                  ? `已完成授权（${scopeCount} 项权限，复用现有机器人 ${res.appId ?? ""}），可回到对话继续读取飞书文档`
+                  : "已完成个人身份授权，可回到对话继续读取飞书文档",
+              );
+            } else {
+              const epLabel = res.record?.endpoint?.externalActorName || res.record?.endpoint?.label;
+              setConnectedLabel(epLabel);
+              setStatusMessage(epLabel ? `已完成授权并启动连接（${epLabel}）` : "已完成扫码授权并启动连接");
+            }
             return;
           }
           if (res.status === "expired") {
@@ -739,7 +767,7 @@ function ConnectorQrCardView({
             delayMs = 800;
           } else {
             setPhase("waiting");
-            setStatusMessage(meta.scanHint);
+            setStatusMessage(defaultHint);
             delayMs = card.platform === "wechat"
               ? 1000
               : Math.max(2500, (res.intervalSeconds ?? 4) * 1000);
@@ -761,34 +789,50 @@ function ConnectorQrCardView({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, targetAgentId, card.platform, card.label, meta.scanHint, platformName]);
+  }, [sessionId, targetAgentId, isFeishuUserOAuth, card.platform, card.label, defaultHint, platformName]);
 
   const handleRegenerate = useCallback(async () => {
     setRegenerating(true);
     try {
-      const res = await invoke<QrCardBeginResponse>("agent_workspace_rpc", {
-        method: "connector_qr_begin",
-        args: {
-          platform: card.platform,
-          ...(card.platform === "feishu" ? { feishuRegion: card.feishuRegion ?? "feishu" } : {}),
-        },
-      });
+      const res = await invoke<QrCardBeginResponse>("agent_workspace_rpc", isFeishuUserOAuth
+        ? {
+            method: "feishu_oauth_begin",
+            args: {
+              ...(card.endpointId ? { endpointId: card.endpointId } : {}),
+              ...(targetAgentId ? { agentId: targetAgentId } : {}),
+              ...(card.scopes?.length ? { scopes: card.scopes } : {}),
+            },
+          }
+        : {
+            method: "connector_qr_begin",
+            args: {
+              platform: card.platform,
+              ...(card.platform === "feishu" ? { feishuRegion: card.feishuRegion ?? "feishu" } : {}),
+            },
+          });
+      if (res.ok === false || !res.sessionId || !res.verificationUri) {
+        setPhase("failed");
+        setStatusMessage(res.guidance?.message || "无法重新生成授权二维码，请检查飞书应用权限");
+        setFallbackConsoleUrl(res.guidance?.authConsoleUrl);
+        return;
+      }
       setSessionId(res.sessionId);
       setVerificationUri(res.verificationUri);
       setUserCode(res.userCode);
       setPhase("waiting");
-      setStatusMessage(meta.scanHint);
+      setStatusMessage(defaultHint);
       setConnectedLabel(undefined);
+      setFallbackConsoleUrl(undefined);
     } catch (err) {
       setPhase("failed");
       setStatusMessage(err instanceof Error ? err.message : "重新生成二维码失败");
     } finally {
       setRegenerating(false);
     }
-  }, [card.platform, card.feishuRegion, meta.scanHint]);
+  }, [isFeishuUserOAuth, card.endpointId, card.scopes, card.platform, card.feishuRegion, targetAgentId, defaultHint]);
 
   const statusPill = phase === "success"
-    ? { label: "已连接", tone: "ready" as const }
+    ? { label: isFeishuUserOAuth ? "已授权" : "已连接", tone: "ready" as const }
     : phase === "scanned"
       ? { label: "待确认", tone: "busy" as const }
       : phase === "expired" || phase === "denied" || phase === "failed"
@@ -886,6 +930,15 @@ function ConnectorQrCardView({
             onClick={() => void handleRegenerate()}
           >
             {regenerating ? "生成中…" : "刷新二维码"}
+          </StreamCardAction>
+        )}
+        {phase !== "success" && fallbackConsoleUrl && (
+          <StreamCardAction
+            tone="primary"
+            onClick={() => onOpenLink(fallbackConsoleUrl)}
+          >
+            <span>前往飞书后台开通权限</span>
+            <span aria-hidden="true">↗</span>
           </StreamCardAction>
         )}
         {phase !== "success" && meta.showOpenBrowser && (

@@ -75,8 +75,10 @@ export interface MicroToolSnippetCard {
 
 export interface ConnectorQrSnippetCard {
   type: "connector_qr";
+  flow?: "onboarding" | "feishu_user_oauth";
   platform: "feishu" | "dingtalk" | "wechat";
   sessionId: string;
+  endpointId?: string;
   verificationUri: string;
   agentId?: string;
   agentName?: string;
@@ -84,6 +86,7 @@ export interface ConnectorQrSnippetCard {
   description?: string;
   userCode?: string;
   feishuRegion?: "feishu" | "lark";
+  scopes?: string[];
   label?: string;
   expiresAt?: number;
 }
@@ -244,14 +247,22 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     };
   }
 
-  if (rawType === "connector_qr" || rawType === "qr" || rawType === "qrcode") {
-    const rawPlatform = cleanString(rec.platform, 24)?.toLowerCase();
+  if (rawType === "connector_qr" || rawType === "feishu_oauth" || rawType === "qr" || rawType === "qrcode") {
+    const rawFlow = cleanString(rec.flow, 32)?.toLowerCase();
+    const flow: "onboarding" | "feishu_user_oauth" | undefined =
+      rawType === "feishu_oauth" || rawFlow === "feishu_user_oauth"
+        ? "feishu_user_oauth"
+        : rawFlow === "onboarding"
+          ? "onboarding"
+          : undefined;
+    const rawPlatform = cleanString(rec.platform, 24)?.toLowerCase() ?? (flow === "feishu_user_oauth" ? "feishu" : undefined);
     const platform = rawPlatform === "feishu" || rawPlatform === "dingtalk" || rawPlatform === "wechat"
       ? rawPlatform
       : null;
     const verificationUri = cleanString(rec.verificationUri ?? rec.verification_uri ?? rec.qrUrl ?? rec.url, 2000);
     if (!platform || !verificationUri || !agentExternalUrl(verificationUri)) return null;
     const sessionId = cleanString(rec.sessionId ?? rec.session_id, 160) ?? "";
+    const endpointId = cleanString(rec.endpointId ?? rec.endpoint_id, 160);
     const agentId = cleanString(rec.agentId ?? rec.targetAgentId, 160);
     const agentName = cleanString(rec.agentName, 120);
     const title = cleanString(rec.title, 160);
@@ -259,13 +270,18 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     const userCode = cleanString(rec.userCode ?? rec.user_code, 64);
     const rawRegion = cleanString(rec.feishuRegion ?? rec.region, 16)?.toLowerCase();
     const feishuRegion = rawRegion === "lark" ? "lark" : rawRegion === "feishu" ? "feishu" : undefined;
+    const scopes = Array.isArray(rec.scopes)
+      ? rec.scopes.map((s) => cleanString(s, 80)).filter((s): s is string => Boolean(s)).slice(0, 16)
+      : undefined;
     const label = cleanString(rec.label, 80);
     const rawExpires = typeof rec.expiresAt === "number" ? rec.expiresAt : Number(rec.expiresAt);
     const expiresAt = Number.isFinite(rawExpires) && rawExpires > 0 ? Math.floor(rawExpires) : undefined;
     return {
       type: "connector_qr",
+      ...(flow ? { flow } : {}),
       platform,
       sessionId,
+      ...(endpointId ? { endpointId } : {}),
       verificationUri,
       ...(agentId ? { agentId } : {}),
       ...(agentName ? { agentName } : {}),
@@ -273,6 +289,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
       ...(description ? { description } : {}),
       ...(userCode ? { userCode } : {}),
       ...(feishuRegion ? { feishuRegion } : {}),
+      ...(scopes?.length ? { scopes } : {}),
       ...(label ? { label } : {}),
       ...(expiresAt ? { expiresAt } : {}),
     };

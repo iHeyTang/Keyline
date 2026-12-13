@@ -31,5 +31,5 @@ Keyline 会将以下标准 Markdown 语法渲染为可点击的原生交互卡�
 
 ### 工具 / 扫码接入卡片
 
-- 调用 `team_upsert_agent`、`keyline_save_micro_tool`、`keyline_import_tool_package` 或 `connector_qr_begin` 后，工具返回值里已包含现成的 `cardSnippet`。
-- **直接将返回的 `cardSnippet` 原样输出在回复中**即可渲染原生工具卡片、伙伴卡片或对话流高清二维码扫码卡（`type: "connector_qr"`），无需手工改写 JSON。
+- 调用 `team_upsert_agent`、`keyline_save_micro_tool`、`keyline_import_tool_package`、`connector_qr_begin`、`feishu_oauth_begin` 或飞书文档权限诊断返回 `cardSnippet` 后，工具返回值里已包含现成的卡片代码块。
+- **直接将返回的 `cardSnippet` 原样输出在回复中**即可渲染原生工具卡片、伙伴卡片、飞书权限直达按钮卡（`type: "action"`）或对话流高清二维码扫码卡（`type: "connector_qr"`，支持渠道接入与飞书个人身份授权），无需手工改写 JSON。

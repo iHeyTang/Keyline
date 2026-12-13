@@ -9,6 +9,8 @@ metadata:
 
 当任务需要访问登录态网页、操作 JS 渲染后台、填写表单、多步点击交互或视觉核验页面时，使用 Keyline 原生内置浏览器 MCP 工具，严禁退回系统桌面操控（Computer Use、模拟鼠标键盘点击外部 Chrome/Safari、`open` 或 `osascript`）或用脚本试图绕过认证与反爬检查。
 
+> **飞书文档优先规则**：若目标链接为飞书 / Lark 云文档、知识库、表格或多维表格（`feishu.cn` / `larksuite.com` / `larkoffice.com`）且当前可用 `feishu_doc_read` 等原生飞书工具，**必须先走飞书原生工具及权限/OAuth 引导**，严禁跳过权限引导直接用 `browser_open` 打开；仅当资源类型不受飞书 API 支持或用户明确同意用浏览器查看时才以内置浏览器兜底。
+
 ## 1. 多步交互节奏（DOM 优先）
 
 1. **Snapshot 优先，按需截图**：每次打开、跳转或点击引起页面变化后，先调用 `browser_snapshot` 获取轻量的结构化元素树与最新 `ref` 引用，再执行 `browser_click` / `browser_type` / `browser_scroll`。仅在需要确认视觉排版、图表或向用户交付凭证时调用 `browser_screenshot`，避免每步都截图污染上下文。
