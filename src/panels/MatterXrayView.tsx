@@ -10,10 +10,12 @@ import type {
   QuickAction, Run, RuntimeProviderRecord, TaskProject, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
+  RESUME_INTERRUPTED_ACTION_ID,
   formatWaitingSummary,
-  getMatterCurrentStateLine,
   isMatterUnseen,
+  resolveHandoffCardPresentation,
   resolveMatterDisposition,
+  type HandoffCardVariant,
 } from "../shared/matter-disposition";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -466,6 +468,10 @@ export function MatterXrayView({
     ?? currentMatterForViewHook?.task.updatedAt
     ?? 0;
   const currentMatterUnseen = currentMatterForViewHook ? isMatterUnseen(currentMatterForViewHook) : false;
+
+  useEffect(() => {
+    setRetryEnginePickerOpen(false);
+  }, [currentMatterIdForViewHook]);
 
   useEffect(() => {
     if (!onMarkViewed || !currentMatterIdForViewHook || !currentMatterUnseen) return;
@@ -1629,7 +1635,7 @@ export function MatterXrayView({
                       <p className="pp-assistant-terminal-note" role="status">
                         {matter.task.error?.trim() || (
                           isRootInterrupted
-                            ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击「重启任务」继续。"
+                            ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。"
                             : isRootStopped
                               ? "任务已停止，未完成最终交付。"
                               : "任务未能完成，以上为失败前的阶段输出。"
@@ -1813,7 +1819,7 @@ export function MatterXrayView({
                         <p className="pp-assistant-terminal-note" role="status">
                           {followupError?.trim() || (
                             isFollowupInterrupted
-                              ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击重试继续。"
+                              ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。"
                               : isFollowupStopped
                                 ? "已停止此次跟进。"
                                 : "跟进未能完成，以上为失败前的阶段输出。"
@@ -2005,40 +2011,92 @@ export function MatterXrayView({
                 setHandoffBusyKey((curr) => (curr === key ? null : curr));
               }
             };
+            const renderHandoffIcon = (kind: HandoffCardVariant | "waiting") => {
+              if (kind === "interrupted") {
+                return (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="8" r="6.25" />
+                    <path d="M6.4 5.7v4.6M9.6 5.7v4.6" />
+                  </svg>
+                );
+              }
+              if (kind === "ready_to_close") {
+                return (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="8" r="6.25" />
+                    <path d="M5.4 8.2 7.2 10 10.8 6.1" />
+                  </svg>
+                );
+              }
+              if (kind === "blocked") {
+                return (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="8" r="6.25" />
+                    <path d="M8 5.2v3.3" />
+                    <circle cx="8" cy="10.9" r="0.7" fill="currentColor" stroke="none" />
+                  </svg>
+                );
+              }
+              if (kind === "waiting") {
+                return (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="8" r="6.25" />
+                    <path d="M8 4.8v3.3l2.2 1.4" />
+                  </svg>
+                );
+              }
+              return (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" />
+                </svg>
+              );
+            };
+            const playGlyph = (
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                <path d="M3.1 2.05a.75.75 0 0 1 1.14-.64l5.85 3.65a.75.75 0 0 1 0 1.28L4.24 9.99a.75.75 0 0 1-1.14-.64V2.05Z" />
+              </svg>
+            );
+            const checkGlyph = (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
+              </svg>
+            );
             if (disp === "needs_action") {
               const brief = matter.handoffBrief;
-              const stateLine = getMatterCurrentStateLine(matter);
-              const readinessLabel = brief?.readiness === "ready_to_close"
-                ? "可以直接完成"
-                : brief?.readiness === "blocked"
-                  ? "需要你的确认"
-                  : "建议继续下一步";
-              const readinessTone = brief?.readiness === "ready_to_close"
-                ? "ready"
-                : brief?.readiness === "blocked"
-                  ? "warn"
-                  : "accent";
-              const nextActions = (brief?.nextActions ?? []).filter((a) => a.kind === "followup" || a.kind === "review");
-              const cardTone = brief?.readiness === "ready_to_close"
-                ? "success"
-                : brief?.readiness === "blocked"
-                  ? "attention"
-                  : "info";
+              const card = resolveHandoffCardPresentation(matter);
+              const isReadyToClose = card.variant === "ready_to_close";
+              const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+              const canSwitchEngine = Boolean(onRetryWithRuntime) && availableRetryProviders.length >= 2;
+              const triggerableNextActions = card.nextActions.filter((act) => (
+                Boolean(onTriggerNextAction) || (act.id === RESUME_INTERRUPTED_ACTION_ID && canRetryMatter)
+              ));
+              const hasPrimaryActions = (isReadyToClose && Boolean(onSetDisposition)) || triggerableNextActions.length > 0;
+              const utilityTone = hasPrimaryActions ? "ghost" : "secondary";
               return (
-                <StreamCard as="section" category="handoff" tone={cardTone} size="fill" className="pp-handoff-stream-card" aria-label="当前进展">
-                  <div className="pp-handoff-card-head">
-                    <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state={brief?.readiness === "ready_to_close" ? "ready" : "warn"} aria-hidden="true" />
-                      <span>待你处理</span>
+                <StreamCard
+                  as="section"
+                  category="handoff"
+                  tone="neutral"
+                  size="fill"
+                  className="pp-handoff-stream-card"
+                  aria-label={card.variant === "interrupted" ? "运行已中断" : "当前进展"}
+                >
+                  <div className="pp-handoff-top">
+                    <span className="pp-handoff-icon" data-tone={card.iconTone} aria-hidden="true">
+                      {renderHandoffIcon(card.variant)}
                     </span>
-                    <StreamCardPill tone={readinessTone}>
-                      {readinessLabel}
-                    </StreamCardPill>
+                    <div className="pp-handoff-copy">
+                      <div className="pp-handoff-title-row">
+                        <span className="pp-handoff-title">{card.headline}</span>
+                        <StreamCardPill tone={card.pillTone} className="pp-handoff-pill">
+                          {card.pillLabel}
+                        </StreamCardPill>
+                      </div>
+                      {card.subtitle && (
+                        <p className="pp-handoff-subtitle">{card.subtitle}</p>
+                      )}
+                    </div>
                   </div>
-                  <div className="pp-handoff-state-line">{stateLine}</div>
-                  {brief?.readinessReason && (
-                    <div className="pp-handoff-reason">{brief.readinessReason}</div>
-                  )}
                   {brief?.assumptions && brief.assumptions.length > 0 && (
                     <div className="pp-handoff-assumptions" aria-label="已按默认假设推进">
                       <div className="pp-handoff-assumptions-head">已代做默认决定（不合意可一键调整）</div>
@@ -2067,94 +2125,121 @@ export function MatterXrayView({
                   {brief?.riskFlags && brief.riskFlags.length > 0 && (
                     <ul className="pp-handoff-risks">
                       {brief.riskFlags.map((flag, idx) => (
-                        <li key={idx}>⚠ {flag}</li>
+                        <li key={idx} className="pp-handoff-risk-item">
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M8 2.4 14 13.2H2L8 2.4Z" />
+                            <path d="M8 6.4v3.1" />
+                            <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
+                          </svg>
+                          <span>{flag}</span>
+                        </li>
                       ))}
                     </ul>
                   )}
-                  <StreamCardFooter>
-                    {onTriggerNextAction && nextActions.map((act) => {
-                      const key = `next:${act.id}`;
-                      const isBusy = handoffBusyKey === key;
-                      const isRecommendedNext = brief?.readiness === "needs_next_step" && act.tone === "primary";
-                      return (
-                        <StreamCardAction
-                          key={act.id}
-                          tone={act.tone === "primary" ? "primary" : "secondary"}
-                          disabled={Boolean(handoffBusyKey)}
-                          title={act.description || act.prompt}
-                          onClick={() => {
-                            void runHandoffAction(key, () => onTriggerNextAction(matter.task.id, act.id));
-                          }}
-                        >
-                          {isBusy ? "派发中…" : (isRecommendedNext ? `推荐 · ${act.label}` : `▶ ${act.label}`)}
-                        </StreamCardAction>
-                      );
-                    })}
-                    {onRequestWait && (
-                      <StreamCardAction
-                        tone="secondary"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => onRequestWait(matter)}
-                      >
-                        搁置等待
-                      </StreamCardAction>
-                    )}
-                    {onRetryWithRuntime && runtimeProviders.filter((p) => p.available).length >= 2 && (
-                      <StreamCardAction
-                        tone="secondary"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => setRetryEnginePickerOpen((v) => !v)}
-                      >
-                        换引擎重做
-                      </StreamCardAction>
-                    )}
-                    {onSetDisposition && (
-                      <StreamCardAction
-                        tone={brief?.readiness === "ready_to_close" ? "ready" : "secondary"}
-                        data-recommended={brief?.readiness === "ready_to_close" ? "true" : undefined}
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
-                        }}
-                      >
-                        {handoffBusyKey === "close"
-                          ? "处理中…"
-                          : (brief?.readiness === "ready_to_close" ? "✓ 确认完成（推荐）" : "✓ 标记完成")}
-                      </StreamCardAction>
-                    )}
-                  </StreamCardFooter>
-                  {retryEnginePickerOpen && onRetryWithRuntime && (
-                    <div
-                      style={{
-                        display: "flex",
-                        flexWrap: "wrap",
-                        gap: 6,
-                        marginTop: 4,
-                        paddingTop: 8,
-                        borderTop: "1px solid var(--border-subtle, rgba(127,127,127,0.16))",
-                        alignItems: "center",
-                      }}
-                    >
-                      <span style={{ fontSize: 12, color: "var(--muted)" }}>选择引擎重跑本任务：</span>
-                      {runtimeProviders
-                        .filter((p) => p.available)
-                        .map((p) => {
-                          const isCurrent = ownerProvider?.id === p.id;
+                  <StreamCardFooter className="pp-handoff-footer" data-has-primary={hasPrimaryActions ? "true" : "false"}>
+                    {hasPrimaryActions && (
+                      <div className="pp-handoff-primary-actions">
+                        {isReadyToClose && onSetDisposition && (
+                          <StreamCardAction
+                            tone="ready"
+                            data-recommended="true"
+                            className="pp-handoff-action-primary"
+                            disabled={Boolean(handoffBusyKey)}
+                            onClick={() => {
+                              void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
+                            }}
+                          >
+                            {checkGlyph}
+                            <span>{handoffBusyKey === "close" ? "处理中…" : "确认完成"}</span>
+                          </StreamCardAction>
+                        )}
+                        {triggerableNextActions.map((act) => {
+                          const key = `next:${act.id}`;
+                          const isBusy = handoffBusyKey === key;
+                          const isResumeAction = act.id === RESUME_INTERRUPTED_ACTION_ID;
+                          const isPrimaryBtn = !isReadyToClose && (act.tone === "primary" || isResumeAction);
                           return (
                             <StreamCardAction
-                              key={p.id}
-                              tone="secondary"
-                              size="sm"
+                              key={act.id}
+                              tone={isPrimaryBtn ? "primary" : "secondary"}
+                              className={isPrimaryBtn ? "pp-handoff-action-primary" : undefined}
                               disabled={Boolean(handoffBusyKey)}
+                              title={act.description || act.prompt}
                               onClick={() => {
-                                setRetryEnginePickerOpen(false);
-                                void runHandoffAction(`retry:${p.id}`, () => onRetryWithRuntime(matter.task.id, p.id));
+                                if (onTriggerNextAction) {
+                                  void runHandoffAction(key, () => onTriggerNextAction(matter.task.id, act.id));
+                                } else if (isResumeAction) {
+                                  void runHandoffAction(key, () => onRetryTask(matter.task.id));
+                                }
                               }}
                             >
-                              {handoffBusyKey === `retry:${p.id}` ? "派发中…" : `${p.name}${isCurrent ? "（当前）" : ""}`}
+                              {(isPrimaryBtn || isResumeAction) && playGlyph}
+                              <span>{isBusy ? (isResumeAction ? "继续中…" : "派发中…") : act.label}</span>
                             </StreamCardAction>
                           );
                         })}
+                      </div>
+                    )}
+                    <div className="pp-handoff-utility-actions">
+                      {canSwitchEngine && (
+                        <StreamCardAction
+                          tone={utilityTone}
+                          size="sm"
+                          className="pp-handoff-utility-btn"
+                          data-active={retryEnginePickerOpen ? "true" : undefined}
+                          disabled={Boolean(handoffBusyKey)}
+                          onClick={() => setRetryEnginePickerOpen((v) => !v)}
+                        >
+                          换引擎重做
+                        </StreamCardAction>
+                      )}
+                      {onRequestWait && (
+                        <StreamCardAction
+                          tone={utilityTone}
+                          size="sm"
+                          className="pp-handoff-utility-btn"
+                          disabled={Boolean(handoffBusyKey)}
+                          onClick={() => onRequestWait(matter)}
+                        >
+                          搁置等待
+                        </StreamCardAction>
+                      )}
+                      {!isReadyToClose && onSetDisposition && (
+                        <StreamCardAction
+                          tone={utilityTone}
+                          size="sm"
+                          className="pp-handoff-utility-btn"
+                          disabled={Boolean(handoffBusyKey)}
+                          onClick={() => {
+                            void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
+                          }}
+                        >
+                          {checkGlyph}
+                          <span>{handoffBusyKey === "close" ? "处理中…" : "标记完成"}</span>
+                        </StreamCardAction>
+                      )}
+                    </div>
+                  </StreamCardFooter>
+                  {retryEnginePickerOpen && canSwitchEngine && onRetryWithRuntime && (
+                    <div className="pp-handoff-engine-drawer">
+                      <span className="pp-handoff-engine-label">选择引擎重跑：</span>
+                      {availableRetryProviders.map((p) => {
+                        const isCurrent = ownerProvider?.id === p.id;
+                        return (
+                          <StreamCardAction
+                            key={p.id}
+                            tone="secondary"
+                            size="sm"
+                            disabled={Boolean(handoffBusyKey)}
+                            onClick={() => {
+                              setRetryEnginePickerOpen(false);
+                              void runHandoffAction(`retry:${p.id}`, () => onRetryWithRuntime(matter.task.id, p.id));
+                            }}
+                          >
+                            {handoffBusyKey === `retry:${p.id}` ? "派发中…" : `${p.name}${isCurrent ? "（当前）" : ""}`}
+                          </StreamCardAction>
+                        );
+                      })}
                     </div>
                   )}
                 </StreamCard>
@@ -2163,47 +2248,60 @@ export function MatterXrayView({
             if (disp === "waiting") {
               return (
                 <StreamCard as="section" category="handoff" tone="neutral" size="fill" className="pp-handoff-stream-card" aria-label="等待中状态">
-                  <div className="pp-handoff-card-head">
-                    <span className="pp-handoff-card-kicker">
-                      <span className="pp-dot" data-state="offline" aria-hidden="true" />
-                      <span>等待中</span>
+                  <div className="pp-handoff-top">
+                    <span className="pp-handoff-icon" data-tone="neutral" aria-hidden="true">
+                      {renderHandoffIcon("waiting")}
                     </span>
+                    <div className="pp-handoff-copy">
+                      <div className="pp-handoff-title-row">
+                        <span className="pp-handoff-title">已搁置等待</span>
+                        <StreamCardPill tone="muted" className="pp-handoff-pill">等待中</StreamCardPill>
+                      </div>
+                      <p className="pp-handoff-subtitle">
+                        {formatWaitingSummary(matter.waitingMeta, allMattersById)}
+                      </p>
+                    </div>
                   </div>
-                  <div className="pp-handoff-state-line">
-                    {formatWaitingSummary(matter.waitingMeta, allMattersById)}
-                  </div>
-                  <StreamCardFooter>
-                    {onSetDisposition && (
-                      <StreamCardAction
-                        tone="primary"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("resume", () => onSetDisposition(matter.task.id, "needs_action"));
-                        }}
-                      >
-                        移回待处理
-                      </StreamCardAction>
-                    )}
-                    {onRequestWait && (
-                      <StreamCardAction
-                        tone="secondary"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => onRequestWait(matter)}
-                      >
-                        修改等待条件
-                      </StreamCardAction>
-                    )}
-                    {onSetDisposition && (
-                      <StreamCardAction
-                        tone="ready"
-                        disabled={Boolean(handoffBusyKey)}
-                        onClick={() => {
-                          void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
-                        }}
-                      >
-                        ✓ 标记完成
-                      </StreamCardAction>
-                    )}
+                  <StreamCardFooter className="pp-handoff-footer" data-has-primary="true">
+                    <div className="pp-handoff-primary-actions">
+                      {onSetDisposition && (
+                        <StreamCardAction
+                          tone="primary"
+                          className="pp-handoff-action-primary"
+                          disabled={Boolean(handoffBusyKey)}
+                          onClick={() => {
+                            void runHandoffAction("resume", () => onSetDisposition(matter.task.id, "needs_action"));
+                          }}
+                        >
+                          移回待处理
+                        </StreamCardAction>
+                      )}
+                      {onRequestWait && (
+                        <StreamCardAction
+                          tone="secondary"
+                          disabled={Boolean(handoffBusyKey)}
+                          onClick={() => onRequestWait(matter)}
+                        >
+                          修改等待条件
+                        </StreamCardAction>
+                      )}
+                    </div>
+                    <div className="pp-handoff-utility-actions">
+                      {onSetDisposition && (
+                        <StreamCardAction
+                          tone="ghost"
+                          size="sm"
+                          className="pp-handoff-utility-btn"
+                          disabled={Boolean(handoffBusyKey)}
+                          onClick={() => {
+                            void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
+                          }}
+                        >
+                          {checkGlyph}
+                          <span>标记完成</span>
+                        </StreamCardAction>
+                      )}
+                    </div>
                   </StreamCardFooter>
                 </StreamCard>
               );
@@ -2862,12 +2960,18 @@ export function MatterXrayView({
           const disp = resolveMatterDisposition(matter);
           if (disp === "needs_action") {
             const unseen = isMatterUnseen(matter);
+            const isInterrupted = matter.matterPhase === "interrupted";
             const label = matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss"
               ? "待拍板"
-              : unseen ? "新回复" : "已看未处理";
+              : isInterrupted
+                ? "已中断"
+                : unseen ? "新回复" : "已看未处理";
+            const pillTone = (unseen || matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss" || isInterrupted)
+              ? "warn"
+              : "ready";
             return (
-              <span className="pp-phase-pill" data-tone={unseen || matter.pendingDecisionCount > 0 ? "warn" : "ready"}>
-                <span className="pp-dot" data-state={unseen || matter.pendingDecisionCount > 0 ? "warn" : "ready"} />
+              <span className="pp-phase-pill" data-tone={pillTone}>
+                <span className="pp-dot" data-state={pillTone} />
                 <span>{label}</span>
               </span>
             );

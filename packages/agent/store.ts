@@ -23,6 +23,7 @@ import {
   type ThinkingStep, type ToolExecution, type FulltextWikiHit,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
+import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export function makeCheckpoint(
@@ -634,7 +635,13 @@ export class AgentStore {
                 disposition: "needs_action",
                 lastDeliveredAt: at,
                 waitingMeta: null,
-                bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
+                handoffBrief: buildHeuristicHandoffBrief({
+                  resultText: assistantText ?? undefined,
+                  bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
+                  matterPhase: "interrupted",
+                  now: at,
+                }),
+                bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
               }, at);
             } else if (bgTask.rootTaskId) {
               const root = this.background.findTask(bgTask.rootTaskId);
@@ -647,7 +654,13 @@ export class AgentStore {
                   disposition: "needs_action",
                   lastDeliveredAt: at,
                   waitingMeta: null,
-                  bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可重启继续",
+                  handoffBrief: buildHeuristicHandoffBrief({
+                    resultText: bgTask.taskKind === "followup" ? (assistantText ?? undefined) : undefined,
+                    bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+                    matterPhase: "interrupted",
+                    now: at,
+                  }),
+                  bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
                 }, at);
               }
             }
@@ -1293,6 +1306,19 @@ export class AgentStore {
           ? enriched.disposition
           : (effectiveMatterPhase === "cancelled" ? "closed" : "needs_action");
 
+    const effectiveHandoffBrief = effectiveMatterPhase === "interrupted"
+      ? (
+        enriched.handoffBrief?.nextActions?.some((a) => a.id === RESUME_INTERRUPTED_ACTION_ID)
+          ? enriched.handoffBrief
+          : buildHeuristicHandoffBrief({
+              resultText: enriched.result?.text,
+              bossSummary: cleanBossSummary || fallbackSummary,
+              matterPhase: "interrupted",
+              now: enriched.updatedAt,
+            })
+      )
+      : enriched.handoffBrief;
+
     return {
       task: enriched,
       ownerAgentId,
@@ -1303,7 +1329,7 @@ export class AgentStore {
       ...(enriched.lastViewedAt !== undefined ? { lastViewedAt: enriched.lastViewedAt } : {}),
       ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
       ...(enriched.waitingMeta ? { waitingMeta: enriched.waitingMeta } : {}),
-      ...(enriched.handoffBrief ? { handoffBrief: enriched.handoffBrief } : {}),
+      ...(effectiveHandoffBrief ? { handoffBrief: effectiveHandoffBrief } : {}),
       progressDone,
       progressTotal,
       bossSummary: cleanBossSummary || fallbackSummary,

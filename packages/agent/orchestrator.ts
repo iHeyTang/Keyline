@@ -393,6 +393,7 @@ export class TeamOrchestrator {
       disposition: "in_progress",
       waitingMeta: null,
       closedAt: null,
+      handoffBrief: null,
       bossSummary: `已收到你的指示：${boundText(displayBody, 100)}`,
     });
 
@@ -481,6 +482,7 @@ export class TeamOrchestrator {
       disposition: "in_progress",
       waitingMeta: null,
       closedAt: null,
+      handoffBrief: null,
       bossSummary: boundText(summaryLine, 120),
     });
 
@@ -1014,6 +1016,25 @@ export class TeamOrchestrator {
     return chosen;
   }
 
+  private markMatterInterrupted(rootId: string, summary: string, resultText?: string) {
+    const now = Date.now();
+    const brief = buildHeuristicHandoffBrief({
+      resultText,
+      bossSummary: summary,
+      matterPhase: "interrupted",
+      now,
+    });
+    this.store.updateMatterMeta(rootId, {
+      matterPhase: "interrupted",
+      disposition: "needs_action",
+      lastDeliveredAt: now,
+      waitingMeta: null,
+      closedAt: null,
+      handoffBrief: brief,
+      bossSummary: summary,
+    });
+  }
+
   /**
    * When a background task finishes:
    * - On failure/interruption of a subtask -> route to Lead Owner Recovery Loop (never directly spam Boss!)
@@ -1033,17 +1054,19 @@ export class TeamOrchestrator {
     if (status !== "completed") {
       if (status === "interrupted" && this.closed) {
         if (isMatter) {
-          this.store.updateMatterMeta(task.id, {
-            matterPhase: "interrupted",
-            bossSummary: task.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
-          });
+          this.markMatterInterrupted(
+            task.id,
+            task.error || "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
+            resultText || task.result?.text,
+          );
         } else {
           const root = this.store.background.findTask(rootId);
           if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled") {
-            this.store.updateMatterMeta(root.id, {
-              matterPhase: "interrupted",
-              bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可重启继续",
-            });
+            this.markMatterInterrupted(
+              root.id,
+              "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+              isFollowup ? (resultText || task.result?.text) : undefined,
+            );
           }
         }
         return;
@@ -1084,10 +1107,11 @@ export class TeamOrchestrator {
               });
             }
           } else if (status === "interrupted") {
-            this.store.updateMatterMeta(rootId, {
-              matterPhase: "interrupted",
-              bossSummary: task.error || "跟进运行已中断，已有进展已保留，可重启继续",
-            });
+            this.markMatterInterrupted(
+              rootId,
+              task.error || "跟进运行已中断，已有进展已保留，可继续运行",
+              resultText || task.result?.text,
+            );
           } else {
             this.escalateMatterToBoss({
               rootTaskId: rootId,
@@ -1119,10 +1143,10 @@ export class TeamOrchestrator {
         }
         if (matter && status === "interrupted") {
           if (!hasLiveWork && matter.matterPhase !== "completed" && matter.matterPhase !== "cancelled") {
-            this.store.updateMatterMeta(rootId, {
-              matterPhase: "interrupted",
-              bossSummary: task.error || "内部排查运行已中断，已有进展已保留，可重启继续",
-            });
+            this.markMatterInterrupted(
+              rootId,
+              task.error || "内部排查运行已中断，已有进展已保留，可继续运行",
+            );
           }
           this.callbacks.onStateChange(channelId);
           return;
@@ -1155,10 +1179,11 @@ export class TeamOrchestrator {
           }
           this.store.updateMatterMeta(task.id, { matterPhase: "cancelled", bossSummary: "已停止该事项" });
         } else if (status === "interrupted") {
-          this.store.updateMatterMeta(task.id, {
-            matterPhase: "interrupted",
-            bossSummary: task.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续",
-          });
+          this.markMatterInterrupted(
+            task.id,
+            task.error || "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
+            resultText || task.result?.text,
+          );
         } else {
           this.escalateMatterToBoss({
             rootTaskId: task.id,

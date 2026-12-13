@@ -453,6 +453,9 @@ setTimeout(() => {}, 30000);
 
   assert.equal(afterClose.matter.task.status, "interrupted");
   assert.equal(afterClose.matter.matterPhase, "interrupted");
+  assert.equal(afterClose.matter.disposition, "needs_action");
+  assert.equal(afterClose.matter.handoffBrief?.nextActions[0]?.id, "resume-interrupted");
+  assert.equal(afterClose.matter.handoffBrief?.nextActions[0]?.label, "继续运行");
   assert.match(afterClose.matter.task.error ?? "", /应用关闭或重启/);
   assert.doesNotMatch(afterClose.matter.bossSummary, /已停止该事项/);
   assert.equal(store.workspace.listApprovals({ status: "pending" }).length, 0);
@@ -482,6 +485,7 @@ setTimeout(() => {}, 30000);
   assert.equal(recoveredXray.matter.task.runId, crashRun.id);
   assert.equal(recoveredXray.matter.task.status, "interrupted");
   assert.equal(recoveredXray.matter.matterPhase, "interrupted");
+  assert.equal(recoveredXray.matter.handoffBrief?.nextActions[0]?.id, "resume-interrupted");
   assert.match(recoveredXray.matter.task.error ?? "", /进程退出而中断/);
 });
 
@@ -1479,6 +1483,43 @@ test("supports team_skip_subtask MCP tool, reconciles recovery completion withou
   store.finish(repRun.id, "completed");
   engine.orchestrator.onTaskRunFinished(replacementSub.id, "completed", "新轮次复核完成");
   assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "completed");
+});
+
+test("legacy interrupted matters without stored handoffBrief expose resume-interrupted and resume via matter_trigger_next_action", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const matter = engine.handle("matter_create", {
+    title: "遗留中断任务续跑验证",
+    text: "继续完成接口迁移",
+    ownerAgentId: "agent:coder",
+  });
+  store.db.prepare(`UPDATE background_tasks
+    SET status = 'interrupted', matter_phase = 'interrupted', disposition = 'needs_action',
+        error = '应用关闭或重启，本次运行被中断。已有进展已保留。',
+        boss_summary = '应用关闭或重启，本次运行被中断。已有进展已保留。',
+        handoff_brief_json = NULL
+    WHERE id = ?`).run(matter.task.id);
+
+  const xray = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(xray.matter.matterPhase, "interrupted");
+  assert.equal(xray.matter.handoffBrief?.nextActions[0]?.id, "resume-interrupted");
+  assert.equal(xray.matter.handoffBrief?.nextActions[0]?.label, "继续运行");
+
+  const resumed = engine.handle("matter_trigger_next_action", {
+    taskId: matter.task.id,
+    actionId: "resume-interrupted",
+  });
+  assert.equal(resumed.kind, "followup");
+  assert.equal(resumed.xray.matter.matterPhase, "running");
+  assert.equal(resumed.xray.matter.disposition, "in_progress");
+  assert.equal(resumed.xray.matter.handoffBrief, undefined);
 });
 
 

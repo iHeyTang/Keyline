@@ -2613,14 +2613,17 @@ export function AgentWorkspaceWindow({
         setXrayByMatter((prev) => ({ ...prev, [res.xray!.matter.task.id]: res.xray!, [rootTaskId]: res.xray! }));
       }
       await loadBundle();
+      const isResumeInterrupted = actionId === "resume-interrupted";
       if (res?.kind === "closed") {
         showDotWhisper("任务已完成");
       } else if (res?.kind === "waiting") {
         showDotWhisper("已移入「等待中」");
+      } else if (isResumeInterrupted) {
+        showDotWhisper("已继续运行任务");
       } else {
         showDotWhisper("已把下一步交给伙伴推进");
       }
-      const advanced = advanceNextPendingMatter(rootTaskId);
+      const advanced = isResumeInterrupted ? false : advanceNextPendingMatter(rootTaskId);
       if (!advanced && (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) && !res?.xray) {
         await loadMatterXray(rootTaskId);
       }
