@@ -54,10 +54,14 @@
     --keyline-state-focus: rgb(36 38 43 / 15%);
     --keyline-accent: var(--desktop-accent, #007aff);
     --keyline-focus-ring: var(--keyline-accent);
-    --keyline-status-error: #a52e42;
-    --keyline-status-destructive: #b12f2d;
-    --keyline-status-success: #237348;
-    --keyline-status-warning: #80520f;
+    --keyline-status-error: #d93025;
+    --keyline-status-destructive: #d93025;
+    --keyline-status-success: #168049;
+    --keyline-status-warning: #cf6800;
+    --keyline-status-error-bg: #fdecec;
+    --keyline-status-destructive-bg: #fdecec;
+    --keyline-status-success-bg: #e7f6ee;
+    --keyline-status-warning-bg: #fff3e0;
     --keyline-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 35%), 0 8px 25px rgb(18 23 35 / 15%);
     --keyline-surface-card: color-mix(in srgb, var(--keyline-surface-editor) 75%, transparent);
     --keyline-surface-border: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
@@ -82,10 +86,14 @@
     --keyline-dark-state-focus: rgb(242 242 245 / 20%);
     --keyline-dark-accent: var(--desktop-accent, #64a9ff);
     --keyline-dark-focus-ring: var(--keyline-dark-accent);
-    --keyline-dark-status-error: #ff9ca3;
-    --keyline-dark-status-destructive: #ff8984;
-    --keyline-dark-status-success: #8ed4aa;
-    --keyline-dark-status-warning: #ecc380;
+    --keyline-dark-status-error: #ff6961;
+    --keyline-dark-status-destructive: #ff6961;
+    --keyline-dark-status-success: #45cf7a;
+    --keyline-dark-status-warning: #ffb340;
+    --keyline-dark-status-error-bg: rgb(255 105 97 / 15%);
+    --keyline-dark-status-destructive-bg: rgb(255 105 97 / 15%);
+    --keyline-dark-status-success-bg: rgb(69 207 122 / 14%);
+    --keyline-dark-status-warning-bg: rgb(255 179 64 / 15%);
     --keyline-dark-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 15%), 0 8px 25px rgb(0 0 0 / 31%);
   }
 
@@ -116,6 +124,10 @@
       --keyline-status-destructive: var(--keyline-dark-status-destructive);
       --keyline-status-success: var(--keyline-dark-status-success);
       --keyline-status-warning: var(--keyline-dark-status-warning);
+      --keyline-status-error-bg: var(--keyline-dark-status-error-bg);
+      --keyline-status-destructive-bg: var(--keyline-dark-status-destructive-bg);
+      --keyline-status-success-bg: var(--keyline-dark-status-success-bg);
+      --keyline-status-warning-bg: var(--keyline-dark-status-warning-bg);
       --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
     }
   }
@@ -143,6 +155,10 @@
     --keyline-status-destructive: var(--keyline-dark-status-destructive);
     --keyline-status-success: var(--keyline-dark-status-success);
     --keyline-status-warning: var(--keyline-dark-status-warning);
+    --keyline-status-error-bg: var(--keyline-dark-status-error-bg);
+    --keyline-status-destructive-bg: var(--keyline-dark-status-destructive-bg);
+    --keyline-status-success-bg: var(--keyline-dark-status-success-bg);
+    --keyline-status-warning-bg: var(--keyline-dark-status-warning-bg);
     --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
   }
 }

@@ -379,7 +379,7 @@
   margin-top: 12px;
   padding: 8px 11px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--keyline-status-warning) 10%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 10%, transparent));
   color: var(--keyline-status-warning);
   font-size: 12px;
   display: flex;

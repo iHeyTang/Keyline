@@ -64,15 +64,15 @@
 }
 
 .kl-sc[data-tone="attention"] {
-  --kl-sc-bg: color-mix(in srgb, var(--keyline-status-warning, #b45309) 6%, var(--pp-paper-bg, var(--keyline-surface-dialog, #fff)));
-  --kl-sc-border: color-mix(in srgb, var(--keyline-status-warning, #b45309) 24%, var(--pp-hairline, rgb(0 0 0 / 8%)));
-  --kl-sc-border-hover: color-mix(in srgb, var(--keyline-status-warning, #b45309) 40%, transparent);
+  --kl-sc-bg: color-mix(in srgb, var(--keyline-status-warning, #cf6800) 6%, var(--pp-paper-bg, var(--keyline-surface-dialog, #fff)));
+  --kl-sc-border: color-mix(in srgb, var(--keyline-status-warning, #cf6800) 24%, var(--pp-hairline, rgb(0 0 0 / 8%)));
+  --kl-sc-border-hover: color-mix(in srgb, var(--keyline-status-warning, #cf6800) 40%, transparent);
 }
 
 .kl-sc[data-tone="success"] {
-  --kl-sc-bg: color-mix(in srgb, var(--keyline-status-success, #237348) 5%, var(--pp-paper-bg, var(--keyline-surface-dialog, #fff)));
-  --kl-sc-border: color-mix(in srgb, var(--keyline-status-success, #237348) 22%, var(--pp-hairline, rgb(0 0 0 / 8%)));
-  --kl-sc-border-hover: color-mix(in srgb, var(--keyline-status-success, #237348) 38%, transparent);
+  --kl-sc-bg: color-mix(in srgb, var(--keyline-status-success, #168049) 5%, var(--pp-paper-bg, var(--keyline-surface-dialog, #fff)));
+  --kl-sc-border: color-mix(in srgb, var(--keyline-status-success, #168049) 22%, var(--pp-hairline, rgb(0 0 0 / 8%)));
+  --kl-sc-border-hover: color-mix(in srgb, var(--keyline-status-success, #168049) 38%, transparent);
 }
 
 /* Interactive & active states */
@@ -213,13 +213,13 @@
 }
 
 .kl-sc-icon[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 12%, transparent);
-  color: var(--keyline-status-success, #237348);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 12%, transparent));
+  color: var(--keyline-status-success, #168049);
 }
 
 .kl-sc-icon[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #b45309) 14%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 14%, transparent));
+  color: var(--keyline-status-warning, #cf6800);
 }
 
 .kl-sc-icon[data-tone="doc"] {
@@ -262,13 +262,13 @@
 }
 
 .kl-sc-pill[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 13%, transparent);
-  color: var(--keyline-status-success, #237348);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 13%, transparent));
+  color: var(--keyline-status-success, #168049);
 }
 
 .kl-sc-pill[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #b45309) 14%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 14%, transparent));
+  color: var(--keyline-status-warning, #cf6800);
 }
 
 .kl-sc-pill[data-tone="muted"] {
@@ -420,29 +420,29 @@
 }
 
 .kl-sc-action[data-tone="ready"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success, #237348) 30%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 9%, transparent);
-  color: var(--keyline-status-success, #237348);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #168049) 30%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 9%, transparent));
+  color: var(--keyline-status-success, #168049);
 }
 
 .kl-sc-action[data-tone="ready"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 16%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success, #168049) 16%, transparent);
 }
 
 .kl-sc-action[data-tone="ready"][data-recommended="true"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success, #237348) 48%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 15%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #168049) 46%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 15%, transparent));
   font-weight: var(--keyline-font-weight-semibold, 600);
 }
 
 .kl-sc-action[data-tone="destructive"] {
-  border-color: color-mix(in srgb, var(--keyline-status-destructive, #b12f2d) 28%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-destructive, #d93025) 28%, transparent);
   background: transparent;
-  color: var(--keyline-status-destructive, #b12f2d);
+  color: var(--keyline-status-destructive, #d93025);
 }
 
 .kl-sc-action[data-tone="destructive"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--keyline-status-destructive, #b12f2d) 10%, transparent);
+  background: var(--keyline-status-destructive-bg, color-mix(in srgb, var(--keyline-status-destructive, #d93025) 10%, transparent));
 }
 
 /* Subtle right chevron hint for interactive navigation cards */

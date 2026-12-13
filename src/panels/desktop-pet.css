@@ -260,8 +260,8 @@
 }
 
 .dp-mini-status-pill[data-tone="warn"] {
-  background: rgba(217, 119, 6, 0.14);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, rgba(255, 149, 0, 0.14));
+  color: var(--keyline-status-warning);
 }
 
 .dp-mini-status-pill[data-tone="ready"] {
