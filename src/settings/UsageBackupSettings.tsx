@@ -264,7 +264,180 @@ export function UsageAnalyticsPreferences() {
           )}
         </>
       )}
+
+      <BudgetRoutingGuardrailSection />
     </section>
+  );
+}
+
+interface BudgetRoutingPolicyView {
+  dailyBudgetUsd?: number;
+  weeklyBudgetUsd?: number;
+  monthlyBudgetUsd?: number;
+  automationDailyBudgetUsd?: number;
+  perProjectMonthlyBudgets: Record<string, number>;
+  softWarningRatio: number;
+  onExceedAction: "ask_approval" | "downgrade_model" | "block";
+  tieredRoutingEnabled: boolean;
+  economyProviderId?: string;
+  economyModelByPreset: Record<string, string>;
+}
+
+interface BudgetRoutingStateResponse {
+  policy: BudgetRoutingPolicyView;
+  spend: {
+    dailyUsd: number;
+    weeklyUsd: number;
+    monthlyUsd: number;
+    automationDailyUsd: number;
+    agentMonthlyUsd: number;
+    projectMonthlyUsd: number;
+  };
+}
+
+function BudgetRoutingGuardrailSection() {
+  const [state, setState] = useState<BudgetRoutingStateResponse | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [dailyInput, setDailyInput] = useState("");
+  const [weeklyInput, setWeeklyInput] = useState("");
+  const [monthlyInput, setMonthlyInput] = useState("");
+  const [autoDailyInput, setAutoDailyInput] = useState("");
+
+  const loadBudget = useCallback(async () => {
+    try {
+      const res = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_get");
+      setState(res);
+      setDailyInput(res.policy.dailyBudgetUsd ? String(res.policy.dailyBudgetUsd) : "");
+      setWeeklyInput(res.policy.weeklyBudgetUsd ? String(res.policy.weeklyBudgetUsd) : "");
+      setMonthlyInput(res.policy.monthlyBudgetUsd ? String(res.policy.monthlyBudgetUsd) : "");
+      setAutoDailyInput(res.policy.automationDailyBudgetUsd ? String(res.policy.automationDailyBudgetUsd) : "");
+    } catch { /* non-fatal */ }
+  }, []);
+
+  useEffect(() => {
+    void loadBudget();
+  }, [loadBudget]);
+
+  const savePatch = async (patch: Record<string, unknown>) => {
+    setSaving(true);
+    setNotice("");
+    try {
+      const updated = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_update", { policy: patch });
+      setState(updated);
+      setNotice("预算与路由策略已保存。");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!state) return null;
+  const { policy, spend } = state;
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <SettingsGroup>
+        <SettingsHeading
+          title="预算护栏与分层路由"
+          description="为每日/每周/每月与定时自动化设置美元上限，超限时支持弹窗审批、自动降级经济模型或硬拦截；也可开启分层路由让轻量任务自动走经济档。"
+        />
+        <SettingsRow
+          label="当前消耗概览"
+          description={`今日 ${formatCost(spend.dailyUsd)} · 近 7 天 ${formatCost(spend.weeklyUsd)} · 本月 ${formatCost(spend.monthlyUsd)} · 自动化今日 ${formatCost(spend.automationDailyUsd)}`}
+        >
+          <Button variant="text" size="small" disabled={saving} onClick={() => void loadBudget()}>
+            刷新
+          </Button>
+        </SettingsRow>
+        <SettingsRow label="全局每日 / 每周 / 每月预算上限（USD，留空不限）">
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              type="number"
+              min="0"
+              step="0.5"
+              placeholder="日限"
+              value={dailyInput}
+              onChange={(e) => setDailyInput(e.target.value)}
+              style={{ width: 72, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+            />
+            <input
+              type="number"
+              min="0"
+              step="1"
+              placeholder="周限"
+              value={weeklyInput}
+              onChange={(e) => setWeeklyInput(e.target.value)}
+              style={{ width: 72, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+            />
+            <input
+              type="number"
+              min="0"
+              step="5"
+              placeholder="月限"
+              value={monthlyInput}
+              onChange={(e) => setMonthlyInput(e.target.value)}
+              style={{ width: 72, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+            />
+            <Button
+              variant="capsule"
+              size="small"
+              disabled={saving}
+              onClick={() => void savePatch({
+                dailyBudgetUsd: dailyInput ? Number(dailyInput) : null,
+                weeklyBudgetUsd: weeklyInput ? Number(weeklyInput) : null,
+                monthlyBudgetUsd: monthlyInput ? Number(monthlyInput) : null,
+                automationDailyBudgetUsd: autoDailyInput ? Number(autoDailyInput) : null,
+              })}
+            >
+              保存上限
+            </Button>
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          label="自动化每日预算上限（USD）"
+          description="专门限制定时日程与监听器的每日总消耗，防止无人值守循环意外烧额度"
+        >
+          <input
+            type="number"
+            min="0"
+            step="0.5"
+            placeholder="例如 2.0"
+            value={autoDailyInput}
+            onChange={(e) => setAutoDailyInput(e.target.value)}
+            style={{ width: 92, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="超额处理动作"
+          description="触发任何预算上限时的默认策略"
+        >
+          <select
+            value={policy.onExceedAction}
+            disabled={saving}
+            onChange={(e) => void savePatch({ onExceedAction: e.target.value })}
+            style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+          >
+            <option value="ask_approval">弹窗等待我批准</option>
+            <option value="downgrade_model">自动降级至经济档模型继续</option>
+            <option value="block">硬拦截并中止运行</option>
+          </select>
+        </SettingsRow>
+        <SettingsRow
+          label="智能分层路由（轻量任务自动走经济档）"
+          description="对短摘要、翻译、格式整理、日常巡检等简单任务，0-Token 启发式自动降级至经济模型（如 Flash / Haiku）"
+        >
+          <Button
+            variant={policy.tieredRoutingEnabled ? "filled" : "capsule"}
+            size="small"
+            disabled={saving}
+            onClick={() => void savePatch({ tieredRoutingEnabled: !policy.tieredRoutingEnabled })}
+          >
+            {policy.tieredRoutingEnabled ? "已开启" : "已关闭"}
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+      {notice && <p style={{ fontSize: 12, color: "var(--accent)", marginTop: 6 }}>{notice}</p>}
+    </div>
   );
 }
 
