@@ -10,6 +10,7 @@ interface PinnedToolBoot {
   toolId: string;
   title?: string;
   initialInput?: Record<string, unknown>;
+  projectId?: string;
 }
 
 export function PinnedToolWindow() {
@@ -87,6 +88,7 @@ export function PinnedToolWindow() {
             toolId={boot.toolId}
             title={boot.title}
             initialInput={boot.initialInput}
+            projectId={boot.projectId}
           />
         ) : (
           <div className="a2ui-empty">

@@ -52,8 +52,8 @@
 
 - `ctx.toolId` / `ctx.slug` / `ctx.actor`（`"human" | "agent"`）/ `ctx.permissions`
 - `ctx.packageDir`：只读包目录（读取包内模板或静态资源）
-- `ctx.dataDir`：Keyline 托管的专属持久化数据目录（`{{micro_tool_data_dir}}/<slug>`），可自由读写文件 / SQLite
-- `ctx.project`：仅当微工具归属某个项目时存在（通用工具为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
+- `ctx.dataDir`：Keyline 托管的专属持久化数据目录（普通工具为 `{{micro_tool_data_dir}}/<slug>`；`project_bound` 多项目复用工具在具体项目下运行时自动隔离到 `{{micro_tool_data_dir}}/<slug>/projects/<projectKey>`），可自由读写文件 / SQLite
+- `ctx.project`：当微工具归属某个项目，或 `project_bound` 工具在某个项目下运行时存在（无项目上下文时为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
 - `ctx.storage`：`await ctx.storage.get(key, fallback)` / `set(key, val)` / `delete(key)` / `keys()` / `getAll()` / `clear()`（基于 `ctx.dataDir/_kv.json`，上限 8 MiB）
 - `ctx.exec(target, args = [], opts = {})`（需 `process:exec` 且 `target` 已声明于 `exec.scripts` 或 `exec.commands`）：
   - `opts`: `{ stdin?: string, cwd?: "data" | "package" | "project" | "<dataDir内相对路径>", timeoutMs?: number }`（`cwd: "project"` 仅在绑定有工作目录的项目工具中可用）

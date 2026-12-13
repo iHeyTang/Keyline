@@ -19,9 +19,10 @@ use windows_sys::Win32::{
     },
 };
 
+#[derive(Clone, Copy)]
 pub struct FocusAnchor {
-    hwnd: isize,
-    process_id: u32,
+    pub(crate) hwnd: isize,
+    pub(crate) process_id: u32,
 }
 
 pub fn configure_window(_: &tauri::WebviewWindow) -> tauri::Result<()> {

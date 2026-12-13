@@ -1149,6 +1149,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_set_enabled",
     "tool_set_launcher",
     "tool_set_project",
+    "tool_set_scope",
     "tool_delete",
     "tools_sync_builtins",
     "tool_inspect_import",
@@ -2519,17 +2520,25 @@ pub(crate) async fn agent_skill_reveal(
 pub(crate) async fn agent_tool_data_reveal(
     window: WebviewWindow,
     tool_id: String,
+    project_id: Option<String>,
 ) -> Result<(), String> {
     let app = launcher_only(&window)?;
     let trimmed = tool_id.trim().to_owned();
     if trimmed.is_empty() || trimmed.len() > 120 {
         return Err("工具标识无效。".into());
     }
+    let clean_project_id = project_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.len() <= 64);
     tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = json!({ "toolId": trimmed });
+        if let Some(pid) = clean_project_id {
+            payload["projectId"] = json!(pid);
+        }
         let raw = app.state::<AgentState>().call(
             &app,
             "tool_data_resolve_dir",
-            json!({ "toolId": trimmed }),
+            payload,
         )?;
         let target_str = raw
             .get("path")

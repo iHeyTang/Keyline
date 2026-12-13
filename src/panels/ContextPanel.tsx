@@ -5,7 +5,12 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type { AgentProfile, QuickAction, TaskProject, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
-import { selectPlaybooksForFlash, selectToolsForContextPanel } from "../shared/capability-scope";
+import {
+  effectiveToolScopeMode,
+  matchProjectFromDesktopContext,
+  selectPlaybooksForFlash,
+  selectToolsForContextPanel,
+} from "../shared/capability-scope";
 import { detectContextResources } from "../shared/agent-context-routing";
 import {
   buildBackgroundTaskPayload,
@@ -19,7 +24,7 @@ import {
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
 import { inspectClipboardPreview } from "../shared/quick-tools";
-import { bytesToBase64, openPinnedToolWindow } from "../shared/tool-launcher";
+import { bytesToBase64, openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { matchBuiltinContextToolTriggers, type BuiltinContextToolTrigger } from "../shared/tool-triggers";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -208,6 +213,7 @@ type UnifiedContextMenuItem =
       action: InlineContextQuickAction;
       shortcutIndex?: number;
       partnerHint?: string;
+      projectBadge?: { name: string; color: string };
       dividerBefore?: boolean;
     }
   | {
@@ -230,6 +236,7 @@ type UnifiedContextMenuItem =
       kind: "micro_tool";
       title: string;
       tool: ToolRegistryRecord;
+      projectBadge?: { name: string; color: string };
       dividerBefore?: boolean;
     }
   | {
@@ -465,9 +472,31 @@ export function ContextPanel() {
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
+  const matchedDesktopProject = useMemo(() => {
+    if (!snapshot || projects.length === 0) return null;
+    return matchProjectFromDesktopContext(
+      {
+        appName: snapshot.appName,
+        appId: snapshot.appId,
+        windowTitle: snapshot.window?.title,
+        pageUrl: snapshot.page?.url,
+        pageTitle: snapshot.page?.title,
+        selectedFolderPaths: snapshot.selectedFolders?.map((f) => f.path),
+      },
+      projects,
+    );
+  }, [projects, snapshot]);
+
+  const activeProjectId = matchedDesktopProject?.project.id ?? null;
+
   const scopedPlaybooks = useMemo(
-    () => selectPlaybooksForFlash(playbooks, projects),
-    [playbooks, projects],
+    () => selectPlaybooksForFlash(playbooks, projects, {
+      activeProjectId,
+      appName: snapshot?.appName,
+      appId: snapshot?.appId,
+      pageUrl: snapshot?.page?.url,
+    }),
+    [activeProjectId, playbooks, projects, snapshot?.appId, snapshot?.appName, snapshot?.page?.url],
   );
 
   const inlineActions = useMemo(
@@ -479,9 +508,13 @@ export function ContextPanel() {
           fileExtensions: detected.fileExtensions,
           playbooks: scopedPlaybooks,
           strictBuiltins: playbooksLoaded,
+          activeProjectId,
+          appName: snapshot.appName,
+          appId: snapshot.appId,
+          pageUrl: snapshot.page?.url,
         })
       : []),
-    [detected.fileExtensions, detected.resources, snapshot, scopedPlaybooks, playbooksLoaded],
+    [activeProjectId, detected.fileExtensions, detected.resources, snapshot, scopedPlaybooks, playbooksLoaded],
   );
   const shortcutActions = useMemo(
     () => inlineActions.filter((a) => a.kind === "inline_ai" || a.kind === "playbook_ai"),
@@ -516,43 +549,59 @@ export function ContextPanel() {
     });
   }, [microTools, snapshot]);
 
-  // 0-Token Vibe Micro-Tools compatible with highlighted text or selected files (global-only in everyday Flash Dispatch)
+  // Local Micro-Tools compatible with highlighted content OR active desktop project
   const matchedMicroTools = useMemo(() => {
     if (!snapshot || microTools.length === 0) return [];
-    const customTools = selectToolsForContextPanel(microTools, projects).filter((t) => t.sourceKind !== "builtin");
+    const customTools = selectToolsForContextPanel(microTools, projects, {
+      activeProjectId,
+      appName: snapshot.appName,
+      appId: snapshot.appId,
+      pageUrl: snapshot.page?.url,
+    }).filter((t) => t.sourceKind !== "builtin");
     if (customTools.length === 0) return [];
     const hasText = Boolean(snapshot.selectedText?.trim());
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
-    if (!hasText && !hasFiles) return [];
+    const hasFolders = Boolean(snapshot.selectedFolders?.length);
     const textLower = (snapshot.selectedText ?? "").toLowerCase();
     return customTools.filter((tool) => {
       if (tool.contextRules?.enabled === false) return false;
+      const mode = effectiveToolScopeMode(tool);
+      const isProjectMatchedTool = Boolean(
+        activeProjectId && (mode === "project_bound" || tool.projectId === activeProjectId),
+      );
       if (tool.contextRules?.resources?.length) {
         if (!tool.contextRules.resources.some((r) => detected.resources.includes(r))) return false;
       }
       if (tool.contextRules?.keywords?.length && hasText) {
         if (!tool.contextRules.keywords.some((kw) => textLower.includes(kw.toLowerCase()))) return false;
       }
+      // Project-scoped or multi-project A2UI tools surface directly when inside that project's desktop context
+      if (isProjectMatchedTool && toolSupportsA2UIPanel(tool)) {
+        return true;
+      }
+      if (!hasText && !hasFiles && !hasFolders) return false;
       const props = (tool.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
       const keys = Object.keys(props);
-      if (keys.length === 0) return hasText;
+      if (keys.length === 0) return hasText || isProjectMatchedTool;
       if (hasText && keys.some((k) => /^(?:text|input|content|json|code|query|raw|source)$/i.test(k) || props[k]?.type === "string")) {
         return true;
       }
-      if (hasFiles && keys.some((k) => /^(?:path|filepath|file|dir|folder)$/i.test(k))) {
+      if ((hasFiles || hasFolders) && keys.some((k) => /^(?:path|filepath|file|dir|folder)$/i.test(k))) {
         return true;
       }
       return false;
     }).slice(0, 3);
-  }, [detected.resources, microTools, projects, snapshot]);
+  }, [activeProjectId, detected.resources, microTools, projects, snapshot]);
 
   const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
     const items: UnifiedContextMenuItem[] = [];
+    const matchedProj = matchedDesktopProject?.project;
 
-    // 1) Unified quick shortcuts (built-in + custom matching shortcuts)
+    // 1) Unified quick shortcuts (matched project shortcuts first, then built-in + global custom)
     shortcutActions.forEach((act, idx) => {
       const boundAgent = act.playbook?.agentId ? agentsById.get(act.playbook.agentId) : undefined;
       const partnerHint = boundAgent && boundAgent.id !== defaultAgent?.id ? boundAgent.name : undefined;
+      const isMatchedProjectShortcut = Boolean(matchedProj && act.playbook?.projectId === matchedProj.id);
       items.push({
         id: act.id,
         kind: "shortcut",
@@ -560,10 +609,11 @@ export function ContextPanel() {
         action: act,
         ...(idx < 4 ? { shortcutIndex: idx } : {}),
         ...(partnerHint ? { partnerHint } : {}),
+        ...(isMatchedProjectShortcut && matchedProj ? { projectBadge: { name: matchedProj.name, color: matchedProj.color } } : {}),
       });
     });
 
-    // 2) Instant local copy & matching 0-Token tools
+    // 2) Instant local copy & matching local tools
     let toolSectionStarted = false;
     const markToolDivider = () => {
       if (toolSectionStarted) return false;
@@ -590,11 +640,16 @@ export function ContextPanel() {
       });
     }
     for (const tool of matchedMicroTools) {
+      const mode = effectiveToolScopeMode(tool);
+      const isMatchedProjectTool = Boolean(
+        matchedProj && (mode === "project_bound" || tool.projectId === matchedProj.id),
+      );
       items.push({
         id: `microtool:${tool.id}`,
         kind: "micro_tool",
         title: tool.title,
         tool,
+        ...(isMatchedProjectTool && matchedProj ? { projectBadge: { name: matchedProj.name, color: matchedProj.color } } : {}),
         dividerBefore: markToolDivider(),
       });
     }
@@ -650,6 +705,7 @@ export function ContextPanel() {
     instantSuggestion,
     builtinToolTriggers,
     matchedMicroTools,
+    matchedDesktopProject,
     detected.resources.length,
     backgroundTaskAction,
   ]);
@@ -886,6 +942,26 @@ export function ContextPanel() {
     if (firstFile?.name) {
       input.fileName = firstFile.name;
     }
+    const effectiveProjectId = effectiveToolScopeMode(tool) === "project_bound"
+      ? (matchedDesktopProject?.project.id ?? undefined)
+      : (tool.projectId ?? undefined);
+
+    if (toolSupportsA2UIPanel(tool)) {
+      setError("");
+      try {
+        const matchedProj = effectiveProjectId ? projects.find((p) => p.id === effectiveProjectId) : undefined;
+        await openPinnedToolWindow({
+          toolId: tool.id,
+          title: matchedProj ? `${matchedProj.name} · ${tool.title}` : tool.title,
+          initialInput: input,
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+        });
+        dismiss();
+      } catch (failure) {
+        setError(errorMessage(failure));
+      }
+      return;
+    }
 
     abortActiveStream();
     const request = generation.current;
@@ -903,7 +979,7 @@ export function ContextPanel() {
     setInlineRun({
       action: syntheticAction,
       streamId,
-      agentName: "0 Token · 本地微工具",
+      agentName: "本地微工具",
       status: "running",
       output: "",
       history: [],
@@ -912,7 +988,12 @@ export function ContextPanel() {
     try {
       const res = await invoke<ToolRunResult>("agent_workspace_rpc", {
         method: "tool_run",
-        args: { toolId: tool.id, input, actor: "human" },
+        args: {
+          toolId: tool.id,
+          input,
+          actor: "human",
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+        },
       });
       if (!isCurrent()) return;
       const rendered = typeof res.output === "string"
@@ -1573,6 +1654,7 @@ export function ContextPanel() {
           <header ref={panelHeader} className="context-panel-head">
             <span className="context-panel-heading">
               {detected.summary ? `闪派 · ${detected.summary}` : "闪派"}
+              {matchedDesktopProject ? ` · ${matchedDesktopProject.project.name}` : ""}
               {orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
             </span>
           </header>
@@ -1604,7 +1686,12 @@ export function ContextPanel() {
                 );
 
                 const trailingNode = item.kind === "shortcut" ? (
-                  item.partnerHint ? (
+                  item.projectBadge ? (
+                    <span className="context-menu-trailing" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <span style={{ width: 6, height: 6, borderRadius: "50%", background: item.projectBadge.color, flexShrink: 0 }} aria-hidden="true" />
+                      <span>{item.projectBadge.name}</span>
+                    </span>
+                  ) : item.partnerHint ? (
                     <span className="context-menu-trailing">{item.partnerHint}</span>
                   ) : item.shortcutIndex !== undefined ? (
                     <kbd className="context-menu-kbd" aria-hidden="true">{item.shortcutIndex + 1}</kbd>
@@ -1613,8 +1700,17 @@ export function ContextPanel() {
                   <span className="context-menu-trailing" data-ok={instantCopied || undefined}>
                     {instantCopied ? "已复制" : "复制"}
                   </span>
-                ) : item.kind === "builtin_tool" || item.kind === "micro_tool" ? (
+                ) : item.kind === "builtin_tool" ? (
                   <span className="context-menu-trailing">工具</span>
+                ) : item.kind === "micro_tool" ? (
+                  item.projectBadge ? (
+                    <span className="context-menu-trailing" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <span style={{ width: 6, height: 6, borderRadius: "50%", background: item.projectBadge.color, flexShrink: 0 }} aria-hidden="true" />
+                      <span>{item.projectBadge.name}</span>
+                    </span>
+                  ) : (
+                    <span className="context-menu-trailing">工具</span>
+                  )
                 ) : item.kind === "background_task" ? (
                   <span className="context-menu-trailing">填写要求</span>
                 ) : item.kind === "partner" && !item.isDefault && item.roleHint ? (

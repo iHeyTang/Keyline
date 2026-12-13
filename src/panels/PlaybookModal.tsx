@@ -13,12 +13,29 @@ import {
   extractPlaybookVariables,
 } from "../../packages/agent/composer-commands.ts";
 import { isQuickActionVisibleInFlash } from "../shared/context-quick-actions";
+import { APP_RULE_PRESETS } from "../shared/capability-scope";
 import {
   formatShortcutAcceptsLabel,
   normalizeExtensionListKey,
   parseShortcutExtensions,
   SHORTCUT_FILE_EXTENSION_PRESETS,
 } from "./automation-view-model";
+
+const SHORTCUT_APP_PRESET_LABELS = APP_RULE_PRESETS.slice(0, 6).map((p) => p.label);
+
+function parseCommaList(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,，\n]+/)) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -38,6 +55,8 @@ export interface PlaybookInitialDraft {
   showInLauncher?: boolean;
   acceptsInput?: QuickActionAcceptsInput;
   acceptExtensions?: string[];
+  matchApps?: string[];
+  matchUrlPatterns?: string[];
 }
 
 function displayVarLabel(varName: string): string {
@@ -75,6 +94,10 @@ export function PlaybookEditorModal({
   const [acceptsInput, setAcceptsInput] = useState<QuickActionAcceptsInput>("any");
   const [extensionsText, setExtensionsText] = useState("");
   const [showCustomExtInput, setShowCustomExtInput] = useState(false);
+  const [matchApps, setMatchApps] = useState<string[]>([]);
+  const [customAppsText, setCustomAppsText] = useState("");
+  const [showCustomAppsInput, setShowCustomAppsInput] = useState(false);
+  const [matchUrlsText, setMatchUrlsText] = useState("");
   const [promptTemplate, setPromptTemplate] = useState("");
   const [showInContext, setShowInContext] = useState(true);
   const [showMore, setShowMore] = useState(false);
@@ -105,6 +128,14 @@ export function PlaybookEditorModal({
       (p) => normalizeExtensionListKey(p.value) === normalizeExtensionListKey(initExtText),
     );
     setShowCustomExtInput(Boolean(initExtText) && !matchesPreset);
+    const initApps = initial?.matchApps ?? [];
+    const presetAppSet = new Set(SHORTCUT_APP_PRESET_LABELS.map((l) => l.toLowerCase()));
+    const presetPicked = initApps.filter((a) => presetAppSet.has(a.toLowerCase()));
+    const customPicked = initApps.filter((a) => !presetAppSet.has(a.toLowerCase()));
+    setMatchApps(presetPicked);
+    setCustomAppsText(customPicked.join(", "));
+    setShowCustomAppsInput(customPicked.length > 0);
+    setMatchUrlsText((initial?.matchUrlPatterns ?? []).join(", "));
     setPromptTemplate(initial?.promptTemplate ?? "");
     setShowInContext(initial ? isQuickActionVisibleInFlash(initial) : true);
     setShowMore(false);
@@ -130,16 +161,31 @@ export function PlaybookEditorModal({
     [acceptsInput, extensionsText],
   );
 
+  const combinedMatchApps = useMemo(() => {
+    const merged = [...matchApps, ...parseCommaList(customAppsText)];
+    const seen = new Set<string>();
+    return merged.filter((item) => {
+      const k = item.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [matchApps, customAppsText]);
+
+  const parsedMatchUrls = useMemo(() => parseCommaList(matchUrlsText), [matchUrlsText]);
+
   const advancedCount = useMemo(() => {
     let count = 0;
     if (slashSlug.trim()) count += 1;
     if (agentId) count += 1;
     if (acceptsInput !== "any") count += 1;
     if (parsedExtensions.length > 0) count += 1;
+    if (combinedMatchApps.length > 0) count += 1;
+    if (parsedMatchUrls.length > 0) count += 1;
     if (defaultMode === "task") count += 1;
     if (!showInContext) count += 1;
     return count;
-  }, [slashSlug, agentId, acceptsInput, parsedExtensions.length, defaultMode, showInContext]);
+  }, [slashSlug, agentId, acceptsInput, parsedExtensions.length, combinedMatchApps.length, parsedMatchUrls.length, defaultMode, showInContext]);
 
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -164,6 +210,10 @@ export function PlaybookEditorModal({
         showInContext,
         acceptsInput,
         acceptExtensions: acceptsInput === "file" ? parsedExtensions : [],
+        ...(isBuiltinShortcut ? {} : {
+          matchApps: combinedMatchApps,
+          matchUrlPatterns: parsedMatchUrls,
+        }),
         pinned: true,
       });
       onSaved(saved);
@@ -194,7 +244,7 @@ export function PlaybookEditorModal({
     <Modal
       open={open}
       title={isEditing ? "编辑快捷指令" : "新建快捷指令"}
-      description="手动一键调用的常用 AI 指令（固定规则 0 消耗请建「微工具」，按时自动跑请建「自动化」）。"
+      description="把常用提问存成一键指令，随时在对话和闪派中调用。"
       onCancel={() => {
         if (!saving && !deleting) onClose();
       }}
@@ -291,20 +341,20 @@ export function PlaybookEditorModal({
           <div className="pp-onboard-field">
             <label className="pp-onboard-label" htmlFor="pb-project">
               归属范围
-              <span className="pp-onboard-optional">项目结束后还会用选「全局通用」，仅服务单个项目请选对应项目</span>
+              <span className="pp-onboard-optional">日常都能用选「日常通用」，只在这个项目里用选对应项目</span>
             </label>
             <CapsuleSelect
               id="pb-project"
               className="pp-onboard-select"
               variant="compact"
-              selectedLabel={selectedProject ? `项目专属 · ${selectedProject.name}` : "全局通用（日常随身）"}
+              selectedLabel={selectedProject ? `仅「${selectedProject.name}」使用` : "日常通用"}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
             >
-              <option value="">全局通用（日常随身）</option>
+              <option value="">日常通用</option>
               {selectableProjects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  项目专属 · {p.name}{p.archived ? "（已归档）" : ""}
+                  仅「{p.name}」使用{p.archived ? "（已归档）" : ""}
                 </option>
               ))}
             </CapsuleSelect>
@@ -457,6 +507,72 @@ export function PlaybookEditorModal({
                   </CapsuleSelect>
                 </div>
               </div>
+
+              {!isBuiltinShortcut && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      限定出现应用
+                      <span className="pp-onboard-optional">选填 · 仅在指定软件里自动推荐，留空表示所有软件通用</span>
+                    </label>
+                    <div className="pp-shortcut-ext-presets" role="group" aria-label="常用应用预设">
+                      {SHORTCUT_APP_PRESET_LABELS.map((label) => {
+                        const active = matchApps.some((item) => item.toLowerCase() === label.toLowerCase());
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            className="pp-shortcuts-filter-pill"
+                            data-active={active || undefined}
+                            onClick={() => {
+                              setMatchApps((prev) =>
+                                prev.some((item) => item.toLowerCase() === label.toLowerCase())
+                                  ? prev.filter((item) => item.toLowerCase() !== label.toLowerCase())
+                                  : [...prev, label],
+                              );
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className="pp-shortcuts-filter-pill"
+                        data-active={(showCustomAppsInput || Boolean(customAppsText.trim())) || undefined}
+                        onClick={() => setShowCustomAppsInput((v) => !v)}
+                      >
+                        其他应用
+                      </button>
+                    </div>
+                    {showCustomAppsInput && (
+                      <input
+                        id="pb-match-apps"
+                        type="text"
+                        className="pp-onboard-input"
+                        value={customAppsText}
+                        placeholder="输入应用名，逗号分隔，例如：Notion, Slack, Figma"
+                        onChange={(e) => setCustomAppsText(e.target.value)}
+                      />
+                    )}
+                  </div>
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="pb-match-urls">
+                      限定出现网址
+                      <span className="pp-onboard-optional">选填 · 仅在打开匹配网页时自动推荐</span>
+                    </label>
+                    <input
+                      id="pb-match-urls"
+                      type="text"
+                      className="pp-onboard-input"
+                      value={matchUrlsText}
+                      placeholder="例如：github.com, feishu.cn（逗号分隔，留空不限）"
+                      onChange={(e) => setMatchUrlsText(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="pp-auto-flat-switch">
                 <div className="pp-auto-flat-switch-copy">

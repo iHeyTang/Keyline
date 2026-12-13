@@ -340,3 +340,86 @@ test("isQuickActionVisibleInFlash unifies showInContext and showInLauncher acros
   assert.equal(actions.some((a) => a.id === "translate"), false);
   assert.equal(actions.some((a) => a.id === "playbook:qa:custom-hidden"), false);
 });
+
+test("selectInlineContextActions respects matchApps/matchUrlPatterns and prioritizes matched project shortcuts", () => {
+  const playbooks = [
+    {
+      id: "qa:feishu-minutes",
+      title: "飞书纪要整理",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "整理成飞书纪要：{{input}}",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "text",
+      matchApps: ["飞书"],
+      pinned: true,
+      sortOrder: 10,
+      isBuiltin: false,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "qa:superun-bug",
+      projectId: "proj:superun",
+      title: "superun 归类缺陷",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "按 superun 模板归类：{{input}}",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: true,
+      sortOrder: 20,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+    {
+      id: "qa:global-bullet",
+      title: "转成要点",
+      description: "",
+      kind: "agent_prompt",
+      promptTemplate: "列出要点：{{input}}",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: true,
+      sortOrder: 30,
+      isBuiltin: false,
+      createdAt: 3,
+      updatedAt: 3,
+    },
+  ];
+
+  // In Feishu without superun matched -> Feishu shortcut + global shortcut appear, superun does not
+  const inFeishu = selectInlineContextActions(["text"], "讨论下周发布", {
+    playbooks,
+    strictBuiltins: true,
+    appName: "Lark",
+    appId: "com.electron.lark",
+  });
+  assert.deepEqual(
+    inFeishu.map((a) => a.id),
+    ["playbook:qa:feishu-minutes", "playbook:qa:global-bullet", "to_task"],
+  );
+
+  // In Cursor inside superun -> superun shortcut appears FIRST, Feishu shortcut is filtered out
+  const inSuperunCursor = selectInlineContextActions(["text"], "讨论下周发布", {
+    playbooks,
+    strictBuiltins: true,
+    activeProjectId: "proj:superun",
+    appName: "Cursor",
+    appId: "com.todesktop.230313mzl4w4u92",
+  });
+  assert.deepEqual(
+    inSuperunCursor.map((a) => a.id),
+    ["playbook:qa:superun-bug", "playbook:qa:global-bullet", "to_task"],
+  );
+});

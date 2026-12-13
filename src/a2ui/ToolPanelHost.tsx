@@ -17,6 +17,8 @@ export interface ToolPanelHostProps {
   toolId: string;
   title?: string;
   initialInput?: Record<string, unknown>;
+  /** Optional TaskProject ID injected into `tool_a2ui_init` for `project_bound` tools. */
+  projectId?: string;
   /** Called when an A2UI tool requests opening another tool (cross-tool handoff). */
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
   /** Called whenever the tool initializes / runs so parent lists can refresh usage counters. */
@@ -26,6 +28,7 @@ export interface ToolPanelHostProps {
 export function ToolPanelHost({
   toolId,
   initialInput,
+  projectId,
   onOpenTool,
   onUsageChanged,
 }: ToolPanelHostProps) {
@@ -107,6 +110,7 @@ export function ToolPanelHost({
                 width: def?.defaultWindowSize.width ?? 880,
                 height: def?.defaultWindowSize.height ?? 620,
                 initialInput: eff.initialInput ?? {},
+                ...(projectId ? { projectId } : {}),
               },
             });
           }
@@ -115,7 +119,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "操作失败", "error");
       }
     }
-  }, [showToast]);
+  }, [projectId, showToast]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -151,7 +155,11 @@ export function ToolPanelHost({
         } else {
           const res = await invoke<A2UIResponse>("agent_workspace_rpc", {
             method: "tool_a2ui_init",
-            args: { toolId, input: parsedInput },
+            args: {
+              toolId,
+              input: parsedInput,
+              ...(projectId ? { projectId } : {}),
+            },
           });
           if (cancelled) {
             if (res.sessionId) {
@@ -187,7 +195,7 @@ export function ToolPanelHost({
         }).catch(() => {});
       }
     };
-  }, [applyResponse, controller, inputSignature, retryNonce, toolId]);
+  }, [applyResponse, controller, inputSignature, projectId, retryNonce, toolId]);
 
   const handleUserAction = useCallback(async (action: A2UIUserAction) => {
     setBusy(true);

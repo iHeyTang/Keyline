@@ -2990,6 +2990,27 @@ export function AgentWorkspaceWindow({
     setModal("task");
   };
 
+  const openGeneralizeMicroToolTask = (tool: ToolRegistryRecord, sourceProject?: TaskProject) => {
+    const projectLabel = sourceProject?.name ? `项目「${sourceProject.name}」` : "原项目";
+    const brief = [
+      `请帮我把${projectLabel}专属工具「${tool.title}」改造为可复用的通用工具：`,
+      `1. 去掉里面只针对${projectLabel}写死的路径、名称或业务配置；`,
+      `2. 如果它适合在任意项目里使用（比如分支管理、文档检查），改为「所有项目复用」，按当前项目自动切换目录并各自保存独立数据；如果与项目无关，则改为「日常通用」；`,
+      `3. 改完后自动测试无误并原地更新。`,
+    ].join("\n");
+    const sourceContext = [
+      `待改造工具：${tool.title} (${tool.id} / slug=${tool.slug})`,
+      sourceProject ? `原所属项目：${sourceProject.name} (${sourceProject.id})` : "",
+      sourceProject?.defaultCwd ? `原项目工作目录：${sourceProject.defaultCwd}` : "",
+      `【改造技术要求】先用 keyline_list_tools 定位 ${tool.slug} 的 sourceDir；项目相关路径改为运行时读取 ctx.project（ctx.project?.defaultCwd / ctx.project?.name / ctx.exec(..., { cwd: "project" })）；测试通过后原地升级并通过 keyline_manage_tool(action: "set_scope", scopeMode: "project_bound" | "global") 切换作用域。`,
+    ].filter(Boolean).join("\n");
+    openNewMicroToolTask({
+      brief,
+      sourceContext,
+      authorAgentId: tool.authorAgentId,
+    });
+  };
+
   const openNewScheduleModal = (agentId?: string, initialText = "", explicitProjectId?: string) => {
     setEditingScheduleId(null);
     setSchedTitle("");
@@ -3357,7 +3378,8 @@ export function AgentWorkspaceWindow({
       || "新任务";
 
     const isMicroToolTask = taskModalIntent === "micro_tool";
-    const resolvedMicroToolProject = isMicroToolTask && taskProjectId && taskProjectId !== "auto"
+    const isProjectBoundMicroTool = isMicroToolTask && taskProjectId === "__project_bound__";
+    const resolvedMicroToolProject = isMicroToolTask && taskProjectId && taskProjectId !== "auto" && !isProjectBoundMicroTool
       ? activeProjects.find((p) => p.id === taskProjectId)
       : undefined;
     const finalTitle = isMicroToolTask
@@ -3365,9 +3387,11 @@ export function AgentWorkspaceWindow({
       : deriveTaskTitleFromText(titleSource);
     const finalText = isMicroToolTask
       ? [
-          resolvedMicroToolProject
-            ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 0-Token 本地微工具，并通过传参 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。`
-            : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个全局通用的 Keyline 0-Token 本地微工具并直接上架到「工具」工作台。",
+          isProjectBoundMicroTool
+            ? "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个「所有项目复用」的 Keyline 本地微工具（传参 `scopeMode: \"project_bound\"`，不绑定单个 `projectId`）：运行时通过 `ctx.project?.defaultCwd`、`ctx.project?.name` 和 `ctx.exec(..., { cwd: \"project\" })` 自动适配当前项目目录，持久化数据由 Keyline 按项目自动隔离。"
+            : resolvedMicroToolProject
+              ? `请严格遵循内置技能 \`keyline-micro-tools\`（含其 \`references/\` 规范），帮我为项目「${resolvedMicroToolProject.name}」制作一个项目专属的 Keyline 本地微工具，并通过传参 \`scopeMode: "project"\` 与 \`projectId: "${resolvedMicroToolProject.id}"\` 直接上架到该项目的「工具箱」（不要写死项目本地路径，优先使用 \`ctx.project?.defaultCwd\` 与 \`ctx.exec(..., { cwd: "project" })\`）。`
+              : "请严格遵循内置技能 `keyline-micro-tools`（含其 `references/` 规范），帮我制作一个日常通用的 Keyline 本地微工具（`scopeMode: \"global\"`）并直接上架到「工具」工作台。",
           "",
           `【工具需求】\n${composedText}`,
           ...(taskModalSourceContext ? ["", `【参考上下文】\n${taskModalSourceContext}`] : []),
@@ -3377,9 +3401,10 @@ export function AgentWorkspaceWindow({
     setSubmittingTask(true);
     try {
       const attachments = await encodeDraftAttachments(submission.attachments);
+      const matterProjectId = isProjectBoundMicroTool ? "" : taskProjectId;
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
-        ...(taskProjectId ? { projectId: taskProjectId } : {}),
+        ...(matterProjectId ? { projectId: matterProjectId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
         title: finalTitle,
         text: finalText,
@@ -4062,7 +4087,7 @@ export function AgentWorkspaceWindow({
       await loadBundle();
       const targetName = targetProjectId
         ? `项目「${projects.find((p) => p.id === targetProjectId)?.name ?? "目标项目"}」`
-        : "全局通用快捷指令";
+        : "日常通用快捷指令";
       showDotWhisper(`已将「${updated.title}」移至${targetName}`);
     } catch (failure) {
       setError(errorText(failure));
@@ -4083,6 +4108,8 @@ export function AgentWorkspaceWindow({
       showInContext: playbook.showInContext,
       acceptsInput: playbook.acceptsInput,
       acceptExtensions: playbook.acceptExtensions,
+      matchApps: playbook.matchApps,
+      matchUrlPatterns: playbook.matchUrlPatterns,
     });
   }, []);
 
@@ -4589,6 +4616,7 @@ export function AgentWorkspaceWindow({
             onOpenLink={openExternalLink}
             onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
             onCreateMicroTool={(projectId) => openNewMicroToolTask({ projectId })}
+            onGeneralizeMicroTool={(tool, sourceProject) => openGeneralizeMicroToolTask(tool, sourceProject)}
             onCreatePlaybook={(projectId) => {
               setPlaybookEditorDraft({
                 projectId,
@@ -4789,6 +4817,7 @@ export function AgentWorkspaceWindow({
             openShortcuts={pendingToolsShortcuts}
             onConsumeOpenShortcuts={() => setPendingToolsShortcuts(false)}
             onCreateMicroTool={() => openNewMicroToolTask()}
+            onGeneralizeMicroTool={(tool, sourceProject) => openGeneralizeMicroToolTask(tool, sourceProject)}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
             onCreatePlaybook={() => {
@@ -6207,7 +6236,11 @@ export function AgentWorkspaceWindow({
             submitLabel={submittingTask ? "派发中…" : (taskModalIntent === "micro_tool" ? "交给伙伴制作" : "派发任务")}
             label={taskModalIntent === "micro_tool" ? "微工具需求" : "任务内容"}
             placeholder={taskModalIntent === "micro_tool"
-              ? "描述你想做的 0-Token 微工具，可附样例文件或截图，伙伴会开发、沙箱自测并直接上架到「工具」…"
+              ? (taskProjectId === "__project_bound__"
+                ? "描述你想做的小工具（可附样例文件或截图），伙伴完成后会自动出现在每个项目的「工具箱」，且各项目数据独立…"
+                : selectedTaskProject
+                  ? `描述你想为「${selectedTaskProject.name}」做的小工具（可附样例或截图），伙伴完成后会直接放进该项目的「工具箱」…`
+                  : "描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…")
               : "直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…"}
             pending={submittingTask}
             available={Boolean(bundle && activeAgents.length > 0 && !submittingTask)}
@@ -6236,21 +6269,29 @@ export function AgentWorkspaceWindow({
                     id="task-project"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label={taskModalIntent === "micro_tool" ? "归属范围" : "所属项目"}
+                    aria-label={taskModalIntent === "micro_tool" ? "适用范围" : "所属项目"}
                     selectedLabel={
-                      selectedTaskProject
-                        ? (taskModalIntent === "micro_tool" ? `项目 · ${selectedTaskProject.name}` : selectedTaskProject.name)
-                        : taskModalIntent === "micro_tool"
-                          ? "全局通用"
-                          : taskProjectId === "auto"
-                            ? "自动归类"
-                            : "未分类"
+                      taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
+                        ? "所有项目复用"
+                        : selectedTaskProject
+                          ? (taskModalIntent === "micro_tool" ? `仅「${selectedTaskProject.name}」` : selectedTaskProject.name)
+                          : taskModalIntent === "micro_tool"
+                            ? "日常通用"
+                            : taskProjectId === "auto"
+                              ? "自动归类"
+                              : "未分类"
                     }
-                    value={selectedTaskProject ? taskProjectId : (taskModalIntent === "micro_tool" ? "" : (taskProjectId === "auto" ? "auto" : ""))}
+                    value={
+                      taskModalIntent === "micro_tool" && taskProjectId === "__project_bound__"
+                        ? "__project_bound__"
+                        : selectedTaskProject
+                          ? taskProjectId
+                          : (taskModalIntent === "micro_tool" ? "" : (taskProjectId === "auto" ? "auto" : ""))
+                    }
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setTaskProjectId(nextId);
-                      if (nextId && nextId !== "auto" && !taskAssigneeId) {
+                      if (nextId && nextId !== "auto" && nextId !== "__project_bound__" && !taskAssigneeId) {
                         const chosen = activeProjects.find((p) => p.id === nextId);
                         if (chosen?.defaultAgentId && activeAgents.some((a) => a.id === chosen.defaultAgentId)) {
                           setTaskAssigneeId(chosen.defaultAgentId);
@@ -6260,9 +6301,10 @@ export function AgentWorkspaceWindow({
                   >
                     {taskModalIntent === "micro_tool" ? (
                       <>
-                        <option value="">全局通用（工具台）</option>
+                        <option value="">日常通用（不绑定项目）</option>
+                        <option value="__project_bound__">所有项目复用（各项目数据独立）</option>
                         {activeProjects.map((p) => (
-                          <option key={p.id} value={p.id}>项目专属 · {p.name}</option>
+                          <option key={p.id} value={p.id}>仅「{p.name}」使用</option>
                         ))}
                       </>
                     ) : (

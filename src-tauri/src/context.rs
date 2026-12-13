@@ -64,6 +64,33 @@ pub(crate) struct ContextSnapshot {
     pub(crate) selected_folders: Vec<ContextFolder>,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FrontmostContext {
+    pub(crate) app_name: String,
+    pub(crate) app_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) window_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) page_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) document_path: Option<String>,
+}
+
+pub(crate) fn capture_frontmost_context(
+    focus: Option<crate::platform::FocusAnchor>,
+) -> Option<FrontmostContext> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        native::capture_frontmost(focus)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = focus;
+        None
+    }
+}
+
 pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_CONTEXT_FILE_BYTES: usize = 10 * 1024 * 1024;
 

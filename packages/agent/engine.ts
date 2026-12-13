@@ -16,7 +16,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
-  type MatterDocumentStatus, type ToolRegistryInput, type ToolRunResult, type ToolSourceKind,
+  type MatterDocumentStatus, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
@@ -1778,8 +1778,10 @@ export class AgentEngine {
         } catch {
           // Best-effort scaffold & index sync
         }
-        for (const boundTool of this.store.workspace.listTools({ projectId: saved.id })) {
-          this.a2uiSessions.closeSessionsForTool(boundTool.id);
+        for (const boundTool of this.store.workspace.listTools()) {
+          if (boundTool.projectId === saved.id || boundTool.scopeMode === "project_bound") {
+            this.a2uiSessions.closeSessionsForTool(boundTool.id);
+          }
         }
         this.publish(this.snapshot());
         const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(saved.orgId), saved);
@@ -2321,6 +2323,17 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return saved;
       }
+      case "tool_set_scope": {
+        const id = validation(args.id ?? args.toolId, "工具标识", 120);
+        const scopeMode = validation(args.scopeMode, "工具归属模式", 32) as ToolScopeMode;
+        const rawProjectId = args.projectId === null || args.projectId === "" || args.projectId === undefined
+          ? null
+          : validation(args.projectId, "所属项目标识", 64);
+        this.a2uiSessions.closeSessionsForTool(id);
+        const saved = this.store.workspace.setToolScope(id, scopeMode, rawProjectId);
+        this.publish(this.snapshot());
+        return saved;
+      }
       case "tool_delete": {
         const id = validation(args.id, "工具标识", 120);
         const purgeData = args.purgeData === true;
@@ -2366,6 +2379,9 @@ export class AgentEngine {
         if (args.projectId !== undefined) {
           input.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
         }
+        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
+          input.scopeMode = args.scopeMode as ToolScopeMode;
+        }
         if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
@@ -2383,6 +2399,9 @@ export class AgentEngine {
         const input = importMicroToolArchive(payload, rootToolsDir, "community_package");
         if (args.projectId !== undefined) {
           input.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
+        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
+          input.scopeMode = args.scopeMode as ToolScopeMode;
         }
         if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
         const saved = this.store.workspace.upsertTool(input);
@@ -2417,7 +2436,9 @@ export class AgentEngine {
             quotaBytes: 0,
           };
         }
-        return inspectToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug);
+        const rawProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const dataScopeProjectId = tool.scopeMode === "project_bound" ? rawProjectId : undefined;
+        return inspectToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug, dataScopeProjectId);
       }
       case "tool_data_clear": {
         const toolId = validation(args.toolId ?? args.id, "工具标识", 120);
@@ -2426,7 +2447,9 @@ export class AgentEngine {
           throw new Error("内置工具不支持通过此入口清空数据。");
         }
         this.a2uiSessions.closeSessionsForTool(tool.id);
-        return clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug);
+        const rawProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const dataScopeProjectId = tool.scopeMode === "project_bound" ? rawProjectId : undefined;
+        return clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug, dataScopeProjectId);
       }
       case "tool_data_resolve_dir": {
         const toolId = validation(args.toolId ?? args.id, "工具标识", 120);
@@ -2434,7 +2457,9 @@ export class AgentEngine {
         if (tool.sourceKind === "builtin") {
           throw new Error("内置工具没有独立的插件数据目录。");
         }
-        const path = ensureToolDataDir(join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), tool.slug);
+        const rawProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const dataScopeProjectId = tool.scopeMode === "project_bound" ? rawProjectId : undefined;
+        const path = ensureToolDataDir(join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), tool.slug, dataScopeProjectId);
         return { path };
       }
       case "tool_source_resolve_dir": {
@@ -2515,6 +2540,9 @@ export class AgentEngine {
         if (args.projectId !== undefined) {
           input.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
         }
+        if (typeof args.scopeMode === "string" && ["global", "project", "project_bound"].includes(args.scopeMode)) {
+          input.scopeMode = args.scopeMode as ToolScopeMode;
+        }
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
         return saved;
@@ -2525,7 +2553,8 @@ export class AgentEngine {
           ? args.input : {}) as Record<string, unknown>;
         const actor = args.actor === "agent" ? "agent" : "human";
         const command = typeof args.command === "string" && args.command.trim() ? args.command.trim() : undefined;
-        return this.executeRegisteredTool({ toolId, input, actor, command }).then((result) => {
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        return this.executeRegisteredTool({ toolId, input, actor, command, projectId }).then((result) => {
           this.publish(this.snapshot());
           return result;
         });
@@ -2536,7 +2565,9 @@ export class AgentEngine {
         if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
         const initialInput = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
           ? args.input : {}) as Record<string, unknown>;
-        const projectContext = this.resolveMicroToolProjectContext(tool.projectId);
+        const overrideProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const effectiveProjectId = this.effectiveProjectIdForTool(tool, overrideProjectId);
+        const projectContext = this.resolveMicroToolProjectContext(effectiveProjectId);
         return this.a2uiSessions.initSession(tool, initialInput, {
           ...(projectContext ? { projectContext } : {}),
         }).then((res) => {
@@ -5526,6 +5557,16 @@ export class AgentEngine {
     return [...orgPrefix, ...projectPrefix];
   }
 
+  private effectiveProjectIdForTool(tool: ToolRegistryRecord, overrideProjectId?: string | null): string | undefined {
+    if (tool.sourceKind === "builtin") return undefined;
+    if (tool.scopeMode === "project_bound") {
+      return typeof overrideProjectId === "string" && overrideProjectId.trim()
+        ? overrideProjectId.trim()
+        : undefined;
+    }
+    return tool.projectId || undefined;
+  }
+
   private resolveMicroToolProjectContext(projectId?: string | null) {
     if (!projectId) return undefined;
     const project = this.store.workspace.findProject(projectId);
@@ -5547,6 +5588,7 @@ export class AgentEngine {
     actor: "human" | "agent";
     runId?: string | null;
     command?: string;
+    projectId?: string | null;
   }): Promise<ToolRunResult> {
     const tool = this.store.workspace.getTool(params.toolId);
     if (!tool.enabled) {
@@ -5554,7 +5596,8 @@ export class AgentEngine {
     }
     if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
       try {
-        const projectContext = this.resolveMicroToolProjectContext(tool.projectId);
+        const effectiveProjectId = this.effectiveProjectIdForTool(tool, params.projectId);
+        const projectContext = this.resolveMicroToolProjectContext(effectiveProjectId);
         const ran = await runMicroToolSandbox(tool, params.input, {
           actor: params.actor,
           rootDataDir: join(this.store.dataDir, "micro-tools-data"),
@@ -6378,6 +6421,7 @@ export class AgentEngine {
           toolId: schedule.toolId,
           input: { ...parsedInput, date: tokens.date, time: tokens.time },
           actor: "agent",
+          ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
         });
         toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
@@ -6598,6 +6642,7 @@ export class AgentEngine {
             size: event.size,
           },
           actor: "agent",
+          ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
         });
         toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);

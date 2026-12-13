@@ -36,8 +36,11 @@ metadata:
 5. **校验、原生安装/升级与提交**：
    - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含 `process:exec` / `fs:write` / `net:write` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
    - 单文件包：调 `keyline_save_micro_tool({ ..., projectId? })` 直接上架。
-   - **作用域判定**：属于具体项目工作流的工具（如某项目的分支管理、发布检查）务必传入 `projectId` 上架到该项目「工具箱」，且通过 `ctx.project?.defaultCwd` / `ctx.exec(..., { cwd: "project" })` 读取项目目录，禁止写死本地路径；跨场景日常通用工具则不传 `projectId`。
+   - **作用域判定（三选一）**：
+     - `scopeMode: "project"` + `projectId`：仅服务某个具体项目工作流（如某项目的专属分支看板、发布检查），上架到该项目「工具箱」；务必通过 `ctx.project?.defaultCwd` / `ctx.exec(..., { cwd: "project" })` 读取项目目录，禁止写死本地路径。
+     - `scopeMode: "project_bound"`（不传 `projectId`）：**跨项目复用的通用项目工具**（如通用的 Git 分支管理、需求追踪看板），会自动出现在所有项目的「工具箱」中，运行时由宿主注入当前项目的 `ctx.project` 并自动隔离每个项目的 `ctx.dataDir` / `ctx.storage`。
+     - `scopeMode: "global"`（默认，不传 `projectId`）：跨场景日常通用工具（翻译、编码转换、计算器等）。
    - 在 `{{micro_tool_sources_dir}}/<slug>/` 内做好该版本的 Git 提交。
 6. **交付与日常管理**：
-   - 导出可分享 `.kltool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换归属项目（`set_project`）或卸载调 `keyline_manage_tool`。
+   - 导出可分享 `.kltool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换作用域（`set_scope` / `set_project`）或卸载调 `keyline_manage_tool`。
    - 回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。
