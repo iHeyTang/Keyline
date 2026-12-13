@@ -242,3 +242,24 @@ test("sidebar project items use dot slot for live task status instead of project
   assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="pending"\]/);
   assert.doesNotMatch(cssSrc, /\.pp-project-nav-count\b/);
 });
+
+test("handling a pending matter does not auto-switch to another pending matter", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+
+  assert.doesNotMatch(workspaceSrc, /\badvanceNextPendingMatter\b/);
+
+  const dispositionStart = workspaceSrc.indexOf("const handleSetMatterDisposition = useCallback");
+  const nextActionStart = workspaceSrc.indexOf("const handleTriggerMatterNextAction = useCallback");
+  const retryRuntimeStart = workspaceSrc.indexOf("const handleRetryMatterWithRuntime = useCallback");
+  assert.ok(dispositionStart > 0 && nextActionStart > dispositionStart && retryRuntimeStart > nextActionStart);
+
+  const dispositionBody = workspaceSrc.slice(dispositionStart, nextActionStart);
+  const nextActionBody = workspaceSrc.slice(nextActionStart, retryRuntimeStart);
+
+  assert.doesNotMatch(dispositionBody, /\bsetSelectedTaskId\s*\(/);
+  assert.doesNotMatch(dispositionBody, /\bsetXrayMatterId\s*\(/);
+  assert.doesNotMatch(nextActionBody, /\bsetSelectedTaskId\s*\(/);
+  assert.doesNotMatch(nextActionBody, /\bsetXrayMatterId\s*\(/);
+});

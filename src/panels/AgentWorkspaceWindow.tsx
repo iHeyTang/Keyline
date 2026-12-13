@@ -55,8 +55,6 @@ import {
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
-  partitionMyTurnMatters,
-  resolveMatterDisposition,
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -2665,19 +2663,6 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const advanceNextPendingMatter = useCallback((handledTaskId: string): boolean => {
-    const activeId = xrayMatterId ?? selectedTaskId;
-    if (activeId !== handledTaskId) return false;
-    const prevMatter = matters.find((m) => m.task.id === handledTaskId);
-    if (!prevMatter || resolveMatterDisposition(prevMatter) !== "needs_action") return false;
-    const nextPending = partitionMyTurnMatters(matters).allMyTurn.find((m) => m.task.id !== handledTaskId);
-    if (!nextPending) return false;
-    setSelectedTaskId(nextPending.task.id);
-    setXrayMatterId(nextPending.task.id);
-    void loadMatterXray(nextPending.task.id);
-    return true;
-  }, [loadMatterXray, matters, selectedTaskId, xrayMatterId]);
-
   const handleMarkMatterViewed = useCallback((rootTaskId: string) => {
     const now = Date.now();
     setBundle((prev) => {
@@ -2737,6 +2722,18 @@ export function AgentWorkspaceWindow({
           matters: prev.matters.map((m) => (m.task.id === updated.task.id ? updated : m)),
         };
       });
+      setXrayByMatter((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const key of [rootTaskId, updated.task.id]) {
+          const existing = next[key];
+          if (existing) {
+            next[key] = { ...existing, matter: updated };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       await loadBundle();
       if (disposition === "closed") {
         showDotWhisper("任务已完成");
@@ -2745,16 +2742,13 @@ export function AgentWorkspaceWindow({
       } else if (disposition === "needs_action") {
         showDotWhisper("已移回「待我处理」");
       }
-      const advanced = (disposition === "closed" || disposition === "waiting")
-        ? advanceNextPendingMatter(rootTaskId)
-        : false;
-      if (!advanced && (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId)) {
+      if (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) {
         await loadMatterXray(rootTaskId);
       }
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [advanceNextPendingMatter, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
+  }, [loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
 
   const handleTriggerMatterNextAction = useCallback(async (rootTaskId: string, actionId: string) => {
     try {
@@ -2768,6 +2762,20 @@ export function AgentWorkspaceWindow({
       });
       if (res?.xray) {
         setXrayByMatter((prev) => ({ ...prev, [res.xray!.matter.task.id]: res.xray!, [rootTaskId]: res.xray! }));
+      } else if (res?.matter) {
+        const updatedMatter = res.matter;
+        setXrayByMatter((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const key of [rootTaskId, updatedMatter.task.id]) {
+            const existing = next[key];
+            if (existing) {
+              next[key] = { ...existing, matter: updatedMatter };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }
       await loadBundle();
       const isResumeInterrupted = actionId === "resume-interrupted";
@@ -2780,14 +2788,13 @@ export function AgentWorkspaceWindow({
       } else {
         showDotWhisper("已把下一步交给伙伴推进");
       }
-      const advanced = isResumeInterrupted ? false : advanceNextPendingMatter(rootTaskId);
-      if (!advanced && (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) && !res?.xray) {
+      if ((xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) && !res?.xray) {
         await loadMatterXray(rootTaskId);
       }
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [advanceNextPendingMatter, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
+  }, [loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
 
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
