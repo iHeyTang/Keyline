@@ -131,6 +131,56 @@ export function computeTasksNavBadgeSummary(
   };
 }
 
+export type ProjectNavActivityState = "idle" | "running" | "pending";
+
+export interface ProjectNavActivitySummary {
+  state: ProjectNavActivityState;
+  pendingCount: number;
+  runningCount: number;
+}
+
+/**
+ * Summarizes live task activity per project for the sidebar indicator dot:
+ * - `"pending"`: at least one matter awaits user confirmation/action (`needs_action`)
+ * - `"running"`: at least one matter is actively executing (`in_progress`) and none are pending
+ * - `"idle"` (absent): no running or confirmation-waiting matters (only waiting/closed/empty)
+ */
+export function computeProjectNavActivityMap(
+  matters: readonly MatterSummary[],
+): Map<string, ProjectNavActivitySummary> {
+  const counts = new Map<string, { pendingCount: number; runningCount: number }>();
+  for (const m of matters) {
+    const pid = m.task.projectId;
+    if (!pid) continue;
+    const disp = resolveMatterDisposition(m);
+    if (disp !== "needs_action" && disp !== "in_progress") continue;
+    const prev = counts.get(pid) ?? { pendingCount: 0, runningCount: 0 };
+    if (disp === "needs_action") prev.pendingCount += 1;
+    else prev.runningCount += 1;
+    counts.set(pid, prev);
+  }
+  const result = new Map<string, ProjectNavActivitySummary>();
+  for (const [pid, { pendingCount, runningCount }] of counts) {
+    const state: ProjectNavActivityState = pendingCount > 0
+      ? "pending"
+      : runningCount > 0
+        ? "running"
+        : "idle";
+    result.set(pid, { state, pendingCount, runningCount });
+  }
+  return result;
+}
+
+export function formatProjectNavStatusSummary(
+  summary?: ProjectNavActivitySummary,
+): string {
+  if (!summary) return "";
+  const parts: string[] = [];
+  if (summary.pendingCount > 0) parts.push(`${summary.pendingCount} 项待确认`);
+  if (summary.runningCount > 0) parts.push(`${summary.runningCount} 项运行中`);
+  return parts.join(" · ");
+}
+
 export function getMatterCurrentStateLine(matter: MatterSummary): string {
   const fromBrief = matter.handoffBrief?.currentState?.trim();
   if (fromBrief) return fromBrief;

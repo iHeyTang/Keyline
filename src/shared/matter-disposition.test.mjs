@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   RESUME_INTERRUPTED_ACTION_ID,
+  computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
+  formatProjectNavStatusSummary,
   formatWaitingSummary,
   isMatterUnseen,
   isMatterViewedPending,
@@ -137,4 +142,67 @@ test("resolveHandoffCardPresentation synthesizes resume action and non-duplicate
   const doneCard = resolveHandoffCardPresentation(legacyCompleted);
   assert.equal(doneCard.variant, "ready_to_close");
   assert.equal(doneCard.pillLabel, "可直接完成");
+});
+
+test("computeProjectNavActivityMap distinguishes running, pending confirmation, priority, and idle projects", () => {
+  const matters = [
+    // proj:running -> only actively running tasks
+    makeMatter("r1", { task: { projectId: "proj:running" }, matterPhase: "running", disposition: "in_progress" }),
+    makeMatter("r2", { task: { projectId: "proj:running" }, matterPhase: "planning", disposition: "in_progress" }),
+    makeMatter("r3", { task: { projectId: "proj:running" }, disposition: "closed" }),
+
+    // proj:pending -> waiting for user confirmation (decision card / completed unclosed / interrupted)
+    makeMatter("p1", { task: { projectId: "proj:pending" }, matterPhase: "running", pendingDecisionCount: 1 }),
+
+    // proj:both -> both running and pending confirmation; pending takes priority over running
+    makeMatter("b1", { task: { projectId: "proj:both" }, matterPhase: "running", disposition: "in_progress" }),
+    makeMatter("b2", { task: { projectId: "proj:both" }, matterPhase: "completed", disposition: "needs_action" }),
+
+    // proj:idle -> only snoozed waiting and closed tasks (not running, not waiting confirmation)
+    makeMatter("i1", { task: { projectId: "proj:idle" }, matterPhase: "completed", disposition: "waiting" }),
+    makeMatter("i2", { task: { projectId: "proj:idle" }, matterPhase: "completed", disposition: "closed" }),
+
+    // unassigned matter -> ignored
+    makeMatter("u1", { matterPhase: "running", disposition: "in_progress" }),
+  ];
+
+  const activity = computeProjectNavActivityMap(matters);
+
+  assert.deepEqual(activity.get("proj:running"), {
+    state: "running",
+    pendingCount: 0,
+    runningCount: 2,
+  });
+  assert.deepEqual(activity.get("proj:pending"), {
+    state: "pending",
+    pendingCount: 1,
+    runningCount: 0,
+  });
+  assert.deepEqual(activity.get("proj:both"), {
+    state: "pending",
+    pendingCount: 1,
+    runningCount: 1,
+  });
+  assert.equal(activity.get("proj:idle"), undefined);
+
+  assert.equal(formatProjectNavStatusSummary(activity.get("proj:running")), "2 项运行中");
+  assert.equal(formatProjectNavStatusSummary(activity.get("proj:pending")), "1 项待确认");
+  assert.equal(formatProjectNavStatusSummary(activity.get("proj:both")), "1 项待确认 · 1 项运行中");
+  assert.equal(formatProjectNavStatusSummary(activity.get("proj:idle")), "");
+});
+
+test("sidebar project items use dot slot for live task status instead of project color and numeric badges", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/paperclip-desk.css"), "utf8");
+
+  assert.match(workspaceSrc, /computeProjectNavActivityMap/);
+  assert.match(workspaceSrc, /className="pp-project-nav-dot"\s+data-status=\{dotStatus\}/);
+  assert.doesNotMatch(workspaceSrc, /pp-project-nav-count/);
+  assert.doesNotMatch(workspaceSrc, /pp-project-nav-dot"\s+style=\{\{\s*background:\s*proj\.color/);
+
+  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="running"\]/);
+  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="pending"\]/);
+  assert.doesNotMatch(cssSrc, /\.pp-project-nav-count\b/);
 });
