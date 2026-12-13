@@ -33,6 +33,7 @@ import {
   buildProjectWikiTree,
   ensureProjectWikiScaffold,
   readProjectWikiFile,
+  resolveProjectWikiRoot,
   searchProjectWikiDirect,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
@@ -1217,12 +1218,14 @@ export class LocalMcpBridge {
       tools.push(
         {
           name: "keyline_list_tools",
-          description: "List Keyline Dual-Use Micro-Tools (builtin extensions, community packages, and agent-authored tools) allowed for this agent, including their JSON Schema inputs.",
+          description: "List Keyline Dual-Use Micro-Tools (builtin extensions, community packages, and agent-authored tools) allowed for this agent, including their JSON Schema inputs. By default returns global tools plus tools belonging to the current task's project (excluding other/archived projects); pass includeAllProjects=true or projectId to override.",
           inputSchema: {
             type: "object",
             properties: {
               query: { type: "string" },
               sourceKind: { type: "string", enum: ["builtin", "agent_authored", "community_package", "community_mcp"] },
+              projectId: { type: "string", description: "Optional project ID to inspect tools scoped to a specific project; pass 'global' for global-only tools." },
+              includeAllProjects: { type: "boolean", description: "When true, include tools from all projects (default false)." },
               includeDisabled: { type: "boolean", description: "When true, also include disabled tools (default false)." },
             },
             additionalProperties: false,
@@ -1288,6 +1291,7 @@ export class LocalMcpBridge {
                   required: ["actionName"],
                 },
                 timeoutMs: { type: "integer", description: "Optional execution timeout in milliseconds (1000..60000)." },
+                projectId: { type: "string", description: "Optional project ID whose project context (ctx.project / KEYLINE_PROJECT_CWD) should be injected during sandbox testing; defaults to the current task's project when applicable." },
               },
               additionalProperties: false,
             },
@@ -1295,7 +1299,7 @@ export class LocalMcpBridge {
           {
             name: "keyline_save_micro_tool",
             description: [
-              "Save or update a verified single-file Keyline 0-Token Micro-Tool (also persists its source files to Keyline's global unified `micro-tool-sources/<slug>/`) so it appears immediately in Keyline's Tools workspace (⌘4) and Launcher.",
+              "Save or update a verified single-file Keyline 0-Token Micro-Tool (also persists its source files to Keyline's global unified `micro-tool-sources/<slug>/`) so it appears immediately in Keyline's Tools workspace or the target Project's Toolbox.",
               "Read built-in skill `keyline-micro-tools` (its `SKILL.md` or `skill_read(id=\"keyline-micro-tools\")`) first for the full spec, and always run `keyline_test_micro_tool` to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, author the package inside `sourcesRootDir/<slug>/` and install it via `keyline_inspect_tool_package` + `keyline_import_tool_package` instead.",
               "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input, ctx)` and `onAction(action, state, ctx)` returning `{ rootId, components, dataModel, effects? }` or `{ messages, effects? }`.",
               "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input, ctx) { return { output }; }` is also supported.",
@@ -1313,6 +1317,7 @@ export class LocalMcpBridge {
                   items: { type: "string", enum: ["storage", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
                 },
                 code: { type: "string", description: "Self-contained ESM JavaScript source for command.mjs (Node 22 built-ins only, zero external npm packages)" },
+                projectId: { type: "string", description: "Optional TaskProject ID to scope this micro-tool exclusively to that project's Toolbox; omit or pass empty string for a global everyday tool." },
                 showInLauncher: { type: "boolean", default: true },
               },
               required: ["slug", "title", "code"],
@@ -1321,7 +1326,7 @@ export class LocalMcpBridge {
           },
           {
             name: "keyline_import_tool_package",
-            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace and Launcher. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs.",
+            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace or a specific Project's Toolbox. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs.",
             inputSchema: {
               type: "object",
               properties: {
@@ -1329,6 +1334,7 @@ export class LocalMcpBridge {
                 archivePath: { type: "string", description: "Local file path to a .kltool (ZIP v2) or .kltool.json (v1) package." },
                 archiveBase64: { type: "string", description: "Optional base64-encoded .kltool archive bytes (prefer sourceDir or archivePath)." },
                 sourceKind: { type: "string", enum: ["agent_authored", "community_package"], description: "Optional source classification; defaults to 'agent_authored' for local directories and 'community_package' for archives." },
+                projectId: { type: "string", description: "Optional TaskProject ID to bind this tool to that project's Toolbox; pass empty string to move to global." },
                 showInLauncher: { type: "boolean", description: "Optional override for Launcher visibility." },
                 enableForSelf: { type: "boolean", description: "When true (default), ensure this partner's tool whitelist includes the newly installed tool if not already '*'." },
               },
@@ -1350,13 +1356,14 @@ export class LocalMcpBridge {
           },
           {
             name: "keyline_manage_tool",
-            description: "Enable, disable, toggle Launcher visibility, or delete an installed Keyline micro-tool. Deleting a tool requires owner approval.",
+            description: "Enable, disable, toggle Launcher visibility, reassign project scope, or delete an installed Keyline micro-tool. Deleting a tool requires owner approval.",
             inputSchema: {
               type: "object",
               properties: {
                 toolId: { type: "string", description: "Tool ID or slug." },
-                action: { type: "string", enum: ["enable", "disable", "set_launcher", "delete"] },
+                action: { type: "string", enum: ["enable", "disable", "set_launcher", "set_project", "delete"] },
                 showInLauncher: { type: "boolean", description: "Required when action='set_launcher'." },
+                projectId: { type: "string", description: "When action='set_project', target project ID or empty string to move to global." },
                 purgeData: { type: "boolean", description: "When action='delete', also purge the tool's managed data directory (default false)." },
               },
               required: ["toolId", "action"],
@@ -1613,6 +1620,7 @@ export class LocalMcpBridge {
             properties: {
               surface: { type: "string", enum: ["launcher", "context"] },
               kind: { type: "string", enum: ["agent_prompt", "extension", "transform_copy"] },
+              projectId: { type: "string", description: "Optional project ID filter; pass 'global' for global-only shortcuts." },
             },
             additionalProperties: false,
           },
@@ -1624,6 +1632,7 @@ export class LocalMcpBridge {
             type: "object",
             properties: {
               id: { type: "string", description: "Existing quick action ID to update; omit to create." },
+              projectId: { type: "string", description: "Optional TaskProject ID to bind this shortcut to that project's Toolbox; omit or pass empty string for global." },
               title: { type: "string" },
               description: { type: "string" },
               kind: { type: "string", enum: ["agent_prompt", "extension", "transform_copy"] },
@@ -3406,18 +3415,35 @@ export class LocalMcpBridge {
           || rawSource === "community_package" || rawSource === "community_mcp"
           ? rawSource : undefined;
         const includeDisabled = args.includeDisabled === true;
+        const includeAllProjects = args.includeAllProjects === true;
+        const requestedProjectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const grantProjectId = (grant.rootTaskId ? this.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          ?? (grant.taskId ? this.store.background.findTask(grant.taskId)?.projectId : undefined);
+        const projectsById = new Map(ws.listProjects(true).map((p) => [p.id, p]));
         const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
         const sourcesRootDir = isOwner ? ensureToolSourcesRoot(this.store.dataDir) : undefined;
         const dataRootDir = isOwner ? join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME) : undefined;
         const tools = ws.listTools({
           enabledOnly: !includeDisabled,
           ...(sourceKind ? { sourceKind } : {}),
+          ...(requestedProjectId === "global"
+            ? { projectId: null }
+            : (requestedProjectId ? { projectId: requestedProjectId } : {})),
           ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
-        }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
+        }).filter((tool) => {
+          if (!allowAll && !allowedSet.has(tool.id) && !allowedSet.has(tool.slug)) return false;
+          if (requestedProjectId || includeAllProjects) return true;
+          if (!tool.projectId) return true;
+          const proj = projectsById.get(tool.projectId);
+          if (proj?.archived) return false;
+          return Boolean(grantProjectId && tool.projectId === grantProjectId);
+        });
         return {
           ...(sourcesRootDir ? { sourcesRootDir } : {}),
           ...(dataRootDir ? { dataRootDir } : {}),
+          ...(grantProjectId ? { currentProjectId: grantProjectId } : {}),
           tools: tools.map((tool) => {
+            const boundProject = tool.projectId ? projectsById.get(tool.projectId) : undefined;
             const existingSourceDir = isOwner && tool.sourceKind !== "builtin" && tool.sourceRef && existsSync(tool.sourceRef)
               ? tool.sourceRef
               : undefined;
@@ -3431,6 +3457,8 @@ export class LocalMcpBridge {
               description: tool.description,
               sourceKind: tool.sourceKind,
               version: tool.version,
+              ...(tool.projectId ? { projectId: tool.projectId } : {}),
+              ...(boundProject ? { projectName: boundProject.name } : {}),
               enabled: tool.enabled,
               showInLauncher: tool.showInLauncher,
               hasCustomView: tool.hasCustomView,
@@ -3461,9 +3489,21 @@ export class LocalMcpBridge {
           ? args.input : {}) as Record<string, unknown>;
         if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
           try {
+            const boundProject = tool.projectId ? ws.findProject(tool.projectId) : undefined;
+            const projectContext = boundProject
+              ? {
+                  id: boundProject.id,
+                  name: boundProject.name,
+                  ...(boundProject.slug ? { slug: boundProject.slug } : {}),
+                  ...(boundProject.defaultCwd ? { defaultCwd: boundProject.defaultCwd } : {}),
+                  wikiDir: resolveProjectWikiRoot(this.store.orgWorkspaceRoot(boundProject.orgId), boundProject).path,
+                  ...(boundProject.referencePaths?.length ? { referencePaths: [...boundProject.referencePaths] } : {}),
+                }
+              : undefined;
             const ran = await runMicroToolSandbox(tool, input, {
               actor: "agent",
               rootDataDir: join(this.store.dataDir, "micro-tools-data"),
+              ...(projectContext ? { projectContext } : {}),
             });
             const artifacts = ran.artifacts.map((art) =>
               this.store.putArtifact(
@@ -3558,6 +3598,20 @@ export class LocalMcpBridge {
         const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
           ? Math.max(1_000, Math.min(Math.round(args.timeoutMs), 60_000))
           : undefined;
+        const testProjectId = (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined)
+          ?? (grant.rootTaskId ? this.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          ?? (grant.taskId ? this.store.background.findTask(grant.taskId)?.projectId : undefined);
+        const testProject = testProjectId ? ws.findProject(testProjectId) : undefined;
+        const testProjectContext = testProject
+          ? {
+              id: testProject.id,
+              name: testProject.name,
+              ...(testProject.slug ? { slug: testProject.slug } : {}),
+              ...(testProject.defaultCwd ? { defaultCwd: testProject.defaultCwd } : {}),
+              wikiDir: resolveProjectWikiRoot(this.store.orgWorkspaceRoot(testProject.orgId), testProject).path,
+              ...(testProject.referencePaths?.length ? { referencePaths: [...testProject.referencePaths] } : {}),
+            }
+          : undefined;
 
         if (typeof args.sourceDir === "string" && args.sourceDir.trim()) {
           const resolvedDir = resolveGrantPath(grant, args.sourceDir);
@@ -3568,6 +3622,7 @@ export class LocalMcpBridge {
             mode,
             testAction,
             timeoutMs,
+            ...(testProjectContext ? { projectContext: testProjectContext } : {}),
           });
         }
 
@@ -3594,6 +3649,7 @@ export class LocalMcpBridge {
           input,
           testAction,
           timeoutMs,
+          ...(testProjectContext ? { projectContext: testProjectContext } : {}),
         });
       }
 
@@ -3628,6 +3684,9 @@ export class LocalMcpBridge {
           authorAgentId: grant.agent.id,
           showInLauncher,
         });
+        if (args.projectId !== undefined) {
+          toolInput.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
         if (toolInput.id) this.callbacks.onToolChanged?.(toolInput.id);
         const saved = ws.upsertTool(toolInput);
         this.callbacks.onMatterChanged?.(grant.channelId);
@@ -3640,6 +3699,7 @@ export class LocalMcpBridge {
             slug: saved.slug,
             title: saved.title,
             description: saved.description,
+            ...(saved.projectId ? { projectId: saved.projectId } : {}),
             hasCustomView: saved.hasCustomView,
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
@@ -3718,6 +3778,9 @@ export class LocalMcpBridge {
         if (typeof args.showInLauncher === "boolean") {
           toolInput.showInLauncher = args.showInLauncher;
         }
+        if (args.projectId !== undefined) {
+          toolInput.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
         if (toolInput.id) this.callbacks.onToolChanged?.(toolInput.id);
         const saved = ws.upsertTool(toolInput);
 
@@ -3745,6 +3808,7 @@ export class LocalMcpBridge {
             description: saved.description,
             version: saved.version,
             sourceKind: saved.sourceKind,
+            ...(saved.projectId ? { projectId: saved.projectId } : {}),
             hasCustomView: saved.hasCustomView,
             showInLauncher: saved.showInLauncher,
             permissions: saved.permissions,
@@ -3822,6 +3886,23 @@ export class LocalMcpBridge {
           return {
             updated: true,
             tool: { id: updated.id, slug: updated.slug, title: updated.title, enabled: updated.enabled, showInLauncher: updated.showInLauncher },
+          };
+        }
+        if (action === "set_project") {
+          const nextProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+          this.callbacks.onToolChanged?.(existing.id);
+          const updated = ws.setToolProject(existing.id, nextProjectId);
+          this.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            tool: {
+              id: updated.id,
+              slug: updated.slug,
+              title: updated.title,
+              ...(updated.projectId ? { projectId: updated.projectId } : {}),
+              enabled: updated.enabled,
+              showInLauncher: updated.showInLauncher,
+            },
           };
         }
         if (action === "delete") {
@@ -4414,7 +4495,11 @@ export class LocalMcpBridge {
 
       case "quick_action_list": {
         const surface = args.surface === "launcher" || args.surface === "context" ? args.surface : undefined;
-        let items = ws.listQuickActions(surface ? { surface } : {});
+        const rawProjectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        let items = ws.listQuickActions({
+          ...(surface ? { surface } : {}),
+          ...(rawProjectId === "global" ? { projectId: null } : (rawProjectId ? { projectId: rawProjectId } : {})),
+        });
         if (args.kind === "agent_prompt" || args.kind === "extension" || args.kind === "transform_copy") {
           items = items.filter((item) => item.kind === args.kind);
         }
@@ -4452,6 +4537,9 @@ export class LocalMcpBridge {
 
         const saved = ws.upsertQuickAction({
           ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
+          ...(args.projectId !== undefined
+            ? { projectId: typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null }
+            : {}),
           title,
           ...(typeof args.description === "string" ? { description: args.description.trim() } : {}),
           kind,

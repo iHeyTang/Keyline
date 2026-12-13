@@ -4,7 +4,8 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, 
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
-import type { AgentProfile, QuickAction, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, QuickAction, TaskProject, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
+import { selectPlaybooksForFlash, selectToolsForContextPanel } from "../shared/capability-scope";
 import { detectContextResources } from "../shared/agent-context-routing";
 import {
   buildBackgroundTaskPayload,
@@ -257,6 +258,7 @@ export function ContextPanel() {
   const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
   const [playbooksLoaded, setPlaybooksLoaded] = useState(false);
   const [microTools, setMicroTools] = useState<ToolRegistryRecord[]>([]);
+  const [projects, setProjects] = useState<TaskProject[]>([]);
   const [instantCopied, setInstantCopied] = useState(false);
   const [activeOrgLabel, setActiveOrgLabel] = useState<string>("");
   const [orgCount, setOrgCount] = useState(0);
@@ -399,12 +401,13 @@ export function ContextPanel() {
         const next = await invoke<ContextSnapshot | null>("context_snapshot");
         if (!isCurrent() || !next) return;
         setSnapshot(next);
-        const [agentList, quickActionList, routingSnap, orgList, toolList] = await Promise.all([
+        const [agentList, quickActionList, routingSnap, orgList, toolList, projectList] = await Promise.all([
           invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
           invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
           invoke<{ orgName?: string; resolvedDefaultAgentId?: string | null }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
           invoke<unknown[]>("agent_workspace_rpc", { method: "organizations_list", args: {} }).catch(() => []),
           invoke<ToolRegistryRecord[]>("agent_workspace_rpc", { method: "tools_list", args: {} }).catch(() => []),
+          invoke<TaskProject[]>("agent_workspace_rpc", { method: "projects_list", args: { includeArchived: true } }).catch(() => []),
         ]);
         if (!isCurrent()) return;
         if (Array.isArray(agentList)) setAgents(agentList);
@@ -413,6 +416,7 @@ export function ContextPanel() {
           setPlaybooksLoaded(true);
         }
         if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled && t.showInLauncher));
+        if (Array.isArray(projectList)) setProjects(projectList);
         setDefaultAgentId(routingSnap?.resolvedDefaultAgentId?.trim() || "");
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
@@ -461,6 +465,11 @@ export function ContextPanel() {
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
+  const scopedPlaybooks = useMemo(
+    () => selectPlaybooksForFlash(playbooks, projects),
+    [playbooks, projects],
+  );
+
   const inlineActions = useMemo(
     () => (snapshot
       ? selectInlineContextActions(detected.resources, snapshot.selectedText, {
@@ -468,11 +477,11 @@ export function ContextPanel() {
           hasFiles: Boolean(snapshot.selectedFiles?.length),
           hasFolders: Boolean(snapshot.selectedFolders?.length),
           fileExtensions: detected.fileExtensions,
-          playbooks,
+          playbooks: scopedPlaybooks,
           strictBuiltins: playbooksLoaded,
         })
       : []),
-    [detected.fileExtensions, detected.resources, snapshot, playbooks, playbooksLoaded],
+    [detected.fileExtensions, detected.resources, snapshot, scopedPlaybooks, playbooksLoaded],
   );
   const shortcutActions = useMemo(
     () => inlineActions.filter((a) => a.kind === "inline_ai" || a.kind === "playbook_ai"),
@@ -507,10 +516,10 @@ export function ContextPanel() {
     });
   }, [microTools, snapshot]);
 
-  // 0-Token Vibe Micro-Tools compatible with highlighted text or selected files
+  // 0-Token Vibe Micro-Tools compatible with highlighted text or selected files (global-only in everyday Flash Dispatch)
   const matchedMicroTools = useMemo(() => {
     if (!snapshot || microTools.length === 0) return [];
-    const customTools = microTools.filter((t) => t.sourceKind !== "builtin");
+    const customTools = selectToolsForContextPanel(microTools, projects).filter((t) => t.sourceKind !== "builtin");
     if (customTools.length === 0) return [];
     const hasText = Boolean(snapshot.selectedText?.trim());
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
@@ -535,7 +544,7 @@ export function ContextPanel() {
       }
       return false;
     }).slice(0, 3);
-  }, [detected.resources, microTools, snapshot]);
+  }, [detected.resources, microTools, projects, snapshot]);
 
   const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
     const items: UnifiedContextMenuItem[] = [];

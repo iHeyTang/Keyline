@@ -224,6 +224,15 @@ export type ToolSourceKind = "builtin" | "agent_authored" | "community_package" 
 export type ToolDraftStatus = "drafting" | "tested" | "awaiting_approval" | "published" | "rejected";
 export type McpServerTransport = "stdio" | "sse" | "streamable_http";
 
+export interface MicroToolProjectContext {
+  id: string;
+  name: string;
+  slug?: string;
+  defaultCwd?: string;
+  wikiDir?: string;
+  referencePaths?: string[];
+}
+
 export interface ToolRegistryRecord {
   id: string;
   slug: string;
@@ -231,6 +240,7 @@ export interface ToolRegistryRecord {
   description: string;
   sourceKind: ToolSourceKind;
   version: string;
+  projectId?: string;
   authorAgentId?: string;
   sourceRef?: string;
   packageDir?: string;
@@ -255,6 +265,7 @@ export interface ToolRegistryInput {
   description?: string;
   sourceKind: ToolSourceKind;
   version?: string;
+  projectId?: string | null;
   authorAgentId?: string;
   sourceRef?: string;
   packageDir?: string;
@@ -1222,6 +1233,7 @@ export type QuickActionRunMode = "chat" | "task";
 
 export interface QuickAction {
   id: string;
+  projectId?: string;
   title: string;
   description: string;
   kind: QuickActionKind;
@@ -1248,6 +1260,7 @@ export interface QuickAction {
 
 export interface QuickActionInput {
   id?: string;
+  projectId?: string | null;
   title: string;
   description?: string;
   kind: QuickActionKind;

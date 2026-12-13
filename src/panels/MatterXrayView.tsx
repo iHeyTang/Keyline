@@ -2384,6 +2384,8 @@ export function MatterXrayView({
           mentionPartnerMap={agentsById}
           slashCommands={matterSlashCommands}
           playbooks={playbooks}
+          projects={projects}
+          activeProjectId={matter?.task.projectId}
           availableSkills={availableSkills}
           mentionDocuments={matterMentionDocs}
           onSearchWorkspaceFiles={handleSearchMatterWorkspaceFiles}

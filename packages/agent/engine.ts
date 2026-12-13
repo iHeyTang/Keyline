@@ -55,6 +55,7 @@ import {
   readProjectWikiFile,
   renameProjectWikiEntry,
   resolveProjectRootForKey,
+  resolveProjectWikiRoot,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
@@ -1784,6 +1785,9 @@ export class AgentEngine {
         } catch {
           // Best-effort scaffold & index sync
         }
+        for (const boundTool of this.store.workspace.listTools({ projectId: saved.id })) {
+          this.a2uiSessions.closeSessionsForTool(boundTool.id);
+        }
         this.publish(this.snapshot());
         const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(saved.orgId), saved);
         return summary ? { ...saved, summary } : saved;
@@ -2282,8 +2286,12 @@ export class AgentEngine {
         const sourceKind = rawSource === "builtin" || rawSource === "agent_authored"
           || rawSource === "community_package" || rawSource === "community_mcp"
           ? rawSource as ToolSourceKind : undefined;
+        const projectIdFilter = args.projectId === null
+          ? null
+          : (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined);
         return this.store.workspace.listTools({
           ...(sourceKind ? { sourceKind } : {}),
+          ...(projectIdFilter !== undefined ? { projectId: projectIdFilter } : {}),
           ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
           ...(args.showInLauncherOnly === true ? { showInLauncherOnly: true } : {}),
           ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
@@ -2307,6 +2315,16 @@ export class AgentEngine {
       case "tool_set_launcher": {
         if (typeof args.showInLauncher !== "boolean") throw new Error("闪派可见性参数无效。");
         const saved = this.store.workspace.setToolLauncherVisibility(validation(args.id, "工具标识", 120), args.showInLauncher);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "tool_set_project": {
+        const id = validation(args.id ?? args.toolId, "工具标识", 120);
+        const rawProjectId = args.projectId === null || args.projectId === "" || args.projectId === undefined
+          ? null
+          : validation(args.projectId, "所属项目标识", 64);
+        this.a2uiSessions.closeSessionsForTool(id);
+        const saved = this.store.workspace.setToolProject(id, rawProjectId);
         this.publish(this.snapshot());
         return saved;
       }
@@ -2352,6 +2370,9 @@ export class AgentEngine {
         const sourceDir = validation(args.sourceDir, "微工具文件夹路径", 1024).trim();
         const rootToolsDir = join(this.store.dataDir, "micro-tools");
         const input = importMicroToolPackage(sourceDir, rootToolsDir, "community_package");
+        if (args.projectId !== undefined) {
+          input.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
         if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
@@ -2367,6 +2388,9 @@ export class AgentEngine {
           payload = validation(args.rawJson, ".kltool 工具包内容", 32 * 1024 * 1024);
         }
         const input = importMicroToolArchive(payload, rootToolsDir, "community_package");
+        if (args.projectId !== undefined) {
+          input.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
         if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
@@ -2495,6 +2519,9 @@ export class AgentEngine {
           authorAgentId,
           showInLauncher,
         });
+        if (args.projectId !== undefined) {
+          input.projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : null;
+        }
         const saved = this.store.workspace.upsertTool(input);
         this.publish(this.snapshot());
         return saved;
@@ -2516,7 +2543,10 @@ export class AgentEngine {
         if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用，请先启用。`);
         const initialInput = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
           ? args.input : {}) as Record<string, unknown>;
-        return this.a2uiSessions.initSession(tool, initialInput).then((res) => {
+        const projectContext = this.resolveMicroToolProjectContext(tool.projectId);
+        return this.a2uiSessions.initSession(tool, initialInput, {
+          ...(projectContext ? { projectContext } : {}),
+        }).then((res) => {
           this.store.workspace.recordToolRun(tool.id, "human", null);
           this.publish(this.snapshot());
           return res;
@@ -2960,10 +2990,25 @@ export class AgentEngine {
       }
       case "quick_actions_list": {
         const surface = args.surface === "launcher" || args.surface === "context" ? args.surface : undefined;
-        return this.store.workspace.listQuickActions(surface ? { surface } : {});
+        const projectIdFilter = args.projectId === null
+          ? null
+          : (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined);
+        return this.store.workspace.listQuickActions({
+          ...(surface ? { surface } : {}),
+          ...(projectIdFilter !== undefined ? { projectId: projectIdFilter } : {}),
+        });
       }
       case "quick_action_upsert": {
         const saved = this.store.workspace.upsertQuickAction(args as unknown as QuickActionInput);
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "quick_action_set_project": {
+        const id = validation(args.id, "快捷动作标识", 64);
+        const rawProjectId = args.projectId === null || args.projectId === "" || args.projectId === undefined
+          ? null
+          : validation(args.projectId, "所属项目标识", 64);
+        const saved = this.store.workspace.setQuickActionProject(id, rawProjectId);
         this.publish(this.snapshot());
         return saved;
       }
@@ -5528,6 +5573,21 @@ export class AgentEngine {
     return [...orgPrefix, ...projectPrefix];
   }
 
+  private resolveMicroToolProjectContext(projectId?: string | null) {
+    if (!projectId) return undefined;
+    const project = this.store.workspace.findProject(projectId);
+    if (!project) return undefined;
+    const wikiRoot = resolveProjectWikiRoot(this.store.orgWorkspaceRoot(project.orgId), project);
+    return {
+      id: project.id,
+      name: project.name,
+      ...(project.slug ? { slug: project.slug } : {}),
+      ...(project.defaultCwd ? { defaultCwd: project.defaultCwd } : {}),
+      wikiDir: wikiRoot.path,
+      ...(project.referencePaths?.length ? { referencePaths: [...project.referencePaths] } : {}),
+    };
+  }
+
   private async executeRegisteredTool(params: {
     toolId: string;
     input: Record<string, unknown>;
@@ -5541,9 +5601,11 @@ export class AgentEngine {
     }
     if (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored") {
       try {
+        const projectContext = this.resolveMicroToolProjectContext(tool.projectId);
         const ran = await runMicroToolSandbox(tool, params.input, {
           actor: params.actor,
           rootDataDir: join(this.store.dataDir, "micro-tools-data"),
+          ...(projectContext ? { projectContext } : {}),
         });
         const artifacts = ran.artifacts.map((art) => {
           const saved = this.store.putArtifact(

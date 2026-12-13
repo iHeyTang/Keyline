@@ -6,6 +6,7 @@ import type {
   QuickAction,
   QuickActionAcceptsInput,
   QuickActionRunMode,
+  TaskProject,
 } from "../../packages/agent/protocol.ts";
 import {
   applyPlaybookVariables,
@@ -25,6 +26,8 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 
 export interface PlaybookInitialDraft {
   id?: string;
+  projectId?: string | null;
+  isBuiltin?: boolean;
   title?: string;
   description?: string;
   slashSlug?: string;
@@ -49,6 +52,7 @@ export function PlaybookEditorModal({
   open,
   initial,
   agents,
+  projects = [],
   onClose,
   onSaved,
   onDeleted,
@@ -56,12 +60,15 @@ export function PlaybookEditorModal({
   open: boolean;
   initial?: PlaybookInitialDraft | null;
   agents: AgentProfile[];
+  projects?: readonly TaskProject[];
   onClose: () => void;
   onSaved: (saved: QuickAction) => void;
   onDeleted?: (id: string) => void;
 }) {
   const isEditing = Boolean(initial?.id);
+  const isBuiltinShortcut = Boolean(initial?.isBuiltin);
   const [title, setTitle] = useState("");
+  const [projectId, setProjectId] = useState("");
   const [slashSlug, setSlashSlug] = useState("");
   const [agentId, setAgentId] = useState("");
   const [defaultMode, setDefaultMode] = useState<QuickActionRunMode>("chat");
@@ -79,6 +86,12 @@ export function PlaybookEditorModal({
   useEffect(() => {
     if (!open) return;
     setTitle(initial?.title ?? "");
+    const initialProjValid = Boolean(
+      !initial?.isBuiltin
+      && initial?.projectId
+      && projects.some((p) => p.id === initial.projectId),
+    );
+    setProjectId(initialProjValid ? (initial?.projectId ?? "") : "");
     setSlashSlug(initial?.slashSlug ?? "");
     const initialAgentValid = Boolean(
       initial?.agentId && agents.some((a) => !a.archived && a.id === initial.agentId),
@@ -97,7 +110,7 @@ export function PlaybookEditorModal({
     setShowMore(false);
     setConfirmDelete(false);
     setError("");
-  }, [open, initial, agents]);
+  }, [open, initial, agents, projects]);
 
   const detectedVars = useMemo(
     () => extractPlaybookVariables(promptTemplate),
@@ -106,6 +119,11 @@ export function PlaybookEditorModal({
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const selectedAgent = activeAgents.find((a) => a.id === agentId);
+  const selectableProjects = useMemo(
+    () => projects.filter((p) => !p.archived || p.id === projectId),
+    [projects, projectId],
+  );
+  const selectedProject = selectableProjects.find((p) => p.id === projectId);
 
   const parsedExtensions = useMemo(
     () => (acceptsInput === "file" ? parseShortcutExtensions(extensionsText) : []),
@@ -133,6 +151,7 @@ export function PlaybookEditorModal({
       const preservedDesc = promptChanged ? "" : (initial?.description?.trim() ?? "");
       const saved = await workspaceRpc<QuickAction>("quick_action_upsert", {
         ...(initial?.id ? { id: initial.id } : {}),
+        ...(isBuiltinShortcut ? {} : { projectId: projectId || null }),
         title: title.trim(),
         description: preservedDesc,
         kind: "agent_prompt",
@@ -267,6 +286,30 @@ export function PlaybookEditorModal({
             </span>
           )}
         </div>
+
+        {!isBuiltinShortcut && selectableProjects.length > 0 && (
+          <div className="pp-onboard-field">
+            <label className="pp-onboard-label" htmlFor="pb-project">
+              归属范围
+              <span className="pp-onboard-optional">项目结束后还会用选「全局通用」，仅服务单个项目请选对应项目</span>
+            </label>
+            <CapsuleSelect
+              id="pb-project"
+              className="pp-onboard-select"
+              variant="compact"
+              selectedLabel={selectedProject ? `项目专属 · ${selectedProject.name}` : "全局通用（日常随身）"}
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
+            >
+              <option value="">全局通用（日常随身）</option>
+              {selectableProjects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  项目专属 · {p.name}{p.archived ? "（已归档）" : ""}
+                </option>
+              ))}
+            </CapsuleSelect>
+          </div>
+        )}
 
         <div className="pp-project-advanced-wrap">
           <button
@@ -417,12 +460,16 @@ export function PlaybookEditorModal({
 
               <div className="pp-auto-flat-switch">
                 <div className="pp-auto-flat-switch-copy">
-                  <span className="pp-auto-flat-switch-title">在闪派中显示</span>
-                  <span className="pp-auto-flat-switch-sub">开启后在右键闪派、截屏闪派与浮窗闪派中自动展示</span>
+                  <span className="pp-auto-flat-switch-title">{projectId ? "允许在浮窗搜索中调用" : "在闪派中显示"}</span>
+                  <span className="pp-auto-flat-switch-sub">
+                    {projectId
+                      ? "项目专属指令默认不打扰日常闪派；开启后在浮窗输入 / 搜索即可跨应用唤起"
+                      : "开启后在右键闪派、截屏闪派与浮窗闪派中自动展示"}
+                  </span>
                 </div>
                 <Switch
                   checked={showInContext}
-                  aria-label="在闪派中显示"
+                  aria-label={projectId ? "允许在浮窗搜索中调用" : "在闪派中显示"}
                   onChange={(e) => setShowInContext(e.target.checked)}
                 />
               </div>

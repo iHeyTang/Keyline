@@ -592,7 +592,7 @@ export function ProjectEditorModal({
                 <div className="pp-org-danger-copy">
                   <span className="pp-org-danger-title">删除此项目</span>
                   <span className="pp-org-danger-sub">
-                    仅移除项目本身，名下任务与自动化将保留并移至「未分类」
+                    仅移除项目本身，名下任务、自动化、项目微工具与快捷指令将保留并解除关联
                   </span>
                 </div>
                 <button
@@ -653,12 +653,13 @@ export function ProjectEditorModal({
             {project.archived ? (
               <>
                 <li>项目会重新显示在左侧活跃项目列表中，并可再次用于新建任务归类。</li>
-                <li>原有的历史任务、自动化规则与项目资料库（AGENTS.md & Wiki）保持不变。</li>
+                <li>原有的历史任务、项目工具箱（微工具与快捷指令）、自动化规则与项目资料库保持不变并恢复可见。</li>
               </>
             ) : (
               <>
                 <li>历史任务、对话记录与交付产物会完整保留，不会删除任何数据。</li>
                 <li>项目资料库（AGENTS.md 与 Wiki）及绑定的本地目录不受影响。</li>
+                <li>项目专属微工具与快捷指令会自动从活跃推荐、/ 菜单与闪派中收起，恢复项目后即复原。</li>
                 <li>已完成的归档项目任务默认不再显示在「全部任务」中，恢复后即重新可见。</li>
               </>
             )}
@@ -713,7 +714,7 @@ export function ProjectEditorModal({
               </li>
               <li>
                 <strong>将会保留：</strong>
-                名下的历史任务、定时规则与文件夹监听不会被删除，将自动取消关联并移至「未分类」。
+                名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目微工具与快捷指令将保留并移至全局通用。
               </li>
               <li>
                 <strong>本地文件安全：</strong>

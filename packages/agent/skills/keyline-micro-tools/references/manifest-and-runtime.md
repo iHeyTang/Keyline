@@ -53,9 +53,10 @@
 - `ctx.toolId` / `ctx.slug` / `ctx.actor`（`"human" | "agent"`）/ `ctx.permissions`
 - `ctx.packageDir`：只读包目录（读取包内模板或静态资源）
 - `ctx.dataDir`：Keyline 托管的专属持久化数据目录（`{{micro_tool_data_dir}}/<slug>`），可自由读写文件 / SQLite
+- `ctx.project`：仅当微工具归属某个项目时存在（通用工具为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
 - `ctx.storage`：`await ctx.storage.get(key, fallback)` / `set(key, val)` / `delete(key)` / `keys()` / `getAll()` / `clear()`（基于 `ctx.dataDir/_kv.json`，上限 8 MiB）
 - `ctx.exec(target, args = [], opts = {})`（需 `process:exec` 且 `target` 已声明于 `exec.scripts` 或 `exec.commands`）：
-  - `opts`: `{ stdin?: string, cwd?: "data" | "package" | "<dataDir内相对路径>", timeoutMs?: number }`
+  - `opts`: `{ stdin?: string, cwd?: "data" | "package" | "project" | "<dataDir内相对路径>", timeoutMs?: number }`（`cwd: "project"` 仅在绑定有工作目录的项目工具中可用）
   - 返回：`{ exitCode, stdout, stderr, timedOut, durationMs }`
-  - 子进程默认 `cwd` 为托管数据目录，自动注入环境变量：`KEYLINE_TOOL_ID`、`KEYLINE_TOOL_SLUG`、`KEYLINE_TOOL_DIR`、`KEYLINE_TOOL_DATA_DIR`。
+  - 子进程默认 `cwd` 为托管数据目录，自动注入环境变量：`KEYLINE_TOOL_ID`、`KEYLINE_TOOL_SLUG`、`KEYLINE_TOOL_DIR`、`KEYLINE_TOOL_DATA_DIR`（项目工具额外注入 `KEYLINE_PROJECT_ID`、`KEYLINE_PROJECT_NAME`、`KEYLINE_PROJECT_CWD`、`KEYLINE_PROJECT_WIKI_DIR`）。
 - `ctx.clipboard.writeText(text)`（仅单次 `run` 且声明 `clipboard:write`；A2UI 面板请使用 `copy_text` effect）。
