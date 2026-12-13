@@ -9,6 +9,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   Button,
   CapsuleSelect,
@@ -27,6 +29,9 @@ import {
   type A2UIKeyValueItem,
   type A2UIListItem,
   type A2UISurfaceState,
+  type A2UITableColumn,
+  type A2UITimelineItem,
+  type A2UITone,
   type A2UIUserAction,
 } from "../../packages/agent/a2ui.ts";
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
@@ -1345,12 +1350,327 @@ export function KeylineA2UIRenderer({
           />
         );
       }
+
+      case "Table": {
+        const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm);
+        const rows = Array.isArray(rawRows) ? rawRows : [];
+        return (
+          <A2UITableView
+            key={comp.id}
+            columns={comp.columns}
+            rows={rows}
+            searchable={comp.searchable}
+            sortable={comp.sortable}
+            searchPlaceholder={comp.searchPlaceholder}
+            emptyText={comp.emptyText}
+            maxHeight={comp.maxHeight}
+            grow={comp.grow}
+            onRowClick={comp.rowAction ? (row, index) => triggerAction(comp.id, comp.rowAction!, dm, { row, index }) : undefined}
+          />
+        );
+      }
+
+      case "Chart": {
+        const spec = resolveA2UIValue<string | Record<string, unknown>>(comp.spec, dm);
+        const title = resolveA2UIValue<string>(comp.title, dm);
+        return (
+          <A2UIChartView
+            key={comp.id}
+            kind={comp.kind}
+            spec={spec}
+            title={title}
+            height={comp.height}
+          />
+        );
+      }
+
+      case "Markdown": {
+        const content = String(resolveA2UIValue<string>(comp.content, dm) ?? "");
+        return (
+          <div
+            key={comp.id}
+            className={`a2ui-markdown${comp.compact ? " a2ui-markdown-compact" : ""}`}
+            style={comp.maxHeight ? { maxHeight: comp.maxHeight, overflowY: "auto" } : undefined}
+          >
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              {content}
+            </ReactMarkdown>
+          </div>
+        );
+      }
+
+      case "Progress": {
+        const rawVal = Number(resolveA2UIValue<number>(comp.value, dm) ?? 0);
+        const max = typeof comp.max === "number" && comp.max > 0 ? comp.max : 100;
+        const pct = Math.max(0, Math.min(100, Number.isFinite(rawVal) ? (rawVal / max) * 100 : 0));
+        const label = resolveA2UIValue<string>(comp.label, dm);
+        const detail = resolveA2UIValue<string>(comp.detail, dm);
+        const tone = resolveA2UIValue<A2UITone>(comp.tone, dm) ?? "accent";
+        return (
+          <div key={comp.id} className="a2ui-progress">
+            {(label || detail) && (
+              <div className="a2ui-progress-head">
+                <span className="a2ui-progress-label">{label ?? ""}</span>
+                <span className="a2ui-progress-detail">{detail ?? `${Math.round(pct)}%`}</span>
+              </div>
+            )}
+            <div className="a2ui-progress-track" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+              <div className="a2ui-progress-fill" data-tone={tone} style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        );
+      }
+
+      case "Timeline": {
+        const rawItems = resolveA2UIValue<A2UITimelineItem[]>(comp.items, dm);
+        const items = Array.isArray(rawItems) ? rawItems : [];
+        if (items.length === 0) {
+          return (
+            <div key={comp.id} className="a2ui-empty" style={{ padding: "16px 12px" }}>
+              <span className="a2ui-empty-desc">{comp.emptyText || "暂无时间线记录"}</span>
+            </div>
+          );
+        }
+        return (
+          <ol key={comp.id} className="a2ui-timeline">
+            {items.map((item) => (
+              <li key={item.id} className="a2ui-timeline-item" data-status={item.status ?? "ok"}>
+                <span className="a2ui-timeline-dot" aria-hidden="true" />
+                <div className="a2ui-timeline-body">
+                  <div className="a2ui-timeline-head">
+                    <span className="a2ui-timeline-title">{item.title}</span>
+                    {item.time && <time className="a2ui-timeline-time">{item.time}</time>}
+                  </div>
+                  {item.detail && <div className="a2ui-timeline-detail">{item.detail}</div>}
+                </div>
+              </li>
+            ))}
+          </ol>
+        );
+      }
     }
   };
 
   return (
     <div className="a2ui-surface" data-surface-id={surface.surfaceId}>
       {renderNode(surface.rootId, new Set())}
+    </div>
+  );
+}
+
+function A2UITableView({
+  columns,
+  rows,
+  searchable,
+  sortable,
+  searchPlaceholder,
+  emptyText,
+  maxHeight,
+  grow,
+  onRowClick,
+}: {
+  columns: A2UITableColumn[];
+  rows: Record<string, unknown>[];
+  searchable?: boolean;
+  sortable?: boolean;
+  searchPlaceholder?: string;
+  emptyText?: string;
+  maxHeight?: number;
+  grow?: boolean;
+  onRowClick?: (row: Record<string, unknown>, index: number) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const [sortKey, setSortKey] = useState<string | null>(null);
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const visibleRows = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    let list = rows.map((row, idx) => ({ row, idx }));
+    if (q) {
+      list = list.filter(({ row }) =>
+        columns.some((col) => String(row[col.key] ?? "").toLowerCase().includes(q)),
+      );
+    }
+    if (sortKey) {
+      list = [...list].sort((a, b) => {
+        const av = a.row[sortKey];
+        const bv = b.row[sortKey];
+        const an = Number(av);
+        const bn = Number(bv);
+        let cmp = 0;
+        if (av !== "" && bv !== "" && av !== null && bv !== null && Number.isFinite(an) && Number.isFinite(bn)) {
+          cmp = an - bn;
+        } else {
+          cmp = String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true });
+        }
+        return sortAsc ? cmp : -cmp;
+      });
+    }
+    return list;
+  }, [rows, columns, filter, sortKey, sortAsc]);
+
+  const toggleSort = (key: string) => {
+    if (sortKey === key) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortKey(key);
+      setSortAsc(true);
+    }
+  };
+
+  return (
+    <div className="a2ui-table-wrap" data-grow={grow ? "true" : undefined}>
+      {searchable && (
+        <div className="a2ui-table-search">
+          <TextField
+            type="text"
+            value={filter}
+            placeholder={searchPlaceholder || `筛选 ${rows.length} 行数据…`}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        </div>
+      )}
+      <div className="a2ui-table-scroll" style={maxHeight ? { maxHeight } : undefined}>
+        {visibleRows.length === 0 ? (
+          <div className="a2ui-empty" style={{ padding: "24px 12px" }}>
+            <span className="a2ui-empty-desc">{emptyText || "暂无数据"}</span>
+          </div>
+        ) : (
+          <table className="a2ui-table">
+            <thead>
+              <tr>
+                {columns.map((col) => {
+                  const canSort = col.sortable ?? sortable;
+                  return (
+                    <th
+                      key={col.key}
+                      style={{ width: col.width, textAlign: col.align ?? "left" }}
+                      data-sortable={canSort ? "true" : undefined}
+                      onClick={canSort ? () => toggleSort(col.key) : undefined}
+                    >
+                      <span>{col.label}</span>
+                      {canSort && sortKey === col.key && (
+                        <span className="a2ui-table-sort">{sortAsc ? " ↑" : " ↓"}</span>
+                      )}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map(({ row, idx }) => (
+                <tr
+                  key={typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : idx}
+                  data-clickable={onRowClick ? "true" : undefined}
+                  onClick={onRowClick ? () => onRowClick(row, idx) : undefined}
+                >
+                  {columns.map((col) => (
+                    <td
+                      key={col.key}
+                      style={{ textAlign: col.align ?? "left" }}
+                      data-mono={col.mono ? "true" : undefined}
+                    >
+                      {row[col.key] === undefined || row[col.key] === null ? "" : String(row[col.key])}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function readA2UIVisualPalette() {
+  const style = getComputedStyle(document.documentElement);
+  return {
+    ink: style.getPropertyValue("--keyline-text-primary").trim() || "#1f2937",
+    muted: style.getPropertyValue("--keyline-text-secondary").trim() || "#6b7280",
+    accent: style.getPropertyValue("--keyline-accent").trim() || "#2563eb",
+    canvas: style.getPropertyValue("--keyline-surface-elevated").trim() || "#ffffff",
+    font: style.getPropertyValue("--keyline-font-sans").trim() || "system-ui, sans-serif",
+  };
+}
+
+function A2UIChartView({
+  kind,
+  spec,
+  title,
+  height,
+}: {
+  kind: "vega-lite" | "mermaid";
+  spec: string | Record<string, unknown> | undefined;
+  title?: string;
+  height?: number;
+}) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [svgHtml, setSvgHtml] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const serialized = useMemo(() => {
+    if (typeof spec === "string") return spec;
+    if (spec && typeof spec === "object") {
+      try { return JSON.stringify(spec); } catch { return ""; }
+    }
+    return "";
+  }, [spec]);
+
+  useEffect(() => {
+    if (!serialized.trim()) {
+      setSvgHtml(null);
+      setError("");
+      return;
+    }
+    let cancelled = false;
+    let dispose: (() => void) | undefined;
+
+    void (async () => {
+      try {
+        setError("");
+        const palette = readA2UIVisualPalette();
+        if (kind === "mermaid") {
+          const mod = await import("../panels/agent-diagram-renderer");
+          const rendered = await mod.renderDiagram(serialized, palette);
+          if (!cancelled) setSvgHtml(rendered.svg);
+        } else if (hostRef.current) {
+          hostRef.current.innerHTML = "";
+          const width = Math.max(260, hostRef.current.clientWidth || 440);
+          const mod = await import("../panels/agent-chart-renderer");
+          const rendered = await mod.renderChart(serialized, width, palette, hostRef.current, () => {});
+          dispose = rendered.dispose;
+          if (cancelled) dispose();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "图表渲染失败。");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, [kind, serialized]);
+
+  return (
+    <div className="a2ui-chart-card">
+      {title && <div className="a2ui-chart-title">{title}</div>}
+      {error ? (
+        <div className="a2ui-empty" style={{ padding: "18px 12px" }}>
+          <span className="a2ui-empty-desc">{error}</span>
+        </div>
+      ) : kind === "mermaid" ? (
+        <div
+          className="a2ui-chart-mermaid"
+          style={height ? { maxHeight: height } : undefined}
+          // Mermaid runs with securityLevel: "strict" and htmlLabels: false
+          dangerouslySetInnerHTML={svgHtml ? { __html: svgHtml } : undefined}
+        />
+      ) : (
+        <div ref={hostRef} className="a2ui-chart-vega" style={height ? { minHeight: height } : undefined} />
+      )}
     </div>
   );
 }

@@ -44,6 +44,23 @@ export interface A2UIListItem {
   active?: boolean;
 }
 
+export interface A2UITableColumn {
+  key: string;
+  label: string;
+  width?: string;
+  align?: "left" | "center" | "right";
+  mono?: boolean;
+  sortable?: boolean;
+}
+
+export interface A2UITimelineItem {
+  id: string;
+  title: string;
+  detail?: string;
+  time?: string;
+  status?: "pending" | "running" | "ok" | "warn" | "danger";
+}
+
 export type A2UIComponentProps =
   | {
       type: "Column";
@@ -242,6 +259,44 @@ export type A2UIComponentProps =
       clearAction?: A2UIActionSpec;
       footerIds?: string[];
       action: A2UIActionSpec;
+    }
+  | {
+      type: "Table";
+      columns: A2UITableColumn[];
+      rows: A2UIValue<Record<string, unknown>[]>;
+      searchable?: boolean;
+      sortable?: boolean;
+      searchPlaceholder?: string;
+      emptyText?: string;
+      maxHeight?: number;
+      rowAction?: A2UIActionSpec;
+      grow?: boolean;
+    }
+  | {
+      type: "Chart";
+      kind: "vega-lite" | "mermaid";
+      spec: A2UIValue<string | Record<string, unknown>>;
+      title?: A2UIValue<string>;
+      height?: number;
+    }
+  | {
+      type: "Markdown";
+      content: A2UIValue<string>;
+      compact?: boolean;
+      maxHeight?: number;
+    }
+  | {
+      type: "Progress";
+      value: A2UIValue<number>;
+      max?: number;
+      label?: A2UIValue<string>;
+      detail?: A2UIValue<string>;
+      tone?: A2UIValue<A2UITone>;
+    }
+  | {
+      type: "Timeline";
+      items: A2UIValue<A2UITimelineItem[]>;
+      emptyText?: string;
     };
 
 export type A2UIComponent = {

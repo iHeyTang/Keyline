@@ -1477,3 +1477,226 @@
   gap: 8px;
   padding-top: 2px;
 }
+
+
+/* ---------- Rich A2UI Components: Table, Chart, Markdown, Progress, Timeline ---------- */
+
+.a2ui-table-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.a2ui-table-wrap[data-grow="true"] {
+  flex: 1 1 0%;
+}
+
+.a2ui-table-search {
+  flex-shrink: 0;
+}
+
+.a2ui-table-scroll {
+  overflow: auto;
+  border: 1px solid var(--a2ui-border-soft);
+  border-radius: 10px;
+  background: var(--a2ui-surface-input);
+  flex: 1 1 auto;
+}
+
+.a2ui-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.a2ui-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--a2ui-surface-muted);
+  color: var(--keyline-text-secondary);
+  font-weight: 600;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--a2ui-border-soft);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.a2ui-table th[data-sortable="true"] {
+  cursor: pointer;
+}
+
+.a2ui-table th[data-sortable="true"]:hover {
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--a2ui-border-soft);
+  color: var(--keyline-text-primary);
+  vertical-align: middle;
+}
+
+.a2ui-table td[data-mono="true"] {
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+}
+
+.a2ui-table tr[data-clickable="true"] {
+  cursor: pointer;
+}
+
+.a2ui-table tr[data-clickable="true"]:hover td {
+  background: var(--keyline-state-hover);
+}
+
+.a2ui-chart-card {
+  border: 1px solid var(--a2ui-border-soft);
+  border-radius: 10px;
+  background: var(--a2ui-surface-input);
+  padding: 10px 12px;
+  overflow: auto;
+}
+
+.a2ui-chart-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--keyline-text-secondary);
+  margin-bottom: 8px;
+}
+
+.a2ui-chart-mermaid {
+  overflow: auto;
+}
+
+.a2ui-chart-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.a2ui-markdown {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-markdown-compact {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.a2ui-markdown pre {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--a2ui-surface-muted);
+  overflow: auto;
+  font-family: var(--keyline-font-mono);
+  font-size: 12px;
+}
+
+.a2ui-markdown code {
+  font-family: var(--keyline-font-mono);
+  font-size: 0.92em;
+}
+
+.a2ui-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.a2ui-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.a2ui-progress-label {
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-progress-detail {
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.a2ui-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--a2ui-surface-muted);
+  overflow: hidden;
+}
+
+.a2ui-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--keyline-accent);
+  transition: width 180ms ease;
+}
+
+.a2ui-progress-fill[data-tone="ok"] { background: #16a34a; }
+.a2ui-progress-fill[data-tone="warn"] { background: #d97706; }
+.a2ui-progress-fill[data-tone="danger"] { background: #dc2626; }
+.a2ui-progress-fill[data-tone="neutral"] { background: var(--keyline-text-secondary); }
+
+.a2ui-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 4px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-left: 1.5px solid var(--a2ui-border-soft);
+}
+
+.a2ui-timeline-item {
+  position: relative;
+  padding-left: 10px;
+}
+
+.a2ui-timeline-dot {
+  position: absolute;
+  left: -17px;
+  top: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--keyline-accent);
+  border: 2px solid var(--a2ui-surface-input);
+}
+
+.a2ui-timeline-item[data-status="ok"] .a2ui-timeline-dot { background: #16a34a; }
+.a2ui-timeline-item[data-status="warn"] .a2ui-timeline-dot { background: #d97706; }
+.a2ui-timeline-item[data-status="danger"] .a2ui-timeline-dot { background: #dc2626; }
+.a2ui-timeline-item[data-status="pending"] .a2ui-timeline-dot { background: var(--keyline-text-secondary); }
+
+.a2ui-timeline-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.a2ui-timeline-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-timeline-time {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.a2ui-timeline-detail {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}

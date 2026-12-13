@@ -1,5 +1,6 @@
 import type { BuiltinToolSyncItem } from "./protocol.ts";
 import { transformJson, type JsonOperation } from "./json-tools.ts";
+import { convertUnitBatch, evaluateSafeMathExpression, parseColorString } from "./local-utilities.ts";
 import { encodeQrSvg } from "./qr-encode.ts";
 import { computeTextDiff } from "./text-diff.ts";
 
@@ -9,7 +10,7 @@ export interface BuiltinA2UIToolDefinition {
   title: string;
   description: string;
   keywords: string[];
-  icon: "clipboard" | "json" | "qr" | "diff";
+  icon: "clipboard" | "json" | "qr" | "diff" | "color" | "calc" | "image" | "files";
   defaultWindowSize: { width: number; height: number };
   permissions: string[];
   inputSchema: Record<string, unknown>;
@@ -96,6 +97,73 @@ export const BUILTIN_A2UI_TOOLS: readonly BuiltinA2UIToolDefinition[] = [
         ignoreWhitespace: { type: "boolean", title: "忽略空白差异", default: false },
       },
       required: ["before", "after"],
+    },
+  },
+  {
+    id: "keyline.color-picker",
+    slug: "color-picker",
+    title: "屏幕取色与色板",
+    description: "唤起系统原生屏幕取色器，即时换算 HEX / RGB / HSL、检测 WCAG 对比度并生成阶梯色板（0 Token）。",
+    keywords: ["取色", "吸管", "颜色", "色板", "color", "picker", "hex", "rgb", "hsl", "wcag"],
+    icon: "color",
+    defaultWindowSize: { width: 820, height: 580 },
+    permissions: ["clipboard:write"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        color: { type: "string", title: "颜色值", description: "HEX / RGB / HSL 色值，例如 #2563EB 或 rgb(37, 99, 235)" },
+      },
+    },
+  },
+  {
+    id: "keyline.calc-converter",
+    slug: "calc-converter",
+    title: "计算与单位换算",
+    description: "纯本地科学计算、长度/重量/温度/存储单位批量换算、时间戳与 Base64/URL 编解码（0 Token）。",
+    keywords: ["计算器", "单位换算", "时间戳", "base64", "calc", "converter", "math", "unit", "timestamp"],
+    icon: "calc",
+    defaultWindowSize: { width: 840, height: 600 },
+    permissions: ["clipboard:write"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        expression: { type: "string", title: "数学表达式", description: "例如 (1280 * 0.75) + sqrt(144)" },
+        value: { type: "number", title: "换算数值" },
+        unit: { type: "string", title: "源单位", description: "如 km / mi / kg / lb / gb / mb / c / f" },
+      },
+    },
+  },
+  {
+    id: "keyline.image-compressor",
+    slug: "image-compressor",
+    title: "图片压缩与转换",
+    description: "纯本地离线图片压缩、尺寸缩放与 PNG / JPEG / WebP 格式转换，实时对比压缩率（0 Token）。",
+    keywords: ["图片压缩", "格式转换", "webp", "png", "jpeg", "image", "compress", "resize"],
+    icon: "image",
+    defaultWindowSize: { width: 920, height: 640 },
+    permissions: ["clipboard:write"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        format: { type: "string", enum: ["webp", "jpeg", "png"], default: "webp", title: "目标格式" },
+        quality: { type: "number", default: 82, title: "压缩质量 (10-100)" },
+      },
+    },
+  },
+  {
+    id: "keyline.quick-files",
+    slug: "quick-files",
+    title: "本地文件速查",
+    description: "快速检索常用目录中的本地文件与文件夹，支持表格筛选、一键打开、定位与复制路径（0 Token）。",
+    keywords: ["文件搜索", "本地文件", "速查", "finder", "files", "search", "locate"],
+    icon: "files",
+    defaultWindowSize: { width: 900, height: 600 },
+    permissions: ["clipboard:write"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", title: "文件名关键词" },
+      },
     },
   },
 ];
@@ -202,6 +270,52 @@ export function runBuiltinToolHeadless(
     return {
       output: {
         notice: "剪贴板历史为桌面交互面板工具，请在 Keyline 桌面界面打开查看。",
+      },
+      artifacts: [],
+      durationMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  if (def.id === "keyline.color-picker") {
+    const raw = typeof input.color === "string" && input.color.trim() ? input.color.trim() : "#2563EB";
+    const parsed = parseColorString(raw);
+    if (!parsed) throw new Error(`无法识别的颜色格式：${raw}（支持 HEX / RGB / HSL）`);
+    return {
+      output: parsed,
+      artifacts: [],
+      durationMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  if (def.id === "keyline.calc-converter") {
+    const expr = typeof input.expression === "string" ? input.expression.trim() : "";
+    if (expr) {
+      const evaluated = evaluateSafeMathExpression(expr);
+      if (!evaluated.ok) throw new Error(evaluated.error);
+      return {
+        output: { expression: expr, value: evaluated.value, formatted: evaluated.formatted },
+        artifacts: [],
+        durationMs: Math.max(1, Date.now() - startedAt),
+      };
+    }
+    const val = Number(input.value);
+    const unit = typeof input.unit === "string" ? input.unit.trim() : "";
+    if (Number.isFinite(val) && unit) {
+      const converted = convertUnitBatch(val, unit);
+      if (!converted) throw new Error(`不支持的单位：${unit}`);
+      return {
+        output: converted,
+        artifacts: [],
+        durationMs: Math.max(1, Date.now() - startedAt),
+      };
+    }
+    throw new Error("请提供 expression 数学表达式，或同时提供 value 与 unit 进行单位换算。");
+  }
+
+  if (def.id === "keyline.image-compressor" || def.id === "keyline.quick-files") {
+    return {
+      output: {
+        notice: `「${def.title}」为桌面交互面板工具，请在 Keyline 桌面界面打开使用。`,
       },
       artifacts: [],
       durationMs: Math.max(1, Date.now() - startedAt),

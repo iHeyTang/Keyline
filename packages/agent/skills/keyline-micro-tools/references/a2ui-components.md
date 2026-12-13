@@ -24,6 +24,11 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 - `List`: `{ id, type: "List", items: [{ id, title, subtitle?, meta?, badge?, badgeTone?, icon?, thumbnailSrc?, active? }], selectedId?, emptyTitle?, emptyDescription?, selectAction?, activateAction?, keyboardNav?: boolean }`
 - `Callout`: `{ id, type: "Callout", tone: "info"|"ok"|"warn"|"danger", title?, message, actionLabel?, action? }`
 - `EmptyState`: `{ id, type: "EmptyState", icon?: "clipboard"|"json"|"qr"|"diff"|"tool"|"search", title, description?, actionLabel?, action? }`
+- `Table`: `{ id, type: "Table", columns: [{ key, label, width?, align?, mono?, sortable? }], rows, searchable?, sortable?, searchPlaceholder?, emptyText?, maxHeight?, rowAction?, grow? }`（纯本地排序与筛选表格，点击行可派发 `rowAction`）
+- `Chart`: `{ id, type: "Chart", kind: "vega-lite"|"mermaid", spec, title?, height? }`（原生 Vega-Lite 图表或 Mermaid 流程图/时序图）
+- `Markdown`: `{ id, type: "Markdown", content, compact?, maxHeight? }`（安全 GFM Markdown 渲染）
+- `Progress`: `{ id, type: "Progress", value, max?, label?, detail?, tone?: "neutral"|"accent"|"ok"|"warn"|"danger" }`
+- `Timeline`: `{ id, type: "Timeline", items: [{ id, title, detail?, time?, status?: "pending"|"running"|"ok"|"warn"|"danger" }], emptyText? }`
 
 ## 3. 交互输入组件
 
