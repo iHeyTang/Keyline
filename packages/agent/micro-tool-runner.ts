@@ -34,6 +34,7 @@ import {
   MAX_UPLOAD_BYTES,
   type KltoolImportPreview,
   type MicroToolExecPolicy,
+  type MicroToolProjectContext,
   type ToolDataInfo,
   type ToolRegistryInput,
   type ToolRegistryRecord,
@@ -1144,6 +1145,32 @@ function buildSanitizedChildEnv(
   return childEnv;
 }
 
+function buildProjectEnvVars(projectContext?: MicroToolProjectContext): Record<string, string | undefined> {
+  if (!projectContext) return {};
+  return {
+    KEYLINE_PROJECT_ID: projectContext.id,
+    KEYLINE_PROJECT_NAME: projectContext.name,
+    ...(projectContext.defaultCwd ? { KEYLINE_PROJECT_CWD: projectContext.defaultCwd } : {}),
+    ...(projectContext.wikiDir ? { KEYLINE_PROJECT_WIKI_DIR: projectContext.wikiDir } : {}),
+  };
+}
+
+function collectProjectReadDirs(projectContext?: MicroToolProjectContext): string[] {
+  if (!projectContext) return [];
+  const dirs: string[] = [];
+  if (projectContext.defaultCwd?.trim()) dirs.push(projectContext.defaultCwd.trim());
+  if (projectContext.wikiDir?.trim()) dirs.push(projectContext.wikiDir.trim());
+  for (const ref of projectContext.referencePaths ?? []) {
+    if (typeof ref === "string" && ref.trim()) dirs.push(ref.trim());
+  }
+  return dirs;
+}
+
+function collectProjectWriteDirs(projectContext?: MicroToolProjectContext): string[] {
+  if (!projectContext?.defaultCwd?.trim()) return [];
+  return [projectContext.defaultCwd.trim()];
+}
+
 /**
  * Host-brokered execution for `ctx.exec(...)`.
  * Sandboxed JS NEVER gets `--allow-child-process`; all script/CLI invocations are
@@ -1155,6 +1182,7 @@ async function executeWhitelistedToolCommand(params: {
   resolvedPackageDir: string;
   toolDataDir?: string;
   nodePath: string;
+  projectContext?: MicroToolProjectContext;
   request: {
     target?: unknown;
     args?: unknown;
@@ -1163,7 +1191,7 @@ async function executeWhitelistedToolCommand(params: {
     timeoutMs?: unknown;
   };
 }): Promise<MicroToolExecResult> {
-  const { manifest, declaredPermissions, resolvedPackageDir, toolDataDir, nodePath, request } = params;
+  const { manifest, declaredPermissions, resolvedPackageDir, toolDataDir, nodePath, projectContext, request } = params;
   if (!declaredPermissions.has("process:exec")) {
     throw new Error("此插件未声明 process:exec 权限，禁止执行脚本或外部命令。");
   }
@@ -1244,7 +1272,7 @@ async function executeWhitelistedToolCommand(params: {
     throw new Error(`执行被拒绝：「${target}」未在 manifest.json 的 exec 白名单中声明。`);
   }
 
-  // Host-controlled CWD: defaults to plugin's managed dataDir; only allows dataDir (or subdirs inside it) or packageDir
+  // Host-controlled CWD: defaults to plugin's managed dataDir; allows dataDir (or subdirs), packageDir, or bound project's defaultCwd
   let execCwd = toolDataDir ?? resolvedPackageDir;
   if (typeof request.cwd === "string" && request.cwd.trim()) {
     const requestedCwd = request.cwd.trim();
@@ -1252,6 +1280,16 @@ async function executeWhitelistedToolCommand(params: {
       execCwd = resolvedPackageDir;
     } else if (requestedCwd === "data") {
       execCwd = toolDataDir ?? resolvedPackageDir;
+    } else if (requestedCwd === "project") {
+      const rawProjectCwd = projectContext?.defaultCwd?.trim();
+      if (!rawProjectCwd) {
+        throw new Error("当前微工具未绑定带有本地工作目录的项目，无法使用 cwd: \"project\"。");
+      }
+      const resolvedProj = resolve(rawProjectCwd);
+      if (isSensitiveHostPath(resolvedProj) || !existsSync(resolvedProj)) {
+        throw new Error("所属项目的工作目录不存在或不允许直接访问。");
+      }
+      execCwd = realpathSync(resolvedProj);
     } else if (toolDataDir && safeRelativePath(requestedCwd)) {
       const subDir = resolve(toolDataDir, requestedCwd);
       if (!subDir.startsWith(toolDataDir + sep)) {
@@ -1260,7 +1298,7 @@ async function executeWhitelistedToolCommand(params: {
       mkdirSync(subDir, { recursive: true });
       execCwd = realpathSync(subDir);
     } else {
-      throw new Error("ctx.exec 的 cwd 只能为 \"data\"、\"package\" 或数据目录内的相对路径。");
+      throw new Error("ctx.exec 的 cwd 只能为 \"data\"、\"package\"、\"project\" 或数据目录内的相对路径。");
     }
   }
 
@@ -1280,6 +1318,7 @@ async function executeWhitelistedToolCommand(params: {
       KEYLINE_TOOL_SLUG: manifest.slug,
       KEYLINE_TOOL_DIR: resolvedPackageDir,
       ...(toolDataDir ? { KEYLINE_TOOL_DATA_DIR: toolDataDir } : {}),
+      ...buildProjectEnvVars(projectContext),
     },
     true,
   );
@@ -1521,6 +1560,7 @@ rl.on("line", (line) => {
           permissions: [...perms],
           packageDir: payload.packageDir,
           dataDir: payload.dataDir,
+          project: payload.project ? Object.freeze({ ...payload.project }) : null,
           storage: __createManagedStorage(payload.dataDir),
           exec: __createHostExec(perms),
           clipboard: {
@@ -1581,6 +1621,7 @@ export async function runMicroToolSandbox(
     rootDataDir?: string;
     allowReadDirs?: string[];
     allowWriteDirs?: string[];
+    projectContext?: MicroToolProjectContext;
   } = {},
 ): Promise<MicroToolExecutionOutput> {
   if (!tool.packageDir) {
@@ -1617,19 +1658,21 @@ export async function runMicroToolSandbox(
   }
   if (declaredPermissions.has("fs:read")) {
     collectInputPaths(input, readPaths);
-    for (const dir of options.allowReadDirs ?? []) {
+    for (const dir of [...(options.allowReadDirs ?? []), ...collectProjectReadDirs(options.projectContext)]) {
       const resolved = resolve(dir);
       if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
-        try { readPaths.add(realpathSync(resolved)); } catch { readPaths.add(resolved); }
+        readPaths.add(resolved);
+        try { readPaths.add(realpathSync(resolved)); } catch { /* ignore */ }
       }
     }
   }
   if (declaredPermissions.has("fs:write")) {
     collectInputPaths(input, writePaths);
-    for (const dir of options.allowWriteDirs ?? []) {
+    for (const dir of [...(options.allowWriteDirs ?? []), ...collectProjectWriteDirs(options.projectContext)]) {
       const resolved = resolve(dir);
       if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
-        try { writePaths.add(realpathSync(resolved)); } catch { writePaths.add(resolved); }
+        writePaths.add(resolved);
+        try { writePaths.add(realpathSync(resolved)); } catch { /* ignore */ }
       }
     }
   }
@@ -1651,6 +1694,7 @@ export async function runMicroToolSandbox(
     KEYLINE_TOOL_SLUG: tool.slug,
     KEYLINE_TOOL_DIR: resolvedDir,
     ...(toolDataDir ? { KEYLINE_TOOL_DATA_DIR: toolDataDir } : {}),
+    ...buildProjectEnvVars(options.projectContext),
   });
 
   const startedAt = Date.now();
@@ -1658,6 +1702,7 @@ export async function runMicroToolSandbox(
     entryPath,
     packageDir: resolvedDir,
     ...(toolDataDir ? { dataDir: toolDataDir } : {}),
+    ...(options.projectContext ? { project: options.projectContext } : {}),
     input,
     toolId: tool.id,
     slug: tool.slug,
@@ -1718,6 +1763,7 @@ export async function runMicroToolSandbox(
               resolvedPackageDir: resolvedDir,
               toolDataDir,
               nodePath,
+              projectContext: options.projectContext,
               request: isPlainObject(msg.params) ? msg.params : {},
             });
             if (!settled && !child.killed) {
@@ -1803,6 +1849,7 @@ export async function testMicroToolDraft(options: {
     dataModel?: Record<string, unknown>;
   };
   timeoutMs?: number;
+  projectContext?: MicroToolProjectContext;
 }): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse }> {
   const isA2UI = options.ui === "a2ui" || (
     options.ui !== "schema"
@@ -1852,7 +1899,9 @@ export async function testMicroToolDraft(options: {
       const started = Date.now();
       const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot);
       try {
-        const initRes = await sessions.initSession(mockTool, options.input);
+        const initRes = await sessions.initSession(mockTool, options.input, {
+          ...(options.projectContext ? { projectContext: options.projectContext } : {}),
+        });
         let actionResult: A2UIResponse | undefined;
         if (options.testAction?.actionName && initRes.sessionId) {
           actionResult = await sessions.dispatchAction(initRes.sessionId, {
@@ -1883,6 +1932,7 @@ export async function testMicroToolDraft(options: {
       actor: "human",
       rootDataDir: stagingDataRoot,
       timeoutMs: options.timeoutMs ?? 8_000,
+      ...(options.projectContext ? { projectContext: options.projectContext } : {}),
     });
   } finally {
     try { rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -1900,6 +1950,7 @@ export async function testMicroToolPackageDir(options: {
     dataModel?: Record<string, unknown>;
   };
   timeoutMs?: number;
+  projectContext?: MicroToolProjectContext;
 }): Promise<MicroToolExecutionOutput & {
   manifest: MicroToolManifest;
   testedMode: "schema" | "a2ui";
@@ -1962,7 +2013,9 @@ export async function testMicroToolPackageDir(options: {
       const started = Date.now();
       const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot);
       try {
-        const initRes = await sessions.initSession(mockTool, sampleInput);
+        const initRes = await sessions.initSession(mockTool, sampleInput, {
+          ...(options.projectContext ? { projectContext: options.projectContext } : {}),
+        });
         let actionResult: A2UIResponse | undefined;
         if (options.testAction?.actionName && initRes.sessionId) {
           actionResult = await sessions.dispatchAction(initRes.sessionId, {
@@ -1995,6 +2048,7 @@ export async function testMicroToolPackageDir(options: {
       actor: "human",
       rootDataDir: stagingDataRoot,
       timeoutMs: options.timeoutMs ?? 15_000,
+      ...(options.projectContext ? { projectContext: options.projectContext } : {}),
     });
     return {
       ...res,
@@ -2081,6 +2135,7 @@ rl.on("line", (line) => {
           permissions: [...perms],
           packageDir: req.packageDir,
           dataDir: req.dataDir,
+          project: req.project ? Object.freeze({ ...req.project }) : null,
           storage: __createManagedStorage(req.dataDir),
           exec: __createHostExec(perms),
         });
@@ -2197,7 +2252,12 @@ export class MicroToolA2UISessionManager {
   async initSession(
     tool: ToolRegistryRecord,
     initialInput: Record<string, unknown> = {},
-    options: { rootDataDir?: string; allowReadDirs?: string[]; allowWriteDirs?: string[] } = {},
+    options: {
+      rootDataDir?: string;
+      allowReadDirs?: string[];
+      allowWriteDirs?: string[];
+      projectContext?: MicroToolProjectContext;
+    } = {},
   ): Promise<A2UIResponse> {
     this.pruneIdle();
     if (!tool.packageDir || !existsSync(tool.packageDir)) {
@@ -2229,19 +2289,21 @@ export class MicroToolA2UISessionManager {
     }
     if (declaredPermissions.has("fs:read")) {
       collectInputPaths(initialInput, readPaths);
-      for (const dir of options.allowReadDirs ?? []) {
+      for (const dir of [...(options.allowReadDirs ?? []), ...collectProjectReadDirs(options.projectContext)]) {
         const resolved = resolve(dir);
         if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
-          try { readPaths.add(realpathSync(resolved)); } catch { readPaths.add(resolved); }
+          readPaths.add(resolved);
+          try { readPaths.add(realpathSync(resolved)); } catch { /* ignore */ }
         }
       }
     }
     if (declaredPermissions.has("fs:write")) {
       collectInputPaths(initialInput, writePaths);
-      for (const dir of options.allowWriteDirs ?? []) {
+      for (const dir of [...(options.allowWriteDirs ?? []), ...collectProjectWriteDirs(options.projectContext)]) {
         const resolved = resolve(dir);
         if (!isSensitiveHostPath(resolved) && existsSync(resolved)) {
-          try { writePaths.add(realpathSync(resolved)); } catch { writePaths.add(resolved); }
+          writePaths.add(resolved);
+          try { writePaths.add(realpathSync(resolved)); } catch { /* ignore */ }
         }
       }
     }
@@ -2256,6 +2318,7 @@ export class MicroToolA2UISessionManager {
       KEYLINE_TOOL_SLUG: tool.slug,
       KEYLINE_TOOL_DIR: resolvedDir,
       ...(toolDataDir ? { KEYLINE_TOOL_DATA_DIR: toolDataDir } : {}),
+      ...buildProjectEnvVars(options.projectContext),
     });
 
     const startedAt = Date.now();
@@ -2322,6 +2385,7 @@ export class MicroToolA2UISessionManager {
               resolvedPackageDir: resolvedDir,
               toolDataDir,
               nodePath: this.nodePath,
+              projectContext: options.projectContext,
               request: isPlainObject(msg.params) ? msg.params : {},
             });
             if (!session.closed && !child.killed) {
@@ -2358,6 +2422,7 @@ export class MicroToolA2UISessionManager {
       entryPath,
       packageDir: resolvedDir,
       ...(toolDataDir ? { dataDir: toolDataDir } : {}),
+      ...(options.projectContext ? { project: options.projectContext } : {}),
       toolId: tool.id,
       slug: tool.slug,
       permissions: [...declaredPermissions],

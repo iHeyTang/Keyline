@@ -5,8 +5,10 @@ import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, Channel, DecisionOption, FolderWatcher, InboxItem,
-  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule,
+  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import { countProjectToolboxItems } from "../shared/capability-scope";
+import { ProjectToolsView, type ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { AutomationCenterView } from "./AutomationCenterView";
@@ -442,6 +444,8 @@ function shortFolderTail(rawPath: string): string {
 export function TasksView({
   matters,
   projects = [],
+  tools = [],
+  playbooks = [],
   agents,
   channels = [],
   externalChannelLinks = [],
@@ -456,10 +460,21 @@ export function TasksView({
   onShowAutomationsChange,
   showWiki = false,
   onShowWikiChange,
+  showTools = false,
+  onShowToolsChange,
+  projectToolsLaunchRequest = null,
   wikiRevealRequest = null,
   onConsumeWikiRevealRequest,
   onOpenLink,
   onCreateTaskFromWiki,
+  onCreateMicroTool,
+  onCreatePlaybook,
+  onRunPlaybook,
+  onEditPlaybook,
+  onDeletePlaybook,
+  onPlaybookToSchedule,
+  onMovePlaybookProject,
+  onToolsChanged,
   onProjectsChanged,
   projectScopedBySidebar = false,
   revealListSeq = 0,
@@ -495,6 +510,8 @@ export function TasksView({
 }: {
   matters: MatterSummary[];
   projects?: TaskProject[];
+  tools?: ToolRegistryRecord[];
+  playbooks?: QuickAction[];
   agents: AgentProfile[];
   channels?: Channel[];
   externalChannelLinks?: ExternalChannelLink[];
@@ -509,10 +526,21 @@ export function TasksView({
   onShowAutomationsChange?: (show: boolean) => void;
   showWiki?: boolean;
   onShowWikiChange?: (show: boolean) => void;
+  showTools?: boolean;
+  onShowToolsChange?: (show: boolean) => void;
+  projectToolsLaunchRequest?: ProjectToolsLaunchRequest | null;
   wikiRevealRequest?: ProjectWikiRevealRequest | null;
   onConsumeWikiRevealRequest?: () => void;
   onOpenLink?: (url: string) => void;
   onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
+  onCreateMicroTool?: (projectId: string) => void;
+  onCreatePlaybook?: (projectId: string) => void;
+  onRunPlaybook?: (playbook: QuickAction) => void;
+  onEditPlaybook?: (playbook: QuickAction) => void;
+  onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
+  onPlaybookToSchedule?: (playbook: QuickAction) => void;
+  onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
+  onToolsChanged?: () => void;
   onProjectsChanged?: () => void;
   projectScopedBySidebar?: boolean;
   revealListSeq?: number;
@@ -559,6 +587,10 @@ export function TasksView({
   const [localShowWiki, setLocalShowWiki] = useState(showWiki);
   const wikiActive = onShowWikiChange ? showWiki : localShowWiki;
   const setWikiActive = onShowWikiChange ?? setLocalShowWiki;
+
+  const [localShowTools, setLocalShowTools] = useState(showTools);
+  const toolsActive = onShowToolsChange ? showTools : localShowTools;
+  const setToolsActive = onShowToolsChange ?? setLocalShowTools;
 
   const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
   const [myTurnOpen, setMyTurnOpen] = useState(true);
@@ -802,6 +834,10 @@ export function TasksView({
   );
 
   const automationCount = filteredSchedules.length + filteredWatchers.length;
+  const projectToolboxCounts = useMemo(
+    () => (selectedProject ? countProjectToolboxItems(tools, playbooks, selectedProject.id) : null),
+    [selectedProject, tools, playbooks],
+  );
   const myTurnTotalCount = scopedExternalPending.length + myTurnPartition.allMyTurn.length;
   const openTasksCount = myTurnTotalCount + inProgressMatters.length + waitingMatters.length;
   const totalVisibleTasks = openTasksCount + closedMatters.length;
@@ -819,11 +855,13 @@ export function TasksView({
 
   const activeStage:
     | { kind: "wiki"; project: TaskProject }
+    | { kind: "tools"; project: TaskProject }
     | { kind: "automations" }
     | { kind: "external"; item: InboxItem }
     | { kind: "matter"; matterId: string }
     | { kind: "empty" } = useMemo(() => {
     if (wikiActive && selectedProject) return { kind: "wiki", project: selectedProject };
+    if (toolsActive && selectedProject) return { kind: "tools", project: selectedProject };
     if (automationsActive) return { kind: "automations" };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
     if (selectedMatterId && projectScopedMatterIds.has(selectedMatterId)) {
@@ -836,7 +874,7 @@ export function TasksView({
       return { kind: "matter", matterId: firstMatterId };
     }
     return { kind: "empty" };
-  }, [wikiActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterId, projectScopedMatterIds, scopedExternalPending, firstMatterId]);
+  }, [wikiActive, toolsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterId, projectScopedMatterIds, scopedExternalPending, firstMatterId]);
 
   const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
 
@@ -863,6 +901,7 @@ export function TasksView({
     setSelectedExternalItemId(null);
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
+    if (toolsActive) setToolsActive(false);
     if (onSelectMatter) onSelectMatter(matterId);
     else onOpenMatterXray(matterId);
   };
@@ -870,6 +909,7 @@ export function TasksView({
   const handleSelectExternalItem = (itemId: string) => {
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
+    if (toolsActive) setToolsActive(false);
     setSelectedExternalItemId(itemId);
   };
 
@@ -1245,7 +1285,7 @@ export function TasksView({
               )}
             </div>
           )}
-          footer={(
+          footer={!selectedProject ? (
             <button
               type="button"
               className="pp-task-rail-foot-btn"
@@ -1254,6 +1294,7 @@ export function TasksView({
               onClick={() => {
                 const next = !automationsActive;
                 if (next && wikiActive) setWikiActive(false);
+                if (next && toolsActive) setToolsActive(false);
                 setAutomationsActive(next);
               }}
             >
@@ -1266,37 +1307,89 @@ export function TasksView({
                 <span className="pp-project-rail-count" data-muted="true">{automationCount}</span>
               )}
             </button>
-          )}
+          ) : undefined}
         >
           {selectedProject && (
             <div className="pp-task-rail-project-head">
-              <button
-                type="button"
-                className="pp-task-rail-wiki-btn"
-                aria-current={activeStage.kind === "wiki" ? "page" : undefined}
-                data-active={activeStage.kind === "wiki" || undefined}
-                onClick={() => {
-                  const next = !wikiActive;
-                  if (next && automationsActive) setAutomationsActive(false);
-                  setWikiActive(next);
-                }}
-              >
-                <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
-                  <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
-                </svg>
-                <span className="pp-task-rail-wiki-copy">
-                  <span className="pp-task-rail-wiki-label">项目资料库</span>
-                  <span
-                    className="pp-task-rail-wiki-sub"
-                    title={selectedProject.defaultCwd || "AGENTS.md 与项目文档型 Wiki"}
-                  >
-                    {selectedProject.defaultCwd
-                      ? `AGENTS.md · ${shortFolderTail(selectedProject.defaultCwd)}`
-                      : "AGENTS.md & Wiki"}
+              <div className="pp-task-rail-project-nav" role="navigation" aria-label={`${selectedProject.name} 项目能力`}>
+                <button
+                  type="button"
+                  className="pp-task-rail-proj-entry"
+                  aria-current={activeStage.kind === "wiki" ? "page" : undefined}
+                  data-active={activeStage.kind === "wiki" || undefined}
+                  title={selectedProject.defaultCwd ? `AGENTS.md · ${selectedProject.defaultCwd}` : "AGENTS.md 与项目文档型 Wiki"}
+                  onClick={() => {
+                    const next = !wikiActive;
+                    if (next) {
+                      if (automationsActive) setAutomationsActive(false);
+                      if (toolsActive) setToolsActive(false);
+                    }
+                    setWikiActive(next);
+                  }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
+                    <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
+                  </svg>
+                  <span className="pp-task-rail-proj-entry-copy">
+                    <span className="pp-task-rail-proj-entry-label">资料库</span>
+                    <span className="pp-task-rail-proj-entry-sub">
+                      {selectedProject.defaultCwd
+                        ? shortFolderTail(selectedProject.defaultCwd)
+                        : "AGENTS.md & Wiki"}
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
+
+                <button
+                  type="button"
+                  className="pp-task-rail-proj-entry"
+                  aria-current={activeStage.kind === "tools" ? "page" : undefined}
+                  data-active={activeStage.kind === "tools" || undefined}
+                  title={`「${selectedProject.name}」专属微工具与快捷指令`}
+                  onClick={() => {
+                    const next = !toolsActive;
+                    if (next) {
+                      if (wikiActive) setWikiActive(false);
+                      if (automationsActive) setAutomationsActive(false);
+                    }
+                    setToolsActive(next);
+                  }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
+                  </svg>
+                  <span className="pp-task-rail-proj-entry-label">工具箱</span>
+                  {projectToolboxCounts && projectToolboxCounts.total > 0 && (
+                    <span className="pp-project-rail-count" data-muted="true">{projectToolboxCounts.total}</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  className="pp-task-rail-proj-entry"
+                  aria-current={activeStage.kind === "automations" ? "page" : undefined}
+                  data-active={activeStage.kind === "automations" || undefined}
+                  title={`「${selectedProject.name}」定时任务与文件夹监听`}
+                  onClick={() => {
+                    const next = !automationsActive;
+                    if (next) {
+                      if (wikiActive) setWikiActive(false);
+                      if (toolsActive) setToolsActive(false);
+                    }
+                    setAutomationsActive(next);
+                  }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
+                    <path d="M12.8 3.2v3h-3" />
+                  </svg>
+                  <span className="pp-task-rail-proj-entry-label">自动化</span>
+                  {automationCount > 0 && (
+                    <span className="pp-project-rail-count" data-muted="true">{automationCount}</span>
+                  )}
+                </button>
+              </div>
               {selectedProject.archived && onToggleProjectArchived && (
                 <div className="pp-task-rail-proj-note">
                   <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
@@ -1481,7 +1574,10 @@ export function TasksView({
           )}
         </DeskListSidebar>
 
-      <section className="pp-tasks-md-stage" aria-label={activeStage.kind === "wiki" ? "项目资料库" : "任务详情区"}>
+      <section
+        className="pp-tasks-md-stage"
+        aria-label={activeStage.kind === "wiki" ? "项目资料库" : activeStage.kind === "tools" ? "项目工具箱" : "任务详情区"}
+      >
         {activeStage.kind === "wiki" ? (
           <ProjectWikiView
             project={activeStage.project}
@@ -1492,6 +1588,26 @@ export function TasksView({
             onBootstrapProject={onBootstrapProject}
             onCreateTaskFromDoc={onCreateTaskFromWiki}
             onProjectsChanged={onProjectsChanged}
+          />
+        ) : activeStage.kind === "tools" ? (
+          <ProjectToolsView
+            project={activeStage.project}
+            projects={projects}
+            tools={tools}
+            playbooks={playbooks}
+            agents={agents}
+            sidebarToggle={sidebarToggle}
+            launchRequest={projectToolsLaunchRequest}
+            onEditProject={onEditProject}
+            onCreateMicroTool={(pid) => onCreateMicroTool?.(pid)}
+            onCreatePlaybook={onCreatePlaybook}
+            onRunPlaybook={onRunPlaybook}
+            onEditPlaybook={onEditPlaybook}
+            onDeletePlaybook={onDeletePlaybook}
+            onPlaybookToSchedule={onPlaybookToSchedule}
+            onMovePlaybookProject={onMovePlaybookProject}
+            onToolsChanged={onToolsChanged}
+            onOpenLink={onOpenLink}
           />
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
           renderMatterDetail(activeStage.matterId, { sidebarToggle })

@@ -19,8 +19,9 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type {
-  AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import { selectPlaybooksForFlash, selectToolsForLauncher } from "../shared/capability-scope";
 import {
   findTrailingMentionQuery,
   matchAgentMentionQuery,
@@ -69,6 +70,7 @@ interface DispatchOverview {
   secretaryAgentId?: string;
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
+  projects?: TaskProject[];
   quickActions?: QuickAction[];
   tools?: ToolRegistryRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
@@ -733,46 +735,56 @@ export function Launcher() {
     return { query: m[1] ?? "", trailing: (m[2] ?? "").trim() };
   }, [pickerOpen, pendingPlaybookVars, text]);
 
+  const projectsById = useMemo(
+    () => new Map((overview?.projects ?? []).map((p) => [p.id, p])),
+    [overview?.projects],
+  );
+
   const playbookMatches = useMemo<QuickAction[]>(() => {
     if (!slashMatch) return [];
-    const candidates = (overview?.quickActions ?? []).filter(
-      (qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false && Boolean(qa.promptTemplate?.trim()),
+    const eligible = selectPlaybooksForFlash(
+      (overview?.quickActions ?? []).filter(
+        (qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false && Boolean(qa.promptTemplate?.trim()),
+      ),
+      overview?.projects ?? [],
+      { query: slashMatch.query },
     );
-    return candidates
+    return eligible
       .map((pb) => ({ pb, rank: matchPlaybookQuery(pb, slashMatch.query) }))
       .filter((item) => item.rank < Infinity)
       .sort((a, b) => a.rank - b.rank || a.pb.sortOrder - b.pb.sortOrder)
       .slice(0, 6)
       .map((item) => item.pb);
-  }, [overview?.quickActions, slashMatch]);
+  }, [overview?.projects, overview?.quickActions, slashMatch]);
 
   const playbooksDrawerOpen = Boolean(slashMatch && playbookMatches.length > 0 && !slashMatch.trailing);
 
-  // Match Dual-Use Micro-Tools when user types a short tool keyword
+  // Match Dual-Use Micro-Tools when user types a short tool keyword (searches global + active project tools)
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
     if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || selectedTarget.agentId || selectedTarget.channelId || attachments.length > 0) {
       return [];
     }
     const q = text.trim().toLowerCase();
     if (!q || q.startsWith("@") || q.startsWith("/") || q.length > 36) return [];
-    const candidates = (overview?.tools ?? []).filter((tool) => tool.enabled && tool.showInLauncher);
+    const candidates = selectToolsForLauncher(overview?.tools ?? [], overview?.projects ?? [], { query: q });
     const scored: { tool: ToolRegistryRecord; rank: number }[] = [];
     for (const tool of candidates) {
       const title = tool.title.toLowerCase();
       const slug = tool.slug.toLowerCase();
       const id = tool.id.toLowerCase();
       const desc = tool.description.toLowerCase();
+      const projName = (tool.projectId ? projectsById.get(tool.projectId)?.name ?? "" : "").toLowerCase();
       const keywords = (findBuiltinTool(tool.id)?.keywords ?? []).map((k) => k.toLowerCase());
       let rank = Infinity;
       if (title === q || slug === q || keywords.includes(q)) rank = 0;
-      else if (title.startsWith(q) || slug.startsWith(q) || keywords.some((k) => k.startsWith(q))) rank = 1;
-      else if (title.includes(q) || slug.includes(q) || id.includes(q) || keywords.some((k) => k.includes(q))) rank = 2;
+      else if (title.startsWith(q) || slug.startsWith(q) || projName.startsWith(q) || keywords.some((k) => k.startsWith(q))) rank = 1;
+      else if (title.includes(q) || slug.includes(q) || id.includes(q) || (projName && projName.includes(q)) || keywords.some((k) => k.includes(q))) rank = 2;
       else if (q.length >= 2 && desc.includes(q)) rank = 3;
       if (rank < Infinity) scored.push({ tool, rank });
     }
     scored.sort((a, b) => a.rank - b.rank || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount));
     return scored.slice(0, 4).map((item) => item.tool);
-  }, [pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools]);
+  }, [pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools, overview?.projects, projectsById]);
 
   const enabledBuiltinIds = useMemo(() => new Set(
     (overview?.tools ?? [])
@@ -1460,6 +1472,7 @@ export function Launcher() {
     targetMode: DispatchMode;
     agentId?: string;
     channelId?: string;
+    projectId?: string;
     label: string;
     explicit: boolean;
     forceOpenDesk: boolean;
@@ -1513,6 +1526,7 @@ export function Launcher() {
           requestId: crypto.randomUUID(),
           title: opts.body.slice(0, 48) || (attachments[0] ? `处理：${attachments[0].name}` : "快捷任务"),
           text: opts.body || "请处理附带的文件或图片内容并交付结论。",
+          ...(opts.projectId ? { projectId: opts.projectId } : {}),
           ...(opts.channelId ? { channelId: opts.channelId } : {}),
           ...(opts.explicit && opts.agentId ? { ownerAgentId: opts.agentId } : {}),
           ...(encodedAttachments.length > 0 ? { attachments: encodedAttachments } : {}),
@@ -1557,7 +1571,11 @@ export function Launcher() {
       vars.length === 1 ? { [vars[0]!]: trimmed } : {},
       vars.length === 1 ? "" : trimmed,
     );
-    const pbAgent = playbook.agentId ? activeAgents.find((a) => a.id === playbook.agentId) : undefined;
+    const pbProject = playbook.projectId ? projectsById.get(playbook.projectId) : undefined;
+    const projectAgent = pbProject?.defaultAgentId
+      ? activeAgents.find((a) => a.id === pbProject.defaultAgentId)
+      : undefined;
+    const pbAgent = (playbook.agentId ? activeAgents.find((a) => a.id === playbook.agentId) : undefined) ?? projectAgent;
     const targetMode: DispatchMode = mode === "peek"
       ? "peek"
       : playbook.defaultMode === "task"
@@ -1570,11 +1588,12 @@ export function Launcher() {
       targetMode,
       agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
       channelId: pbAgent ? undefined : selectedTarget.channelId,
+      ...(pbProject ? { projectId: pbProject.id } : {}),
       label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? "伙伴",
       explicit: Boolean(pbAgent || selectedTarget.agentId),
       forceOpenDesk,
     });
-  }, [activeAgents, defaultAgent, dispatchPayload, mode, selectedTarget]);
+  }, [activeAgents, defaultAgent, dispatchPayload, mode, projectsById, selectedTarget]);
 
   const dispatch = async (forceOpenDesk = false) => {
     if (busy) return;
@@ -2515,28 +2534,31 @@ export function Launcher() {
                   </button>
                 ))
               : renderedDrawer.kind === "playbooks"
-                ? renderedDrawer.playbooks.map((pb, idx) => (
-                    <button
-                      key={pb.id}
-                      ref={(el) => { rowRefs.current[idx] = el; }}
-                      type="button"
-                      role="option"
-                      aria-selected={renderedDrawer.state === "open" && idx === playbookIdx}
-                      className="dispatch-list-row"
-                      onMouseMove={(e) => handleRowPointerMove(e, idx, "playbooks")}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => executePlaybook(pb, slashMatch?.trailing ?? "", false)}
-                    >
-                      <span className="dispatch-tool-icon" aria-hidden="true">/</span>
-                      <span className="dispatch-list-copy">
-                        <span className="dispatch-list-title">{pb.title}</span>
-                        <span className="dispatch-list-sub">
-                          {pb.description || pb.promptTemplate?.slice(0, 64)}
+                ? renderedDrawer.playbooks.map((pb, idx) => {
+                    const pbProj = pb.projectId ? projectsById.get(pb.projectId) : undefined;
+                    return (
+                      <button
+                        key={pb.id}
+                        ref={(el) => { rowRefs.current[idx] = el; }}
+                        type="button"
+                        role="option"
+                        aria-selected={renderedDrawer.state === "open" && idx === playbookIdx}
+                        className="dispatch-list-row"
+                        onMouseMove={(e) => handleRowPointerMove(e, idx, "playbooks")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => executePlaybook(pb, slashMatch?.trailing ?? "", false)}
+                      >
+                        <span className="dispatch-tool-icon" aria-hidden="true">/</span>
+                        <span className="dispatch-list-copy">
+                          <span className="dispatch-list-title">{pb.title}</span>
+                          <span className="dispatch-list-sub">
+                            {pbProj ? `${pbProj.name} · ` : ""}{pb.description || pb.promptTemplate?.slice(0, 64)}
+                          </span>
                         </span>
-                      </span>
-                      <span className="dispatch-list-badge">{playbookSlashLabel(pb)}</span>
-                    </button>
-                  ))
+                        <span className="dispatch-list-badge">{playbookSlashLabel(pb)}</span>
+                      </button>
+                    );
+                  })
                 : renderedDrawer.localEntries.map((entry, idx) => {
                     const selected = renderedDrawer.state === "open" && idx === localIdx;
                     if (entry.kind === "app") {
@@ -2656,6 +2678,7 @@ export function Launcher() {
                     }
                     if (entry.kind === "tool") {
                       const tool = entry.tool;
+                      const toolProj = tool.projectId ? projectsById.get(tool.projectId) : undefined;
                       return (
                         <div
                           key={entry.id}
@@ -2673,7 +2696,7 @@ export function Launcher() {
                           <span className="dispatch-list-copy">
                             <span className="dispatch-list-title">{tool.title}</span>
                             <span className="dispatch-list-sub">
-                              {tool.description || tool.slug}
+                              {toolProj ? `${toolProj.name} · ` : ""}{tool.description || tool.slug}
                             </span>
                           </span>
                           {toolSupportsA2UIPanel(tool) && (
@@ -2690,7 +2713,9 @@ export function Launcher() {
                             </button>
                           )}
                           <span className="dispatch-list-badge">
-                            {tool.sourceKind === "builtin" ? "A2UI 内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具"}
+                            {toolProj
+                              ? toolProj.name
+                              : (tool.sourceKind === "builtin" ? "A2UI 内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具")}
                           </span>
                         </div>
                       );

@@ -34,9 +34,10 @@ metadata:
    - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
    - 单文件草稿：传 `slug`、`title`、`code` 调用 `keyline_test_micro_tool`。
 5. **校验、原生安装/升级与提交**：
-   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir })` 原生安装或升级（含 `process:exec` / `fs:write` / `net:write` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
-   - 单文件包：调 `keyline_save_micro_tool` 直接上架。
+   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含 `process:exec` / `fs:write` / `net:write` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
+   - 单文件包：调 `keyline_save_micro_tool({ ..., projectId? })` 直接上架。
+   - **作用域判定**：属于具体项目工作流的工具（如某项目的分支管理、发布检查）务必传入 `projectId` 上架到该项目「工具箱」，且通过 `ctx.project?.defaultCwd` / `ctx.exec(..., { cwd: "project" })` 读取项目目录，禁止写死本地路径；跨场景日常通用工具则不传 `projectId`。
    - 在 `{{micro_tool_sources_dir}}/<slug>/` 内做好该版本的 Git 提交。
 6. **交付与日常管理**：
-   - 导出可分享 `.kltool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示或卸载调 `keyline_manage_tool`。
+   - 导出可分享 `.kltool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换归属项目（`set_project`）或卸载调 `keyline_manage_tool`。
    - 回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。

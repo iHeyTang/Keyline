@@ -13,7 +13,8 @@ import {
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { Button, Tooltip } from "../../packages/ui/index.js";
-import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
+import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
+import { selectPlaybooksForComposer } from "../shared/capability-scope";
 import {
   agentMonogram,
   matchAgentMentionQuery,
@@ -210,6 +211,8 @@ export function AgentComposer({
   mentionPartnerMap,
   slashCommands = [],
   playbooks = [],
+  projects = [],
+  activeProjectId,
   availableSkills = [],
   mentionDocuments = [],
   onSearchWorkspaceFiles,
@@ -239,6 +242,8 @@ export function AgentComposer({
   mentionPartnerMap?: ReadonlyMap<string, Partial<PartnerIdentityLike>>;
   slashCommands?: readonly ComposerSlashCommand[];
   playbooks?: readonly QuickAction[];
+  projects?: readonly TaskProject[];
+  activeProjectId?: string | null;
   availableSkills?: readonly ComposerSkillItem[];
   mentionDocuments?: readonly ComposerDocumentItem[];
   onSearchWorkspaceFiles?: (query: string) => Promise<WorkspaceFileEntry[]>;
@@ -471,18 +476,37 @@ export function AgentComposer({
           command: item.command,
         }));
 
-      const playbookMatches = playbooks
-        .filter((p) => p.kind === "agent_prompt")
-        .map((playbook) => ({ playbook, rank: matchPlaybookQuery(playbook, q) }))
+      const projectsById = new Map(projects.map((p) => [p.id, p]));
+      const activeProject = activeProjectId ? projectsById.get(activeProjectId) : undefined;
+      const scopedPlaybooks = selectPlaybooksForComposer(
+        playbooks.filter((p) => p.kind === "agent_prompt"),
+        projects,
+        { activeProjectId, query: q },
+      );
+      const playbookMatches = scopedPlaybooks
+        .map((playbook, scopedIdx) => ({
+          playbook,
+          scopedIdx,
+          isCurrentProject: Boolean(activeProject && playbook.projectId === activeProject.id),
+          rank: matchPlaybookQuery(playbook, q),
+        }))
         .filter((item) => item.rank < Infinity)
-        .sort((a, b) => a.rank - b.rank)
+        .sort((a, b) => {
+          if (a.isCurrentProject !== b.isCurrentProject) return a.isCurrentProject ? -1 : 1;
+          return a.rank - b.rank || a.scopedIdx - b.scopedIdx;
+        })
         .slice(0, 8)
-        .map<PaletteItem>((item) => ({
-          kind: "playbook",
-          key: `pb:${item.playbook.id}`,
-          group: "常用流程 · Playbooks",
-          playbook: item.playbook,
-        }));
+        .map<PaletteItem>((item) => {
+          const pbProj = item.playbook.projectId ? projectsById.get(item.playbook.projectId) : undefined;
+          return {
+            kind: "playbook",
+            key: `pb:${item.playbook.id}`,
+            group: item.isCurrentProject && activeProject
+              ? `${activeProject.name} · 项目专属指令`
+              : (pbProj ? `项目专属 · ${pbProj.name}` : "通用快捷指令"),
+            playbook: item.playbook,
+          };
+        });
 
       const skillMatches = availableSkills
         .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
@@ -649,17 +673,34 @@ export function AgentComposer({
           command: item.command,
         });
       }
-      const pbs = playbooks
-        .filter((p) => p.kind === "agent_prompt")
-        .map((playbook) => ({ playbook, rank: matchPlaybookQuery(playbook, q) }))
+      const projectsById = new Map(projects.map((p) => [p.id, p]));
+      const activeProject = activeProjectId ? projectsById.get(activeProjectId) : undefined;
+      const scopedPlaybooks = selectPlaybooksForComposer(
+        playbooks.filter((p) => p.kind === "agent_prompt"),
+        projects,
+        { activeProjectId, query: q },
+      );
+      const pbs = scopedPlaybooks
+        .map((playbook, scopedIdx) => ({
+          playbook,
+          scopedIdx,
+          isCurrentProject: Boolean(activeProject && playbook.projectId === activeProject.id),
+          rank: matchPlaybookQuery(playbook, q),
+        }))
         .filter((item) => item.rank < Infinity)
-        .sort((a, b) => a.rank - b.rank)
+        .sort((a, b) => {
+          if (a.isCurrentProject !== b.isCurrentProject) return a.isCurrentProject ? -1 : 1;
+          return a.rank - b.rank || a.scopedIdx - b.scopedIdx;
+        })
         .slice(0, isAll ? 4 : 10);
       for (const item of pbs) {
+        const pbProj = item.playbook.projectId ? projectsById.get(item.playbook.projectId) : undefined;
         out.push({
           kind: "playbook",
           key: `pb:${item.playbook.id}`,
-          group: "常用流程 · Playbooks",
+          group: item.isCurrentProject && activeProject
+            ? `${activeProject.name} · 项目专属指令`
+            : (pbProj ? `项目专属 · ${pbProj.name}` : "通用快捷指令"),
           playbook: item.playbook,
         });
       }
@@ -672,6 +713,8 @@ export function AgentComposer({
     activeTab,
     slashCommands,
     playbooks,
+    projects,
+    activeProjectId,
     availableSkills,
     mentionAgents,
     onSearchWorkspaceFiles,
