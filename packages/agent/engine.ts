@@ -179,6 +179,13 @@ import {
   normalizeToolGateMode,
 } from "./automation-pipeline.ts";
 import {
+  APP_UPDATE_FEED_SETTING_KEY,
+  KEYLINE_APP_VERSION,
+  checkForAppUpdate,
+  exportDiagnosticBundle,
+} from "./diagnostics-updater.ts";
+import { LocalCliServer } from "./local-cli-server.ts";
+import {
   exportWorkspaceBackup,
   inspectWorkspaceBackup,
   restoreWorkspaceBackup,
@@ -337,6 +344,7 @@ export class AgentEngine {
   private readonly folderWatchers: FolderWatcherService;
   private readonly githubWatchers: GitHubWatcherService;
   private readonly webWatchers: WebWatcherService;
+  readonly localCliServer: LocalCliServer;
   private readonly toolSecretStore: MicroToolSecretStore;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly browser: ControlledBrowserManager;
@@ -1070,6 +1078,18 @@ export class AgentEngine {
         setImmediate(() => { if (!this.closed) this.tickBackground(); });
       },
     });
+    this.localCliServer = new LocalCliServer({
+      dataDir: store.dataDir,
+      version: KEYLINE_APP_VERSION,
+      handleRpc: (method, args) => this.handle(method, args),
+      onStatusSummary: () => ({
+        organizations: this.store.workspace.listOrganizations().length,
+        projects: this.store.workspace.listProjects().length,
+        agents: this.store.workspace.listAgents().length,
+        microTools: this.store.workspace.listTools().length,
+        webWatchers: this.store.webWatchers.list().length,
+      }),
+    });
     this.scheduleMemoryJobs();
     setImmediate(() => {
       if (!this.closed) {
@@ -1077,6 +1097,9 @@ export class AgentEngine {
         this.folderWatchers.start();
         this.githubWatchers.start();
         this.webWatchers.start();
+        if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
+          void this.localCliServer.start().catch(() => {});
+        }
       }
     });
   }
@@ -4255,6 +4278,31 @@ export class AgentEngine {
           this.publish(this.snapshot());
           return res;
         });
+      }
+      case "app_update_check": {
+        const feedUrlInput = typeof args.feedUrl === "string" ? args.feedUrl.trim() : undefined;
+        if (feedUrlInput !== undefined) {
+          this.store.workspace.setWorkspaceSettingJson(APP_UPDATE_FEED_SETTING_KEY, { feedUrl: feedUrlInput });
+        }
+        const stored = this.store.workspace.getWorkspaceSettingJson<{ feedUrl?: string }>(APP_UPDATE_FEED_SETTING_KEY);
+        const effectiveFeed = feedUrlInput !== undefined ? feedUrlInput : stored?.feedUrl;
+        return checkForAppUpdate({
+          currentVersion: KEYLINE_APP_VERSION,
+          ...(effectiveFeed ? { feedUrl: effectiveFeed } : {}),
+        });
+      }
+      case "app_diagnostics_export": {
+        return exportDiagnosticBundle(this.store, {
+          currentVersion: KEYLINE_APP_VERSION,
+        });
+      }
+      case "cli_bridge_status": {
+        const stored = this.store.workspace.getWorkspaceSettingJson<{ feedUrl?: string }>(APP_UPDATE_FEED_SETTING_KEY);
+        return {
+          ...this.localCliServer.getInfo(),
+          version: KEYLINE_APP_VERSION,
+          updateFeedUrl: typeof stored?.feedUrl === "string" ? stored.feedUrl : "",
+        };
       }
       case "apple_ecosystem_status": {
         return (async () => {
@@ -8713,6 +8761,7 @@ export class AgentEngine {
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();
+    void this.localCliServer.stop();
     this.a2uiSessions.closeAll();
     void this.browser.closeAll();
     this.runtimeLifecycle.shutdown();

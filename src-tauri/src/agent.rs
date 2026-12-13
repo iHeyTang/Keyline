@@ -1368,6 +1368,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "apple_reminders_list",
     "apple_reminders_create",
     "apple_mail_search",
+    "app_update_check",
+    "app_diagnostics_export",
+    "cli_bridge_status",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
