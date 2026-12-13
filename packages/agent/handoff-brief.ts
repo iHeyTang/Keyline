@@ -1,6 +1,7 @@
 import {
-  boundText,
   type MatterHandoffBrief,
+  type MatterHandoffHighlight,
+  type MatterHandoffHighlightStatus,
   type MatterPhase,
   type MatterReadiness,
   type MatterSuggestedAction,
@@ -10,33 +11,120 @@ import { extractReadableSummary } from "./text-sanitize.ts";
 export const RESUME_INTERRUPTED_ACTION_ID = "resume-interrupted";
 
 const HANDOFF_FENCE_RE = /```[ \t]*keyline-handoff[ \t]*\r?\n([\s\S]*?)```/gi;
+const INLINE_KEYLINE_LINK_RE = /\[([^\]\r\n]{1,60})\]\((keyline:\/\/[^\s)\r\n]+)\)/g;
 
 const VALID_READINESS = new Set<MatterReadiness>(["ready_to_close", "needs_next_step", "blocked"]);
-const VALID_ACTION_KINDS = new Set<MatterSuggestedAction["kind"]>(["followup", "review", "close", "wait"]);
+const VALID_ACTION_KINDS = new Set<MatterSuggestedAction["kind"]>([
+  "followup",
+  "review",
+  "open_link",
+  "close",
+  "wait",
+]);
+const VALID_HIGHLIGHT_STATUS = new Set<MatterHandoffHighlightStatus>(["done", "pending", "warn", "info"]);
+const SAFE_ACTION_HREF_RE = /^(?:keyline:\/\/|https?:\/\/)/i;
+
+/**
+ * Truncate text by Unicode character count (not UTF-8 bytes) so CJK copy is never
+ * prematurely sliced at ~1/3 length.
+ */
+export function clipHandoffText(text: string, maxChars: number): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const chars = Array.from(normalized);
+  if (chars.length <= maxChars) return normalized;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
+}
+
+function sanitizeHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4_096) return undefined;
+  if (!SAFE_ACTION_HREF_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function sanitizeHighlights(raw: unknown): MatterHandoffHighlight[] {
+  if (!Array.isArray(raw)) return [];
+  const items: MatterHandoffHighlight[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (items.length >= 4) break;
+    if (typeof entry === "string") {
+      const cleaned = entry.replace(/\s+/g, " ").trim();
+      if (!cleaned) continue;
+      const sepIdx = cleaned.search(/[：:]/);
+      let label = "要点";
+      let value = cleaned;
+      if (sepIdx > 0 && sepIdx <= 12) {
+        const candidateLabel = cleaned.slice(0, sepIdx).trim();
+        const candidateValue = cleaned.slice(sepIdx + 1).trim();
+        if (candidateLabel && candidateValue) {
+          label = candidateLabel;
+          value = candidateValue;
+        }
+      }
+      const boundedLabel = clipHandoffText(label, 20);
+      const boundedValue = clipHandoffText(value, 100);
+      const key = `${boundedLabel}|${boundedValue}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ label: boundedLabel, value: boundedValue, status: "info" });
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const rawLabel = typeof obj.label === "string" ? clipHandoffText(obj.label, 20) : "";
+    const rawValue = typeof obj.value === "string" ? clipHandoffText(obj.value, 100) : "";
+    if (!rawLabel || !rawValue) continue;
+    const key = `${rawLabel}|${rawValue}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawStatus = typeof obj.status === "string" ? obj.status.trim() : "";
+    const status: MatterHandoffHighlightStatus | undefined = VALID_HIGHLIGHT_STATUS.has(
+      rawStatus as MatterHandoffHighlightStatus,
+    )
+      ? (rawStatus as MatterHandoffHighlightStatus)
+      : undefined;
+    const href = sanitizeHref(obj.href);
+    items.push({
+      label: rawLabel,
+      value: rawValue,
+      ...(status ? { status } : {}),
+      ...(href ? { href } : {}),
+    });
+  }
+  return items;
+}
 
 function sanitizeNextActions(raw: unknown): MatterSuggestedAction[] {
   if (!Array.isArray(raw)) return [];
   const actions: MatterSuggestedAction[] = [];
   const seenLabels = new Set<string>();
+  const seenHrefs = new Set<string>();
   for (let idx = 0; idx < raw.length && actions.length < 4; idx += 1) {
     const entry = raw[idx];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const obj = entry as Record<string, unknown>;
-    const label = typeof obj.label === "string" ? boundText(obj.label.replace(/\s+/g, " ").trim(), 40) : "";
+    const label = typeof obj.label === "string" ? clipHandoffText(obj.label, 28) : "";
     if (!label || seenLabels.has(label)) continue;
-    const rawKind = typeof obj.kind === "string" ? obj.kind.trim() : "followup";
+    const href = sanitizeHref(obj.href);
+    const rawKind = typeof obj.kind === "string" ? obj.kind.trim() : (href ? "open_link" : "followup");
     const kind: MatterSuggestedAction["kind"] = VALID_ACTION_KINDS.has(rawKind as MatterSuggestedAction["kind"])
-      ? rawKind as MatterSuggestedAction["kind"]
-      : "followup";
+      ? (rawKind as MatterSuggestedAction["kind"])
+      : (href ? "open_link" : "followup");
     const prompt = typeof obj.prompt === "string" && obj.prompt.trim()
-      ? boundText(obj.prompt.trim(), 1_200)
+      ? clipHandoffText(obj.prompt, 1_200)
       : undefined;
     if ((kind === "followup" || kind === "review") && !prompt) continue;
+    if (kind === "open_link") {
+      if (!href || seenHrefs.has(href)) continue;
+      seenHrefs.add(href);
+    }
     const id = typeof obj.id === "string" && obj.id.trim()
-      ? boundText(obj.id.trim(), 48)
+      ? clipHandoffText(obj.id, 48)
       : `step-${idx + 1}`;
     const description = typeof obj.description === "string" && obj.description.trim()
-      ? boundText(obj.description.replace(/\s+/g, " ").trim(), 120)
+      ? clipHandoffText(obj.description, 120)
       : undefined;
     const targetAgentId = typeof obj.targetAgentId === "string" && obj.targetAgentId.trim()
       ? obj.targetAgentId.trim()
@@ -53,11 +141,89 @@ function sanitizeNextActions(raw: unknown): MatterSuggestedAction[] {
       kind,
       ...(description ? { description } : {}),
       ...(prompt ? { prompt } : {}),
+      ...(href && kind === "open_link" ? { href } : {}),
       ...(targetAgentId ? { targetAgentId } : {}),
       ...(tone ? { tone } : {}),
     });
   }
   return actions;
+}
+
+export function extractActionableReplyLinks(raw: string | null | undefined): Array<{ label: string; href: string }> {
+  if (!raw || !raw.includes("keyline://")) return [];
+  const cleaned = stripHandoffBlocks(raw);
+  const found: Array<{ label: string; href: string }> = [];
+  const seenHrefs = new Set<string>();
+  INLINE_KEYLINE_LINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_KEYLINE_LINK_RE.exec(cleaned)) !== null) {
+    const rawLabel = match[1]?.replace(/\s+/g, " ").trim();
+    const rawHref = sanitizeHref(match[2]);
+    if (!rawLabel || !rawHref) continue;
+    // Strip trailing decorative arrows models sometimes include inside markdown link labels
+    const label = clipHandoffText(rawLabel.replace(/[↗→]+$/g, "").trim(), 28);
+    if (!label || seenHrefs.has(rawHref)) continue;
+    seenHrefs.add(rawHref);
+    found.push({ label, href: rawHref });
+    if (found.length >= 2) break;
+  }
+  return found;
+}
+
+/**
+ * Promotes prominent `keyline://` action links found in the reply (e.g. a prefilled
+ * desktop partner session or newly installed micro-tool) into the handoff card's
+ * `nextActions` so the user can act directly from the card without scrolling back up.
+ */
+export function enrichHandoffBriefFromReply(
+  brief: MatterHandoffBrief,
+  resultText?: string | null,
+): MatterHandoffBrief {
+  const replyLinks = extractActionableReplyLinks(resultText);
+  if (replyLinks.length === 0) return brief;
+
+  const existingHrefs = new Set<string>();
+  const existingLabels = new Set<string>();
+  for (const act of brief.nextActions) {
+    existingLabels.add(act.label);
+    if (act.href) existingHrefs.add(act.href);
+  }
+  for (const h of brief.highlights ?? []) {
+    if (h.href) existingHrefs.add(h.href);
+  }
+
+  const promoted: MatterSuggestedAction[] = [];
+  for (let i = 0; i < replyLinks.length; i += 1) {
+    const link = replyLinks[i]!;
+    if (existingHrefs.has(link.href) || existingLabels.has(link.label)) continue;
+    // Only auto-promote interactive destinations (agent sessions, tools, tasks, inbox)
+    if (!/^keyline:\/\/(?:agent|tool|tools|task|inbox)\b/i.test(link.href)) continue;
+    const isStrongJump = /^keyline:\/\/agent\/.+\?.*prefill=/i.test(link.href)
+      || /^keyline:\/\/tool\//i.test(link.href);
+    promoted.push({
+      id: `reply-link-${i + 1}`,
+      label: link.label,
+      kind: "open_link",
+      href: link.href,
+      tone: (brief.readiness !== "ready_to_close" || isStrongJump) && promoted.length === 0 ? "primary" : "default",
+    });
+    existingHrefs.add(link.href);
+    existingLabels.add(link.label);
+  }
+
+  if (promoted.length === 0) return brief;
+
+  const hasExistingPrimaryOpenLink = brief.nextActions.some(
+    (a) => a.kind === "open_link" && a.tone === "primary",
+  );
+  const mergedActions = hasExistingPrimaryOpenLink
+    ? [...brief.nextActions, ...promoted]
+    : [...promoted, ...brief.nextActions];
+
+  return {
+    ...brief,
+    nextActions: mergedActions.slice(0, 4),
+  };
 }
 
 export function normalizeHandoffBriefInput(
@@ -68,35 +234,31 @@ export function normalizeHandoffBriefInput(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const currentState = typeof obj.currentState === "string"
-    ? boundText(obj.currentState.replace(/\s+/g, " ").trim(), 120)
+    ? clipHandoffText(obj.currentState, 100)
     : "";
   if (!currentState) return null;
   const rawReadiness = typeof obj.readiness === "string" ? obj.readiness.trim() : "ready_to_close";
   const readiness: MatterReadiness = VALID_READINESS.has(rawReadiness as MatterReadiness)
-    ? rawReadiness as MatterReadiness
+    ? (rawReadiness as MatterReadiness)
     : "ready_to_close";
-  const readinessReason = typeof obj.readinessReason === "string" && obj.readinessReason.trim()
-    ? boundText(obj.readinessReason.replace(/\s+/g, " ").trim(), 140)
+  const rawReason = typeof obj.readinessReason === "string" && obj.readinessReason.trim()
+    ? clipHandoffText(obj.readinessReason, 120)
     : undefined;
-  const assumptions = Array.isArray(obj.assumptions)
-    ? obj.assumptions
-        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-        .slice(0, 4)
-        .map((x) => boundText(x.replace(/\s+/g, " ").trim(), 110))
-    : [];
+  const readinessReason = rawReason && rawReason !== currentState ? rawReason : undefined;
+  const highlights = sanitizeHighlights(obj.highlights);
   const riskFlags = Array.isArray(obj.riskFlags)
     ? obj.riskFlags
         .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-        .slice(0, 4)
-        .map((x) => boundText(x.replace(/\s+/g, " ").trim(), 100))
+        .slice(0, 3)
+        .map((x) => clipHandoffText(x, 100))
     : [];
   const nextActions = sanitizeNextActions(obj.nextActions);
   return {
     currentState,
     readiness,
     ...(readinessReason ? { readinessReason } : {}),
+    ...(highlights.length > 0 ? { highlights } : {}),
     nextActions,
-    ...(assumptions.length > 0 ? { assumptions } : {}),
     ...(riskFlags.length > 0 ? { riskFlags } : {}),
     source,
     generatedAt: now,
@@ -147,11 +309,11 @@ export function buildHeuristicHandoffBrief(params: {
 }): MatterHandoffBrief {
   const now = params.now ?? Date.now();
   const cleanResult = stripHandoffBlocks(params.resultText ?? "");
-  const excerpt = extractReadableSummary(cleanResult, 110)
-    || extractReadableSummary(params.bossSummary, 110);
+  const excerpt = extractReadableSummary(cleanResult, 96)
+    || extractReadableSummary(params.bossSummary, 96);
 
   if (params.matterPhase === "interrupted") {
-    const resultExcerpt = extractReadableSummary(cleanResult, 110);
+    const resultExcerpt = extractReadableSummary(cleanResult, 96);
     return {
       currentState: resultExcerpt || "应用关闭或重启导致本次运行中断，已有进展已保留",
       readiness: "needs_next_step",
@@ -172,14 +334,14 @@ export function buildHeuristicHandoffBrief(params: {
   }
 
   if (params.matterPhase === "needs_boss") {
-    return {
+    return enrichHandoffBriefFromReply({
       currentState: excerpt || "遇到关键决策或阻塞，等待你的拍板确认",
       readiness: "blocked",
       readinessReason: "需要你先确认决策卡或补充说明后再继续",
       nextActions: [],
       source: "heuristic",
       generatedAt: now,
-    };
+    }, cleanResult);
   }
 
   const nextActions: MatterSuggestedAction[] = [];
@@ -194,21 +356,12 @@ export function buildHeuristicHandoffBrief(params: {
       tone: "default",
     });
   }
-  nextActions.push({
-    id: "polish-summary",
-    label: "提炼要点清单",
-    description: "将当前交付精简为可直接转发的一页结论与行动项",
-    kind: "followup",
-    prompt: "请把当前的最终交付提炼成一份精简的要点清单（核心结论、改动/产物、后续注意事项），方便直接查阅或转发。",
-    tone: "default",
-  });
 
-  return {
+  return enrichHandoffBriefFromReply({
     currentState: excerpt || (params.hasArtifacts ? "本轮交付已完成并生成产物文件，请验收确认" : "本轮交付已完成，请验收确认"),
     readiness: "ready_to_close",
-    readinessReason: "本轮执行已收尾，满意可直接结案，或继续补充要求",
     nextActions,
     source: "heuristic",
     generatedAt: now,
-  };
+  }, cleanResult);
 }

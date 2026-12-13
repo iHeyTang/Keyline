@@ -198,7 +198,7 @@ export function buildDecisionPreferenceMemoryEntry(params: {
  * 2. Keep the Monkey (self-research facts & self-heal errors before asking the user)
  * 3. Two-Way vs One-Way Doors (act with defaults on reversible work; gate only irreversible/high-stakes choices)
  * 4. Judgment > Choice > Open-ended Question hierarchy (always provide 1 clear recommendation)
- * 5. Intent & Assumption Transparency (report defaults in handoff `assumptions`)
+ * 5. Self-Contained Executive Handoff Brief (crisp conclusion + key `highlights` + direct `nextActions`)
  * 6. Earned Autonomy via Memory (remember reusable preferences so the same question is asked once)
  */
 const SECRET_REQUEST_INTENT_RE = /(?:token|secret|api[ _-]?key|access[ _-]?key|password|passphrase|credential|keychain|令牌|密钥|秘钥|密码|凭据|凭证|钥匙串|盲填|口令|私钥)/i;
@@ -274,7 +274,7 @@ export function buildAutonomyProtocolLines(params: {
     }
     if (params.canReportHandoff !== false) {
       lines.push(
-        "5. 默认假设透明化：凡是在可逆环节代用户做的默认决定，无需中途打断，但交付前请在 `matter_report_handoff`（或末尾 `keyline-handoff`）的 `assumptions` 中用 1~3 条短句亮明，让用户一眼确认或一键纠偏。",
+        "5. 交付尾卡自包含（免翻对话即可核对拍板）：交付前请在 `matter_report_handoff`（或末尾 `keyline-handoff`）上报 1 句完整结论（`currentState`）、2~4 条关键核对要点（`highlights`，含版本号/测试结果/产物或未完成卡点）与真正一步到位的行动按钮（`nextActions`，需跳转其他会话/微工具/产物/链接时用 `kind=\"open_link\"` + `href`，无需凑数）；仅在确有实质风险或未覆盖边界时附 `riskFlags`。",
       );
     }
   } else if (params.mode === "foreground_chat") {

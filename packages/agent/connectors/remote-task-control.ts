@@ -98,6 +98,13 @@ export function formatRemoteMatterHandoffPrompt(params: {
     `现况：${truncate(stateLine, 260)}`,
   ];
 
+  if (brief?.highlights?.length) {
+    for (const h of brief.highlights.slice(0, 3)) {
+      const icon = h.status === "done" ? "✓" : h.status === "pending" ? "○" : h.status === "warn" ? "!" : "·";
+      lines.push(`${icon} ${truncate(h.label, 20)}：${truncate(h.value, 100)}`);
+    }
+  }
+
   if (brief?.riskFlags?.length) {
     lines.push(`留意：${truncate(brief.riskFlags.slice(0, 2).join("；"), 180)}`);
   }

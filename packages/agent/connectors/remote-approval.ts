@@ -623,7 +623,52 @@ interface CompactCardContent {
   detailLabel?: string;
 }
 
-function buildCompactCardContent(approval: ApprovalRequest, options: DecisionOption[]): CompactCardContent {
+const FEISHU_FULL_ROW_BTN_MAX_WIDTH = 34;
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    width += (code > 0x7f && code !== 0x00b7) ? 2 : 1;
+  }
+  return width;
+}
+
+function truncateByDisplayWidth(text: string, maxWidth: number): string {
+  if (displayWidth(text) <= maxWidth) return text;
+  let width = 0;
+  let out = "";
+  const limit = Math.max(2, maxWidth - 2);
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    const w = (code > 0x7f && code !== 0x00b7) ? 2 : 1;
+    if (width + w > limit) break;
+    out += ch;
+    width += w;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+function formatFeishuButtonRawLabel(opt: DecisionOption): string {
+  return opt.recommended ? `推荐 · ${opt.label}` : opt.label;
+}
+
+function hasOverflowingFeishuButton(options: DecisionOption[]): boolean {
+  return options.some((opt) => displayWidth(formatFeishuButtonRawLabel(opt)) > FEISHU_FULL_ROW_BTN_MAX_WIDTH);
+}
+
+function formatFeishuButtonText(opt: DecisionOption, index: number, numbered: boolean): string {
+  const raw = numbered
+    ? (opt.recommended ? `推荐 · ${index + 1}. ${opt.label}` : `${index + 1}. ${opt.label}`)
+    : formatFeishuButtonRawLabel(opt);
+  return truncateByDisplayWidth(raw, FEISHU_FULL_ROW_BTN_MAX_WIDTH);
+}
+
+function buildCompactCardContent(
+  approval: ApprovalRequest,
+  options: DecisionOption[],
+  promoteFullOptionsInPreview = false,
+): CompactCardContent {
   const detail = approval.detail && typeof approval.detail === "object"
     ? approval.detail
     : {};
@@ -761,12 +806,25 @@ function buildCompactCardContent(approval: ApprovalRequest, options: DecisionOpt
     previewParts.push(`<font color='grey'>${inlineMeta.join(" · ")}</font>`);
   }
 
-  // Only include non-standard custom option descriptions inside collapsible detail (skip standard self-explanatory buttons)
-  const customOptionHints = options
-    .filter((opt) => opt.description?.trim() && !STANDARD_SELF_EXPLANATORY_OPTION_IDS.has(opt.id))
-    .map((opt, idx) => `${idx + 1}. ${opt.recommended ? "**[推荐]** " : ""}**${opt.label}**：${truncateLine(opt.description!, 90)}`);
-  if (customOptionHints.length > 0) {
-    extraDetailBlocks.push(customOptionHints.join("\n"));
+  if (promoteFullOptionsInPreview) {
+    const optionLines = options.map((opt, idx) => {
+      const badge = opt.recommended ? "**[推荐]** " : "";
+      const desc = opt.description?.trim()
+        ? ` — <font color='grey'>${truncateLine(opt.description.trim(), 72)}</font>`
+        : "";
+      return `${idx + 1}. ${badge}**${opt.label}**${desc}`;
+    });
+    if (optionLines.length > 0) {
+      previewParts.push(optionLines.join("\n"));
+    }
+  } else {
+    // Only include non-standard custom option descriptions inside collapsible detail (skip standard self-explanatory buttons)
+    const customOptionHints = options
+      .filter((opt) => opt.description?.trim() && !STANDARD_SELF_EXPLANATORY_OPTION_IDS.has(opt.id))
+      .map((opt, idx) => `${idx + 1}. ${opt.recommended ? "**[推荐]** " : ""}**${opt.label}**：${truncateLine(opt.description!, 90)}`);
+    if (customOptionHints.length > 0) {
+      extraDetailBlocks.push(customOptionHints.join("\n"));
+    }
   }
 
   return {
@@ -835,7 +893,8 @@ export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Recor
   const { shortCode, approval, agentName, totalPendingCount, state, source, chosenLabel } = params;
   const cleanAgent = agentName?.trim() || "Keyline 伙伴";
   const options = defaultApprovalOptions(approval);
-  const compact = buildCompactCardContent(approval, options);
+  const overflowButtons = state === "pending" && hasOverflowingFeishuButton(options);
+  const compact = buildCompactCardContent(approval, options, overflowButtons);
 
   const elements: Array<Record<string, unknown>> = [];
   let headerTemplate: string;
@@ -863,53 +922,38 @@ export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Recor
       elements.push(buildCollapsibleDetailPanel(compact.detailLabel, compact.detailMarkdown));
     }
 
-    // Chunk interactive buttons into clean compact horizontal rows of up to 3 buttons each
-    const buttonRows: DecisionOption[][] = [];
-    for (let i = 0; i < options.length; i += 3) {
-      buttonRows.push(options.slice(i, i + 3));
-    }
-    for (const row of buttonRows) {
+    // Render every action button as its own uniform full-width row so labels never get squeezed or truncated on mobile.
+    for (let idx = 0; idx < options.length; idx += 1) {
+      const opt = options[idx]!;
+      const destructive = isDestructiveOption(opt);
+      const btnType = destructive
+        ? "danger"
+        : opt.tone === "primary"
+          ? "primary"
+          : "default";
+      const targetStatus: "approved" | "rejected" = destructive ? "rejected" : "approved";
       elements.push({
-        tag: "column_set",
-        flex_mode: "none",
-        horizontal_spacing: "8px",
-        columns: row.map((opt) => {
-          const destructive = isDestructiveOption(opt);
-          const btnType = destructive
-            ? "danger"
-            : opt.tone === "primary"
-              ? "primary"
-              : "default";
-          const targetStatus: "approved" | "rejected" = destructive ? "rejected" : "approved";
-          return {
-            tag: "column",
-            width: "auto",
-            elements: [
-              {
-                tag: "button",
-                size: "small",
-                text: {
-                  tag: "plain_text",
-                  content: truncateLine(opt.recommended ? `推荐 · ${opt.label}` : opt.label, 22),
-                },
-                type: btnType,
-                behaviors: [
-                  {
-                    type: "callback",
-                    value: {
-                      kl_action: FEISHU_APPROVAL_CARD_ACTION,
-                      approval_id: approval.id,
-                      short_code: shortCode,
-                      option_id: opt.id,
-                      option_label: truncateLine(opt.label, 48),
-                      status: targetStatus,
-                    },
-                  },
-                ],
-              },
-            ],
-          };
-        }),
+        tag: "button",
+        size: "small",
+        width: "fill",
+        text: {
+          tag: "plain_text",
+          content: formatFeishuButtonText(opt, idx, overflowButtons),
+        },
+        type: btnType,
+        behaviors: [
+          {
+            type: "callback",
+            value: {
+              kl_action: FEISHU_APPROVAL_CARD_ACTION,
+              approval_id: approval.id,
+              short_code: shortCode,
+              option_id: opt.id,
+              option_label: truncateLine(opt.label, 48),
+              status: targetStatus,
+            },
+          },
+        ],
       });
     }
   } else {
@@ -968,7 +1012,7 @@ export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Recor
     },
     body: {
       padding: "8px 12px 10px 12px",
-      vertical_spacing: "8px",
+      vertical_spacing: "6px",
       elements,
     },
   };

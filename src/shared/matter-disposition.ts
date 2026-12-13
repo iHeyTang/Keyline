@@ -1,6 +1,7 @@
 import type {
   InboxItem,
   MatterDisposition,
+  MatterHandoffHighlight,
   MatterSuggestedAction,
   MatterSummary,
   MatterWaitingMeta,
@@ -210,7 +211,11 @@ export interface HandoffCardPresentation {
   pillLabel: string;
   headline: string;
   subtitle?: string;
+  highlights: MatterHandoffHighlight[];
+  riskFlags: string[];
   nextActions: MatterSuggestedAction[];
+  /** True when the card has no extra structured content/actions beyond a simple heuristic completion and can render as a compact 1-row closing strip. */
+  compactBar: boolean;
 }
 
 function buildFallbackResumeAction(): MatterSuggestedAction {
@@ -226,9 +231,16 @@ function buildFallbackResumeAction(): MatterSuggestedAction {
 
 export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCardPresentation {
   const brief = matter.handoffBrief;
-  const rawNextActions = (brief?.nextActions ?? []).filter((a) => a.kind === "followup" || a.kind === "review");
+  const rawNextActions = (brief?.nextActions ?? []).filter((a) => (
+    a.kind === "followup"
+    || a.kind === "review"
+    || (a.kind === "open_link" && Boolean(a.href?.trim()))
+  ));
   const stateLine = getMatterCurrentStateLine(matter);
-  const reason = brief?.readinessReason?.trim();
+  const rawReason = brief?.readinessReason?.trim();
+  const reason = rawReason && rawReason !== stateLine ? rawReason : undefined;
+  const highlights = brief?.highlights ?? [];
+  const riskFlags = brief?.riskFlags ?? [];
 
   if (matter.matterPhase === "interrupted") {
     const existingResume = rawNextActions.find((a) => a.id === RESUME_INTERRUPTED_ACTION_ID);
@@ -248,19 +260,30 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
       subtitle: hasCustomProgress
         ? rawProgress
         : "可接着上次上下文与工作区进展继续执行，无需从头开始。",
+      highlights,
+      riskFlags,
       nextActions: [resumeAction, ...otherActions],
+      compactBar: false,
     };
   }
 
   if (brief?.readiness === "ready_to_close" || (!brief && matter.matterPhase === "completed")) {
+    const compactBar = highlights.length === 0
+      && riskFlags.length === 0
+      && rawNextActions.length === 0
+      && !reason
+      && (!brief || brief.source === "heuristic");
     return {
       variant: "ready_to_close",
       iconTone: "ready",
       pillTone: "ready",
       pillLabel: "可直接完成",
       headline: stateLine,
-      ...(reason && reason !== stateLine ? { subtitle: reason } : {}),
+      ...(reason ? { subtitle: reason } : {}),
+      highlights,
+      riskFlags,
       nextActions: rawNextActions,
+      compactBar,
     };
   }
 
@@ -271,8 +294,11 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
       pillTone: "warn",
       pillLabel: "待你确认",
       headline: stateLine,
-      ...(reason && reason !== stateLine ? { subtitle: reason } : {}),
+      ...(reason ? { subtitle: reason } : {}),
+      highlights,
+      riskFlags,
       nextActions: rawNextActions,
+      compactBar: false,
     };
   }
 
@@ -282,8 +308,11 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
     pillTone: "accent",
     pillLabel: "建议继续",
     headline: stateLine,
-    ...(reason && reason !== stateLine ? { subtitle: reason } : {}),
+    ...(reason ? { subtitle: reason } : {}),
+    highlights,
+    riskFlags,
     nextActions: rawNextActions,
+    compactBar: false,
   };
 }
 
