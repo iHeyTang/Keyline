@@ -1315,7 +1315,7 @@ export function TasksView({
 
           {totalVisibleTasks === 0 ? (
             <div className="pp-task-rail-empty">
-              {normalizedQuery || effectiveAgentFilter !== "all" || effectiveProjectFilter !== "all" ? (
+              {normalizedQuery || effectiveAgentFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
                 <>
                   <span>没有匹配的任务</span>
                   <button
@@ -1324,7 +1324,7 @@ export function TasksView({
                     onClick={() => {
                       setSearchQuery("");
                       setCurrentAgentFilter("all");
-                      setCurrentProjectFilter("all");
+                      if (!hideProjectFilterChrome) setCurrentProjectFilter("all");
                     }}
                   >
                     清空筛选
