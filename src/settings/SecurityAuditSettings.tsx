@@ -51,6 +51,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   browser_takeover: "浏览器接管",
   sandbox_policy: "沙箱策略",
   backup_sync: "备份同步",
+  budget_guardrail: "预算护栏",
+  review: "交叉评审",
 };
 
 const RISK_COLORS: Record<string, string> = {

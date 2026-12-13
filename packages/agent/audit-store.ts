@@ -10,7 +10,9 @@ export type AuditCategory =
   | "file_write"
   | "browser_takeover"
   | "sandbox_policy"
-  | "backup_sync";
+  | "backup_sync"
+  | "budget_guardrail"
+  | "review";
 
 export type AuditActorType = "agent" | "micro_tool" | "automation" | "user" | "system";
 export type AuditRiskLevel = "low" | "medium" | "high" | "critical";

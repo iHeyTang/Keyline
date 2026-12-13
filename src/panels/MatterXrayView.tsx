@@ -484,6 +484,11 @@ export function MatterXrayView({
   const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
   const closeHeaderProjectPicker = useCallback(() => setHeaderProjectPickerOpen(false), []);
   const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
+  const [crossReviewOpen, setCrossReviewOpen] = useState(false);
+  const [crossReviewProviderId, setCrossReviewProviderId] = useState("");
+  const [crossReviewFocus, setCrossReviewFocus] = useState("");
+  const [crossReviewBusy, setCrossReviewBusy] = useState(false);
+  const [crossReviewError, setCrossReviewError] = useState("");
   const lastMarkedViewedKeyRef = useRef<string>("");
   const allMattersById = useMemo(
     () => new Map(allMatters.map((m) => [m.task.id, m])),
@@ -499,6 +504,8 @@ export function MatterXrayView({
 
   useEffect(() => {
     setRetryEnginePickerOpen(false);
+    setCrossReviewOpen(false);
+    setCrossReviewError("");
   }, [currentMatterIdForViewHook]);
 
   useEffect(() => {
@@ -3038,6 +3045,25 @@ export function MatterXrayView({
                 重启
               </button>
             )}
+            {runtimeProviders.some((p) => p.available) && (
+              <button
+                type="button"
+                className="pp-xray-mini-btn"
+                title="使用另一家执行引擎发起独立只读交叉评审"
+                onClick={() => {
+                  const available = runtimeProviders.filter((p) => p.available);
+                  const cross = available.find(
+                    (p) => p.id !== ownerProvider?.id && (!ownerProvider?.preset || p.preset !== ownerProvider.preset),
+                  ) ?? available.find((p) => p.id !== ownerProvider?.id) ?? available[0];
+                  setCrossReviewProviderId(cross?.id ?? "");
+                  setCrossReviewFocus("");
+                  setCrossReviewError("");
+                  setCrossReviewOpen(true);
+                }}
+              >
+                双引擎评审
+              </button>
+            )}
             {onDeleteTask && (
               <Tooltip content="删除任务" placement="down" renderAnchor={(props) => (
                 <button
@@ -3136,6 +3162,76 @@ export function MatterXrayView({
         )}
 
         {previewModalNode}
+
+      <Modal
+        open={crossReviewOpen}
+        onCancel={() => { if (!crossReviewBusy) setCrossReviewOpen(false); }}
+        title="发起双引擎交叉评审（只读模式）"
+        size="compact"
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>
+            原执行引擎：<strong>{ownerProvider?.name ?? "默认引擎"}</strong>。选择评审引擎后，将以严格<strong>只读模式</strong>独立审查变更与交付物，并通过 <code>team_submit_review</code> 给出裁决。
+          </p>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+            <span>评审执行引擎</span>
+            <select
+              value={crossReviewProviderId}
+              onChange={(e) => setCrossReviewProviderId(e.target.value)}
+              style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)" }}
+            >
+              {runtimeProviders.filter((p) => p.available).map((p) => {
+                const isCross = Boolean(ownerProvider && p.id !== ownerProvider.id && p.preset !== ownerProvider.preset);
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.name}{isCross ? "（推荐 · 异构双引擎）" : p.id === ownerProvider?.id ? "（同引擎独立只读）" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+            <span>重点审查项（可选）</span>
+            <textarea
+              rows={3}
+              placeholder="例如：重点检查边界条件、SQL 注入风险、跨平台兼容性与未覆盖单测…"
+              value={crossReviewFocus}
+              onChange={(e) => setCrossReviewFocus(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)", resize: "vertical" }}
+            />
+          </label>
+          {crossReviewError && <p className="keyline-error-text" role="alert" style={{ margin: 0, fontSize: 12 }}>{crossReviewError}</p>}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button variant="text" disabled={crossReviewBusy} onClick={() => setCrossReviewOpen(false)}>取消</Button>
+            <Button
+              variant="filled"
+              disabled={crossReviewBusy || !crossReviewProviderId}
+              onClick={async () => {
+                setCrossReviewBusy(true);
+                setCrossReviewError("");
+                try {
+                  await invoke("agent_workspace_rpc", {
+                    method: "matter_start_cross_review",
+                    args: {
+                      rootTaskId: matter.task.id,
+                      reviewerProviderId: crossReviewProviderId,
+                      ...(crossReviewFocus.trim() ? { focusNote: crossReviewFocus.trim() } : {}),
+                    },
+                  });
+                  setCrossReviewOpen(false);
+                  onRefresh(matter.task.id);
+                } catch (err) {
+                  setCrossReviewError(typeof err === "string" ? err : err instanceof Error ? err.message : "启动交叉评审失败。");
+                } finally {
+                  setCrossReviewBusy(false);
+                }
+              }}
+            >
+              {crossReviewBusy ? "正在派发评审…" : "开始只读交叉评审"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
       </div>
     );
   }
@@ -3466,6 +3562,27 @@ export function MatterXrayView({
                   文档 ({matterDocs.length})
                 </Button>
               )}
+              {runtimeProviders.some((p) => p.available) && (
+                <Tooltip content="一键派发另一家引擎进行只读交叉评审" placement="down" renderAnchor={(props) => (
+                  <Button
+                    {...props}
+                    variant="glass"
+                    size="small"
+                    onClick={() => {
+                      const available = runtimeProviders.filter((p) => p.available);
+                      const cross = available.find(
+                        (p) => p.id !== ownerProvider?.id && (!ownerProvider?.preset || p.preset !== ownerProvider.preset),
+                      ) ?? available.find((p) => p.id !== ownerProvider?.id) ?? available[0];
+                      setCrossReviewProviderId(cross?.id ?? "");
+                      setCrossReviewFocus("");
+                      setCrossReviewError("");
+                      setCrossReviewOpen(true);
+                    }}
+                  >
+                    双引擎评审
+                  </Button>
+                )} />
+              )}
               {headerExtraActions}
             </>
           );
@@ -3527,6 +3644,76 @@ export function MatterXrayView({
       </div>
 
       {previewModalNode}
+
+      <Modal
+        open={crossReviewOpen}
+        onCancel={() => { if (!crossReviewBusy) setCrossReviewOpen(false); }}
+        title="发起双引擎交叉评审（只读模式）"
+        size="compact"
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>
+            原执行引擎：<strong>{ownerProvider?.name ?? "默认引擎"}</strong>。选择评审引擎后，将以严格<strong>只读模式</strong>独立审查变更与交付物，并通过 <code>team_submit_review</code> 给出裁决。
+          </p>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+            <span>评审执行引擎</span>
+            <select
+              value={crossReviewProviderId}
+              onChange={(e) => setCrossReviewProviderId(e.target.value)}
+              style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)" }}
+            >
+              {runtimeProviders.filter((p) => p.available).map((p) => {
+                const isCross = Boolean(ownerProvider && p.id !== ownerProvider.id && p.preset !== ownerProvider.preset);
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.name}{isCross ? "（推荐 · 异构双引擎）" : p.id === ownerProvider?.id ? "（同引擎独立只读）" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+            <span>重点审查项（可选）</span>
+            <textarea
+              rows={3}
+              placeholder="例如：重点检查边界条件、SQL 注入风险、跨平台兼容性与未覆盖单测…"
+              value={crossReviewFocus}
+              onChange={(e) => setCrossReviewFocus(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)", resize: "vertical" }}
+            />
+          </label>
+          {crossReviewError && <p className="keyline-error-text" role="alert" style={{ margin: 0, fontSize: 12 }}>{crossReviewError}</p>}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button variant="text" disabled={crossReviewBusy} onClick={() => setCrossReviewOpen(false)}>取消</Button>
+            <Button
+              variant="filled"
+              disabled={crossReviewBusy || !crossReviewProviderId}
+              onClick={async () => {
+                setCrossReviewBusy(true);
+                setCrossReviewError("");
+                try {
+                  await invoke("agent_workspace_rpc", {
+                    method: "matter_start_cross_review",
+                    args: {
+                      rootTaskId: matter.task.id,
+                      reviewerProviderId: crossReviewProviderId,
+                      ...(crossReviewFocus.trim() ? { focusNote: crossReviewFocus.trim() } : {}),
+                    },
+                  });
+                  setCrossReviewOpen(false);
+                  onRefresh(matter.task.id);
+                } catch (err) {
+                  setCrossReviewError(typeof err === "string" ? err : err instanceof Error ? err.message : "启动交叉评审失败。");
+                } finally {
+                  setCrossReviewBusy(false);
+                }
+              }}
+            >
+              {crossReviewBusy ? "正在派发评审…" : "开始只读交叉评审"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {onChangeProject && (
         <TaskProjectPickerPopover

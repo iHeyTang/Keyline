@@ -1482,6 +1482,160 @@ export class TeamOrchestrator {
     return { review: decided, action: "escalated" };
   }
 
+  /**
+   * Launch an independent 1-click dual-engine cross-review for a Matter or subtask.
+   * Automatically selects a reviewer running on a different runtime engine preset (when available)
+   * and executes the review strictly in `readonly` safety mode.
+   */
+  startCrossReview(args: {
+    rootTaskId: string;
+    targetTaskId?: string;
+    reviewerAgentId?: string;
+    reviewerProviderId?: string;
+    focusNote?: string;
+  }): {
+    review: TaskReview;
+    reviewTask: BackgroundTask;
+    implementerProviderName: string;
+    reviewerProviderId: string;
+    reviewerProviderName: string;
+    reviewerAgentId: string;
+    crossEngine: boolean;
+  } {
+    const rootTask = this.store.backgroundDetail(args.rootTaskId, false).task;
+    const targetTask = args.targetTaskId && args.targetTaskId !== args.rootTaskId
+      ? this.store.backgroundDetail(args.targetTaskId, false).task
+      : rootTask;
+    const channelId = targetTask.channelId ?? rootTask.channelId ?? DEFAULT_CHANNEL_ID;
+    const implementerAgentId = targetTask.assigneeAgentId ?? rootTask.ownerAgentId ?? this.store.workspace.getSecretaryAgent().id;
+    let implementerAgent;
+    try {
+      implementerAgent = this.store.workspace.getAgent(implementerAgentId);
+    } catch {
+      implementerAgent = this.store.workspace.getSecretaryAgent();
+    }
+    const allProviders = this.store.workspace.listProviders();
+    const availableProviders = allProviders.filter((p) => p.available);
+    const implementerProviderId = targetTask.runtimeProviderId || implementerAgent.runtimeProviderId;
+    const implementerProvider = allProviders.find((p) => p.id === implementerProviderId);
+
+    let reviewerProvider = args.reviewerProviderId
+      ? allProviders.find((p) => p.id === args.reviewerProviderId)
+      : undefined;
+    if (!reviewerProvider) {
+      // Prefer an available engine from a DIFFERENT preset family for true cross-engine review
+      reviewerProvider = availableProviders.find(
+        (p) => p.id !== implementerProvider?.id && (!implementerProvider?.preset || p.preset !== implementerProvider.preset),
+      )
+        ?? availableProviders.find((p) => p.id !== implementerProvider?.id)
+        ?? implementerProvider
+        ?? availableProviders[0]
+        ?? allProviders[0];
+    }
+    if (!reviewerProvider) {
+      throw new Error("当前没有可用的执行引擎可用于双引擎交叉评审，请先在「设置 → 执行引擎」安装至少一个引擎。");
+    }
+
+    const activeAgents = this.store.workspace.listAgents(false, rootTask.orgId);
+    let reviewerAgent = args.reviewerAgentId
+      ? activeAgents.find((a) => a.id === args.reviewerAgentId)
+      : undefined;
+    if (!reviewerAgent) {
+      reviewerAgent = activeAgents.find(
+        (a) => a.id !== implementerAgent.id && a.runtimeProviderId === reviewerProvider!.id,
+      )
+        ?? activeAgents.find((a) => a.id !== implementerAgent.id && /review|审|质检|qa|架构|安全/i.test(`${a.name} ${a.roleTitle ?? ""}`))
+        ?? activeAgents.find((a) => a.id !== implementerAgent.id)
+        ?? implementerAgent;
+    }
+
+    const crossEngine = Boolean(
+      implementerProvider
+      && reviewerProvider.id !== implementerProvider.id
+      && reviewerProvider.preset !== implementerProvider.preset,
+    );
+    const review = this.store.workspace.createReview({
+      taskId: targetTask.id,
+      reviewerAgentId: reviewerAgent.id,
+    });
+    const implementerLabel = implementerProvider?.name ?? implementerProviderId ?? "主引擎";
+    const resultExcerpt = boundText(
+      targetTask.result?.text?.trim() || targetTask.bossSummary?.trim() || "(暂无文本汇总，请直接检查工作区代码与 git diff)",
+      4_000,
+    );
+    const reviewPrompt = [
+      `你正在以独立审校身份执行「${crossEngine ? "双引擎交叉评审" : "独立只读评审"}」（第 ${review.round} 轮，严格只读模式）。`,
+      `- 待审任务：「${targetTask.title}」（taskId: ${targetTask.id}）`,
+      `- 原执行伙伴：${implementerAgent.name}（执行引擎：${implementerLabel}）`,
+      `- 当前评审引擎：${reviewerProvider.name}（只读模式，禁止修改代码或文件）`,
+      ...(args.focusNote?.trim() ? [`- 老板特别关注的检查点：${args.focusNote.trim()}`] : []),
+      `原始目标：\n${boundText(targetTask.text, 2_500)}`,
+      `原实现交付摘要：\n${resultExcerpt}`,
+      [
+        "评审要求：",
+        "1. 重点审查逻辑漏洞、边界条件、安全隐患、回归风险、未覆盖测试与需求偏离；如工作区为 Git 仓库，请先查看 `git diff` / 变更文件核实。",
+        "2. 保持客观克制，区分阻塞级问题（Blocker）与优化建议（Suggestion）。",
+        "3. 完成审校后，请务必调用 MCP 工具 `team_submit_review` 提交正式裁决（`approved` / `changes_requested` / `escalated`）并附上结构化 `issues` 列表。",
+      ].join("\n"),
+    ].join("\n\n");
+
+    this.store.workspace.sendMail({
+      channelId,
+      taskId: targetTask.id,
+      rootTaskId: rootTask.id,
+      fromAgentId: implementerAgent.id,
+      toAgentId: reviewerAgent.id,
+      kind: "review_request",
+      subject: `${crossEngine ? "双引擎交叉评审" : "独立只读评审"}（第 ${review.round} 轮）：${implementerLabel} → ${reviewerProvider.name}`,
+      body: reviewPrompt,
+      hopCount: review.round,
+      metadata: {
+        crossEngine,
+        implementerProviderId: implementerProvider?.id,
+        implementerProviderName: implementerLabel,
+        reviewerProviderId: reviewerProvider.id,
+        reviewerProviderName: reviewerProvider.name,
+      },
+    });
+
+    const reviewTask = this.store.createBackgroundTask({
+      requestId: `cross-review:${targetTask.id}:r${review.round}:${randomUUID().slice(0, 8)}`,
+      orgId: rootTask.orgId,
+      projectId: rootTask.projectId,
+      title: `${crossEngine ? "双引擎评审" : "独立评审"}（${reviewerProvider.name}）：${targetTask.title}`,
+      text: reviewPrompt,
+      channelId,
+      assigneeAgentId: reviewerAgent.id,
+      creatorAgentId: implementerAgent.id,
+      parentTaskId: targetTask.id,
+      rootTaskId: rootTask.id,
+      taskKind: "review",
+      workspaceMode: targetTask.workspacePath ? "shared" : "isolated_dir",
+      workspacePath: targetTask.workspacePath,
+      executionSafetyMode: "readonly",
+      runtimeProviderId: reviewerProvider.id,
+      priority: (targetTask.priority ?? 0) + 2,
+    });
+
+    this.store.updateMatterMeta(rootTask.id, {
+      matterPhase: "running",
+      disposition: "in_progress",
+      bossSummary: `已启动${crossEngine ? "双引擎交叉评审" : "独立只读评审"}（${implementerLabel} → ${reviewerProvider.name}）`,
+    });
+    this.callbacks.onStateChange(channelId);
+    this.callbacks.scheduleTick();
+
+    return {
+      review,
+      reviewTask,
+      implementerProviderName: implementerLabel,
+      reviewerProviderId: reviewerProvider.id,
+      reviewerProviderName: reviewerProvider.name,
+      reviewerAgentId: reviewerAgent.id,
+      crossEngine,
+    };
+  }
+
   onMailSent(mailId: string, channelId: string, toAgentId?: string, autoWake = false) {
     if (!autoWake || !toAgentId) {
       this.callbacks.onStateChange(channelId);

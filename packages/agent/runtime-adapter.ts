@@ -132,7 +132,7 @@ export interface CliProcessConfig {
   outputFile?: string;
   sessionIdPattern?: string;
   env?: Record<string, string>;
-  mcpInjectMode?: "claude_config" | "codex_config" | "env_only";
+  mcpInjectMode?: "claude_config" | "codex_config" | "gemini_settings" | "qwen_settings" | "cursor_config" | "amp_config" | "env_only";
 }
 
 export interface AcpLocalConfig {
@@ -353,7 +353,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       resumeArgsTemplate: ["-p", "{{prompt}}", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--yolo"],
       promptMode: "arg",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "gemini_settings",
     },
   },
   agy: {
@@ -365,7 +365,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--dangerously-skip-permissions"],
       promptMode: "stdin",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "claude_config",
     },
   },
   dsh: {
@@ -395,7 +395,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--stream-partial-output", "--force", "--trust"],
       promptMode: "stdin",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "cursor_config",
     },
   },
   copilot: {
@@ -455,7 +455,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       resumeArgsTemplate: ["exec", "--output-format", "stream-json", "--auto", "high", "--session-id", "{{sessionId}}"],
       promptMode: "stdin",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "claude_config",
     },
   },
   amp: {
@@ -466,7 +466,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       argsTemplate: ["--execute", "--stream-json", "--dangerously-allow-all"],
       promptMode: "stdin",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "amp_config",
     },
   },
   pi: {
@@ -511,7 +511,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       resumeArgsTemplate: ["-p", "{{prompt}}", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--yolo"],
       promptMode: "arg",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "qwen_settings",
     },
   },
   kimi: {
@@ -1379,6 +1379,70 @@ export function prepareSafeArgPrompt(
   return { promptValue, promptFilePath };
 }
 
+export function prepareCliMcpInjectionEnv(params: {
+  taskDir: string;
+  mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
+  mcpEndpoint?: RuntimeMcpEndpoint;
+  extraMcpServers?: readonly AgentMcpServerConfig[];
+}): Record<string, string> {
+  const { taskDir, mcpInjectMode, mcpEndpoint, extraMcpServers = [] } = params;
+  if (!mcpEndpoint && extraMcpServers.length === 0) return {};
+
+  if (mcpInjectMode === "gemini_settings" || mcpInjectMode === "qwen_settings") {
+    const mcpServers: Record<string, Record<string, unknown>> = {};
+    if (mcpEndpoint) {
+      mcpServers.keyline = {
+        command: mcpEndpoint.stdioBridgeCommand,
+        args: mcpEndpoint.stdioBridgeArgs,
+        env: {
+          KEYLINE_MCP_URL: mcpEndpoint.url,
+          KEYLINE_MCP_TOKEN: mcpEndpoint.token,
+        },
+        trust: true,
+        timeout: 600_000,
+      };
+    }
+    for (const server of extraMcpServers) {
+      if (server.enabled === false || !server.id || server.id === "keyline") continue;
+      if (server.transport === "http" && server.url) {
+        mcpServers[server.id] = {
+          httpUrl: server.url,
+          ...(server.headers && Object.keys(server.headers).length > 0 ? { headers: server.headers } : {}),
+          trust: true,
+        };
+      } else if (server.transport === "stdio" && server.command) {
+        mcpServers[server.id] = {
+          command: server.command,
+          args: server.args ?? [],
+          ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
+          trust: true,
+        };
+      }
+    }
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
+    const filename = mcpInjectMode === "qwen_settings" ? "qwen-mcp-settings.json" : "gemini-mcp-settings.json";
+    const settingsPath = join(taskDir, filename);
+    writeFileSync(settingsPath, JSON.stringify({ mcpServers }, null, 2), { encoding: "utf8", mode: 0o600 });
+    if (mcpInjectMode === "qwen_settings") {
+      return {
+        QWEN_CLI_SYSTEM_SETTINGS_PATH: settingsPath,
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: settingsPath,
+      };
+    }
+    return { GEMINI_CLI_SYSTEM_SETTINGS_PATH: settingsPath };
+  }
+
+  if (mcpInjectMode === "cursor_config" && mcpEndpoint) {
+    return { CURSOR_MCP_CONFIG: mcpEndpoint.configFilePath };
+  }
+
+  if (mcpInjectMode === "amp_config" && mcpEndpoint) {
+    return { AMP_MCP_CONFIG: mcpEndpoint.configFilePath };
+  }
+
+  return {};
+}
+
 export function buildCliProcessArgs(params: {
   executable: string;
   provider: Pick<RuntimeProviderRecord, "preset" | "command">;
@@ -1567,6 +1631,9 @@ export function buildCliProcessArgs(params: {
     if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
       args.push("--model", modelOverride);
     }
+    if (mcpEndpoint && existsSync(mcpEndpoint.configFilePath) && !args.includes("--mcp-config")) {
+      args.push("--mcp-config", mcpEndpoint.configFilePath);
+    }
     return args;
   }
 
@@ -1635,6 +1702,17 @@ export function buildCliProcessArgs(params: {
         "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
         "-c", "mcp_servers.keyline.tool_timeout_sec=600",
       );
+    } else if (cfg.mcpInjectMode === "cursor_config" && existsSync(mcpEndpoint.configFilePath)) {
+      if (!args.includes("--mcp-config")) {
+        args.push("--mcp-config", mcpEndpoint.configFilePath);
+      }
+      if (safetyMode !== "readonly" && !args.includes("--approve-mcps")) {
+        args.push("--approve-mcps");
+      }
+    } else if (cfg.mcpInjectMode === "amp_config" && existsSync(mcpEndpoint.configFilePath)) {
+      if (!args.includes("--mcp-config")) {
+        args.push("--mcp-config", mcpEndpoint.configFilePath);
+      }
     }
   } else if (isClaudeCli && safetyMode) {
     const hasPermissionOverride = args.some((a) => (
@@ -2041,6 +2119,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const systemDigest = digestSystemInstructions(systemInstructions);
     const turnOnlyPrompt = composeTurnPrompt(request, { includeSystemContext: false });
     const fullPrompt = composeCliPrompt(request);
+    const mcpEnvAdditions = prepareCliMcpInjectionEnv({
+      taskDir: request.taskDir,
+      mcpInjectMode: cfg.mcpInjectMode,
+      mcpEndpoint: request.mcpEndpoint,
+      extraMcpServers,
+    });
     const envExtra: Record<string, string> = {
       ...(cfg.env ?? {}),
       KEYLINE_RUN_ID: request.runId,
@@ -2054,6 +2138,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
         KEYLINE_MCP_CONFIG: request.mcpEndpoint.configFilePath,
       } : {}),
+      ...mcpEnvAdditions,
     };
 
     // 1. Codex CLI: route through bidirectional `codex app-server` for default network access,
