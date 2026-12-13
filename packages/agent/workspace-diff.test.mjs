@@ -9,6 +9,8 @@ import {
   discardWorkspaceChanges,
   hasMeaningfulWorkspaceChanges,
   inspectWorkspaceDiff,
+  isGitWorktreeOfTarget,
+  isManagedKeylinePath,
 } from "./workspace-diff.ts";
 import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
@@ -165,6 +167,121 @@ test("inspectWorkspaceDiff marks standalone isolated scratch and shared git repo
     assert.equal(sharedSummary.isGitWorktree, false);
     assert.equal(sharedSummary.canApply, false);
     assert.equal(sharedSummary.canDiscard, false);
+    assert.deepEqual(discardWorkspaceChanges(sharedRepo, sharedRepo), { discarded: false, removedWorktree: false });
+    assert.equal(readFileSync(join(sharedRepo, "index.ts"), "utf8"), "export const a = 2;\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectWorkspaceDiff hides non-Git scratch diffs and unrelated Git repos", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-diff-nongit-"));
+  const scratchDir = join(root, "scratch-run");
+  const plainTargetDir = join(root, "plain-coderepo");
+  const repoA = join(root, "repo-a");
+  const repoB = join(root, "repo-b");
+  try {
+    // 1. Non-Git scratch dir with distinct non-Git targetDir (e.g. ~/Documents/uxarts/CodeRepo)
+    mkdirSync(join(scratchDir, ".lark-cli-keyline", "cache"), { recursive: true });
+    mkdirSync(join(scratchDir, ".lark-cli-keyline", "logs"), { recursive: true });
+    mkdirSync(plainTargetDir, { recursive: true });
+    writeFileSync(join(scratchDir, ".lark-cli-keyline", "cache", "remote_meta.meta.json"), "{}\n", "utf8");
+    writeFileSync(join(scratchDir, ".lark-cli-keyline", "logs", "auth-2026-12-12.log"), "ok\n", "utf8");
+    writeFileSync(join(scratchDir, ".lark-cli-keyline", "update-state.json"), "{}\n", "utf8");
+    writeFileSync(join(scratchDir, "draft.md"), "# scratch note\n", "utf8");
+
+    const plainSummary = inspectWorkspaceDiff(scratchDir, plainTargetDir);
+    assert.equal(plainSummary.isGitWorktree, false);
+    assert.equal(plainSummary.canApply, false);
+    assert.equal(plainSummary.canDiscard, false);
+    assert.deepEqual(plainSummary.files, []);
+    assert.throws(
+      () => applyWorkspaceChanges(scratchDir, plainTargetDir),
+      /仅支持将隔离 Git Worktree/,
+    );
+
+    // 2. Two unrelated Git repositories must NOT be treated as a worktree pair
+    for (const repo of [repoA, repoB]) {
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["-C", repo, "init"], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "config", "user.email", "test@keyline.local"], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "config", "user.name", "Keyline Test"], { stdio: "ignore" });
+      writeFileSync(join(repo, "README.md"), "init\n", "utf8");
+      execFileSync("git", ["-C", repo, "add", "."], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "commit", "-m", "init"], { stdio: "ignore" });
+    }
+    writeFileSync(join(repoA, "README.md"), "modified in repoA\n", "utf8");
+
+    assert.equal(isGitWorktreeOfTarget(repoA, repoB), false);
+    const unrelatedSummary = inspectWorkspaceDiff(repoA, repoB);
+    assert.equal(unrelatedSummary.isGitWorktree, false);
+    assert.equal(unrelatedSummary.canApply, false);
+    assert.deepEqual(unrelatedSummary.files, []);
+
+    // 3. Subdirectory inside the same Git checkout is NOT a separate worktree
+    const subDir = join(repoA, "nested");
+    mkdirSync(subDir, { recursive: true });
+    assert.equal(isGitWorktreeOfTarget(subDir, repoA), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Git worktree diff ignores .lark-cli* and untracked runtime cache noise", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-diff-noise-"));
+  const repoDir = join(root, "repo");
+  const wtDir = join(root, "worktrees", "run-noise");
+  try {
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(join(root, "worktrees"), { recursive: true });
+    execFileSync("git", ["-C", repoDir, "init"], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "config", "user.email", "test@keyline.local"], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "config", "user.name", "Keyline Test"], { stdio: "ignore" });
+    writeFileSync(join(repoDir, "main.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["-C", repoDir, "add", "."], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "commit", "-m", "init"], { stdio: "ignore" });
+
+    execFileSync("git", ["-C", repoDir, "worktree", "add", "--detach", wtDir, "HEAD"], { stdio: "ignore" });
+
+    assert.equal(isManagedKeylinePath(".lark-cli-keyline/logs/auth-2026-12-12.log"), true);
+    assert.equal(isManagedKeylinePath(".lark-cli/config.json"), true);
+    assert.equal(isManagedKeylinePath(".github/workflows/ci.yml"), false);
+
+    // Only CLI/runtime noise files in the worktree -> must NOT count as meaningful changes
+    mkdirSync(join(wtDir, ".lark-cli-keyline", "cache"), { recursive: true });
+    mkdirSync(join(wtDir, ".lark-cli-keyline", "logs"), { recursive: true });
+    mkdirSync(join(wtDir, ".lark-cli"), { recursive: true });
+    mkdirSync(join(wtDir, "__pycache__"), { recursive: true });
+    mkdirSync(join(wtDir, ".pytest_cache"), { recursive: true });
+    writeFileSync(join(wtDir, ".lark-cli-keyline", "cache", "remote_meta.meta.json"), "{}\n", "utf8");
+    writeFileSync(join(wtDir, ".lark-cli-keyline", "logs", "auth-2026-12-12.log"), "auth\n", "utf8");
+    writeFileSync(join(wtDir, ".lark-cli-keyline", "update-state.json"), "{}\n", "utf8");
+    writeFileSync(join(wtDir, ".lark-cli", "config.json"), "{}\n", "utf8");
+    writeFileSync(join(wtDir, "__pycache__", "mod.cpython-312.pyc"), "bin", "utf8");
+    writeFileSync(join(wtDir, ".pytest_cache", "README.md"), "cache\n", "utf8");
+    writeFileSync(join(wtDir, "._main.ts"), "appledouble", "utf8");
+
+    assert.equal(hasMeaningfulWorkspaceChanges(wtDir), false);
+    const noiseOnly = inspectWorkspaceDiff(wtDir, repoDir);
+    assert.equal(noiseOnly.isGitWorktree, true);
+    assert.equal(noiseOnly.canApply, false);
+    assert.equal(noiseOnly.canDiscard, false);
+    assert.deepEqual(noiseOnly.files, []);
+
+    // Add one real edit alongside the noise -> only main.ts is surfaced and applied
+    writeFileSync(join(wtDir, "main.ts"), "export const v = 2;\n", "utf8");
+    assert.equal(hasMeaningfulWorkspaceChanges(wtDir), true);
+    const withRealEdit = inspectWorkspaceDiff(wtDir, repoDir);
+    assert.equal(withRealEdit.canApply, true);
+    assert.equal(withRealEdit.canDiscard, true);
+    assert.deepEqual(withRealEdit.files.map((f) => f.path), ["main.ts"]);
+
+    const applied = applyWorkspaceChanges(wtDir, repoDir);
+    assert.deepEqual(applied.appliedFiles, ["main.ts"]);
+    assert.equal(existsSync(join(repoDir, ".lark-cli-keyline")), false);
+    assert.equal(existsSync(join(repoDir, ".lark-cli")), false);
+    assert.equal(existsSync(join(repoDir, "__pycache__")), false);
+    assert.match(readFileSync(join(repoDir, "main.ts"), "utf8"), /v = 2/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
