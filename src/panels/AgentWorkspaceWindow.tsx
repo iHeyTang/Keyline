@@ -4381,8 +4381,8 @@ export function AgentWorkspaceWindow({
               <path d="M2.5 3.6A1.6 1.6 0 0 1 4.1 2H8v11.5H4.1a1.6 1.6 0 0 0-1.6 1.2V3.6Z" />
               <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
             </svg>
-            <span className="pp-nav-label">
-              使用指南
+            <span className="pp-nav-label qs-sidebar-label">
+              <span>使用指南</span>
               {!showFirstAgentOnboarding && activeAgents.length > 0 && !quickStartState.dismissed && !quickStartProgress.allDone && matters.length > 0 && (
                 <span className="qs-sidebar-dot" aria-label={`快速上手 ${quickStartProgress.done}/${quickStartProgress.total}`} />
               )}

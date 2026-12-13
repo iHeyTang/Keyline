@@ -888,14 +888,17 @@
    Sidebar Quiet Progress Indicator Dot
    ============================================================================ */
 
+.qs-sidebar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .qs-sidebar-dot {
-  display: inline-block;
   width: 5.5px;
   height: 5.5px;
-  margin-left: 6px;
   border-radius: 999px;
   background: var(--keyline-accent);
-  vertical-align: middle;
   flex: none;
 }
 
