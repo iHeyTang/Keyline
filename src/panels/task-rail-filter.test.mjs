@@ -126,11 +126,13 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(xraySrc, /headerExtraActions\?: ReactNode/);
   assert.match(workspaceSrc, /headerExtraActions=\{headerActions\}/);
 
-  // Unified Tools & Automations and Tasks top-level headers share identical grammar with count left of fixed + button
+  // Unified Tools & Automations and Tasks top-level headers share identical grammar with flat active tasks and a bottom Completed drawer
   assert.match(viewsSrc, /className="pp-task-rail-group pp-task-rail-tools-section"/);
   assert.match(viewsSrc, /className="pp-task-rail-tools-toggle"[\s\S]*?pp-task-rail-chevron[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>\s*<span className="pp-project-rail-count">\{totalCapabilityCount\}<\/span>[\s\S]*?pp-task-rail-tools-add-btn/);
   assert.match(viewsSrc, /className="pp-task-rail-group pp-task-rail-tasks-section"/);
   assert.match(viewsSrc, /className="pp-task-rail-tools-toggle"[\s\S]*?pp-task-rail-chevron[\s\S]*?<span className="pp-task-rail-group-title">任务<\/span>\s*<span className="pp-project-rail-count">\{totalVisibleTasks\}<\/span>[\s\S]*?pp-task-rail-tasks-add-btn/);
+  assert.doesNotMatch(viewsSrc, /pp-task-rail-group-btn/);
+  assert.match(viewsSrc, /pp-task-rail-closed-toggle/);
   assert.match(cssSrc, /\.pp-topbar-wiki-btn\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
 
