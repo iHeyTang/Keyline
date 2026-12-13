@@ -12,7 +12,8 @@ export type AuditCategory =
   | "sandbox_policy"
   | "backup_sync"
   | "budget_guardrail"
-  | "review";
+  | "review"
+  | "memory_governance";
 
 export type AuditActorType = "agent" | "micro_tool" | "automation" | "user" | "system";
 export type AuditRiskLevel = "low" | "medium" | "high" | "critical";

@@ -153,6 +153,16 @@ import {
   type ToolHubCatalogEntry,
 } from "./tool-hub.ts";
 import {
+  analyzeAutomationOptimizationInsights,
+} from "./automation-insights.ts";
+import {
+  auditMemoryHealth,
+  buildMatterTraceForDistill,
+  executeMemoryConsolidation,
+  extractMatterWikiAdr,
+  type MemoryConsolidationOp,
+} from "./memory-governance.ts";
+import {
   distillTaskToMicroToolDraft,
   distillTaskToPlaybookDraft,
   evaluateTwoStageGate,
@@ -3668,13 +3678,17 @@ export class AgentEngine {
         const target = args.target === "micro_tool" ? "micro_tool" : "playbook";
         const task = this.store.background.task(taskId);
         if (target === "micro_tool") {
+          const trace = buildMatterTraceForDistill(this.store, task.id);
           return {
             target: "micro_tool" as const,
-            draft: distillTaskToMicroToolDraft({
-              title: task.title,
-              text: task.text,
-              bossSummary: task.bossSummary,
-            }),
+            draft: trace.steps.length > 0 || trace.detectedUrls.length > 0
+              ? trace.suggestedMicroToolDraft
+              : distillTaskToMicroToolDraft({
+                title: task.title,
+                text: task.text,
+                bossSummary: task.bossSummary,
+              }),
+            traceStepsCount: trace.steps.length,
           };
         }
         return {
@@ -3689,6 +3703,52 @@ export class AgentEngine {
       }
       case "automation_webhook_trigger":
         return this.handleAutomationWebhookTrigger(args);
+      case "memory_audit_conflicts": {
+        const staleDays = typeof args.staleDays === "number" && args.staleDays > 0 ? args.staleDays : 30;
+        return auditMemoryHealth(this.store.listMemory(), { staleDays });
+      }
+      case "memory_consolidate": {
+        const op = (args.operation && typeof args.operation === "object" && !Array.isArray(args.operation)
+          ? args.operation
+          : args) as MemoryConsolidationOp;
+        const result = executeMemoryConsolidation(this.store, "user", op);
+        this.publish(this.snapshot());
+        return result;
+      }
+      case "matter_extract_wiki_adr": {
+        const rootTaskId = validation(args.rootTaskId ?? args.taskId, "事项标识", 64);
+        const result = extractMatterWikiAdr(this.store, {
+          rootTaskId,
+          projectId: typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined,
+          kind: args.kind === "postmortem" ? "postmortem" : "adr",
+          relativePath: typeof args.relativePath === "string" ? args.relativePath : undefined,
+          customMarkdown: typeof args.customMarkdown === "string" ? args.customMarkdown : undefined,
+          writeToWiki: args.writeToWiki === true,
+        });
+        if (result.writtenPath) this.publish(this.snapshot());
+        return result;
+      }
+      case "matter_get_trace_for_distill": {
+        const rootTaskId = validation(args.rootTaskId ?? args.taskId, "事项标识", 64);
+        return buildMatterTraceForDistill(this.store, rootTaskId);
+      }
+      case "automation_insights_get": {
+        const schedules = this.store.listTaskSchedules();
+        const watchers = this.store.background.listWatchers();
+        const githubWatchers = this.store.background.listGitHubWatchers();
+        const historyByScheduleId: Record<string, ReturnType<AgentStore["scheduleHistory"]>> = {};
+        for (const sched of schedules) {
+          historyByScheduleId[sched.id] = this.store.scheduleHistory(sched.id, 6);
+        }
+        return {
+          insights: analyzeAutomationOptimizationInsights({
+            schedules,
+            watchers,
+            githubWatchers,
+            historyByScheduleId,
+          }),
+        };
+      }
       case "usage_analytics_summary": {
         const days = typeof args.days === "number" && Number.isFinite(args.days) ? args.days : 30;
         const analytics = this.store.workspace.getUsageAnalytics(days);

@@ -391,6 +391,8 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "matter_doc_list",
   "matter_doc_read",
   "memory_search",
+  "memory_audit_conflicts",
+  "matter_get_trace_for_distill",
   "partner_list_channel_threads",
   "partner_search_channel_history",
   "keyline_list_tools",

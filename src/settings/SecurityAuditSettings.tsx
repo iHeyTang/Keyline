@@ -53,6 +53,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   backup_sync: "备份同步",
   budget_guardrail: "预算护栏",
   review: "交叉评审",
+  memory_governance: "记忆治理",
 };
 
 const RISK_COLORS: Record<string, string> = {
