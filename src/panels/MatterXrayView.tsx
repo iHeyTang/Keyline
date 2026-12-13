@@ -1959,6 +1959,8 @@ export function MatterXrayView({
               const followupError = typeof ev.metadata?.error === "string" ? ev.metadata.error : followupRunSummary?.error;
               const followupBody = ev.body.trim();
               const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
+              const isFollowupSwitching = followupStatus === "queued"
+                && (ev.metadata?.deliveryMode === "interrupt" || ev.metadata?.switching === true);
               const isFollowupInterrupted = followupStatus === "interrupted";
               const isFollowupStopped = followupStatus === "stopped";
               const isFollowupFailed = followupStatus === "failed";
@@ -1972,17 +1974,19 @@ export function MatterXrayView({
                     : isFollowupStopped || isFollowupInterrupted
                       ? "interrupted"
                       : "idle";
-              const followupPill = followupStatus === "queued"
-                ? { label: "排队中", tone: "muted" as const }
-                : followupStatus === "running" && !followupRun
-                  ? { label: "执行中", tone: "accent" as const }
-                  : isFollowupInterrupted && followupBody
-                    ? { label: "中断前进展", tone: "warn" as const }
-                    : isFollowupStopped && followupBody
-                      ? { label: "终止前输出", tone: "muted" as const }
-                      : isFollowupFailed && followupBody
-                        ? { label: "失败前输出", tone: "error" as const }
-                        : null;
+              const followupPill = isFollowupSwitching
+                ? { label: "切换中", tone: "accent" as const }
+                : followupStatus === "queued"
+                  ? { label: "排队中", tone: "muted" as const }
+                  : followupStatus === "running" && !followupRun
+                    ? { label: "执行中", tone: "accent" as const }
+                    : isFollowupInterrupted && followupBody
+                      ? { label: "中断前进展", tone: "warn" as const }
+                      : isFollowupStopped && followupBody
+                        ? { label: "终止前输出", tone: "muted" as const }
+                        : isFollowupFailed && followupBody
+                          ? { label: "失败前输出", tone: "error" as const }
+                          : null;
               const followupArtifacts = (ev.artifactIds ?? [])
                 .map((id) => artifactsById.get(id))
                 .filter((a): a is Artifact => Boolean(a));
@@ -2038,7 +2042,11 @@ export function MatterXrayView({
                       )}
                     </div>
                   ) : isFollowupActive && !followupRun ? (
-                    followupStatus === "queued" ? (
+                    isFollowupSwitching ? (
+                      <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                        正在切入你的补充要求…
+                      </div>
+                    ) : followupStatus === "queued" ? (
                       <div className="pp-assistant-body pp-queued-followup-row" role="status">
                         <span className="pp-assistant-terminal-note">已收到补充要求，排队等待执行…</span>
                         {ev.taskId && (onPrioritizeFollowup || onCancelFollowup) && (

@@ -1742,6 +1742,9 @@ export class AgentStore {
           status: f.status,
           createdAt: f.createdAt,
           displayAt,
+          ...(typeof linkedMail?.metadata?.deliveryMode === "string"
+            ? { deliveryMode: linkedMail.metadata.deliveryMode }
+            : {}),
           ...(f.finishedAt !== undefined ? { finishedAt: f.finishedAt } : {}),
           ...(f.error ? { error: f.error } : {}),
         },

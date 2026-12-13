@@ -1047,3 +1047,207 @@ rl.on("line", (line) => {
   assert.equal(payload.ok, true);
   assert.equal(payload.resumed, true, "prioritized followup should seamlessly resume the same Codex thread");
 });
+
+test("idle matter_instruct and matter_retry_with_runtime start immediately without flashing followup_queued", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-no-queued-flash-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCodex = join(dir, "mock-codex-immediate.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let threadId = "thr-no-flash-1";
+let turnId = "turn-no-flash-1";
+let turnSeq = 0;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    if (msg.params?.threadId) threadId = msg.params.threadId;
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId } } });
+  } else if (msg.method === "turn/start") {
+    turnSeq += 1;
+    turnId = "turn-no-flash-" + turnSeq;
+    const textInput = (msg.params?.input || []).map((i) => i.text || "").join("\\n");
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
+    if (!textInput.includes("长耗时阻塞")) {
+      send({
+        jsonrpc: "2.0",
+        method: "item/agentMessage/delta",
+        params: { threadId, turnId, itemId: "msg-" + turnSeq, delta: "DONE:" + turnSeq },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } },
+      });
+    }
+  } else if (msg.method === "turn/interrupt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId, turnId, turn: { id: turnId, status: "interrupted", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const publishedSnapshots = [];
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), (snapshot) => {
+    publishedSnapshots.push(snapshot);
+  });
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-no-flash",
+    name: "Codex Immediate",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:codex-no-flash",
+    slug: "codex-no-flash",
+    name: "Mofli 开发工程师",
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "无排队闪烁测试",
+    primaryAgentId: agent.id,
+  });
+
+  const rootTask = store.createBackgroundTask({
+    requestId: "matter-no-flash-1",
+    title: "无闪烁验证",
+    text: "初始完成任务",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    taskKind: "matter",
+    matterPhase: "running",
+    workspaceMode: "shared",
+  });
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const task = store.backgroundDetail(rootTask.id, false).task;
+    return task.status === "completed" ? task : null;
+  });
+
+  // 1. Send a normal follow-up on an idle Matter -> must synchronously enter "running" with a run attached,
+  //    never returning followup_queued or publishing a transient queued snapshot for the new followup.
+  publishedSnapshots.length = 0;
+  const xrayAfterInstruct = await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "顺手检查一下测试状态",
+  });
+  const followupsAfter1 = store.background.listFollowupsForMatter(rootTask.id);
+  assert.equal(followupsAfter1.length, 1);
+  const f1 = followupsAfter1[0];
+  const f1Event = xrayAfterInstruct.timeline.find((ev) => ev.kind === "followup" && ev.taskId === f1.id);
+  assert.ok(f1Event, "expected followup timeline item");
+  assert.equal(f1Event.subKind, "followup_running", "idle matter_instruct must not return followup_queued");
+  assert.equal(f1Event.metadata?.status, "running");
+  assert.ok(xrayAfterInstruct.runsByTask[f1.id], "idle matter_instruct must already attach a run");
+  const sawQueuedF1Snapshot = publishedSnapshots.some((snap) =>
+    (snap.backgroundTasks ?? []).some((t) => t.id === f1.id && t.status === "queued"),
+  );
+  assert.equal(sawQueuedF1Snapshot, false, "must not broadcast a transient queued snapshot before running");
+
+  await waitUntil(() => {
+    const task = store.backgroundDetail(f1.id, false).task;
+    return task.status === "completed" ? task : null;
+  });
+
+  // 2. Retry with runtime on an idle Matter -> must also start synchronously without returning followup_queued.
+  const xrayAfterRetry = await engine.handle("matter_retry_with_runtime", {
+    taskId: rootTask.id,
+    runtimeProviderId: provider.id,
+    instruction: "换引擎复核一次",
+  });
+  const followupsAfter2 = store.background.listFollowupsForMatter(rootTask.id);
+  assert.equal(followupsAfter2.length, 2);
+  const f2 = followupsAfter2[1];
+  const f2Event = xrayAfterRetry.timeline.find((ev) => ev.kind === "followup" && ev.taskId === f2.id);
+  assert.ok(f2Event, "expected retry followup timeline item");
+  assert.equal(f2Event.subKind, "followup_running", "idle matter_retry_with_runtime must not return followup_queued");
+  assert.ok(xrayAfterRetry.runsByTask[f2.id]);
+
+  await waitUntil(() => {
+    const task = store.backgroundDetail(f2.id, false).task;
+    return task.status === "completed" ? task : null;
+  });
+
+  // 3. While an active turn IS running:
+  //    - deliveryMode: "queue" stays followup_queued without switching flag
+  //    - deliveryMode: "interrupt" carries metadata.deliveryMode === "interrupt" so UI renders switching instead of queued
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "长耗时阻塞任务",
+  });
+  await waitUntil(() => {
+    const xray = engine.handle("matter_xray", { taskId: rootTask.id });
+    return xray.hasActiveLeadTurn && xray.canSteerActiveTurn ? xray : null;
+  });
+
+  const queuedXray = await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "明确排队等待的消息",
+    deliveryMode: "queue",
+  });
+  const fQueued = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  const fQueuedEvent = queuedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === fQueued.id);
+  assert.equal(fQueuedEvent?.subKind, "followup_queued");
+  assert.equal(fQueuedEvent?.metadata?.deliveryMode, "queue");
+  assert.notEqual(fQueuedEvent?.metadata?.switching, true);
+
+  const prioritizedXray = await engine.handle("matter_prioritize_followup", {
+    taskId: fQueued.id,
+  });
+  const fPrioritizedEvent = prioritizedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === fQueued.id);
+  assert.ok(
+    fPrioritizedEvent?.subKind === "followup_running" || fPrioritizedEvent?.metadata?.switching === true,
+    "prioritized followup should either be running or flagged as switching",
+  );
+  await waitUntil(() => {
+    const task = store.backgroundDetail(fQueued.id, false).task;
+    return task.status === "completed" ? task : null;
+  });
+
+  // Interrupt mode during an active turn should tag followup with deliveryMode: "interrupt"
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "长耗时阻塞第二轮",
+  });
+  await waitUntil(() => {
+    const xray = engine.handle("matter_xray", { taskId: rootTask.id });
+    return xray.hasActiveLeadTurn && xray.canSteerActiveTurn ? xray : null;
+  });
+  const interruptXray = await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "立刻打断切过来",
+    deliveryMode: "interrupt",
+  });
+  const fInterrupt = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  const fInterruptEvent = interruptXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === fInterrupt.id);
+  assert.equal(fInterruptEvent?.metadata?.deliveryMode, "interrupt");
+  await waitUntil(() => {
+    const task = store.backgroundDetail(fInterrupt.id, false).task;
+    return task.status === "completed" ? task : null;
+  });
+});

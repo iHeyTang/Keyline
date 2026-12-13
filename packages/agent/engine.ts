@@ -356,6 +356,7 @@ export class AgentEngine {
   private readonly pendingExternalMeta = new Map<string, ExternalRunMeta>();
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
   private readonly runningZeroTokenTaskIds = new Set<string>();
+  private readonly prioritizedFollowupIds = new Set<string>();
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -2419,7 +2420,8 @@ export class AgentEngine {
             ? `老板已批准文档「${updated.title}」(v${updated.currentRevision})${note ? `，补充说明：${note}` : "，请按此计划推进执行。"}`
             : `老板退回修改文档「${updated.title}」(v${updated.currentRevision})${note ? `，修改意见：${note}` : "，请修订后重新提交审阅。"}`;
           try {
-            this.orchestrator.instructMatter(updated.rootTaskId, instruction);
+            this.orchestrator.instructMatter(updated.rootTaskId, instruction, [], { deferTick: true });
+            this.tickBackground();
           } catch { /* non-fatal if matter already finished */ }
         }
         this.publish(this.snapshot(undefined, updated.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
@@ -3071,8 +3073,8 @@ export class AgentEngine {
             body: `${decision.reason}\n\n${text}`,
             metadata: { collaboratorIds, routingMethod: decision.method },
           });
-          this.publish(this.snapshot(undefined, channelId));
           this.tickBackground();
+          this.publish(this.snapshot(undefined, channelId));
           return this.store.getMatterXray(task.id).matter;
         };
 
@@ -3139,6 +3141,7 @@ export class AgentEngine {
         const task = this.store.background.task(followupId);
         const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
         if (task.status === "queued") {
+          this.prioritizedFollowupIds.add(task.id);
           this.store.background.boostTaskPriority(task.id, rootId, Date.now());
           this.interruptActiveMatterLeadTurns(rootId);
           this.store.updateMatterMeta(rootId, {
@@ -3158,6 +3161,7 @@ export class AgentEngine {
           throw new Error("只能取消跟进排队项，不能通过此操作取消主任务。");
         }
         const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === task.id);
+        this.prioritizedFollowupIds.delete(task.id);
         if (running) {
           this.stopRun(running);
         } else if (task.status === "queued") {
@@ -3182,6 +3186,9 @@ export class AgentEngine {
           if (run.backgroundTaskId && subtreeIds.has(run.backgroundTaskId)) {
             this.stopRun(run);
           }
+        }
+        for (const idToDelete of subtreeIds) {
+          this.prioritizedFollowupIds.delete(idToDelete);
         }
         this.orchestrator.cancelPendingApprovalsForMatter(id);
         const result = this.store.deleteBackgroundTask(id);
@@ -3309,12 +3316,17 @@ export class AgentEngine {
         if (!runtimeProviderId && !agentId) {
           throw new Error("请至少指定一个备选执行引擎或伙伴。");
         }
-        return this.orchestrator.retryMatterWithRuntime({
+        const created = this.orchestrator.retryMatterWithRuntime({
           rootTaskId: id,
           runtimeProviderId,
           agentId,
           instruction,
+          deferTick: true,
         });
+        this.tickBackground();
+        const xray = this.getMatterXrayWithLiveState(created.matter.task.id);
+        this.publish(this.snapshot(undefined, xray.matter.task.channelId));
+        return xray;
       }
       case "activity_feed": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
@@ -5222,8 +5234,32 @@ export class AgentEngine {
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
     const canSteerActiveTurn = activeLeadRuns.some((run) => Boolean(run.steer));
+    let timeline = xray.timeline;
+    if (this.prioritizedFollowupIds.size > 0) {
+      let mutated = false;
+      timeline = xray.timeline.map((ev) => {
+        if (ev.kind !== "followup" || !ev.taskId || !this.prioritizedFollowupIds.has(ev.taskId)) {
+          return ev;
+        }
+        const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
+        if (status && status !== "queued") {
+          this.prioritizedFollowupIds.delete(ev.taskId);
+          return ev;
+        }
+        mutated = true;
+        return {
+          ...ev,
+          metadata: {
+            ...(ev.metadata ?? {}),
+            switching: true,
+          },
+        };
+      });
+      if (!mutated) timeline = xray.timeline;
+    }
     return {
       ...xray,
+      timeline,
       hasActiveLeadTurn,
       canSteerActiveTurn,
     };
@@ -5260,8 +5296,14 @@ export class AgentEngine {
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
 
     if (deliveryMode === "queue" || !hasActiveLeadTurn) {
-      this.orchestrator.instructMatter(rootId, rawInstruction, attachments, { deliveryMode: "queue" });
-      return this.getMatterXrayWithLiveState(rootId);
+      this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
+        deliveryMode: "queue",
+        deferTick: true,
+      });
+      this.tickBackground();
+      const xray = this.getMatterXrayWithLiveState(rootId);
+      this.publish(this.snapshot(undefined, xray.matter.task.channelId));
+      return xray;
     }
 
     const interruptAndEnqueue = () => {
@@ -5793,6 +5835,9 @@ export class AgentEngine {
         return { ...resolved, delivery, ...(rememberedPreference ? { rememberedPreference } : {}) };
       });
     }
+    if (resolved.actionKind === "owner_escalation" && resolved.status === "approved") {
+      this.tickBackground();
+    }
     if (rememberedPreference) {
       this.publish(this.snapshot(undefined, resolved.channelId));
       return { ...resolved, rememberedPreference };
@@ -5990,8 +6035,10 @@ export class AgentEngine {
       this.pendingExternalMeta.delete(active.channelId);
       this.externalRunMeta.set(active.id, pendingMeta);
     }
-    if (backgroundTaskId) this.backgroundRuns.set(active.id, active);
-    else this.foregroundRuns.set(active.channelId, active);
+    if (backgroundTaskId) {
+      this.prioritizedFollowupIds.delete(backgroundTaskId);
+      this.backgroundRuns.set(active.id, active);
+    } else this.foregroundRuns.set(active.channelId, active);
     this.publish(this.snapshot(undefined, active.channelId));
     setImmediate(() => {
       void this.runExternalRuntime(
