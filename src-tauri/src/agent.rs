@@ -1190,8 +1190,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_workspace_diff",
     "matter_workspace_apply",
     "matter_workspace_discard",
-    "matter_list_snapshots",
-    "matter_rollback_snapshot",
     "context_quick_run",
     "context_quick_abort",
     "quick_action_routing_get",
