@@ -81,8 +81,15 @@ test("parseFeishuResourceRef parses Feishu/Lark URLs and raw document tokens", (
   );
   assert.equal(parseFeishuResourceRef("https://org.larksuite.com/wiki/wikcnWiki999")?.kind, "wiki");
   assert.equal(parseFeishuResourceRef("https://org.larksuite.com/wiki/wikcnWiki999")?.regionHint, "lark");
-  assert.equal(parseFeishuResourceRef("https://acme.feishu.cn/sheets/shtcnSheet777")?.kind, "sheet");
-  assert.equal(parseFeishuResourceRef("https://acme.feishu.cn/base/bascnBase888")?.kind, "bitable");
+  assert.equal(parseFeishuResourceRef("https://acme.feishu.cn/sheets/shtcnSheet777?sheet=sh01")?.sheetId, "sh01");
+  const baseWithView = parseFeishuResourceRef("https://acme.feishu.cn/base/bascnBase888?table=tblTodo1&view=vewMine1");
+  assert.equal(baseWithView?.kind, "bitable");
+  assert.equal(baseWithView?.tableId, "tblTodo1");
+  assert.equal(baseWithView?.viewId, "vewMine1");
+  const wikiWithView = parseFeishuResourceRef("https://acme.feishu.cn/wiki/wikcnBase999?table=tblTodo2&view=vewMine2");
+  assert.equal(wikiWithView?.kind, "wiki");
+  assert.equal(wikiWithView?.tableId, "tblTodo2");
+  assert.equal(wikiWithView?.viewId, "vewMine2");
   assert.equal(parseFeishuResourceRef("https://acme.feishu.cn/docs/doccnOld666")?.kind, "doc");
   assert.equal(parseFeishuResourceRef("wikcnRawToken123")?.kind, "wiki");
   assert.equal(parseFeishuResourceRef("doxcnRawToken123")?.kind, "docx");
@@ -621,6 +628,194 @@ test("LocalMcpBridge exposes native Feishu tools by trust scope, returns parseab
     manager.close();
   } finally {
     if (bridge) await bridge.close();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("readFeishuDocument honors Bitable URL ?table & ?view filters, auto-paginates past 30 records, supports pageToken continuation, and falls back to GET /records", async () => {
+  clearFeishuTenantTokenCache();
+  const dataDir = makeTempDir("keyline-feishu-bitable-");
+  const store = new AgentStore(dataDir);
+  try {
+    const org = store.workspace.upsertOrganization({ name: "Feishu Bitable Org" });
+    const agent = store.workspace.upsertAgent({ orgId: org.id, name: "飞书事务助理", description: "bitable" });
+
+    const searchCalls = [];
+    const legacyGetCalls = [];
+    let forceSearch404 = false;
+
+    const allRows = Array.from({ length: 75 }, (_, i) => ({
+      record_id: `rec_${i + 1}`,
+      fields: {
+        "待办事项": [{ type: "text", text: `任务 #${i + 1}` }],
+        "执行人": [{ id: "ou_1", name: i % 2 === 0 ? "张三" : "李四" }],
+        "优先级": i < 10 ? "P0" : "P1",
+        "空白列": "",
+      },
+    }));
+
+    const mockFetch = async (url, init) => {
+      const u = String(url);
+      const parsedUrl = new URL(u);
+      const method = (init?.method || "GET").toUpperCase();
+
+      if (u.includes("/open-apis/auth/v3/tenant_access_token/internal")) {
+        return jsonResponse({ code: 0, tenant_access_token: "t-bitable", expire: 7200 });
+      }
+      if (u.includes("/open-apis/wiki/v2/spaces/get_node")) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            node: {
+              space_id: "sp_1",
+              node_token: "wikcnTodo",
+              obj_type: "bitable",
+              obj_token: "bascnTodoApp",
+              title: "superun 待办需求",
+            },
+          },
+        });
+      }
+      if (parsedUrl.pathname === "/open-apis/bitable/v1/apps/bascnTodoApp") {
+        return jsonResponse({ code: 0, data: { app: { name: "superun 待办需求" } } });
+      }
+      if (parsedUrl.pathname === "/open-apis/bitable/v1/apps/bascnTodoApp/tables") {
+        return jsonResponse({
+          code: 0,
+          data: {
+            has_more: false,
+            items: [
+              { table_id: "tblOther", name: "归档表" },
+              { table_id: "tblTodo", name: "Todo跟进" },
+            ],
+          },
+        });
+      }
+      if (parsedUrl.pathname === "/open-apis/bitable/v1/apps/bascnTodoApp/tables/tblTodo/views") {
+        return jsonResponse({
+          code: 0,
+          data: {
+            items: [
+              { view_id: "vewAll", view_name: "全部任务", view_type: "grid" },
+              { view_id: "vewActive", view_name: "进行中视图", view_type: "grid" },
+            ],
+          },
+        });
+      }
+      if (parsedUrl.pathname === "/open-apis/bitable/v1/apps/bascnTodoApp/tables/tblTodo/records/search" && method === "POST") {
+        if (forceSearch404) {
+          return jsonResponse({ code: 404, msg: "not found" }, 404);
+        }
+        const body = JSON.parse(String(init?.body || "{}"));
+        const pageSize = Number(parsedUrl.searchParams.get("page_size") || "50");
+        const pageToken = parsedUrl.searchParams.get("page_token") || "0";
+        searchCalls.push({ pageSize, pageToken, body });
+
+        // Simulate view filtering: vewActive has 75 rows; simulate max 30 per server page to force multi-page loop
+        const start = Number(pageToken) || 0;
+        const effectiveStep = Math.min(pageSize, 30);
+        const slice = allRows.slice(start, start + effectiveStep);
+        const nextIdx = start + slice.length;
+        const hasMore = nextIdx < allRows.length;
+        return jsonResponse({
+          code: 0,
+          data: {
+            total: allRows.length,
+            has_more: hasMore,
+            ...(hasMore ? { page_token: String(nextIdx) } : {}),
+            items: slice,
+          },
+        });
+      }
+      if (parsedUrl.pathname === "/open-apis/bitable/v1/apps/bascnTodoApp/tables/tblTodo/records" && method === "GET") {
+        const viewId = parsedUrl.searchParams.get("view_id");
+        const pageSize = Number(parsedUrl.searchParams.get("page_size") || "50");
+        legacyGetCalls.push({ viewId, pageSize });
+        return jsonResponse({
+          code: 0,
+          data: {
+            total: 2,
+            has_more: false,
+            items: allRows.slice(0, 2),
+          },
+        });
+      }
+      return jsonResponse({ code: 404, msg: "unexpected " + u }, 404);
+    };
+
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: () => agent.name,
+      getAgentOrgId: () => org.id,
+      ensureChannelRecord: () => {},
+      onTriggerPartnerTurn: async () => {},
+      onRequestExternalSendApproval: () => {},
+      plugins: [createSilentMockPlugin("feishu")],
+      fetchImpl: mockFetch,
+    });
+    await seedFeishuConnector(manager, agent.id);
+
+    // 1. Wiki-wrapped Bitable URL with ?table=tblTodo&view=vewActive auto-paginates ALL 75 rows across 3 pages!
+    const fullRes = await manager.readFeishuDocument({
+      agentId: agent.id,
+      urlOrToken: "https://acme.feishu.cn/wiki/wikcnTodo?table=tblTodo&view=vewActive",
+    });
+    assert.equal(fullRes.ok, true);
+    if (fullRes.ok) {
+      assert.equal(fullRes.kind, "bitable");
+      assert.equal(fullRes.meta?.activeTableId, "tblTodo");
+      assert.equal(fullRes.meta?.activeViewId, "vewActive");
+      assert.equal(fullRes.meta?.activeViewName, "进行中视图");
+      assert.equal(fullRes.meta?.returnedCount, 75);
+      assert.equal(fullRes.meta?.total, 75);
+      assert.equal(fullRes.meta?.hasMore, false);
+      assert.equal(searchCalls.length, 3, "should auto-paginate across 3 pages to fetch all 75 rows");
+      assert.equal(searchCalls[0].body.view_id, "vewActive");
+      assert.match(fullRes.content, /已应用视图筛选：进行中视图 \(vewActive\)/);
+      assert.match(fullRes.content, /任务 #75/);
+      assert.match(fullRes.content, /"执行人":"张三"/);
+      assert.equal(fullRes.content.includes("空白列"), false, "empty fields should be omitted");
+    }
+
+    // 2. Explicit maxRecords=40 returns 40 rows + nextPageToken="40", and passing pageToken="40" fetches remaining 35 rows!
+    const page1 = await manager.readFeishuDocument({
+      agentId: agent.id,
+      urlOrToken: "https://acme.feishu.cn/base/bascnTodoApp?table=tblTodo&view=vewActive",
+      maxRecords: 40,
+    });
+    assert.equal(page1.ok, true);
+    if (page1.ok) {
+      assert.equal(page1.meta?.returnedCount, 40);
+      assert.equal(page1.meta?.hasMore, true);
+      assert.equal(page1.meta?.nextPageToken, "40");
+    }
+    const page2 = await manager.readFeishuDocument({
+      agentId: agent.id,
+      urlOrToken: "https://acme.feishu.cn/base/bascnTodoApp?table=tblTodo&view=vewActive",
+      pageToken: "40",
+      maxRecords: 100,
+    });
+    assert.equal(page2.ok, true);
+    if (page2.ok) {
+      assert.equal(page2.meta?.returnedCount, 35);
+      assert.equal(page2.meta?.hasMore, false);
+      assert.match(page2.content, /任务 #41/);
+      assert.match(page2.content, /任务 #75/);
+    }
+
+    // 3. Graceful fallback to GET /records?view_id=... when records/search returns 404
+    forceSearch404 = true;
+    const fallbackRes = await manager.readFeishuDocument({
+      agentId: agent.id,
+      urlOrToken: "https://acme.feishu.cn/base/bascnTodoApp?table=tblTodo&view=vewActive",
+    });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(legacyGetCalls.length, 1);
+    assert.equal(legacyGetCalls[0].viewId, "vewActive");
+
+    manager.close();
+  } finally {
     store.close();
     rmSync(dataDir, { recursive: true, force: true });
   }

@@ -211,6 +211,16 @@ export interface McpBridgeCallbacks {
     kind?: "auto" | "docx" | "doc" | "wiki" | "sheet" | "bitable" | "file" | "folder";
     authMode?: "auto" | "user" | "bot";
     maxChars?: number;
+    tableId?: string;
+    viewId?: string;
+    sheetId?: string;
+    range?: string;
+    pageSize?: number;
+    maxRecords?: number;
+    pageToken?: string;
+    fieldNames?: string[];
+    filter?: Record<string, unknown>;
+    sort?: Array<{ field_name: string; desc?: boolean }>;
     allowUserIdentity?: boolean;
   }) => Promise<unknown>;
   onFeishuDocSearch?: (params: {
@@ -2143,15 +2153,37 @@ export class LocalMcpBridge {
         },
         {
           name: "feishu_doc_read",
-          description: "Read a Feishu / Lark document, Wiki page, Sheet, or Bitable directly via Feishu OpenAPI using Keyline's existing Feishu connector (auto-prefers User OAuth if authorized, otherwise Bot identity). ALWAYS use this FIRST for feishu.cn / larksuite.com / larkoffice.com doc links instead of browser_open! When permissions are missing (99991672 app scope, 99991679/user_oauth_required, or 1770032 doc permission), returns structured guidance with a ready-to-render permission card or OAuth upgrade instruction.",
+          description: "Read a Feishu / Lark document, Wiki page, Sheet, or Bitable directly via Feishu OpenAPI using Keyline's existing Feishu connector (auto-prefers User OAuth if authorized, otherwise Bot identity). ALWAYS use this FIRST for feishu.cn / larksuite.com / larkoffice.com doc links instead of browser_open! For Bitables (including Wiki-wrapped Bitables), automatically honors `?table=...&view=...` in the URL (applying view filtering & sorting), auto-paginates up to `maxRecords` (default 500, up to 2000 per call), and returns `meta.tables`, `meta.views`, `meta.total`, `meta.hasMore`, and `meta.nextPageToken` for unlimited pagination via `pageToken`. Also supports `tableId`, `viewId`, `fieldNames`, `filter`, `sort`, and Sheet `sheetId`/`range`. When permissions are missing (99991672 app scope, 99991679/user_oauth_required, or 1770032 doc permission), returns structured guidance with a ready-to-render permission card or OAuth upgrade instruction.",
           inputSchema: {
             type: "object",
             properties: {
-              urlOrToken: { type: "string", description: "Full Feishu/Lark URL (e.g. https://xxx.feishu.cn/docx/..., /wiki/..., /sheets/..., /base/...) or document/wiki token." },
+              urlOrToken: { type: "string", description: "Full Feishu/Lark URL (e.g. https://xxx.feishu.cn/docx/..., /wiki/..., /sheets/...?sheet=..., /base/...?table=...&view=...) or document/wiki token." },
               kind: { type: "string", enum: ["auto", "docx", "doc", "wiki", "sheet", "bitable", "file", "folder"], description: "Optional explicit resource type; defaults to 'auto'." },
               endpointId: { type: "string", description: "Optional Feishu connector endpointId if multiple bots are connected." },
               authMode: { type: "string", enum: ["auto", "user", "bot"], description: "Identity preference: 'auto' (default, prefers owner User OAuth then Bot), 'user', or 'bot'." },
-              maxChars: { type: "integer", description: "Optional maximum characters to return (default 30000)." },
+              maxChars: { type: "integer", description: "Optional maximum characters to return (default 30000 for docs, 60000 for bitable/sheet, max 120000)." },
+              tableId: { type: "string", description: "Bitable only: explicit table_id (overrides `?table=` in URL)." },
+              viewId: { type: "string", description: "Bitable only: explicit view_id to apply that view's filter & sort (overrides `?view=` in URL)." },
+              sheetId: { type: "string", description: "Spreadsheet only: explicit sheet_id (overrides `?sheet=` in URL)." },
+              range: { type: "string", description: "Spreadsheet only: cell range such as 'A1:Z200' or 'A1:AZ500'." },
+              pageSize: { type: "integer", description: "Bitable only: API page size per request (1-500, default 500)." },
+              maxRecords: { type: "integer", description: "Bitable only: max records to auto-paginate in one call (1-2000, default 500 for single table)." },
+              pageToken: { type: "string", description: "Bitable only: continuation cursor from previous `meta.nextPageToken` to fetch subsequent pages." },
+              fieldNames: { type: "array", items: { type: "string" }, description: "Bitable only: optional list of column names to return for compact output on wide tables." },
+              filter: { type: "object", description: "Bitable only: optional Feishu records/search filter object `{ conjunction: 'and'|'or', conditions: [...] }`." },
+              sort: {
+                type: "array",
+                description: "Bitable only: optional sort rules `[{ field_name, desc }]`.",
+                items: {
+                  type: "object",
+                  properties: {
+                    field_name: { type: "string" },
+                    desc: { type: "boolean" },
+                  },
+                  required: ["field_name"],
+                  additionalProperties: false,
+                },
+              },
             },
             required: ["urlOrToken"],
             additionalProperties: false,
@@ -2247,13 +2279,21 @@ export class LocalMcpBridge {
       // External colleague chats: strictly read-only Bot identity only (never owner's User OAuth)
       tools.push({
         name: "feishu_doc_read",
-        description: "Read a Feishu / Lark document or Wiki page that has been explicitly shared with this Feishu bot (runs strictly under Bot identity; never accesses the owner's private documents).",
+        description: "Read a Feishu / Lark document, Wiki page, Sheet, or Bitable that has been explicitly shared with this Feishu bot (runs strictly under Bot identity; never accesses the owner's private documents). Supports URL `?table=...&view=...` view filtering and Bitable pagination via `tableId`, `viewId`, `maxRecords`, `pageToken`, and `fieldNames`.",
         inputSchema: {
           type: "object",
           properties: {
             urlOrToken: { type: "string", description: "Full Feishu/Lark document or Wiki URL or token." },
             kind: { type: "string", enum: ["auto", "docx", "doc", "wiki", "sheet", "bitable"] },
             maxChars: { type: "integer" },
+            tableId: { type: "string" },
+            viewId: { type: "string" },
+            sheetId: { type: "string" },
+            range: { type: "string" },
+            pageSize: { type: "integer" },
+            maxRecords: { type: "integer" },
+            pageToken: { type: "string" },
+            fieldNames: { type: "array", items: { type: "string" } },
           },
           required: ["urlOrToken"],
           additionalProperties: false,
@@ -5408,6 +5448,28 @@ export class LocalMcpBridge {
           ? args.authMode
           : (isOwner ? "auto" : "bot");
         const maxChars = typeof args.maxChars === "number" && Number.isFinite(args.maxChars) ? Math.floor(args.maxChars) : undefined;
+        const tableId = typeof args.tableId === "string" && args.tableId.trim() ? args.tableId.trim() : undefined;
+        const viewId = typeof args.viewId === "string" && args.viewId.trim() ? args.viewId.trim() : undefined;
+        const sheetId = typeof args.sheetId === "string" && args.sheetId.trim() ? args.sheetId.trim() : undefined;
+        const range = typeof args.range === "string" && args.range.trim() ? args.range.trim() : undefined;
+        const pageSize = typeof args.pageSize === "number" && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : undefined;
+        const maxRecords = typeof args.maxRecords === "number" && Number.isFinite(args.maxRecords) ? Math.floor(args.maxRecords) : undefined;
+        const pageToken = typeof args.pageToken === "string" && args.pageToken.trim() ? args.pageToken.trim() : undefined;
+        const fieldNames = Array.isArray(args.fieldNames)
+          ? args.fieldNames.map((f) => String(f).trim()).filter(Boolean)
+          : undefined;
+        const filter = isOwner && args.filter && typeof args.filter === "object" && !Array.isArray(args.filter)
+          ? (args.filter as Record<string, unknown>)
+          : undefined;
+        const sort = isOwner && Array.isArray(args.sort)
+          ? args.sort
+              .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object" && !Array.isArray(s))
+              .map((s) => ({
+                field_name: String(s.field_name ?? "").trim(),
+                ...(typeof s.desc === "boolean" ? { desc: s.desc } : {}),
+              }))
+              .filter((s) => Boolean(s.field_name))
+          : undefined;
         return this.callbacks.onFeishuDocRead({
           agentId: grant.agentId,
           ...(endpointId ? { endpointId } : {}),
@@ -5415,6 +5477,16 @@ export class LocalMcpBridge {
           kind,
           authMode,
           ...(maxChars ? { maxChars } : {}),
+          ...(tableId ? { tableId } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(sheetId ? { sheetId } : {}),
+          ...(range ? { range } : {}),
+          ...(pageSize ? { pageSize } : {}),
+          ...(maxRecords ? { maxRecords } : {}),
+          ...(pageToken ? { pageToken } : {}),
+          ...(fieldNames?.length ? { fieldNames } : {}),
+          ...(filter ? { filter } : {}),
+          ...(sort?.length ? { sort } : {}),
           allowUserIdentity: isOwner,
         });
       }

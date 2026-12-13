@@ -9,7 +9,7 @@ metadata:
 
 ## 飞书文档、知识库与权限引导
 
-1. **优先原生 API，禁止直接切浏览器**：在主人会话中遇到飞书 / Lark 文档、知识库、电子表格、多维表格或云盘链接（`feishu.cn` / `larksuite.com` / `larkoffice.com`）或检索需求时，**必须优先调用 Keyline 原生工具 `feishu_doc_read`、`feishu_doc_search`、`feishu_wiki_list`、`feishu_drive_list`**；未知现状时先调 `feishu_workspace_status`。严禁未尝试飞书工具就直接调用 `browser_open` 打开飞书文档。
+1. **优先原生 API，禁止直接切浏览器**：在主人会话中遇到飞书 / Lark 文档、知识库、电子表格、多维表格或云盘链接（`feishu.cn` / `larksuite.com` / `larkoffice.com`）或检索需求时，**必须优先调用 Keyline 原生工具 `feishu_doc_read`、`feishu_doc_search`、`feishu_wiki_list`、`feishu_drive_list`**；未知现状时先调 `feishu_workspace_status`。严禁未尝试飞书工具就直接调用 `browser_open` 打开飞书文档。读取多维表格时请直接传入完整链接（含 `?table=...&view=...`），工具会自动应用视图筛选与自动翻页（单次默认最多 500 条、最高 2000 条），若 `meta.hasMore` 为真，使用 `pageToken=meta.nextPageToken` 继续拉取全量记录，并可按需传入 `tableId`、`viewId`、`fieldNames`、`filter`、`sort`。
 2. **权限不足时的分级引导（严禁新建机器人）**：
    - 返回 `app_scope_missing`（飞书 `99991672`）：将工具返回的 `cardSnippet`（指向**当前现有应用**权限页的 `action` 卡片）原样输出给用户，说明只需在现有应用勾选开通缺失权限并发布版本即可，**不要让用户新建机器人**。
    - 返回 `user_oauth_required`、`user_scope_missing`（飞书 `99991679`）或 `doc_permission_denied` 且 `canStartUserOAuth: true`（当前仅以机器人身份尝试读取但文档未分享给机器人）：直接调用 `feishu_oauth_begin`（复用现有 `endpointId` / `App ID`），并将返回的 `cardSnippet`（`connector_qr`，`flow: "feishu_user_oauth"`）原样输出在回复中，让用户在对话内扫码完成一次个人身份授权。
