@@ -47,6 +47,7 @@ export function ProjectToolsView({
   playbooks = [],
   agents = [],
   sidebarToggle,
+  headerExtraActions,
   launchRequest,
   onEditProject,
   onCreateMicroTool,
@@ -67,6 +68,7 @@ export function ProjectToolsView({
   playbooks?: readonly QuickAction[];
   agents?: readonly AgentProfile[];
   sidebarToggle?: ReactNode;
+  headerExtraActions?: ReactNode;
   launchRequest?: ProjectToolsLaunchRequest | null;
   onEditProject?: (project: TaskProject) => void;
   onCreateMicroTool: (projectId: string) => void;
@@ -902,6 +904,7 @@ export function ProjectToolsView({
                 </div>
               )}
             </div>
+            {headerExtraActions}
           </div>
         )}
       />

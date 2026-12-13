@@ -108,3 +108,27 @@ test("sidebar-scoped project hides redundant project filter badge and chip", () 
     [{ id: "agent", label: "开发工程师", title: "伙伴 · 开发工程师" }],
   );
 });
+
+test("project wiki entry lives in DeskHeader right actions and rail groups share unified header grammar", () => {
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const toolsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectToolsView.tsx"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/paperclip-desk.css"), "utf8");
+
+  // Wiki entry removed from task rail and placed in DeskHeader right actions across all project stages
+  assert.doesNotMatch(viewsSrc, /pp-task-rail-project-nav/);
+  assert.doesNotMatch(viewsSrc, /pp-task-rail-proj-entry/);
+  assert.match(viewsSrc, /pp-topbar-wiki-btn/);
+  assert.match(viewsSrc, /headerExtraActions=\{projectWikiHeaderButton\}/);
+  assert.match(viewsSrc, /renderMatterDetail\(activeStage\.matterId,\s*\{\s*sidebarToggle,\s*headerActions:\s*projectWikiHeaderButton\s*\}\)/);
+  assert.match(toolsSrc, /headerExtraActions\?: ReactNode/);
+  assert.match(xraySrc, /headerExtraActions\?: ReactNode/);
+  assert.match(workspaceSrc, /headerExtraActions=\{headerActions\}/);
+
+  // Unified Tools & Automations group header matches task status group grammar with symmetric divider
+  assert.match(viewsSrc, /className="pp-task-rail-group pp-task-rail-tools-section"/);
+  assert.match(viewsSrc, /className="pp-task-rail-tools-toggle"[\s\S]*?pp-task-rail-chevron[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>/);
+  assert.match(cssSrc, /\.pp-topbar-wiki-btn\s*\{/);
+  assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
+});
