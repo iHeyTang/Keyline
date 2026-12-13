@@ -20,6 +20,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
+import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { buildFeishuActionCardSnippet, buildOfficialLarkMcpConfig, parseStoredUserOAuthState } from "./connectors/feishu-workspace.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
@@ -2885,9 +2886,15 @@ export class AgentEngine {
         const customPrompt = typeof args.customPrompt === "string" && args.customPrompt.trim()
           ? validation(args.customPrompt, "后续指令", MAX_TEXT_BYTES)
           : undefined;
-        const action = actionId
+        let action = actionId
           ? rootTask.handoffBrief?.nextActions?.find((item) => item.id === actionId)
           : undefined;
+        if (!action && actionId === RESUME_INTERRUPTED_ACTION_ID) {
+          action = buildHeuristicHandoffBrief({
+            bossSummary: rootTask.bossSummary,
+            matterPhase: "interrupted",
+          }).nextActions.find((item) => item.id === RESUME_INTERRUPTED_ACTION_ID);
+        }
         if (action?.kind === "close") {
           const closed = this.store.setMatterDisposition(rootId, "closed");
           this.orchestrator.wakeDependentMatters(rootId);
@@ -3162,6 +3169,7 @@ export class AgentEngine {
             disposition: "in_progress",
             waitingMeta: null,
             closedAt: null,
+            handoffBrief: null,
           });
         }
         this.publish(this.snapshot());

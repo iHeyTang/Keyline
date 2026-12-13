@@ -1,6 +1,7 @@
 import type {
   InboxItem,
   MatterDisposition,
+  MatterSuggestedAction,
   MatterSummary,
   MatterWaitingMeta,
 } from "../../packages/agent/protocol.ts";
@@ -139,6 +140,99 @@ export function getMatterCurrentStateLine(matter: MatterSummary): string {
   if (matter.matterPhase === "needs_boss") return "需要你确认决策卡或补充要求";
   if (matter.matterPhase === "interrupted") return "任务已中断，已有进展已保留";
   return "负责人正在推进执行";
+}
+
+export const RESUME_INTERRUPTED_ACTION_ID = "resume-interrupted";
+
+const GENERIC_INTERRUPTED_COPY_RE = /^(?:应用关闭或重启|上次运行因进程退出|本次运行因应用退出|任务已中断|跟进运行已中断|内部排查运行已中断|运行已中断)/;
+
+export type HandoffCardVariant =
+  | "interrupted"
+  | "ready_to_close"
+  | "needs_next_step"
+  | "blocked";
+
+export interface HandoffCardPresentation {
+  variant: HandoffCardVariant;
+  iconTone: "warn" | "ready" | "accent";
+  pillTone: "warn" | "ready" | "accent";
+  pillLabel: string;
+  headline: string;
+  subtitle?: string;
+  nextActions: MatterSuggestedAction[];
+}
+
+function buildFallbackResumeAction(): MatterSuggestedAction {
+  return {
+    id: RESUME_INTERRUPTED_ACTION_ID,
+    label: "继续运行",
+    description: "承接中断前的上下文与工作区进展继续完成剩余步骤",
+    kind: "followup",
+    prompt: "请承接上次中断前的上下文与工作区现状，直接继续完成剩余未完成步骤并输出完整交付。",
+    tone: "primary",
+  };
+}
+
+export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCardPresentation {
+  const brief = matter.handoffBrief;
+  const rawNextActions = (brief?.nextActions ?? []).filter((a) => a.kind === "followup" || a.kind === "review");
+  const stateLine = getMatterCurrentStateLine(matter);
+  const reason = brief?.readinessReason?.trim();
+
+  if (matter.matterPhase === "interrupted") {
+    const existingResume = rawNextActions.find((a) => a.id === RESUME_INTERRUPTED_ACTION_ID);
+    const otherActions = rawNextActions.filter((a) => a.id !== RESUME_INTERRUPTED_ACTION_ID);
+    const resumeAction: MatterSuggestedAction = existingResume
+      ? { ...existingResume, label: existingResume.label || "继续运行", tone: "primary" }
+      : buildFallbackResumeAction();
+    const rawProgress = brief?.currentState?.trim() || matter.bossSummary?.trim() || "";
+    const hasCustomProgress = Boolean(rawProgress) && !GENERIC_INTERRUPTED_COPY_RE.test(rawProgress);
+    return {
+      variant: "interrupted",
+      iconTone: "warn",
+      pillTone: "warn",
+      pillLabel: "进展已保留",
+      headline: "本次运行已中断",
+      subtitle: hasCustomProgress
+        ? rawProgress
+        : "可接着上次上下文与工作区进展继续执行，无需从头开始。",
+      nextActions: [resumeAction, ...otherActions],
+    };
+  }
+
+  if (brief?.readiness === "ready_to_close" || (!brief && matter.matterPhase === "completed")) {
+    return {
+      variant: "ready_to_close",
+      iconTone: "ready",
+      pillTone: "ready",
+      pillLabel: "可直接完成",
+      headline: stateLine,
+      ...(reason && reason !== stateLine ? { subtitle: reason } : {}),
+      nextActions: rawNextActions,
+    };
+  }
+
+  if (brief?.readiness === "blocked" || matter.matterPhase === "needs_boss") {
+    return {
+      variant: "blocked",
+      iconTone: "warn",
+      pillTone: "warn",
+      pillLabel: "待你确认",
+      headline: stateLine,
+      ...(reason && reason !== stateLine ? { subtitle: reason } : {}),
+      nextActions: rawNextActions,
+    };
+  }
+
+  return {
+    variant: "needs_next_step",
+    iconTone: "accent",
+    pillTone: "accent",
+    pillLabel: "建议继续",
+    headline: stateLine,
+    ...(reason && reason !== stateLine ? { subtitle: reason } : {}),
+    nextActions: rawNextActions,
+  };
 }
 
 export function formatWakeClockLabel(wakeAt: number, now = Date.now()): string {

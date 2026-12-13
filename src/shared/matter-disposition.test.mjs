@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  RESUME_INTERRUPTED_ACTION_ID,
   computeTasksNavBadgeSummary,
   formatWaitingSummary,
   isMatterUnseen,
   isMatterViewedPending,
   partitionMyTurnMatters,
+  resolveHandoffCardPresentation,
   resolveMatterDisposition,
 } from "./matter-disposition.ts";
 
@@ -90,4 +92,46 @@ test("formatWaitingSummary formats dependency auto-resume, snooze time, and note
   assert.match(text, /等 「接口文档」 完成后自动续跑/);
   assert.match(text, /今天 18:00 自动续跑/);
   assert.match(text, /等接口确认/);
+});
+
+test("resolveHandoffCardPresentation synthesizes resume action and non-duplicate copy for interrupted matters", () => {
+  const legacyInterrupted = makeMatter("int-1", {
+    matterPhase: "interrupted",
+    disposition: "needs_action",
+    bossSummary: "应用关闭或重启，本次运行被中断。已有进展已保留。",
+    handoffBrief: undefined,
+  });
+  const card = resolveHandoffCardPresentation(legacyInterrupted);
+  assert.equal(card.variant, "interrupted");
+  assert.equal(card.headline, "本次运行已中断");
+  assert.equal(card.pillLabel, "进展已保留");
+  assert.doesNotMatch(card.subtitle ?? "", /应用关闭或重启/);
+  assert.equal(card.nextActions[0]?.id, RESUME_INTERRUPTED_ACTION_ID);
+  assert.equal(card.nextActions[0]?.label, "继续运行");
+  assert.equal(card.nextActions[0]?.tone, "primary");
+
+  const withProgress = makeMatter("int-2", {
+    matterPhase: "interrupted",
+    disposition: "needs_action",
+    handoffBrief: {
+      currentState: "已完成 42 项本地测试，正在检查鉴权模块",
+      readiness: "needs_next_step",
+      nextActions: [],
+      source: "heuristic",
+      generatedAt: 2000,
+    },
+  });
+  const cardWithProgress = resolveHandoffCardPresentation(withProgress);
+  assert.equal(cardWithProgress.subtitle, "已完成 42 项本地测试，正在检查鉴权模块");
+  assert.equal(cardWithProgress.nextActions[0]?.id, RESUME_INTERRUPTED_ACTION_ID);
+
+  const legacyCompleted = makeMatter("done-1", {
+    matterPhase: "completed",
+    disposition: "needs_action",
+    bossSummary: "本轮交付已完成",
+    handoffBrief: undefined,
+  });
+  const doneCard = resolveHandoffCardPresentation(legacyCompleted);
+  assert.equal(doneCard.variant, "ready_to_close");
+  assert.equal(doneCard.pillLabel, "可直接完成");
 });

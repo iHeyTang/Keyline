@@ -7,6 +7,8 @@ import {
 } from "./protocol.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
+export const RESUME_INTERRUPTED_ACTION_ID = "resume-interrupted";
+
 const HANDOFF_FENCE_RE = /```[ \t]*keyline-handoff[ \t]*\r?\n([\s\S]*?)```/gi;
 
 const VALID_READINESS = new Set<MatterReadiness>(["ready_to_close", "needs_next_step", "blocked"]);
@@ -149,17 +151,18 @@ export function buildHeuristicHandoffBrief(params: {
     || extractReadableSummary(params.bossSummary, 110);
 
   if (params.matterPhase === "interrupted") {
+    const resultExcerpt = extractReadableSummary(cleanResult, 110);
     return {
-      currentState: excerpt || "任务已中断，已有进展已保留，可继续推进",
-      readiness: "blocked",
-      readinessReason: "上次执行中断，建议续跑或确认是否需要调整要求",
+      currentState: resultExcerpt || "应用关闭或重启导致本次运行中断，已有进展已保留",
+      readiness: "needs_next_step",
+      readinessReason: "上次上下文与工作区进展已保留，可直接从中断处继续",
       nextActions: [
         {
-          id: "resume-interrupted",
-          label: "续跑未完成步骤",
-          description: "承接中断前的上下文与进展继续执行",
+          id: RESUME_INTERRUPTED_ACTION_ID,
+          label: "继续运行",
+          description: "承接中断前的上下文与工作区进展继续完成剩余步骤",
           kind: "followup",
-          prompt: "请承接上次中断前的进展与工作区现状，直接继续完成剩余未完成步骤并输出完整交付。",
+          prompt: "请承接上次中断前的上下文与工作区现状，直接继续完成剩余未完成步骤并输出完整交付。",
           tone: "primary",
         },
       ],
