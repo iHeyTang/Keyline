@@ -1652,6 +1652,7 @@ export function TasksView({
                             <path d="M4.3 2.5 7.8 6 4.3 9.5" />
                           </svg>
                           <span className="pp-task-rail-group-title">工具与自动化</span>
+                          <span className="pp-project-rail-count">{totalCapabilityCount}</span>
                         </button>
                       ) : (
                         <span className="pp-task-rail-tools-static-head">
@@ -1696,15 +1697,6 @@ export function TasksView({
                           </button>
                         )}
                       />
-
-                      {hasCapabilityRows && (
-                        <span
-                          className="pp-project-rail-count pp-task-rail-tools-count"
-                          onClick={() => setProjectToolsTreeCollapsed((v) => !v)}
-                        >
-                          {totalCapabilityCount}
-                        </span>
-                      )}
                     </div>
 
                     {hasCapabilityRows && !projectToolsTreeCollapsed && (
