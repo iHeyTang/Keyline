@@ -81,18 +81,34 @@ export interface MatterSuggestedAction {
   id: string;
   label: string;
   description?: string;
-  kind: "followup" | "review" | "close" | "wait";
+  kind: "followup" | "review" | "open_link" | "close" | "wait";
   prompt?: string;
+  /** Target Keyline deeplink (`keyline://...`) or URL (`https://...`) for `open_link` actions. */
+  href?: string;
   targetAgentId?: string;
   tone?: "primary" | "default";
+}
+
+export type MatterHandoffHighlightStatus = "done" | "pending" | "warn" | "info";
+
+export interface MatterHandoffHighlight {
+  /** Short category label (e.g. "源码核对", "测试结果", "待完成"). */
+  label: string;
+  /** Concrete result, key fact, version, path, or remaining blocker. */
+  value: string;
+  status?: MatterHandoffHighlightStatus;
+  /** Optional clickable Keyline deeplink or URL. */
+  href?: string;
 }
 
 export interface MatterHandoffBrief {
   currentState: string;
   readiness: MatterReadiness;
   readinessReason?: string;
+  /** 2-4 crisp key facts, deliverables, or pending blockers verifiable at a glance without scrolling up. */
+  highlights?: MatterHandoffHighlight[];
   nextActions: MatterSuggestedAction[];
-  /** Key default assumptions/decisions made autonomously on reversible steps so the user can verify or steer at a glance. */
+  /** @deprecated Kept optional only for reading legacy persisted records; no longer prompted or displayed separately. */
   assumptions?: string[];
   riskFlags?: string[];
   source: "agent_tool" | "inline_block" | "heuristic";

@@ -940,7 +940,7 @@ export class LocalMcpBridge {
                 type: "object",
                 properties: {
                   id: { type: "string" },
-                  label: { type: "string" },
+                  label: { type: "string", description: "Concise button text (<= 14 chars; put longer explanation in description)." },
                   description: { type: "string", description: "1-line trade-off or impact note shown visibly on the card." },
                   tone: { type: "string", enum: ["primary", "default", "destructive"] },
                   recommended: { type: "boolean", description: "Set true on the single option you recommend." },
@@ -989,7 +989,7 @@ export class LocalMcpBridge {
                 type: "object",
                 properties: {
                   id: { type: "string" },
-                  label: { type: "string" },
+                  label: { type: "string", description: "Concise button text (<= 14 chars; put longer explanation in description)." },
                   description: { type: "string" },
                   tone: { type: "string", enum: ["primary", "default", "destructive"] },
                   recommended: { type: "boolean" },
@@ -1228,29 +1228,45 @@ export class LocalMcpBridge {
     if (grant.rootTaskId) {
       tools.push({
         name: "matter_report_handoff",
-        description: "Report a structured closing/handoff brief right before finishing your Matter turn so the Boss immediately sees 1-sentence current state, whether it is ready to close, any risks, and 2-3 one-click next-step actions.",
+        description: "Report a self-contained closing/handoff brief right before finishing your Matter turn so the Boss can verify key outcomes and act in 1 click without scrolling up.",
         inputSchema: {
           type: "object",
           properties: {
             rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
-            currentState: { type: "string", description: "One crisp sentence summarizing the exact current state after this turn (<= 90 chars)." },
+            currentState: { type: "string", description: "One crisp, complete conclusion sentence stating what succeeded or what is blocked (<= 80 chars)." },
             readiness: {
               type: "string",
               enum: ["ready_to_close", "needs_next_step", "blocked"],
               description: "Whether the Boss can safely close this task now, or should trigger a follow-up step.",
             },
-            readinessReason: { type: "string", description: "Short reason behind the readiness assessment." },
+            readinessReason: { type: "string", description: "Optional short action/blocker note ONLY when blocked or needing specific input (do NOT repeat currentState)." },
+            highlights: {
+              type: "array",
+              description: "2-4 crisp structured facts, verification results, deliverables, or blockers (versions, commits, test outcomes, remaining items) so the Boss can verify everything at a glance.",
+              items: {
+                type: "object",
+                properties: {
+                  label: { type: "string", description: "Short 2-8 char label (e.g. '源码核对', '单测结果', '待完成')." },
+                  value: { type: "string", description: "Concrete key fact, result, or blocker (<= 80 chars)." },
+                  status: { type: "string", enum: ["done", "pending", "warn", "info"] },
+                  href: { type: "string", description: "Optional clickable keyline:// or https:// link for this item." },
+                },
+                required: ["label", "value"],
+                additionalProperties: false,
+              },
+            },
             nextActions: {
               type: "array",
-              description: "2-3 concise one-click next-step suggestions for the Boss.",
+              description: "0-3 genuinely useful one-click actions (do NOT invent filler buttons; use kind='open_link' + href whenever the next step is opening a Keyline partner session, tool, artifact, or URL).",
               items: {
                 type: "object",
                 properties: {
                   id: { type: "string" },
                   label: { type: "string", description: "Short action button label (<= 20 chars)." },
                   description: { type: "string" },
-                  kind: { type: "string", enum: ["followup", "review", "close", "wait"] },
-                  prompt: { type: "string", description: "Self-contained follow-up instruction sent when clicked." },
+                  kind: { type: "string", enum: ["followup", "review", "open_link", "close", "wait"] },
+                  prompt: { type: "string", description: "Self-contained follow-up instruction sent when clicked (for followup/review)." },
+                  href: { type: "string", description: "Target keyline:// deeplink or https:// URL when kind='open_link'." },
                   targetAgentId: { type: "string" },
                   tone: { type: "string", enum: ["primary", "default"] },
                 },
@@ -1258,15 +1274,10 @@ export class LocalMcpBridge {
                 additionalProperties: false,
               },
             },
-            assumptions: {
-              type: "array",
-              items: { type: "string" },
-              description: "1-3 concise default assumptions/decisions you made autonomously on reversible steps so the Boss can verify or steer at a glance.",
-            },
             riskFlags: {
               type: "array",
               items: { type: "string" },
-              description: "Optional short risk/uncertainty warnings the Boss should verify.",
+              description: "Optional short risk/uncertainty warnings the Boss truly needs to verify before closing.",
             },
           },
           required: ["currentState", "readiness"],

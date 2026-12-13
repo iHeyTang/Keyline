@@ -142,6 +142,42 @@ test("resolveHandoffCardPresentation synthesizes resume action and non-duplicate
   const doneCard = resolveHandoffCardPresentation(legacyCompleted);
   assert.equal(doneCard.variant, "ready_to_close");
   assert.equal(doneCard.pillLabel, "可直接完成");
+  assert.equal(doneCard.compactBar, true);
+
+  const structuredBlocked = makeMatter("blk-1", {
+    matterPhase: "completed",
+    disposition: "needs_action",
+    handoffBrief: {
+      currentState: "隔离测试已通过，待在桌面主人会话完成安装与验收",
+      readiness: "blocked",
+      highlights: [
+        { label: "源码核对", value: "1.0.0 与提交 f9932de 一致", status: "done" },
+        { label: "待完成", value: "在桌面主人会话执行安装", status: "pending" },
+      ],
+      nextActions: [
+        {
+          id: "open-desktop",
+          label: "打开 Keyline 桌面主人会话",
+          kind: "open_link",
+          href: "keyline://agent/agent%3Aowner?prefill=install",
+          tone: "primary",
+        },
+      ],
+      source: "agent_tool",
+      generatedAt: 2000,
+    },
+  });
+  const blockedCard = resolveHandoffCardPresentation(structuredBlocked);
+  assert.equal(blockedCard.variant, "blocked");
+  assert.equal(blockedCard.compactBar, false);
+  assert.equal(blockedCard.highlights.length, 2);
+  assert.equal(blockedCard.nextActions[0]?.kind, "open_link");
+  assert.equal(blockedCard.nextActions[0]?.href, "keyline://agent/agent%3Aowner?prefill=install");
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  assert.equal(xraySrc.includes("已代做默认决定"), false, "obsolete assumptions box is removed from Handoff card");
 });
 
 test("computeProjectNavActivityMap distinguishes running, pending confirmation, priority, and idle projects", () => {

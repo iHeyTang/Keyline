@@ -1263,11 +1263,11 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     });
     assert.equal(tinyCard.body.elements.find((el) => el.tag === "collapsible_panel"), undefined);
 
-    const buttonSet = pendingCard.body.elements.find((el) => el.tag === "column_set");
-    assert.ok(buttonSet);
-    assert.equal(buttonSet.columns.length, 3);
-    const buttons = buttonSet.columns.map((c) => c.elements[0]);
+    assert.equal(pendingCard.body.elements.find((el) => el.tag === "column_set"), undefined, "buttons render as uniform full-width rows instead of squeezed column_set");
+    const buttons = pendingCard.body.elements.filter((el) => el.tag === "button");
+    assert.equal(buttons.length, 3);
     assert.equal(buttons[0].size, "small");
+    assert.equal(buttons[0].width, "fill");
     assert.equal(buttons[0].type, "primary");
     assert.equal(buttons[0].behaviors[0].type, "callback");
     assert.equal(buttons[0].behaviors[0].value.kl_action, FEISHU_APPROVAL_CARD_ACTION);
@@ -1275,11 +1275,80 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     assert.equal(buttons[0].behaviors[0].value.option_id, "allow_once");
     assert.equal(buttons[0].behaviors[0].value.status, "approved");
     assert.equal(buttons[1].size, "small");
+    assert.equal(buttons[1].width, "fill");
     assert.equal(buttons[1].type, "default");
     assert.equal(buttons[1].behaviors[0].value.option_id, "allow_session");
     assert.equal(buttons[2].size, "small");
+    assert.equal(buttons[2].width, "fill");
     assert.equal(buttons[2].type, "danger");
     assert.equal(buttons[2].behaviors[0].value.status, "rejected");
+
+    // 4-option escalation card keeps every label completely untruncated in full-width rows
+    const escalationCard = buildFeishuApprovalCard({
+      shortCode: "#A2",
+      approval: {
+        id: "apr-card-esc",
+        channelId: "ch-1",
+        agentId: "agent:liaison",
+        actionKind: "owner_escalation",
+        title: "「跟进需求」跟进执行受阻，待你拍板",
+        summary: "本地 CLI 执行超时。",
+        status: "pending",
+        createdAt: Date.now(),
+        options: [
+          { id: "retry", label: "补充要求后重试", description: "重新执行阻塞步骤", tone: "primary", recommended: true },
+          { id: "reassign", label: "更换伙伴重做", description: "更换伙伴接手", tone: "default" },
+          { id: "skip", label: "跳过此步骤继续", description: "放行下游任务", tone: "default" },
+          { id: "cancel", label: "终止此事项", description: "停止推进", tone: "destructive" },
+        ],
+      },
+      agentName: "飞书事务助理",
+      state: "pending",
+    });
+    const escButtons = escalationCard.body.elements.filter((el) => el.tag === "button");
+    assert.equal(escButtons.length, 4);
+    assert.deepEqual(
+      escButtons.map((b) => ({ text: b.text.content, width: b.width })),
+      [
+        { text: "推荐 · 补充要求后重试", width: "fill" },
+        { text: "更换伙伴重做", width: "fill" },
+        { text: "跳过此步骤继续", width: "fill" },
+        { text: "终止此事项", width: "fill" },
+      ],
+    );
+
+    // Extra-long custom option labels elevate full option list into visible preview markdown so nothing is hidden
+    const longOptionCard = buildFeishuApprovalCard({
+      shortCode: "#A4",
+      approval: {
+        id: "apr-card-long",
+        channelId: "ch-1",
+        agentId: "agent:dev",
+        actionKind: "owner_escalation",
+        title: "数据库索引上线方案",
+        summary: "请选择上线策略",
+        status: "pending",
+        createdAt: Date.now(),
+        options: [
+          {
+            id: "opt-a",
+            label: "方案 A：使用 CONCURRENTLY 在线创建索引并在低峰期回填历史数据",
+            description: "零锁表，耗时略长",
+            tone: "primary",
+            recommended: true,
+          },
+          { id: "opt-b", label: "方案 B：维护窗口直接建索引", description: "更快但短时锁表", tone: "default" },
+        ],
+      },
+      agentName: "研发伙伴",
+      state: "pending",
+    });
+    assert.ok(longOptionCard.body.elements[0].content.includes("方案 A：使用 CONCURRENTLY 在线创建索引并在低峰期回填历史数据"));
+    const longButtons = longOptionCard.body.elements.filter((el) => el.tag === "button");
+    assert.equal(longButtons.length, 2);
+    assert.equal(longButtons[0].width, "fill");
+    assert.match(longButtons[0].text.content, /^推荐 · 1\. /);
+    assert.equal(longButtons[1].text.content, "2. 方案 B：维护窗口直接建索引");
 
     const resolvedCard = buildFeishuApprovalCard({
       shortCode: "#A1",
@@ -1294,6 +1363,7 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     assert.ok(resolvedCard.body.elements[0].content.includes("✅ **本会话同类放行**（手机）"));
     assert.ok(resolvedCard.body.elements[0].content.includes("`pwd` (+2行)"));
     assert.ok(resolvedCard.body.elements[0].content.includes("已核对"));
+    assert.equal(resolvedCard.body.elements.find((el) => el.tag === "button"), undefined);
     assert.equal(resolvedCard.body.elements.find((el) => el.tag === "column_set"), undefined);
     assert.equal(resolvedCard.body.elements.find((el) => el.tag === "collapsible_panel"), undefined);
   });
@@ -1394,7 +1464,7 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
       assert.equal(sentMessages.length, 1);
       assert.equal(sentMessages[0].message.format, "card");
       const card = sentMessages[0].message.cardPayload;
-      const approvalId = card.body.elements.find((e) => e.tag === "column_set").columns[0].elements[0].behaviors[0].value.approval_id;
+      const approvalId = card.body.elements.find((e) => e.tag === "button").behaviors[0].value.approval_id;
 
       // 1) Non-owner click must be blocked cleanly!
       const badEnvelope = {

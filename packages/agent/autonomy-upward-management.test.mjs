@@ -15,7 +15,11 @@ import {
   parseOwnerApprovalReply,
 } from "./connectors/remote-approval.ts";
 import { AgentEngine } from "./engine.ts";
-import { extractInlineHandoffBrief, normalizeHandoffBriefInput } from "./handoff-brief.ts";
+import {
+  enrichHandoffBriefFromReply,
+  extractInlineHandoffBrief,
+  normalizeHandoffBriefInput,
+} from "./handoff-brief.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
@@ -63,7 +67,9 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   });
   const matterText = matterLines.join("\n");
   assert.match(matterText, /team_escalate_to_boss/);
-  assert.match(matterText, /assumptions/);
+  assert.match(matterText, /highlights/);
+  assert.match(matterText, /open_link/);
+  assert.equal(matterText.includes("assumptions"), false);
   assert.match(matterText, /主动识别可沉淀能力/);
 
   const subtaskText = buildAutonomyProtocolLines({
@@ -103,20 +109,27 @@ test("normalizeStructuredDecisionOptions enforces single recommendation, synthes
   assert.equal(inferDecisionQuestionKind(multi), "choice");
 });
 
-test("handoff brief parses and bounds autonomous default assumptions", () => {
+test("handoff brief parses highlights, open_link actions, char-based CJK bounds, and reply link promotion", () => {
+  const longChineseState = "原生源码包已核对，隔离环境跨进程保存、重读通过。飞书入口缺少原生安装和运行接口，需在桌面主人会话完成最终安装。";
+  assert.ok(longChineseState.length > 45 && longChineseState.length < 80);
   const raw = [
-    "已完成接口改造与单测。",
+    "已完成隔离验证，请打开 [打开 Keyline 桌面主人会话 ↗](keyline://agent/agent%3Aowner?prefill=%E5%AE%89%E8%A3%85%E5%BE%AE%E5%B7%A5%E5%85%B7)。",
     "",
     "```keyline-handoff",
     JSON.stringify({
-      currentState: "已完成接口改造并通过全部单元测试",
-      readiness: "ready_to_close",
-      assumptions: [
-        "默认保留旧字段兼容，避免破坏老客户端",
-        "默认按单次分页 50 条处理",
-        "  ",
+      currentState: longChineseState,
+      readiness: "blocked",
+      readinessReason: "需要桌面主人会话执行微工具安装与真实验收",
+      highlights: [
+        { label: "源码核对", value: "1.0.0 与提交 f9932de 一致", status: "done" },
+        { label: "持久化测试", value: "隔离目录跨进程保存与重读通过", status: "done" },
+        { label: "待完成", value: "在桌面主人会话完成微工具安装与验收", status: "pending" },
+        "保留策略：仅写入临时台账，未修改原数据",
+        { label: "溢出项", value: "应被截断到最多 4 条", status: "info" },
       ],
       nextActions: [
+        { id: "open-tool", label: "打开工具台", kind: "open_link", href: "keyline://tools", tone: "default" },
+        { id: "bad-js", label: "非法链接", kind: "open_link", href: "javascript:alert(1)" },
         { id: "doc", label: "补更新日志", kind: "followup", prompt: "请补充 CHANGELOG" },
       ],
     }),
@@ -124,19 +137,38 @@ test("handoff brief parses and bounds autonomous default assumptions", () => {
   ].join("\n");
 
   const { cleanText, brief } = extractInlineHandoffBrief(raw, 1_700_000_000_000);
-  assert.equal(cleanText, "已完成接口改造与单测。");
+  assert.match(cleanText, /打开 Keyline 桌面主人会话/);
   assert.ok(brief);
-  assert.deepEqual(brief.assumptions, [
-    "默认保留旧字段兼容，避免破坏老客户端",
-    "默认按单次分页 50 条处理",
-  ]);
+  // Full 52-char Chinese state is NOT prematurely truncated at 39 chars (120 UTF-8 bytes)
+  assert.equal(brief.currentState, longChineseState);
+  assert.equal(brief.highlights?.length, 4);
+  assert.deepEqual(brief.highlights?.[0], {
+    label: "源码核对",
+    value: "1.0.0 与提交 f9932de 一致",
+    status: "done",
+  });
+  assert.deepEqual(brief.highlights?.[3], {
+    label: "保留策略",
+    value: "仅写入临时台账，未修改原数据",
+    status: "info",
+  });
+  // Safe open_link is kept; javascript: URL is rejected
+  assert.equal(brief.nextActions.some((a) => a.id === "open-tool" && a.kind === "open_link"), true);
+  assert.equal(brief.nextActions.some((a) => a.id === "bad-js"), false);
 
-  const capped = normalizeHandoffBriefInput({
+  // Enriching from reply promotes the prefilled keyline://agent link to primary action
+  const enriched = enrichHandoffBriefFromReply(brief, cleanText);
+  assert.equal(enriched.nextActions[0]?.kind, "open_link");
+  assert.equal(enriched.nextActions[0]?.label, "打开 Keyline 桌面主人会话");
+  assert.equal(enriched.nextActions[0]?.tone, "primary");
+  assert.match(enriched.nextActions[0]?.href ?? "", /^keyline:\/\/agent\//);
+
+  const normalized = normalizeHandoffBriefInput({
     currentState: "已整理初稿",
     readiness: "ready_to_close",
-    assumptions: ["a1", "a2", "a3", "a4", "a5"],
+    readinessReason: "已整理初稿",
   }, "agent_tool");
-  assert.equal(capped?.assumptions?.length, 4);
+  assert.equal(normalized?.readinessReason, undefined, "duplicate readinessReason matching currentState is omitted");
 });
 
 test("buildDecisionPreferenceMemoryEntry guards against credentials and prefers explicit option preferenceRule", () => {

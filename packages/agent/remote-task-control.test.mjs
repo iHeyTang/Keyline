@@ -52,15 +52,31 @@ function makeMatter(overrides = {}) {
 
 describe("remote mobile IM task control", () => {
   it("formats handoff prompts and parses numbered / keyword / free-text owner replies", () => {
-    const matter = makeMatter();
+    const matter = makeMatter({
+      handoffBrief: {
+        currentState: "已完成鉴权路由重构并通过单元测试",
+        readiness: "needs_next_step",
+        highlights: [
+          { label: "单元测试", value: "全部 42 项通过", status: "done" },
+        ],
+        nextActions: [
+          { id: "open-desktop", label: "打开工具台", kind: "open_link", href: "keyline://tools", tone: "primary" },
+          { id: "run-e2e", label: "跑端到端集成测试", kind: "followup", prompt: "运行完整端到端测试", tone: "primary" },
+        ],
+        source: "agent_tool",
+        generatedAt: Date.now(),
+      },
+    });
     const options = buildRemoteHandoffOptions(matter.handoffBrief);
     assert.equal(options.length, 3);
     assert.equal(options[0].kind, "next_action");
+    assert.equal(options[0].actionId, "run-e2e");
     assert.equal(options[1].kind, "close");
     assert.equal(options[2].kind, "wait");
 
     const prompt = formatRemoteMatterHandoffPrompt({ shortCode: "#T1", matter, agentName: "老码", options });
     assert.match(prompt, /\[待你处理 #T1\] 老码/);
+    assert.match(prompt, /✓ 单元测试：全部 42 项通过/);
     assert.match(prompt, /1\. ▶ 跑端到端集成测试/);
     assert.match(prompt, /2\. ✓ 标记完成/);
     assert.match(prompt, /3\. ⏸ 搁置等待/);

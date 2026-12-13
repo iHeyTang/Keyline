@@ -8,7 +8,7 @@ import {
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { buildHeuristicHandoffBrief, extractInlineHandoffBrief } from "./handoff-brief.ts";
+import { buildHeuristicHandoffBrief, clipHandoffText, enrichHandoffBriefFromReply, extractInlineHandoffBrief } from "./handoff-brief.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export interface OrchestratorCallbacks {
@@ -830,7 +830,7 @@ export class TeamOrchestrator {
       && existingBrief.generatedAt >= (opts.runStartedAt ?? 0),
     );
     const inlineParsed = opts.resultText ? extractInlineHandoffBrief(opts.resultText, now).brief : null;
-    const brief: MatterHandoffBrief = hasFreshToolBrief
+    const baseBrief: MatterHandoffBrief = hasFreshToolBrief
       ? existingBrief!
       : (inlineParsed ?? buildHeuristicHandoffBrief({
           resultText: opts.resultText,
@@ -841,6 +841,7 @@ export class TeamOrchestrator {
           reviewerName: reviewer?.name,
           now,
         }));
+    const brief = enrichHandoffBriefFromReply(baseBrief, opts.resultText);
 
     this.store.updateMatterMeta(rootTaskId, {
       matterPhase: opts.matterPhase,
@@ -915,12 +916,13 @@ export class TeamOrchestrator {
         ].join("\n\n");
         this.instructMatter(waitingMatter.id, instruction);
       } else {
-        const nextState = boundText(`你等待的任务${depTitles}已完成，可以继续推进`, 120);
+        const nextState = clipHandoffText(`你等待的任务${depTitles}已完成，可以继续推进`, 100);
         const prevBrief = waitingMatter.handoffBrief;
         const wokeBrief: MatterHandoffBrief = {
           currentState: nextState,
           readiness: "needs_next_step",
           readinessReason: `前置任务${depTitles}已就绪，可立即继续或审阅`,
+          ...(prevBrief?.highlights?.length ? { highlights: prevBrief.highlights } : {}),
           nextActions: prevBrief?.nextActions?.length
             ? prevBrief.nextActions
             : [
@@ -969,13 +971,14 @@ export class TeamOrchestrator {
         this.instructMatter(waitingMatter.id, prompt);
       } else {
         const nextState = meta.reason?.trim()
-          ? boundText(`提醒到期（${meta.reason.trim()}），可继续处理本任务`, 120)
+          ? clipHandoffText(`提醒到期（${meta.reason.trim()}），可继续处理本任务`, 100)
           : "已到约定提醒时间，可继续处理本任务";
         const prevBrief = waitingMatter.handoffBrief;
         const wokeBrief: MatterHandoffBrief = {
           currentState: nextState,
           readiness: prevBrief?.readiness ?? "needs_next_step",
           readinessReason: "搁置提醒已到期，已重新浮回待处理队列",
+          ...(prevBrief?.highlights?.length ? { highlights: prevBrief.highlights } : {}),
           nextActions: prevBrief?.nextActions ?? [],
           source: prevBrief?.source ?? "heuristic",
           generatedAt: now,
