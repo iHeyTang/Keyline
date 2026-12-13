@@ -47,7 +47,8 @@ export function ApprovalDetailBlock({
     || (approval.actionKind === "cross_channel_history" && (meta.requestedPlatform || meta.query))
     || (approval.actionKind === "extension_write" && meta.extensionId)
     || approval.actionKind === "browser_takeover"
-    || (approval.actionKind === "secret_input" && Boolean(meta.secretInput)),
+    || (approval.actionKind === "secret_input" && Boolean(meta.secretInput))
+    || (approval.actionKind === "capability_grant" && Boolean(meta.capabilityGrant)),
   );
   if (!hasDetail) return null;
 
@@ -169,6 +170,30 @@ export function ApprovalDetailBlock({
             <span className="pp-approval-detail-label">配置字段</span>
             <span>{meta.secretInput.fields.map((f) => f.label).join("、")}</span>
           </div>
+        </>
+      )}
+
+      {approval.actionKind === "capability_grant" && meta.capabilityGrant && (
+        <>
+          <div className="pp-approval-detail-row">
+            <span className="pp-approval-detail-label">申请权限</span>
+            <span>
+              {meta.capabilityGrant.capabilityLabel}
+              {meta.capabilityGrant.requestedToolTitle ? ` · ${meta.capabilityGrant.requestedToolTitle}` : ""}
+            </span>
+          </div>
+          {meta.capabilityGrant.capabilityDescription && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">权限范围</span>
+              <span>{meta.capabilityGrant.capabilityDescription}（可随时在伙伴设置中关闭）</span>
+            </div>
+          )}
+          {meta.capabilityGrant.nextStep && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">开通后继续</span>
+              <span>{meta.capabilityGrant.nextStep}</span>
+            </div>
+          )}
         </>
       )}
 

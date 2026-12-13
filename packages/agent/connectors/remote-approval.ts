@@ -130,6 +130,24 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
     }
   }
 
+  if (approval.actionKind === "capability_grant") {
+    const capLabel = typeof detail.capabilityLabel === "string" && detail.capabilityLabel.trim()
+      ? detail.capabilityLabel.trim()
+      : undefined;
+    const capDesc = typeof detail.capabilityDescription === "string" && detail.capabilityDescription.trim()
+      ? detail.capabilityDescription.trim()
+      : undefined;
+    const nextStep = typeof detail.nextStep === "string" && detail.nextStep.trim()
+      ? detail.nextStep.trim()
+      : undefined;
+    if (capLabel) {
+      lines.push(`申请权限：${capLabel}${capDesc ? `（${truncateLine(capDesc, 80)}）` : ""}`);
+    }
+    if (nextStep && !summary.includes(nextStep)) {
+      lines.push(`开通后继续：${truncateLine(nextStep, 120)}`);
+    }
+  }
+
   return lines;
 }
 
@@ -542,6 +560,7 @@ const STANDARD_SELF_EXPLANATORY_OPTION_IDS = new Set([
   "approve",
   "approve_send",
   "approve_and_auto_send",
+  "grant_capability",
   "reject",
   "decline",
   "cancel",
@@ -579,6 +598,12 @@ function defaultApprovalOptions(approval: ApprovalRequest): DecisionOption[] {
     return [
       { id: "resume", label: "已完成，交还伙伴继续", tone: "primary" },
       { id: "cancel", label: "停止当前网页操作", tone: "destructive" },
+    ];
+  }
+  if (approval.actionKind === "capability_grant") {
+    return [
+      { id: "grant_capability", label: "一键开通并继续", tone: "primary", recommended: true },
+      { id: "reject", label: "暂不开通", tone: "destructive" },
     ];
   }
   return [
@@ -690,6 +715,25 @@ function buildCompactCardContent(approval: ApprovalRequest, options: DecisionOpt
     if (draftText.length > 72) {
       extraDetailBlocks.push(`**拟发送全文**\n${truncateLine(draftText, 600)}`);
     }
+  } else if (approval.actionKind === "capability_grant") {
+    const capLabel = typeof detail.capabilityLabel === "string" && detail.capabilityLabel.trim()
+      ? detail.capabilityLabel.trim()
+      : undefined;
+    const capDesc = typeof detail.capabilityDescription === "string" && detail.capabilityDescription.trim()
+      ? detail.capabilityDescription.trim()
+      : undefined;
+    const nextStep = typeof detail.nextStep === "string" && detail.nextStep.trim()
+      ? detail.nextStep.trim()
+      : undefined;
+    if (capLabel) inlineMeta.push(`权限：${capLabel}`);
+    if (summary && summary !== approval.title.trim()) {
+      inlineMeta.push(truncateLine(summary.replace(/\s+/g, " "), 88));
+    }
+    const detailLines: string[] = [];
+    if (capDesc) detailLines.push(`**权限范围**：${capDesc}（可随时在伙伴设置中关闭）`);
+    if (nextStep) detailLines.push(`**开通后继续**：${nextStep}`);
+    if (summary.length > 88 || summary.includes("\n")) detailLines.push(`**申请说明**：${truncateLine(summary, 500)}`);
+    if (detailLines.length > 0) extraDetailBlocks.push(detailLines.join("\n"));
   } else {
     const recommendation = typeof detail.recommendation === "string" && detail.recommendation.trim()
       ? detail.recommendation.trim()

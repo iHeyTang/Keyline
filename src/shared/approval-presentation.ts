@@ -47,6 +47,7 @@ export const APPROVAL_ACTION_KIND_LABELS: Record<ApprovalActionKind, string> = {
   cross_channel_history: "跨频道历史读取",
   browser_takeover: "网页接管",
   secret_input: "机密盲填",
+  capability_grant: "能力授权申请",
 };
 
 export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = {
@@ -63,7 +64,16 @@ export const APPROVAL_ACTION_SHORT_LABELS: Record<ApprovalActionKind, string> = 
   cross_channel_history: "历史",
   browser_takeover: "接管",
   secret_input: "机密",
+  capability_grant: "授权",
 };
+
+export interface ApprovalCapabilityGrantMeta {
+  capability: string;
+  capabilityLabel: string;
+  capabilityDescription?: string;
+  nextStep?: string;
+  requestedToolTitle?: string;
+}
 
 export interface ApprovalSecretInputMeta {
   targetKind: SecretInputTargetKind;
@@ -108,6 +118,7 @@ export interface ApprovalDetailSummary {
   canRememberPreference: boolean;
   shouldRenderChoiceList: boolean;
   secretInput?: ApprovalSecretInputMeta;
+  capabilityGrant?: ApprovalCapabilityGrantMeta;
 }
 
 export function extractApprovalDetailSummary(approval: ApprovalRequest): ApprovalDetailSummary {
@@ -229,11 +240,30 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
       };
     }
   }
-  const canRememberPreference = approval.actionKind !== "secret_input" && (
-    approval.actionKind === "owner_escalation"
-    || Boolean(preferenceKey)
-    || hasOptionPreferenceRule
-  );
+  let capabilityGrant: ApprovalCapabilityGrantMeta | undefined;
+  if (approval.actionKind === "capability_grant") {
+    const capability = str("capability");
+    const capabilityLabel = str("capabilityLabel") ?? capability;
+    if (capability && capabilityLabel) {
+      const capabilityDescription = str("capabilityDescription");
+      const nextStep = str("nextStep");
+      const requestedToolTitle = str("requestedToolTitle");
+      capabilityGrant = {
+        capability,
+        capabilityLabel,
+        ...(capabilityDescription ? { capabilityDescription } : {}),
+        ...(nextStep ? { nextStep } : {}),
+        ...(requestedToolTitle ? { requestedToolTitle } : {}),
+      };
+    }
+  }
+  const canRememberPreference = approval.actionKind !== "secret_input"
+    && approval.actionKind !== "capability_grant"
+    && (
+      approval.actionKind === "owner_escalation"
+      || Boolean(preferenceKey)
+      || hasOptionPreferenceRule
+    );
   const hasOptionDescriptions = opts.some((o) => Boolean(o.description?.trim()));
   const shouldRenderChoiceList = approval.actionKind === "owner_escalation"
     && opts.length >= 2
@@ -267,6 +297,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     canRememberPreference,
     shouldRenderChoiceList,
     ...(secretInput ? { secretInput } : {}),
+    ...(capabilityGrant ? { capabilityGrant } : {}),
   };
 }
 
@@ -386,6 +417,10 @@ export function formatApprovalTabLabel(approval: ApprovalRequest): {
       ?? meta.secretInput.service
       ?? meta.secretInput.serverName
       ?? meta.secretInput.endpointLabel
+      ?? approval.title;
+  } else if (approval.actionKind === "capability_grant" && meta.capabilityGrant) {
+    rawSnippet = meta.capabilityGrant.requestedToolTitle
+      ?? meta.capabilityGrant.capabilityLabel
       ?? approval.title;
   } else if (meta.networkHost) {
     rawSnippet = meta.networkHost;

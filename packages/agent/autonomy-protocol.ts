@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
   boundText,
+  type AgentProfile,
   type ApprovalRequest,
   type ConnectorTrustScope,
   type DecisionOption,
@@ -201,6 +202,8 @@ export function buildDecisionPreferenceMemoryEntry(params: {
  * 6. Earned Autonomy via Memory (remember reusable preferences so the same question is asked once)
  */
 const SECRET_REQUEST_INTENT_RE = /(?:token|secret|api[ _-]?key|access[ _-]?key|password|passphrase|credential|keychain|令牌|密钥|秘钥|密码|凭据|凭证|钥匙串|盲填|口令|私钥)/i;
+const MICRO_TOOL_INTENT_RE = /(?:小工具|微工具|台账工具|工具箱|工具面板|插件包|micro[ _-]?tool|kltool|keyline[ _-]?tool|a2ui)/i;
+const PARTNER_ADMIN_INTENT_RE = /(?:新建伙伴|创建伙伴|配置伙伴|修改伙伴|接入飞书|接入钉钉|接入企微|绑定机器人|安装技能|外部\s*mcp|配置\s*mcp|connector|partner)/i;
 
 /**
  * Lightweight per-turn reminder injected ONLY when the owner's message mentions
@@ -215,6 +218,32 @@ export function buildSecretRequestTurnGuidance(promptText: string): string | und
     "本次若需要用户输入任何令牌、API Key、密码或钥匙串凭据，必须直接调用 Keyline 原生 MCP 工具 `boss_request_secret`（在 Keyline 输入框上方弹出内置加密卡片，由桌面宿主 Rust 直写系统钥匙串，明文绝不进入对话上下文；工具已使用 `ctx.secrets` 时传 `targetKind=\"tool_secret\"`，沿用既有系统钥匙串项时传 `targetKind=\"keychain_generic\"` + `service` + `account`）。",
     "严禁打开 Terminal / 终端窗口、严禁创建或执行 `.command` / shell / `osascript` / `swift` 输入脚本、严禁调用交互式 `security add-generic-password`、严禁让用户手动打开「钥匙串访问」或把明文粘贴进聊天框。",
   ].join(" ");
+}
+
+/**
+ * Lightweight per-turn reminder injected ONLY when the owner asks for a Keyline
+ * micro-tool or partner-admin action while the current partner lacks that host
+ * capability. Guarantees even resumed threads immediately request permission via
+ * `boss_request_capability` instead of improvising degraded HTML/ZIP workarounds.
+ */
+export function buildCapabilityRequestTurnGuidance(
+  promptText: string,
+  agent: Pick<AgentProfile, "mcpPolicy" | "extensionIds">,
+): string | undefined {
+  if (!promptText) return undefined;
+  const hints: string[] = [];
+  const missingExtensions = agent.mcpPolicy.extensions === false || agent.extensionIds.length === 0;
+  if (missingExtensions && MICRO_TOOL_INTENT_RE.test(promptText)) {
+    hints.push(
+      "【Keyline 微工具权限前置申请强约束】当前伙伴尚未开启「Keyline 微工具与扩展」权限（属于本伙伴配置开关，与桌面端或飞书单聊无关）。你必须第一时间调用 `boss_request_capability({ capability: \"extensions\", reason: \"...\", nextStep: \"...\" })` 向主人弹出原生一键开通卡；主人点按开通后宿主会自动加载微工具接口并无缝继续。严禁在未开通权限时擅自降级制作独立 HTML 网页、外部脚本或只打包源码 ZIP 交付，也严禁把缺少权限误说成“飞书会话没有微工具接口”。",
+    );
+  }
+  if (!agent.mcpPolicy.partnerAdmin && PARTNER_ADMIN_INTENT_RE.test(promptText)) {
+    hints.push(
+      "【Keyline 工作台管理权限申请提示】当前伙伴尚未开启「伙伴与工作台管理」权限。若本轮确实需要创建/修改伙伴、配置渠道连接或管理共享技能与外部 MCP，请先调用 `boss_request_capability({ capability: \"partner_admin\", reason: \"...\", nextStep: \"...\" })` 向主人弹出原生一键开通卡，不要让用户手动折腾或直接绕道。",
+    );
+  }
+  return hints.length > 0 ? hints.join("\n\n") : undefined;
 }
 
 export function buildAutonomyProtocolLines(params: {
@@ -233,7 +262,7 @@ export function buildAutonomyProtocolLines(params: {
   const lines: string[] = [
     "【自主推进与向上汇报准则（减少用户思考负担）】",
     "1. 完整幕僚作业：先自己查证事实、权衡方案并产出可落地的完整成品或 80 分初稿，不要把半成品和空白问答题丢给用户；让用户“基于初稿微调/签字”远比“从零回答”省力。",
-    "2. 别把问题反弹给用户：凡是能从工作区文件、历史上下文、长期记忆或绑定工具里查出来的事实，绝不向用户发问；遇到工具报错或步骤受阻，先自行排查重试或换方案解决，走投无路再升级。",
+    "2. 别把问题反弹给用户：凡是能从工作区文件、历史上下文、长期记忆或绑定工具里查出来的事实，绝不向用户发问；遇到常规步骤报错先自行排查重试。但绝不可因缺少 Keyline 宿主权限而擅自降级交付形态（例如用户要 Keyline 小工具，绝不能私自改做独立 HTML 网页或只丢源码压缩包），缺权限应第一时间按原生流程向主人申请开通。",
     "3. 双向门先推进，单向门再请示：可逆操作（只读分析、起草文档、本地分支/沙盒改动、常规实现）按最合理默认方案直接推进；只有不可逆或高影响动作（对外发送、删除/覆盖重要数据、真实费用、核心方向重大取舍）才停下来请示。",
   ];
 
@@ -274,6 +303,9 @@ export function buildAutonomyProtocolLines(params: {
     trustScope === "owner"
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
+    lines.push(
+      `${lines.length}. 缺 Keyline 宿主权限时必须先弹卡要权限（严禁擅自降级替代）：当用户的明确需求需要你尚未开通的 Keyline 宿主能力（微工具与扩展 \`extensions\`、伙伴与工作台管理 \`partner_admin\`、团队协作 \`team\`、长期记忆写入 \`memory_write\`）时，必须第一时间调用 \`boss_request_capability\` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。`,
+    );
     lines.push(
       `${lines.length}. 机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 \`boss_request_secret\` 在输入框上方弹出本机安全密码框（支持 \`tool_secret\` / \`keychain_generic\` / \`mcp_secret\` / \`connector_secret\`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 \`.command\` / shell / \`osascript\` / \`swift\` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。`,
     );

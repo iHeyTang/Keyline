@@ -46,7 +46,7 @@ const RESOLVED_APPROVAL_STATUSES: Exclude<ApprovalStatus, "pending">[] = ["appro
 const APPROVAL_ACTIONS: ApprovalActionKind[] = [
   "outside_cwd_write", "system_change", "destructive_command", "extension_write", "schedule_write",
   "owner_escalation", "tool_publish", "plan_approval", "budget_override",
-  "external_send", "cross_channel_history", "browser_takeover", "secret_input",
+  "external_send", "cross_channel_history", "browser_takeover", "secret_input", "capability_grant",
 ];
 const APPROVAL_STATUSES: ApprovalStatus[] = ["pending", "approved", "rejected", "expired"];
 const QUICK_ACTION_KINDS: QuickActionKind[] = ["agent_prompt", "extension", "transform_copy"];
@@ -1070,7 +1070,7 @@ export class WorkspaceStore {
         root_task_id TEXT REFERENCES background_tasks(id),
         run_id TEXT REFERENCES runs(id),
         agent_id TEXT NOT NULL REFERENCES agents(id),
-        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input')),
+        action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input', 'capability_grant')),
         title TEXT NOT NULL,
         summary TEXT NOT NULL DEFAULT '',
         attempted_json TEXT NOT NULL DEFAULT '[]',
@@ -1227,7 +1227,7 @@ export class WorkspaceStore {
           root_task_id TEXT REFERENCES background_tasks(id),
           run_id TEXT REFERENCES runs(id),
           agent_id TEXT NOT NULL REFERENCES agents(id),
-          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input')),
+          action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input', 'capability_grant')),
           title TEXT NOT NULL,
           summary TEXT NOT NULL DEFAULT '',
           attempted_json TEXT NOT NULL DEFAULT '[]',
@@ -1644,26 +1644,26 @@ export class WorkspaceStore {
 
   /**
    * Rebuilds legacy `approval_requests` tables whose CHECK constraint predates
-   * `'external_send'`, `'cross_channel_history'`, `'browser_takeover'`, and `'secret_input'`. Must run outside an active transaction.
+   * `'external_send'`, `'cross_channel_history'`, `'browser_takeover'`, `'secret_input'`, and `'capability_grant'`. Must run outside an active transaction.
    */
   ensureApprovalActionKindsSchema() {
     this.withForeignKeysDisabled(() => {
       const ddl = String((this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'").get() as { sql?: string } | undefined)?.sql ?? "");
-      if (!ddl || ddl.includes("secret_input")) return;
+      if (!ddl || ddl.includes("capability_grant")) return;
       const cols = (this.db.prepare("PRAGMA table_info(approval_requests)").all() as { name: string }[]).map((c) => c.name);
       const has = (name: string) => cols.includes(name);
       this.db.exec("BEGIN IMMEDIATE");
       try {
         this.db.exec(`
-          DROP TABLE IF EXISTS approval_requests_v9;
-          CREATE TABLE approval_requests_v9 (
+          DROP TABLE IF EXISTS approval_requests_v10;
+          CREATE TABLE approval_requests_v10 (
             id TEXT PRIMARY KEY,
             channel_id TEXT NOT NULL REFERENCES channels(id),
             task_id TEXT REFERENCES background_tasks(id),
             root_task_id TEXT REFERENCES background_tasks(id),
             run_id TEXT REFERENCES runs(id),
             agent_id TEXT NOT NULL REFERENCES agents(id),
-            action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input')),
+            action_kind TEXT NOT NULL CHECK(action_kind IN ('outside_cwd_write', 'system_change', 'destructive_command', 'extension_write', 'schedule_write', 'owner_escalation', 'tool_publish', 'plan_approval', 'budget_override', 'external_send', 'cross_channel_history', 'browser_takeover', 'secret_input', 'capability_grant')),
             title TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
             attempted_json TEXT NOT NULL DEFAULT '[]',
@@ -1675,7 +1675,7 @@ export class WorkspaceStore {
             created_at INTEGER NOT NULL,
             resolved_at INTEGER
           ) STRICT;
-          INSERT INTO approval_requests_v9 (
+          INSERT INTO approval_requests_v10 (
             id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title,
             summary, attempted_json, options_json, chosen_option_id, detail_json, status,
             decision_note, created_at, resolved_at
@@ -1687,7 +1687,7 @@ export class WorkspaceStore {
             detail_json, status, decision_note, created_at, resolved_at
           FROM approval_requests;
           DROP TABLE approval_requests;
-          ALTER TABLE approval_requests_v9 RENAME TO approval_requests;
+          ALTER TABLE approval_requests_v10 RENAME TO approval_requests;
           CREATE INDEX IF NOT EXISTS approval_requests_pending_idx ON approval_requests(status, created_at);
           CREATE INDEX IF NOT EXISTS approval_requests_root_idx ON approval_requests(root_task_id, status, created_at DESC);
         `);

@@ -329,4 +329,34 @@ test("extractApprovalDetailSummary parses secret_input metadata and suppresses p
   assert.equal(formatApprovalTabLabel(secretApproval).shortKind, "机密");
 });
 
+test("extractApprovalDetailSummary parses capability_grant metadata and suppresses preference memory", () => {
+  const capApproval = makeApproval({
+    id: "ap-cap",
+    actionKind: "capability_grant",
+    title: "允许「superun 飞书事务助理」开启「Keyline 微工具与扩展」权限？",
+    summary: "为你开发并原生安装「我的待办台账」Keyline 小工具。",
+    options: [
+      { id: "grant_capability", label: "一键开通并继续", tone: "primary", recommended: true },
+      { id: "reject", label: "暂不开通", tone: "destructive" },
+    ],
+    detail: {
+      capability: "extensions",
+      capabilityLabel: "Keyline 微工具与扩展",
+      capabilityDescription: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具",
+      nextStep: "开发并原生安装「我的待办台账」Keyline 小工具",
+      reversibility: "two_way",
+    },
+  });
+  const meta = extractApprovalDetailSummary(capApproval);
+  assert.equal(meta.canRememberPreference, false);
+  assert.equal(meta.shouldRenderChoiceList, false);
+  assert.ok(meta.capabilityGrant);
+  assert.equal(meta.capabilityGrant.capability, "extensions");
+  assert.equal(meta.capabilityGrant.capabilityLabel, "Keyline 微工具与扩展");
+  assert.equal(meta.capabilityGrant.nextStep, "开发并原生安装「我的待办台账」Keyline 小工具");
+  const tab = formatApprovalTabLabel(capApproval);
+  assert.equal(tab.shortKind, "授权");
+  assert.match(tab.tabLabel, /Keyline 微工具与扩展/);
+});
+
 

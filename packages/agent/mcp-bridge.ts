@@ -67,7 +67,7 @@ import {
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
   type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
-  type McpServerTransport, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
+  type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
   type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
@@ -167,6 +167,32 @@ export interface McpBridgeCallbacks {
     },
     signal?: AbortSignal,
   ) => Promise<ApprovalDecisionResult>;
+  requestCapabilityGrant?: (
+    input: {
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      runId: string;
+      agentId: string;
+      title: string;
+      summary: string;
+      options: DecisionOption[];
+      detail: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ) => Promise<ApprovalDecisionResult>;
+  onCapabilityGranted?: (event: {
+    runId: string;
+    channelId: string;
+    taskId?: string;
+    rootTaskId?: string;
+    agentId: string;
+    capability: PartnerCapabilityKey;
+    capabilityLabel: string;
+    unlockedTools: string[];
+    needsSessionRefresh: boolean;
+    nextStep?: string;
+  }) => void;
   toolSecretStore?: MicroToolSecretStore;
   onEscalateToBoss?: (params: {
     rootTaskId: string;
@@ -625,6 +651,14 @@ export class LocalMcpBridge {
     }
   }
 
+  refreshRunGrantAgent(runId: string, agent: AgentProfile) {
+    for (const grant of this.grants.values()) {
+      if (grant.runId === runId) {
+        grant.agent = agent;
+      }
+    }
+  }
+
   async close() {
     this.grants.clear();
     const server = this.server;
@@ -1017,6 +1051,38 @@ export class LocalMcpBridge {
             },
           },
           required: ["title", "summary", "targetKind", "fields"],
+          additionalProperties: false,
+        },
+      });
+      tools.push({
+        name: "boss_request_capability",
+        description: [
+          "Request the owner's one-click approval to enable a missing Keyline host capability on this partner (`extensions`, `partner_admin`, `team`, or `memory_write`) whenever the owner's request requires tools not currently enabled for this partner.",
+          "Pops a native Keyline approval card (approvable in BOTH Keyline Desktop and Feishu/IM owner chats). Once approved, Keyline persists the permission immediately and automatically refreshes the session with the newly unlocked tools to finish the owner's request.",
+          "ALWAYS call this FIRST when you lack `extensions` (Keyline micro-tool dev/install/run) or other required host capabilities. NEVER silently downgrade a requested Keyline micro-tool into a standalone HTML page, external script, or ZIP archive, and NEVER blame Feishu/channel type for a disabled partner permission.",
+        ].join(" "),
+        inputSchema: {
+          type: "object",
+          properties: {
+            capability: {
+              type: "string",
+              enum: ["extensions", "partner_admin", "team", "memory_write"],
+              description: "The missing Keyline host capability to request: 'extensions' (micro-tools & extensions), 'partner_admin' (partners, connectors, skills, external MCP), 'team' (cross-partner collaboration), or 'memory_write' (long-term memory writes).",
+            },
+            reason: {
+              type: "string",
+              description: "1-2 clear, plain-language sentences explaining what the owner asked for and why enabling this capability is required.",
+            },
+            nextStep: {
+              type: "string",
+              description: "Optional concise description of what you will immediately do once the owner clicks approve (e.g. '为你开发并原生安装「我的待办台账」Keyline 小工具').",
+            },
+            toolId: {
+              type: "string",
+              description: "Optional micro-tool ID or slug when `capability='extensions'` is already enabled on the partner but a specific tool is blocked by the partner's extensionIds whitelist.",
+            },
+          },
+          required: ["capability", "reason"],
           additionalProperties: false,
         },
       });
@@ -3506,6 +3572,276 @@ export class LocalMcpBridge {
         };
       }
 
+      case "boss_request_capability": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅允许在本人会话或任务中向主人申请开通 Keyline 宿主权限。");
+        }
+        const rawCap = String(args.capability ?? "").trim();
+        if (rawCap !== "extensions" && rawCap !== "partner_admin" && rawCap !== "team" && rawCap !== "memory_write") {
+          throw new Error(`不支持申请的权限类型：${rawCap || "(空)"}。可选值：extensions、partner_admin、team、memory_write。`);
+        }
+        const capability: PartnerCapabilityKey = rawCap;
+        const reason = boundText(String(args.reason ?? "").trim(), 480);
+        if (!reason) {
+          throw new Error("申请开通权限时必须说明原因（reason）。");
+        }
+        const nextStep = typeof args.nextStep === "string" && args.nextStep.trim()
+          ? boundText(args.nextStep.trim(), 200)
+          : undefined;
+        const requestedToolRef = capability === "extensions" && typeof args.toolId === "string" && args.toolId.trim()
+          ? args.toolId.trim()
+          : undefined;
+
+        const CAPABILITY_META: Record<PartnerCapabilityKey, {
+          label: string;
+          description: string;
+          unlockedTools: string[];
+        }> = {
+          extensions: {
+            label: "Keyline 微工具与扩展",
+            description: "开发、沙箱自测、安装、运行和管理 Keyline 本地小工具",
+            unlockedTools: [
+              "keyline_list_tools",
+              "keyline_run_tool",
+              "keyline_inspect_tool_package",
+              "keyline_test_micro_tool",
+              "keyline_save_micro_tool",
+              "keyline_import_tool_package",
+              "keyline_export_tool_package",
+              "keyline_manage_tool",
+            ],
+          },
+          partner_admin: {
+            label: "伙伴与工作台管理",
+            description: "创建或修改伙伴、接入外部渠道、管理技能与外部 MCP 服务",
+            unlockedTools: [
+              "team_upsert_agent",
+              "connector_upsert",
+              "connector_qr_begin",
+              "skill_upsert",
+              "skill_manage",
+              "mcp_server_upsert",
+            ],
+          },
+          team: {
+            label: "团队协作与委派",
+            description: "查看团队伙伴、发起跨伙伴任务与内部交接",
+            unlockedTools: [
+              "team_list_agents",
+              "team_create_task",
+              "team_get_task",
+              "team_send_mail",
+            ],
+          },
+          memory_write: {
+            label: "长期记忆写入",
+            description: "记录和更新你的工作偏好与长期记忆",
+            unlockedTools: ["memory_propose"],
+          },
+        };
+
+        const meta = CAPABILITY_META[capability];
+        const latestAgent = ws.findAgent(grant.agentId) ?? grant.agent;
+        const resolvedTool = requestedToolRef
+          ? (() => {
+              try {
+                return ws.getTool(requestedToolRef);
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined;
+
+        const alreadyEnabledPolicy = capability === "extensions"
+          ? latestAgent.mcpPolicy.extensions !== false
+          : capability === "partner_admin"
+            ? Boolean(latestAgent.mcpPolicy.partnerAdmin)
+            : capability === "team"
+              ? latestAgent.mcpPolicy.team !== false
+              : Boolean(latestAgent.mcpPolicy.memoryWrite);
+
+        const alreadyHasToolAccess = capability !== "extensions"
+          ? alreadyEnabledPolicy
+          : alreadyEnabledPolicy && (
+              requestedToolRef
+                ? (
+                    latestAgent.extensionIds.includes("*")
+                    || latestAgent.extensionIds.includes(requestedToolRef)
+                    || (resolvedTool ? (latestAgent.extensionIds.includes(resolvedTool.id) || latestAgent.extensionIds.includes(resolvedTool.slug)) : false)
+                  )
+                : latestAgent.extensionIds.length > 0
+            );
+
+        if (alreadyHasToolAccess) {
+          return {
+            status: "already_granted",
+            approved: true,
+            granted: true,
+            capability,
+            capabilityLabel: meta.label,
+            needsSessionRefresh: false,
+            sessionWillAutoResume: false,
+            instruction: `当前伙伴已拥有「${meta.label}」权限，请直接调用对应工具继续执行。`,
+          };
+        }
+
+        const isSpecificToolWhitelistUpgrade = capability === "extensions" && alreadyEnabledPolicy && Boolean(requestedToolRef);
+        const title = isSpecificToolWhitelistUpgrade
+          ? `允许「${latestAgent.name}」使用小工具「${resolvedTool?.title ?? requestedToolRef}」？`
+          : `允许「${latestAgent.name}」开启「${meta.label}」权限？`;
+
+        const options: DecisionOption[] = [
+          {
+            id: "grant_capability",
+            label: "一键开通并继续",
+            description: "为该伙伴开启此项权限，并立即继续完成你的需求（可随时在伙伴设置中关闭）",
+            tone: "primary",
+            recommended: true,
+          },
+          {
+            id: "reject",
+            label: "暂不开通",
+            description: "保持当前权限不变，不开启此项能力",
+            tone: "destructive",
+          },
+        ];
+
+        const detail: Record<string, unknown> = {
+          capability,
+          capabilityLabel: meta.label,
+          capabilityDescription: meta.description,
+          agentId: latestAgent.id,
+          agentName: latestAgent.name,
+          reason,
+          ...(nextStep ? { nextStep } : {}),
+          ...(requestedToolRef ? { requestedToolId: resolvedTool?.id ?? requestedToolRef } : {}),
+          ...(resolvedTool ? { requestedToolTitle: resolvedTool.title } : {}),
+          unlockedTools: meta.unlockedTools,
+          reversibility: "two_way",
+        };
+
+        const abortSignal = this.callbacks.getRunAbortSignal?.(grant.runId);
+        let decision: ApprovalDecisionResult;
+        if (this.callbacks.requestCapabilityGrant) {
+          decision = await this.callbacks.requestCapabilityGrant(
+            {
+              channelId: grant.channelId,
+              ...(grant.taskId ? { taskId: grant.taskId } : {}),
+              ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+              runId: grant.runId,
+              agentId: grant.agentId,
+              title,
+              summary: reason,
+              options,
+              detail,
+            },
+            abortSignal,
+          );
+        } else {
+          const simple = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            ...(grant.taskId ? { taskId: grant.taskId } : {}),
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "capability_grant",
+            title,
+            detail,
+          });
+          decision = { status: simple };
+        }
+
+        if (decision.status !== "approved") {
+          return {
+            status: "rejected",
+            approved: false,
+            granted: false,
+            capability,
+            capabilityLabel: meta.label,
+            needsSessionRefresh: false,
+            sessionWillAutoResume: false,
+            ...(decision.note ? { note: decision.note } : {}),
+            instruction: `主人暂未开通「${meta.label}」权限。请尊重决定，简短说明因未开通该权限暂无法完成目标操作，严禁擅自降级输出用户未要求的替代品（如独立 HTML 网页、源码 ZIP 或桌面操控脚本）。`,
+          };
+        }
+
+        const nextPolicy: AgentMcpPolicy = {
+          ...latestAgent.mcpPolicy,
+          ...(capability === "extensions" ? { extensions: true } : {}),
+          ...(capability === "partner_admin" ? { partnerAdmin: true } : {}),
+          ...(capability === "team" ? { team: true } : {}),
+          ...(capability === "memory_write" ? { memoryWrite: true } : {}),
+        };
+        let nextExtensionIds = [...latestAgent.extensionIds];
+        if (capability === "extensions") {
+          if (isSpecificToolWhitelistUpgrade && requestedToolRef) {
+            const addId = resolvedTool?.id ?? requestedToolRef;
+            if (!nextExtensionIds.includes("*") && !nextExtensionIds.includes(addId)) {
+              nextExtensionIds = [...nextExtensionIds, addId];
+            }
+          } else if (nextExtensionIds.length === 0) {
+            nextExtensionIds = ["*"];
+          }
+        }
+
+        const persistedAgent = ws.upsertAgent({
+          id: latestAgent.id,
+          orgId: latestAgent.orgId,
+          slug: latestAgent.slug,
+          name: latestAgent.name,
+          roleTitle: latestAgent.roleTitle,
+          description: latestAgent.description,
+          avatar: latestAgent.avatar,
+          runtimeProviderId: latestAgent.runtimeProviderId,
+          fallbackRuntimeProviderIds: latestAgent.fallbackRuntimeProviderIds,
+          runtimeOverride: latestAgent.runtimeOverride,
+          systemPrompt: latestAgent.systemPrompt,
+          workspacePolicy: latestAgent.workspacePolicy,
+          defaultCwd: latestAgent.defaultCwd,
+          executionSafetyMode: latestAgent.executionSafetyMode,
+          skillIds: latestAgent.skillIds,
+          extensionIds: nextExtensionIds,
+          mcpPolicy: nextPolicy,
+          contextRules: latestAgent.contextRules,
+          memoryMode: latestAgent.memoryMode,
+          maxConcurrency: latestAgent.maxConcurrency,
+          isSecretary: latestAgent.isSecretary,
+          monthlyBudgetUsd: latestAgent.monthlyBudgetUsd,
+          sortOrder: latestAgent.sortOrder,
+        });
+        grant.agent = persistedAgent;
+        this.refreshRunGrantAgent(grant.runId, persistedAgent);
+        this.callbacks.onMatterChanged?.(grant.channelId);
+
+        const needsSessionRefresh = !alreadyEnabledPolicy;
+        const sessionWillAutoResume = needsSessionRefresh && Boolean(this.callbacks.onCapabilityGranted);
+        this.callbacks.onCapabilityGranted?.({
+          runId: grant.runId,
+          channelId: grant.channelId,
+          ...(grant.taskId ? { taskId: grant.taskId } : {}),
+          ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+          agentId: grant.agentId,
+          capability,
+          capabilityLabel: meta.label,
+          unlockedTools: meta.unlockedTools,
+          needsSessionRefresh,
+          ...(nextStep ? { nextStep } : {}),
+        });
+
+        return {
+          status: "granted",
+          approved: true,
+          granted: true,
+          capability,
+          capabilityLabel: meta.label,
+          unlockedTools: meta.unlockedTools,
+          needsSessionRefresh,
+          sessionWillAutoResume,
+          instruction: sessionWillAutoResume
+            ? `主人已一键开通「${meta.label}」权限。因为当前 CLI 会话的 MCP 工具列表是在启动时缓存的，请勿降级交付或让用户重试，只需立即用一句话结束本轮（如“已获得权限，正在继续为你完成”），Keyline 宿主将自动用包含新工具的会话无缝续跑并完成用户的原始需求。`
+            : `主人已开通「${meta.label}」权限并立即生效，请直接调用对应工具继续完成用户的原始需求。`,
+        };
+      }
+
       case "artifact_list": {
         if (typeof args.taskId === "string" && args.taskId.trim()) {
           const detail = this.store.backgroundDetail(args.taskId.trim(), false);
@@ -4172,6 +4508,16 @@ export class LocalMcpBridge {
         }
         if (toolInput.id) this.callbacks.onToolChanged?.(toolInput.id);
         const saved = ws.upsertTool(toolInput);
+        const latestAuthorAgent = ws.findAgent(grant.agentId) ?? grant.agent;
+        if (
+          !latestAuthorAgent.extensionIds.includes("*")
+          && !latestAuthorAgent.extensionIds.includes(saved.id)
+          && !latestAuthorAgent.extensionIds.includes(saved.slug)
+        ) {
+          const nextExtensionIds = [...latestAuthorAgent.extensionIds, saved.id];
+          ws.setAgentExtensions(latestAuthorAgent.id, nextExtensionIds);
+          grant.agent.extensionIds = nextExtensionIds;
+        }
         this.callbacks.onMatterChanged?.(grant.channelId);
         const { toolUrl, cardSnippet } = buildToolCardSnippet(saved);
         const dataDir = resolveToolDataDir(join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME), saved.slug);

@@ -120,6 +120,11 @@ export function classifyKeylineNativeMcpPermission(
   if (titleLower.includes("boss_request_secret")) {
     return { decision: "allow", actionKind: "secret_input" };
   }
+  // Host capability grant pops its own native owner approval card (desktop + IM);
+  // do not double-prompt at the runtime layer.
+  if (titleLower.includes("boss_request_capability")) {
+    return { decision: "allow", actionKind: "capability_grant" };
+  }
   if (KEYLINE_MCP_READ_TOOLS_RE.test(titleLower)) {
     return { decision: "allow", actionKind: "extension_write" };
   }
