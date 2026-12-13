@@ -2091,7 +2091,10 @@ export function MatterXrayView({
                       <div className="pp-handoff-title-row">
                         <span className="pp-handoff-title">{card.headline}</span>
                         <StreamCardPill tone={card.pillTone} className="pp-handoff-pill">
-                          {card.pillLabel}
+                          {card.pillDotState && (
+                            <span className="pp-dot" data-state={card.pillDotState} aria-hidden="true" />
+                          )}
+                          <span>{card.pillLabel}</span>
                         </StreamCardPill>
                       </div>
                       {card.subtitle && (

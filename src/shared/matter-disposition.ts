@@ -154,8 +154,9 @@ export type HandoffCardVariant =
 
 export interface HandoffCardPresentation {
   variant: HandoffCardVariant;
-  iconTone: "warn" | "ready" | "accent";
-  pillTone: "warn" | "ready" | "accent";
+  iconTone: "neutral" | "warn" | "ready" | "accent";
+  pillTone: "neutral" | "warn" | "ready" | "accent";
+  pillDotState?: "warn" | "ready" | "busy";
   pillLabel: string;
   headline: string;
   subtitle?: string;
@@ -189,8 +190,9 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
     const hasCustomProgress = Boolean(rawProgress) && !GENERIC_INTERRUPTED_COPY_RE.test(rawProgress);
     return {
       variant: "interrupted",
-      iconTone: "warn",
-      pillTone: "warn",
+      iconTone: "neutral",
+      pillTone: "neutral",
+      pillDotState: "warn",
       pillLabel: "进展已保留",
       headline: "本次运行已中断",
       subtitle: hasCustomProgress

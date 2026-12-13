@@ -213,13 +213,13 @@
 }
 
 .kl-sc-icon[data-tone="ready"] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 12%, transparent));
-  color: var(--keyline-status-success, #168049);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #15803d) 12%, transparent));
+  color: var(--keyline-status-success, #15803d);
 }
 
 .kl-sc-icon[data-tone="warn"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 14%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #b76e00) 14%, transparent));
+  color: var(--keyline-status-warning, #b76e00);
 }
 
 .kl-sc-icon[data-tone="doc"] {
@@ -262,13 +262,13 @@
 }
 
 .kl-sc-pill[data-tone="ready"] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 13%, transparent));
-  color: var(--keyline-status-success, #168049);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #15803d) 13%, transparent));
+  color: var(--keyline-status-success, #15803d);
 }
 
 .kl-sc-pill[data-tone="warn"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 14%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #b76e00) 14%, transparent));
+  color: var(--keyline-status-warning, #b76e00);
 }
 
 .kl-sc-pill[data-tone="muted"] {

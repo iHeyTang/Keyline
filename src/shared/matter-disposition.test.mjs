@@ -103,6 +103,9 @@ test("resolveHandoffCardPresentation synthesizes resume action and non-duplicate
   });
   const card = resolveHandoffCardPresentation(legacyInterrupted);
   assert.equal(card.variant, "interrupted");
+  assert.equal(card.iconTone, "neutral");
+  assert.equal(card.pillTone, "neutral");
+  assert.equal(card.pillDotState, "warn");
   assert.equal(card.headline, "本次运行已中断");
   assert.equal(card.pillLabel, "进展已保留");
   assert.doesNotMatch(card.subtitle ?? "", /应用关闭或重启/);
