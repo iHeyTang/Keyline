@@ -369,4 +369,23 @@ mod tests {
         assert!(!is_transient_panel("settings"));
         assert!(!is_transient_panel("pinned-tool-6359e39a-06bc-4ebc-9c58-7abaade7d901"));
     }
+
+    #[test]
+    fn macos_info_plist_enables_system_localization_for_native_dialogs() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let info_plist = std::fs::read_to_string(manifest_dir.join("Info.plist"))
+            .expect("Info.plist should exist");
+        assert!(
+            info_plist.contains("<key>CFBundleAllowMixedLocalizations</key>\n\t<true/>"),
+            "Info.plist should allow mixed localizations so macOS system panels follow OS language"
+        );
+        assert!(info_plist.contains("<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>"));
+        assert!(info_plist.contains("<key>CFBundleLocalizations</key>"));
+        for locale in ["zh-Hans", "zh-Hant", "en"] {
+            assert!(
+                info_plist.contains(&format!("<string>{locale}</string>")),
+                "Info.plist CFBundleLocalizations should include {locale}"
+            );
+        }
+    }
 }
