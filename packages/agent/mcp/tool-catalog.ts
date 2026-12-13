@@ -656,15 +656,28 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
     }
 
     if (policy.memoryRead) {
-      tools.push({
-        name: "memory_search",
-        description: "Search Keyline long-term memory across global, agent-private, and channel scopes.",
-        inputSchema: {
-          type: "object",
-          properties: { query: { type: "string" } },
-          additionalProperties: false,
+      tools.push(
+        {
+          name: "memory_search",
+          description: "Search Keyline long-term memory across global, agent-private, and channel scopes.",
+          inputSchema: {
+            type: "object",
+            properties: { query: { type: "string" } },
+            additionalProperties: false,
+          },
         },
-      });
+        {
+          name: "memory_audit_conflicts",
+          description: "Audit Keyline unified long-term memory across readable scopes to surface cross-scope conflicts, near-duplicate keys, and expired/stale situational notes for agent-driven curation.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              staleDays: { type: "integer", description: "Days before a temporary situation entry is flagged stale (default 30)." },
+            },
+            additionalProperties: false,
+          },
+        },
+      );
     }
 
     const trustScope = grant.externalTrustScope ?? "owner";
@@ -694,6 +707,41 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
               key: { type: "string" },
             },
             required: ["key"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "memory_consolidate",
+          description: "Execute an audited agent-driven memory consolidation operation: merge redundant entries into one canonical key, supersede an outdated memory, or archive stale entries.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["merge", "supersede", "archive_stale"] },
+              targetScope: { type: "string", description: "Canonical scope (e.g. 'global', 'agent:<id>', 'channel:<id>')." },
+              targetKey: { type: "string" },
+              mergedValue: { type: "string" },
+              removeEntries: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { scope: { type: "string" }, key: { type: "string" } },
+                  required: ["scope", "key"],
+                },
+              },
+              scope: { type: "string" },
+              key: { type: "string" },
+              newValue: { type: "string" },
+              entries: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { scope: { type: "string" }, key: { type: "string" } },
+                  required: ["scope", "key"],
+                },
+              },
+              reason: { type: "string" },
+            },
+            required: ["action"],
             additionalProperties: false,
           },
         },
@@ -1314,20 +1362,49 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
       );
       if (trustScope === "owner") {
-        tools.push({
-          name: "project_wiki_write",
-          description: "Create or update a markdown file in a project's Wiki (such as 'AGENTS.md' or 'wiki/architecture.md'). Never pollutes the project's Git repo unless the user explicitly bound wikiDir to it.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              projectId: { type: "string", description: "Project ID (optional when running inside a project task)." },
-              relativePath: { type: "string", description: "Relative path inside project Wiki, e.g. 'AGENTS.md' or 'wiki/decisions/001-sidebar.md'." },
-              content: { type: "string", description: "Full UTF-8 Markdown content to write." },
+        tools.push(
+          {
+            name: "project_wiki_write",
+            description: "Create or update a markdown file in a project's Wiki (such as 'AGENTS.md' or 'wiki/architecture.md'). Never pollutes the project's Git repo unless the user explicitly bound wikiDir to it.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                projectId: { type: "string", description: "Project ID (optional when running inside a project task)." },
+                relativePath: { type: "string", description: "Relative path inside project Wiki, e.g. 'AGENTS.md' or 'wiki/decisions/001-sidebar.md'." },
+                content: { type: "string", description: "Full UTF-8 Markdown content to write." },
+              },
+              required: ["relativePath", "content"],
+              additionalProperties: false,
             },
-            required: ["relativePath", "content"],
-            additionalProperties: false,
           },
-        });
+          {
+            name: "matter_extract_wiki_adr",
+            description: "Package a completed Matter's decisions, reviews, subtasks, and artifacts into a structured ADR or Postmortem Markdown draft, and optionally write it directly into the Project Wiki (`wiki/adr/...`).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                rootTaskId: { type: "string", description: "Matter task ID (defaults to current Matter)." },
+                projectId: { type: "string", description: "Optional target project ID." },
+                kind: { type: "string", enum: ["adr", "postmortem"] },
+                relativePath: { type: "string" },
+                customMarkdown: { type: "string", description: "Optional refined Markdown authored by the agent." },
+                writeToWiki: { type: "boolean", description: "Set true to write directly into Project Wiki." },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "matter_get_trace_for_distill",
+            description: "Extract concrete execution-trace tool calls, URLs, file paths, and a pre-populated deterministic 0-Token micro-tool draft from a Matter so the agent can distill repeatable workflows into a real `.kltool` script.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                rootTaskId: { type: "string", description: "Matter task ID (defaults to current Matter)." },
+              },
+              additionalProperties: false,
+            },
+          },
+        );
       }
     }
 

@@ -11,6 +11,7 @@ import type {
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
+import { analyzeAutomationOptimizationInsights } from "../../packages/agent/automation-insights.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { AutomationNLComposer } from "./AutomationNLComposer";
@@ -174,6 +175,16 @@ export function AutomationCenterView({
     () => buildAutomationStarterScenarios(selectedProject?.name),
     [selectedProject?.name],
   );
+  const optimizationInsights = useMemo(
+    () => analyzeAutomationOptimizationInsights({
+      schedules,
+      watchers,
+      githubWatchers,
+      historyByScheduleId: scheduleHistoryMap,
+    }),
+    [schedules, watchers, githubWatchers, scheduleHistoryMap],
+  );
+  const [insightsExpanded, setInsightsExpanded] = useState(false);
 
   const normalizedQuery = searchQuery.trim();
   const hasFilter = Boolean(normalizedQuery || activeFilterAgent);
@@ -196,6 +207,87 @@ export function AutomationCenterView({
             onAutomationApplied={onAutomationApplied}
             onFineTuneAutomationDraft={onFineTuneAutomationDraft}
           />
+        )}
+
+        {optimizationInsights.length > 0 && (
+          <section
+            style={{
+              border: "1px solid var(--border-subtle, rgba(127,127,127,0.18))",
+              borderRadius: 10,
+              padding: "10px 12px",
+              background: "var(--surface-soft, rgba(37,99,235,0.04))",
+            }}
+            aria-label="自动化省流优化建议"
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                检测到 {optimizationInsights.length} 项 0-Token 省流与防打扰优化建议
+              </div>
+              <button
+                type="button"
+                className="pp-text-link"
+                style={{ fontSize: 12 }}
+                onClick={() => setInsightsExpanded((v) => !v)}
+              >
+                {insightsExpanded ? "收起" : "查看建议"}
+              </button>
+            </div>
+            {insightsExpanded && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                {optimizationInsights.slice(0, 6).map((ins) => (
+                  <div
+                    key={ins.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      background: "var(--surface, #fff)",
+                      border: "1px solid var(--border-subtle, rgba(127,127,127,0.14))",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                        {ins.title}{" "}
+                        <span style={{ fontSize: 11, fontWeight: 500, color: "var(--accent, #2563eb)" }}>
+                          · {ins.estimatedSavingsLabel}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{ins.description}</div>
+                    </div>
+                    {ins.targetType === "schedule" && onEditSchedule && (
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        style={{ fontSize: 12, flexShrink: 0 }}
+                        onClick={() => {
+                          const target = schedules.find((s) => s.id === ins.targetId);
+                          if (target) onEditSchedule(target);
+                        }}
+                      >
+                        去配置
+                      </button>
+                    )}
+                    {ins.targetType === "folder_watcher" && onEditWatcher && (
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        style={{ fontSize: 12, flexShrink: 0 }}
+                        onClick={() => {
+                          const target = watchers.find((w) => w.id === ins.targetId);
+                          if (target) onEditWatcher(target);
+                        }}
+                      >
+                        去配置
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         )}
 
         {showStarterCards ? (

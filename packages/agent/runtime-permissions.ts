@@ -88,7 +88,7 @@ export function isHighRiskDestructiveCommand(haystack: string): boolean {
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|team_list_agents|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|matter_get_trace_for_distill|team_list_agents|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_TOOL_WRITE_RE =
   /(?:^|__|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;
@@ -97,7 +97,7 @@ const KEYLINE_MCP_AUTOMATION_WRITE_RE =
   /(?:^|__|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
-  /(?:^|__|[^a-z0-9_])(connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete)(?:$|[^a-z0-9_])/;
 
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools

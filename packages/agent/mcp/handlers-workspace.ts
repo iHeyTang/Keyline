@@ -12,6 +12,13 @@ import {
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
 import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
+import {
+  auditMemoryHealth,
+  buildMatterTraceForDistill,
+  executeMemoryConsolidation,
+  extractMatterWikiAdr,
+  type MemoryConsolidationOp,
+} from "../memory-governance.ts";
 import { CREDENTIAL_IN_MEMORY } from "../memory.ts";
 import {
   compilePartnerAppearance,
@@ -343,6 +350,80 @@ export async function handleWorkspaceMcpTool(
           }
         }
         return { forgotten: false, scopesChecked: target.scopes, key };
+      }
+
+      case "memory_audit_conflicts": {
+        const allowedScopes = resolveReadableMemoryScopes(
+          grant.agent,
+          grant.channelId,
+          grant.externalTrustScope ?? "owner",
+        );
+        const staleDays = typeof args.staleDays === "number" && args.staleDays > 0 ? args.staleDays : 30;
+        return auditMemoryHealth(ctx.store.listMemory(), { staleDays, allowedScopes });
+      }
+
+      case "memory_consolidate": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("外部渠道会话不允许执行批量记忆整合。");
+        }
+        const allowedScopes = resolveReadableMemoryScopes(grant.agent, grant.channelId, "owner");
+        if (grant.agent.memoryMode === "private_only") {
+          allowedScopes.delete("global");
+        }
+        const action = String(args.action ?? "");
+        let op: MemoryConsolidationOp;
+        if (action === "merge") {
+          op = {
+            action: "merge",
+            targetScope: String(args.targetScope ?? `agent:${grant.agentId}`),
+            targetKey: String(args.targetKey ?? ""),
+            mergedValue: String(args.mergedValue ?? ""),
+            removeEntries: Array.isArray(args.removeEntries)
+              ? (args.removeEntries as { scope: string; key: string }[])
+              : [],
+            reason: typeof args.reason === "string" ? args.reason : undefined,
+          };
+        } else if (action === "supersede") {
+          op = {
+            action: "supersede",
+            scope: String(args.scope ?? `agent:${grant.agentId}`),
+            key: String(args.key ?? ""),
+            newValue: String(args.newValue ?? ""),
+            reason: typeof args.reason === "string" ? args.reason : undefined,
+          };
+        } else if (action === "archive_stale") {
+          op = {
+            action: "archive_stale",
+            entries: Array.isArray(args.entries) ? (args.entries as { scope: string; key: string }[]) : [],
+            reason: typeof args.reason === "string" ? args.reason : undefined,
+          };
+        } else {
+          throw new Error("不支持的记忆整合动作（必须为 merge / supersede / archive_stale）。");
+        }
+        return executeMemoryConsolidation(ctx.store, `agent:${grant.agentId}`, op, allowedScopes);
+      }
+
+      case "matter_extract_wiki_adr": {
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : (grant.rootTaskId ?? grant.taskId ?? "");
+        if (!rootTaskId) throw new Error("请提供要沉淀为 Wiki ADR 的事项标识（rootTaskId）。");
+        return extractMatterWikiAdr(ctx.store, {
+          rootTaskId,
+          projectId: typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined,
+          kind: args.kind === "postmortem" ? "postmortem" : "adr",
+          relativePath: typeof args.relativePath === "string" ? args.relativePath : undefined,
+          customMarkdown: typeof args.customMarkdown === "string" ? args.customMarkdown : undefined,
+          writeToWiki: args.writeToWiki === true,
+        });
+      }
+
+      case "matter_get_trace_for_distill": {
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : (grant.rootTaskId ?? grant.taskId ?? "");
+        if (!rootTaskId) throw new Error("请提供要蒸馏执行轨迹的事项标识（rootTaskId）。");
+        return buildMatterTraceForDistill(ctx.store, rootTaskId);
       }
 
       case "partner_list_channel_threads": {
