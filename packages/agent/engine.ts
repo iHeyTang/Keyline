@@ -148,6 +148,25 @@ import {
   inspectWorkspaceBackup,
   restoreWorkspaceBackup,
 } from "./workspace-backup.ts";
+import {
+  exportFullWorkspaceBackupArchive,
+  inspectFullWorkspaceBackupArchive,
+  restoreFullWorkspaceBackupArchive,
+  type BackupConflictMode,
+  type BackupSecretEntry,
+  type BackupSecretVaultCallbacks,
+} from "./workspace-backup-v2.ts";
+import {
+  createLocalSnapshot,
+  deleteLocalSnapshot,
+  getBackupSyncConfig,
+  listLocalSnapshots,
+  maybeRunAutoSnapshot,
+  restoreLocalSnapshot,
+  runWorkspaceByoSync,
+  updateBackupSyncConfig,
+  type WorkspaceBackupSyncConfig,
+} from "./workspace-sync.ts";
 import { applyPlaybookVariables } from "./composer-commands.ts";
 import {
   countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
@@ -3579,6 +3598,116 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return result;
       }
+      case "workspace_backup_export_v2": {
+        return (async () => {
+          const includeToolData = args.includeToolData === true;
+          const passphrase = typeof args.passphrase === "string" && args.passphrase.trim() ? args.passphrase.trim() : undefined;
+          const browserLibrary = args.browserLibrary && typeof args.browserLibrary === "object" && !Array.isArray(args.browserLibrary)
+            ? (args.browserLibrary as Record<string, unknown>)
+            : undefined;
+          if (browserLibrary) {
+            this.store.workspace.setWorkspaceSettingJson("browser_library_backup", browserLibrary);
+          }
+          const exported = await exportFullWorkspaceBackupArchive(this.store, {
+            includeToolData,
+            ...(browserLibrary ? { browserLibrary } : {}),
+            ...(passphrase ? { passphrase, secretCallbacks: this.backupSecretCallbacks() } : {}),
+          });
+          return {
+            filename: exported.filename,
+            base64: exported.base64,
+            sizeBytes: exported.archive.length,
+            manifest: exported.manifest,
+          };
+        })();
+      }
+      case "workspace_backup_inspect_v2": {
+        const base64 = typeof args.base64 === "string" ? args.base64 : undefined;
+        const rawJson = typeof args.json === "string" ? args.json : undefined;
+        if (!base64 && !rawJson) throw new Error("请提供备份文件内容。");
+        if (base64 && base64.length > 64_000_000) throw new Error("备份文件超过大小限制。");
+        return inspectFullWorkspaceBackupArchive({ base64, json: rawJson });
+      }
+      case "workspace_backup_restore_v2": {
+        return (async () => {
+          const base64 = typeof args.base64 === "string" ? args.base64 : undefined;
+          const rawJson = typeof args.json === "string" ? args.json : undefined;
+          if (!base64 && !rawJson) throw new Error("请提供备份文件内容。");
+          if (base64 && base64.length > 64_000_000) throw new Error("备份文件超过大小限制。");
+          const rawConflict = String(args.conflictMode ?? "merge_new");
+          const conflictMode: BackupConflictMode =
+            rawConflict === "overwrite" || rawConflict === "skip" ? rawConflict : "merge_new";
+          const passphrase = typeof args.passphrase === "string" && args.passphrase.trim() ? args.passphrase.trim() : undefined;
+          const result = await restoreFullWorkspaceBackupArchive(this.store, {
+            base64,
+            json: rawJson,
+            conflictMode,
+            ...(passphrase ? { passphrase, secretCallbacks: this.backupSecretCallbacks() } : {}),
+          });
+          this.folderWatchers.sync();
+          this.githubWatchers.sync();
+          this.publish(this.snapshot());
+          const restoredBrowserLibrary = this.store.workspace.getWorkspaceSettingJson<Record<string, unknown>>("browser_library_backup");
+          return {
+            ...result,
+            ...(restoredBrowserLibrary ? { browserLibrary: restoredBrowserLibrary } : {}),
+          };
+        })();
+      }
+      case "workspace_snapshots_list": {
+        return {
+          snapshots: listLocalSnapshots(this.store),
+          config: getBackupSyncConfig(this.store),
+        };
+      }
+      case "workspace_snapshot_create": {
+        return (async () => {
+          const reason = typeof args.reason === "string" ? args.reason : "manual";
+          const includeToolData = typeof args.includeToolData === "boolean" ? args.includeToolData : undefined;
+          const snapshot = await createLocalSnapshot(this.store, { reason, includeToolData });
+          return { snapshot, snapshots: listLocalSnapshots(this.store) };
+        })();
+      }
+      case "workspace_snapshot_restore": {
+        return (async () => {
+          const snapshotId = validation(args.snapshotId, "快照标识", 120);
+          const rawConflict = String(args.conflictMode ?? "merge_new");
+          const conflictMode: BackupConflictMode =
+            rawConflict === "overwrite" || rawConflict === "skip" ? rawConflict : "merge_new";
+          const result = await restoreLocalSnapshot(this.store, snapshotId, conflictMode);
+          this.folderWatchers.sync();
+          this.githubWatchers.sync();
+          this.publish(this.snapshot());
+          return result;
+        })();
+      }
+      case "workspace_snapshot_delete": {
+        const snapshotId = validation(args.snapshotId, "快照标识", 120);
+        const deleted = deleteLocalSnapshot(this.store, snapshotId);
+        return { deleted, snapshots: listLocalSnapshots(this.store) };
+      }
+      case "workspace_sync_config_get": {
+        return getBackupSyncConfig(this.store);
+      }
+      case "workspace_sync_config_update": {
+        const patch = (args.config && typeof args.config === "object" && !Array.isArray(args.config)
+          ? args.config
+          : args) as Partial<WorkspaceBackupSyncConfig>;
+        return updateBackupSyncConfig(this.store, patch);
+      }
+      case "workspace_sync_run": {
+        return (async () => {
+          const rawAction = String(args.action ?? "both");
+          const action = rawAction === "push" || rawAction === "pull" ? rawAction : "both";
+          const result = await runWorkspaceByoSync(this.store, action);
+          if (result.pulled) {
+            this.folderWatchers.sync();
+            this.githubWatchers.sync();
+            this.publish(this.snapshot());
+          }
+          return result;
+        })();
+      }
       case "browser_status":
         return this.browser.getStatus();
       case "browser_tab_create": {
@@ -4656,9 +4785,89 @@ export class AgentEngine {
     return task;
   }
 
+  private autoSnapshotInFlight = false;
+  private lastAutoSnapshotCheckAt = 0;
+
+  private backupSecretCallbacks(): BackupSecretVaultCallbacks {
+    return {
+      collectSecrets: async () => {
+        const entries: BackupSecretEntry[] = [];
+        for (const ep of this.store.connectors.listEndpoints()) {
+          try {
+            const res = await this.host("connector.secret_get", { key: ep.credentialKey }) as { value?: string | null } | string | null;
+            const raw = typeof res === "string" ? res : (res?.value ?? null);
+            if (raw && raw.trim()) {
+              entries.push({ kind: "connector", key: ep.credentialKey, value: raw });
+            }
+          } catch { /* ignore unavailable */ }
+        }
+        for (const server of this.store.workspace.listMcpServers(false)) {
+          const mcpKey = `mcp:${server.id}:secrets`;
+          try {
+            const res = await this.host("connector.secret_get", { key: mcpKey }) as { value?: string | null } | string | null;
+            const raw = typeof res === "string" ? res : (res?.value ?? null);
+            if (raw && raw.trim()) {
+              entries.push({ kind: "mcp", key: mcpKey, value: raw });
+            }
+          } catch { /* ignore */ }
+        }
+        for (const tool of this.store.workspace.listTools()) {
+          if (tool.sourceKind === "builtin" || !tool.permissions.includes("secrets")) continue;
+          try {
+            const res = await this.host("tool.secret_keys", { slug: tool.slug }) as { keys?: string[] } | string[] | null;
+            const keys = Array.isArray(res) ? res : (Array.isArray(res?.keys) ? res.keys : []);
+            for (const secretKey of keys) {
+              const valRes = await this.host("tool.secret_get", { slug: tool.slug, key: secretKey }) as { value?: string | null } | string | null;
+              const raw = typeof valRes === "string" ? valRes : (valRes?.value ?? null);
+              if (raw && raw.length > 0) {
+                entries.push({
+                  kind: "tool_secret",
+                  key: `${tool.slug}:${secretKey}`,
+                  toolSlug: tool.slug,
+                  secretKey,
+                  value: raw,
+                });
+              }
+            }
+          } catch { /* ignore */ }
+        }
+        return entries;
+      },
+      restoreSecrets: async (entries) => {
+        let count = 0;
+        for (const entry of entries) {
+          try {
+            if (entry.kind === "connector" || entry.kind === "mcp") {
+              await this.host("connector.secret_set", { key: entry.key, value: entry.value });
+              count += 1;
+            } else if (entry.kind === "tool_secret" && entry.toolSlug && entry.secretKey) {
+              await this.host("tool.secret_set", {
+                slug: entry.toolSlug,
+                ...(entry.projectScope ? { projectScope: entry.projectScope } : {}),
+                key: entry.secretKey,
+                value: entry.value,
+              });
+              count += 1;
+            }
+          } catch { /* best-effort per secret */ }
+        }
+        return count;
+      },
+    };
+  }
+
   private tickBackground(_connection?: Connection) {
     if (this.closed) return { needsConnection: false };
     const now = Date.now();
+    if (!this.autoSnapshotInFlight && now - this.lastAutoSnapshotCheckAt >= 15 * 60 * 1000) {
+      this.lastAutoSnapshotCheckAt = now;
+      this.autoSnapshotInFlight = true;
+      void maybeRunAutoSnapshot(this.store, now)
+        .catch(() => {})
+        .finally(() => {
+          this.autoSnapshotInFlight = false;
+        });
+    }
     const changed = this.store.materializeSchedules(now);
     const woken = this.orchestrator.wakeDueWaitingMatters(now);
     if (changed || woken.length > 0) this.publish(this.snapshot());

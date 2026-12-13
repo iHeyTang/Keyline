@@ -38,19 +38,61 @@ interface UsageAnalyticsSummary {
   byProject: (UsageAnalyticsRow & { projectId: string })[];
 }
 
-interface BackupSummary {
+interface BackupV2Counts {
+  organizations: number;
+  projects: number;
+  agents: number;
+  memories: number;
+  wikiFiles: number;
+  skills: number;
+  mcpServers: number;
+  playbooks: number;
+  schedules: number;
+  watchers: number;
+  githubWatchers: number;
+  connectors: number;
+  microTools: number;
+  microToolDataFiles: number;
+  browserBookmarks: number;
+  encryptedSecrets: number;
+}
+
+interface FullBackupInspection {
   schemaVersion: number;
+  format: "zip_v2" | "json_v1";
   exportedAt: number;
   redactedSecrets: boolean;
-  counts: {
-    organizations: number;
-    projects: number;
-    agents: number;
-    playbooks: number;
-    schedules: number;
-    watchers: number;
-    microTools: number;
-  };
+  hasEncryptedSecrets: boolean;
+  requiresPassphrase: boolean;
+  sourceHomeDir?: string;
+  counts: BackupV2Counts;
+}
+
+interface LocalSnapshotSummary {
+  id: string;
+  filename: string;
+  path: string;
+  createdAt: number;
+  sizeBytes: number;
+  counts?: BackupV2Counts;
+}
+
+interface WorkspaceBackupSyncConfig {
+  autoSnapshotEnabled: boolean;
+  autoSnapshotIntervalHours: number;
+  autoSnapshotKeepCount: number;
+  includeToolData: boolean;
+  syncMode: "none" | "folder" | "git";
+  syncFolderPath?: string;
+  gitRepoDir?: string;
+  gitRemoteUrl?: string;
+  gitBranch: string;
+  conflictMode: "merge_new" | "overwrite" | "skip";
+  lastSnapshotAt?: number;
+  lastSyncAt?: number;
+  lastSyncDirection?: "push" | "pull" | "both";
+  lastSyncStatus?: "ok" | "error" | "skipped";
+  lastSyncMessage?: string;
 }
 
 function formatTokens(n: number): string {
@@ -241,25 +283,118 @@ const DEEPLINK_EXAMPLES = [
   },
 ];
 
+function formatBytesShort(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function summarizeV2Counts(c: BackupV2Counts): string {
+  const parts = [
+    `${c.projects} 项目`,
+    `${c.agents} 伙伴`,
+    `${c.memories} 记忆`,
+    `${c.wikiFiles} Wiki 文档`,
+    `${c.microTools} 微工具`,
+    `${c.skills} 技能`,
+    `${c.mcpServers} MCP`,
+    `${c.playbooks} 流程`,
+    `${c.schedules + c.watchers + c.githubWatchers} 自动化`,
+    `${c.connectors} 连接`,
+  ];
+  if (c.browserBookmarks > 0) parts.push(`${c.browserBookmarks} 书签`);
+  if (c.encryptedSecrets > 0) parts.push(`${c.encryptedSecrets} 加密凭据`);
+  return parts.join(" · ");
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let out = "";
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+const BROWSER_LIBRARY_STORAGE_KEY = "keyline.embeddedBrowser.library.v1";
+
+function readBrowserLibraryForBackup(): Record<string, unknown> | null {
+  try {
+    const raw = window.localStorage.getItem(BROWSER_LIBRARY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function BackupAndDeeplinkPreferences() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [pendingJson, setPendingJson] = useState<string | null>(null);
-  const [pendingSummary, setPendingSummary] = useState<BackupSummary | null>(null);
+  const [includeToolData, setIncludeToolData] = useState(false);
+  const [includeBrowserLibrary, setIncludeBrowserLibrary] = useState(true);
+  const [exportPassphrase, setExportPassphrase] = useState("");
+  const [pendingPayload, setPendingPayload] = useState<{ base64?: string; json?: string } | null>(null);
+  const [pendingSummary, setPendingSummary] = useState<FullBackupInspection | null>(null);
+  const [restoreConflictMode, setRestoreConflictMode] = useState<"merge_new" | "overwrite">("merge_new");
+  const [restorePassphrase, setRestorePassphrase] = useState("");
+
+  const [snapshots, setSnapshots] = useState<LocalSnapshotSummary[]>([]);
+  const [syncConfig, setSyncConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleExport = async () => {
+  const loadSnapshotAndSync = useCallback(async () => {
+    try {
+      const [snapRes, cfg] = await Promise.all([
+        workspaceRpc<{ snapshots: LocalSnapshotSummary[]; config: WorkspaceBackupSyncConfig }>("workspace_snapshots_list"),
+        workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_get"),
+      ]);
+      setSnapshots(snapRes.snapshots ?? []);
+      setSyncConfig(cfg ?? snapRes.config);
+    } catch { /* non-fatal on initial load */ }
+  }, []);
+
+  useEffect(() => {
+    void loadSnapshotAndSync();
+  }, [loadSnapshotAndSync]);
+
+  const handleExportV2 = async () => {
     if (busy) return;
+    if (exportPassphrase.trim() && exportPassphrase.trim().length < 6) {
+      setError("加密口令长度至少需要 6 个字符。");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const res = await workspaceRpc<{ filename: string; json: string; summary: BackupSummary }>(
-        "workspace_backup_export",
-      );
-      const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+      const res = await workspaceRpc<{
+        filename: string;
+        base64: string;
+        sizeBytes: number;
+        manifest: { counts: BackupV2Counts; hasEncryptedSecrets: boolean };
+      }>("workspace_backup_export_v2", {
+        includeToolData,
+        ...(includeBrowserLibrary ? { browserLibrary: readBrowserLibraryForBackup() } : {}),
+        ...(exportPassphrase.trim() ? { passphrase: exportPassphrase.trim() } : {}),
+      });
+      const bytes = base64ToUint8Array(res.base64);
+      const blob = new Blob([bytes as unknown as BlobPart], { type: "application/zip" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -268,12 +403,12 @@ export function BackupAndDeeplinkPreferences() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      const c = res.summary.counts;
+      setExportPassphrase("");
       setNotice(
-        `已导出脱敏备份 ${res.filename}（${c.projects} 个项目、${c.agents} 位伙伴、${c.playbooks} 个常用流程、${c.schedules} 条定时、${c.watchers} 条监听、${c.microTools} 个小工具；已自动剔除密钥与令牌）。`,
+        `已导出完整归档 ${res.filename}（${formatBytesShort(res.sizeBytes)} · ${summarizeV2Counts(res.manifest.counts)}；${res.manifest.hasEncryptedSecrets ? "含 AES-256 加密凭据" : "已脱敏，不含密钥"}）。`,
       );
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "导出备份失败。");
+      setError(typeof failure === "string" ? failure : "导出完整备份失败。");
     } finally {
       setBusy(false);
     }
@@ -283,43 +418,122 @@ export function BackupAndDeeplinkPreferences() {
     if (!file) return;
     setError("");
     setNotice("");
+    setRestorePassphrase("");
     try {
-      const text = await file.text();
-      const summary = await workspaceRpc<BackupSummary>("workspace_backup_inspect", { json: text });
-      setPendingJson(text);
+      const isJson = file.name.toLowerCase().endsWith(".json");
+      const payload = isJson
+        ? { json: await file.text() }
+        : { base64: arrayBufferToBase64(await file.arrayBuffer()) };
+      const summary = await workspaceRpc<FullBackupInspection>("workspace_backup_inspect_v2", payload);
+      setPendingPayload(payload);
       setPendingSummary(summary);
     } catch (failure) {
-      setPendingJson(null);
+      setPendingPayload(null);
       setPendingSummary(null);
       setError(typeof failure === "string" ? failure : "备份文件校验失败。");
     }
   };
 
   const handleConfirmRestore = async () => {
-    if (!pendingJson || busy) return;
+    if (!pendingPayload || busy) return;
     setBusy(true);
     setError("");
     try {
       const res = await workspaceRpc<{
-        restored: {
-          organizations: number;
-          projects: number;
-          agents: number;
-          playbooks: number;
-          schedules: number;
-          watchers: number;
-          microTools: number;
-        };
+        restored: BackupV2Counts;
+        updated: BackupV2Counts;
         skipped: number;
-      }>("workspace_backup_restore", { json: pendingJson });
-      const r = res.restored;
-      setPendingJson(null);
+        warnings: string[];
+        browserLibrary?: Record<string, unknown>;
+      }>("workspace_backup_restore_v2", {
+        ...pendingPayload,
+        conflictMode: restoreConflictMode,
+        ...(restorePassphrase.trim() ? { passphrase: restorePassphrase.trim() } : {}),
+      });
+      if (res.browserLibrary) {
+        try {
+          window.localStorage.setItem(BROWSER_LIBRARY_STORAGE_KEY, JSON.stringify(res.browserLibrary));
+        } catch { /* ignore */ }
+      }
+      setPendingPayload(null);
       setPendingSummary(null);
-      setNotice(
-        `恢复完成：新增 ${r.projects} 个项目、${r.agents} 位伙伴、${r.playbooks} 个流程、${r.schedules} 条定时、${r.watchers} 条监听、${r.microTools} 个小工具（跳过 ${res.skipped} 项已存在配置）。`,
-      );
+      setRestorePassphrase("");
+      const warnText = res.warnings.length ? `（注意：${res.warnings.join("；")}）` : "";
+      setNotice(`恢复完成：新增 ${summarizeV2Counts(res.restored)}；跳过 ${res.skipped} 项。${warnText}`);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "恢复备份失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateSnapshot = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ snapshot: LocalSnapshotSummary; snapshots: LocalSnapshotSummary[] }>(
+        "workspace_snapshot_create",
+        { reason: "manual", includeToolData },
+      );
+      setSnapshots(res.snapshots);
+      setNotice(`已创建本地快照 ${res.snapshot.filename}（${formatBytesShort(res.snapshot.sizeBytes)}）。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "创建本地快照失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreSnapshot = async (snapshotId: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ restored: BackupV2Counts; skipped: number }>(
+        "workspace_snapshot_restore",
+        { snapshotId, conflictMode: restoreConflictMode },
+      );
+      setNotice(`快照恢复完成：新增 ${summarizeV2Counts(res.restored)}（跳过 ${res.skipped} 项）。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "恢复快照失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSnapshot = async (snapshotId: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await workspaceRpc<{ snapshots: LocalSnapshotSummary[] }>("workspace_snapshot_delete", { snapshotId });
+      setSnapshots(res.snapshots);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const patchSyncConfig = async (patch: Partial<WorkspaceBackupSyncConfig>) => {
+    try {
+      const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", { config: patch });
+      setSyncConfig(next);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "保存同步配置失败。");
+    }
+  };
+
+  const handleRunSync = async (action: "push" | "pull" | "both") => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action });
+      await loadSnapshotAndSync();
+      if (res.ok) setNotice(res.message);
+      else setError(res.message);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "执行跨机同步失败。");
     } finally {
       setBusy(false);
     }
@@ -335,23 +549,43 @@ export function BackupAndDeeplinkPreferences() {
   return (
     <section className="settings-page">
       <SettingsGroup>
-        <SettingsHeading title="一键脱敏备份与跨机迁移" />
+        <SettingsHeading title="完整归档备份与跨机迁移（v2）" />
         <SettingsRow
-          label="导出当前工作区配置"
-          description="打包组织、项目、伙伴、常用流程、定时/监听规则与自建 0-Token 小工具；自动剔除所有 API Key、Token 与登录凭证。"
+          label="导出完整工作区归档 (.keyline-backup)"
+          description="打包项目、伙伴完整策略、长期记忆、项目 Wiki、多文件微工具、技能、外部 MCP、自动化、连接器与书签；默认脱敏，跨机自动归一化 ~/ 路径。"
         >
-          <Button variant="filled" size="small" disabled={busy} onClick={() => void handleExport()}>
-            {busy ? "导出中…" : "导出备份 (.json)"}
+          <Button variant="filled" size="small" disabled={busy} onClick={() => void handleExportV2()}>
+            {busy ? "导出中…" : "导出完整归档"}
           </Button>
         </SettingsRow>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, padding: "8px 14px", fontSize: 12, opacity: 0.85, borderTop: "1px solid var(--border-subtle, rgba(128,128,128,0.12))" }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input type="checkbox" checked={includeToolData} onChange={(e) => setIncludeToolData(e.target.checked)} />
+            包含微工具本地数据（≤10 MB）
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input type="checkbox" checked={includeBrowserLibrary} onChange={(e) => setIncludeBrowserLibrary(e.target.checked)} />
+            包含内置浏览器书签
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span>可选主密码（加密打包钥匙串凭据）：</span>
+            <input
+              type="password"
+              value={exportPassphrase}
+              onChange={(e) => setExportPassphrase(e.target.value)}
+              placeholder="留空则完全脱敏"
+              style={{ width: 150, padding: "2px 6px", fontSize: 12 }}
+            />
+          </label>
+        </div>
         <SettingsRow
-          label="从备份文件合并恢复"
-          description="安全增量导入：仅补充当前不存在的项目、伙伴、流程与小工具，不会覆盖或删除已有数据。"
+          label="从归档或旧版 JSON 恢复"
+          description="支持 .keyline-backup（v2 全量归档）与 .json（v1 备份），自动校验 SHA-256 完整性。"
         >
           <input
             ref={fileInputRef}
             type="file"
-            accept=".json,application/json"
+            accept=".keyline-backup,.zip,.json,application/zip,application/json"
             style={{ display: "none" }}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -371,21 +605,44 @@ export function BackupAndDeeplinkPreferences() {
         {pendingSummary && (
           <div style={{ padding: "10px 14px", borderTop: "1px solid var(--border-subtle, rgba(128,128,128,0.16))" }}>
             <div style={{ fontSize: 13, marginBottom: 8 }}>
-              已解析备份（导出于 {new Date(pendingSummary.exportedAt).toLocaleString()}）：
-              {pendingSummary.counts.projects} 项目 · {pendingSummary.counts.agents} 伙伴 ·{" "}
-              {pendingSummary.counts.playbooks} 流程 · {pendingSummary.counts.schedules} 定时 ·{" "}
-              {pendingSummary.counts.watchers} 监听 · {pendingSummary.counts.microTools} 小工具
+              已校验 {pendingSummary.format === "zip_v2" ? "v2 完整归档" : "v1 JSON"}（导出于 {new Date(pendingSummary.exportedAt).toLocaleString()}）：
+              {summarizeV2Counts(pendingSummary.counts)}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginBottom: 8, fontSize: 12 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                冲突策略：
+                <select
+                  value={restoreConflictMode}
+                  onChange={(e) => setRestoreConflictMode(e.target.value === "overwrite" ? "overwrite" : "merge_new")}
+                  style={{ fontSize: 12, padding: "2px 6px" }}
+                >
+                  <option value="merge_new">仅补充新增（保留本机已有）</option>
+                  <option value="overwrite">覆盖更新同名配置与文档</option>
+                </select>
+              </label>
+              {pendingSummary.requiresPassphrase && (
+                <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  解密口令：
+                  <input
+                    type="password"
+                    value={restorePassphrase}
+                    onChange={(e) => setRestorePassphrase(e.target.value)}
+                    placeholder="留空则跳过凭据"
+                    style={{ width: 150, padding: "2px 6px", fontSize: 12 }}
+                  />
+                </label>
+              )}
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <Button variant="filled" size="small" disabled={busy} onClick={() => void handleConfirmRestore()}>
-                {busy ? "恢复中…" : "确认合并恢复"}
+                {busy ? "恢复中…" : "确认恢复"}
               </Button>
               <Button
                 variant="text"
                 size="small"
                 disabled={busy}
                 onClick={() => {
-                  setPendingJson(null);
+                  setPendingPayload(null);
                   setPendingSummary(null);
                 }}
               >
@@ -395,6 +652,122 @@ export function BackupAndDeeplinkPreferences() {
           </div>
         )}
       </SettingsGroup>
+
+      <SettingsGroup>
+        <SettingsHeading title="定时本地滚动快照" />
+        <SettingsRow
+          label="自动本地快照"
+          description={syncConfig?.lastSnapshotAt
+            ? `每 ${syncConfig.autoSnapshotIntervalHours} 小时自动留存最近 ${syncConfig.autoSnapshotKeepCount} 份快照 · 上次：${new Date(syncConfig.lastSnapshotAt).toLocaleString()}`
+            : "定期自动保留本机完整快照，防误操作或数据库异常。"}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={syncConfig?.autoSnapshotEnabled ?? true}
+                onChange={(e) => void patchSyncConfig({ autoSnapshotEnabled: e.target.checked })}
+              />
+              启用
+            </label>
+            <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleCreateSnapshot()}>
+              立即快照
+            </Button>
+          </div>
+        </SettingsRow>
+        {snapshots.slice(0, 5).map((snap) => (
+          <SettingsRow
+            key={snap.id}
+            label={new Date(snap.createdAt).toLocaleString()}
+            description={`${formatBytesShort(snap.sizeBytes)}${snap.counts ? ` · ${summarizeV2Counts(snap.counts)}` : ""}`}
+          >
+            <div style={{ display: "flex", gap: 6 }}>
+              <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRestoreSnapshot(snap.id)}>
+                恢复
+              </Button>
+              <Button variant="text" size="small" disabled={busy} onClick={() => void handleDeleteSnapshot(snap.id)}>
+                删除
+              </Button>
+            </div>
+          </SettingsRow>
+        ))}
+      </SettingsGroup>
+
+      {syncConfig && (
+        <SettingsGroup>
+          <SettingsHeading title="无服务器跨机同步（BYO-Storage）" />
+          <SettingsRow
+            label="同步方式"
+            description="使用你自己的同步目录（iCloud Drive / 网盘 / NAS）或私有 Git 仓库同步脱敏快照，绝不把 SQLite 放进云盘锁库。"
+          >
+            <select
+              value={syncConfig.syncMode}
+              onChange={(e) => void patchSyncConfig({ syncMode: e.target.value as WorkspaceBackupSyncConfig["syncMode"] })}
+              style={{ fontSize: 12, padding: "4px 8px" }}
+            >
+              <option value="none">未开启</option>
+              <option value="folder">指定同步目录（iCloud / 网盘）</option>
+              <option value="git">私有 Git 仓库（含可读 Diff 历史）</option>
+            </select>
+          </SettingsRow>
+          {syncConfig.syncMode === "folder" && (
+            <SettingsRow label="同步目录路径" description="例如 ~/Library/Mobile Documents/com~apple~CloudDocs/KeylineSync">
+              <input
+                type="text"
+                value={syncConfig.syncFolderPath ?? ""}
+                onChange={(e) => setSyncConfig({ ...syncConfig, syncFolderPath: e.target.value })}
+                onBlur={(e) => void patchSyncConfig({ syncFolderPath: e.target.value })}
+                placeholder="~/iCloud/KeylineSync"
+                style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
+              />
+            </SettingsRow>
+          )}
+          {syncConfig.syncMode === "git" && (
+            <>
+              <SettingsRow label="本地 Git 仓库目录" description="Keyline 将在此维护可读的 snapshot/ 文件树与提交历史">
+                <input
+                  type="text"
+                  value={syncConfig.gitRepoDir ?? ""}
+                  onChange={(e) => setSyncConfig({ ...syncConfig, gitRepoDir: e.target.value })}
+                  onBlur={(e) => void patchSyncConfig({ gitRepoDir: e.target.value })}
+                  placeholder="~/.keyline-sync-repo"
+                  style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
+                />
+              </SettingsRow>
+              <SettingsRow label="远端仓库地址（可选）" description="私有 GitHub / Gitee / GitLab SSH 或 HTTPS 地址">
+                <input
+                  type="text"
+                  value={syncConfig.gitRemoteUrl ?? ""}
+                  onChange={(e) => setSyncConfig({ ...syncConfig, gitRemoteUrl: e.target.value })}
+                  onBlur={(e) => void patchSyncConfig({ gitRemoteUrl: e.target.value })}
+                  placeholder="git@github.com:you/keyline-sync.git"
+                  style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
+                />
+              </SettingsRow>
+            </>
+          )}
+          {syncConfig.syncMode !== "none" && (
+            <SettingsRow
+              label="手动同步"
+              description={syncConfig.lastSyncAt
+                ? `上次同步：${new Date(syncConfig.lastSyncAt).toLocaleString()} · ${syncConfig.lastSyncMessage ?? ""}`
+                : "首次同步建议先推送主设备，再在副设备拉取合并。"}
+            >
+              <div style={{ display: "flex", gap: 6 }}>
+                <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRunSync("pull")}>
+                  拉取合并
+                </Button>
+                <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRunSync("push")}>
+                  推送快照
+                </Button>
+                <Button variant="filled" size="small" disabled={busy} onClick={() => void handleRunSync("both")}>
+                  双向同步
+                </Button>
+              </div>
+            </SettingsRow>
+          )}
+        </SettingsGroup>
+      )}
 
       {notice && <p className="settings-note" role="status">{notice}</p>}
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
