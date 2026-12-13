@@ -1,3 +1,7 @@
+pub(crate) mod notifications;
+pub(crate) mod screenshot;
+pub(crate) mod webview_browser;
+
 use std::{
     collections::HashSet,
     os::windows::{ffi::OsStrExt, process::CommandExt},
@@ -9,7 +13,10 @@ use serde::Deserialize;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
-        Input::KeyboardAndMouse::IsWindowEnabled,
+        Input::KeyboardAndMouse::{
+            IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
+        },
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos,
@@ -17,6 +24,15 @@ use windows_sys::Win32::{
             SWP_NOZORDER, SW_SHOWNORMAL,
         },
     },
+};
+
+pub(crate) use notifications::{
+    deliver_native_notification, deliver_native_notification_verified,
+    request_notification_permission, setup_notifications,
+};
+pub use screenshot::{
+    capture_screenshot_display, crop_screenshot_png, cursor_screen_rect,
+    dismiss_screenshot_overlay, present_screenshot_overlay, screenshot_backdrop_base64,
 };
 
 #[derive(Clone, Copy)]
@@ -266,35 +282,10 @@ pub fn run_system_action(action_id: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn setup_notifications(_app: &tauri::AppHandle) {}
-
-pub(crate) fn request_notification_permission() {}
-
-pub(crate) fn deliver_native_notification(
-    _id: &str,
-    _title: &str,
-    _subtitle: Option<&str>,
-    _body: &str,
-    _target_json: Option<&str>,
-) {
-}
-
-pub(crate) fn deliver_native_notification_verified(
-    _id: &str,
-    _title: &str,
-    _subtitle: Option<&str>,
-    _body: &str,
-    _target_json: Option<&str>,
-) -> super::NativeNotificationDeliveryReport {
-    super::NativeNotificationDeliveryReport {
-        status: super::NativeNotificationDeliveryStatus::Unsupported,
-        alert_style: "unknown",
-        display_mirrored: false,
-        detail: Some("当前平台暂不支持原生系统横幅通知。".into()),
-    }
-}
-
-pub fn configure_screenshot_overlay(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub fn configure_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _ = window.set_decorations(false);
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_skip_taskbar(true);
     Ok(())
 }
 
@@ -316,39 +307,37 @@ pub fn set_desktop_pet_frame_atomic(
     Ok(())
 }
 
-pub fn cursor_screen_rect() -> Option<super::ScreenRect> {
-    None
-}
-
-pub fn capture_screenshot_display(_rect: super::ScreenRect) -> bool {
-    false
-}
-
-pub fn present_screenshot_overlay(
-    _window: &tauri::WebviewWindow,
-    _rect: super::ScreenRect,
-) -> tauri::Result<bool> {
-    Ok(false)
-}
-
-pub fn dismiss_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let _ = window.hide();
-    Ok(())
-}
-
-pub fn crop_screenshot_png(
-    _x: f64,
-    _y: f64,
-    _w: f64,
-    _h: f64,
-    _copy_to_clipboard: bool,
-    _need_bytes: bool,
-) -> Result<Vec<u8>, String> {
-    Err("当前系统暂不支持原位截屏裁切。".into())
+pub fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + 'static) {
+    done(screenshot::sample_cursor_color_hex());
 }
 
 pub(crate) fn synthesize_paste() -> bool {
-    false
+    let make_key = |vk: u16, flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [
+        make_key(VK_CONTROL, 0),
+        make_key(VK_V, 0),
+        make_key(VK_V, KEYEVENTF_KEYUP),
+        make_key(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent == inputs.len() as u32
 }
 
 pub(crate) fn start_voice_dictation(_app: &tauri::AppHandle, _locale: Option<&str>) -> Result<(), String> {

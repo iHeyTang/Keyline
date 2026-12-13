@@ -57,6 +57,8 @@ struct ScreenshotOverlayMeta {
     width: f64,
     height: f64,
     scale: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backdrop_base64: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -372,6 +374,7 @@ fn desktop_notification_set_enabled(
 #[serde(rename_all = "camelCase")]
 struct PlatformCapabilities {
     platform: &'static str,
+    embedded_browser: bool,
     screenshot_overlay: bool,
     voice_dictation: bool,
     replace_selection: bool,
@@ -380,34 +383,50 @@ struct PlatformCapabilities {
     yielding_to_release: bool,
 }
 
-#[tauri::command]
-fn platform_capabilities(app: AppHandle) -> PlatformCapabilities {
-    let is_dev = crate::coexistence::is_dev_app(&app);
-    let yielding_to_release = is_dev && crate::coexistence::is_yielding();
-    #[cfg(target_os = "macos")]
-    {
-        PlatformCapabilities {
+fn platform_capabilities_for_os(
+    os: &'static str,
+    is_dev: bool,
+    yielding_to_release: bool,
+) -> PlatformCapabilities {
+    match os {
+        "macos" => PlatformCapabilities {
             platform: "macos",
+            embedded_browser: true,
             screenshot_overlay: true,
             voice_dictation: true,
             replace_selection: true,
             native_notifications: true,
             is_dev,
             yielding_to_release,
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        PlatformCapabilities {
-            platform: std::env::consts::OS,
+        },
+        "windows" => PlatformCapabilities {
+            platform: "windows",
+            embedded_browser: true,
+            screenshot_overlay: true,
+            voice_dictation: false,
+            replace_selection: true,
+            native_notifications: true,
+            is_dev,
+            yielding_to_release,
+        },
+        other => PlatformCapabilities {
+            platform: other,
+            embedded_browser: false,
             screenshot_overlay: false,
             voice_dictation: false,
             replace_selection: false,
             native_notifications: false,
             is_dev,
             yielding_to_release,
-        }
+        },
     }
+}
+
+#[tauri::command]
+fn platform_capabilities(app: AppHandle) -> PlatformCapabilities {
+    let is_dev = crate::coexistence::is_dev_app(&app);
+    let yielding_to_release = is_dev && crate::coexistence::is_yielding();
+    platform_capabilities_for_os(std::env::consts::OS, is_dev, yielding_to_release)
 }
 
 #[tauri::command]
@@ -1123,7 +1142,7 @@ fn context_replace_selection(
         .write_text(text)
         .map_err(|_| "无法写入剪贴板。".to_owned())?;
     close_panel(&window, true).map_err(|error| error.to_string())?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1133,7 +1152,7 @@ fn context_replace_selection(
         });
         return Ok(rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Ok(false)
     }
@@ -1272,9 +1291,14 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
             .await;
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            if crate::permissions::has_screen_recording_permission() {
+            #[cfg(target_os = "macos")]
+            let has_permission = crate::permissions::has_screen_recording_permission();
+            #[cfg(target_os = "windows")]
+            let has_permission = true;
+
+            if has_permission {
                 let (tx, mut rx) = tauri::async_runtime::channel(1);
                 let _ = handle.run_on_main_thread(move || {
                     let _ = tx.try_send((platform::cursor_screen_rect(), platform::capture_focus()));
@@ -1292,6 +1316,7 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
                             width: rect.width,
                             height: rect.height,
                             scale: rect.scale,
+                            backdrop_base64: platform::screenshot_backdrop_base64(),
                         };
                         let (present_tx, mut present_rx) = tauri::async_runtime::channel(1);
                         let show_handle = handle.clone();
@@ -1351,6 +1376,7 @@ pub(crate) fn request_global_screenshot(app: &AppHandle) {
                     }
                 }
             } else {
+                #[cfg(target_os = "macos")]
                 let _ = handle.run_on_main_thread(|| {
                     crate::permissions::request_screen_recording_prompt_once();
                 });
@@ -1392,6 +1418,7 @@ fn screenshot_overlay_session(window: WebviewWindow) -> Option<ScreenshotOverlay
         width: session.width,
         height: session.height,
         scale: session.scale,
+        backdrop_base64: platform::screenshot_backdrop_base64(),
     })
 }
 
@@ -2771,7 +2798,7 @@ async fn quick_open_local_path(
 
 #[tauri::command]
 async fn sample_screen_color(app: AppHandle) -> Result<Option<String>, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Option<String>, String>>(1);
         app.run_on_main_thread(move || {
@@ -2787,7 +2814,7 @@ async fn sample_screen_color(app: AppHandle) -> Result<Option<String>, String> {
         .await
         .map_err(|_| "屏幕取色任务中断。".to_owned())?
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
         Err("当前系统暂不支持原生屏幕取色器，请直接输入 HEX 或 RGB 色值。".into())
@@ -3844,5 +3871,29 @@ mod tests {
         assert_eq!(idle_geo.win_x, right_pet_x);
         assert_eq!(idle_geo.win_y, right_pet_y);
         assert_eq!(idle_geo.pet_offset_x, 0.0);
+    }
+
+    #[test]
+    fn platform_capabilities_reports_windows_and_macos_native_parity() {
+        let mac = super::platform_capabilities_for_os("macos", false, false);
+        assert_eq!(mac.platform, "macos");
+        assert!(mac.embedded_browser);
+        assert!(mac.screenshot_overlay);
+        assert!(mac.replace_selection);
+        assert!(mac.native_notifications);
+        assert!(mac.voice_dictation);
+
+        let win = super::platform_capabilities_for_os("windows", true, false);
+        assert_eq!(win.platform, "windows");
+        assert!(win.embedded_browser);
+        assert!(win.screenshot_overlay);
+        assert!(win.replace_selection);
+        assert!(win.native_notifications);
+        assert!(!win.voice_dictation);
+        assert!(win.is_dev);
+
+        let linux = super::platform_capabilities_for_os("linux", false, false);
+        assert_eq!(linux.platform, "linux");
+        assert!(!linux.embedded_browser);
     }
 }

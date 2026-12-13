@@ -41,6 +41,7 @@ interface ScreenshotSessionMeta {
   width: number;
   height: number;
   scale: number;
+  backdropBase64?: string;
 }
 
 interface SelectionRect {
@@ -1151,6 +1152,24 @@ export function ScreenshotOverlay() {
         dismissOverlay(true);
       }}
     >
+      {session.backdropBase64 && (
+        <img
+          src={`data:image/png;base64,${session.backdropBase64}`}
+          alt=""
+          draggable={false}
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "fill",
+            pointerEvents: "none",
+            userSelect: "none",
+            zIndex: 0,
+          }}
+        />
+      )}
       {!selection && (
         <>
           <div className="shot-initial-mask" aria-hidden="true" />
