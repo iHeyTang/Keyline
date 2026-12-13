@@ -133,6 +133,8 @@ import {
 } from "./ConversationSidebar";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import { useConversationToolsExtension } from "./ConversationToolsExtension";
+import { resolveToolInternalLinkDestination } from "./conversation-tool-routing";
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
 import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
@@ -483,11 +485,14 @@ export function AgentWorkspaceWindow({
   const [projectToolsLaunchRequest, setProjectToolsLaunchRequest] = useState<ProjectToolsLaunchRequest | null>(null);
   const [companionToolRequest, setCompanionToolRequest] = useState<{
     toolId: string;
-    projectId: string;
+    projectId?: string;
     toggle?: boolean;
     nonce: number;
   } | null>(null);
   const [activeCompanionToolId, setActiveCompanionToolId] = useState<string | null>(null);
+  const mountedMatterIdRef = useRef<string | null>(null);
+  const sectionRef = useRef<DeskSection>(section);
+  sectionRef.current = section;
   const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
@@ -667,6 +672,8 @@ export function AgentWorkspaceWindow({
     | { mode: "edit"; agentId: string }
     | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string }
   >(null);
+  const partnerConfigOpenRef = useRef(false);
+  partnerConfigOpenRef.current = Boolean(partnerConfigMode);
 
   const snapshotRuns = bundle?.snapshot.runs;
   const snapshotMessages = bundle?.snapshot.messages;
@@ -752,6 +759,8 @@ export function AgentWorkspaceWindow({
   const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<string>("files");
   const [sidebarTaskId, setSidebarTaskId] = useState<string | null>(null);
   const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
+  const [partnerSidebarToolId, setPartnerSidebarToolId] = useState<string | null>(null);
+  const [partnerSidebarToolReloadSeq, setPartnerSidebarToolReloadSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -2185,6 +2194,13 @@ export function AgentWorkspaceWindow({
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
 
+  const openToolInPartnerSidebar = useCallback((toolId: string) => {
+    setPartnerSidebarToolId(toolId);
+    setPartnerSidebarToolReloadSeq((n) => n + 1);
+    setWorkspaceSidebarTab("tools");
+    setDocSidebarVisible(true);
+  }, [setDocSidebarVisible]);
+
   const openEmbeddedBrowser = useCallback((opts?: {
     tabId?: string;
     taskId?: string;
@@ -2255,6 +2271,7 @@ export function AgentWorkspaceWindow({
     if (prevSidebarAgentIdRef.current !== primaryAgent?.id) {
       if (prevSidebarAgentIdRef.current !== undefined) {
         setSidebarTaskId(null);
+        setPartnerSidebarToolId(null);
       }
       prevSidebarAgentIdRef.current = primaryAgent?.id;
     }
@@ -2310,24 +2327,78 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "tool") {
-        const matchedTool = internal.id
-          ? (bundle?.tools ?? []).find((t) => t.id === internal.id || t.slug === internal.id)
-          : undefined;
-        if (matchedTool?.projectId && projects.some((p) => p.id === matchedTool.projectId)) {
-          setPartnerConfigMode(null);
-          setTaskProjectFilter(matchedTool.projectId);
-          setTaskWorkbenchView("my_turn");
-          setProjectWikiActive(false);
-          setProjectToolsActive(true);
-          setProjectToolsLaunchRequest({ toolId: matchedTool.id, nonce: Date.now() });
-          setTasksRailRevealSeq((n) => n + 1);
-          setSection("tasks");
+        const dispatchToolDestination = (
+          destination: ReturnType<typeof resolveToolInternalLinkDestination>,
+        ) => {
+          if (destination.kind === "partner_sidebar") {
+            openToolInPartnerSidebar(destination.toolId);
+            return;
+          }
+          if (destination.kind === "matter_sidebar") {
+            setCompanionToolRequest({
+              toolId: destination.toolId,
+              ...(destination.projectId ? { projectId: destination.projectId } : {}),
+              toggle: false,
+              nonce: Date.now(),
+            });
+            return;
+          }
+          if (destination.kind === "project_tools") {
+            setPartnerConfigMode(null);
+            setTaskProjectFilter(destination.projectId);
+            setTaskWorkbenchView("my_turn");
+            setProjectWikiActive(false);
+            setProjectToolsActive(true);
+            setProjectToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
+            setTasksRailRevealSeq((n) => n + 1);
+            setSection("tasks");
+            return;
+          }
+          setSection("tools");
+          if (destination.toolId) {
+            setToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
+          }
+        };
+
+        const targetId = internal.id;
+        if (!targetId) {
+          dispatchToolDestination(resolveToolInternalLinkDestination({
+            section,
+            partnerConfigOpen: Boolean(partnerConfigMode),
+            mountedMatterId: mountedMatterIdRef.current,
+            projects,
+          }));
           return;
         }
-        setSection("tools");
-        if (internal.id) {
-          setToolsLaunchRequest({ toolId: internal.id, nonce: Date.now() });
+        const matchedTool = (bundle?.tools ?? []).find(
+          (t) => t.id === targetId || t.slug === targetId,
+        );
+        if (matchedTool) {
+          dispatchToolDestination(resolveToolInternalLinkDestination({
+            toolId: targetId,
+            matchedTool,
+            section,
+            partnerConfigOpen: Boolean(partnerConfigMode),
+            mountedMatterId: mountedMatterIdRef.current,
+            projects,
+          }));
+          return;
         }
+        void loadBundle().then((fresh) => {
+          const freshTools = fresh?.tools ?? [];
+          const freshProjects = fresh?.projects ?? projects;
+          const refreshedTool = freshTools.find(
+            (t) => t.id === targetId || t.slug === targetId,
+          );
+          dispatchToolDestination(resolveToolInternalLinkDestination({
+            toolId: targetId,
+            matchedTool: refreshedTool,
+            section: sectionRef.current,
+            partnerConfigOpen: partnerConfigOpenRef.current,
+            mountedMatterId: mountedMatterIdRef.current,
+            projects: freshProjects,
+          }));
+        });
         return;
       }
       if (internal.kind === "tool_new") {
@@ -4082,16 +4153,79 @@ export function AgentWorkspaceWindow({
     onOpenSettings: openBrowserSettings,
   });
 
+  const openProjectNav = useCallback((
+    projectId: string,
+    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; openMoveModal?: boolean; wikiPath?: string; wikiRootKey?: string },
+  ) => {
+    setPartnerConfigMode(null);
+    setTaskProjectFilter(projectId);
+    setTaskWorkbenchView("my_turn");
+    setProjectWikiActive(Boolean(opts?.openWiki));
+    setProjectToolsActive(Boolean(opts?.openTools));
+    if (opts?.openTools && (opts?.toolsTab === "shortcuts" || opts?.toolId || opts?.openMoveModal)) {
+      setProjectToolsLaunchRequest({
+        ...(opts.toolsTab === "shortcuts" ? { tab: "shortcuts" } : {}),
+        ...(opts.toolId ? { toolId: opts.toolId } : {}),
+        ...(opts.openMoveModal ? { openMoveModal: true } : {}),
+        nonce: Date.now(),
+      });
+    }
+    if (opts?.wikiPath) {
+      setWikiRevealRequest({
+        projectId,
+        rootKey: opts.wikiRootKey ?? "wiki",
+        relativePath: opts.wikiPath,
+        nonce: Date.now(),
+      });
+    }
+    const currentMatter = (xrayMatterId ?? selectedTaskId)
+      ? matters.find((m) => m.task.id === (xrayMatterId ?? selectedTaskId))
+      : undefined;
+    if (currentMatter && currentMatter.task.projectId !== projectId) {
+      setXrayMatterId(null);
+      setSelectedTaskId(null);
+    }
+    setTasksRailRevealSeq((n) => n + 1);
+    setSection("tasks");
+  }, [matters, selectedTaskId, setSection, xrayMatterId]);
+
+  const openGlobalToolsPage = useCallback((toolId: string) => {
+    setPartnerConfigMode(null);
+    setSection("tools");
+    setToolsLaunchRequest({ toolId, nonce: Date.now() });
+  }, [setSection]);
+
+  const partnerToolsExt = useConversationToolsExtension({
+    project: null,
+    projects,
+    tools: bundle?.tools ?? [],
+    selectedToolId: partnerSidebarToolId,
+    reloadNonce: partnerSidebarToolReloadSeq,
+    onSelectToolId: setPartnerSidebarToolId,
+    onOpenProjectTools: (projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId }),
+    onOpenGlobalTools: openGlobalToolsPage,
+    onToolsChanged: () => { void loadBundle(); },
+    onOpenLink: openExternalLink,
+  });
+
+  useEffect(() => {
+    if (!partnerToolsExt.extension && workspaceSidebarTab === "tools") {
+      setWorkspaceSidebarTab("files");
+    }
+  }, [partnerToolsExt.extension, workspaceSidebarTab]);
+
   const partnerSidebarExtensions = useMemo<ConversationSidebarExtension[]>(() => [
     partnerFilesExtension,
     partnerTasksExtension,
     ...(partnerMemoryExtension ? [partnerMemoryExtension] : []),
     partnerBrowserExt.extension,
+    ...(partnerToolsExt.extension ? [partnerToolsExt.extension] : []),
   ], [
     partnerFilesExtension,
     partnerTasksExtension,
     partnerMemoryExtension,
     partnerBrowserExt.extension,
+    partnerToolsExt.extension,
   ]);
 
   const docsBySourceRun = useMemo(() => {
@@ -4224,42 +4358,6 @@ export function AgentWorkspaceWindow({
     () => computeProjectNavActivityMap(matters),
     [matters],
   );
-
-  const openProjectNav = useCallback((
-    projectId: string,
-    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; openMoveModal?: boolean; wikiPath?: string; wikiRootKey?: string },
-  ) => {
-    setPartnerConfigMode(null);
-    setTaskProjectFilter(projectId);
-    setTaskWorkbenchView("my_turn");
-    setProjectWikiActive(Boolean(opts?.openWiki));
-    setProjectToolsActive(Boolean(opts?.openTools));
-    if (opts?.openTools && (opts?.toolsTab === "shortcuts" || opts?.toolId || opts?.openMoveModal)) {
-      setProjectToolsLaunchRequest({
-        ...(opts.toolsTab === "shortcuts" ? { tab: "shortcuts" } : {}),
-        ...(opts.toolId ? { toolId: opts.toolId } : {}),
-        ...(opts.openMoveModal ? { openMoveModal: true } : {}),
-        nonce: Date.now(),
-      });
-    }
-    if (opts?.wikiPath) {
-      setWikiRevealRequest({
-        projectId,
-        rootKey: opts.wikiRootKey ?? "wiki",
-        relativePath: opts.wikiPath,
-        nonce: Date.now(),
-      });
-    }
-    const currentMatter = (xrayMatterId ?? selectedTaskId)
-      ? matters.find((m) => m.task.id === (xrayMatterId ?? selectedTaskId))
-      : undefined;
-    if (currentMatter && currentMatter.task.projectId !== projectId) {
-      setXrayMatterId(null);
-      setSelectedTaskId(null);
-    }
-    setTasksRailRevealSeq((n) => n + 1);
-    setSection("tasks");
-  }, [matters, selectedTaskId, setSection, xrayMatterId]);
 
   const openTasksNav = useCallback(() => {
     setTasksRailRevealSeq((n) => n + 1);
@@ -4949,7 +5047,9 @@ export function AgentWorkspaceWindow({
                   companionToolRequest={companionToolRequest}
                   onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
                   onCompanionToolStateChange={({ toolId }) => setActiveCompanionToolId(toolId)}
+                  onMountedMatterChange={(mountedId) => { mountedMatterIdRef.current = mountedId; }}
                   onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
+                  onOpenGlobalTools={openGlobalToolsPage}
                   onToolsChanged={() => { void loadBundle(); }}
                 />
               );
