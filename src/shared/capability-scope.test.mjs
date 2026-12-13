@@ -4,12 +4,15 @@ import {
   countProjectToolboxItems,
   filterPlaybooksForProject,
   filterToolsForProject,
+  matchesAppAndUrlRules,
+  matchProjectFromDesktopContext,
   partitionPlaybooksByScope,
   partitionToolsByScope,
   selectPlaybooksForComposer,
   selectPlaybooksForFlash,
   selectToolsForContextPanel,
   selectToolsForLauncher,
+  selectToolsForProjectToolbox,
 } from "./capability-scope.ts";
 
 const PROJECT_SUPERUN = {
@@ -141,7 +144,14 @@ test("partitionPlaybooksByScope and countProjectToolboxItems accurately track gl
   assert.deepEqual(filterPlaybooksForProject(playbooks, "proj:superun").map((p) => p.id), ["qa:superun-pr"]);
 
   const counts = countProjectToolboxItems(tools, playbooks, "proj:superun");
-  assert.deepEqual(counts, { enabledTools: 1, totalTools: 2, playbooks: 1, total: 2 });
+  assert.deepEqual(counts, {
+    enabledTools: 1,
+    totalTools: 2,
+    dedicatedTools: 2,
+    sharedProjectTools: 0,
+    playbooks: 1,
+    total: 2,
+  });
 });
 
 test("selectPlaybooksForComposer prioritizes current project playbooks and hides other projects unless searching", () => {
@@ -221,5 +231,165 @@ test("Launcher and ContextPanel keep everyday surfaces clean while allowing sear
   assert.deepEqual(
     selectToolsForContextPanel(tools, PROJECTS, { activeProjectId: "proj:superun" }).map((t) => t.id),
     ["tool:superun-branches", "tool:superun-hidden", "keyline.qr-code", "tool:global-csv"],
+  );
+});
+
+test("project_bound tools appear in every project toolbox and surface when a project is matched", () => {
+  const tools = [
+    makeTool("tool:global-csv"),
+    makeTool("tool:git-board", { scopeMode: "project_bound" }),
+    makeTool("tool:superun-only", { scopeMode: "project", projectId: "proj:superun" }),
+  ];
+
+  const parted = partitionToolsByScope(tools, PROJECTS);
+  assert.deepEqual(parted.globalTools.map((t) => t.id), ["tool:global-csv"]);
+  assert.deepEqual(parted.sharedProjectTools.map((t) => t.id), ["tool:git-board"]);
+  assert.deepEqual(parted.activeProjectTools.map((t) => t.id), ["tool:superun-only"]);
+
+  const superunBox = selectToolsForProjectToolbox(tools, "proj:superun");
+  assert.deepEqual(superunBox.dedicatedTools.map((t) => t.id), ["tool:superun-only"]);
+  assert.deepEqual(superunBox.sharedProjectTools.map((t) => t.id), ["tool:git-board"]);
+
+  const keylineBox = selectToolsForProjectToolbox(tools, "proj:keyline");
+  assert.deepEqual(keylineBox.dedicatedTools.map((t) => t.id), []);
+  assert.deepEqual(keylineBox.sharedProjectTools.map((t) => t.id), ["tool:git-board"]);
+
+  // Launcher without active project or query keeps project_bound hidden
+  assert.deepEqual(
+    selectToolsForLauncher(tools, PROJECTS, { query: "" }).map((t) => t.id),
+    ["tool:global-csv"],
+  );
+  // Launcher with active project surfaces project_bound ahead of global
+  assert.deepEqual(
+    selectToolsForLauncher(tools, PROJECTS, { query: "", activeProjectId: "proj:keyline" }).map((t) => t.id),
+    ["tool:git-board", "tool:global-csv"],
+  );
+  // ContextPanel with matched project surfaces dedicated + project_bound ahead of global
+  assert.deepEqual(
+    selectToolsForContextPanel(tools, PROJECTS, { activeProjectId: "proj:superun" }).map((t) => t.id),
+    ["tool:git-board", "tool:superun-only", "tool:global-csv"],
+  );
+});
+
+test("matchProjectFromDesktopContext matches paths, contextUrls, repo URL segments, and window titles safely", () => {
+  const richProjects = [
+    {
+      ...PROJECT_SUPERUN,
+      slug: "superun",
+      defaultCwd: "/Users/dev/CodeRepo/superun",
+      contextUrls: ["github.com/acme/superun", "feishu.cn/base/sr-board"],
+    },
+    {
+      ...PROJECT_KEYLINE,
+      slug: "keyline",
+      defaultCwd: "/Users/dev/CodeRepo/Keyline",
+      referencePaths: ["/Users/dev/Specs/KeylineDocs"],
+    },
+    {
+      ...PROJECT_ARCHIVED,
+      slug: "old-project",
+      defaultCwd: "/Users/dev/CodeRepo/old-project",
+      contextUrls: ["github.com/acme/old-project"],
+    },
+    {
+      id: "proj:short",
+      orgId: "org:default",
+      name: "a",
+      description: "",
+      color: "#999999",
+      defaultCwd: "/Users/dev/Desktop",
+      archived: false,
+      sortOrder: 3,
+      createdAt: 4,
+      updatedAt: 4,
+    },
+  ];
+
+  // 1. Document / selected folder path match (highest confidence)
+  const pathHit = matchProjectFromDesktopContext(
+    { documentPath: "/Users/dev/CodeRepo/superun/src/App.tsx", windowTitle: "Keyline" },
+    richProjects,
+  );
+  assert.equal(pathHit?.project.id, "proj:superun");
+
+  // 2. Reference path match
+  const refHit = matchProjectFromDesktopContext(
+    { selectedFolderPaths: ["/Users/dev/Specs/KeylineDocs/v2"] },
+    richProjects,
+  );
+  assert.equal(refHit?.project.id, "proj:keyline");
+
+  // 3. Configured contextUrls match
+  const urlHit = matchProjectFromDesktopContext(
+    { pageUrl: "https://www.feishu.cn/base/sr-board/table/123" },
+    richProjects,
+  );
+  assert.equal(urlHit?.project.id, "proj:superun");
+
+  // 4. URL path segment fallback match
+  const repoUrlHit = matchProjectFromDesktopContext(
+    { pageUrl: "https://gitlab.internal.com/team/keyline/merge_requests/42" },
+    richProjects,
+  );
+  assert.equal(repoUrlHit?.project.id, "proj:keyline");
+
+  // 5. Window title match with word boundary
+  const titleHit = matchProjectFromDesktopContext(
+    { appName: "Cursor", windowTitle: "Launcher.tsx — superun" },
+    richProjects,
+  );
+  assert.equal(titleHit?.project.id, "proj:superun");
+
+  // 6. Archived projects are never auto-matched
+  const archivedMiss = matchProjectFromDesktopContext(
+    { documentPath: "/Users/dev/CodeRepo/old-project/index.ts", pageUrl: "https://github.com/acme/old-project" },
+    richProjects,
+  );
+  assert.equal(archivedMiss, null);
+
+  // 7. Short name / generic folder name ("Desktop", "a") never causes false positive
+  const genericMiss = matchProjectFromDesktopContext(
+    { windowTitle: "a note on Desktop" },
+    richProjects,
+  );
+  assert.equal(genericMiss, null);
+});
+
+test("matchesAppAndUrlRules expands Chinese/English app aliases and enforces URL patterns", () => {
+  assert.equal(matchesAppAndUrlRules({}, { appName: "Safari" }), true);
+  assert.equal(
+    matchesAppAndUrlRules({ apps: ["飞书"] }, { appName: "Lark", appId: "com.electron.lark" }),
+    true,
+  );
+  assert.equal(
+    matchesAppAndUrlRules({ apps: ["代码编辑器"] }, { appName: "Cursor", appId: "com.todesktop.230313mzl4w4u92" }),
+    true,
+  );
+  assert.equal(
+    matchesAppAndUrlRules({ apps: ["飞书"] }, { appName: "WeChat", appId: "com.tencent.xinWeChat" }),
+    false,
+  );
+  assert.equal(
+    matchesAppAndUrlRules({ urlPatterns: ["github.com"] }, { pageUrl: "https://github.com/org/repo/pull/1" }),
+    true,
+  );
+  assert.equal(
+    matchesAppAndUrlRules({ urlPatterns: ["github.com"] }, { pageUrl: "https://feishu.cn/docs/abc" }),
+    false,
+  );
+  // Combined app + URL rules require both to match
+  assert.equal(
+    matchesAppAndUrlRules(
+      { apps: ["浏览器"], urlPatterns: ["github.com"] },
+      { appName: "Google Chrome", pageUrl: "https://github.com/org/repo" },
+    ),
+    true,
+  );
+  assert.equal(
+    matchesAppAndUrlRules(
+      { apps: ["浏览器"], urlPatterns: ["github.com"] },
+      { appName: "Cursor", pageUrl: "https://github.com/org/repo" },
+    ),
+    false,
   );
 });

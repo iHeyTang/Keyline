@@ -1,4 +1,5 @@
 import type { AgentContextResource, QuickAction } from "../../packages/agent/protocol.ts";
+import { matchesAppAndUrlRules } from "./capability-scope.ts";
 
 export type InlineContextActionId =
   | "translate"
@@ -32,6 +33,11 @@ export interface InlineContextSelectionOptions {
   playbooks?: readonly QuickAction[];
   /** When true, treat `playbooks` as the authoritative full store list. */
   strictBuiltins?: boolean;
+  /** Optional desktop-matched active project ID; its shortcuts get priority slots. */
+  activeProjectId?: string | null;
+  appName?: string | null;
+  appId?: string | null;
+  pageUrl?: string | null;
 }
 
 type BaseInlineContextActionId = Exclude<
@@ -143,14 +149,25 @@ export function buildContextPlaybookActions(
     hasFiles: boolean;
     hasFolders?: boolean;
     fileExtensions?: readonly string[];
+    activeProjectId?: string | null;
+    appName?: string | null;
+    appId?: string | null;
+    pageUrl?: string | null;
   },
 ): InlineContextQuickAction[] {
   if (!playbooks?.length) return [];
   const hasAny = opts.hasText || opts.hasImage || opts.hasFiles || Boolean(opts.hasFolders);
   if (!hasAny) return [];
-  const out: InlineContextQuickAction[] = [];
+  const activePid = opts.activeProjectId?.trim() || "";
+  const hasAppCtx = Boolean(opts.appName || opts.appId || opts.pageUrl);
+  const projectMatched: InlineContextQuickAction[] = [];
+  const globalMatched: InlineContextQuickAction[] = [];
+
   for (const pb of playbooks) {
     if (pb.isBuiltin || pb.kind !== "agent_prompt" || !isQuickActionVisibleInFlash(pb) || !pb.promptTemplate?.trim()) continue;
+    if (hasAppCtx && !matchesAppAndUrlRules({ apps: pb.matchApps, urlPatterns: pb.matchUrlPatterns }, opts)) {
+      continue;
+    }
     const accepts = pb.acceptsInput ?? "any";
     if (accepts === "text" && !opts.hasText) continue;
     if (accepts === "image" && !opts.hasImage) continue;
@@ -160,16 +177,23 @@ export function buildContextPlaybookActions(
     }
     if (accepts === "folder" && !opts.hasFolders) continue;
     if (accepts === "none") continue;
-    out.push({
+    const action: InlineContextQuickAction = {
       id: `playbook:${pb.id}`,
       label: pb.title.trim() || pb.slashSlug || "快捷指令",
       replaceable: opts.hasText,
       kind: "playbook_ai",
       playbook: pb,
-    });
-    if (out.length >= 3) break;
+    };
+    if (activePid && pb.projectId === activePid) {
+      if (projectMatched.length < 2) projectMatched.push(action);
+    } else if (!pb.projectId) {
+      if (globalMatched.length < 3) globalMatched.push(action);
+    }
   }
-  return out;
+  if (projectMatched.length > 0) {
+    return [...projectMatched, ...globalMatched.slice(0, Math.max(1, 4 - projectMatched.length))];
+  }
+  return globalMatched.slice(0, 3);
 }
 
 export function selectInlineContextActions(
@@ -190,6 +214,10 @@ export function selectInlineContextActions(
     hasFiles,
     hasFolders,
     fileExtensions,
+    activeProjectId: options?.activeProjectId,
+    appName: options?.appName,
+    appId: options?.appId,
+    pageUrl: options?.pageUrl,
   });
 
   if (!hasText) {

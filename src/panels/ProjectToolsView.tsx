@@ -9,14 +9,16 @@ import type {
   ToolExportResult,
   ToolRegistryRecord,
   ToolRunResult,
+  ToolScopeMode,
 } from "../../packages/agent/protocol.ts";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import {
+  effectiveToolScopeMode,
   filterPlaybooksForProject,
-  filterToolsForProject,
   partitionPlaybooksByScope,
   partitionToolsByScope,
+  selectToolsForProjectToolbox,
 } from "../shared/capability-scope";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { DeskHeader } from "./DeskHeader";
@@ -54,6 +56,7 @@ export function ProjectToolsView({
   launchRequest,
   onEditProject,
   onCreateMicroTool,
+  onGeneralizeMicroTool,
   onCreatePlaybook,
   onRunPlaybook,
   onEditPlaybook,
@@ -72,6 +75,7 @@ export function ProjectToolsView({
   launchRequest?: ProjectToolsLaunchRequest | null;
   onEditProject?: (project: TaskProject) => void;
   onCreateMicroTool: (projectId: string) => void;
+  onGeneralizeMicroTool?: (tool: ToolRegistryRecord, sourceProject: TaskProject) => void;
   onCreatePlaybook?: (projectId: string) => void;
   onRunPlaybook?: (playbook: QuickAction) => void;
   onEditPlaybook?: (playbook: QuickAction) => void;
@@ -81,8 +85,8 @@ export function ProjectToolsView({
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
 }) {
-  const projectTools = useMemo(
-    () => filterToolsForProject(tools, project.id),
+  const { allTools: projectTools } = useMemo(
+    () => selectToolsForProjectToolbox(tools, project.id),
     [tools, project.id],
   );
   const enabledTools = useMemo(
@@ -214,13 +218,16 @@ export function ProjectToolsView({
     try {
       const info = await invoke<ToolDataInfo>("agent_workspace_rpc", {
         method: "tool_data_info",
-        args: { toolId: tool.id },
+        args: {
+          toolId: tool.id,
+          ...(effectiveToolScopeMode(tool) === "project_bound" ? { projectId: project.id } : {}),
+        },
       });
       setToolDataInfo(info);
     } catch {
       setToolDataInfo(null);
     }
-  }, []);
+  }, [project.id]);
 
   useEffect(() => {
     if (menuOpen && selectedTool) {
@@ -266,22 +273,35 @@ export function ProjectToolsView({
     }
   };
 
-  const handleMoveToolProject = async (tool: ToolRegistryRecord, targetProjectId: string | null) => {
+  const handleSetToolScope = async (
+    tool: ToolRegistryRecord,
+    scopeMode: ToolScopeMode,
+    targetProjectId?: string | null,
+  ) => {
     setBusyMeta(true);
     setError("");
     try {
       await invoke("agent_workspace_rpc", {
-        method: "tool_set_project",
-        args: { id: tool.id, projectId: targetProjectId },
+        method: "tool_set_scope",
+        args: {
+          id: tool.id,
+          scopeMode,
+          ...(scopeMode === "project" ? { projectId: targetProjectId ?? project.id } : { projectId: null }),
+        },
       });
       setMenuOpen(false);
       onToolsChanged?.();
-      const targetName = targetProjectId
-        ? projects.find((p) => p.id === targetProjectId)?.name ?? "目标项目"
-        : "全局通用工具";
-      showNotice(`已将「${tool.title}」移至${targetName}`);
+      if (scopeMode === "global") {
+        showNotice(`已将「${tool.title}」设为日常通用工具`);
+      } else if (scopeMode === "project_bound") {
+        showNotice(`已将「${tool.title}」设为所有项目复用（各项目数据独立）`);
+      } else {
+        const targetId = targetProjectId ?? project.id;
+        const targetName = projects.find((p) => p.id === targetId)?.name ?? "目标项目";
+        showNotice(`已将「${tool.title}」移至项目「${targetName}」`);
+      }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "移动工具归属失败。");
+      setError(typeof failure === "string" ? failure : "切换工具归属失败。");
     } finally {
       setBusyMeta(false);
     }
@@ -309,7 +329,10 @@ export function ProjectToolsView({
     setBusyMeta(true);
     setError("");
     try {
-      await invoke("agent_tool_data_reveal", { toolId: tool.id });
+      await invoke("agent_tool_data_reveal", {
+        toolId: tool.id,
+        ...(effectiveToolScopeMode(tool) === "project_bound" ? { projectId: project.id } : {}),
+      });
       setMenuOpen(false);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "无法打开小工具数据目录。");
@@ -335,15 +358,23 @@ export function ProjectToolsView({
     setBusyMeta(true);
     setError("");
     try {
+      const isProjectBound = effectiveToolScopeMode(tool) === "project_bound";
       const cleared = await invoke<ToolDataInfo>("agent_workspace_rpc", {
         method: "tool_data_clear",
-        args: { toolId: tool.id },
+        args: {
+          toolId: tool.id,
+          ...(isProjectBound ? { projectId: project.id } : {}),
+        },
       });
       setToolDataInfo(cleared);
       setConfirmClearData(false);
       setMenuOpen(false);
       setSessionResetNonce((n) => n + 1);
-      showNotice(`已清空「${tool.title}」的本地持久化数据`);
+      showNotice(
+        isProjectBound
+          ? `已清空「${tool.title}」在「${project.name}」下的本地数据`
+          : `已清空「${tool.title}」的本地数据`,
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "清空本地数据失败。");
     } finally {
@@ -441,7 +472,12 @@ export function ProjectToolsView({
     setError("");
     try {
       const initialInput = handoffState?.toolId === tool.id ? handoffState.initialInput : undefined;
-      await openPinnedToolWindow({ toolId: tool.id, title: `${project.name} · ${tool.title}`, initialInput });
+      await openPinnedToolWindow({
+        toolId: tool.id,
+        title: `${project.name} · ${tool.title}`,
+        initialInput,
+        projectId: project.id,
+      });
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "打开独立工具窗口失败。");
     }
@@ -458,6 +494,7 @@ export function ProjectToolsView({
           toolId: selectedTool.id,
           input: args,
           actor: "human",
+          projectId: project.id,
         },
       });
       setSchemaResult({
@@ -483,8 +520,13 @@ export function ProjectToolsView({
       return;
     }
     const target = tools.find((t) => t.id === nextToolId);
-    void openPinnedToolWindow({ toolId: nextToolId, title: target?.title, initialInput }).catch(() => {});
-  }, [orderedTools, tools]);
+    void openPinnedToolWindow({
+      toolId: nextToolId,
+      title: target?.title,
+      initialInput,
+      projectId: project.id,
+    }).catch(() => {});
+  }, [orderedTools, project.id, tools]);
 
   const isEmpty = orderedTools.length === 0 && projectPlaybooks.length === 0;
   const supportsA2UI = selectedTool ? toolSupportsA2UIPanel(selectedTool) : false;
@@ -511,7 +553,7 @@ export function ProjectToolsView({
         badge={(
           <span className="pp-phase-pill">
             <span className="pp-project-dot-xs" style={{ background: project.color }} aria-hidden="true" />
-            <span>项目专属</span>
+            <span>项目工具箱</span>
           </span>
         )}
         actions={(
@@ -572,7 +614,7 @@ export function ProjectToolsView({
                         disabled={busyMeta || !selectedTool.enabled}
                         onClick={() => { void handleToggleLauncher(selectedTool, !selectedTool.showInLauncher); }}
                       >
-                        <span>浮窗搜索可见</span>
+                        <span>在闪派中可见</span>
                         <span className="tools-ws-menu-check">{selectedTool.showInLauncher ? "✓" : ""}</span>
                       </button>
                       <button
@@ -585,14 +627,44 @@ export function ProjectToolsView({
                         <span>{selectedTool.enabled ? "停用工具" : "启用工具"}</span>
                       </button>
                       <div className="tools-ws-menu-sep" role="separator" />
+                      <div className="tools-ws-menu-meta">
+                        <span>适用范围</span>
+                      </div>
                       <button
                         type="button"
-                        role="menuitem"
+                        role="menuitemcheckbox"
+                        aria-checked={effectiveToolScopeMode(selectedTool) === "project"}
                         className="tools-ws-menu-item"
                         disabled={busyMeta}
-                        onClick={() => { void handleMoveToolProject(selectedTool, null); }}
+                        onClick={() => { void handleSetToolScope(selectedTool, "project", project.id); }}
                       >
-                        <span>移至全局通用工具</span>
+                        <span className="tools-ws-menu-proj-label">
+                          <span className="pp-project-dot-xs" style={{ background: project.color }} aria-hidden="true" />
+                          <span>仅「{project.name}」使用</span>
+                        </span>
+                        <span className="tools-ws-menu-check">{effectiveToolScopeMode(selectedTool) === "project" ? "✓" : ""}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={effectiveToolScopeMode(selectedTool) === "project_bound"}
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta}
+                        onClick={() => { void handleSetToolScope(selectedTool, "project_bound"); }}
+                      >
+                        <span>所有项目复用（各项目数据独立）</span>
+                        <span className="tools-ws-menu-check">{effectiveToolScopeMode(selectedTool) === "project_bound" ? "✓" : ""}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={effectiveToolScopeMode(selectedTool) === "global"}
+                        className="tools-ws-menu-item"
+                        disabled={busyMeta}
+                        onClick={() => { void handleSetToolScope(selectedTool, "global"); }}
+                      >
+                        <span>日常通用（不绑定项目）</span>
+                        <span className="tools-ws-menu-check">{effectiveToolScopeMode(selectedTool) === "global" ? "✓" : ""}</span>
                       </button>
                       {otherActiveProjects.map((other) => (
                         <button
@@ -601,7 +673,7 @@ export function ProjectToolsView({
                           role="menuitem"
                           className="tools-ws-menu-item"
                           disabled={busyMeta}
-                          onClick={() => { void handleMoveToolProject(selectedTool, other.id); }}
+                          onClick={() => { void handleSetToolScope(selectedTool, "project", other.id); }}
                         >
                           <span className="tools-ws-menu-proj-label">
                             <span className="pp-project-dot-xs" style={{ background: other.color }} aria-hidden="true" />
@@ -609,9 +681,26 @@ export function ProjectToolsView({
                           </span>
                         </button>
                       ))}
+                      {effectiveToolScopeMode(selectedTool) === "project" && onGeneralizeMicroTool && (
+                        <>
+                          <div className="tools-ws-menu-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="tools-ws-menu-item"
+                            disabled={busyMeta}
+                            onClick={() => {
+                              setMenuOpen(false);
+                              onGeneralizeMicroTool(selectedTool, project);
+                            }}
+                          >
+                            <span>让伙伴改造为通用工具…</span>
+                          </button>
+                        </>
+                      )}
                       <div className="tools-ws-menu-sep" role="separator" />
                       <div className="tools-ws-menu-meta">
-                        <span>托管数据</span>
+                        <span>{effectiveToolScopeMode(selectedTool) === "project_bound" ? `「${project.name}」数据` : "本地数据"}</span>
                         <span>
                           {toolDataInfo && toolDataInfo.fileCount > 0
                             ? `${toolDataInfo.fileCount} 文件 · ${formatBytesCompact(toolDataInfo.bytes)}`
@@ -733,7 +822,7 @@ export function ProjectToolsView({
                         setMoveModalOpen(true);
                       }}
                     >
-                      <span>从全局移入已有工具 / 指令…</span>
+                      <span>从日常工具移入…</span>
                     </button>
                   )}
                   {onEditProject && (
@@ -770,10 +859,10 @@ export function ProjectToolsView({
               <span className="proj-tools-empty-title">「{project.name}」专属工具箱</span>
             </div>
             <p className="proj-tools-empty-copy">
-              把只服务于本项目的本地微工具（如分支管理、发布检查）与常用 AI 指令收拢在这里。
+              把只在这个项目里常用的小工具和 AI 指令收在这里。
               {project.defaultCwd
-                ? "微工具运行时会自动接入本项目工作目录，归档项目时自动收起，不污染全局工具台。"
-                : "项目内输入 / 时优先置顶，归档项目时自动收起，不污染全局工具台。"}
+                ? "小工具会自动接入本项目目录，项目归档后自动收起，不会把日常工具栏弄乱。"
+                : "项目内输入 / 时优先置顶，项目归档后自动收起，不会把日常工具栏弄乱。"}
             </p>
             <div className="proj-tools-empty-actions">
               <Button variant="filled" size="small" onClick={() => onCreateMicroTool(project.id)}>
@@ -787,13 +876,13 @@ export function ProjectToolsView({
             </div>
             {hasMovableGlobalItems && (
               <div className="proj-tools-empty-foot">
-                <span>已有放在全局的工具或指令？</span>
+                <span>已有放在日常工具里的小工具或指令？</span>
                 <button
                   type="button"
                   className="pp-text-link"
                   onClick={() => setMoveModalOpen(true)}
                 >
-                  从全局移入 →
+                  移入本项目 →
                 </button>
               </div>
             )}
@@ -804,12 +893,14 @@ export function ProjectToolsView({
           <div className="proj-tools-tabbar" role="tablist" aria-label={`${project.name} 工具与指令`}>
             {orderedTools.map((tool) => {
               const active = activeTab === tool.id;
+              const isShared = effectiveToolScopeMode(tool) === "project_bound";
               return (
                 <button
                   key={tool.id}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  title={isShared ? "所有项目复用：当前自动绑定本项目目录与独立数据" : undefined}
                   className="proj-tools-tab"
                   data-active={active || undefined}
                   data-disabled={!tool.enabled || undefined}
@@ -820,6 +911,7 @@ export function ProjectToolsView({
                 >
                   <SparkToolGlyph />
                   <span className="proj-tools-tab-label">{tool.title}</span>
+                  {isShared && tool.enabled && <span className="proj-tools-tab-tag">多项目</span>}
                   {!tool.enabled && <span className="proj-tools-tab-tag">停用</span>}
                 </button>
               );
@@ -878,6 +970,7 @@ export function ProjectToolsView({
                     toolId={selectedTool.id}
                     title={selectedTool.title}
                     initialInput={activeInitialInput}
+                    projectId={project.id}
                     onOpenTool={handleOpenToolFromA2UI}
                     onUsageChanged={() => {
                       onToolsChanged?.();
@@ -907,8 +1000,8 @@ export function ProjectToolsView({
 
       <Modal
         open={moveModalOpen}
-        title={`从全局移入「${project.name}」`}
-        description="将已建在全局的自定义微工具或快捷指令收编到本项目，移入后将不再占用全局工具台。"
+        title={`移入「${project.name}」`}
+        description="把平时放在日常工具里的自定义工具或快捷指令移进本项目，移入后不再占用日常列表。"
         onCancel={() => { if (!busyMeta) setMoveModalOpen(false); }}
         className="pp-org-modal"
         actions={(
@@ -939,7 +1032,7 @@ export function ProjectToolsView({
                     size="small"
                     disabled={busyMeta}
                     onClick={() => {
-                      void handleMoveToolProject(tool, project.id).then(() => {
+                      void handleSetToolScope(tool, "project", project.id).then(() => {
                         setActiveTab(tool.id);
                       });
                     }}

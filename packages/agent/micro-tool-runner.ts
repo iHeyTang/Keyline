@@ -471,28 +471,49 @@ export function ensureToolSourceDir(rootSourcesDir: string, slug: string): strin
  * Host-Managed Persistent Data Container (<keylineDataDir>/micro-tools-data/<slug>)
  * ============================================================================ */
 
-export function resolveToolDataDir(rootDataDir: string, slug: string): string {
+function safeProjectScopeKey(projectScopeId?: string | null): string | undefined {
+  const raw = typeof projectScopeId === "string" ? projectScopeId.trim() : "";
+  if (!raw) return undefined;
+  const key = raw.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^\.+|\.+$/g, "").slice(0, 80);
+  if (!key || key === "." || key === "..") {
+    throw new Error(`无效的项目数据隔离标识：${projectScopeId}`);
+  }
+  return key;
+}
+
+export function resolveToolDataDir(rootDataDir: string, slug: string, projectScopeId?: string | null): string {
   const cleanSlug = String(slug ?? "").trim().toLowerCase();
   if (!SLUG_RE.test(cleanSlug)) {
     throw new Error(`无效的小工具数据目录标识：${slug}`);
   }
   mkdirSync(rootDataDir, { recursive: true });
   const resolvedRoot = realpathSync(rootDataDir);
-  const target = resolve(resolvedRoot, cleanSlug);
-  if (!target.startsWith(resolvedRoot + sep)) {
+  const baseTarget = resolve(resolvedRoot, cleanSlug);
+  if (!baseTarget.startsWith(resolvedRoot + sep)) {
     throw new Error("小工具持久化数据路径越界。");
   }
-  return target;
+  const scopeKey = safeProjectScopeKey(projectScopeId);
+  if (!scopeKey) return baseTarget;
+  const scopedTarget = resolve(baseTarget, "projects", scopeKey);
+  if (!scopedTarget.startsWith(baseTarget + sep)) {
+    throw new Error("项目隔离数据路径越界。");
+  }
+  return scopedTarget;
 }
 
-export function ensureToolDataDir(rootDataDir: string, slug: string): string {
-  const target = resolveToolDataDir(rootDataDir, slug);
+export function ensureToolDataDir(rootDataDir: string, slug: string, projectScopeId?: string | null): string {
+  const target = resolveToolDataDir(rootDataDir, slug, projectScopeId);
   mkdirSync(target, { recursive: true });
   return realpathSync(target);
 }
 
-export function inspectToolDataDir(rootDataDir: string, toolId: string, slug: string): ToolDataInfo {
-  const dataDir = resolveToolDataDir(rootDataDir, slug);
+export function inspectToolDataDir(
+  rootDataDir: string,
+  toolId: string,
+  slug: string,
+  projectScopeId?: string | null,
+): ToolDataInfo {
+  const dataDir = resolveToolDataDir(rootDataDir, slug, projectScopeId);
   if (!existsSync(dataDir)) {
     return {
       toolId,
@@ -543,8 +564,13 @@ export function inspectToolDataDir(rootDataDir: string, toolId: string, slug: st
   };
 }
 
-export function clearToolDataDir(rootDataDir: string, toolId: string, slug: string): ToolDataInfo {
-  const dataDir = resolveToolDataDir(rootDataDir, slug);
+export function clearToolDataDir(
+  rootDataDir: string,
+  toolId: string,
+  slug: string,
+  projectScopeId?: string | null,
+): ToolDataInfo {
+  const dataDir = resolveToolDataDir(rootDataDir, slug, projectScopeId);
   if (existsSync(dataDir)) {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -1645,9 +1671,12 @@ export async function runMicroToolSandbox(
     throw new Error("当前 Node 运行时不支持 --permission 权限沙盒，已拒绝非隔离执行微工具。");
   }
 
-  // Host-controlled persistent data container: strictly confined to <rootDataDir>/<slug>
+  // Host-controlled persistent data container:
+  // - global / single-project tools: <rootDataDir>/<slug>
+  // - project_bound tools with active projectContext: <rootDataDir>/<slug>/projects/<projectKey>
+  const dataProjectScopeId = tool.scopeMode === "project_bound" ? options.projectContext?.id : undefined;
   const toolDataDir = options.rootDataDir
-    ? ensureToolDataDir(options.rootDataDir, tool.slug)
+    ? ensureToolDataDir(options.rootDataDir, tool.slug, dataProjectScopeId)
     : undefined;
 
   const readPaths = new Set<string>([resolvedDir]);
@@ -2277,8 +2306,9 @@ export class MicroToolA2UISessionManager {
 
     // Host-managed persistent data directory strictly owned by Keyline
     const effectiveRootDataDir = options.rootDataDir ?? this.rootDataDir;
+    const dataProjectScopeId = tool.scopeMode === "project_bound" ? options.projectContext?.id : undefined;
     const toolDataDir = effectiveRootDataDir
-      ? ensureToolDataDir(effectiveRootDataDir, tool.slug)
+      ? ensureToolDataDir(effectiveRootDataDir, tool.slug, dataProjectScopeId)
       : undefined;
 
     const readPaths = new Set<string>([resolvedDir]);

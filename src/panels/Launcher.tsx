@@ -21,7 +21,13 @@ import remend from "remend";
 import type {
   AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
-import { selectPlaybooksForFlash, selectToolsForLauncher } from "../shared/capability-scope";
+import {
+  effectiveToolScopeMode,
+  filterPlaybooksForProject,
+  matchProjectFromDesktopContext,
+  selectPlaybooksForFlash,
+  selectToolsForLauncher,
+} from "../shared/capability-scope";
 import {
   findTrailingMentionQuery,
   matchAgentMentionQuery,
@@ -325,6 +331,13 @@ export function Launcher() {
   const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
   const [peekContentHeight, setPeekContentHeight] = useState(0);
   const [clipboardPreview, setClipboardPreview] = useState<ClipboardPreview | null>(null);
+  const [frontmostCtx, setFrontmostCtx] = useState<{
+    appName: string;
+    appId: string;
+    windowTitle?: string | null;
+    pageUrl?: string | null;
+    documentPath?: string | null;
+  } | null>(null);
   const [dismissedClipboardSeq, setDismissedClipboardSeq] = useState<number | null>(null);
   const [instantCopied, setInstantCopied] = useState(false);
   const [footerRevealedByTab, setFooterRevealedByTab] = useState(false);
@@ -553,6 +566,19 @@ export function Launcher() {
         .catch(() => {
           if (mounted) setClipboardPreview(null);
         });
+      void invoke<{
+        appName: string;
+        appId: string;
+        windowTitle?: string | null;
+        pageUrl?: string | null;
+        documentPath?: string | null;
+      } | null>("launcher_frontmost_context")
+        .then((ctx) => {
+          if (mounted) setFrontmostCtx(ctx ?? null);
+        })
+        .catch(() => {
+          if (mounted) setFrontmostCtx(null);
+        });
       consumePendingScreenshot();
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
@@ -585,6 +611,19 @@ export function Launcher() {
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
         void refreshOverview();
+        void invoke<{
+          appName: string;
+          appId: string;
+          windowTitle?: string | null;
+          pageUrl?: string | null;
+          documentPath?: string | null;
+        } | null>("launcher_frontmost_context")
+          .then((ctx) => {
+            if (mounted) setFrontmostCtx(ctx ?? null);
+          })
+          .catch(() => {
+            if (mounted) setFrontmostCtx(null);
+          });
         if (!catalogLoadedRef.current) {
           void refreshAppCatalog(true);
         }
@@ -644,6 +683,19 @@ export function Launcher() {
       if (mounted) {
         void refreshOverview();
         void refreshAppCatalog(true);
+        void invoke<{
+          appName: string;
+          appId: string;
+          windowTitle?: string | null;
+          pageUrl?: string | null;
+          documentPath?: string | null;
+        } | null>("launcher_frontmost_context")
+          .then((ctx) => {
+            if (mounted) setFrontmostCtx(ctx ?? null);
+          })
+          .catch(() => {
+            if (mounted) setFrontmostCtx(null);
+          });
         consumePendingScreenshot();
         inputRef.current?.focus({ preventScroll: true });
       }
@@ -740,6 +792,13 @@ export function Launcher() {
     [overview?.projects],
   );
 
+  const matchedDesktopProject = useMemo(
+    () => matchProjectFromDesktopContext(frontmostCtx, overview?.projects ?? []),
+    [frontmostCtx, overview?.projects],
+  );
+
+  const activeDesktopProjectId = matchedDesktopProject?.project.id ?? null;
+
   const playbookMatches = useMemo<QuickAction[]>(() => {
     if (!slashMatch) return [];
     const eligible = selectPlaybooksForFlash(
@@ -747,26 +806,42 @@ export function Launcher() {
         (qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false && Boolean(qa.promptTemplate?.trim()),
       ),
       overview?.projects ?? [],
-      { query: slashMatch.query },
+      {
+        query: slashMatch.query,
+        activeProjectId: activeDesktopProjectId,
+        appName: frontmostCtx?.appName,
+        appId: frontmostCtx?.appId,
+        pageUrl: frontmostCtx?.pageUrl,
+      },
     );
     return eligible
-      .map((pb) => ({ pb, rank: matchPlaybookQuery(pb, slashMatch.query) }))
+      .map((pb, idx) => ({ pb, rank: matchPlaybookQuery(pb, slashMatch.query), idx }))
       .filter((item) => item.rank < Infinity)
-      .sort((a, b) => a.rank - b.rank || a.pb.sortOrder - b.pb.sortOrder)
+      .sort((a, b) => {
+        const aProj = activeDesktopProjectId && a.pb.projectId === activeDesktopProjectId ? 0 : 1;
+        const bProj = activeDesktopProjectId && b.pb.projectId === activeDesktopProjectId ? 0 : 1;
+        return a.rank - b.rank || aProj - bProj || a.pb.sortOrder - b.pb.sortOrder || a.idx - b.idx;
+      })
       .slice(0, 6)
       .map((item) => item.pb);
-  }, [overview?.projects, overview?.quickActions, slashMatch]);
+  }, [activeDesktopProjectId, frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, overview?.projects, overview?.quickActions, slashMatch]);
 
   const playbooksDrawerOpen = Boolean(slashMatch && playbookMatches.length > 0 && !slashMatch.trailing);
 
-  // Match Dual-Use Micro-Tools when user types a short tool keyword (searches global + active project tools)
+  // Match Dual-Use Micro-Tools when user types a short tool keyword (prioritizing matched desktop project tools)
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
     if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || selectedTarget.agentId || selectedTarget.channelId || attachments.length > 0) {
       return [];
     }
     const q = text.trim().toLowerCase();
     if (!q || q.startsWith("@") || q.startsWith("/") || q.length > 36) return [];
-    const candidates = selectToolsForLauncher(overview?.tools ?? [], overview?.projects ?? [], { query: q });
+    const candidates = selectToolsForLauncher(overview?.tools ?? [], overview?.projects ?? [], {
+      query: q,
+      activeProjectId: activeDesktopProjectId,
+      appName: frontmostCtx?.appName,
+      appId: frontmostCtx?.appId,
+      pageUrl: frontmostCtx?.pageUrl,
+    });
     const scored: { tool: ToolRegistryRecord; rank: number }[] = [];
     for (const tool of candidates) {
       const title = tool.title.toLowerCase();
@@ -782,9 +857,13 @@ export function Launcher() {
       else if (q.length >= 2 && desc.includes(q)) rank = 3;
       if (rank < Infinity) scored.push({ tool, rank });
     }
-    scored.sort((a, b) => a.rank - b.rank || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount));
+    scored.sort((a, b) => {
+      const aHit = activeDesktopProjectId && (a.tool.projectId === activeDesktopProjectId || effectiveToolScopeMode(a.tool) === "project_bound") ? 0 : 1;
+      const bHit = activeDesktopProjectId && (b.tool.projectId === activeDesktopProjectId || effectiveToolScopeMode(b.tool) === "project_bound") ? 0 : 1;
+      return a.rank - b.rank || aHit - bHit || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount);
+    });
     return scored.slice(0, 4).map((item) => item.tool);
-  }, [pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools, overview?.projects, projectsById]);
+  }, [activeDesktopProjectId, frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools, overview?.projects, projectsById]);
 
   const enabledBuiltinIds = useMemo(() => new Set(
     (overview?.tools ?? [])
@@ -828,6 +907,49 @@ export function Launcher() {
     clipboardPreview,
     dismissedClipboardSeq,
     enabledBuiltinIds,
+    pendingPlaybookVars,
+    pickerOpen,
+    playbooksDrawerOpen,
+    quickPeek,
+    text,
+  ]);
+
+  // Contextual strip when Launcher opens from a matched desktop project that has its own tools or shortcuts
+  const matchedProjectQuickStrip = useMemo(() => {
+    if (
+      !matchedDesktopProject
+      || text.trim().length > 0
+      || pickerOpen
+      || playbooksDrawerOpen
+      || pendingPlaybookVars
+      || quickPeek
+      || attachments.length > 0
+      || instantLocalResult
+    ) {
+      return null;
+    }
+    const project = matchedDesktopProject.project;
+    const tools = (overview?.tools ?? [])
+      .filter((t) => t.enabled && t.showInLauncher && t.sourceKind !== "builtin")
+      .filter((t) => t.projectId === project.id || effectiveToolScopeMode(t) === "project_bound")
+      .slice(0, 3);
+    const projectPlaybookCount = filterPlaybooksForProject(
+      (overview?.quickActions ?? []).filter((qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false),
+      project.id,
+    ).length;
+    if (tools.length === 0 && projectPlaybookCount === 0) return null;
+    return {
+      project,
+      reason: matchedDesktopProject.reason,
+      tools,
+      playbookCount: projectPlaybookCount,
+    };
+  }, [
+    attachments.length,
+    instantLocalResult,
+    matchedDesktopProject,
+    overview?.quickActions,
+    overview?.tools,
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
@@ -1103,7 +1225,8 @@ export function Launcher() {
         ? (quickPeek ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
         : (quickPeek ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
-    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra;
+    const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
+    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra;
     let targetHeight = baseHeight;
     if (pendingPlaybookVars) {
       targetHeight = Math.min(
@@ -1158,6 +1281,7 @@ export function Launcher() {
     isCleanScreenshotMode,
     localDrawerEntries.length,
     localDrawerOpen,
+    matchedProjectQuickStrip,
     mentionOptions.length,
     peekContentHeight,
     pendingPlaybookVars,
@@ -1274,10 +1398,27 @@ export function Launcher() {
     }
   }, [dismiss, enabledBuiltinIds, instantLocalResult]);
 
+  const resolveToolLaunchContext = useCallback((tool: ToolRegistryRecord) => {
+    const mode = effectiveToolScopeMode(tool);
+    const projectId = mode === "project_bound"
+      ? (matchedDesktopProject?.project.id ?? undefined)
+      : (tool.projectId ?? undefined);
+    const proj = projectId ? projectsById.get(projectId) : undefined;
+    return {
+      projectId,
+      title: proj ? `${proj.name} · ${tool.title}` : tool.title,
+    };
+  }, [matchedDesktopProject?.project.id, projectsById]);
+
   const launchToolInCenter = useCallback(async (tool: ToolRegistryRecord) => {
     try {
+      const { projectId, title } = resolveToolLaunchContext(tool);
       if (toolSupportsA2UIPanel(tool)) {
-        await openPinnedToolWindow({ toolId: tool.id, title: tool.title });
+        await openPinnedToolWindow({
+          toolId: tool.id,
+          title,
+          ...(projectId ? { projectId } : {}),
+        });
         dismiss();
         return;
       }
@@ -1286,7 +1427,7 @@ export function Launcher() {
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开微工具。" });
     }
-  }, [dismiss, openDesk]);
+  }, [dismiss, openDesk, resolveToolLaunchContext]);
 
   const popOutToolWindow = useCallback(async (tool: ToolRegistryRecord) => {
     try {
@@ -1294,12 +1435,17 @@ export function Launcher() {
         await launchToolInCenter(tool);
         return;
       }
-      await openPinnedToolWindow({ toolId: tool.id, title: tool.title });
+      const { projectId, title } = resolveToolLaunchContext(tool);
+      await openPinnedToolWindow({
+        toolId: tool.id,
+        title,
+        ...(projectId ? { projectId } : {}),
+      });
       dismiss();
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : "无法打开独立工具窗口。" });
     }
-  }, [dismiss, launchToolInCenter]);
+  }, [dismiss, launchToolInCenter, resolveToolLaunchContext]);
 
   const pickMention = (opt: MentionOption) => {
     if (trailingMention) {
@@ -2167,7 +2313,7 @@ export function Launcher() {
                 color: "var(--keyline-accent, #6366f1)",
               }}
             >
-              {instantLocalResult.source === "clipboard" ? `剪贴板 · ${instantLocalResult.item.badge}` : `0 Token · ${instantLocalResult.item.badge}`}
+              {instantLocalResult.source === "clipboard" ? `剪贴板 · ${instantLocalResult.item.badge}` : `本地直算 · ${instantLocalResult.item.badge}`}
             </span>
             {instantLocalResult.item.swatch && (
               <span
@@ -2229,6 +2375,68 @@ export function Launcher() {
                   ×
                 </button>
               )} />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Matched Desktop Project Quick Strip (surfaces project tools & shortcuts without cluttering everyday use) */}
+      {matchedProjectQuickStrip && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            padding: "6px 14px",
+            borderTop: "1px solid var(--keyline-border, rgba(128,128,128,0.14))",
+            background: "color-mix(in srgb, var(--keyline-surface-control, rgba(128,128,128,0.08)) 68%, transparent)",
+            fontSize: 12,
+          }}
+        >
+          <div
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flexShrink: 0 }}
+            title={`当前窗口已自动匹配项目「${matchedProjectQuickStrip.project.name}」（${matchedProjectQuickStrip.reason}）`}
+          >
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: matchedProjectQuickStrip.project.color,
+                flexShrink: 0,
+              }}
+              aria-hidden="true"
+            />
+            <span style={{ fontWeight: 600, color: "var(--keyline-text-primary)" }}>
+              {matchedProjectQuickStrip.project.name}
+            </span>
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden" }}>
+            {matchedProjectQuickStrip.tools.map((tool) => (
+              <button
+                key={tool.id}
+                type="button"
+                className="dispatch-zero-chip"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void launchToolInCenter(tool); }}
+              >
+                {tool.title} ↗
+              </button>
+            ))}
+            {matchedProjectQuickStrip.playbookCount > 0 && (
+              <button
+                type="button"
+                className="dispatch-zero-chip"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setText("/");
+                  setPlaybookIdx(0);
+                  requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                }}
+              >
+                / {matchedProjectQuickStrip.playbookCount} 条指令
+              </button>
             )}
           </div>
         </div>
@@ -2474,7 +2682,7 @@ export function Launcher() {
               {renderedDrawer.kind === "partners"
                 ? "选择伙伴"
                 : renderedDrawer.kind === "playbooks"
-                  ? "常用流程 · Playbooks"
+                  ? (matchedDesktopProject ? `快捷指令 · 已优先展示 ${matchedDesktopProject.project.name}` : "快捷指令")
                   : renderedDrawer.hasDesktopHits
                     ? "本机直达"
                     : "小工具直达"}
@@ -2551,8 +2759,14 @@ export function Launcher() {
                         <span className="dispatch-tool-icon" aria-hidden="true">/</span>
                         <span className="dispatch-list-copy">
                           <span className="dispatch-list-title">{pb.title}</span>
-                          <span className="dispatch-list-sub">
-                            {pbProj ? `${pbProj.name} · ` : ""}{pb.description || pb.promptTemplate?.slice(0, 64)}
+                          <span className="dispatch-list-sub" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {pbProj && (
+                              <>
+                                <span style={{ width: 6, height: 6, borderRadius: "50%", background: pbProj.color, flexShrink: 0 }} aria-hidden="true" />
+                                <span>{pbProj.name} · </span>
+                              </>
+                            )}
+                            <span>{pb.description || pb.promptTemplate?.slice(0, 64)}</span>
                           </span>
                         </span>
                         <span className="dispatch-list-badge">{playbookSlashLabel(pb)}</span>
@@ -2715,7 +2929,9 @@ export function Launcher() {
                           <span className="dispatch-list-badge">
                             {toolProj
                               ? toolProj.name
-                              : (tool.sourceKind === "builtin" ? "A2UI 内置" : tool.sourceKind === "agent_authored" ? "伙伴自产" : "微工具")}
+                              : effectiveToolScopeMode(tool) === "project_bound"
+                                ? (matchedDesktopProject ? matchedDesktopProject.project.name : "多项目复用")
+                                : (tool.sourceKind === "builtin" ? "内置工具" : tool.sourceKind === "agent_authored" ? "自定义工具" : "微工具")}
                           </span>
                         </div>
                       );

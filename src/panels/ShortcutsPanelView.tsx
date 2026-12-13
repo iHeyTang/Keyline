@@ -190,7 +190,7 @@ export function ShortcutsPanelView({
       ? [
           ...(pb.projectId
             ? [{
-                title: "移至全局通用",
+                title: "设为日常通用",
                 onSelect: () => { void onMovePlaybookProject(pb.id, null); },
               }]
             : []),
@@ -242,6 +242,16 @@ export function ShortcutsPanelView({
                 )}
                 {extChip && (
                   <span className="pp-auto-status-chip">{extChip}</span>
+                )}
+                {pb.matchApps && pb.matchApps.length > 0 && (
+                  <span className="pp-auto-status-chip" title={`仅在以下应用中自动出现：${pb.matchApps.join("、")}`}>
+                    限 {pb.matchApps.slice(0, 2).join("、")}{pb.matchApps.length > 2 ? ` +${pb.matchApps.length - 2}` : ""}
+                  </span>
+                )}
+                {pb.matchUrlPatterns && pb.matchUrlPatterns.length > 0 && (
+                  <span className="pp-auto-status-chip" title={`仅在匹配以下网址时自动出现：${pb.matchUrlPatterns.join("、")}`}>
+                    {pb.matchUrlPatterns[0]}{pb.matchUrlPatterns.length > 1 ? ` +${pb.matchUrlPatterns.length - 1}` : ""}
+                  </span>
                 )}
                 {pbAgent && (
                   <span className="pp-auto-badge">{pbAgent.name}</span>
@@ -336,8 +346,8 @@ export function ShortcutsPanelView({
         <div className="pp-auto-section-bar">
           <span className="pp-auto-section-label">
             {scopeProject
-              ? `「${scopeProject.name}」专属 AI 指令 · 项目内输入 / 优先置顶，自动继承项目目录与规范`
-              : "通用场景一键调用的常用 AI 指令 · 在对话 `/`、右键、截屏与浮窗中统一生效"}
+              ? `仅「${scopeProject.name}」使用的快捷指令 · 在项目内输入 / 或命中本项目窗口时优先展示`
+              : "日常通用的快捷指令 · 在对话 `/` 和闪派中一键调用"}
           </span>
           {primaryPlaybooks.length > 0 && (
             <span className="pp-auto-section-meta">{filteredPlaybooks.length} 条</span>
@@ -415,7 +425,7 @@ export function ShortcutsPanelView({
               </svg>
               <span>项目专属指令</span>
               <span className="pp-project-rail-count" data-muted="true">{matchedProjectPlaybooks.length}</span>
-              <span className="pp-shortcuts-project-hint">仅在对应项目内优先展示，可在此统一管理或迁回通用</span>
+              <span className="pp-shortcuts-project-hint">仅在对应项目内优先展示，可随时移回日常通用</span>
             </button>
 
             {projectSectionOpen && (

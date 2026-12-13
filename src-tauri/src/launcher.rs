@@ -2875,6 +2875,15 @@ fn trigger_launcher_open(app: AppHandle) {
 }
 
 #[tauri::command]
+async fn launcher_frontmost_context(app: AppHandle) -> Option<crate::context::FrontmostContext> {
+    let focus = *app.state::<PreviousFocus>().0.lock().unwrap();
+    tauri::async_runtime::spawn_blocking(move || crate::context::capture_frontmost_context(focus))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
 fn trigger_screenshot_capture(app: AppHandle) {
     request_global_screenshot(&app);
 }
@@ -3004,6 +3013,7 @@ pub fn run() {
             dismiss_launcher,
             resize_launcher,
             launch_app,
+            launcher_frontmost_context,
             launcher_search_files,
             launcher_open_path,
             launcher_run_system_action,

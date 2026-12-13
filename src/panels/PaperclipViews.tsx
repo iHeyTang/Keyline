@@ -468,6 +468,7 @@ export function TasksView({
   onOpenLink,
   onCreateTaskFromWiki,
   onCreateMicroTool,
+  onGeneralizeMicroTool,
   onCreatePlaybook,
   onRunPlaybook,
   onEditPlaybook,
@@ -534,6 +535,7 @@ export function TasksView({
   onOpenLink?: (url: string) => void;
   onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
   onCreateMicroTool?: (projectId: string) => void;
+  onGeneralizeMicroTool?: (tool: ToolRegistryRecord, sourceProject: TaskProject) => void;
   onCreatePlaybook?: (projectId: string) => void;
   onRunPlaybook?: (playbook: QuickAction) => void;
   onEditPlaybook?: (playbook: QuickAction) => void;
@@ -1600,6 +1602,7 @@ export function TasksView({
             launchRequest={projectToolsLaunchRequest}
             onEditProject={onEditProject}
             onCreateMicroTool={(pid) => onCreateMicroTool?.(pid)}
+            onGeneralizeMicroTool={onGeneralizeMicroTool}
             onCreatePlaybook={onCreatePlaybook}
             onRunPlaybook={onRunPlaybook}
             onEditPlaybook={onEditPlaybook}

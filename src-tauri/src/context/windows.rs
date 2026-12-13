@@ -902,3 +902,28 @@ pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
     }
     snapshot
 }
+
+pub(super) fn capture_frontmost(
+    focus: Option<crate::platform::FocusAnchor>,
+) -> Option<super::FrontmostContext> {
+    let hwnd = match focus {
+        Some(anchor) => anchor.hwnd as HWND,
+        None => unsafe { GetForegroundWindow() },
+    };
+    if hwnd.is_null() {
+        return None;
+    }
+    let pid = window_pid(hwnd);
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    let (app_name, app_id) = app_identity(pid)?;
+    let window_title = window_context(hwnd).and_then(|win| win.title);
+    Some(super::FrontmostContext {
+        app_name,
+        app_id,
+        window_title,
+        page_url: None,
+        document_path: None,
+    })
+}

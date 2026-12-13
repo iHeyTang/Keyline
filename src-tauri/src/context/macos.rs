@@ -1041,6 +1041,91 @@ pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
     })
 }
 
+pub(super) fn capture_frontmost(
+    focus: Option<crate::platform::FocusAnchor>,
+) -> Option<super::FrontmostContext> {
+    autoreleasepool(|_| {
+        let app = match focus.filter(|&pid| pid > 0 && pid as u32 != std::process::id()) {
+            Some(pid) => NSRunningApplication::runningApplicationWithProcessIdentifier(pid),
+            None => NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .filter(|app| {
+                    let pid = app.processIdentifier();
+                    pid > 0 && pid as u32 != std::process::id()
+                }),
+        }?;
+        let pid = app.processIdentifier();
+        let app_name = app
+            .localizedName()
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        let app_id = app
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        if app_name.is_empty() && app_id.is_empty() {
+            return None;
+        }
+
+        let mut window_title: Option<String> = None;
+        let mut page_url: Option<String> = None;
+        let mut document_path: Option<String> = None;
+
+        if unsafe { AXIsProcessTrusted() != 0 } {
+            let reader = AxReader {
+                deadline: Instant::now() + Duration::from_millis(80),
+            };
+            if let Some(app_elem) = CfObject::from_owned(unsafe { AXUIElementCreateApplication(pid) }) {
+                unsafe { AXUIElementSetMessagingTimeout(app_elem.as_ptr(), 0.05) };
+                let window = reader
+                    .element(&app_elem, c"AXFocusedWindow")
+                    .or_else(|| reader.element(&app_elem, c"AXMainWindow"));
+                if let Some(window) = &window {
+                    window_title = reader.label(window, c"AXTitle");
+                    if let Some(doc_raw) = reader.url_string(window, c"AXDocument", URL_LIMIT) {
+                        if let Ok(parsed) = tauri::Url::parse(doc_raw.trim()) {
+                            match parsed.scheme() {
+                                "http" | "https"
+                                    if parsed.host().is_some()
+                                        && parsed.username().is_empty()
+                                        && parsed.password().is_none() =>
+                                {
+                                    page_url = Some(parsed.to_string());
+                                }
+                                "file" => {
+                                    if let Ok(path) = parsed.to_file_path() {
+                                        let text = path.to_string_lossy().into_owned();
+                                        if !text.is_empty() {
+                                            document_path = Some(text);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if page_url.is_none() && reader.active() {
+                    if let Some(focused) = reader.element(&app_elem, c"AXFocusedUIElement") {
+                        let path = reader.hierarchy(focused, pid);
+                        if let Some(web_area) = path.iter().rev().find(|node| node.role == "AXWebArea") {
+                            page_url = reader.web_url(&web_area.element, c"AXURL");
+                        }
+                    }
+                }
+            }
+        }
+
+        Some(super::FrontmostContext {
+            app_name,
+            app_id,
+            window_title,
+            page_url,
+            document_path,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -41,6 +41,7 @@ export function ProjectEditorModal({
   const [name, setName] = useState("");
   const [wikiDir, setWikiDir] = useState("");
   const [referencePathsText, setReferencePathsText] = useState("");
+  const [contextUrlsText, setContextUrlsText] = useState("");
   const [color, setColor] = useState<string>(DEFAULT_PROJECT_COLOR);
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [defaultCwd, setDefaultCwd] = useState("");
@@ -73,15 +74,21 @@ export function ProjectEditorModal({
       setName(project.name);
       setWikiDir(project.wikiDir ?? "");
       setReferencePathsText((project.referencePaths ?? []).join("\n"));
+      setContextUrlsText((project.contextUrls ?? []).join("\n"));
       setColor(normalizeProjectColor(project.color));
       setDefaultCwd(project.defaultCwd ?? "");
       setDefaultAgentId(project.defaultAgentId ?? "");
       setRunBootstrap(false);
-      setShowMore(Boolean(project.wikiDir?.trim() || (project.referencePaths?.length ?? 0) > 0));
+      setShowMore(Boolean(
+        project.wikiDir?.trim()
+        || (project.referencePaths?.length ?? 0) > 0
+        || (project.contextUrls?.length ?? 0) > 0,
+      ));
     } else {
       setName("");
       setWikiDir("");
       setReferencePathsText("");
+      setContextUrlsText("");
       setColor(pickNextProjectColor(existingColorsRef.current));
       setDefaultCwd("");
       setDefaultAgentId("");
@@ -198,12 +205,17 @@ export function ProjectEditorModal({
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
+      const contextUrls = contextUrlsText
+        .split(/[\r\n,，]+/)
+        .map((line) => line.trim())
+        .filter(Boolean);
       await onSave(
         {
           ...(project ? { id: project.id } : {}),
           name: name.trim(),
           wikiDir: wikiDir.trim() || null,
           referencePaths,
+          contextUrls,
           color,
           defaultCwd: defaultCwd.trim() || null,
           defaultAgentId: defaultAgentId || null,
@@ -556,6 +568,21 @@ export function ProjectEditorModal({
                   value={referencePathsText}
                   placeholder="/Users/.../docs/architecture.md"
                   onChange={(e) => setReferencePathsText(e.target.value)}
+                />
+              </div>
+
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="pp-project-context-urls">
+                  关联网址
+                  <span className="pp-onboard-optional">选填 · 打开这些网页时，闪派会自动优先推荐本项目的工具与指令</span>
+                </label>
+                <textarea
+                  id="pp-project-context-urls"
+                  className="pp-onboard-textarea"
+                  rows={2}
+                  value={contextUrlsText}
+                  placeholder={"github.com/your-org/your-repo\nfeishu.cn/base/..."}
+                  onChange={(e) => setContextUrlsText(e.target.value)}
                 />
               </div>
             </div>

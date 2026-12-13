@@ -221,6 +221,7 @@ export interface DecisionOption {
 }
 
 export type ToolSourceKind = "builtin" | "agent_authored" | "community_package" | "community_mcp";
+export type ToolScopeMode = "global" | "project" | "project_bound";
 export type ToolDraftStatus = "drafting" | "tested" | "awaiting_approval" | "published" | "rejected";
 export type McpServerTransport = "stdio" | "sse" | "streamable_http";
 
@@ -240,6 +241,13 @@ export interface ToolRegistryRecord {
   description: string;
   sourceKind: ToolSourceKind;
   version: string;
+  /**
+   * Scope mode:
+   * - "global": everyday general-purpose tool (default)
+   * - "project": dedicated to one specific project (`projectId`)
+   * - "project_bound": reusable across all projects, with per-project isolated data & runtime `ctx.project`
+   */
+  scopeMode?: ToolScopeMode;
   projectId?: string;
   authorAgentId?: string;
   sourceRef?: string;
@@ -265,6 +273,7 @@ export interface ToolRegistryInput {
   description?: string;
   sourceKind: ToolSourceKind;
   version?: string;
+  scopeMode?: ToolScopeMode;
   projectId?: string | null;
   authorAgentId?: string;
   sourceRef?: string;
@@ -405,6 +414,8 @@ export interface TaskProject {
   wikiDir?: string;
   /** Pinned local directory or file paths automatically referenced by tasks in this project. */
   referencePaths?: string[];
+  /** Optional associated websites/URL prefixes (e.g. "github.com/org/superun") for desktop context auto-matching. */
+  contextUrls?: string[];
   /** Legacy MatterDocument IDs promoted into this project's shared reference library. */
   pinnedDocIds?: string[];
   color: string;
@@ -427,6 +438,7 @@ export interface TaskProjectInput {
   instructions?: string | null;
   wikiDir?: string | null;
   referencePaths?: string[];
+  contextUrls?: string[];
   pinnedDocIds?: string[];
   color?: string;
   defaultCwd?: string | null;
@@ -984,6 +996,10 @@ export interface AgentContextRules {
   resources: AgentContextResource[];
   extensions?: string[];
   keywords?: string[];
+  /** Optional app names or bundle IDs where this capability should surface (empty = all apps). */
+  apps?: string[];
+  /** Optional URL/domain substrings where this capability should surface (empty = all URLs). */
+  urlPatterns?: string[];
   actionLabel?: string;
   promptTemplate?: string;
 }
@@ -1251,6 +1267,10 @@ export interface QuickAction {
   acceptsInput: QuickActionAcceptsInput;
   /** Optional dot-prefixed file extensions (e.g. [".pdf", ".docx"]) when acceptsInput === "file". Empty/omitted matches all files. */
   acceptExtensions?: string[];
+  /** Optional app names/aliases or bundle IDs limiting when this shortcut auto-surfaces in Flash/Launcher. */
+  matchApps?: string[];
+  /** Optional URL/domain substrings limiting when this shortcut auto-surfaces in Flash/Launcher. */
+  matchUrlPatterns?: string[];
   pinned: boolean;
   sortOrder: number;
   isBuiltin: boolean;
@@ -1277,6 +1297,8 @@ export interface QuickActionInput {
   showInContext?: boolean;
   acceptsInput?: QuickActionAcceptsInput;
   acceptExtensions?: string[];
+  matchApps?: string[];
+  matchUrlPatterns?: string[];
   pinned?: boolean;
   sortOrder?: number;
 }

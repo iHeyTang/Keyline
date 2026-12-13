@@ -55,7 +55,7 @@ test("project-scoped tools & shortcuts persist projectId, reject builtin moves, 
   // Builtin tools cannot be moved to a project
   assert.throws(
     () => engine.handle("tool_set_project", { id: "keyline.qr-code", projectId: projA.id }),
-    /内置微工具始终为全局通用/,
+    /内置微工具始终为日常通用/,
   );
 
   // Move tool between projects and back to global
@@ -327,4 +327,115 @@ test("MCP keyline_list_tools filters by current task project and hides archived/
 
   const qaListProjA = await callMcpTool(grantA.url, grantA.token, "quick_action_list", { projectId: projA.id });
   assert.deepEqual(qaListProjA.quickActions.map((q) => q.id), [qaSaved.quickAction.id]);
+});
+
+test("project_bound micro-tools isolate ctx.dataDir/ctx.storage per project and support tool_set_scope & context rules", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-proj-bound-"));
+  const repoA = join(dir, "repo-alpha");
+  const repoB = join(dir, "repo-beta");
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "研发团队", mission: "交付" });
+  const projA = engine.handle("project_upsert", {
+    orgId: org.id,
+    name: "Alpha",
+    defaultCwd: repoA,
+    contextUrls: ["github.com/acme/alpha", "feishu.cn/base/alpha"],
+    color: "#2563eb",
+  });
+  const projB = engine.handle("project_upsert", {
+    orgId: org.id,
+    name: "Beta",
+    defaultCwd: repoB,
+    color: "#16a34a",
+  });
+  assert.deepEqual(projA.contextUrls, ["github.com/acme/alpha", "feishu.cn/base/alpha"]);
+
+  // Verify quick_action matchApps & matchUrlPatterns persistence
+  const scopedQa = engine.handle("quick_action_upsert", {
+    title: "飞书纪要",
+    kind: "agent_prompt",
+    promptTemplate: "整理纪要：{{input}}",
+    matchApps: ["飞书", "Lark"],
+    matchUrlPatterns: ["feishu.cn"],
+  });
+  assert.deepEqual(scopedQa.matchApps, ["飞书", "Lark"]);
+  assert.deepEqual(scopedQa.matchUrlPatterns, ["feishu.cn"]);
+
+  // Publish a project_bound tool that stores per-project state via ctx.storage
+  const published = engine.handle("micro_tool_publish", {
+    slug: "shared-notes",
+    title: "多项目备忘",
+    description: "按项目隔离存储",
+    scopeMode: "project_bound",
+    permissions: ["storage"],
+    inputSchema: { type: "object", properties: { note: { type: "string" } } },
+    code: [
+      `export default async function run(input, ctx) {`,
+      `  const prev = await ctx.storage.get("notes", []);`,
+      `  const next = input.note ? [...prev, input.note] : prev;`,
+      `  if (input.note) await ctx.storage.set("notes", next);`,
+      `  return { output: { projectId: ctx.project?.id ?? null, projectName: ctx.project?.name ?? null, dataDir: ctx.dataDir, notes: next } };`,
+      `}`,
+    ].join("\n"),
+  });
+  assert.equal(published.scopeMode, "project_bound");
+  assert.equal(published.projectId, undefined);
+
+  // Run in Project A and Project B -> each receives its own ctx.project and isolated dataDir/storage!
+  const runA1 = await engine.handle("tool_run", {
+    toolId: published.id,
+    projectId: projA.id,
+    input: { note: "alpha-task-1" },
+    actor: "human",
+  });
+  const runB1 = await engine.handle("tool_run", {
+    toolId: published.id,
+    projectId: projB.id,
+    input: { note: "beta-task-1" },
+    actor: "human",
+  });
+  const runA2 = await engine.handle("tool_run", {
+    toolId: published.id,
+    projectId: projA.id,
+    input: {},
+    actor: "human",
+  });
+
+  assert.equal(runA1.output.projectId, projA.id);
+  assert.equal(runB1.output.projectId, projB.id);
+  assert.notEqual(runA1.output.dataDir, runB1.output.dataDir);
+  assert.deepEqual(runA2.output.notes, ["alpha-task-1"]);
+  assert.deepEqual(runB1.output.notes, ["beta-task-1"]);
+
+  // Per-project data info & clear only clears Project A, leaving Project B intact
+  const infoA = engine.handle("tool_data_info", { toolId: published.id, projectId: projA.id });
+  const infoB = engine.handle("tool_data_info", { toolId: published.id, projectId: projB.id });
+  assert.ok(infoA.fileCount >= 1);
+  assert.ok(infoB.fileCount >= 1);
+  assert.notEqual(infoA.dataDir, infoB.dataDir);
+
+  engine.handle("tool_data_clear", { toolId: published.id, projectId: projA.id });
+  const afterClearA = engine.handle("tool_data_info", { toolId: published.id, projectId: projA.id });
+  const afterClearB = engine.handle("tool_data_info", { toolId: published.id, projectId: projB.id });
+  assert.equal(afterClearA.fileCount, 0);
+  assert.ok(afterClearB.fileCount >= 1);
+
+  // tool_set_scope switches cleanly between project_bound, project, and global
+  const boundToA = engine.handle("tool_set_scope", { id: published.id, scopeMode: "project", projectId: projA.id });
+  assert.equal(boundToA.scopeMode, "project");
+  assert.equal(boundToA.projectId, projA.id);
+
+  const backToGlobal = engine.handle("tool_set_scope", { id: published.id, scopeMode: "global" });
+  assert.equal(backToGlobal.scopeMode, "global");
+  assert.equal(backToGlobal.projectId, undefined);
 });
