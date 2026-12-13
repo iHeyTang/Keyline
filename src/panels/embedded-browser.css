@@ -789,8 +789,8 @@
 }
 
 .eb-start-live-pill[data-tone="warn"] {
-  background: color-mix(in srgb, #f59e0b 14%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 14%, transparent));
+  color: var(--keyline-status-warning);
 }
 
 .eb-start-live-pill[data-tone="agent"] {
@@ -2738,9 +2738,9 @@
   gap: 4px;
   padding: 9px 12px;
   border-radius: 9px;
-  background: color-mix(in srgb, #f59e0b 10%, var(--pp-surface-subtle));
-  border: 1px solid color-mix(in srgb, #f59e0b 26%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 10%, var(--pp-surface-subtle)));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 24%, transparent);
+  color: var(--keyline-status-warning);
   font-size: 12px;
   line-height: 1.45;
 }

@@ -173,8 +173,8 @@
 }
 
 .rt-badge[data-tone="warn"] {
-  color: #b45309;
-  background: rgb(245 158 11 / 14%);
+  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 14%));
 }
 
 .rt-badge[data-tone="plan"] {
@@ -385,7 +385,7 @@
 }
 
 .rt-quota-row-pct[data-tone="warn"] {
-  color: #b45309;
+  color: var(--keyline-status-warning);
 }
 
 .rt-quota-row-pct[data-tone="danger"] {
@@ -429,8 +429,8 @@
   border-radius: 6px;
   font-size: 11px;
   line-height: 1.4;
-  color: #b45309;
-  background: rgb(245 158 11 / 12%);
+  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 12%));
 }
 
 .rt-quota-alert-text {
@@ -564,9 +564,9 @@
 }
 
 .rt-pill-btn[data-tone="warn"] {
-  border-color: rgb(245 158 11 / 38%);
-  color: #b45309;
-  background: rgb(245 158 11 / 10%);
+  border-color: color-mix(in srgb, var(--keyline-status-warning) 36%, transparent);
+  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 10%));
 }
 
 .rt-pill-btn[data-tone="warn"]:hover:not(:disabled) {

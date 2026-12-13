@@ -304,8 +304,8 @@
 }
 
 .pw-tree-pill[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 15%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 15%, transparent));
+  color: var(--keyline-status-warning, #cf6800);
 }
 
 .pw-tree-row-actions {
@@ -537,8 +537,8 @@
 }
 
 .pw-source-tag[data-readonly="true"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 11%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 11%, transparent));
+  color: var(--keyline-status-warning, #cf6800);
 }
 
 .pw-dirty-pill {

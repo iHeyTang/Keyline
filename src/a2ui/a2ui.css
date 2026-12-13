@@ -268,19 +268,19 @@
 
 .a2ui-badge[data-tone="ok"] {
   color: var(--keyline-status-success);
-  background: color-mix(in srgb, var(--keyline-status-success) 11%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 11%, transparent));
   border-color: color-mix(in srgb, var(--keyline-status-success) 24%, transparent);
 }
 
 .a2ui-badge[data-tone="warn"] {
   color: var(--keyline-status-warning);
-  background: color-mix(in srgb, var(--keyline-status-warning) 12%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 12%, transparent));
   border-color: color-mix(in srgb, var(--keyline-status-warning) 26%, transparent);
 }
 
 .a2ui-badge[data-tone="danger"] {
   color: var(--keyline-status-destructive);
-  background: color-mix(in srgb, var(--keyline-status-destructive) 11%, transparent);
+  background: var(--keyline-status-destructive-bg, color-mix(in srgb, var(--keyline-status-destructive) 11%, transparent));
   border-color: color-mix(in srgb, var(--keyline-status-destructive) 24%, transparent);
 }
 

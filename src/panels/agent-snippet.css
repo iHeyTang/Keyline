@@ -18,13 +18,13 @@
 .agent-snippet-done-note {
   font-size: 12px;
   line-height: 1.45;
-  color: var(--keyline-status-success, #237348);
+  color: var(--keyline-status-success, #168049);
 }
 
 .agent-snippet-done-note code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 12%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 12%, transparent));
   font-size: 11.5px;
 }
 
@@ -32,7 +32,7 @@
   margin: 0;
   font-size: 11.5px;
   line-height: 1.4;
-  color: var(--keyline-status-warning, #b45309);
+  color: var(--keyline-status-warning, #cf6800);
 }
 
 /* Inline Partner Deep-Link Pill inside prose ([动效导演](keyline://agent/...)) */
@@ -172,7 +172,7 @@
 .agent-snippet-qr-status[data-phase="expired"],
 .agent-snippet-qr-status[data-phase="denied"],
 .agent-snippet-qr-status[data-phase="failed"] {
-  color: #b45309;
+  color: var(--keyline-status-warning);
 }
 
 .agent-snippet-qr-dot {

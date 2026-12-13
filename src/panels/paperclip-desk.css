@@ -2908,12 +2908,12 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-phase-pill[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning) 11%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 11%, transparent));
   color: var(--keyline-status-warning);
 }
 
 .pp-phase-pill[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success) 9%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 9%, transparent));
   color: var(--keyline-status-success);
 }
 
@@ -3401,12 +3401,12 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-handoff-kind-pill[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success) 13%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 13%, transparent));
   color: var(--keyline-status-success);
 }
 
 .pp-handoff-kind-pill[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning) 15%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 15%, transparent));
   color: var(--keyline-status-warning);
 }
 
@@ -3416,7 +3416,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-handoff-kind-pill[data-tone="error"] {
-  background: color-mix(in srgb, var(--keyline-status-error) 14%, transparent);
+  background: var(--keyline-status-error-bg, color-mix(in srgb, var(--keyline-status-error) 14%, transparent));
   color: var(--keyline-status-error);
 }
 
@@ -5920,8 +5920,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-doc-status-chip[data-tone="warn"] {
-  background: color-mix(in srgb, #f59e0b 16%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 14%, transparent));
+  color: var(--keyline-status-warning);
 }
 
 .pp-doc-status-chip[data-tone="busy"] {
@@ -6308,7 +6308,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-inbox-row-status[data-tone="warn"] {
-  color: #b45309;
+  color: var(--keyline-status-warning);
 }
 
 .pp-inbox-row-status[data-tone="busy"] {
@@ -6574,8 +6574,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-inbox-kind-pill[data-tone="warn"] {
-  color: #b45309;
-  background: rgb(245 158 11 / 14%);
+  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 14%));
 }
 
 .pp-inbox-kind-pill[data-tone="busy"] {
@@ -6736,8 +6736,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-inbox-row-count[data-tone="warn"] {
-  background: rgb(245 158 11 / 16%);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 14%));
+  color: var(--keyline-status-warning);
 }
 
 .pp-inbox-row-count[data-tone="busy"] {
@@ -8722,7 +8722,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-model-picker-status[data-tone="warn"] {
-  color: #b45309;
+  color: var(--keyline-status-warning);
 }
 
 .pp-model-picker-meta {
@@ -9091,7 +9091,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-runtime-caption-text[data-tone="warn"] {
-  color: #b45309;
+  color: var(--keyline-status-warning);
 }
 
 .pp-runtime-caption-actions {
@@ -10591,8 +10591,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-cwd-badge[data-pending="true"] {
-  background: color-mix(in srgb, #d97706 12%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 12%, transparent));
+  color: var(--keyline-status-warning);
 }
 
 .pp-cwd-path {
@@ -11190,7 +11190,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-conn-status-text[data-state="warn"] {
-  color: #b45309;
+  color: var(--keyline-status-warning);
 }
 
 .pp-conn-live-trail {
@@ -14922,8 +14922,8 @@ button.pp-list-row[aria-selected="true"],
   font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--keyline-status-warning) 16%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 16%, transparent));
+  color: var(--keyline-status-warning);
   flex: none;
 }
 
@@ -15068,7 +15068,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-approval-pill.is-warn {
-  background: color-mix(in srgb, var(--keyline-status-warning) 16%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 16%, transparent));
   color: var(--keyline-status-warning);
 }
 
@@ -15202,8 +15202,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-delivery-tag[data-tone="warn"] {
-  color: #b45309;
-  background: rgb(245 158 11 / 12%);
+  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 12%));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -15285,14 +15285,14 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-safety-trigger[data-tone="danger"] {
-  color: #b45309;
-  background: rgb(245 158 11 / 12%);
+  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 12%));
 }
 
 .pp-safety-trigger[data-tone="danger"]:hover:not(:disabled),
 .pp-safety-trigger[data-tone="danger"][data-open="true"] {
-  background: rgb(245 158 11 / 18%);
-  color: #b45309;
+  background: color-mix(in srgb, var(--keyline-status-warning) 18%, transparent);
+  color: var(--keyline-status-warning);
 }
 
 .pp-safety-trigger[data-tone="readonly"] {
@@ -15414,8 +15414,8 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-safety-option-icon[data-tone="danger"] {
-  background: rgb(245 158 11 / 14%);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 14%));
+  color: var(--keyline-status-warning);
 }
 
 .pp-safety-option-copy {
@@ -17084,7 +17084,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-wb-status-pill[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning) 14%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 14%, transparent));
   color: var(--keyline-status-warning);
 }
 
@@ -17094,7 +17094,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-wb-status-pill[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success) 13%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 13%, transparent));
   color: var(--keyline-status-success);
 }
 
@@ -17391,13 +17391,13 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-handoff-icon[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #b45309) 11%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 13%, transparent));
+  color: var(--keyline-status-warning, #cf6800);
 }
 
 .pp-handoff-icon[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #237348) 11%, transparent);
-  color: var(--keyline-status-success, #237348);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 12%, transparent));
+  color: var(--keyline-status-success, #168049);
 }
 
 .pp-handoff-icon[data-tone="accent"] {
@@ -17445,8 +17445,8 @@ button.pp-list-row[aria-selected="true"],
   padding: 7px 10px;
   list-style: none;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--keyline-status-warning, #b45309) 6.5%, transparent);
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #b45309) 16%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 8%, transparent));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #cf6800) 20%, transparent);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -18708,7 +18708,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-task-rail-tag[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning) 14%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 14%, transparent));
   color: var(--keyline-status-warning);
 }
 
