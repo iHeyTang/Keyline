@@ -1323,10 +1323,12 @@ export function AgentArtifactCard({
   artifact,
   onOpenPreview,
   inlineMedia = true,
+  active = false,
 }: {
   artifact: AgentArtifactFile;
   onOpenPreview(artifact: AgentArtifactFile): void;
   inlineMedia?: boolean;
+  active?: boolean;
 }) {
   const [saveError, setSaveError] = useState("");
   const kind = detectArtifactPreviewKind(artifact);
@@ -1334,7 +1336,7 @@ export function AgentArtifactCard({
     return <InlineMediaArtifactCard artifact={artifact} kind={kind} onOpenPreview={onOpenPreview} />;
   }
   return (
-    <StreamCard category="resource" tone="neutral" size="compact" className="agent-file-card">
+    <StreamCard category="resource" tone="neutral" size="compact" active={active} className="agent-file-card">
       <StreamCardHeader
         onPrimaryClick={() => onOpenPreview(artifact)}
         primaryAriaLabel={`预览 ${artifact.name}`}

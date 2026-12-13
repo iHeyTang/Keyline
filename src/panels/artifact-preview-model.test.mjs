@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import test from "node:test";
 import {
@@ -11,6 +12,7 @@ import {
   inferPreviewMimeType,
   parseDelimitedTable,
   parseZipDirectory,
+  shouldPreviewArtifactInSidebar,
 } from "./artifact-preview-model.ts";
 
 function buildTestZip(entries) {
@@ -171,4 +173,42 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape videos tigh
   assert.equal(formatMediaTime(65), "1:05");
   assert.equal(formatMediaTime(3661), "1:01:01");
   assert.equal(formatMediaTime(Number.NaN), "0:00");
+});
+
+test("shouldPreviewArtifactInSidebar opens document/file cards in sidebar while keeping media lightbox modal", () => {
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "Mofli产品机会评估.md", mimeType: "text/markdown" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "report.pdf", mimeType: "application/pdf" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "metrics.csv", mimeType: "text/csv" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "preview.html", mimeType: "text/html" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "config.json", mimeType: "application/json" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "notes.txt", mimeType: "text/plain" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "bundle.zip", mimeType: "application/zip" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "brief.docx", mimeType: "application/octet-stream" }), true);
+
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "cover.png", mimeType: "image/png" }), false);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "demo.mp4", mimeType: "video/mp4" }), false);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "voice.mp3", mimeType: "audio/mpeg" }), false);
+});
+
+test("MatterXrayView and AgentWorkspaceWindow route document artifact cards into the Files sidebar", () => {
+  const matterSrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const workspaceSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  const filesExtSrc = readFileSync(new URL("./ConversationFilesExtension.tsx", import.meta.url), "utf8");
+
+  assert.match(matterSrc, /shouldPreviewArtifactInSidebar/);
+  assert.match(matterSrc, /activeArtifact:\s*activeSidebarArtifact/);
+  assert.match(matterSrc, /artifactOpenSeq:\s*matterArtifactOpenSeq/);
+  assert.doesNotMatch(matterSrc, /onPreviewArtifact=\{setPreviewArtifact\}/);
+  assert.doesNotMatch(matterSrc, /onOpenPreview=\{setPreviewArtifact\}/);
+  assert.doesNotMatch(matterSrc, /<AgentArtifactCard[^>]*setPreviewArtifact/);
+
+  assert.match(workspaceSrc, /shouldPreviewArtifactInSidebar/);
+  assert.match(workspaceSrc, /activeArtifact:\s*activeSidebarArtifact/);
+  assert.match(workspaceSrc, /artifactOpenSeq:\s*sidebarArtifactOpenSeq/);
+  assert.doesNotMatch(workspaceSrc, /onPreviewArtifact=\{setChatPreviewArtifact\}/);
+  assert.doesNotMatch(workspaceSrc, /onOpenPreview=\{setChatPreviewArtifact\}/);
+  assert.doesNotMatch(workspaceSrc, /<AgentArtifactCard[^>]*setChatPreviewArtifact/);
+
+  assert.match(filesExtSrc, /artifactOpenSeq/);
+  assert.match(filesExtSrc, /setSelectedSharedKey\(`art:\$\{activeArtifact\.id\}`\)/);
 });
