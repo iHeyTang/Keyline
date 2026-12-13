@@ -470,6 +470,13 @@ export function AgentWorkspaceWindow({
   const [projectWikiActive, setProjectWikiActive] = useState(false);
   const [projectToolsActive, setProjectToolsActive] = useState(false);
   const [projectToolsLaunchRequest, setProjectToolsLaunchRequest] = useState<ProjectToolsLaunchRequest | null>(null);
+  const [companionToolRequest, setCompanionToolRequest] = useState<{
+    toolId: string;
+    projectId: string;
+    toggle?: boolean;
+    nonce: number;
+  } | null>(null);
+  const [activeCompanionToolId, setActiveCompanionToolId] = useState<string | null>(null);
   const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
@@ -4611,6 +4618,14 @@ export function AgentWorkspaceWindow({
             showTools={projectToolsActive}
             onShowToolsChange={(show) => setProjectToolsActive(show)}
             projectToolsLaunchRequest={projectToolsLaunchRequest}
+            activeCompanionToolId={activeCompanionToolId}
+            onSelectProjectTool={(projectId, toolId, mode) => {
+              if (mode === "companion") {
+                setCompanionToolRequest({ toolId, projectId, toggle: true, nonce: Date.now() });
+                return;
+              }
+              openProjectNav(projectId, { openTools: true, toolId });
+            }}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
             onOpenLink={openExternalLink}
@@ -4712,6 +4727,12 @@ export function AgentWorkspaceWindow({
                   }
                   onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
                   browserOccluded={browserOccluded}
+                  tools={bundle?.tools ?? []}
+                  companionToolRequest={companionToolRequest}
+                  onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
+                  onCompanionToolStateChange={({ toolId }) => setActiveCompanionToolId(toolId)}
+                  onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
+                  onToolsChanged={() => { void loadBundle(); }}
                 />
               );
             }}

@@ -7,7 +7,8 @@ import type {
   AgentProfile, ApprovalRequest, Channel, DecisionOption, FolderWatcher, InboxItem,
   MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
-import { countProjectToolboxItems } from "../shared/capability-scope";
+import { countProjectToolboxItems, selectToolsForProjectToolbox } from "../shared/capability-scope";
+import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { ProjectToolsView, type ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -463,6 +464,8 @@ export function TasksView({
   showTools = false,
   onShowToolsChange,
   projectToolsLaunchRequest = null,
+  activeCompanionToolId = null,
+  onSelectProjectTool,
   wikiRevealRequest = null,
   onConsumeWikiRevealRequest,
   onOpenLink,
@@ -530,6 +533,8 @@ export function TasksView({
   showTools?: boolean;
   onShowToolsChange?: (show: boolean) => void;
   projectToolsLaunchRequest?: ProjectToolsLaunchRequest | null;
+  activeCompanionToolId?: string | null;
+  onSelectProjectTool?: (projectId: string, toolId: string, mode: "companion" | "stage") => void;
   wikiRevealRequest?: ProjectWikiRevealRequest | null;
   onConsumeWikiRevealRequest?: () => void;
   onOpenLink?: (url: string) => void;
@@ -593,6 +598,8 @@ export function TasksView({
   const [localShowTools, setLocalShowTools] = useState(showTools);
   const toolsActive = onShowToolsChange ? showTools : localShowTools;
   const setToolsActive = onShowToolsChange ?? setLocalShowTools;
+  const [projectToolsTreeCollapsed, setProjectToolsTreeCollapsed] = useState(false);
+  const [activeProjectToolsStageTab, setActiveProjectToolsStageTab] = useState<string | null>(null);
 
   const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
   const [myTurnOpen, setMyTurnOpen] = useState(true);
@@ -839,6 +846,10 @@ export function TasksView({
   const projectToolboxCounts = useMemo(
     () => (selectedProject ? countProjectToolboxItems(tools, playbooks, selectedProject.id) : null),
     [selectedProject, tools, playbooks],
+  );
+  const projectEnabledTools = useMemo(
+    () => (selectedProject ? selectToolsForProjectToolbox(tools, selectedProject.id).allTools.filter((t) => t.enabled) : []),
+    [selectedProject, tools],
   );
   const myTurnTotalCount = scopedExternalPending.length + myTurnPartition.allMyTurn.length;
   const openTasksCount = myTurnTotalCount + inProgressMatters.length + waitingMatters.length;
@@ -1343,29 +1354,135 @@ export function TasksView({
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  className="pp-task-rail-proj-entry"
-                  aria-current={activeStage.kind === "tools" ? "page" : undefined}
-                  data-active={activeStage.kind === "tools" || undefined}
-                  title={`「${selectedProject.name}」专属微工具与快捷指令`}
-                  onClick={() => {
-                    const next = !toolsActive;
-                    if (next) {
-                      if (wikiActive) setWikiActive(false);
-                      if (automationsActive) setAutomationsActive(false);
-                    }
-                    setToolsActive(next);
-                  }}
-                >
-                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
-                  </svg>
-                  <span className="pp-task-rail-proj-entry-label">工具箱</span>
-                  {projectToolboxCounts && projectToolboxCounts.total > 0 && (
-                    <span className="pp-project-rail-count" data-muted="true">{projectToolboxCounts.total}</span>
+                <div className="pp-task-rail-proj-toolbox-group">
+                  <div className="pp-task-rail-proj-entry-wrap">
+                    <button
+                      type="button"
+                      className="pp-task-rail-proj-entry"
+                      aria-current={activeStage.kind === "tools" ? "page" : undefined}
+                      data-active={activeStage.kind === "tools" || undefined}
+                      title={`打开「${selectedProject.name}」完整工具箱（管理微工具与快捷指令）`}
+                      onClick={() => {
+                        const next = !toolsActive;
+                        if (next) {
+                          if (wikiActive) setWikiActive(false);
+                          if (automationsActive) setAutomationsActive(false);
+                        }
+                        setToolsActive(next);
+                      }}
+                    >
+                      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
+                      </svg>
+                      <span className="pp-task-rail-proj-entry-label">工具箱</span>
+                      {projectToolboxCounts && projectToolboxCounts.total > 0 && (
+                        <span className="pp-project-rail-count" data-muted="true">{projectToolboxCounts.total}</span>
+                      )}
+                    </button>
+                    {projectEnabledTools.length > 0 && (
+                      <button
+                        type="button"
+                        className="pp-task-rail-proj-fold-btn"
+                        aria-expanded={!projectToolsTreeCollapsed}
+                        aria-label={projectToolsTreeCollapsed ? "展开项目工具" : "收起项目工具"}
+                        title={projectToolsTreeCollapsed ? "展开项目工具" : "收起项目工具"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setProjectToolsTreeCollapsed((v) => !v);
+                        }}
+                      >
+                        <svg
+                          className="pp-task-rail-chevron"
+                          data-expanded={!projectToolsTreeCollapsed || undefined}
+                          width="10"
+                          height="10"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+
+                  {projectEnabledTools.length > 0 && !projectToolsTreeCollapsed && (
+                    <div className="pp-task-rail-proj-sublist" role="group" aria-label={`${selectedProject.name} 快捷直达工具`}>
+                      {projectEnabledTools.map((tool) => {
+                        const isCompanionOpen = activeStage.kind === "matter" && activeCompanionToolId === tool.id;
+                        const isStageActive = activeStage.kind === "tools"
+                          && activeProjectToolsStageTab === tool.id;
+                        const isActive = isCompanionOpen || isStageActive;
+                        const canPopOut = toolSupportsA2UIPanel(tool);
+                        return (
+                          <div
+                            key={tool.id}
+                            className="pp-task-rail-proj-subitem-wrap"
+                            data-active={isActive || undefined}
+                          >
+                            <button
+                              type="button"
+                              className="pp-task-rail-proj-subitem"
+                              aria-pressed={activeStage.kind === "matter" ? isCompanionOpen : undefined}
+                              title={activeStage.kind === "matter"
+                                ? (isCompanionOpen ? `收起「${tool.title}」侧栏` : `在当前会话右侧并排打开「${tool.title}」`)
+                                : `打开「${tool.title}」`}
+                              onClick={() => {
+                                if (onSelectProjectTool) {
+                                  onSelectProjectTool(
+                                    selectedProject.id,
+                                    tool.id,
+                                    activeStage.kind === "matter" ? "companion" : "stage",
+                                  );
+                                } else {
+                                  if (wikiActive) setWikiActive(false);
+                                  if (automationsActive) setAutomationsActive(false);
+                                  setToolsActive(true);
+                                }
+                              }}
+                            >
+                              <span
+                                className="pp-task-rail-proj-subdot"
+                                data-active={isCompanionOpen || undefined}
+                                style={isCompanionOpen ? { background: selectedProject.color } : undefined}
+                                aria-hidden="true"
+                              />
+                              <span className="pp-task-rail-proj-subitem-label">{tool.title}</span>
+                            </button>
+                            {canPopOut && (
+                              <Tooltip content="弹出置顶独立小窗" placement="down" delay="slow" renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="pp-task-rail-proj-popout-btn"
+                                  aria-label={`独立窗打开 ${tool.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void openPinnedToolWindow({
+                                      toolId: tool.id,
+                                      title: `${selectedProject.name} · ${tool.title}`,
+                                      projectId: selectedProject.id,
+                                    }).catch(() => {});
+                                  }}
+                                >
+                                  <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M9.5 3h3.5v3.5" />
+                                    <path d="M13 3 7.5 8.5" />
+                                    <path d="M12 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.2A1.2 1.2 0 0 1 4.2 4h2.6" />
+                                  </svg>
+                                </button>
+                              )} />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
-                </button>
+                </div>
 
                 <button
                   type="button"
@@ -1611,6 +1728,7 @@ export function TasksView({
             onMovePlaybookProject={onMovePlaybookProject}
             onToolsChanged={onToolsChanged}
             onOpenLink={onOpenLink}
+            onActiveTabChange={setActiveProjectToolsStageTab}
           />
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
           renderMatterDetail(activeStage.matterId, { sidebarToggle })
