@@ -1814,6 +1814,46 @@ export interface FolderWatcher extends Omit<FolderWatcherInput, "projectId"> {
   updatedAt: number;
 }
 
+export type GitHubWatchEventType = "issues_opened" | "issue_comments" | "pr_opened" | "pr_comments";
+export type GitHubWatchReplyMode = "require_approval" | "auto_reply" | "notify_only";
+
+export interface GitHubWatcherInput {
+  orgId?: string;
+  projectId?: string | null;
+  title: string;
+  endpointId: string;
+  repo: string;
+  events?: GitHubWatchEventType[];
+  labelFilter?: string[];
+  ignoreSelf?: boolean;
+  pollIntervalSec?: number;
+  replyMode?: GitHubWatchReplyMode;
+  promptTemplate?: string;
+  targetAgentId?: string;
+  channelId?: string;
+  notifyConnectorBindingId?: string;
+  notifyExternalChatId?: string;
+}
+
+export interface GitHubWatcher extends Omit<GitHubWatcherInput, "projectId" | "events" | "labelFilter" | "ignoreSelf" | "pollIntervalSec" | "replyMode" | "promptTemplate"> {
+  id: string;
+  projectId?: string;
+  events: GitHubWatchEventType[];
+  labelFilter: string[];
+  ignoreSelf: boolean;
+  pollIntervalSec: number;
+  replyMode: GitHubWatchReplyMode;
+  promptTemplate: string;
+  enabled: boolean;
+  triggerCount: number;
+  lastTriggeredAt?: number;
+  lastEventTitle?: string;
+  lastPolledAt?: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface VibeMicroToolDraft {
   slug: string;
   title: string;
@@ -1931,7 +1971,10 @@ export type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
   PlatformEndpoint,
+  PlatformEndpointBindingRef,
   PlatformEndpointConfig,
+  PlatformEndpointSummary,
+  PlatformEndpointUpsertInput,
   RelayRuntimeContext,
   TriageLevel,
 } from "./connectors/types.ts";

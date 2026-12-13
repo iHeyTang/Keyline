@@ -365,6 +365,14 @@ export function CommandPaletteModal({
         onSelect: () => onNavigate("settings", "runtimes"),
       },
       {
+        id: "cmd:connections",
+        group: "快捷操作",
+        title: "管理外部连接（GitHub / 飞书 / 微信）",
+        subtitle: "在软件层统一接入或切换 GitHub、飞书、微信、企微、钉钉等外部连接",
+        keywords: ["connection", "connector", "github", "feishu", "wechat", "wecom", "dingtalk", "webhook", "外部连接", "渠道", "飞书", "微信"],
+        onSelect: () => onNavigate("settings", "connections"),
+      },
+      {
         id: "cmd:notifications",
         group: "快捷操作",
         title: "配置通知与提醒",

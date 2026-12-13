@@ -108,6 +108,7 @@ const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
   dingtalk: "钉钉",
   wechat: "微信",
   wecom: "企业微信",
+  github: "GitHub",
   webhook: "Webhook",
   reddit: "Reddit",
 };

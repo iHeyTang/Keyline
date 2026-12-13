@@ -4,8 +4,8 @@ import { Button, Menu, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
-  AgentProfile, ApprovalRequest, Channel, DecisionOption, FolderWatcher, InboxItem,
-  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, DecisionOption, FolderWatcher, GitHubWatcher, InboxItem,
+  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { countProjectToolboxItems, filterPlaybooksForProject, selectToolsForProjectToolbox } from "../shared/capability-scope";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
@@ -47,6 +47,9 @@ import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiVie
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
+const ConnectionsSettings = lazy(() =>
+  import("../settings/ConnectionsSettings").then(({ ConnectionsSettings }) => ({ default: ConnectionsSettings })),
+);
 const BrowserSettings = lazy(() =>
   import("../settings/BrowserSettings").then(({ BrowserSettings }) => ({ default: BrowserSettings })),
 );
@@ -63,6 +66,7 @@ const BackupAndDeeplinkPreferences = lazy(() =>
 export type SettingsPageId =
   | "runtimes"
   | "skills"
+  | "connections"
   | "browser"
   | "shortcuts"
   | "context"
@@ -453,7 +457,9 @@ export function TasksView({
   inboxItems = [],
   schedules,
   watchers = [],
+  githubWatchers = [],
   connectors = [],
+  endpoints = [],
   approvals: _approvals,
   selectedMatterId = null,
   onSelectMatter,
@@ -508,6 +514,11 @@ export function TasksView({
   onToggleWatcher,
   onDeleteWatcher,
   onScanWatcherNow,
+  onCreateGitHubWatcher,
+  onEditGitHubWatcher,
+  onToggleGitHubWatcher,
+  onDeleteGitHubWatcher,
+  onPollGitHubWatcherNow,
   activeChannelId,
   onAutomationApplied,
   onFineTuneAutomationDraft,
@@ -523,7 +534,9 @@ export function TasksView({
   inboxItems?: InboxItem[];
   schedules: TaskSchedule[];
   watchers?: FolderWatcher[];
+  githubWatchers?: GitHubWatcher[];
   connectors?: PartnerConnectorRecord[];
+  endpoints?: PlatformEndpoint[];
   approvals: ApprovalRequest[];
   selectedMatterId?: string | null;
   onSelectMatter?: (rootTaskId: string) => void;
@@ -584,6 +597,11 @@ export function TasksView({
   onToggleWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteWatcher?: (watcherId: string) => void;
   onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onCreateGitHubWatcher?: (projectId?: string) => void;
+  onEditGitHubWatcher?: (watcher: GitHubWatcher) => void;
+  onToggleGitHubWatcher?: (watcherId: string, enabled: boolean) => void;
+  onDeleteGitHubWatcher?: (watcherId: string) => void;
+  onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
   activeChannelId?: string;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
@@ -839,12 +857,38 @@ export function TasksView({
     });
   }, [watchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
+  const filteredGitHubWatchers = useMemo(() => {
+    return githubWatchers.filter((gw) => {
+      if (effectiveProjectFilter === "unassigned") {
+        if (gw.projectId && projectsById.has(gw.projectId)) return false;
+      } else if (effectiveProjectFilter !== "all") {
+        if (gw.projectId !== effectiveProjectFilter) return false;
+      } else if (gw.projectId && archivedProjectIds.has(gw.projectId) && !gw.enabled) {
+        return false;
+      }
+      if (effectiveAgentFilter !== "all" && gw.targetAgentId !== effectiveAgentFilter) return false;
+      if (normalizedQuery) {
+        const projName = gw.projectId ? (projectsById.get(gw.projectId)?.name ?? "") : "";
+        return (
+          gw.title.toLowerCase().includes(normalizedQuery)
+          || gw.repo.toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      return true;
+    });
+  }, [githubWatchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
+
   const connectorsByBindingId = useMemo(
     () => new Map(connectors.map((c) => [c.binding.id, c])),
     [connectors],
   );
+  const endpointsById = useMemo(
+    () => new Map(endpoints.map((ep) => [ep.id, ep])),
+    [endpoints],
+  );
 
-  const automationCount = filteredSchedules.length + filteredWatchers.length;
+  const automationCount = filteredSchedules.length + filteredWatchers.length + filteredGitHubWatchers.length;
   const projectToolboxCounts = useMemo(
     () => (selectedProject ? countProjectToolboxItems(tools, playbooks, selectedProject.id) : null),
     [selectedProject, tools, playbooks],
@@ -1142,7 +1186,7 @@ export function TasksView({
               {selectedProject && onEditProject && (
                 <Button variant="glass" onClick={() => onEditProject(selectedProject)}>项目设置</Button>
               )}
-              {onCreateWatcher ? (
+              {(onCreateWatcher || onCreateGitHubWatcher) ? (
                 <Menu
                   open={createAutoMenuOpen}
                   onOpenChange={setCreateAutoMenuOpen}
@@ -1157,10 +1201,14 @@ export function TasksView({
                           title: "定时执行",
                           onSelect: () => onCreateSchedule(activeProjectIdForCreate),
                         },
-                        {
+                        ...(onCreateWatcher ? [{
                           title: "文件夹有新文件时",
                           onSelect: () => onCreateWatcher(activeProjectIdForCreate),
-                        },
+                        }] : []),
+                        ...(onCreateGitHubWatcher ? [{
+                          title: "GitHub 仓库有新 Issue / PR 时",
+                          onSelect: () => onCreateGitHubWatcher(activeProjectIdForCreate),
+                        }] : []),
                       ],
                     },
                   ]}
@@ -1864,9 +1912,11 @@ export function TasksView({
           <AutomationCenterView
             schedules={filteredSchedules}
             watchers={filteredWatchers}
+            githubWatchers={filteredGitHubWatchers}
             agentsById={agentsById}
             projectsById={projectsById}
             connectorsByBindingId={connectorsByBindingId}
+            endpointsById={endpointsById}
             selectedProject={selectedProject}
             effectiveProjectFilter={effectiveProjectFilter}
             activeProjectIdForCreate={activeProjectIdForCreate}
@@ -1883,6 +1933,10 @@ export function TasksView({
             onDeleteWatcher={onDeleteWatcher}
             onEditWatcher={onEditWatcher}
             onScanWatcherNow={onScanWatcherNow}
+            onToggleGitHubWatcher={onToggleGitHubWatcher}
+            onDeleteGitHubWatcher={onDeleteGitHubWatcher}
+            onEditGitHubWatcher={onEditGitHubWatcher}
+            onPollGitHubWatcherNow={onPollGitHubWatcherNow}
             onOpenMatterXray={onOpenMatterXray}
             expandedScheduleId={expandedScheduleId}
             scheduleHistoryMap={scheduleHistoryMap}
@@ -2243,6 +2297,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     items: [
       { id: "runtimes", label: "执行引擎", summary: "安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。" },
       { id: "skills", label: "技能", summary: "启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。" },
+      { id: "connections", label: "外部连接", summary: "在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。" },
       { id: "browser", label: "浏览器", summary: "统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。" },
     ],
   },
@@ -2282,6 +2337,14 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4Z" />
           <path d="M2.5 8.1 8 11l5.5-2.9" />
           <path d="M2.5 10.9 8 13.8l5.5-2.9" />
+        </svg>
+      );
+    case "connections":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.4 9.6 9.6 6.4" />
+          <path d="M7.2 4.8 8.6 3.4a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4" />
+          <path d="M8.8 11.2 7.4 12.6a2.6 2.6 0 1 1-3.7-3.7l1.4-1.4" />
         </svg>
       );
     case "browser":
@@ -2422,6 +2485,11 @@ export function SettingsView({
                   </Suspense>
                 </section>
               )}
+              {activePage === "connections" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取外部连接…</p>}>
+                  <ConnectionsSettings onOpenNotifications={() => onChangePage("notifications")} />
+                </Suspense>
+              )}
               {activePage === "browser" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取浏览器设置…</p>}>
                   <BrowserSettings />
@@ -2437,7 +2505,10 @@ export function SettingsView({
                 />
               )}
               {activePage === "notifications" && (
-                <NotificationsPreferences onOpenPermissions={() => onChangePage("permissions")} />
+                <NotificationsPreferences
+                  onOpenPermissions={() => onChangePage("permissions")}
+                  onOpenConnections={() => onChangePage("connections")}
+                />
               )}
               {activePage === "permissions" && <SystemPermissionsPreferences />}
               {activePage === "desktop-pet" && (

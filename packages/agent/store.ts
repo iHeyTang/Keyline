@@ -2627,6 +2627,7 @@ export class AgentStore {
       deleteByIds("background_tasks", "id", taskIds);
       deleteByIds("task_schedules", "id", scheduleIds);
       this.db.prepare("DELETE FROM folder_watchers WHERE org_id = ?").run(cleanId);
+      this.db.prepare("DELETE FROM github_watchers WHERE org_id = ?").run(cleanId);
       this.db.prepare("DELETE FROM task_projects WHERE org_id = ?").run(cleanId);
 
       // 6. Channels, members, sessions, quick actions refs, agents, organization
@@ -3219,7 +3220,7 @@ export class AgentStore {
     return { messages, runs };
   }
 
-  listPartnerChannelThreads(agentId: string, platform?: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook") {
+  listPartnerChannelThreads(agentId: string, platform?: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "github" | "reddit" | "webhook") {
     const externalLinks = this.connectors.listChannelLinksForAgent(
       agentId,
       platform && platform !== "desktop" ? platform : undefined,
@@ -3246,7 +3247,7 @@ export class AgentStore {
     const results: Array<{
       channelId: string;
       title: string;
-      platform: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook";
+      platform: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "github" | "reddit" | "webhook";
       sourceKind: string;
       trustScope: string;
       endpointId?: string;

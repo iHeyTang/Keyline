@@ -261,6 +261,51 @@ export interface McpBridgeCallbacks {
     profileName?: string;
     bindToAgentId?: string;
   }) => Promise<unknown>;
+  onGitHubStatus?: (params: { endpointId?: string }) => Promise<unknown>;
+  onGitHubRepoList?: (params: { endpointId?: string; query?: string; perPage?: number; page?: number }) => Promise<unknown>;
+  onGitHubIssueList?: (params: {
+    endpointId?: string;
+    repo: string;
+    state?: "open" | "closed" | "all";
+    labels?: string[];
+    perPage?: number;
+    includePullRequests?: boolean;
+  }) => Promise<unknown>;
+  onGitHubIssueRead?: (params: {
+    endpointId?: string;
+    repo: string;
+    issueNumber: number;
+    includeComments?: boolean;
+    maxComments?: number;
+  }) => Promise<unknown>;
+  onGitHubPrRead?: (params: {
+    endpointId?: string;
+    repo: string;
+    pullNumber: number;
+    includeFiles?: boolean;
+    maxFiles?: number;
+  }) => Promise<unknown>;
+  onGitHubIssueSearch?: (params: {
+    endpointId?: string;
+    query: string;
+    repo?: string;
+    perPage?: number;
+  }) => Promise<unknown>;
+  onGitHubIssueComment?: (params: {
+    endpointId?: string;
+    repo: string;
+    issueNumber: number;
+    body: string;
+  }) => Promise<unknown>;
+  onGitHubIssueCreate?: (params: {
+    endpointId?: string;
+    repo: string;
+    title: string;
+    body?: string;
+    labels?: string[];
+  }) => Promise<unknown>;
+  onGitHubWatchersChanged?: () => void;
+  onGitHubWatcherPollNow?: (watcherId: string) => Promise<{ triggered: number; seeded: boolean; error?: string }>;
   browser?: ControlledBrowserManager;
   getRunAbortSignal?: (runId: string) => AbortSignal | undefined;
   onToolChanged?: (toolId: string) => void;
@@ -325,6 +370,13 @@ const MCP_READ_ONLY_TOOLS = new Set([
   "feishu_drive_list",
   "feishu_oauth_begin",
   "feishu_oauth_poll",
+  "github_connections_status",
+  "github_repo_list",
+  "github_issue_list",
+  "github_issue_read",
+  "github_pr_read",
+  "github_issue_search",
+  "github_watcher_list",
   "external_group_set_reply_mode",
   "browser_list_tabs",
   "browser_snapshot",
@@ -2315,6 +2367,143 @@ export class LocalMcpBridge {
           additionalProperties: false,
         },
       });
+    }
+
+    if (this.callbacks.onGitHubStatus && trustScope === "owner") {
+      const githubEndpoints = this.store.connectors.listEndpoints("github").filter((ep) => ep.enabled);
+      if (githubEndpoints.length > 0) {
+        tools.push(
+          {
+            name: "github_connections_status",
+            description: "List Keyline's software-level GitHub account connections (endpointId, label, login, API base URL, scopes). Use endpointId if multiple GitHub accounts are connected.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                endpointId: { type: "string", description: "Optional specific GitHub connection endpointId." },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_repo_list",
+            description: "List accessible GitHub repositories for a connected software-level GitHub account.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                endpointId: { type: "string" },
+                query: { type: "string", description: "Optional substring filter on repo name or description." },
+                perPage: { type: "integer" },
+                page: { type: "integer" },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_issue_list",
+            description: "List Issues (and optionally Pull Requests) in a GitHub repository (owner/repo) via Keyline's software-level GitHub connection.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                repo: { type: "string", description: "Repository in owner/repo format or GitHub URL." },
+                state: { type: "string", enum: ["open", "closed", "all"] },
+                labels: { type: "array", items: { type: "string" } },
+                perPage: { type: "integer" },
+                includePullRequests: { type: "boolean", description: "Set false to exclude Pull Requests (default true)." },
+                endpointId: { type: "string" },
+              },
+              required: ["repo"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_issue_read",
+            description: "Read full details and comments of a GitHub Issue or Pull Request.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                repo: { type: "string", description: "Repository in owner/repo format or GitHub URL." },
+                issueNumber: { type: "integer", description: "Issue or PR number." },
+                includeComments: { type: "boolean" },
+                maxComments: { type: "integer" },
+                endpointId: { type: "string" },
+              },
+              required: ["repo", "issueNumber"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_pr_read",
+            description: "Read Pull Request metadata, branch refs, and changed files / diff patches.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                repo: { type: "string", description: "Repository in owner/repo format or GitHub URL." },
+                pullNumber: { type: "integer", description: "Pull Request number." },
+                includeFiles: { type: "boolean" },
+                maxFiles: { type: "integer" },
+                endpointId: { type: "string" },
+              },
+              required: ["repo", "pullNumber"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_issue_search",
+            description: "Search GitHub Issues and Pull Requests by keyword (optionally scoped to a repository).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "GitHub issue search query." },
+                repo: { type: "string", description: "Optional owner/repo scope." },
+                perPage: { type: "integer" },
+                endpointId: { type: "string" },
+              },
+              required: ["query"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_issue_comment",
+            description: "Post a Markdown comment on a GitHub Issue or Pull Request using Keyline's software-level GitHub connection. Automatically records posted comment IDs to prevent watcher self-echo loops; requires user approval unless running inside an auto_reply GitHub watcher.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                repo: { type: "string", description: "Repository in owner/repo format." },
+                issueNumber: { type: "integer", description: "Issue or PR number." },
+                body: { type: "string", description: "Markdown comment content." },
+                endpointId: { type: "string" },
+              },
+              required: ["repo", "issueNumber", "body"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_issue_create",
+            description: "Create a new GitHub Issue in a repository (requires user approval).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                repo: { type: "string", description: "Repository in owner/repo format." },
+                title: { type: "string", description: "Issue title." },
+                body: { type: "string", description: "Optional Markdown body." },
+                labels: { type: "array", items: { type: "string" } },
+                endpointId: { type: "string" },
+              },
+              required: ["repo", "title"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "github_watcher_list",
+            description: "List GitHub repository event watchers configured in Keyline's Automation Center.",
+            inputSchema: {
+              type: "object",
+              properties: {},
+              additionalProperties: false,
+            },
+          },
+        );
+      }
     }
 
     if (this.callbacks.browser && trustScope === "owner") {
@@ -5842,6 +6031,234 @@ export class LocalMcpBridge {
           ...(profileName ? { profileName } : {}),
           bindToAgentId,
         });
+      }
+
+      case "github_connections_status": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查看软件级 GitHub 连接状态。");
+        }
+        if (!this.callbacks.onGitHubStatus) {
+          throw new Error("当前运行时未启用 GitHub 桥接能力。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        return this.callbacks.onGitHubStatus({ ...(endpointId ? { endpointId } : {}) });
+      }
+
+      case "github_repo_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可列出 GitHub 仓库。");
+        }
+        if (!this.callbacks.onGitHubRepoList) {
+          throw new Error("当前运行时未启用 GitHub 桥接能力。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const query = typeof args.query === "string" && args.query.trim() ? args.query.trim() : undefined;
+        const perPage = typeof args.perPage === "number" && Number.isFinite(args.perPage) ? Math.floor(args.perPage) : undefined;
+        const page = typeof args.page === "number" && Number.isFinite(args.page) ? Math.floor(args.page) : undefined;
+        return this.callbacks.onGitHubRepoList({
+          ...(endpointId ? { endpointId } : {}),
+          ...(query ? { query } : {}),
+          ...(perPage !== undefined ? { perPage } : {}),
+          ...(page !== undefined ? { page } : {}),
+        });
+      }
+
+      case "github_issue_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可读取 GitHub Issue 列表。");
+        }
+        if (!this.callbacks.onGitHubIssueList) {
+          throw new Error("当前运行时未启用 GitHub 桥接能力。");
+        }
+        const repo = String(args.repo ?? "").trim();
+        if (!repo) throw new Error("请提供仓库名称（owner/repo）。");
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const state = args.state === "closed" || args.state === "all" ? args.state : "open";
+        const labels = Array.isArray(args.labels) ? args.labels.map(String).map((s) => s.trim()).filter(Boolean) : undefined;
+        const perPage = typeof args.perPage === "number" && Number.isFinite(args.perPage) ? Math.floor(args.perPage) : undefined;
+        return this.callbacks.onGitHubIssueList({
+          ...(endpointId ? { endpointId } : {}),
+          repo,
+          state,
+          ...(labels?.length ? { labels } : {}),
+          ...(perPage !== undefined ? { perPage } : {}),
+          includePullRequests: args.includePullRequests !== false,
+        });
+      }
+
+      case "github_issue_read": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可读取 GitHub Issue 详情。");
+        }
+        if (!this.callbacks.onGitHubIssueRead) {
+          throw new Error("当前运行时未启用 GitHub 桥接能力。");
+        }
+        const repo = String(args.repo ?? "").trim();
+        const issueNumber = Number(args.issueNumber);
+        if (!repo || !Number.isFinite(issueNumber) || issueNumber <= 0) {
+          throw new Error("请提供有效的 repo（owner/repo）和 issueNumber。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const maxComments = typeof args.maxComments === "number" && Number.isFinite(args.maxComments) ? Math.floor(args.maxComments) : undefined;
+        return this.callbacks.onGitHubIssueRead({
+          ...(endpointId ? { endpointId } : {}),
+          repo,
+          issueNumber: Math.floor(issueNumber),
+          includeComments: args.includeComments !== false,
+          ...(maxComments !== undefined ? { maxComments } : {}),
+        });
+      }
+
+      case "github_pr_read": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可读取 GitHub Pull Request 详情。");
+        }
+        if (!this.callbacks.onGitHubPrRead) {
+          throw new Error("当前运行时未启用 GitHub 桥接能力。");
+        }
+        const repo = String(args.repo ?? "").trim();
+        const pullNumber = Number(args.pullNumber);
+        if (!repo || !Number.isFinite(pullNumber) || pullNumber <= 0) {
+          throw new Error("请提供有效的 repo（owner/repo）和 pullNumber。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const maxFiles = typeof args.maxFiles === "number" && Number.isFinite(args.maxFiles) ? Math.floor(args.maxFiles) : undefined;
+        return this.callbacks.onGitHubPrRead({
+          ...(endpointId ? { endpointId } : {}),
+          repo,
+          pullNumber: Math.floor(pullNumber),
+          includeFiles: args.includeFiles !== false,
+          ...(maxFiles !== undefined ? { maxFiles } : {}),
+        });
+      }
+
+      case "github_issue_search": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可搜索 GitHub Issue。");
+        }
+        if (!this.callbacks.onGitHubIssueSearch) {
+          throw new Error("当前运行时未启用 GitHub 桥接能力。");
+        }
+        const query = String(args.query ?? "").trim();
+        if (!query) throw new Error("请提供搜索关键词 query。");
+        const repo = typeof args.repo === "string" && args.repo.trim() ? args.repo.trim() : undefined;
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+        const perPage = typeof args.perPage === "number" && Number.isFinite(args.perPage) ? Math.floor(args.perPage) : undefined;
+        return this.callbacks.onGitHubIssueSearch({
+          ...(endpointId ? { endpointId } : {}),
+          query,
+          ...(repo ? { repo } : {}),
+          ...(perPage !== undefined ? { perPage } : {}),
+        });
+      }
+
+      case "github_issue_comment": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可向 GitHub 发表评论。");
+        }
+        if (!this.callbacks.onGitHubIssueComment) {
+          throw new Error("当前运行时未启用 GitHub 评论能力。");
+        }
+        const repo = String(args.repo ?? "").trim();
+        const issueNumber = Number(args.issueNumber);
+        const body = String(args.body ?? "").trim();
+        if (!repo || !Number.isFinite(issueNumber) || issueNumber <= 0 || !body) {
+          throw new Error("请提供有效的 repo、issueNumber 和评论内容 body。");
+        }
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+
+        // Auto-reply GitHub watchers skip interactive approval only for their configured repo
+        let skipApproval = false;
+        if (grant.taskId) {
+          const reqId = this.store.background.taskRequestId(grant.taskId);
+          const m = reqId?.match(/^ghwatch:(ghwatch:[^:]+):/);
+          if (m) {
+            try {
+              const w = this.store.background.githubWatcher(m[1]!);
+              if (w.replyMode === "auto_reply" && w.repo.toLowerCase() === repo.toLowerCase()) {
+                skipApproval = true;
+              }
+            } catch { /* ignore */ }
+          }
+        }
+
+        if (!skipApproval) {
+          const decision = await this.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "external_send",
+            title: `确认回复 GitHub ${repo} #${Math.floor(issueNumber)}`,
+            detail: {
+              toolName: "github_issue_comment",
+              repo,
+              issueNumber: Math.floor(issueNumber),
+              ...(endpointId ? { endpointId } : {}),
+              text: body,
+            },
+          });
+          if (decision !== "approved") {
+            throw new Error("用户已取消向 GitHub 发表评论。");
+          }
+        }
+
+        return this.callbacks.onGitHubIssueComment({
+          ...(endpointId ? { endpointId } : {}),
+          repo,
+          issueNumber: Math.floor(issueNumber),
+          body,
+        });
+      }
+
+      case "github_issue_create": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可创建 GitHub Issue。");
+        }
+        if (!this.callbacks.onGitHubIssueCreate) {
+          throw new Error("当前运行时未启用 GitHub 创建 Issue 能力。");
+        }
+        const repo = String(args.repo ?? "").trim();
+        const title = String(args.title ?? "").trim();
+        if (!repo || !title) throw new Error("请提供 repo（owner/repo）和 Issue 标题 title。");
+        const body = typeof args.body === "string" ? args.body.trim() : undefined;
+        const labels = Array.isArray(args.labels) ? args.labels.map(String).map((s) => s.trim()).filter(Boolean) : undefined;
+        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
+
+        const decision = await this.callbacks.requestApproval({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "external_send",
+          title: `确认在 GitHub ${repo} 创建 Issue：${title.slice(0, 60)}`,
+          detail: {
+            toolName: "github_issue_create",
+            repo,
+            title,
+            ...(body ? { text: body } : {}),
+            ...(labels?.length ? { labels } : {}),
+            ...(endpointId ? { endpointId } : {}),
+          },
+        });
+        if (decision !== "approved") {
+          throw new Error("用户已取消创建 GitHub Issue。");
+        }
+
+        return this.callbacks.onGitHubIssueCreate({
+          ...(endpointId ? { endpointId } : {}),
+          repo,
+          title,
+          ...(body ? { body } : {}),
+          ...(labels?.length ? { labels } : {}),
+        });
+      }
+
+      case "github_watcher_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查看 GitHub 仓库监听规则。");
+        }
+        return this.store.background.listGitHubWatchers(grant.agent.orgId);
       }
 
       case "browser_open": {

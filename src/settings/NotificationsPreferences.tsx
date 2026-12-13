@@ -46,15 +46,11 @@ const REMOTE_APPROVAL_DELAY_PRESETS = [
 
 function formatRemoteApprovalCandidateLabel(candidate: RemoteApprovalCandidate): string {
   const platformLabel = REMOTE_APPROVAL_PLATFORM_LABELS[candidate.platform] ?? candidate.platform;
-  const agentName = candidate.agentName.trim();
   const cleanLabel = candidate.label.trim();
-  if (!cleanLabel || cleanLabel === platformLabel || cleanLabel === agentName) {
-    return agentName ? `${agentName} · ${platformLabel}` : platformLabel;
-  }
-  if (agentName && cleanLabel.includes(agentName)) {
-    return cleanLabel.includes(platformLabel) ? cleanLabel : `${cleanLabel} · ${platformLabel}`;
-  }
-  return agentName ? `${agentName} · ${platformLabel}（${cleanLabel}）` : `${platformLabel}（${cleanLabel}）`;
+  const base = !cleanLabel || cleanLabel === platformLabel
+    ? platformLabel
+    : (cleanLabel.includes(platformLabel) ? cleanLabel : `${platformLabel} · ${cleanLabel}`);
+  return base;
 }
 
 function formatNotificationPermissionStatus(
@@ -76,7 +72,13 @@ function formatNotificationPermissionStatus(
   }
 }
 
-export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissions: () => void }) {
+export function NotificationsPreferences({
+  onOpenPermissions,
+  onOpenConnections,
+}: {
+  onOpenPermissions: () => void;
+  onOpenConnections?: () => void;
+}) {
   const caps = usePlatformCapabilities();
   const [enabled, setEnabled] = useState(true);
   const [petVisible, setPetVisible] = useState(false);
@@ -259,10 +261,10 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
     ? "__loading__"
     : remoteSettings.mode === "disabled"
       ? "disabled"
-      : remoteSettings.mode === "connector" && remoteSettings.bindingId
-        ? `binding:${remoteSettings.bindingId}`
+      : remoteSettings.mode === "connector" && remoteSettings.endpointId
+        ? `endpoint:${remoteSettings.endpointId}`
         : effectiveCandidate
-          ? `binding:${effectiveCandidate.bindingId}`
+          ? `endpoint:${effectiveCandidate.endpointId}`
           : "unselected";
 
   const currentSelectedLabel = !remoteSettings
@@ -287,7 +289,7 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
         ? {
             active: false,
             text: "未连接外部渠道",
-            tooltip: "先在任意伙伴的「外部连接器」中绑定飞书、微信、企业微信或钉钉，并在私聊发一条消息给机器人即可启用。",
+            tooltip: "先在「设置 → 外部连接」接入飞书、微信、企业微信或钉钉（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
           }
         : remoteSnap.requiresExplicitSelection
           ? {
@@ -465,60 +467,71 @@ export function NotificationsPreferences({ onOpenPermissions }: { onOpenPermissi
         <SettingsRow
           label="超时转发渠道"
           htmlFor="settings-remote-approval-channel"
-          tooltip="所有审批一律默认由桌面端最先通知；超过下方延时仍未处理时，唯一转发至这里指定的外部渠道，绝不向多个机器人重复刷屏。"
+          tooltip="直接绑定软件级外部连接（不依赖任何伙伴）；所有审批默认先在桌面通知，超时未处理时唯一转发至此渠道。"
         >
-          <SettingsSelect
-            id="settings-remote-approval-channel"
-            disabled={remoteBusy || !remoteSnap}
-            value={currentSelectValue}
-            selectedLabel={currentSelectedLabel}
-            onChange={(event) => {
-              const val = event.target.value;
-              if (val === "disabled") {
-                void saveRemoteApprovalSettings({ mode: "disabled" }, "已关闭转发");
-                return;
-              }
-              if (val.startsWith("binding:")) {
-                const bindingId = val.slice("binding:".length);
-                const picked = candidates.find((c) => c.bindingId === bindingId);
-                if (picked) {
-                  void saveRemoteApprovalSettings(
-                    { mode: "connector", bindingId: picked.bindingId, endpointId: picked.endpointId },
-                    "已保存",
-                  );
+          <div className="settings-inline-controls">
+            <SettingsSelect
+              id="settings-remote-approval-channel"
+              disabled={remoteBusy || !remoteSnap}
+              value={currentSelectValue}
+              selectedLabel={currentSelectedLabel}
+              onChange={(event) => {
+                const val = event.target.value;
+                if (val === "disabled") {
+                  void saveRemoteApprovalSettings({ mode: "disabled" }, "已关闭转发");
+                  return;
                 }
-              }
-            }}
-          >
-            {currentSelectValue === "unselected" && (
-              <option value="unselected" disabled>
-                {currentSelectedLabel}
-              </option>
-            )}
-            {remoteSettings?.mode === "connector" && !effectiveCandidate && remoteSettings.bindingId && (
-              <option value={`binding:${remoteSettings.bindingId}`} disabled>
-                原指定渠道不可用
-              </option>
-            )}
-            <option value="disabled">关闭（仅桌面通知）</option>
-            {candidates.map((candidate) => {
-              const ready = candidate.enabled && candidate.hasOwnerDm;
-              const stateHint = !candidate.enabled
-                ? "（未启用）"
-                : !candidate.hasOwnerDm
-                  ? "（需先私聊一次机器人）"
-                  : "";
-              return (
-                <option
-                  key={candidate.bindingId}
-                  value={`binding:${candidate.bindingId}`}
-                  disabled={!ready}
-                >
-                  {formatRemoteApprovalCandidateLabel(candidate)}{stateHint}
+                if (val.startsWith("endpoint:")) {
+                  const endpointId = val.slice("endpoint:".length);
+                  const picked = candidates.find((c) => c.endpointId === endpointId);
+                  if (picked) {
+                    void saveRemoteApprovalSettings(
+                      {
+                        mode: "connector",
+                        endpointId: picked.endpointId,
+                        ...(picked.bindingId ? { bindingId: picked.bindingId } : {}),
+                      },
+                      "已保存",
+                    );
+                  }
+                }
+              }}
+            >
+              {currentSelectValue === "unselected" && (
+                <option value="unselected" disabled>
+                  {currentSelectedLabel}
                 </option>
-              );
-            })}
-          </SettingsSelect>
+              )}
+              {remoteSettings?.mode === "connector" && !effectiveCandidate && remoteSettings.endpointId && (
+                <option value={`endpoint:${remoteSettings.endpointId}`} disabled>
+                  原指定连接不可用
+                </option>
+              )}
+              <option value="disabled">关闭（仅桌面通知）</option>
+              {candidates.map((candidate) => {
+                const ready = candidate.enabled && candidate.hasOwnerDm;
+                const stateHint = !candidate.enabled
+                  ? "（未启用）"
+                  : !candidate.hasOwnerDm
+                    ? "（需先私聊一次机器人）"
+                    : "";
+                return (
+                  <option
+                    key={candidate.endpointId}
+                    value={`endpoint:${candidate.endpointId}`}
+                    disabled={!ready}
+                  >
+                    {formatRemoteApprovalCandidateLabel(candidate)}{stateHint}
+                  </option>
+                );
+              })}
+            </SettingsSelect>
+            {onOpenConnections && (
+              <Button variant="capsule" size="small" onClick={onOpenConnections}>
+                管理连接
+              </Button>
+            )}
+          </div>
         </SettingsRow>
 
         {remoteSettings && remoteSettings.mode !== "disabled" && (

@@ -14,12 +14,15 @@ import type {
   ConnectorVerifyResult,
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
+  PlatformEndpointSummary,
 } from "../../packages/agent/protocol.ts";
+import { isImChatPlatform } from "../../packages/agent/connectors/types.ts";
 import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
+import githubLogoUrl from "./assets/connectors/github.svg";
 import redditLogoUrl from "./assets/connectors/reddit.svg";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
@@ -159,6 +162,7 @@ const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
+  github: githubLogoUrl,
   reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
@@ -202,6 +206,7 @@ const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
   dingtalk: "钉钉",
   wechat: "微信（个人号）",
   wecom: "企业微信",
+  github: "GitHub",
   reddit: "Reddit",
   webhook: "通用 Webhook",
 };
@@ -212,6 +217,7 @@ const PLATFORM_SHORT: Record<"desktop" | ConnectorPlatform, string> = {
   dingtalk: "钉钉",
   wechat: "微信",
   wecom: "企业微信",
+  github: "GitHub",
   reddit: "Reddit",
   webhook: "Webhook",
 };
@@ -411,14 +417,17 @@ export function PartnerConnectorsSection({
   onOpenChannel,
   onCountChange,
   onOpenRemoteApprovalSettings,
+  onOpenGlobalConnections,
 }: {
   agentId?: string;
   agentName: string;
   onOpenChannel?: (channelId: string) => void;
   onCountChange?: (count: number) => void;
   onOpenRemoteApprovalSettings?: () => void;
+  onOpenGlobalConnections?: () => void;
 }) {
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
+  const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -430,7 +439,7 @@ export function PartnerConnectorsSection({
   const [digestModal, setDigestModal] = useState<DigestPreview | null>(null);
   const [busyBindingId, setBusyBindingId] = useState<string | null>(null);
   const [syncingChats, setSyncingChats] = useState(false);
-  const [setupMode, setSetupMode] = useState<"qr" | "manual">("qr");
+  const [setupMode, setSetupMode] = useState<"existing" | "qr" | "manual">("qr");
   const [editTab, setEditTab] = useState<"settings" | "sessions">("settings");
   const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -441,18 +450,22 @@ export function PartnerConnectorsSection({
     if (!agentId) {
       setRecords([]);
       setThreads([]);
+      const eps = await workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []);
+      setAllEndpoints(Array.isArray(eps) ? eps : []);
       return;
     }
     setLoading(true);
     try {
-      const [list, chanList] = await Promise.all([
+      const [list, chanList, eps] = await Promise.all([
         workspaceRpc<PartnerConnectorRecord[]>("connectors_list", { agentId }).catch(() => []),
         workspaceRpc<PartnerChannelThreadItem[]>("connector_channels_list", { agentId }).catch(() => []),
+        workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []),
       ]);
       const nextRecords = Array.isArray(list) ? list : [];
       setRecords(nextRecords);
       onCountChange?.(nextRecords.length);
       setThreads(Array.isArray(chanList) ? chanList.filter((c) => c.platform !== "desktop") : []);
+      setAllEndpoints(Array.isArray(eps) ? eps : []);
     } finally {
       setLoading(false);
     }
@@ -553,7 +566,11 @@ export function PartnerConnectorsSection({
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     setForm(createEmptyForm(platform, agentName || "伙伴"));
-    setSetupMode(isQrPlatform(platform) ? "qr" : "manual");
+    const boundEndpointIds = new Set(records.map((r) => r.endpoint.id));
+    const reusable = allEndpoints.filter(
+      (item) => item.endpoint.platform === platform && !boundEndpointIds.has(item.endpoint.id),
+    );
+    setSetupMode(reusable.length > 0 ? "existing" : (isQrPlatform(platform) ? "qr" : "manual"));
     setEditTab("settings");
     setFeishuRegion("feishu");
     setAdvancedOpen(false);
@@ -561,6 +578,40 @@ export function PartnerConnectorsSection({
     setTestResult(null);
     setModalError(null);
     setModalOpen(true);
+  };
+
+  const handleBindExistingEndpoint = async (item: PlatformEndpointSummary, transferFromOtherAgent: boolean) => {
+    if (!agentId) return;
+    setSaving(true);
+    setModalError(null);
+    try {
+      const ep = item.endpoint;
+      await workspaceRpc("connector_upsert", {
+        agentId,
+        endpointId: ep.id,
+        platform: ep.platform,
+        label: ep.label,
+        enabled: true,
+        ...(transferFromOtherAgent ? { transferFromOtherAgent: true } : {}),
+        modes: ep.platform === "reddit" || ep.platform === "webhook"
+          ? ["observe_and_digest"]
+          : ["interactive", "observe_and_digest"],
+        scope: {
+          allowDm: true,
+          dmPolicy: ep.platform === "wechat" ? "owner_only" : "open",
+          groupPolicy: ep.platform === "wechat" ? "disabled" : "mention_only",
+        },
+        outboundPolicy: ep.platform === "webhook" || ep.platform === "feishu" || ep.platform === "wechat"
+          ? "auto_in_allowlist"
+          : "require_approval",
+      });
+      setModalOpen(false);
+      await loadData();
+    } catch (err) {
+      setModalError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openEditModal = (record: PartnerConnectorRecord, initialTab: "settings" | "sessions" = "settings") => {
@@ -820,8 +871,29 @@ export function PartnerConnectorsSection({
   );
   const showSessionsTab = Boolean(form.bindingId) && (form.platform !== "webhook" || activeModalThreads.length > 0);
 
+  const softwareSharedBridges = useMemo(
+    () => allEndpoints.filter((item) => item.endpoint.enabled && (item.endpoint.platform === "github" || item.endpoint.platform === "feishu")),
+    [allEndpoints],
+  );
+  const boundEndpointIdSet = useMemo(() => new Set(records.map((r) => r.endpoint.id)), [records]);
+  const reusableEndpointsForModal = useMemo(
+    () => allEndpoints.filter(
+      (item) => item.endpoint.platform === form.platform && !boundEndpointIdSet.has(item.endpoint.id),
+    ),
+    [allEndpoints, boundEndpointIdSet, form.platform],
+  );
+  const reusableCountByPlatform = useMemo(() => {
+    const map = new Map<ConnectorPlatform, number>();
+    for (const item of allEndpoints) {
+      if (boundEndpointIdSet.has(item.endpoint.id)) continue;
+      map.set(item.endpoint.platform, (map.get(item.endpoint.platform) ?? 0) + 1);
+    }
+    return map;
+  }, [allEndpoints, boundEndpointIdSet]);
+
   const renderPlatformTile = (item: ConnectorPlatformCatalogItem, connectedCount = 0) => {
     const disabled = !agentId;
+    const reusableCount = reusableCountByPlatform.get(item.platform) ?? 0;
     return (
       <button
         key={item.platform}
@@ -842,7 +914,7 @@ export function PartnerConnectorsSection({
             </div>
           </div>
           <span className="pp-conn-tile-cta">
-            {connectedCount > 0 ? `+ 再添一个` : "接入"}
+            {reusableCount > 0 ? `可选已有 (${reusableCount})` : connectedCount > 0 ? `+ 再添一个` : "接入"}
           </span>
         </div>
         <p className="pp-conn-tile-desc">{item.tagline}</p>
@@ -857,6 +929,25 @@ export function PartnerConnectorsSection({
 
   return (
     <div className="pp-conn-stack">
+      {/* Software-level shared bridge bar */}
+      <div className="pp-set-card">
+        <div className="pp-set-row" style={{ alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div className="pp-set-copy">
+            <span className="pp-set-label">软件级公共桥接</span>
+            <span className="pp-set-desc">
+              {softwareSharedBridges.length > 0
+                ? `已通过软件连接池自动共享：${softwareSharedBridges.map((s) => `${PLATFORM_SHORT[s.endpoint.platform]}（${s.endpoint.label}）`).join("、")}。GitHub 读写与飞书文档可直接按需使用，无需重复绑定。`
+                : "所有外部账号与机器人均托管在软件层（支持同平台多实例）；在此绑定或解绑仅调整当前伙伴的聊天归属，不会删除底层连接与密钥。"}
+            </span>
+          </div>
+          {onOpenGlobalConnections && (
+            <Button variant="capsule" size="small" onClick={onOpenGlobalConnections}>
+              管理全局连接
+            </Button>
+          )}
+        </div>
+      </div>
+
       {!agentId && (
         <div className="pp-set-card">
           <div className="pp-set-row">
@@ -981,9 +1072,10 @@ export function PartnerConnectorsSection({
                           type="button"
                           className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
                           disabled={busy}
+                          title="仅解除与当前伙伴的绑定，不会删除软件连接池里的机器人与密钥"
                           onClick={() => { void handleDelete(record.binding.id); }}
                         >
-                          移除
+                          解绑
                         </button>
                       </div>
                       <span className="pp-conn-trail-sep" aria-hidden="true" />
@@ -1114,22 +1206,40 @@ export function PartnerConnectorsSection({
               </div>
             )}
 
-            {!form.bindingId && isQrPlatform(form.platform) && (
+            {!form.bindingId && (reusableEndpointsForModal.length > 0 || isQrPlatform(form.platform)) && (
               <div className="pp-set-pills" role="tablist" aria-label="接入方式">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={setupMode === "qr"}
-                  className="pp-set-pill"
-                  aria-pressed={setupMode === "qr"}
-                  onClick={() => {
-                    setSetupMode("qr");
-                    setModalError(null);
-                    setTestResult(null);
-                  }}
-                >
-                  扫码一键接入
-                </button>
+                {reusableEndpointsForModal.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={setupMode === "existing"}
+                    className="pp-set-pill"
+                    aria-pressed={setupMode === "existing"}
+                    onClick={() => {
+                      setSetupMode("existing");
+                      setModalError(null);
+                      setTestResult(null);
+                    }}
+                  >
+                    选择已有连接 ({reusableEndpointsForModal.length})
+                  </button>
+                )}
+                {isQrPlatform(form.platform) && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={setupMode === "qr"}
+                    className="pp-set-pill"
+                    aria-pressed={setupMode === "qr"}
+                    onClick={() => {
+                      setSetupMode("qr");
+                      setModalError(null);
+                      setTestResult(null);
+                    }}
+                  >
+                    扫码新建
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"
@@ -1141,7 +1251,7 @@ export function PartnerConnectorsSection({
                     setModalError(null);
                   }}
                 >
-                  手动填写凭证
+                  {isQrPlatform(form.platform) ? "手动新建" : "新建连接"}
                 </button>
               </div>
             )}
@@ -1266,6 +1376,73 @@ export function PartnerConnectorsSection({
                   </Button>
                 )}
                 <Button variant="text" onClick={() => setModalOpen(false)}>关闭</Button>
+              </div>
+            </div>
+          ) : !form.bindingId && setupMode === "existing" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <p className="pp-set-desc" style={{ margin: 0 }}>
+                直接复用软件连接池中已接入的 {PLATFORM_LABELS[form.platform]}，无需重复扫码或填密钥。
+                {isImChatPlatform(form.platform) && "（每个 IM 机器人同时仅归属 1 个聊天伙伴，已被占用时可一键转绑）"}
+              </p>
+              <div className="pp-set-card pp-conn-live-card">
+                {reusableEndpointsForModal.map((item) => {
+                  const ep = item.endpoint;
+                  const st = STATUS_META[ep.status] ?? STATUS_META.idle;
+                  const liveState = ep.enabled ? st.state : "offline";
+                  const otherHolders = item.bindings.filter((b) => b.agentId !== agentId);
+                  const occupiedByOther = isImChatPlatform(ep.platform) && otherHolders.length > 0;
+                  return (
+                    <div key={ep.id} className="pp-conn-live-item">
+                      <div className="pp-conn-live-top">
+                        <div className="pp-conn-live-lead">
+                          <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={ep.platform}>
+                            {renderPlatformIcon(ep.platform)}
+                            <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
+                          </span>
+                          <div className="pp-conn-live-identity">
+                            <div className="pp-conn-live-head">
+                              <span className="pp-set-label">{ep.label}</span>
+                              {ep.externalActorName && <span className="pp-conn-handle">@{ep.externalActorName}</span>}
+                            </div>
+                            <div className="pp-conn-live-sub">
+                              <span className="pp-conn-status-text" data-state={liveState}>
+                                {ep.enabled ? st.label : "已停用"}
+                              </span>
+                              {occupiedByOther ? (
+                                <span className="pp-conn-live-stat">
+                                  · 当前由「{otherHolders.map((b) => b.agentName).join("、")}」接管聊天
+                                </span>
+                              ) : (
+                                <span className="pp-conn-live-stat">· 空闲可用</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="pp-conn-live-trail">
+                          <Button
+                            variant={occupiedByOther ? "capsule" : "filled"}
+                            size="small"
+                            disabled={saving}
+                            onClick={() => { void handleBindExistingEndpoint(item, occupiedByOther); }}
+                          >
+                            {saving ? "绑定中…" : occupiedByOther ? "转绑给我" : "绑定此连接"}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {modalError && <p className="keyline-error-text">{modalError}</p>}
+              <div className="pp-conn-modal-actions pp-conn-modal-actions-end">
+                <Button
+                  variant="capsule"
+                  size="small"
+                  onClick={() => setSetupMode(isQrPlatform(form.platform) ? "qr" : "manual")}
+                >
+                  + 改为新建连接
+                </Button>
+                <Button variant="text" size="small" onClick={() => setModalOpen(false)}>取消</Button>
               </div>
             </div>
           ) : !form.bindingId && isQrPlatform(form.platform) && setupMode === "qr" ? (

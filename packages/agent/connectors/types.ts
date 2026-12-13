@@ -1,5 +1,13 @@
-export type ConnectorPlatform = "feishu" | "dingtalk" | "wechat" | "wecom" | "reddit" | "webhook";
+export type ConnectorPlatform = "feishu" | "dingtalk" | "wechat" | "wecom" | "github" | "reddit" | "webhook";
 export type ConnectorIdentityKind = "bot" | "user_oauth" | "feed_public";
+
+export function isImChatPlatform(platform: ConnectorPlatform): boolean {
+  return platform === "feishu" || platform === "dingtalk" || platform === "wechat" || platform === "wecom";
+}
+
+export function isAccountBridgePlatform(platform: ConnectorPlatform): boolean {
+  return platform === "github";
+}
 export type ConnectorMode =
   | "interactive"
   | "observe_and_digest"
@@ -73,10 +81,10 @@ export interface RemoteApprovalDeliverySettings {
 }
 
 export interface RemoteApprovalCandidate {
-  bindingId: string;
+  bindingId?: string;
   endpointId: string;
-  agentId: string;
-  agentName: string;
+  agentId?: string;
+  agentName?: string;
   platform: ConnectorPlatform;
   label: string;
   enabled: boolean;
@@ -161,6 +169,11 @@ export interface ConnectorSecretPayload {
   redditRefreshToken?: string;
   redditAccessToken?: string;
   redditUsername?: string;
+  // GitHub
+  githubToken?: string;
+  githubRefreshToken?: string;
+  githubTokenExpiresAt?: string;
+  githubTokenScopes?: string;
   // Generic Webhook (Slack / Discord / WeCom / n8n / Custom HTTP)
   webhookUrl?: string;
   webhookSecret?: string;
@@ -174,9 +187,20 @@ export interface PlatformEndpointConfig {
   useRssFallback?: boolean;
   ownerCanonicalIds?: string[];
   ownerOpenIds?: string[];
+  /** Software-level owner DM destination persisted on endpoint so notifications work with 0 partner bindings. */
+  ownerDmChatId?: string;
+  ownerDmTitle?: string;
+  ownerDmReplyContext?: Record<string, unknown>;
   userOAuthAuthorizedAt?: number;
   userOAuthScopes?: string[];
   robotCode?: string;
+  // GitHub
+  githubApiBaseUrl?: string;
+  githubWebBaseUrl?: string;
+  githubLogin?: string;
+  githubAvatarUrl?: string;
+  githubAuthKind?: "pat" | "oauth" | "gh_cli";
+  // Feeds / Webhooks
   subreddits?: string[];
   keywords?: string[];
   pollIntervalSec?: number;
@@ -192,6 +216,7 @@ export interface PlatformEndpoint {
   platform: ConnectorPlatform;
   identityKind: ConnectorIdentityKind;
   label: string;
+  enabled: boolean;
   credentialKey: string;
   hasSecret?: boolean;
   externalAppId?: string;
@@ -203,6 +228,34 @@ export interface PlatformEndpoint {
   lastError?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface PlatformEndpointUpsertInput {
+  endpointId?: string;
+  platform: ConnectorPlatform;
+  identityKind?: ConnectorIdentityKind;
+  label: string;
+  enabled?: boolean;
+  externalAppId?: string;
+  config?: PlatformEndpointConfig;
+  secrets?: ConnectorSecretPayload;
+}
+
+export interface PlatformEndpointBindingRef {
+  bindingId: string;
+  agentId: string;
+  agentName: string;
+  enabled: boolean;
+}
+
+export interface PlatformEndpointSummary {
+  endpoint: PlatformEndpoint;
+  bindings: PlatformEndpointBindingRef[];
+  channelCount: number;
+  hasOwnerDm: boolean;
+  ownerChatTitle?: string;
+  isRemoteApprovalTarget?: boolean;
+  githubWatcherCount?: number;
 }
 
 export interface PartnerBinding {
@@ -234,6 +287,8 @@ export interface PartnerConnectorUpsertInput {
   identityKind?: ConnectorIdentityKind;
   label: string;
   enabled?: boolean;
+  /** When binding an existing IM endpoint already held by another partner, reassign it to this partner. */
+  transferFromOtherAgent?: boolean;
   externalAppId?: string;
   config?: PlatformEndpointConfig;
   secrets?: ConnectorSecretPayload;
