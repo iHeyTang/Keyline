@@ -3680,6 +3680,26 @@ export class AgentStore {
     return { messages, memories, documents, tasks, wiki };
   }
 
+  listRecentRunDiagnostics(limit = 50): {
+    id: string;
+    status: string;
+    error?: string;
+    createdAt: number;
+    updatedAt: number;
+  }[] {
+    const cap = Math.max(1, Math.min(200, Math.round(limit)));
+    const rows = this.db.prepare(
+      "SELECT id, status, error, created_at AS createdAt, updated_at AS updatedAt FROM runs ORDER BY updated_at DESC LIMIT ?",
+    ).all(cap) as { id: string; status: string; error: string | null; createdAt: number; updatedAt: number }[];
+    return rows.map((r) => ({
+      id: r.id,
+      status: r.status,
+      ...(r.error ? { error: r.error } : {}),
+      createdAt: Number(r.createdAt),
+      updatedAt: Number(r.updatedAt),
+    }));
+  }
+
   close() {
     this.db.close();
   }

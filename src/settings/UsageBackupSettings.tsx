@@ -529,16 +529,34 @@ export function BackupAndDeeplinkPreferences() {
   const [snapshots, setSnapshots] = useState<LocalSnapshotSummary[]>([]);
   const [syncConfig, setSyncConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState("0.4.0");
+  const [updateFeedUrl, setUpdateFeedUrl] = useState("");
+  const [updateCheckResult, setUpdateCheckResult] = useState<{
+    status: "up_to_date" | "update_available" | "unconfigured" | "error";
+    updateAvailable: boolean;
+    latestVersion?: string;
+    downloadUrl?: string;
+    releaseNotes?: string;
+    message: string;
+  } | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [cliBridgeRunning, setCliBridgeRunning] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadSnapshotAndSync = useCallback(async () => {
     try {
-      const [snapRes, cfg] = await Promise.all([
+      const [snapRes, cfg, bridgeInfo] = await Promise.all([
         workspaceRpc<{ snapshots: LocalSnapshotSummary[]; config: WorkspaceBackupSyncConfig }>("workspace_snapshots_list"),
         workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_get"),
+        workspaceRpc<{ running: boolean; version?: string; updateFeedUrl?: string }>("cli_bridge_status").catch(() => null),
       ]);
       setSnapshots(snapRes.snapshots ?? []);
       setSyncConfig(cfg ?? snapRes.config);
+      if (bridgeInfo) {
+        setCliBridgeRunning(Boolean(bridgeInfo.running));
+        if (bridgeInfo.version) setAppVersion(bridgeInfo.version);
+        if (typeof bridgeInfo.updateFeedUrl === "string") setUpdateFeedUrl(bridgeInfo.updateFeedUrl);
+      }
     } catch { /* non-fatal on initial load */ }
   }, []);
 
@@ -717,6 +735,59 @@ export function BackupAndDeeplinkPreferences() {
       setCopiedCmd(cmd);
       window.setTimeout(() => setCopiedCmd((c) => (c === cmd ? null : c)), 1600);
     }).catch(() => {});
+  };
+
+  const handleCheckAppUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{
+        status: "up_to_date" | "update_available" | "unconfigured" | "error";
+        updateAvailable: boolean;
+        latestVersion?: string;
+        downloadUrl?: string;
+        releaseNotes?: string;
+        message: string;
+      }>("app_update_check", {
+        feedUrl: updateFeedUrl.trim(),
+      });
+      setUpdateCheckResult(res);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "检查版本更新失败。");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{
+        filename: string;
+        path: string;
+        base64: string;
+        sizeBytes: number;
+      }>("app_diagnostics_export", {});
+      const bytes = base64ToUint8Array(res.base64);
+      const blob = new Blob([bytes as unknown as BlobPart], { type: "application/zip" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNotice(`已导出零密钥脱敏诊断包：${res.filename}（${(res.sizeBytes / 1024).toFixed(1)} KB）。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "导出诊断包失败。");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -944,6 +1015,60 @@ export function BackupAndDeeplinkPreferences() {
 
       {notice && <p className="settings-note" role="status">{notice}</p>}
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
+
+      <SettingsGroup>
+        <SettingsHeading title="版本更新与脱敏诊断包" />
+        <SettingsRow
+          label={`当前版本 v${appVersion}`}
+          description={cliBridgeRunning
+            ? "双向本地 CLI 桥接已就绪（支持 status / task / tool run / backup / diagnostics）。"
+            : "支持通过 GitHub Releases 或 Tauri latest.json 更新清单检查新版本。"}
+        >
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              type="url"
+              value={updateFeedUrl}
+              onChange={(e) => setUpdateFeedUrl(e.target.value)}
+              placeholder="更新源 URL（如 .../latest.json）"
+              style={{ width: 220, padding: "4px 8px", fontSize: 12 }}
+            />
+            <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
+              {checkingUpdate ? "检查中…" : "检查更新"}
+            </Button>
+          </div>
+        </SettingsRow>
+        {updateCheckResult && (
+          <div style={{ padding: "8px 14px", fontSize: 12, borderTop: "1px solid var(--border-subtle, rgba(128,128,128,0.12))" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <span>{updateCheckResult.message}</span>
+              {updateCheckResult.updateAvailable && updateCheckResult.downloadUrl && (
+                <Button
+                  variant="filled"
+                  size="small"
+                  onClick={() => {
+                    void invoke("agent_open_link", { url: updateCheckResult.downloadUrl }).catch(() => {});
+                  }}
+                >
+                  下载 v{updateCheckResult.latestVersion}
+                </Button>
+              )}
+            </div>
+            {updateCheckResult.releaseNotes && (
+              <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 11, opacity: 0.8 }}>
+                {updateCheckResult.releaseNotes}
+              </pre>
+            )}
+          </div>
+        )}
+        <SettingsRow
+          label="导出脱敏诊断包 (.zip)"
+          description="打包运行环境、条目计数、脱敏安全审计日志与最近运行状态，严格不包含任何密钥、聊天正文或源码。"
+        >
+          <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleExportDiagnostics()}>
+            导出诊断包
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
 
       <SettingsGroup>
         <SettingsHeading title="keyline:// 深度链接与终端调用" />
