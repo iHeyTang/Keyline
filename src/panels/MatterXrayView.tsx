@@ -1453,6 +1453,7 @@ export function MatterXrayView({
                 playbooks={playbooks}
                 skills={availableSkills}
                 onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                onOpenLink={onOpenLink}
               />
             </div>
             <div className="pp-user-foot">
@@ -1687,6 +1688,7 @@ export function MatterXrayView({
                       playbooks={playbooks}
                       skills={availableSkills}
                       onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                      onOpenLink={onOpenLink}
                     />
                   </div>
                   <div className="pp-user-foot">

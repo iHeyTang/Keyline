@@ -29,6 +29,7 @@ export interface ComposerSyntaxContext {
   playbooks?: readonly Pick<PlaybookLike, "id" | "title" | "slashSlug">[];
   skills?: readonly Pick<ComposerSkillItem, "id" | "name">[];
   contextPaths?: readonly string[];
+  allowLeadingSlash?: boolean;
 }
 
 export interface UserBubbleDirective {
@@ -57,13 +58,13 @@ function isDollarLeftBoundary(text: string, index: number): boolean {
   return !/[a-zA-Z0-9_$]/.test(text[index - 1]!);
 }
 
-function isSlashLineStart(text: string, index: number): boolean {
+function isSlashLineStart(text: string, index: number, allowLeadingSlash = true): boolean {
   for (let p = index - 1; p >= 0; p -= 1) {
     const ch = text[p]!;
     if (ch === "\n") return true;
     if (ch !== " " && ch !== "\t") return false;
   }
-  return true;
+  return allowLeadingSlash;
 }
 
 function isEntityRightBoundary(
@@ -207,7 +208,7 @@ export function tokenizeComposerSyntax(
     const ch = text[i]!;
 
     // 1. Start-of-line `/command`, `/playbook`, or `/skill`
-    if (ch === "/" && isSlashLineStart(text, i)) {
+    if (ch === "/" && isSlashLineStart(text, i, context.allowLeadingSlash ?? true)) {
       const m = text.slice(i + 1).match(SLASH_TOKEN_RE);
       const token = m?.[1] ?? "";
       if (token) {
