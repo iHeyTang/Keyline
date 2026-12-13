@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 export interface PlatformCapabilities {
   platform: string;
+  embeddedBrowser: boolean;
   screenshotOverlay: boolean;
   voiceDictation: boolean;
   replaceSelection: boolean;
@@ -12,15 +13,20 @@ export interface PlatformCapabilities {
   yieldingToRelease: boolean;
 }
 
-function fallbackPlatformCapabilities(): PlatformCapabilities {
-  const isMac = typeof navigator !== "undefined"
-    && navigator.platform.toLowerCase().includes("mac");
+export function fallbackPlatformCapabilities(platformHint?: string): PlatformCapabilities {
+  const hint = (
+    platformHint
+    ?? (typeof navigator !== "undefined" ? navigator.platform : "")
+  ).toLowerCase();
+  const isMac = hint.includes("mac");
+  const isWin = hint.includes("win");
   return {
-    platform: isMac ? "macos" : "unknown",
-    screenshotOverlay: isMac,
+    platform: isMac ? "macos" : isWin ? "windows" : "unknown",
+    embeddedBrowser: isMac || isWin,
+    screenshotOverlay: isMac || isWin,
     voiceDictation: isMac,
-    replaceSelection: isMac,
-    nativeNotifications: isMac,
+    replaceSelection: isMac || isWin,
+    nativeNotifications: isMac || isWin,
     isDev: false,
     yieldingToRelease: false,
   };

@@ -313,9 +313,184 @@ pub(crate) fn rank_and_dedupe_file_hits(
     scored.into_iter().take(limit).map(|(_, hit)| hit).collect()
 }
 
+/// Convert a 32-bit top-down BGRA pixel buffer (Win32 GDI DIB format) into RGBA in place.
+#[allow(dead_code)]
+pub(crate) fn bgra_to_rgba_in_place(pixels: &mut [u8]) {
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        px[3] = 255;
+    }
+}
+
+/// Encode an RGBA8 buffer to a standard PNG byte vector.
+#[allow(dead_code)]
+pub(crate) fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "图像尺寸溢出。".to_owned())?;
+    if width == 0 || height == 0 || rgba.len() < expected {
+        return Err("RGBA 图像缓冲区尺寸不足。".into());
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("初始化 PNG 编码头失败：{e}"))?;
+        writer
+            .write_image_data(&rgba[..expected])
+            .map_err(|e| format!("写入 PNG 像素数据失败：{e}"))?;
+    }
+    Ok(out)
+}
+
+/// Crop an RGBA8 image safely within bounds and encode the cropped region to PNG.
+#[allow(dead_code)]
+pub(crate) fn crop_rgba_to_png(
+    src_rgba: &[u8],
+    src_width: u32,
+    src_height: u32,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
+    if src_width == 0 || src_height == 0 {
+        return Err("原始截屏尺寸为空。".into());
+    }
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return Err("截屏选区过小或超出屏幕范围。".into());
+    }
+    let left = x.max(0.0).min(src_width as f64).floor() as u32;
+    let top = y.max(0.0).min(src_height as f64).floor() as u32;
+    let right = (x + w).max(0.0).min(src_width as f64).ceil() as u32;
+    let bottom = (y + h).max(0.0).min(src_height as f64).ceil() as u32;
+    let cw = right.saturating_sub(left);
+    let ch = bottom.saturating_sub(top);
+    if cw == 0 || ch == 0 {
+        return Err("截屏选区过小或超出屏幕范围。".into());
+    }
+    let src_stride = (src_width as usize) * 4;
+    let dst_stride = (cw as usize) * 4;
+    if src_rgba.len() < src_stride * (src_height as usize) {
+        return Err("原始截屏缓冲区长度不足。".into());
+    }
+    let mut cropped = vec![0u8; dst_stride * (ch as usize)];
+    for row in 0..(ch as usize) {
+        let sy = (top as usize) + row;
+        let sx = (left as usize) * 4;
+        let src_slice = &src_rgba[sy * src_stride + sx..sy * src_stride + sx + dst_stride];
+        cropped[row * dst_stride..(row + 1) * dst_stride].copy_from_slice(src_slice);
+    }
+    let png_bytes = encode_rgba_to_png(&cropped, cw, ch)?;
+    Ok((cropped, cw, ch, png_bytes))
+}
+
+/// Encode UTF-8 text into a NUL-terminated fixed-size UTF-16 buffer (for Win32 structs like NOTIFYICONDATAW).
+#[allow(dead_code)]
+pub(crate) fn encode_utf16_fixed<const N: usize>(text: &str, dest: &mut [u16; N]) {
+    dest.fill(0);
+    if N == 0 {
+        return;
+    }
+    let limit = N - 1;
+    let mut pos = 0usize;
+    for ch in text.chars() {
+        let mut units = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut units);
+        if pos + encoded.len() > limit {
+            break;
+        }
+        dest[pos..pos + encoded.len()].copy_from_slice(encoded);
+        pos += encoded.len();
+    }
+    dest[pos] = 0;
+}
+
+/// Sanitize a browser profile identifier for safe filesystem directory naming on Windows & macOS.
+#[allow(dead_code)]
+pub(crate) fn sanitize_browser_profile_id(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    clean.trim_matches('_').to_owned()
+}
+
+/// Deterministic Tauri window label for an embedded Windows WebView2 browser tab.
+#[allow(dead_code)]
+pub(crate) fn browser_tab_window_label(tab_id: &str) -> String {
+    let clean: String = tab_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    format!("kl-btab-{}", if clean.is_empty() { "default" } else { &clean })
+}
+
 #[cfg(test)]
 mod local_search_tests {
     use super::*;
+
+    #[test]
+    fn bgra_conversion_and_rgba_png_crop_work_cleanly() {
+        // 4x4 BGRA buffer where pixel (2, 1) is Blue=10, Green=20, Red=30 -> RGBA (30, 20, 10, 255)
+        let mut bgra = vec![0u8; 4 * 4 * 4];
+        let idx = (1 * 4 + 2) * 4;
+        bgra[idx] = 10;
+        bgra[idx + 1] = 20;
+        bgra[idx + 2] = 30;
+        bgra[idx + 3] = 0;
+
+        bgra_to_rgba_in_place(&mut bgra);
+        assert_eq!(&bgra[idx..idx + 4], &[30, 20, 10, 255]);
+
+        let (cropped, cw, ch, png_bytes) =
+            crop_rgba_to_png(&bgra, 4, 4, 2.0, 1.0, 2.0, 2.0).expect("valid crop");
+        assert_eq!((cw, ch), (2, 2));
+        assert_eq!(&cropped[0..4], &[30, 20, 10, 255]);
+        // Standard 8-byte PNG signature
+        assert_eq!(&png_bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+        // Out-of-bounds crop clamps cleanly; zero-size crop errors
+        assert!(crop_rgba_to_png(&bgra, 4, 4, 10.0, 10.0, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn utf16_fixed_truncates_without_splitting_surrogate_pairs() {
+        let mut buf = [0u16; 5];
+        // "A🚀B": 'A' (1 unit), '🚀' (2 units), 'B' (1 unit) -> fits 4 units + NUL
+        encode_utf16_fixed("A🚀B", &mut buf);
+        assert_eq!(buf[4], 0);
+        let decoded = String::from_utf16(&buf[..4]).unwrap();
+        assert_eq!(decoded, "A🚀B");
+
+        // Tighter buffer of 3 units (2 payload + NUL) must NOT split '🚀'
+        let mut tight = [0u16; 3];
+        encode_utf16_fixed("A🚀B", &mut tight);
+        assert_eq!(tight[0], b'A' as u16);
+        assert_eq!(tight[1], 0);
+    }
+
+    #[test]
+    fn browser_profile_and_tab_labels_are_sanitized() {
+        assert_eq!(sanitize_browser_profile_id("Work Account / #1"), "work_account____1");
+        assert_eq!(sanitize_browser_profile_id("  ../evil  "), "evil");
+        assert_eq!(browser_tab_window_label("tab_abc-123"), "kl-btab-tab_abc-123");
+    }
 
     #[test]
     fn filters_noisy_paths_and_hidden_segments() {

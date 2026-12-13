@@ -71,6 +71,13 @@ extern "C" {
 
 static NATIVE_EVENT_TX: OnceLock<Sender<String>> = OnceLock::new();
 
+#[allow(dead_code)]
+pub(crate) fn emit_native_event(raw_json: String) {
+    if let Some(tx) = NATIVE_EVENT_TX.get() {
+        let _ = tx.send(raw_json);
+    }
+}
+
 #[cfg(target_os = "macos")]
 extern "C" fn native_event_trampoline(event_json_utf8: *const c_char) {
     if event_json_utf8.is_null() {
@@ -270,7 +277,12 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
         Ok(json!({ "result": result }))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::tab_eval(app, tab_id, script)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, tab_id, script);
         Err("当前平台暂未实现内嵌多页签 WebView 脚本执行。".into())
@@ -303,7 +315,12 @@ pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, Str
         }))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::tab_screenshot(app, tab_id)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, tab_id);
         Err("当前平台暂未实现内嵌多页签 WebView 截图。".into())
@@ -311,7 +328,7 @@ pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, Str
 }
 
 fn read_tab_location(app: &AppHandle, tab_id: &str, fallback_url: &str) -> (String, String) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if let Ok(val) = tab_eval(
             app,
@@ -336,14 +353,14 @@ fn read_tab_location(app: &AppHandle, tab_id: &str, fallback_url: &str) -> (Stri
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (app, tab_id);
     (fallback_url.to_owned(), String::new())
 }
 
 fn wait_for_tab_settle(app: &AppHandle, tab_id: &str, max_wait: Duration) {
     thread::sleep(Duration::from_millis(260));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let deadline = Instant::now() + max_wait;
         while Instant::now() < deadline {
@@ -357,7 +374,7 @@ fn wait_for_tab_settle(app: &AppHandle, tab_id: &str, max_wait: Duration) {
             thread::sleep(Duration::from_millis(160));
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (app, tab_id, max_wait);
 }
 
@@ -406,7 +423,12 @@ pub(crate) fn tab_create(
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::tab_create(app, tab_id, parsed_url, profile_id)?;
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, profile_id);
         return Err("当前平台暂未实现内嵌多页签 WebView。".into());
@@ -462,7 +484,17 @@ pub(crate) fn tab_navigate(
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::tab_navigate(
+            app,
+            tab_id,
+            action,
+            normalized_url.as_deref(),
+        )?;
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, action, normalized_url);
         return Err("当前平台暂未实现内嵌多页签 WebView 导航。".into());
@@ -499,6 +531,10 @@ pub(crate) fn tab_close(app: &AppHandle, tab_id: &str) -> Result<Value, String> 
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::tab_close(app, tab_id);
+    }
     Ok(json!({ "ok": true }))
 }
 
@@ -507,6 +543,10 @@ pub(crate) fn tab_close_all(app: &AppHandle) -> Result<Value, String> {
     #[cfg(target_os = "macos")]
     unsafe {
         keyline_browser_close_all_tabs();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::tab_close_all(app);
     }
     Ok(json!({ "ok": true }))
 }
@@ -567,7 +607,20 @@ pub(crate) fn browser_viewport_sync(
         Ok(())
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform::webview_browser::sync_viewport(
+            &app,
+            visible,
+            x,
+            y,
+            width,
+            height,
+            active_tab_id.as_deref(),
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, visible, x, y, width, height, active_tab_id);
         Ok(())

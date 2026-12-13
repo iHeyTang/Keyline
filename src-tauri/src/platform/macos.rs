@@ -522,6 +522,11 @@ pub fn capture_screenshot_display(rect: ScreenRect) -> bool {
     }
 }
 
+pub fn screenshot_backdrop_base64() -> Option<String> {
+    // macOS renders the captured CGImage directly via a native NSImageView backdrop.
+    None
+}
+
 pub fn present_screenshot_overlay(
     window: &tauri::WebviewWindow,
     rect: ScreenRect,
