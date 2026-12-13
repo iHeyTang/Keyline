@@ -6041,6 +6041,7 @@ export class AgentEngine {
     } else this.foregroundRuns.set(active.channelId, active);
     this.publish(this.snapshot(undefined, active.channelId));
     setImmediate(() => {
+      if (this.closed || active.interruptedByShutdown) return;
       void this.runExternalRuntime(
         active,
         submission,
