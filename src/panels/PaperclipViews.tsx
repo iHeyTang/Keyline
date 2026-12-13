@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
@@ -41,7 +41,9 @@ import {
 } from "../shared/approval-presentation";
 import { StreamCard, StreamCardPill } from "../shared/StreamCard";
 import { TaskRailFilterPopover } from "./TaskRailFilterPopover";
+import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { buildTaskRailFilterChips } from "./task-rail-filter-model";
+import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
@@ -495,13 +497,18 @@ export function TasksView({
   projectFilter = "all",
   onProjectFilterChange,
   onCreateProject,
+  onCreateProjectForMatter,
   onEditProject,
   onBootstrapProject,
   onToggleProjectArchived,
   onOpenMatterXray,
   onOpenChannel,
   onSetMatterDisposition,
+  onMoveMatterToProject,
   onDeleteMatter,
+  draggingMatterId = null,
+  onTaskRowPointerDown,
+  consumeSuppressedTaskClick,
   onResolveApproval,
   onCreateTask,
   onCreateSchedule,
@@ -573,13 +580,18 @@ export function TasksView({
   projectFilter?: string;
   onProjectFilterChange?: (projectId: string) => void;
   onCreateProject?: () => void;
+  onCreateProjectForMatter?: (matterId: string) => void;
   onEditProject?: (project: TaskProject) => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
   onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; queueIds?: string[] }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
+  onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
   onDeleteMatter?: (matter: MatterSummary) => void;
+  draggingMatterId?: string | null;
+  onTaskRowPointerDown?: (matter: DraggingTaskPayload, event: ReactPointerEvent<HTMLElement>) => void;
+  consumeSuppressedTaskClick?: () => boolean;
   onResolveApproval: (
     id: string,
     status: "approved" | "rejected",
@@ -631,6 +643,10 @@ export function TasksView({
   const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
 
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const [movePopover, setMovePopover] = useState<{ matterId: string; anchorEl: HTMLElement } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ matterId: string; x: number; y: number } | null>(null);
+  const closeMovePopover = useCallback(() => setMovePopover(null), []);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1044,6 +1060,19 @@ export function TasksView({
     }
   };
 
+  const runQuickMoveProject = async (matterId: string, targetProjectId: string | null) => {
+    if (!onMoveMatterToProject || busyActionKey) return;
+    const key = `${matterId}:project:${targetProjectId ?? "unassigned"}`;
+    setBusyActionKey(key);
+    try {
+      await onMoveMatterToProject(matterId, targetProjectId);
+    } finally {
+      setBusyActionKey((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const canCreateProjectFromPicker = Boolean(onCreateProjectForMatter || onCreateProject);
+
   const renderSidebarMatterItem = (matter: MatterSummary) => {
     const owner = agentsById.get(matter.ownerAgentId);
     const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
@@ -1051,6 +1080,13 @@ export function TasksView({
     const unseen = isMatterUnseen(matter);
     const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+    const canMoveProject = Boolean(
+      onMoveMatterToProject && (activeProjects.length > 0 || matter.task.projectId || canCreateProjectFromPicker),
+    );
+    const isMovePopoverOpen = movePopover?.matterId === matter.task.id;
+    const isContextMenuOpen = contextMenu?.matterId === matter.task.id;
+    const isMenuOpen = isMovePopoverOpen || isContextMenuOpen;
+    const isDraggingRow = draggingMatterId === matter.task.id;
 
     const statusTag = (() => {
       if (disp === "needs_action") {
@@ -1092,7 +1128,26 @@ export function TasksView({
         aria-selected={isSelected}
         data-selected={isSelected || undefined}
         data-unseen={unseen || undefined}
-        onClick={() => handleSelectMatterItem(matter.task.id)}
+        data-menu-open={isMenuOpen || undefined}
+        data-dragging-task={isDraggingRow || undefined}
+        onPointerDown={(e) => {
+          if (onTaskRowPointerDown && activeProjects.length > 0) {
+            onTaskRowPointerDown(
+              { id: matter.task.id, title: matter.task.title, projectId: matter.task.projectId ?? null },
+              e,
+            );
+          }
+        }}
+        onClick={() => {
+          if (consumeSuppressedTaskClick?.()) return;
+          handleSelectMatterItem(matter.task.id);
+        }}
+        onContextMenu={(e) => {
+          if (!canMoveProject && !onSetMatterDisposition && !onDeleteMatter) return;
+          e.preventDefault();
+          setMovePopover(null);
+          setContextMenu({ matterId: matter.task.id, x: e.clientX, y: e.clientY });
+        }}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
@@ -1120,7 +1175,42 @@ export function TasksView({
           </div>
         </div>
 
-        <div className="pp-task-rail-hover-actions" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="pp-task-rail-hover-actions"
+          data-no-task-drag="true"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {canMoveProject && (
+            <Tooltip
+              content={matterProject ? `移动到项目（当前：${matterProject.name}）` : "移动到项目"}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-task-rail-icon-btn"
+                  data-open={isMovePopoverOpen || undefined}
+                  aria-label={`将「${matter.task.title}」移动到项目`}
+                  aria-haspopup="menu"
+                  aria-expanded={isMovePopoverOpen}
+                  disabled={Boolean(busyActionKey)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setContextMenu(null);
+                    const anchorEl = e.currentTarget;
+                    setMovePopover((curr) => (
+                      curr?.matterId === matter.task.id ? null : { matterId: matter.task.id, anchorEl }
+                    ));
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.7l1.35 1.4h5.15c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4Z" />
+                    <path d="M6.3 8.7h3.8m0 0-1.35-1.35M10.1 8.7l-1.35 1.35" />
+                  </svg>
+                </button>
+              )}
+            />
+          )}
           {(disp === "needs_action" || disp === "waiting") && onSetMatterDisposition && (
             <Tooltip content="标记完成" placement="down" renderAnchor={(props) => (
               <button
@@ -2157,6 +2247,125 @@ export function TasksView({
         )}
       </section>
       </div>
+
+      {(() => {
+        const moveMatter = movePopover ? mattersById.get(movePopover.matterId) : undefined;
+        if (!movePopover || !moveMatter || !onMoveMatterToProject) return null;
+        return (
+          <TaskProjectPickerPopover
+            open
+            anchorEl={movePopover.anchorEl}
+            align="end"
+            ariaLabel={`将「${moveMatter.task.title}」移动到项目`}
+            sectionTitle="移动到项目"
+            currentProjectId={moveMatter.task.projectId ?? null}
+            projects={projects}
+            busy={Boolean(busyActionKey)}
+            onSelectProject={(projectId) => {
+              void runQuickMoveProject(moveMatter.task.id, projectId);
+            }}
+            onCreateProject={
+              onCreateProjectForMatter
+                ? () => onCreateProjectForMatter(moveMatter.task.id)
+                : onCreateProject
+            }
+            onClose={closeMovePopover}
+          />
+        );
+      })()}
+
+      {(() => {
+        const ctxMatter = contextMenu ? mattersById.get(contextMenu.matterId) : undefined;
+        if (!contextMenu || !ctxMatter) return null;
+        const ctxDisp = resolveMatterDisposition(ctxMatter);
+        const showMoveSection = Boolean(
+          onMoveMatterToProject && (activeProjects.length > 0 || ctxMatter.task.projectId || canCreateProjectFromPicker),
+        );
+        const leadingActions = (
+          <>
+            {(ctxDisp === "needs_action" || ctxDisp === "waiting") && onSetMatterDisposition && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  void runQuickDisposition(ctxMatter.task.id, "closed");
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m3.5 8.5 3 3 6-6.5" />
+                </svg>
+                <span className="pp-task-filter-label">标记完成</span>
+              </button>
+            )}
+            {ctxDisp === "closed" && onSetMatterDisposition && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  void runQuickDisposition(ctxMatter.task.id, "needs_action");
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
+                  <path d="M3.2 4.1v3.4h3.4" />
+                </svg>
+                <span className="pp-task-filter-label">重新打开</span>
+              </button>
+            )}
+          </>
+        );
+        const hasLeading = Boolean(
+          onSetMatterDisposition && (ctxDisp === "needs_action" || ctxDisp === "waiting" || ctxDisp === "closed"),
+        );
+        const trailingActions = onDeleteMatter ? (
+          <button
+            type="button"
+            className="pp-task-filter-item pp-task-move-destructive"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => {
+              closeContextMenu();
+              onDeleteMatter(ctxMatter);
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
+            </svg>
+            <span className="pp-task-filter-label">删除任务</span>
+          </button>
+        ) : undefined;
+        return (
+          <TaskProjectPickerPopover
+            open
+            anchorPoint={{ x: contextMenu.x, y: contextMenu.y }}
+            ariaLabel={`任务操作：${ctxMatter.task.title}`}
+            sectionTitle="移动到项目"
+            currentProjectId={showMoveSection ? (ctxMatter.task.projectId ?? null) : null}
+            projects={showMoveSection ? projects : []}
+            busy={Boolean(busyActionKey)}
+            leadingActions={hasLeading ? leadingActions : undefined}
+            trailingActions={trailingActions}
+            onSelectProject={(projectId) => {
+              if (!showMoveSection) return;
+              void runQuickMoveProject(ctxMatter.task.id, projectId);
+            }}
+            onCreateProject={
+              showMoveSection
+                ? (onCreateProjectForMatter
+                  ? () => onCreateProjectForMatter(ctxMatter.task.id)
+                  : onCreateProject)
+                : undefined
+            }
+            onClose={closeContextMenu}
+          />
+        );
+      })()}
     </div>
   );
 }

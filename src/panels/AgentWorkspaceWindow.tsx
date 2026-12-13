@@ -4,6 +4,7 @@ import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type FormEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
@@ -77,6 +78,8 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { UserMessageText } from "./UserMessageText";
 import { applyAgentOrder } from "./partner-reorder";
 import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
+import { useTaskProjectDrag } from "./useTaskProjectDrag";
+import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-model";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
@@ -488,7 +491,7 @@ export function AgentWorkspaceWindow({
   const [waitModalMatter, setWaitModalMatter] = useState<MatterSummary | null>(null);
   const [waitModalBusy, setWaitModalBusy] = useState(false);
   const openTasksNavRef = useRef<() => void>(() => {});
-  const [projectModal, setProjectModal] = useState<{ mode: "create" } | { mode: "edit"; project: TaskProject } | null>(null);
+  const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
   const activeDraft = controlledDraft ?? localDraft;
@@ -2798,6 +2801,19 @@ export function AgentWorkspaceWindow({
         ...(activeOrgId && !input.orgId ? { orgId: activeOrgId } : {}),
       });
       if (!input.id) {
+        const assignMatterId = projectModal?.mode === "create" ? projectModal.assignMatterId : undefined;
+        let assignedExistingMatter = false;
+        if (assignMatterId) {
+          try {
+            await workspaceRpc<MatterSummary>("matter_set_project", {
+              taskId: assignMatterId,
+              projectId: saved.id,
+            });
+            assignedExistingMatter = true;
+          } catch {
+            // Keep project creation successful even if the source task no longer exists.
+          }
+        }
         let bootstrapFailure = "";
         if (options?.runBootstrap) {
           try {
@@ -2820,7 +2836,11 @@ export function AgentWorkspaceWindow({
             }
             setTasksRailRevealSeq((n) => n + 1);
             setSection("tasks");
-            showDotWhisper(`已创建项目「${saved.name}」并启动 AI 初始化任务`);
+            showDotWhisper(
+              assignedExistingMatter
+                ? `已创建项目「${saved.name}」，移入任务并启动 AI 初始化`
+                : `已创建项目「${saved.name}」并启动 AI 初始化任务`,
+            );
             return;
           } catch (bootstrapErr) {
             bootstrapFailure = errorText(bootstrapErr);
@@ -2832,13 +2852,23 @@ export function AgentWorkspaceWindow({
         setTaskWorkbenchView("my_turn");
         setProjectWikiActive(false);
         setProjectToolsActive(false);
-        setSelectedTaskId(null);
-        setXrayMatterId(null);
+        if (assignedExistingMatter && assignMatterId) {
+          setSelectedTaskId(assignMatterId);
+          setXrayMatterId(assignMatterId);
+          void loadMatterXray(assignMatterId);
+        } else {
+          setSelectedTaskId(null);
+          setXrayMatterId(null);
+        }
         setSection("tasks");
         if (bootstrapFailure) {
           setError(`项目「${saved.name}」已创建，但启动 AI 初始化失败：${bootstrapFailure}`);
         } else {
-          showDotWhisper(`已创建项目「${saved.name}」，已初始化 AGENTS.md`);
+          showDotWhisper(
+            assignedExistingMatter
+              ? `已创建项目「${saved.name}」并移入该任务`
+              : `已创建项目「${saved.name}」，已初始化 AGENTS.md`,
+          );
         }
       } else {
         await loadBundle();
@@ -2848,7 +2878,7 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
       throw failure;
     }
-  }, [activeOrgId, loadBundle, loadMatterXray, setSection, showDotWhisper]);
+  }, [activeOrgId, loadBundle, loadMatterXray, projectModal, setSection, showDotWhisper]);
 
   const handleReorderProjects = useCallback((nextIds: string[]) => {
     const seq = ++projectReorderSeqRef.current;
@@ -2929,23 +2959,35 @@ export function AgentWorkspaceWindow({
   }, [loadBundle, showDotWhisper, taskProjectFilter]);
 
   const handleMoveMatterToProject = useCallback(async (matterId: string, projectId: string | null) => {
+    const nextProjectId = normalizeTaskProjectId(projectId);
+    const existingMatter = matters.find((m) => m.task.id === matterId);
+    if (existingMatter && isSameTaskProject(existingMatter.task.projectId, nextProjectId)) {
+      return;
+    }
     try {
       await workspaceRpc<MatterSummary>("matter_set_project", {
         taskId: matterId,
-        projectId,
+        projectId: nextProjectId,
       });
       await loadBundle();
-      if (xrayMatterId === matterId || sidebarTaskId === matterId) {
+      if (xrayMatterId === matterId || sidebarTaskId === matterId || selectedTaskId === matterId) {
         await loadMatterXray(matterId);
       }
-      const targetName = projectId
-        ? projects.find((p) => p.id === projectId)?.name
+      const targetName = nextProjectId
+        ? projects.find((p) => p.id === nextProjectId)?.name
         : undefined;
       showDotWhisper(targetName ? `已移入项目「${targetName}」` : "已移至「未分类」");
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, loadMatterXray, projects, showDotWhisper, sidebarTaskId, xrayMatterId]);
+  }, [loadBundle, loadMatterXray, matters, projects, selectedTaskId, showDotWhisper, sidebarTaskId, xrayMatterId]);
+
+  const taskProjectDrag = useTaskProjectDrag({
+    enabled: section === "tasks" && activeProjects.length > 0,
+    onDropTaskOnProject: (matterId, targetProjectId) => {
+      void handleMoveMatterToProject(matterId, targetProjectId);
+    },
+  });
 
   const openNewTaskModal = (assigneeId?: string, initialText?: string, explicitProjectId?: string) => {
     if (taskModalCloseTimerRef.current !== null) {
@@ -4511,13 +4553,20 @@ export function AgentWorkspaceWindow({
                     const isSelected = section === "tasks" && taskProjectFilter === proj.id;
                     const badge = projectBadgeCounts.get(proj.id);
                     const isDraggingSelf = projectDrag.draggingAgentId === proj.id;
+                    const isTaskDropHovered = taskProjectDrag.hoverProjectId === proj.id;
+                    const isTaskDropTarget = isTaskDropHovered
+                      && !isSameTaskProject(taskProjectDrag.dragState?.currentProjectId, proj.id);
+                    const isTaskDropCurrent = isTaskDropHovered && !isTaskDropTarget;
                     return (
                       <div
                         key={proj.id}
                         ref={(node) => projectDrag.setItemRef(proj.id, node)}
                         className="pp-project-nav-wrap"
+                        data-project-drop-id={proj.id}
                         data-selected={isSelected || undefined}
                         data-dragging={isDraggingSelf || undefined}
+                        data-drop-target={isTaskDropTarget || undefined}
+                        data-drop-current={isTaskDropCurrent || undefined}
                         style={projectDrag.getItemDragStyle(proj.id, projIndex)}
                       >
                         <button
@@ -4834,6 +4883,7 @@ export function AgentWorkspaceWindow({
                   onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, null); }}
                   onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: matterId })}
                   onChangeProject={handleMoveMatterToProject}
+                  onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
                   onRefresh={(rootTaskId) => {
                     void loadBundle();
                     void loadMatterXray(rootTaskId);
@@ -4891,13 +4941,18 @@ export function AgentWorkspaceWindow({
             projectFilter={taskProjectFilter}
             onProjectFilterChange={setTaskProjectFilter}
             onCreateProject={() => setProjectModal({ mode: "create" })}
+            onCreateProjectForMatter={(matterId) => setProjectModal({ mode: "create", assignMatterId: matterId })}
             onEditProject={(project) => setProjectModal({ mode: "edit", project })}
             onBootstrapProject={handleBootstrapProject}
             onToggleProjectArchived={handleToggleProjectArchived}
             onOpenMatterXray={openMatterXray}
             onOpenChannel={openChannelTarget}
             onSetMatterDisposition={handleSetMatterDisposition}
+            onMoveMatterToProject={handleMoveMatterToProject}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
+            draggingMatterId={taskProjectDrag.draggingMatterId}
+            onTaskRowPointerDown={taskProjectDrag.handleTaskPointerDown}
+            consumeSuppressedTaskClick={taskProjectDrag.consumeSuppressedClick}
             onResolveApproval={(id, status, chosenOptionId, note, extra) => {
               void resolveApproval(id, status, chosenOptionId, note, extra);
             }}
@@ -7808,6 +7863,36 @@ export function AgentWorkspaceWindow({
           </div>
         </ConfirmModal>
       )}
+      {taskProjectDrag.dragState && typeof document !== "undefined" && (() => {
+        const { title, currentProjectId, clientX, clientY, hoverProjectId } = taskProjectDrag.dragState;
+        const hoverProject = hoverProjectId ? activeProjects.find((p) => p.id === hoverProjectId) : undefined;
+        const isAlreadyInProject = Boolean(hoverProject && isSameTaskProject(currentProjectId, hoverProject.id));
+        return createPortal(
+          <div
+            className="pp-task-drag-ghost"
+            data-has-target={Boolean(hoverProject && !isAlreadyInProject) || undefined}
+            style={{
+              transform: `translate3d(${Math.round(clientX + 14)}px, ${Math.round(clientY + 12)}px, 0)`,
+            }}
+            aria-hidden="true"
+          >
+            <span className="pp-task-drag-ghost-title">{title}</span>
+            {hoverProject && (
+              <span
+                className="pp-task-drag-ghost-target"
+                data-same={isAlreadyInProject || undefined}
+              >
+                <span
+                  className="pp-project-dot-xs"
+                  style={{ background: hoverProject.color }}
+                />
+                <span>{isAlreadyInProject ? `已在 ${hoverProject.name}` : `移入 ${hoverProject.name}`}</span>
+              </span>
+            )}
+          </div>,
+          document.body,
+        );
+      })()}
     </div>
     </KeylineMarkdownWorkspaceProvider>
   );

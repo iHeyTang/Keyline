@@ -61,6 +61,8 @@ import {
 } from "./PaperclipViews";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
+import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
+import { selectMoveTargetProjects } from "./task-project-move-model";
 import { selectMatterPendingApprovals, type ApprovalResolveExtra } from "../shared/approval-presentation";
 import {
   StreamCard,
@@ -345,6 +347,7 @@ export function MatterXrayView({
   onSelectSwitcherTask,
   onCreateTask,
   onChangeProject,
+  onCreateProject,
   headerLeading,
   onBack,
   onOpenFullPage,
@@ -404,6 +407,7 @@ export function MatterXrayView({
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
+  onCreateProject?: () => void;
   headerLeading?: ReactNode;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
@@ -468,6 +472,9 @@ export function MatterXrayView({
 }) {
   const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [handoffBusyKey, setHandoffBusyKey] = useState<string | null>(null);
+  const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
+  const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeHeaderProjectPicker = useCallback(() => setHeaderProjectPickerOpen(false), []);
   const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
   const lastMarkedViewedKeyRef = useRef<string>("");
   const allMattersById = useMemo(
@@ -914,6 +921,10 @@ export function MatterXrayView({
       setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
     }
   }, [busyFollowupId, matterId, onCancelFollowup]);
+
+  useEffect(() => {
+    setHeaderProjectPickerOpen(false);
+  }, [matterId]);
 
   if (!matter || !threadModel) {
     if (embedded) {
@@ -3102,8 +3113,78 @@ export function MatterXrayView({
         })()}
         actions={(() => {
           const disp = resolveMatterDisposition(matter);
+          const currentHeaderProj = matter.task.projectId
+            ? projects.find((p) => p.id === matter.task.projectId)
+            : undefined;
+          const selectableHeaderProjects = selectMoveTargetProjects(projects, matter.task.projectId ?? null);
+          const showHeaderProjectBtn = Boolean(
+            onChangeProject && (selectableHeaderProjects.length > 0 || currentHeaderProj || onCreateProject),
+          );
           return (
             <>
+              {showHeaderProjectBtn && (
+                <Tooltip
+                  content={currentHeaderProj ? `所属项目：${currentHeaderProj.name}（点击切换）` : "将任务移入项目"}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      ref={headerProjectBtnRef}
+                      type="button"
+                      className="pp-header-project-btn"
+                      data-assigned={Boolean(currentHeaderProj) || undefined}
+                      data-open={headerProjectPickerOpen || undefined}
+                      aria-haspopup="menu"
+                      aria-expanded={headerProjectPickerOpen}
+                      aria-label={currentHeaderProj ? `当前所属项目 ${currentHeaderProj.name}，切换项目` : "将任务移入项目"}
+                      onClick={() => setHeaderProjectPickerOpen((v) => !v)}
+                    >
+                      {currentHeaderProj ? (
+                        <>
+                          <span
+                            className="pp-project-dot-xs"
+                            style={{ background: currentHeaderProj.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="pp-header-project-label">{currentHeaderProj.name}</span>
+                          <svg
+                            className="pp-header-project-caret"
+                            width="10"
+                            height="10"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="m3 4.5 3 3 3-3" />
+                          </svg>
+                        </>
+                      ) : (
+                        <>
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.45"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.7l1.35 1.4h5.15c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4Z" />
+                            <path d="M6.3 8.7h3.8m0 0-1.35-1.35M10.1 8.7l-1.35 1.35" />
+                          </svg>
+                          <span className="pp-header-project-label">移入项目</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                />
+              )}
               {disp === "waiting" && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
                   恢复
@@ -3185,6 +3266,23 @@ export function MatterXrayView({
       </div>
 
       {previewModalNode}
+
+      {onChangeProject && (
+        <TaskProjectPickerPopover
+          open={headerProjectPickerOpen}
+          anchorEl={headerProjectBtnRef.current}
+          align="end"
+          ariaLabel={`选择「${matter.task.title}」所属项目`}
+          sectionTitle="移动到项目"
+          currentProjectId={matter.task.projectId ?? null}
+          projects={projects}
+          onSelectProject={(projectId) => {
+            void onChangeProject(matter.task.id, projectId);
+          }}
+          onCreateProject={onCreateProject}
+          onClose={closeHeaderProjectPicker}
+        />
+      )}
     </div>
   );
 }
