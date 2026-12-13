@@ -131,4 +131,11 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /className="pp-task-rail-tools-toggle"[\s\S]*?pp-task-rail-chevron[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>/);
   assert.match(cssSrc, /\.pp-topbar-wiki-btn\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
+
+  // Wiki / automations / empty DeskHeaders and ProjectWikiView doc bar do not duplicate 项目设置 or + 新建任务
+  const wikiSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectWikiView.tsx"), "utf8");
+  assert.doesNotMatch(wikiSrc, /项目设置/);
+  const wikiHeaderMatch = viewsSrc.match(/activeStage\.kind === "wiki" && \([\s\S]*?<DeskHeader[\s\S]*?\/>\s*\)/);
+  assert.ok(wikiHeaderMatch, "Expected wiki DeskHeader block in PaperclipViews.tsx");
+  assert.doesNotMatch(wikiHeaderMatch[0], /项目设置|\+ 新建任务/);
 });
