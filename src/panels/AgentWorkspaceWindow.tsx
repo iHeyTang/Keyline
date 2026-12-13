@@ -100,7 +100,6 @@ import {
   markQuickStartStepDone,
   reopenQuickStartGuide,
   saveQuickStartState,
-  toggleQuickStartStep,
   type GuideModalTab,
   type QuickStartGuideState,
   type QuickStartStepId,
@@ -518,6 +517,7 @@ export function AgentWorkspaceWindow({
   const [taskModalSourceContext, setTaskModalSourceContext] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [guideModalTab, setGuideModalTab] = useState<GuideModalTab | null>(null);
+  const [guideInitialStep, setGuideInitialStep] = useState<QuickStartStepId>("flash_launcher");
   const [quickStartState, setQuickStartState] = useState<QuickStartGuideState>(() =>
     loadQuickStartState(typeof window !== "undefined" ? window.localStorage : null),
   );
@@ -4356,6 +4356,7 @@ export function AgentWorkspaceWindow({
             title={`使用指南与快捷键 (${macShortcut}/)`}
             onClick={() => {
               const showQuickStartFirst = !quickStartState.dismissed && !quickStartProgress.allDone;
+              setGuideInitialStep("flash_launcher");
               setGuideModalTab(showQuickStartFirst ? "quickstart" : "shortcuts");
             }}
           >
@@ -4461,20 +4462,12 @@ export function AgentWorkspaceWindow({
             onProjectsChanged={() => { void loadBundle(); }}
             emptyGuide={!quickStartState.dismissed ? (
               <QuickStartGuideCard
-                state={quickStartState}
-                onToggleStep={(stepId: QuickStartStepId) => updateQuickStartState((prev) => toggleQuickStartStep(prev, stepId))}
-                onMarkStepDone={(stepId: QuickStartStepId) => updateQuickStartState((prev) => markQuickStartStepDone(prev, stepId))}
                 onDismiss={() => updateQuickStartState((prev) => ({ ...prev, dismissed: true }))}
+                onOpenGuide={(stepId) => {
+                  setGuideInitialStep(stepId ?? "flash_launcher");
+                  setGuideModalTab("quickstart");
+                }}
                 onOpenShortcuts={() => setGuideModalTab("shortcuts")}
-                onOpenComposer={() => {
-                  setSection("chat");
-                  setPartnerConfigMode(null);
-                  requestAnimationFrame(() => composerRef.current?.focus());
-                }}
-                onOpenContextSettings={() => {
-                  setSettingsPage("context");
-                  setSection("settings");
-                }}
               />
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
@@ -6824,6 +6817,7 @@ export function AgentWorkspaceWindow({
         onOpenCheatsheet={() => setGuideModalTab("shortcuts")}
         onOpenQuickStart={() => {
           updateQuickStartState((prev) => reopenQuickStartGuide(prev));
+          setGuideInitialStep("flash_launcher");
           setGuideModalTab("quickstart");
         }}
         onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
@@ -6972,18 +6966,12 @@ export function AgentWorkspaceWindow({
         open={guideModalTab !== null}
         activeTab={guideModalTab ?? "quickstart"}
         onTabChange={setGuideModalTab}
+        initialStep={guideInitialStep}
         state={quickStartState}
         onClose={() => setGuideModalTab(null)}
-        onToggleStep={(stepId) => updateQuickStartState((prev) => toggleQuickStartStep(prev, stepId))}
-        onMarkStepDone={(stepId) => updateQuickStartState((prev) => markQuickStartStepDone(prev, stepId))}
         onOpenShortcutSettings={() => {
           setSettingsPage("shortcuts");
           setSection("settings");
-        }}
-        onOpenComposer={() => {
-          setSection("chat");
-          setPartnerConfigMode(null);
-          requestAnimationFrame(() => composerRef.current?.focus());
         }}
         onOpenContextSettings={() => {
           setSettingsPage("context");
