@@ -5,6 +5,7 @@ import {
   defaultQuickStartState,
   formatAcceleratorTokens,
   formatLauncherBindingTokens,
+  formatPttKeyCap,
   formatPttKeyLabel,
   loadQuickStartState,
   markQuickStartStepDone,
@@ -12,6 +13,7 @@ import {
   reopenQuickStartGuide,
   saveQuickStartState,
   toggleQuickStartStep,
+  toLauncherKeyCombo,
 } from "./quick-start-guide.ts";
 
 describe("quick-start-guide state model", () => {
@@ -79,6 +81,10 @@ describe("quick-start-guide state model", () => {
     assert.deepEqual(formatAcceleratorTokens("Shift+Alt+KeyA", true), ["⇧", "⌥", "A"]);
     assert.deepEqual(formatAcceleratorTokens("Ctrl+Shift+KeyV", false), ["Ctrl", "Shift", "V"]);
     assert.deepEqual(formatLauncherBindingTokens({ kind: "doubleCommand" }, true), ["双击 ⌘"]);
+    assert.deepEqual(toLauncherKeyCombo({ kind: "doubleCommand" }, true), { prefix: "双击", keys: ["⌘"] });
+    assert.deepEqual(toLauncherKeyCombo({ kind: "chord", accelerator: "Alt+Space" }, true), { keys: ["⌥", "空格"] });
     assert.equal(formatPttKeyLabel("right_option"), "右 ⌥ Option");
+    assert.equal(formatPttKeyCap("right_option"), "右 ⌥");
+    assert.equal(formatPttKeyCap("fn"), "Fn");
   });
 });

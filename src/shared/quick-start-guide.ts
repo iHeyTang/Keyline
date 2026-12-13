@@ -4,6 +4,13 @@ export type QuickStartStepId =
   | "context_menu"
   | "composer_syntax";
 
+export type GuideModalTab = "quickstart" | "shortcuts";
+
+export interface KeyComboDisplay {
+  prefix?: string;
+  keys: string[];
+}
+
 export interface QuickStartGuideState {
   completedIds: QuickStartStepId[];
   dismissed: boolean;
@@ -166,6 +173,19 @@ export function formatLauncherBindingTokens(
   return formatAcceleratorTokens(binding.accelerator, isMac);
 }
 
+export function toLauncherKeyCombo(
+  binding: { kind: "doubleCommand" } | { kind: "chord"; accelerator: string } | null | undefined,
+  isMac: boolean,
+): KeyComboDisplay {
+  if (!binding) {
+    return isMac ? { prefix: "双击", keys: ["⌘"] } : { keys: ["Ctrl", "Shift", "空格"] };
+  }
+  if (binding.kind === "doubleCommand") {
+    return { prefix: "双击", keys: ["⌘"] };
+  }
+  return { keys: formatAcceleratorTokens(binding.accelerator, isMac) };
+}
+
 export function formatPttKeyLabel(keyId: string | null | undefined): string {
   switch (keyId) {
     case "right_option":
@@ -178,5 +198,20 @@ export function formatPttKeyLabel(keyId: string | null | undefined): string {
       return "Fn 地球键";
     default:
       return "右 ⌥ Option";
+  }
+}
+
+export function formatPttKeyCap(keyId: string | null | undefined): string {
+  switch (keyId) {
+    case "right_option":
+      return "右 ⌥";
+    case "left_option":
+      return "左 ⌥";
+    case "right_command":
+      return "右 ⌘";
+    case "fn":
+      return "Fn";
+    default:
+      return "右 ⌥";
   }
 }
