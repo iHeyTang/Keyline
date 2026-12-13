@@ -200,12 +200,12 @@ export function useConversationToolsExtension({
             )} />
           )}
           {onOpenProjectTools && (
-            <Tooltip content={`管理「${project.name}」工具箱与快捷指令`} placement="down" renderAnchor={(props) => (
+            <Tooltip content="打开完整工具页（适用范围、数据与设置）" placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-                aria-label="打开项目工具箱"
+                aria-label="打开完整工具页"
                 onClick={() => onOpenProjectTools(project.id, activeTool.id)}
               >
                 <ToolboxManageGlyph />

@@ -4172,17 +4172,20 @@ export function AgentWorkspaceWindow({
 
   const openProjectNav = useCallback((
     projectId: string,
-    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; openMoveModal?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
     setTaskWorkbenchView("my_turn");
     setProjectWikiActive(Boolean(opts?.openWiki));
     setProjectToolsActive(Boolean(opts?.openTools));
-    if (opts?.openTools && opts?.toolsTab === "shortcuts") {
-      setProjectToolsLaunchRequest({ tab: "shortcuts", nonce: Date.now() });
-    } else if (opts?.openTools && opts?.toolId) {
-      setProjectToolsLaunchRequest({ toolId: opts.toolId, nonce: Date.now() });
+    if (opts?.openTools && (opts?.toolsTab === "shortcuts" || opts?.toolId || opts?.openMoveModal)) {
+      setProjectToolsLaunchRequest({
+        ...(opts.toolsTab === "shortcuts" ? { tab: "shortcuts" } : {}),
+        ...(opts.toolId ? { toolId: opts.toolId } : {}),
+        ...(opts.openMoveModal ? { openMoveModal: true } : {}),
+        nonce: Date.now(),
+      });
     }
     if (opts?.wikiPath) {
       setWikiRevealRequest({
@@ -4769,6 +4772,9 @@ export function AgentWorkspaceWindow({
             }}
             onOpenProjectShortcuts={(projectId) => {
               openProjectNav(projectId, { openTools: true, toolsTab: "shortcuts" });
+            }}
+            onOpenProjectToolsMove={(projectId) => {
+              openProjectNav(projectId, { openTools: true, openMoveModal: true });
             }}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}

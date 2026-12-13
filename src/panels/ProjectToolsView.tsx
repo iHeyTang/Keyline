@@ -35,6 +35,7 @@ import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaFor
 export interface ProjectToolsLaunchRequest {
   toolId?: string;
   tab?: "shortcuts";
+  openMoveModal?: boolean;
   initialInput?: Record<string, unknown>;
   nonce: number;
 }
@@ -161,6 +162,9 @@ export function ProjectToolsView({
 
   useEffect(() => {
     if (!launchRequest) return;
+    if (launchRequest.openMoveModal) {
+      setMoveModalOpen(true);
+    }
     if (launchRequest.tab === "shortcuts") {
       setActiveTab("shortcuts");
       setHandoffState(null);
