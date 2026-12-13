@@ -122,7 +122,8 @@ test("classifies clipboard content cleanly for zero-jump cards and transforms", 
     text: "Shipping reliable desktop assistants takes careful engineering.",
   });
   assert.equal(foreignCard?.kind, "foreign_text");
-  assert.equal(foreignCard?.openExtensionId, "keyline.translation");
+  assert.equal(foreignCard?.agentId, "agent:general");
+  assert.ok(foreignCard?.agentPrompt?.includes("翻译"));
 
   // Image
   const imgCard = inspectClipboardPreview({
@@ -133,7 +134,8 @@ test("classifies clipboard content cleanly for zero-jump cards and transforms", 
     imageHeight: 900,
   });
   assert.equal(imgCard?.kind, "image");
-  assert.equal(imgCard?.openExtensionId, "keyline.image-studio");
+  assert.equal(imgCard?.openExtensionId, "keyline.qr-code");
+  assert.equal(imgCard?.agentId, "agent:general");
 
   // Deterministic transforms
   assert.equal(runQuickTransform("json_format", "{\"k\":1}").output, "{\n  \"k\": 1\n}");

@@ -553,14 +553,18 @@ async function extractGitArchiveSubpath(
 export class SkillSyncService {
   private readonly repoLocks = new Map<string, Promise<unknown>>();
   private readonly lastRepoFetch = new Map<string, number>();
+  private readonly store: SkillStore;
+  private readonly cacheRootDir: string;
   private readonly allowFileScheme: boolean;
   private readonly skillHubBaseUrl: string;
 
   constructor(
-    private readonly store: SkillStore,
-    private readonly cacheRootDir: string,
+    store: SkillStore,
+    cacheRootDir: string,
     options?: { allowFileScheme?: boolean; skillHubBaseUrl?: string },
   ) {
+    this.store = store;
+    this.cacheRootDir = cacheRootDir;
     this.allowFileScheme = options?.allowFileScheme === true;
     this.skillHubBaseUrl = (options?.skillHubBaseUrl ?? process.env.KEYLINE_SKILLHUB_BASE_URL ?? DEFAULT_SKILLHUB_BASE_URL).replace(/\/+$/, "");
   }
