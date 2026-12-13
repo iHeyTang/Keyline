@@ -8,7 +8,6 @@ import type {
   MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { filterPlaybooksForProject, selectToolsForProjectToolbox } from "../shared/capability-scope";
-import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { ProjectToolsView, type ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -1611,7 +1610,6 @@ export function TasksView({
                           const isStageActive = activeStage.kind === "tools"
                             && activeProjectToolsStageTab === tool.id;
                           const isActive = isCompanionOpen || isStageActive;
-                          const canPopOut = toolSupportsA2UIPanel(tool);
                           return (
                             <div
                               key={tool.id}
@@ -1651,32 +1649,8 @@ export function TasksView({
                                   />
                                 )}
                               </button>
-                              <div className="pp-task-rail-tool-actions">
-                                {canPopOut && (
-                                  <Tooltip content="弹出置顶独立小窗" placement="down" delay="slow" renderAnchor={(props) => (
-                                    <button
-                                      {...props}
-                                      type="button"
-                                      className="pp-task-rail-proj-popout-btn"
-                                      aria-label={`独立窗打开 ${tool.title}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void openPinnedToolWindow({
-                                          toolId: tool.id,
-                                          title: `${selectedProject.name} · ${tool.title}`,
-                                          projectId: selectedProject.id,
-                                        }).catch(() => {});
-                                      }}
-                                    >
-                                      <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                        <path d="M9.5 3h3.5v3.5" />
-                                        <path d="M13 3 7.5 8.5" />
-                                        <path d="M12 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.2A1.2 1.2 0 0 1 4.2 4h2.6" />
-                                      </svg>
-                                    </button>
-                                  )} />
-                                )}
-                                {!isStageActive && (
+                              {!isStageActive && (
+                                <div className="pp-task-rail-tool-actions">
                                   <Tooltip content="打开完整页与工具设置" placement="down" delay="slow" renderAnchor={(props) => (
                                     <button
                                       {...props}
@@ -1695,8 +1669,8 @@ export function TasksView({
                                       </svg>
                                     </button>
                                   )} />
-                                )}
-                              </div>
+                                </div>
+                              )}
                             </div>
                           );
                         })}

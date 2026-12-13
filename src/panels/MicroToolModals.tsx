@@ -403,7 +403,7 @@ export function MicroToolRunnerModal({
                     .catch(() => {});
                 }}
               >
-                独立窗 ↗
+                在独立窗口打开
               </Button>
             )}
             {tool.sourceKind !== "builtin" && (

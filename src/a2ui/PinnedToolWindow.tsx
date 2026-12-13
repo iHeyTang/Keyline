@@ -11,7 +11,10 @@ interface PinnedToolBoot {
   title?: string;
   initialInput?: Record<string, unknown>;
   projectId?: string;
+  alwaysOnTop?: boolean;
 }
+
+const IS_MACOS = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 
 export function PinnedToolWindow() {
   const [boot, setBoot] = useState<PinnedToolBoot | null>(null);
@@ -22,7 +25,9 @@ export function PinnedToolWindow() {
     let active = true;
     void invoke<PinnedToolBoot>("take_pinned_tool")
       .then((payload) => {
-        if (active) setBoot(payload);
+        if (!active) return;
+        setBoot(payload);
+        setAlwaysOnTop(Boolean(payload.alwaysOnTop));
       })
       .catch((err) => {
         if (active) setError(typeof err === "string" ? err : "无法加载工具窗口。");
@@ -52,7 +57,7 @@ export function PinnedToolWindow() {
   };
 
   return (
-    <div className="pinned-tool-shell">
+    <div className="pinned-tool-shell" data-macos={IS_MACOS ? "true" : undefined}>
       <header className="pinned-tool-header" data-tauri-drag-region>
         <div className="pinned-tool-title-group" data-tauri-drag-region>
           <span className="pinned-tool-title" data-tauri-drag-region>

@@ -73,14 +73,10 @@ impl PanelAppearance {
             }
         } else {
             Self {
-                // Standalone windows (pinned, workspace, settings) use the full native frame
-                // with no transparent shadow gutter.
+                // Standalone windows (pinned tools, workspace, settings) use the full native
+                // macOS frame and native drop shadow with no transparent shadow gutter.
                 inset: 0.0,
-                radius: if crate::launcher::pinned::is_pinned_label(label) {
-                    28.0
-                } else {
-                    0.0
-                },
+                radius: 0.0,
                 ambient_blur: 27.0,
             }
         }
@@ -191,6 +187,24 @@ fn attach_panel_shadow(
 
 pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let window_label = window.label();
+    if crate::launcher::pinned::is_pinned_tool_label(window_label) {
+        let pointer = window.ns_window()?;
+        // Standalone tool windows use TitleBarStyle::Overlay with native macOS traffic lights,
+        // crisp system drop shadow, and an opaque surface so they stand out cleanly above other
+        // windows without replacing contentView.
+        unsafe {
+            let ns_window = &*pointer.cast::<NSWindow>();
+            let mut behavior =
+                ns_window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenAuxiliary;
+            behavior.remove(NSWindowCollectionBehavior::Transient);
+            ns_window.setCollectionBehavior(behavior);
+            ns_window.setHidesOnDeactivate(false);
+            ns_window.setBackgroundColor(Some(&NSColor::textBackgroundColor()));
+            ns_window.setOpaque(true);
+            ns_window.setHasShadow(true);
+        }
+        return Ok(());
+    }
     let appearance = PanelAppearance::new(window_label);
     let radius = appearance.radius;
     let pointer = window.ns_window()?;
@@ -1117,7 +1131,11 @@ mod tests {
 
         let pinned = PanelAppearance::new("pinned-tool-6359e39a-06bc-4ebc-9c58-7abaade7d901");
         assert_eq!(pinned.inset, 0.0);
-        assert_eq!(pinned.radius, 28.0);
+        assert_eq!(pinned.radius, 0.0);
+
+        let pinned_shot = PanelAppearance::new("pinned-shot-6359e39a-06bc-4ebc-9c58-7abaade7d901");
+        assert_eq!(pinned_shot.inset, 0.0);
+        assert_eq!(pinned_shot.radius, 10.0);
 
         let workspace = PanelAppearance::new(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL);
         assert_eq!(workspace.inset, 0.0);

@@ -25,6 +25,7 @@ import {
   ToolDeleteConfirmModal,
 } from "./MicroToolModals";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
+import { ToolSettingsModal } from "./ToolSettingsModal";
 import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import "./tools-workspace.css";
@@ -189,8 +190,8 @@ export function ToolsWorkspaceView({
     nonce: number;
   } | null>(() => (launchRequest ? { ...launchRequest } : null));
   const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [busyMeta, setBusyMeta] = useState(false);
-  const [confirmClearData, setConfirmClearData] = useState(false);
   const [toolDataInfo, setToolDataInfo] = useState<ToolDataInfo | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ToolRegistryRecord | null>(null);
   const [pendingImport, setPendingImport] = useState<
@@ -255,13 +256,11 @@ export function ToolsWorkspaceView({
     const onPointerDown = (event: MouseEvent) => {
       if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
         setMenuOpen(false);
-        setConfirmClearData(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setMenuOpen(false);
-        setConfirmClearData(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -393,7 +392,7 @@ export function ToolsWorkspaceView({
 
   useEffect(() => {
     setMenuOpen(false);
-    setConfirmClearData(false);
+    setSettingsModalOpen(false);
     setToolDataInfo(null);
     setSchemaRunning(false);
     setSchemaResult(null);
@@ -422,10 +421,10 @@ export function ToolsWorkspaceView({
   }, [effectivePreviewProjectId]);
 
   useEffect(() => {
-    if (menuOpen && selectedTool && selectedTool.sourceKind !== "builtin") {
+    if (settingsModalOpen && selectedTool && selectedTool.sourceKind !== "builtin") {
       void loadToolDataInfo(selectedTool);
     }
-  }, [loadToolDataInfo, menuOpen, selectedTool]);
+  }, [loadToolDataInfo, settingsModalOpen, selectedTool]);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -575,7 +574,6 @@ export function ToolsWorkspaceView({
         },
       });
       setToolDataInfo(cleared);
-      setConfirmClearData(false);
       setMenuOpen(false);
       setSessionResetNonce((n) => n + 1);
       showNotice(
@@ -592,7 +590,6 @@ export function ToolsWorkspaceView({
 
   const handleOpenDeleteModal = async (tool: ToolRegistryRecord) => {
     setMenuOpen(false);
-    setConfirmClearData(false);
     setDeleteTarget(tool);
     await loadToolDataInfo(tool);
   };
@@ -775,34 +772,21 @@ export function ToolsWorkspaceView({
         ) : (
           <div className="pp-header-action-group">
             <CapabilityBoundaryButton current="micro_tool" />
-            {selectedTool && supportsA2UI && selectedTool.enabled && (
-              <Tooltip content="弹出置顶独立小窗" placement="down" delay="slow" renderAnchor={(props) => (
-                <Button
-                  {...props}
-                  variant="text"
-                  size="small"
-                  onClick={() => { void handlePopOut(selectedTool); }}
-                >
-                  独立窗 ↗
-                </Button>
-              )} />
-            )}
             <Button variant="glass" size="small" onClick={onCreateMicroTool}>
               + 新建微工具
             </Button>
             <div className="pp-header-more" ref={menuWrapRef}>
-              <Tooltip content="更多工具操作" placement="down" renderAnchor={(props) => (
+              <Tooltip content="更多操作" placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-topbar-icon-btn"
                   data-active={menuOpen || undefined}
-                  aria-label="更多工具操作"
+                  aria-label="更多操作"
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   onClick={() => {
                     setMenuOpen((open) => !open);
-                    setConfirmClearData(false);
                   }}
                 >
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -819,176 +803,43 @@ export function ToolsWorkspaceView({
                     <>
                       <button
                         type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={pinnedSet.has(selectedTool.id)}
-                        className="tools-ws-menu-item"
-                        disabled={busyMeta || !selectedTool.enabled}
-                        onClick={() => {
-                          togglePin(selectedTool.id);
-                          setMenuOpen(false);
-                        }}
-                      >
-                        <span>置顶到顶部</span>
-                        <span className="tools-ws-menu-check">{pinnedSet.has(selectedTool.id) ? "✓" : ""}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={selectedTool.showInLauncher}
-                        className="tools-ws-menu-item"
-                        disabled={busyMeta || !selectedTool.enabled}
-                        onClick={() => { void handleToggleLauncher(selectedTool, !selectedTool.showInLauncher); }}
-                      >
-                        <span>在闪派中可见</span>
-                        <span className="tools-ws-menu-check">{selectedTool.showInLauncher ? "✓" : ""}</span>
-                      </button>
-                      <button
-                        type="button"
                         role="menuitem"
                         className="tools-ws-menu-item"
                         disabled={busyMeta}
-                        onClick={() => { void handleToggleEnabled(selectedTool, !selectedTool.enabled); }}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setSettingsModalOpen(true);
+                          if (selectedTool.sourceKind !== "builtin") {
+                            void loadToolDataInfo(selectedTool);
+                          }
+                        }}
                       >
-                        <span>{selectedTool.enabled ? "停用工具" : "启用工具"}</span>
+                        <span>工具设置…</span>
                       </button>
-
+                      {supportsA2UI && selectedTool.enabled && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="tools-ws-menu-item"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            void handlePopOut(selectedTool);
+                          }}
+                        >
+                          <span>在独立窗口打开</span>
+                        </button>
+                      )}
                       {selectedTool.sourceKind !== "builtin" && (
-                        <>
-                          {(selectedToolMode !== "global" || activeProjects.length > 0) && (
-                            <>
-                              <div className="tools-ws-menu-sep" role="separator" />
-                              <div className="tools-ws-menu-meta">
-                                <span>适用范围</span>
-                              </div>
-                              <button
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={selectedToolMode === "global"}
-                                className="tools-ws-menu-item"
-                                disabled={busyMeta}
-                                onClick={() => { void handleSetToolScope(selectedTool, "global"); }}
-                              >
-                                <span>日常通用（不绑定项目）</span>
-                                <span className="tools-ws-menu-check">{selectedToolMode === "global" ? "✓" : ""}</span>
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={selectedToolMode === "project_bound"}
-                                className="tools-ws-menu-item"
-                                disabled={busyMeta}
-                                onClick={() => { void handleSetToolScope(selectedTool, "project_bound"); }}
-                              >
-                                <span>所有项目复用（各项目数据独立）</span>
-                                <span className="tools-ws-menu-check">{selectedToolMode === "project_bound" ? "✓" : ""}</span>
-                              </button>
-                              {activeProjects.map((proj) => {
-                                const isCurrent = selectedToolMode === "project" && selectedTool.projectId === proj.id;
-                                return (
-                                  <button
-                                    key={proj.id}
-                                    type="button"
-                                    role="menuitemcheckbox"
-                                    aria-checked={isCurrent}
-                                    className="tools-ws-menu-item"
-                                    disabled={busyMeta}
-                                    onClick={() => { void handleSetToolScope(selectedTool, "project", proj.id); }}
-                                  >
-                                    <span className="tools-ws-menu-proj-label">
-                                      <span className="pp-project-dot-xs" style={{ background: proj.color }} aria-hidden="true" />
-                                      <span>仅「{proj.name}」使用</span>
-                                    </span>
-                                    <span className="tools-ws-menu-check">{isCurrent ? "✓" : ""}</span>
-                                  </button>
-                                );
-                              })}
-                            </>
-                          )}
-                          {selectedToolProject && onGeneralizeMicroTool && (
-                            <>
-                              <div className="tools-ws-menu-sep" role="separator" />
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="tools-ws-menu-item"
-                                disabled={busyMeta}
-                                onClick={() => {
-                                  setMenuOpen(false);
-                                  onGeneralizeMicroTool(selectedTool, selectedToolProject);
-                                }}
-                              >
-                                <span>让伙伴改造为通用工具…</span>
-                              </button>
-                            </>
-                          )}
-                          <div className="tools-ws-menu-sep" role="separator" />
-                          <div className="tools-ws-menu-meta">
-                            <span>
-                              {selectedToolMode === "project_bound" && selectedPreviewProject
-                                ? `「${selectedPreviewProject.name}」数据`
-                                : "本地数据"}
-                            </span>
-                            <span>
-                              {toolDataInfo && toolDataInfo.fileCount > 0
-                                ? `${toolDataInfo.fileCount} 文件 · ${formatBytesCompact(toolDataInfo.bytes)}`
-                                : "暂无数据"}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            disabled={busyMeta}
-                            onClick={() => { void handleRevealToolSource(selectedTool); }}
-                          >
-                            <span>打开源码目录</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            disabled={busyMeta}
-                            onClick={() => { void handleRevealToolData(selectedTool); }}
-                          >
-                            <span>打开数据目录</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            data-destructive={confirmClearData || undefined}
-                            disabled={busyMeta || !toolDataInfo || toolDataInfo.fileCount === 0}
-                            onClick={() => {
-                              if (confirmClearData) {
-                                void handleClearToolData(selectedTool);
-                              } else {
-                                setConfirmClearData(true);
-                              }
-                            }}
-                          >
-                            <span>{confirmClearData ? "再次点击确认清空" : "清空本地数据"}</span>
-                          </button>
-                          <div className="tools-ws-menu-sep" role="separator" />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            disabled={busyMeta}
-                            onClick={() => { void handleExportKltool(selectedTool); }}
-                          >
-                            <span>导出 .kltool</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="tools-ws-menu-item"
-                            data-destructive="true"
-                            disabled={busyMeta}
-                            onClick={() => { void handleOpenDeleteModal(selectedTool); }}
-                          >
-                            <span>删除工具…</span>
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="tools-ws-menu-item"
+                          data-destructive="true"
+                          disabled={busyMeta}
+                          onClick={() => { void handleOpenDeleteModal(selectedTool); }}
+                        >
+                          <span>删除工具…</span>
+                        </button>
                       )}
                       <div className="tools-ws-menu-sep" role="separator" />
                     </>
@@ -1019,7 +870,7 @@ export function ToolsWorkspaceView({
                     disabled={busyMeta}
                     onClick={() => { void handleRevealToolSource(); }}
                   >
-                    <span>打开小工具源码总目录</span>
+                    <span>打开源码总目录</span>
                   </button>
                 </div>
               )}
@@ -1481,6 +1332,48 @@ export function ToolsWorkspaceView({
           setImportError("");
         }}
         onConfirm={() => { void handleConfirmImport(); }}
+      />
+
+      <ToolSettingsModal
+        open={settingsModalOpen}
+        tool={selectedTool}
+        projects={projects}
+        currentProject={selectedToolProject ?? selectedPreviewProject ?? undefined}
+        dataInfo={toolDataInfo}
+        dataScopeLabel={selectedToolMode === "project_bound" && selectedPreviewProject
+          ? `「${selectedPreviewProject.name}」本地数据`
+          : "本地数据与文件"}
+        busy={busyMeta}
+        pinned={selectedTool ? pinnedSet.has(selectedTool.id) : false}
+        onClose={() => setSettingsModalOpen(false)}
+        onTogglePinned={selectedTool ? () => togglePin(selectedTool.id) : undefined}
+        onToggleEnabled={(enabled) => {
+          if (selectedTool) return handleToggleEnabled(selectedTool, enabled);
+        }}
+        onToggleLauncher={(visible) => {
+          if (selectedTool) return handleToggleLauncher(selectedTool, visible);
+        }}
+        onSetScope={(scopeMode, targetProjectId) => {
+          if (selectedTool) return handleSetToolScope(selectedTool, scopeMode, targetProjectId);
+        }}
+        onGeneralize={onGeneralizeMicroTool && selectedTool
+          ? (sourceProject) => onGeneralizeMicroTool(selectedTool, sourceProject)
+          : undefined}
+        onRevealSource={() => {
+          if (selectedTool) return handleRevealToolSource(selectedTool);
+        }}
+        onRevealData={() => {
+          if (selectedTool) return handleRevealToolData(selectedTool);
+        }}
+        onClearData={() => {
+          if (selectedTool) return handleClearToolData(selectedTool);
+        }}
+        onExport={() => {
+          if (selectedTool) return handleExportKltool(selectedTool);
+        }}
+        onRequestDelete={selectedTool && selectedTool.sourceKind !== "builtin"
+          ? () => { void handleOpenDeleteModal(selectedTool); }
+          : undefined}
       />
 
       <ToolDeleteConfirmModal
