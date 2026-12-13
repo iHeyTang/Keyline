@@ -88,10 +88,12 @@ function KeyCap({ label }: { label: string }) {
 function KeyCombo({
   combo,
   sequence = false,
+  size = "regular",
   inactiveLabel,
 }: {
   combo?: KeyComboDisplay | null;
   sequence?: boolean;
+  size?: "regular" | "large";
   inactiveLabel?: string;
 }) {
   if (!combo || combo.keys.length === 0) {
@@ -99,7 +101,12 @@ function KeyCombo({
   }
   const ariaLabel = [combo.prefix, combo.keys.join(" + ")].filter(Boolean).join(" ");
   return (
-    <span className="qs-key-group" data-sequence={sequence || undefined} aria-label={ariaLabel}>
+    <span
+      className="qs-key-group"
+      data-sequence={sequence || undefined}
+      data-size={size === "large" ? "large" : undefined}
+      aria-label={ariaLabel}
+    >
       {combo.prefix && <span className="qs-key-prefix">{combo.prefix}</span>}
       {combo.keys.map((key, idx) => (
         <KeyCap key={`${key}-${idx}`} label={key} />
@@ -255,6 +262,7 @@ interface GuideStepSpec {
   subtitle: string;
   where: string;
   what: string;
+  howHint: string;
   combo: KeyComboDisplay;
   sequence?: boolean;
   needsPermission?: boolean;
@@ -271,6 +279,7 @@ function useGuideSteps(live: LiveShortcutInfo, isMac: boolean): GuideStepSpec[] 
       index: 1,
       title: "桌面随时呼出",
       subtitle: "浮窗闪派",
+      howHint: "任意软件上方按下",
       where: "电脑任意软件上方（不用切回 Keyline）",
       what: "搜索应用与文件、算术换算，或直接向伙伴提问与派任务。",
       combo: live.launcherCombo,
@@ -281,8 +290,9 @@ function useGuideSteps(live: LiveShortcutInfo, isMac: boolean): GuideStepSpec[] 
       index: 2,
       title: "框选屏幕内容",
       subtitle: "截屏识字与贴图",
+      howHint: caps.screenshotOverlay ? "按下后拖动框选" : "截屏后直接粘贴",
       where: caps.screenshotOverlay
-        ? "屏幕任意位置，按快捷键后拖动框选"
+        ? "屏幕任意位置，支持跨窗口截取"
         : "截图后粘贴到浮窗或对话框",
       what: caps.screenshotOverlay
         ? "提取文字、翻译界面、画框打码，或将截图钉在屏幕置顶对照。"
@@ -299,8 +309,9 @@ function useGuideSteps(live: LiveShortcutInfo, isMac: boolean): GuideStepSpec[] 
       index: 3,
       title: "选中后长按右键",
       subtitle: "随境菜单",
+      howHint: `选中后按住约 ${(live.contextHoldMs / 1000).toFixed(1)} 秒`,
       where: "浏览器、文档或访达中选中文字、图片或文件后",
-      what: `长按右键约 ${(live.contextHoldMs / 1000).toFixed(1)} 秒弹出菜单，就地翻译、总结或交办任务。`,
+      what: "就地弹出快捷菜单，一键翻译、总结要点或交给伙伴处理。",
       combo: { prefix: "长按", keys: ["右键"] },
       needsPermission: !live.contextReady,
     },
@@ -310,6 +321,7 @@ function useGuideSteps(live: LiveShortcutInfo, isMac: boolean): GuideStepSpec[] 
       index: 4,
       title: "对话框符号指令",
       subtitle: "指令、引用与技能",
+      howHint: "在底部输入框键入",
       where: "Keyline 主窗口底部的伙伴对话框中",
       what: "输入 / 调快捷指令，@ 引用文件、伙伴或网页，输入 $ 指定技能。",
       combo: { keys: ["/", "@", "$"] },
@@ -392,7 +404,14 @@ function QuickStartShowcase({
 
         <div className="qs-stage-head">
           <h3 className="qs-stage-title">{activeStep.title}</h3>
-          <KeyCombo combo={activeStep.combo} sequence={activeStep.sequence} />
+        </div>
+
+        <div className="qs-trigger-bar" role="group" aria-label="唤起方式">
+          <div className="qs-trigger-lead">
+            <span className="qs-trigger-label">唤起方式</span>
+            <KeyCombo combo={activeStep.combo} sequence={activeStep.sequence} size="large" />
+          </div>
+          <span className="qs-trigger-hint">{activeStep.howHint}</span>
         </div>
 
         <dl className="qs-stage-facts">
