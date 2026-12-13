@@ -923,56 +923,6 @@ export class LocalMcpBridge {
       });
     }
 
-    if ((grant.externalTrustScope ?? "owner") === "owner") {
-      tools.push({
-        name: "boss_request_secret",
-        description: [
-          "Pop a password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",
-          "Keyline's Rust desktop host writes the submitted secret directly to OS Keychain and returns ONLY `{ status: 'saved', configured: true, savedFieldIds }` (zero secret bytes ever enter the model context, SQLite, or logs).",
-          "ALWAYS call this tool instead of asking the user to manually open Keychain Access, paste tokens into chat, or edit credential configs by hand.",
-          "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
-        ].join(" "),
-        inputSchema: {
-          type: "object",
-          properties: {
-            title: { type: "string", description: "Concise headline (<= 60 chars), e.g. '配置 Mofli 官网下载统计令牌'." },
-            summary: { type: "string", description: "1-2 clear sentences explaining what this secret is for and where the user can copy it from." },
-            targetKind: {
-              type: "string",
-              enum: ["tool_secret", "keychain_generic", "mcp_secret", "connector_secret"],
-              description: "Destination where Keyline Desktop writes the secret directly into OS Keychain.",
-            },
-            toolId: { type: "string", description: "Required when targetKind='tool_secret': installed micro-tool ID or slug." },
-            projectId: { type: "string", description: "Optional TaskProject ID for `project_bound` micro-tools." },
-            service: { type: "string", description: "Required when targetKind='keychain_generic': OS Keychain item/service name." },
-            account: { type: "string", description: "Required when targetKind='keychain_generic': OS Keychain account name." },
-            mcpServerId: { type: "string", description: "Required when targetKind='mcp_secret': registered MCP server ID or name." },
-            endpointId: { type: "string", description: "Required when targetKind='connector_secret': connector endpoint ID or binding ID." },
-            fields: {
-              type: "array",
-              description: "1 to 8 password-masked input fields shown in the approval dock (use 1 field for `keychain_generic`).",
-              items: {
-                type: "object",
-                properties: {
-                  id: { type: "string", description: "Stable field key (e.g. 'stats_token', 'OPENAI_API_KEY', 'appSecret')." },
-                  label: { type: "string", description: "Human-readable field label shown above the password box." },
-                  placeholder: { type: "string", description: "Optional placeholder hint (never include real secret values)." },
-                  hint: { type: "string", description: "Optional 1-line helper text." },
-                  required: { type: "boolean", description: "Default true." },
-                  targetKey: { type: "string", description: "Optional storage key name (defaults to `id`)." },
-                  mcpFieldKind: { type: "string", enum: ["env", "header"], description: "Only for targetKind='mcp_secret' (default 'env')." },
-                },
-                required: ["id", "label"],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ["title", "summary", "targetKind", "fields"],
-          additionalProperties: false,
-        },
-      });
-    }
-
     if (!grant.rootTaskId && (grant.externalTrustScope ?? "owner") === "owner") {
       tools.push({
         name: "boss_ask_decision",
@@ -1026,10 +976,10 @@ export class LocalMcpBridge {
       tools.push({
         name: "boss_request_secret",
         description: [
-          "Pop a password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",
+          "Pop Keyline's native password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",
           "Keyline's Rust desktop host writes the submitted secret directly to OS Keychain and returns ONLY `{ status: 'saved', configured: true, savedFieldIds }` (zero secret bytes ever enter the model context, SQLite, or logs).",
-          "ALWAYS call this tool instead of asking the user to manually open Keychain Access, paste tokens into chat, or edit credential configs by hand.",
-          "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
+          "ALWAYS call this tool whenever the user needs to enter a secret. NEVER open Terminal.app, NEVER create .command/shell/osascript/swift prompt scripts, NEVER run interactive `security add-generic-password`, NEVER tell the user to manually open Keychain Access, and NEVER ask them to paste secrets in chat.",
+          "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account, e.g. service='Mofli Deskpet Stats', account='deskpet-stats'), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
         ].join(" "),
         inputSchema: {
           type: "object",
@@ -2785,7 +2735,14 @@ export class LocalMcpBridge {
       );
     }
 
-    return tools.map(annotateKeylineMcpTool);
+    const seenNames = new Set<string>();
+    const deduped: McpToolDescriptor[] = [];
+    for (const tool of tools) {
+      if (seenNames.has(tool.name)) continue;
+      seenNames.add(tool.name);
+      deduped.push(annotateKeylineMcpTool(tool));
+    }
+    return deduped;
   }
 
   private async handleRpc(grant: McpRunGrant, method: string, params: Record<string, unknown>) {
