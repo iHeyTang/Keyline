@@ -75,6 +75,13 @@ import {
 import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
 import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
 import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
+import {
+  createAppleCalendarEvent,
+  createAppleReminder,
+  listAppleCalendarEvents,
+  listAppleReminders,
+  searchAppleMail,
+} from "../connectors/apple-ecosystem.ts";
 import { platformDisplayName } from "../connectors/outbound-renderer.ts";
 import type {
   ConnectorPlatform,
@@ -966,6 +973,108 @@ export async function handleConnectorsMcpTool(
           throw new Error("仅主人会话可查看 GitHub 仓库监听规则。");
         }
         return ctx.store.background.listGitHubWatchers(grant.agent.orgId);
+      }
+
+      case "web_watcher_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可查看网页监控规则。");
+        }
+        return ctx.store.webWatchers.list(grant.agent.orgId);
+      }
+
+      case "web_watcher_upsert": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可创建或修改网页监控规则。");
+        }
+        const title = String(args.title ?? "").trim();
+        const url = String(args.url ?? "").trim();
+        if (!title || !url) throw new Error("请提供监控标题 title 与网址 url。");
+        return ctx.store.webWatchers.upsert({
+          id: typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined,
+          orgId: grant.agent.orgId,
+          title,
+          url,
+          selector: typeof args.selector === "string" ? args.selector : undefined,
+          extractMode: args.extractMode === "html" || args.extractMode === "links" || args.extractMode === "json"
+            ? args.extractMode
+            : "text",
+          intervalMinutes: typeof args.intervalMinutes === "number" ? args.intervalMinutes : undefined,
+          promptTemplate: typeof args.promptTemplate === "string" ? args.promptTemplate : undefined,
+          targetAgentId: grant.agentId,
+          channelId: grant.channelId,
+        });
+      }
+
+      case "web_watcher_manage": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可管理网页监控规则。");
+        }
+        const id = String(args.id ?? "").trim();
+        const action = String(args.action ?? "").trim();
+        if (!id) throw new Error("缺少网页监控 ID。");
+        if (action === "delete") return ctx.store.webWatchers.delete(id);
+        if (action === "enable") return ctx.store.webWatchers.setEnabled(id, true);
+        if (action === "disable") return ctx.store.webWatchers.setEnabled(id, false);
+        throw new Error("不支持的动作（仅支持 enable / disable / delete）。");
+      }
+
+      case "apple_calendar_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可读取本机 Apple 日历。");
+        }
+        return listAppleCalendarEvents({
+          daysAhead: typeof args.daysAhead === "number" ? args.daysAhead : 7,
+          calendarName: typeof args.calendarName === "string" ? args.calendarName : undefined,
+          limit: typeof args.limit === "number" ? args.limit : 30,
+        });
+      }
+
+      case "apple_calendar_create": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可创建本机 Apple 日历事件。");
+        }
+        return createAppleCalendarEvent({
+          calendarName: typeof args.calendarName === "string" ? args.calendarName : undefined,
+          summary: String(args.summary ?? ""),
+          startIso: String(args.startIso ?? ""),
+          endIso: String(args.endIso ?? ""),
+          location: typeof args.location === "string" ? args.location : undefined,
+          notes: typeof args.notes === "string" ? args.notes : undefined,
+        });
+      }
+
+      case "apple_reminders_list": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可读取本机 Apple 提醒事项。");
+        }
+        return listAppleReminders({
+          listName: typeof args.listName === "string" ? args.listName : undefined,
+          includeCompleted: args.includeCompleted === true,
+          limit: typeof args.limit === "number" ? args.limit : 30,
+        });
+      }
+
+      case "apple_reminders_create": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可创建本机 Apple 提醒事项。");
+        }
+        return createAppleReminder({
+          listName: typeof args.listName === "string" ? args.listName : undefined,
+          name: String(args.name ?? ""),
+          body: typeof args.body === "string" ? args.body : undefined,
+          dueIso: typeof args.dueIso === "string" ? args.dueIso : undefined,
+        });
+      }
+
+      case "apple_mail_search": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅主人会话可检索本机 Apple 邮件。");
+        }
+        return searchAppleMail({
+          query: typeof args.query === "string" ? args.query : undefined,
+          unreadOnly: args.unreadOnly === true,
+          limit: typeof args.limit === "number" ? args.limit : 20,
+        });
       }
 
     default:

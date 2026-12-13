@@ -922,7 +922,16 @@ impl Client {
                                 .get("waitForSettle")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(true);
-                            crate::browser::tab_create(&client.app, tab_id, url, wait_for_settle)
+                            let profile_id = args
+                                .get("profileId")
+                                .and_then(Value::as_str);
+                            crate::browser::tab_create(
+                                &client.app,
+                                tab_id,
+                                url,
+                                wait_for_settle,
+                                profile_id,
+                            )
                         }
                         "browser_tab_navigate" => {
                             let tab_id = args
@@ -1344,6 +1353,21 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_takeover_resume",
     "browser_extract_context",
     "browser_watch_page",
+    "browser_record_start",
+    "browser_record_stop",
+    "browser_export_recorded_playbook",
+    "web_watcher_list",
+    "web_watcher_create",
+    "web_watcher_update",
+    "web_watcher_set_enabled",
+    "web_watcher_delete",
+    "web_watcher_poll_now",
+    "apple_ecosystem_status",
+    "apple_calendar_events",
+    "apple_calendar_create",
+    "apple_reminders_list",
+    "apple_reminders_create",
+    "apple_mail_search",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {

@@ -211,11 +211,30 @@ export const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURICompone
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 )}`;
 
+function makeMonogramSvg(bg: string, letter: string): string {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="${bg}"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif" font-size="12" font-weight="700">${letter}</text></svg>`,
+  )}`;
+}
+
+export const SLACK_LOGO_DATA_URL = makeMonogramSvg("#4A154B", "S");
+export const TELEGRAM_LOGO_DATA_URL = makeMonogramSvg("#229ED9", "T");
+export const EMAIL_LOGO_DATA_URL = makeMonogramSvg("#2563EB", "@");
+export const CALDAV_LOGO_DATA_URL = makeMonogramSvg("#059669", "C");
+export const NOTION_LOGO_DATA_URL = makeMonogramSvg("#111827", "N");
+export const LINEAR_LOGO_DATA_URL = makeMonogramSvg("#5E6AD2", "L");
+
 export const CONNECTOR_PLATFORM_LOGO_URLS: Record<ConnectorPlatform, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
+  slack: SLACK_LOGO_DATA_URL,
+  telegram: TELEGRAM_LOGO_DATA_URL,
+  email: EMAIL_LOGO_DATA_URL,
+  caldav: CALDAV_LOGO_DATA_URL,
+  notion: NOTION_LOGO_DATA_URL,
+  linear: LINEAR_LOGO_DATA_URL,
   github: githubLogoUrl,
   reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,

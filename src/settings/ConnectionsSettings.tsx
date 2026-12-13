@@ -86,6 +86,25 @@ interface EndpointFormState {
   webhookSecret: string;
   webhookFormat: "generic" | "slack" | "discord" | "wecom";
   webhookPollUrl: string;
+  // Slack / Telegram
+  slackBotToken: string;
+  slackAllowChatIds: string;
+  telegramBotToken: string;
+  // Universal Email (IMAP/SMTP)
+  imapHost: string;
+  imapPort: string;
+  smtpHost: string;
+  smtpPort: string;
+  emailUsername: string;
+  emailPassword: string;
+  mailbox: string;
+  // CalDAV
+  caldavUrl: string;
+  caldavUsername: string;
+  caldavPassword: string;
+  // Notion / Linear
+  notionToken: string;
+  linearApiKey: string;
   // Owner IDs
   ownerCanonicalIds: string;
 }
@@ -100,6 +119,12 @@ const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
   dingtalk: dingtalkLogoUrl,
+  slack: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4A154B"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">S</text></svg>')}`,
+  telegram: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#229ED9"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">T</text></svg>')}`,
+  email: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">@</text></svg>')}`,
+  caldav: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#059669"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">C</text></svg>')}`,
+  notion: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#111827"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">N</text></svg>')}`,
+  linear: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#5E6AD2"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L</text></svg>')}`,
   reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
@@ -110,6 +135,12 @@ const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
   wechat: "微信（个人号）",
   wecom: "企业微信",
   dingtalk: "钉钉",
+  slack: "Slack",
+  telegram: "Telegram",
+  email: "通用邮箱 (IMAP/SMTP)",
+  caldav: "CalDAV 日历",
+  notion: "Notion",
+  linear: "Linear",
   reddit: "Reddit",
   webhook: "通用 Webhook",
 };
@@ -120,6 +151,12 @@ const PLATFORM_SHORT: Record<ConnectorPlatform, string> = {
   wechat: "微信",
   wecom: "企业微信",
   dingtalk: "钉钉",
+  slack: "Slack",
+  telegram: "Telegram",
+  email: "邮箱",
+  caldav: "CalDAV",
+  notion: "Notion",
+  linear: "Linear",
   reddit: "Reddit",
   webhook: "Webhook",
 };
@@ -167,6 +204,48 @@ const PLATFORM_CATALOG: readonly PlatformCatalogItem[] = [
     category: "办公协作",
     tagline: "Stream 长连接直连企业群与单聊机器人，支持扫码快速注册",
     capabilities: ["Stream 长连接", "扫码注册", "远程拍板"],
+  },
+  {
+    platform: "slack",
+    name: "Slack",
+    category: "国际 IM",
+    tagline: "通过 Bot Token 双向接入 Slack 频道与私聊，支持线程回复、历史轮询与远程拍板",
+    capabilities: ["频道 / 私聊", "线程回复", "远程拍板"],
+  },
+  {
+    platform: "telegram",
+    name: "Telegram",
+    category: "国际 IM",
+    tagline: "通过 @BotFather Token 双向接入 Telegram 机器人，免公网部署支持私聊、群组与审批",
+    capabilities: ["免公网轮询", "私聊 / 群组", "远程拍板"],
+  },
+  {
+    platform: "email",
+    name: "通用邮箱 (IMAP/SMTP)",
+    category: "通用协议",
+    tagline: "直连 Gmail / Outlook / iCloud / QQ / 企业邮箱，支持未读邮件收件与自动回信",
+    capabilities: ["纯 TLS IMAP", "SMTP 发信", "跨厂商通用"],
+  },
+  {
+    platform: "caldav",
+    name: "CalDAV 日历",
+    category: "通用协议",
+    tagline: "连接 Apple iCloud / Nextcloud / Fastmail 等标准 CalDAV 日历，读取与创建日程",
+    capabilities: ["WebDAV 标准", "日程查询", "创建事件"],
+  },
+  {
+    platform: "notion",
+    name: "Notion",
+    category: "知识协作",
+    tagline: "接入 Notion Integration，支持伙伴检索、读取、创建页面并在更新时自动同步",
+    capabilities: ["全文检索", "读写页面", "变更监听"],
+  },
+  {
+    platform: "linear",
+    name: "Linear",
+    category: "研发协作",
+    tagline: "接入 Linear GraphQL API，支持伙伴拉取 Issue、创建任务与自动发表评审评论",
+    capabilities: ["Issue 管理", "评论同步", "研发动态"],
   },
   {
     platform: "reddit",
@@ -225,9 +304,21 @@ function createEmptyForm(platform: ConnectorPlatform, existingCount: number): En
           ? `企业微信机器人${suffix}`
           : platform === "dingtalk"
             ? `钉钉机器人${suffix}`
-            : platform === "webhook"
-              ? `Webhook 推送${suffix}`
-              : `Reddit 监听${suffix}`;
+            : platform === "slack"
+              ? `Slack 机器人${suffix}`
+              : platform === "telegram"
+                ? `Telegram 机器人${suffix}`
+                : platform === "email"
+                  ? `通用邮箱${suffix}`
+                  : platform === "caldav"
+                    ? `CalDAV 日历${suffix}`
+                    : platform === "notion"
+                      ? `Notion 工作区${suffix}`
+                      : platform === "linear"
+                        ? `Linear 团队${suffix}`
+                        : platform === "webhook"
+                          ? `Webhook 推送${suffix}`
+                          : `Reddit 监听${suffix}`;
   return {
     platform,
     label: defaultLabel,
@@ -259,6 +350,21 @@ function createEmptyForm(platform: ConnectorPlatform, existingCount: number): En
     webhookSecret: "",
     webhookFormat: "generic",
     webhookPollUrl: "",
+    slackBotToken: "",
+    slackAllowChatIds: "",
+    telegramBotToken: "",
+    imapHost: "imap.gmail.com",
+    imapPort: "993",
+    smtpHost: "smtp.gmail.com",
+    smtpPort: "465",
+    emailUsername: "",
+    emailPassword: "",
+    mailbox: "INBOX",
+    caldavUrl: "",
+    caldavUsername: "",
+    caldavPassword: "",
+    notionToken: "",
+    linearApiKey: "",
     ownerCanonicalIds: "",
   };
 }
@@ -296,6 +402,21 @@ function formFromEndpoint(ep: PlatformEndpoint): EndpointFormState {
     webhookSecret: "",
     webhookFormat: ep.config.webhookFormat ?? "generic",
     webhookPollUrl: ep.config.pollUrl ?? "",
+    slackBotToken: "",
+    slackAllowChatIds: (ep.config.allowChatIds ?? []).join(", "),
+    telegramBotToken: "",
+    imapHost: ep.config.imapHost ?? "imap.gmail.com",
+    imapPort: String(ep.config.imapPort ?? 993),
+    smtpHost: ep.config.smtpHost ?? "smtp.gmail.com",
+    smtpPort: String(ep.config.smtpPort ?? 465),
+    emailUsername: ep.config.emailUsername ?? "",
+    emailPassword: "",
+    mailbox: ep.config.mailbox ?? "INBOX",
+    caldavUrl: ep.config.caldavUrl ?? "",
+    caldavUsername: ep.config.caldavUsername ?? "",
+    caldavPassword: "",
+    notionToken: "",
+    linearApiKey: "",
     ownerCanonicalIds: (ep.config.ownerCanonicalIds ?? []).join(", "),
   };
 }
@@ -555,6 +676,94 @@ export function ConnectionsSettings({
         ...(form.wecomBotId.trim() || form.wecomBotSecret.trim()
           ? { secrets: { botId: form.wecomBotId.trim() || undefined, botSecret: form.wecomBotSecret.trim() || undefined } }
           : {}),
+      };
+    }
+    if (form.platform === "slack") {
+      const allowChatIds = splitCsv(form.slackAllowChatIds);
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "slack",
+        identityKind: "bot",
+        label: form.label.trim() || "Slack 机器人",
+        enabled: form.enabled,
+        config: {
+          ...(allowChatIds.length ? { allowChatIds } : {}),
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(form.slackBotToken.trim() ? { secrets: { slackBotToken: form.slackBotToken.trim() } } : {}),
+      };
+    }
+    if (form.platform === "telegram") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "telegram",
+        identityKind: "bot",
+        label: form.label.trim() || "Telegram 机器人",
+        enabled: form.enabled,
+        config: {
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(form.telegramBotToken.trim() ? { secrets: { telegramBotToken: form.telegramBotToken.trim() } } : {}),
+      };
+    }
+    if (form.platform === "email") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "email",
+        identityKind: "user_oauth",
+        label: form.label.trim() || "通用邮箱",
+        enabled: form.enabled,
+        config: {
+          imapHost: form.imapHost.trim(),
+          imapPort: Number(form.imapPort) || 993,
+          imapTls: true,
+          smtpHost: form.smtpHost.trim() || form.imapHost.trim().replace(/^imap\./i, "smtp."),
+          smtpPort: Number(form.smtpPort) || 465,
+          smtpTls: true,
+          emailUsername: form.emailUsername.trim(),
+          mailbox: form.mailbox.trim() || "INBOX",
+        },
+        ...(form.emailPassword.trim()
+          ? { secrets: { emailUsername: form.emailUsername.trim() || undefined, emailPassword: form.emailPassword.trim() } }
+          : {}),
+      };
+    }
+    if (form.platform === "caldav") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "caldav",
+        identityKind: "user_oauth",
+        label: form.label.trim() || "CalDAV 日历",
+        enabled: form.enabled,
+        config: {
+          caldavUrl: form.caldavUrl.trim(),
+          caldavUsername: form.caldavUsername.trim(),
+        },
+        ...(form.caldavPassword.trim()
+          ? { secrets: { caldavUsername: form.caldavUsername.trim() || undefined, caldavPassword: form.caldavPassword.trim() } }
+          : {}),
+      };
+    }
+    if (form.platform === "notion") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "notion",
+        identityKind: "user_oauth",
+        label: form.label.trim() || "Notion 工作区",
+        enabled: form.enabled,
+        config: {},
+        ...(form.notionToken.trim() ? { secrets: { notionToken: form.notionToken.trim() } } : {}),
+      };
+    }
+    if (form.platform === "linear") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "linear",
+        identityKind: "user_oauth",
+        label: form.label.trim() || "Linear 团队",
+        enabled: form.enabled,
+        config: {},
+        ...(form.linearApiKey.trim() ? { secrets: { linearApiKey: form.linearApiKey.trim() } } : {}),
       };
     }
     if (form.platform === "reddit") {
@@ -1234,6 +1443,190 @@ export function ConnectionsSettings({
                     />
                   </div>
                 </>
+              )}
+
+              {form.platform === "slack" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      Slack Bot Token (xoxb-...)
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.slackBotToken}
+                      onChange={(e) => setForm((p) => ({ ...p, slackBotToken: e.target.value }))}
+                      placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "xoxb-..."}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">限定监听频道 ID（选填，逗号分隔）</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.slackAllowChatIds}
+                      onChange={(e) => setForm((p) => ({ ...p, slackAllowChatIds: e.target.value }))}
+                      placeholder="留空则自动拉取 Bot 加入的频道，例如 C01234567"
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "telegram" && (
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label">
+                    Telegram Bot Token (@BotFather)
+                    {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                  </label>
+                  <input
+                    type="password"
+                    className="pp-onboard-input"
+                    value={form.telegramBotToken}
+                    onChange={(e) => setForm((p) => ({ ...p, telegramBotToken: e.target.value }))}
+                    placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "123456:ABC-DEF..."}
+                  />
+                </div>
+              )}
+
+              {form.platform === "email" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">邮箱账号</label>
+                    <input
+                      type="email"
+                      className="pp-onboard-input"
+                      value={form.emailUsername}
+                      onChange={(e) => setForm((p) => ({ ...p, emailUsername: e.target.value }))}
+                      placeholder="you@example.com"
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      应用专用密码 / 授权码
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.emailPassword}
+                      onChange={(e) => setForm((p) => ({ ...p, emailPassword: e.target.value }))}
+                      placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "应用专用密码"}
+                    />
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label">IMAP 服务器</label>
+                      <input
+                        type="text"
+                        className="pp-onboard-input"
+                        value={form.imapHost}
+                        onChange={(e) => setForm((p) => ({ ...p, imapHost: e.target.value }))}
+                        placeholder="imap.gmail.com"
+                      />
+                    </div>
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label">IMAP 端口</label>
+                      <input
+                        type="text"
+                        className="pp-onboard-input"
+                        value={form.imapPort}
+                        onChange={(e) => setForm((p) => ({ ...p, imapPort: e.target.value }))}
+                        placeholder="993"
+                      />
+                    </div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label">SMTP 服务器</label>
+                      <input
+                        type="text"
+                        className="pp-onboard-input"
+                        value={form.smtpHost}
+                        onChange={(e) => setForm((p) => ({ ...p, smtpHost: e.target.value }))}
+                        placeholder="smtp.gmail.com"
+                      />
+                    </div>
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label">SMTP 端口</label>
+                      <input
+                        type="text"
+                        className="pp-onboard-input"
+                        value={form.smtpPort}
+                        onChange={(e) => setForm((p) => ({ ...p, smtpPort: e.target.value }))}
+                        placeholder="465"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {form.platform === "caldav" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">CalDAV 日历 URL</label>
+                    <input
+                      type="url"
+                      className="pp-onboard-input"
+                      value={form.caldavUrl}
+                      onChange={(e) => setForm((p) => ({ ...p, caldavUrl: e.target.value }))}
+                      placeholder="https://caldav.icloud.com/..."
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">用户名</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.caldavUsername}
+                      onChange={(e) => setForm((p) => ({ ...p, caldavUsername: e.target.value }))}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      密码 / 应用专用密码
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.caldavPassword}
+                      onChange={(e) => setForm((p) => ({ ...p, caldavPassword: e.target.value }))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "notion" && (
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label">
+                    Notion Integration Token
+                    {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                  </label>
+                  <input
+                    type="password"
+                    className="pp-onboard-input"
+                    value={form.notionToken}
+                    onChange={(e) => setForm((p) => ({ ...p, notionToken: e.target.value }))}
+                    placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "ntn_... 或 secret_..."}
+                  />
+                </div>
+              )}
+
+              {form.platform === "linear" && (
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label">
+                    Linear Personal API Key
+                    {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                  </label>
+                  <input
+                    type="password"
+                    className="pp-onboard-input"
+                    value={form.linearApiKey}
+                    onChange={(e) => setForm((p) => ({ ...p, linearApiKey: e.target.value }))}
+                    placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "lin_api_..."}
+                  />
+                </div>
               )}
 
               {form.platform === "reddit" && (

@@ -30,6 +30,7 @@ extern "C" {
         host_wkwebview: *mut c_void,
         tab_id_utf8: *const c_char,
         url_utf8: *const c_char,
+        profile_id_utf8: *const c_char,
     );
     fn keyline_browser_navigate_tab(
         tab_id_utf8: *const c_char,
@@ -365,6 +366,7 @@ pub(crate) fn tab_create(
     tab_id: &str,
     raw_url: &str,
     wait_for_settle: bool,
+    profile_id: Option<&str>,
 ) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
         return Err("缺少目标页签 ID（tabId）。".into());
@@ -379,11 +381,24 @@ pub(crate) fn tab_create(
             .ok_or_else(|| "Keyline 主工作台窗口未初始化。".to_owned())?;
         let c_tab_id = CString::new(tab_id).map_err(|_| "页签 ID 包含无效字符。".to_owned())?;
         let c_url = CString::new(url_str.as_str()).map_err(|_| "URL 包含无效字符。".to_owned())?;
+        let c_profile = profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(CString::new)
+            .transpose()
+            .map_err(|_| "Profile ID 包含无效字符。".to_owned())?;
         let (tx, rx) = bounded::<Result<(), String>>(1);
         workspace
             .with_webview(move |wv| {
                 unsafe {
-                    keyline_browser_create_tab(wv.inner(), c_tab_id.as_ptr(), c_url.as_ptr());
+                    keyline_browser_create_tab(
+                        wv.inner(),
+                        c_tab_id.as_ptr(),
+                        c_url.as_ptr(),
+                        c_profile
+                            .as_ref()
+                            .map_or(std::ptr::null(), |s| s.as_ptr()),
+                    );
                 }
                 let _ = tx.try_send(Ok(()));
             })
@@ -393,7 +408,7 @@ pub(crate) fn tab_create(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
+        let _ = (app, profile_id);
         return Err("当前平台暂未实现内嵌多页签 WebView。".into());
     }
 

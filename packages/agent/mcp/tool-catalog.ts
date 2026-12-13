@@ -2108,6 +2108,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
             properties: {
               url: { type: "string", description: "Target HTTP(S) URL to open." },
               tabId: { type: "string", description: "Optional existing tabId owned by your task/agent to navigate in place." },
+              profileId: { type: "string", description: "Optional isolated cookie/session profile ID (e.g. 'default', 'work', 'personal', 'ephemeral')." },
               newTab: { type: "boolean", description: "Set true to open an additional tab owned by your task/agent alongside existing ones." },
             },
             required: ["url"],
@@ -2257,6 +2258,123 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
           },
         },
       );
+    }
+
+    if (trustScope === "owner") {
+      tools.push(
+        {
+          name: "web_watcher_list",
+          description: "List first-class WebWatchers monitoring URLs with 0-Token SHA-1 diff gating.",
+          inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+        {
+          name: "web_watcher_upsert",
+          description: "Create or update a WebWatcher that monitors a webpage URL (with optional CSS selector or JSON path) and wakes a partner only when extracted content changes (0-Token diff gate).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              url: { type: "string" },
+              selector: { type: "string", description: "Optional #id, .class, HTML tag, or JSON dotted path." },
+              extractMode: { type: "string", enum: ["text", "html", "links", "json"] },
+              intervalMinutes: { type: "integer", description: "Check interval in minutes (5-10080, default 60)." },
+              promptTemplate: { type: "string" },
+            },
+            required: ["title", "url"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "web_watcher_manage",
+          description: "Enable, disable, or delete a WebWatcher by ID.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              action: { type: "string", enum: ["enable", "disable", "delete"] },
+            },
+            required: ["id", "action"],
+            additionalProperties: false,
+          },
+        },
+      );
+
+      if (process.platform === "darwin") {
+        tools.push(
+          {
+            name: "apple_calendar_list",
+            description: "List upcoming macOS Apple Calendar events for the next N days.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                daysAhead: { type: "integer", description: "Days ahead to scan (1-90, default 7)." },
+                calendarName: { type: "string" },
+                limit: { type: "integer" },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "apple_calendar_create",
+            description: "Create a new event in macOS Apple Calendar.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                calendarName: { type: "string" },
+                summary: { type: "string" },
+                startIso: { type: "string" },
+                endIso: { type: "string" },
+                location: { type: "string" },
+                notes: { type: "string" },
+              },
+              required: ["summary", "startIso", "endIso"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "apple_reminders_list",
+            description: "List macOS Apple Reminders items.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                listName: { type: "string" },
+                includeCompleted: { type: "boolean" },
+                limit: { type: "integer" },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "apple_reminders_create",
+            description: "Create a new reminder in macOS Apple Reminders.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                listName: { type: "string" },
+                name: { type: "string" },
+                body: { type: "string" },
+                dueIso: { type: "string" },
+              },
+              required: ["name"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "apple_mail_search",
+            description: "Search recent inbox messages in macOS Apple Mail.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                query: { type: "string" },
+                unreadOnly: { type: "boolean" },
+                limit: { type: "integer" },
+              },
+              additionalProperties: false,
+            },
+          },
+        );
+      }
     }
 
     const seenNames = new Set<string>();

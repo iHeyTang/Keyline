@@ -1,12 +1,34 @@
-export type ConnectorPlatform = "feishu" | "dingtalk" | "wechat" | "wecom" | "github" | "reddit" | "webhook";
+export type ConnectorPlatform =
+  | "feishu"
+  | "dingtalk"
+  | "wechat"
+  | "wecom"
+  | "slack"
+  | "telegram"
+  | "email"
+  | "caldav"
+  | "notion"
+  | "linear"
+  | "github"
+  | "reddit"
+  | "webhook";
 export type ConnectorIdentityKind = "bot" | "user_oauth" | "feed_public";
 
 export function isImChatPlatform(platform: ConnectorPlatform): boolean {
-  return platform === "feishu" || platform === "dingtalk" || platform === "wechat" || platform === "wecom";
+  return platform === "feishu"
+    || platform === "dingtalk"
+    || platform === "wechat"
+    || platform === "wecom"
+    || platform === "slack"
+    || platform === "telegram";
 }
 
 export function isAccountBridgePlatform(platform: ConnectorPlatform): boolean {
-  return platform === "github";
+  return platform === "github"
+    || platform === "email"
+    || platform === "caldav"
+    || platform === "notion"
+    || platform === "linear";
 }
 export type ConnectorMode =
   | "interactive"
@@ -177,6 +199,23 @@ export interface ConnectorSecretPayload {
   // Generic Webhook (Slack / Discord / WeCom / n8n / Custom HTTP)
   webhookUrl?: string;
   webhookSecret?: string;
+  // Slack / Telegram
+  slackBotToken?: string;
+  slackAppToken?: string;
+  telegramBotToken?: string;
+  // Universal Email (IMAP/SMTP) & CalDAV
+  imapHost?: string;
+  smtpHost?: string;
+  emailUsername?: string;
+  emailPassword?: string;
+  caldavUrl?: string;
+  caldavUsername?: string;
+  caldavPassword?: string;
+  appPassword?: string;
+  // Notion / Linear
+  notionToken?: string;
+  linearApiKey?: string;
+  apiToken?: string;
 }
 
 export interface PlatformEndpointConfig {
@@ -209,6 +248,24 @@ export interface PlatformEndpointConfig {
   webhookFormat?: "generic" | "slack" | "discord" | "wecom";
   webhookHeaders?: Record<string, string>;
   pollUrl?: string;
+  // Slack / Telegram
+  slackApiBase?: string;
+  telegramApiBase?: string;
+  allowChatIds?: string[];
+  // Universal Email & CalDAV
+  imapHost?: string;
+  imapPort?: number;
+  imapTls?: boolean;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpTls?: boolean;
+  emailUsername?: string;
+  mailbox?: string;
+  caldavUrl?: string;
+  caldavUsername?: string;
+  // Notion / Linear
+  notionApiBase?: string;
+  linearApiUrl?: string;
 }
 
 export interface PlatformEndpoint {

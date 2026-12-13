@@ -102,6 +102,7 @@ export interface BrowserTakeoverOutcome {
 
 interface InternalBrowserTab {
   tabId: string;
+  profileId?: string;
   url: string;
   title: string;
   isLoading: boolean;
@@ -154,6 +155,25 @@ function buildAgentBindingKey(ctx?: BrowserActionContext): string | undefined {
   return `${scopeKey ?? "global"}::${agentId ?? "unknown"}`;
 }
 
+export interface BrowserRecordedStep {
+  at: number;
+  tabId: string;
+  profileId?: string;
+  kind: BrowserActionKind;
+  summary: string;
+  url?: string;
+}
+
+export interface BrowserRecordingSession {
+  id: string;
+  title: string;
+  tabId?: string;
+  active: boolean;
+  startedAt: number;
+  stoppedAt?: number;
+  steps: BrowserRecordedStep[];
+}
+
 export class ControlledBrowserManager {
   private readonly options: ControlledBrowserManagerOptions;
   private readonly driver: EmbeddedBrowserDriver;
@@ -161,6 +181,7 @@ export class ControlledBrowserManager {
   private tabOrder: string[] = [];
   private activeTabId: string | null = null;
   private readonly bindingActiveTab = new Map<string, string>();
+  private recording: BrowserRecordingSession | null = null;
   private updatedAt = Date.now();
 
   constructor(options: ControlledBrowserManagerOptions) {
@@ -171,6 +192,7 @@ export class ControlledBrowserManager {
   private snapshotTab(tab: InternalBrowserTab): BrowserTabSnapshot {
     return {
       tabId: tab.tabId,
+      ...(tab.profileId ? { profileId: tab.profileId } : {}),
       url: tab.url,
       title: tab.title,
       isLoading: tab.isLoading,
@@ -247,8 +269,90 @@ export class ControlledBrowserManager {
     if (tab.actions.length > MAX_ACTIONS_PER_TAB) {
       tab.actions = tab.actions.slice(tab.actions.length - MAX_ACTIONS_PER_TAB);
     }
+    if (
+      this.recording?.active
+      && record.ok
+      && (!this.recording.tabId || this.recording.tabId === tab.tabId)
+      && (record.kind === "open" || record.kind === "navigate" || record.kind === "click" || record.kind === "type" || record.kind === "scroll")
+    ) {
+      this.recording.steps.push({
+        at: record.at,
+        tabId: tab.tabId,
+        ...(tab.profileId ? { profileId: tab.profileId } : {}),
+        kind: record.kind,
+        summary: record.summary,
+        ...(record.url ? { url: record.url } : {}),
+      });
+    }
     tab.updatedAt = record.at;
     this.emitState();
+  }
+
+  startRecording(options: { tabId?: string; title?: string } = {}): BrowserRecordingSession {
+    this.recording = {
+      id: `rec_${randomUUID().slice(0, 8)}`,
+      title: options.title?.trim() || "录制网页操作流程",
+      ...(options.tabId?.trim() ? { tabId: options.tabId.trim() } : {}),
+      active: true,
+      startedAt: Date.now(),
+      steps: [],
+    };
+    return { ...this.recording, steps: [...this.recording.steps] };
+  }
+
+  stopRecording(): BrowserRecordingSession | null {
+    if (!this.recording) return null;
+    this.recording.active = false;
+    this.recording.stoppedAt = Date.now();
+    return { ...this.recording, steps: [...this.recording.steps] };
+  }
+
+  getRecording(): BrowserRecordingSession | null {
+    if (!this.recording) return null;
+    return { ...this.recording, steps: [...this.recording.steps] };
+  }
+
+  exportRecordedPlaybook(session?: BrowserRecordingSession | null): {
+    title: string;
+    slashSlug: string;
+    description: string;
+    promptTemplate: string;
+    steps: BrowserRecordedStep[];
+    recipeJson: string;
+  } {
+    const target = session ?? this.recording;
+    if (!target || target.steps.length === 0) {
+      throw new Error("当前没有可导出的浏览器录制步骤，请先录制至少一步操作。");
+    }
+    const firstUrl = target.steps.find((s) => s.url)?.url;
+    const lines = [
+      `请使用 Keyline 内置浏览器按以下已录制步骤执行操作（共 ${target.steps.length} 步）：`,
+      ...target.steps.map((step, idx) => {
+        const urlPart = step.url ? (step.url === firstUrl ? "（URL: {{目标网址}}）" : `（URL: ${step.url}）`) : "";
+        const profilePart = step.profileId && step.profileId !== "default" ? ` [Profile: ${step.profileId}]` : "";
+        return `${idx + 1}. [${step.kind}]${profilePart} ${step.summary}${urlPart}`;
+      }),
+      "",
+      "如遇到登录态过期或验证码，请调用 browser_request_takeover 请我接管后再继续。",
+    ];
+    const slug = target.title
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fff]+/gu, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 28) || "browser-flow";
+    return {
+      title: target.title,
+      slashSlug: slug,
+      description: `从内置浏览器录制的 ${target.steps.length} 步可复用网页自动化流程`,
+      promptTemplate: lines.join("\n"),
+      steps: [...target.steps],
+      recipeJson: JSON.stringify({
+        schemaVersion: 1,
+        title: target.title,
+        defaultUrl: firstUrl,
+        steps: target.steps,
+      }, null, 2),
+    };
   }
 
   private buildOwner(ctx?: BrowserActionContext): { owner: BrowserTabOwner; bindingKey?: string } {
@@ -412,10 +516,11 @@ export class ControlledBrowserManager {
   async open(params: {
     url?: string;
     tabId?: string;
+    profileId?: string;
     newTab?: boolean;
     activate?: boolean;
     context?: BrowserActionContext;
-  }): Promise<{ tabId: string; url: string; title: string; isNewTab: boolean }> {
+  }): Promise<{ tabId: string; url: string; title: string; isNewTab: boolean; profileId?: string }> {
     const actor = params.context?.actor ?? "agent";
     const rawUrl = (params.url ?? "").trim();
     const safeUrl = actor === "human"
@@ -469,10 +574,12 @@ export class ControlledBrowserManager {
     // Create a brand new tab
     isNewTab = true;
     const tabId = `tab_${randomUUID().slice(0, 8)}`;
+    const profileId = params.profileId?.trim() || undefined;
     const now = Date.now();
     const { owner, bindingKey: ownerBindingKey } = this.buildOwner(params.context);
     const tab: InternalBrowserTab = {
       tabId,
+      ...(profileId ? { profileId } : {}),
       url: safeUrl,
       title: "",
       isLoading: safeUrl !== "about:blank",
@@ -504,6 +611,7 @@ export class ControlledBrowserManager {
     try {
       const loc = await this.driver.createTab(tabId, safeUrl, {
         waitForSettle: actor === "agent",
+        ...(profileId ? { profileId } : {}),
       });
       if (loc.url) tab.url = loc.url;
       if (loc.title) tab.title = loc.title;
@@ -1257,6 +1365,7 @@ export class ControlledBrowserManager {
         : { kind: "user" };
       const tab: InternalBrowserTab = {
         tabId,
+        ...(parent?.profileId ? { profileId: parent.profileId } : {}),
         url: safeUrl,
         title: "",
         isLoading: true,
@@ -1281,7 +1390,10 @@ export class ControlledBrowserManager {
       }
       this.emitState();
       try {
-        await this.driver.createTab(tabId, safeUrl, { waitForSettle: false });
+        await this.driver.createTab(tabId, safeUrl, {
+          waitForSettle: false,
+          ...(parent?.profileId ? { profileId: parent.profileId } : {}),
+        });
       } catch {
         this.removeTabState(tabId);
         this.emitState();

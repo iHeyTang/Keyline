@@ -203,6 +203,7 @@ export interface BrowserActionLogEntry {
 
 export interface BrowserTabSnapshot {
   tabId: string;
+  profileId?: string;
   url: string;
   title: string;
   isLoading: boolean;

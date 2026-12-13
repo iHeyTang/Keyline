@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
 import { SecurityAuditStore } from "./audit-store.ts";
+import { WebWatcherStore } from "./web-watcher.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
 import { WorkspaceFtsIndex } from "./fts-search.ts";
@@ -16,7 +17,7 @@ import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
-  type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConversationMessage,
+  type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
@@ -280,6 +281,7 @@ export class AgentStore {
   readonly workspace: WorkspaceStore;
   readonly fts: WorkspaceFtsIndex;
   readonly audit: SecurityAuditStore;
+  readonly webWatchers: WebWatcherStore;
 
   constructor(directory: string) {
     this.dataDir = directory;
@@ -296,6 +298,7 @@ export class AgentStore {
     this.connectors = new ConnectorStore(this.db);
     this.fts = new WorkspaceFtsIndex(this.db);
     this.audit = new SecurityAuditStore(this.db);
+    this.webWatchers = new WebWatcherStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -387,6 +390,7 @@ export class AgentStore {
       this.connectors.initialize();
       this.fts.initialize();
       this.audit.initialize();
+      this.webWatchers.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],
@@ -3338,7 +3342,7 @@ export class AgentStore {
     const results: Array<{
       channelId: string;
       title: string;
-      platform: "desktop" | "feishu" | "dingtalk" | "wechat" | "wecom" | "github" | "reddit" | "webhook";
+      platform: "desktop" | ConnectorPlatform;
       sourceKind: string;
       trustScope: string;
       endpointId?: string;
