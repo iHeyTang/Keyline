@@ -18831,10 +18831,6 @@ button.pp-list-row[aria-selected="true"],
   transition: background-color 110ms ease;
 }
 
-.pp-task-rail-tools-head[data-collapsible="true"] {
-  padding-right: 8px;
-}
-
 .pp-task-rail-tools-head[data-collapsible="true"]:hover {
   background: var(--pp-row-hover);
 }
@@ -18905,10 +18901,6 @@ button.pp-list-row[aria-selected="true"],
 .pp-task-rail-tools-add-btn[data-open="true"] {
   background: var(--pp-row-selected);
   color: var(--keyline-text-primary);
-}
-
-.pp-task-rail-tools-count {
-  cursor: pointer;
 }
 
 .pp-task-rail-tools-list {
