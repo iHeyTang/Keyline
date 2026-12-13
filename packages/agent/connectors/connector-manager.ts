@@ -30,10 +30,16 @@ import {
 } from "./feishu-workspace.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
+import { caldavPlugin } from "./plugins/caldav-plugin.ts";
 import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
+import { emailImapPlugin } from "./plugins/email-imap-plugin.ts";
 import { feishuPlugin } from "./plugins/feishu-plugin.ts";
 import { githubPlugin } from "./plugins/github-plugin.ts";
+import { linearPlugin } from "./plugins/linear-plugin.ts";
+import { notionPlugin } from "./plugins/notion-plugin.ts";
 import { redditPlugin } from "./plugins/reddit-plugin.ts";
+import { slackPlugin } from "./plugins/slack-plugin.ts";
+import { telegramPlugin } from "./plugins/telegram-plugin.ts";
 import { wechatPlugin } from "./plugins/wechat-plugin.ts";
 import { webhookPlugin } from "./plugins/webhook-plugin.ts";
 import { wecomPlugin } from "./plugins/wecom-plugin.ts";
@@ -274,7 +280,7 @@ interface OwnerDmDestination {
   metadata?: Record<string, unknown>;
 }
 
-const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk"]);
+const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk", "slack", "telegram"]);
 const REMOTE_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000;
 
 function formatReplyModeApprovalTag(mode?: ConnectorReplyMode): string {
@@ -312,6 +318,22 @@ interface RemoteMatterHandoffDelivery {
   createdAt: number;
 }
 
+export const DEFAULT_CONNECTOR_PLUGINS: readonly ConnectorPlugin[] = [
+  feishuPlugin,
+  dingtalkPlugin,
+  wechatPlugin,
+  wecomPlugin,
+  slackPlugin,
+  telegramPlugin,
+  emailImapPlugin,
+  caldavPlugin,
+  notionPlugin,
+  linearPlugin,
+  githubPlugin,
+  redditPlugin,
+  webhookPlugin,
+];
+
 export class ConnectorManager {
   readonly store: ConnectorStore;
   private readonly deps: ConnectorManagerDeps;
@@ -335,15 +357,7 @@ export class ConnectorManager {
     this.store = deps.store;
     this.deps = deps;
     this.feishuOAuth = new FeishuUserOAuthService(deps.fetchImpl);
-    const defaults: ConnectorPlugin[] = deps.plugins ?? [
-      feishuPlugin,
-      dingtalkPlugin,
-      wechatPlugin,
-      wecomPlugin,
-      githubPlugin,
-      redditPlugin,
-      webhookPlugin,
-    ];
+    const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
     for (const plugin of defaults) {
       this.plugins.set(plugin.platform, plugin);
     }

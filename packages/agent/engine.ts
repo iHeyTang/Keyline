@@ -156,6 +156,16 @@ import {
   analyzeAutomationOptimizationInsights,
 } from "./automation-insights.ts";
 import {
+  createAppleCalendarEvent,
+  createAppleReminder,
+  isAppleEcosystemSupported,
+  listAppleCalendarEvents,
+  listAppleCalendars,
+  listAppleReminders,
+  searchAppleMail,
+} from "./connectors/apple-ecosystem.ts";
+import { WebWatcherService, type WebWatcherExtractMode } from "./web-watcher.ts";
+import {
   auditMemoryHealth,
   buildMatterTraceForDistill,
   executeMemoryConsolidation,
@@ -326,6 +336,7 @@ export class AgentEngine {
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
   private readonly githubWatchers: GitHubWatcherService;
+  private readonly webWatchers: WebWatcherService;
   private readonly toolSecretStore: MicroToolSecretStore;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly browser: ControlledBrowserManager;
@@ -1036,12 +1047,36 @@ export class AgentEngine {
         void this.handleGitHubWatcherEvent(event);
       },
     });
+    this.webWatchers = new WebWatcherService({
+      store: store.webWatchers,
+      onChanged: (watcher, diffSummary, excerpt) => {
+        const renderedPrompt = watcher.promptTemplate
+          .replace(/\{\{\s*title\s*\}\}/gi, watcher.title)
+          .replace(/\{\{\s*url\s*\}\}/gi, watcher.url)
+          .replace(/\{\{\s*diff\s*\}\}/gi, diffSummary)
+          .replace(/\{\{\s*content\s*\}\}/gi, excerpt.slice(0, 2_000));
+        this.store.createBackgroundTask({
+          requestId: `web-watcher:${watcher.id}:${Date.now()}`,
+          orgId: watcher.orgId,
+          projectId: watcher.projectId,
+          title: `网页变更：${watcher.title}`,
+          text: renderedPrompt,
+          channelId: watcher.channelId ?? DEFAULT_CHANNEL_ID,
+          assigneeAgentId: watcher.targetAgentId,
+          ownerAgentId: watcher.targetAgentId,
+          taskKind: "matter",
+        });
+        this.publish(this.snapshot());
+        setImmediate(() => { if (!this.closed) this.tickBackground(); });
+      },
+    });
     this.scheduleMemoryJobs();
     setImmediate(() => {
       if (!this.closed) {
         this.connectors.startAllEnabled();
         this.folderWatchers.start();
         this.githubWatchers.start();
+        this.webWatchers.start();
       }
     });
   }
@@ -4128,6 +4163,7 @@ export class AgentEngine {
       case "browser_tab_create": {
         const url = typeof args.url === "string" ? args.url.trim().slice(0, 2_048) : "";
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        const profileId = typeof args.profileId === "string" && args.profileId.trim() ? args.profileId.trim().slice(0, 64) : undefined;
         const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
         const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
@@ -4135,6 +4171,7 @@ export class AgentEngine {
         return this.browser.open({
           url,
           ...(tabId ? { tabId } : {}),
+          ...(profileId ? { profileId } : {}),
           newTab: args.newTab !== false,
           activate: args.activate !== false,
           context: {
@@ -4145,6 +4182,136 @@ export class AgentEngine {
             ...(agentId ? { agentId } : {}),
           },
         }).then((opened) => ({ ...opened, snapshot: this.browser.getStatus() }));
+      }
+      case "browser_record_start": {
+        return this.browser.startRecording({
+          tabId: typeof args.tabId === "string" ? args.tabId : undefined,
+          title: typeof args.title === "string" ? args.title : undefined,
+        });
+      }
+      case "browser_record_stop": {
+        return this.browser.stopRecording();
+      }
+      case "browser_export_recorded_playbook": {
+        const exported = this.browser.exportRecordedPlaybook();
+        if (args.savePlaybook === true) {
+          const saved = this.store.workspace.upsertQuickAction({
+            title: exported.title,
+            slashSlug: exported.slashSlug,
+            description: exported.description,
+            kind: "agent_prompt",
+            promptTemplate: exported.promptTemplate,
+            defaultMode: "task",
+            showInLauncher: true,
+            showInContext: false,
+          });
+          this.publish(this.snapshot());
+          return { ...exported, savedPlaybook: saved };
+        }
+        return exported;
+      }
+      case "web_watcher_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        return this.store.webWatchers.list(orgId);
+      }
+      case "web_watcher_create":
+      case "web_watcher_update": {
+        const saved = this.store.webWatchers.upsert({
+          id: typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined,
+          orgId: typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : (this.store.workspace.getActiveOrganizationId() ?? undefined),
+          projectId: args.projectId === null ? null : (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined),
+          title: validation(args.title, "监控标题", 160).trim(),
+          url: validation(args.url, "监控网址", 2_048).trim(),
+          selector: typeof args.selector === "string" ? args.selector.trim() : undefined,
+          extractMode: (args.extractMode === "html" || args.extractMode === "links" || args.extractMode === "json"
+            ? args.extractMode
+            : "text") as WebWatcherExtractMode,
+          intervalMinutes: typeof args.intervalMinutes === "number" ? args.intervalMinutes : undefined,
+          promptTemplate: typeof args.promptTemplate === "string" ? args.promptTemplate : undefined,
+          targetAgentId: typeof args.targetAgentId === "string" ? args.targetAgentId : undefined,
+          channelId: typeof args.channelId === "string" ? args.channelId : undefined,
+          notifyConnectorBindingId: typeof args.notifyConnectorBindingId === "string" ? args.notifyConnectorBindingId : undefined,
+          notifyExternalChatId: typeof args.notifyExternalChatId === "string" ? args.notifyExternalChatId : undefined,
+          enabled: typeof args.enabled === "boolean" ? args.enabled : true,
+        });
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "web_watcher_set_enabled": {
+        const id = validation(args.id, "网页监控标识", 80);
+        const updated = this.store.webWatchers.setEnabled(id, args.enabled !== false);
+        this.publish(this.snapshot());
+        return updated;
+      }
+      case "web_watcher_delete": {
+        const id = validation(args.id, "网页监控标识", 80);
+        const res = this.store.webWatchers.delete(id);
+        this.publish(this.snapshot());
+        return res;
+      }
+      case "web_watcher_poll_now": {
+        const id = validation(args.id, "网页监控标识", 80);
+        return this.webWatchers.pollNow(id).then((res) => {
+          this.publish(this.snapshot());
+          return res;
+        });
+      }
+      case "apple_ecosystem_status": {
+        return (async () => {
+          if (!isAppleEcosystemSupported()) {
+            return { supported: false, platform: process.platform, calendars: [] };
+          }
+          try {
+            const calendars = await listAppleCalendars();
+            return { supported: true, platform: process.platform, calendars };
+          } catch (err) {
+            return {
+              supported: true,
+              platform: process.platform,
+              calendars: [],
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })();
+      }
+      case "apple_calendar_events": {
+        return listAppleCalendarEvents({
+          daysAhead: typeof args.daysAhead === "number" ? args.daysAhead : 7,
+          calendarName: typeof args.calendarName === "string" ? args.calendarName : undefined,
+          limit: typeof args.limit === "number" ? args.limit : 30,
+        });
+      }
+      case "apple_calendar_create": {
+        return createAppleCalendarEvent({
+          calendarName: typeof args.calendarName === "string" ? args.calendarName : undefined,
+          summary: validation(args.summary, "日程标题", 200),
+          startIso: validation(args.startIso, "开始时间", 64),
+          endIso: validation(args.endIso, "结束时间", 64),
+          location: typeof args.location === "string" ? args.location : undefined,
+          notes: typeof args.notes === "string" ? args.notes : undefined,
+        });
+      }
+      case "apple_reminders_list": {
+        return listAppleReminders({
+          listName: typeof args.listName === "string" ? args.listName : undefined,
+          includeCompleted: args.includeCompleted === true,
+          limit: typeof args.limit === "number" ? args.limit : 30,
+        });
+      }
+      case "apple_reminders_create": {
+        return createAppleReminder({
+          listName: typeof args.listName === "string" ? args.listName : undefined,
+          name: validation(args.name, "提醒标题", 200),
+          body: typeof args.body === "string" ? args.body : undefined,
+          dueIso: typeof args.dueIso === "string" ? args.dueIso : undefined,
+        });
+      }
+      case "apple_mail_search": {
+        return searchAppleMail({
+          query: typeof args.query === "string" ? args.query : undefined,
+          unreadOnly: args.unreadOnly === true,
+          limit: typeof args.limit === "number" ? args.limit : 20,
+        });
       }
       case "browser_tab_activate": {
         const tabId = validation(args.tabId, "页签标识", 120);
@@ -8545,6 +8712,7 @@ export class AgentEngine {
     this.quickRunControllers.clear();
     this.folderWatchers.close();
     this.githubWatchers.close();
+    this.webWatchers.stop();
     this.a2uiSessions.closeAll();
     void this.browser.closeAll();
     this.runtimeLifecycle.shutdown();

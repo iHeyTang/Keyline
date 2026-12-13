@@ -123,9 +123,11 @@ export async function handleBrowserMcpTool(
         const url = String(args.url ?? "").trim();
         if (!url) throw new Error("请提供要打开的网页地址（url）。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+        const profileId = typeof args.profileId === "string" && args.profileId.trim() ? args.profileId.trim() : undefined;
         return ctx.callbacks.browser.open({
           url,
           ...(tabId ? { tabId } : {}),
+          ...(profileId ? { profileId } : {}),
           ...(args.newTab === true ? { newTab: true } : {}),
           context: {
             runId: grant.runId,

@@ -124,7 +124,7 @@ export interface BrowserPageContextResult {
 }
 
 export interface EmbeddedBrowserDriver {
-  createTab(tabId: string, url: string, opts?: { waitForSettle?: boolean }): Promise<BrowserPageLocation>;
+  createTab(tabId: string, url: string, opts?: { waitForSettle?: boolean; profileId?: string }): Promise<BrowserPageLocation>;
   navigate(
     tabId: string,
     action: BrowserNavigateAction,

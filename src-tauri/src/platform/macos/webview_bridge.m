@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <WebKit/WebKit.h>
 #import <stddef.h>
@@ -120,7 +121,7 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 + (instancetype)shared;
 - (void)attachHostWebView:(NSView *)hostWv;
 - (BOOL)isTabVisibleInViewport:(NSString *)tabId;
-- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString;
+- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId;
 - (BOOL)navigateTab:(NSString *)tabId action:(NSString *)action urlString:(NSString * _Nullable)urlString;
 - (void)closeTab:(NSString *)tabId;
 - (void)closeAllTabs;
@@ -580,7 +581,30 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
     return _viewportDomRect.size.width >= 4.0 && _viewportDomRect.size.height >= 4.0;
 }
 
-- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString {
+static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable profileId) {
+    NSString *trimmed = [profileId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0 || [trimmed isEqualToString:@"default"]) {
+        return [WKWebsiteDataStore defaultDataStore];
+    }
+    if ([trimmed isEqualToString:@"ephemeral"] || [trimmed isEqualToString:@"incognito"]) {
+        return [WKWebsiteDataStore nonPersistentDataStore];
+    }
+    if (@available(macOS 14.0, *)) {
+        NSString *seeded = [@"keyline.browser.profile:" stringByAppendingString:trimmed];
+        NSData *utf8 = [seeded dataUsingEncoding:NSUTF8StringEncoding];
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(utf8.bytes, (CC_LONG)utf8.length, digest);
+        uuid_t bytes;
+        memcpy(bytes, digest, 16);
+        bytes[6] = (bytes[6] & 0x0F) | 0x50;
+        bytes[8] = (bytes[8] & 0x3F) | 0x80;
+        NSUUID *identifier = [[NSUUID alloc] initWithUUIDBytes:bytes];
+        return [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+    }
+    return [WKWebsiteDataStore nonPersistentDataStore];
+}
+
+- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId {
     if (tabId.length == 0) {
         return nil;
     }
@@ -596,7 +620,7 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
     }
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
-    config.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    config.websiteDataStore = keyline_data_store_for_profile(profileId);
     config.defaultWebpagePreferences.allowsContentJavaScript = YES;
     config.preferences.javaScriptCanOpenWindowsAutomatically = YES;
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
@@ -852,12 +876,18 @@ void keyline_browser_attach_host(void *host_wkwebview) {
     }
 }
 
-void keyline_browser_create_tab(void *host_wkwebview, const char *tab_id_utf8, const char *url_utf8) {
+void keyline_browser_create_tab(
+    void *host_wkwebview,
+    const char *tab_id_utf8,
+    const char *url_utf8,
+    const char *profile_id_utf8
+) {
     if (tab_id_utf8 == NULL) {
         return;
     }
     NSString *tabId = [NSString stringWithUTF8String:tab_id_utf8];
     NSString *urlStr = url_utf8 != NULL ? [NSString stringWithUTF8String:url_utf8] : @"";
+    NSString *profileId = profile_id_utf8 != NULL ? [NSString stringWithUTF8String:profile_id_utf8] : nil;
     NSView *hostView = host_wkwebview != NULL ? (__bridge NSView *)host_wkwebview : nil;
     if (tabId == nil) {
         return;
@@ -867,7 +897,7 @@ void keyline_browser_create_tab(void *host_wkwebview, const char *tab_id_utf8, c
         if (hostView != nil) {
             [host attachHostWebView:hostView];
         }
-        [host createTab:tabId urlString:urlStr ?: @""];
+        [host createTab:tabId urlString:urlStr ?: @"" profileId:profileId];
     };
     if ([NSThread isMainThread]) {
         work();

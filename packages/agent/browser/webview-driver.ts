@@ -70,13 +70,14 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
   async createTab(
     tabId: string,
     url: string,
-    opts?: { waitForSettle?: boolean },
+    opts?: { waitForSettle?: boolean; profileId?: string },
   ): Promise<BrowserPageLocation> {
     const safeUrl = assertSafeHttpUrl(url, true);
     const res = await this.hostCall("browser_tab_create", {
       tabId,
       url: safeUrl,
       waitForSettle: opts?.waitForSettle ?? true,
+      ...(opts?.profileId ? { profileId: opts.profileId } : {}),
     }) as { url?: string; title?: string } | null;
     return {
       url: typeof res?.url === "string" && res.url ? res.url : safeUrl,
