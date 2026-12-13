@@ -18,6 +18,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { normalizeA2UIResponse, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 import {
   buildChecksumsDocument,
   createZipArchive,
@@ -1515,8 +1516,20 @@ async function executeWhitelistedToolCommand(params: {
   );
 
   const startedAt = Date.now();
+  const sandbox = wrapCommandWithOsSandbox(spawnCommand, spawnArgs, {
+    enabled: process.env.KEYLINE_DISABLE_OS_SANDBOX !== "1",
+    safetyMode: declaredPermissions.has("fs:write") ? "workspace_write" : "readonly",
+    protectSensitivePaths: true,
+    allowedWriteDirs: [
+      ...(toolDataDir ? [toolDataDir] : []),
+      ...(declaredPermissions.has("fs:write") ? [execCwd] : []),
+    ],
+    networkPolicy: declaredPermissions.has("net:read") || declaredPermissions.has("net:write")
+      ? "allow"
+      : "localhost_only",
+  });
   return new Promise<MicroToolExecResult>((resolveExec, rejectExec) => {
-    const child = spawn(spawnCommand, spawnArgs, {
+    const child = spawn(sandbox.command, sandbox.args, {
       cwd: execCwd,
       env,
       shell: false,
@@ -1534,6 +1547,7 @@ async function executeWhitelistedToolCommand(params: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      sandbox.cleanup();
       if (err) rejectExec(err);
       else resolveExec(res!);
     };

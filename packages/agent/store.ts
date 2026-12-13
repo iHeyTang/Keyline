@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, openSync, closeSync, readSync, readdirSync, rmSy
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
+import { SecurityAuditStore } from "./audit-store.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 import { ConnectorStore } from "./connectors/connector-store.ts";
 import { WorkspaceFtsIndex } from "./fts-search.ts";
@@ -278,6 +279,7 @@ export class AgentStore {
   readonly skillSync: SkillSyncService;
   readonly workspace: WorkspaceStore;
   readonly fts: WorkspaceFtsIndex;
+  readonly audit: SecurityAuditStore;
 
   constructor(directory: string) {
     this.dataDir = directory;
@@ -293,6 +295,7 @@ export class AgentStore {
     this.workspace = new WorkspaceStore(this.db, directory);
     this.connectors = new ConnectorStore(this.db);
     this.fts = new WorkspaceFtsIndex(this.db);
+    this.audit = new SecurityAuditStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -383,6 +386,7 @@ export class AgentStore {
       this.workspace.initialize();
       this.connectors.initialize();
       this.fts.initialize();
+      this.audit.initialize();
       const runsV2Columns: [string, string][] = [
         ["channel_id", "TEXT REFERENCES channels(id)"],
         ["agent_id", "TEXT REFERENCES agents(id)"],
