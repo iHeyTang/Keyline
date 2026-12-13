@@ -10,10 +10,15 @@ import {
   artifactStreamUrl,
   readAgentArtifactBlob,
   readAgentArtifactBytes,
+  readToolImageBlob,
+  readToolImageBytes,
+  readToolImageSliceRpc,
   readWorkspaceFileBlob,
   readWorkspaceFileBytes,
   readWorkspaceFileSliceRpc,
+  toolImageStreamUrl,
   workspaceFileStreamUrl,
+  type ToolImageTarget,
   type WorkspaceFileTarget,
 } from "./agent-image";
 import {
@@ -391,7 +396,7 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
   </>;
 }
 
-function useMediaStreamSource(options: {
+export function useMediaStreamSource(options: {
   sourceKey: string;
   streamUrl: string;
   loadBlob: (signal: AbortSignal) => Promise<Blob>;
@@ -442,7 +447,7 @@ function useMediaStreamSource(options: {
   return { url, stage, error, handleMediaError };
 }
 
-function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
+export function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boolean) {
   const { id, name, mimeType, size } = artifact;
   const streamUrl = useMemo(() => artifactStreamUrl({ id, name }), [id, name]);
   return useMediaStreamSource({
@@ -1572,6 +1577,80 @@ export function WorkspaceFilePreview({
       loadBytes={(signal) => readWorkspaceFileBytes(target, signal)}
       readTextSlice={(length) => readWorkspaceFileSliceRpc(target, 0, length)}
       headerActions={<WorkspaceFileActions target={target} compact={compact} />}
+      onOpenLink={onOpenLink}
+    />
+  );
+}
+
+export function ToolImagePreview({
+  target,
+  onClose,
+  onOpenLink,
+}: {
+  target: ToolImageTarget;
+  onClose?: () => void;
+  onOpenLink(href: string): void;
+}) {
+  const [resolved, setResolved] = useState<
+    | { kind: "file"; name: string; mimeType: string; size: number }
+    | { kind: "artifact"; artifact: AgentArtifactFile }
+    | null
+  >(null);
+
+  useEffect(() => {
+    let active = true;
+    setResolved(null);
+    void invoke<
+      | { kind: "file"; name: string; mimeType: string; size: number }
+      | { kind: "artifact"; artifact: AgentArtifactFile }
+    >("agent_workspace_rpc", {
+      method: "run_tool_image_resolve",
+      args: {
+        runId: target.runId,
+        ...(target.toolCallId ? { toolCallId: target.toolCallId } : {}),
+        path: target.path,
+      },
+    })
+      .then((info) => {
+        if (active && info) setResolved(info);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [target.runId, target.toolCallId, target.path]);
+
+  const key = `tool-img:${target.runId}:${target.toolCallId ?? ""}:${target.path}`;
+  const inferredMime = inferPreviewMimeType({ name: target.name, mimeType: target.mimeType || "" });
+  const fallbackMime = inferredMime.startsWith("image/") ? inferredMime : "image/png";
+  const file = useMemo<AgentArtifactFile>(() => ({
+    id: key,
+    name: resolved?.kind === "file" ? resolved.name : target.name,
+    mimeType: resolved?.kind === "file" ? resolved.mimeType : fallbackMime,
+    size: resolved?.kind === "file" ? resolved.size : 0,
+  }), [fallbackMime, key, resolved, target.name]);
+  const streamUrl = useMemo(() => toolImageStreamUrl(target), [target]);
+
+  if (resolved?.kind === "artifact") {
+    return (
+      <AgentArtifactPreview
+        artifact={resolved.artifact}
+        onClose={onClose}
+        onOpenLink={onOpenLink}
+      />
+    );
+  }
+
+  return (
+    <FilePreviewCore
+      key={key}
+      cacheKey={key}
+      file={file}
+      onClose={onClose}
+      subtitlePrefix={target.path !== file.name ? target.path : undefined}
+      streamUrl={streamUrl}
+      loadBlob={(signal) => readToolImageBlob(target, signal)}
+      loadBytes={async (signal) => (await readToolImageBytes(target, signal)).bytes}
+      readTextSlice={(length) => readToolImageSliceRpc(target, 0, length)}
+      headerActions={null}
       onOpenLink={onOpenLink}
     />
   );

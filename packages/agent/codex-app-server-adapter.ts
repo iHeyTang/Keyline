@@ -10,7 +10,7 @@ import {
   type RuntimeQuotaWindow,
   type RunUsage,
 } from "./protocol.ts";
-import { normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { formatToolImageTitlePath, normalizeQuotaTimestampMs } from "./execution-trace.ts";
 import {
   buildRuntimePermissionOptions,
   isSessionApprovalChoice,
@@ -273,10 +273,11 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
   }
   if (type === "imageView") {
     const path = typeof item.path === "string" ? item.path : "";
+    const shortName = path ? formatToolImageTitlePath(path) : "";
     return {
       id,
       name: "image_view",
-      label: path ? `查看图片 ${boundText(path, 80)}` : "查看图片",
+      label: shortName ? `查看图片 ${boundText(shortName, 72)}` : "查看图片",
       ...(path ? { input: path } : {}),
       status: "completed",
     };

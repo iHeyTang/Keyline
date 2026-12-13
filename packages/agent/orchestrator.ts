@@ -374,9 +374,12 @@ export class TeamOrchestrator {
       priority: (matter.priority ?? 0) + 4 + (options?.priorityBoost ?? 0),
     });
 
-    const mailBody = attachmentNames.length > 0 && cleanText
-      ? `${cleanText}\n\n[附件：${attachmentNames.join("、")}]`
-      : displayBody;
+    const followupArtifactIds = followup.attachmentIds ?? [];
+    const mailBody = followupArtifactIds.length > 0
+      ? (cleanText || displayBody)
+      : (attachmentNames.length > 0 && cleanText
+        ? `${cleanText}\n\n[附件：${attachmentNames.join("、")}]`
+        : displayBody);
 
     this.store.workspace.sendMail({
       channelId,
@@ -386,10 +389,12 @@ export class TeamOrchestrator {
       kind: "boss_instruction",
       subject: `补充指示：${matter.title}`,
       body: mailBody,
+      ...(followupArtifactIds.length > 0 ? { artifactIds: followupArtifactIds } : {}),
       metadata: {
         followupTaskId: followup.id,
         ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
         ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+        ...(followupArtifactIds.length > 0 && !cleanText ? { emptyText: true } : {}),
       },
     }, followup.createdAt);
 

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildRunExecutionTrace,
+  classifyToolExecution,
+  extractToolImages,
   formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
   parseCliLogsToTrace,
@@ -496,4 +498,95 @@ test("DeepSeek Harness (dsh --profile headless --json) NDJSON frames parse sessi
     text: "",
   }));
   assert.ok(errorActions?.some((a) => a.type === "error" && a.message.includes("MISSING_CREDENTIAL")));
+});
+
+test("classifies image_view, image Read, browser_screenshot, and reference_read tools with extracted images", () => {
+  const inputPath = "/Users/demo/Library/Application Support/dev.keyline.launcher.dev/agent/runtime-state/orgs/personal/runs/b706a4de-b2b8-4875-90f0-82afad264d6a/inputs/722616d4-image.png";
+  const imageViewStep = classifyToolExecution({
+    id: "img-1",
+    name: "image_view",
+    label: `查看图片 ${inputPath}`,
+    status: "completed",
+    input: inputPath,
+  }, 1);
+  assert.equal(imageViewStep.kind, "image_view");
+  assert.equal(imageViewStep.title, "查看图片 image.png");
+  assert.deepEqual(imageViewStep.images, [
+    { kind: "path", path: inputPath, name: "image.png" },
+  ]);
+
+  const readImageStep = classifyToolExecution({
+    id: "img-2",
+    name: "Read",
+    status: "completed",
+    input: JSON.stringify({ file_path: "/repo/assets/hero.webp" }),
+  }, 2);
+  assert.equal(readImageStep.kind, "image_view");
+  assert.equal(readImageStep.title, "查看图片 assets/hero.webp");
+  assert.deepEqual(readImageStep.images, [
+    { kind: "path", path: "/repo/assets/hero.webp", name: "hero.webp" },
+  ]);
+
+  const readCodeStep = classifyToolExecution({
+    id: "code-1",
+    name: "Read",
+    status: "completed",
+    input: JSON.stringify({ file_path: "/repo/src/index.ts" }),
+  }, 3);
+  assert.equal(readCodeStep.kind, "file_read");
+  assert.equal(readCodeStep.images, undefined);
+
+  const shotStep = classifyToolExecution({
+    id: "shot-1",
+    name: "mcp__keyline__browser_screenshot",
+    label: "keyline.browser_screenshot",
+    status: "completed",
+    output: JSON.stringify({
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          tabId: "tab-1",
+          mimeType: "image/png",
+          artifact: { id: "art-shot-1", name: "page.png", mimeType: "image/png", size: 1234 },
+          previewLink: "keyline://artifact/art-shot-1",
+        }),
+      }],
+    }),
+  }, 4);
+  assert.equal(shotStep.kind, "image_view");
+  assert.equal(shotStep.title, "页面截图 page.png");
+  assert.deepEqual(shotStep.images, [
+    { kind: "artifact", artifactId: "art-shot-1", name: "page.png", mimeType: "image/png" },
+  ]);
+
+  const refImgs = extractToolImages({
+    name: "reference_read",
+    input: JSON.stringify({ id: "art-ref-9" }),
+    output: "已读取图片附件。",
+  });
+  assert.deepEqual(refImgs, [
+    { kind: "artifact", artifactId: "art-ref-9", name: "图片附件" },
+  ]);
+
+  const summary = summarizeExecutionTrace(
+    { status: "completed", createdAt: 1000, updatedAt: 4000 },
+    { steps: [imageViewStep, shotStep], hasRawLogs: false, rawLogCount: 0, structuredFromLogs: false },
+  );
+  assert.match(summary, /查看 2 张图片/);
+
+  const logTrace = parseCliLogsToTrace([
+    {
+      seq: 1,
+      stream: "stdout",
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "iv-1", type: "image_view", path: inputPath, status: "completed" },
+      }),
+      createdAt: 1000,
+    },
+  ]);
+  assert.equal(logTrace.steps.length, 1);
+  assert.equal(logTrace.steps[0].kind, "image_view");
+  assert.equal(logTrace.steps[0].title, "查看图片 image.png");
+  assert.deepEqual(logTrace.steps[0].images, [{ kind: "path", path: inputPath, name: "image.png" }]);
 });

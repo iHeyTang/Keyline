@@ -34,7 +34,9 @@ import {
 } from "../shared/matter-thread-order";
 import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
-import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import type { ToolImageTarget } from "./agent-image";
+import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
 import { AgentComposer } from "./AgentComposer";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -507,7 +509,8 @@ export function MatterXrayView({
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
+  const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [matterDocOpenSeq, setMatterDocOpenSeq] = useState(0);
@@ -634,7 +637,7 @@ export function MatterXrayView({
   useEffect(() => {
     if (embedded || !onBack) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || previewArtifact || taskSidebar.fullscreen) return;
+      if (e.key !== "Escape" || previewArtifact || previewToolImage || taskSidebar.fullscreen) return;
       if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -643,7 +646,7 @@ export function MatterXrayView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [embedded, onBack, previewArtifact, taskSidebar.fullscreen]);
+  }, [embedded, onBack, previewArtifact, previewToolImage, taskSidebar.fullscreen]);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
@@ -652,10 +655,24 @@ export function MatterXrayView({
     () => xray?.artifacts ?? matter?.task.result?.artifacts ?? [],
     [xray?.artifacts, matter?.task.result?.artifacts],
   );
+  const inputArtifacts = useMemo(
+    () => xray?.inputArtifacts ?? [],
+    [xray?.inputArtifacts],
+  );
   const artifactsById = useMemo(() => new Map(artifacts.map((a) => [a.id, a])), [artifacts]);
+  const inputArtifactsById = useMemo(() => new Map(inputArtifacts.map((a) => [a.id, a])), [inputArtifacts]);
   const matterSharedArtifacts = useMemo<SharedArtifactItem[]>(() => {
     const ownerAgent = matter?.ownerAgentId ? agentsById.get(matter.ownerAgentId) : undefined;
     const metaById = new Map<string, { origin: "user" | "agent"; senderName?: string; timestamp?: number }>();
+    for (const artId of matter?.task.attachmentIds ?? []) {
+      if (!metaById.has(artId)) {
+        metaById.set(artId, {
+          origin: "user",
+          senderName: "我",
+          timestamp: matter?.task.createdAt,
+        });
+      }
+    }
     for (const ev of timeline) {
       if (!ev.artifactIds?.length) continue;
       const isBoss = isBossInstructionItem(ev);
@@ -682,7 +699,15 @@ export function MatterXrayView({
         }
       }
     }
-    return artifacts
+    const mergedById = new Map<string, Artifact>();
+    for (const art of artifacts) mergedById.set(art.id, art);
+    for (const art of inputArtifacts) {
+      if (!mergedById.has(art.id)) mergedById.set(art.id, art);
+      if (!metaById.has(art.id)) {
+        metaById.set(art.id, { origin: "user", senderName: "我", timestamp: art.createdAt });
+      }
+    }
+    return [...mergedById.values()]
       .map((art): SharedArtifactItem => {
         const meta = metaById.get(art.id);
         return {
@@ -693,7 +718,7 @@ export function MatterXrayView({
         };
       })
       .sort((a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt));
-  }, [artifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.updatedAt]);
+  }, [artifacts, inputArtifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.attachmentIds, matter?.task.createdAt, matter?.task.updatedAt]);
   const runsByTask = xray?.runsByTask ?? {};
 
   const pendingDecisions = useMemo(() => {
@@ -822,7 +847,7 @@ export function MatterXrayView({
     snapshot: browserSnapshot,
     onSnapshotChange: onBrowserSnapshotChange,
     preferredTabId: preferredBrowserTabId,
-    occluded: browserOccluded || Boolean(previewArtifact),
+    occluded: browserOccluded || Boolean(previewArtifact) || Boolean(previewToolImage),
     onOpenSettings: onOpenBrowserSettings,
   });
 
@@ -1421,6 +1446,8 @@ export function MatterXrayView({
                     showDiagnostics
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
+                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewToolImage={setPreviewToolImage}
                   />
                 )}
                 {sub.status !== "completed" && (
@@ -1557,38 +1584,54 @@ export function MatterXrayView({
           )}
 
           {/* Initial User Prompt */}
-          <article className="pp-user-msg-wrap" aria-label="任务要求">
-            <div className="pp-chat-user-bubble">
-              <UserMessageText
-                text={matter.task.text}
-                agents={agents}
-                commands={matterSlashCommands}
-                playbooks={playbooks}
-                skills={availableSkills}
-                onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
-                onOpenLink={onOpenLink}
-              />
-            </div>
-            <div className="pp-user-foot">
-              {matter.task.text.trim() && (
-                <div className="pp-user-actions">
-                  <Tooltip content={copiedId === "task-brief" ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-msg-action-btn pp-msg-icon-btn"
-                      data-copied={copiedId === "task-brief" || undefined}
-                      aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
-                      onClick={() => { void handleCopyText("task-brief", matter.task.text); }}
-                    >
-                      <CopyActionIcon copied={copiedId === "task-brief"} />
-                    </button>
-                  )} />
+          {(() => {
+            const initialAttachments = (matter.task.attachmentIds ?? [])
+              .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
+              .filter((a): a is Artifact => Boolean(a));
+            const initialText = stripLegacyAttachmentDisplayText(matter.task.text, initialAttachments.length > 0);
+            return (
+              <article className="pp-user-msg-wrap" aria-label="任务要求">
+                {initialAttachments.length > 0 && (
+                  <UserMessageAttachments
+                    attachments={initialAttachments}
+                    onOpenPreview={setPreviewArtifact}
+                  />
+                )}
+                {(initialText.trim() || initialAttachments.length === 0) && (
+                  <div className="pp-chat-user-bubble">
+                    <UserMessageText
+                      text={initialText || matter.task.text}
+                      agents={agents}
+                      commands={matterSlashCommands}
+                      playbooks={playbooks}
+                      skills={availableSkills}
+                      onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                      onOpenLink={onOpenLink}
+                    />
+                  </div>
+                )}
+                <div className="pp-user-foot">
+                  {initialText.trim() && (
+                    <div className="pp-user-actions">
+                      <Tooltip content={copiedId === "task-brief" ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          data-copied={copiedId === "task-brief" || undefined}
+                          aria-label={copiedId === "task-brief" ? "已复制" : "复制"}
+                          onClick={() => { void handleCopyText("task-brief", initialText); }}
+                        >
+                          <CopyActionIcon copied={copiedId === "task-brief"} />
+                        </button>
+                      )} />
+                    </div>
+                  )}
+                  <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
                 </div>
-              )}
-              <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
-            </div>
-          </article>
+              </article>
+            );
+          })()}
 
           {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies) */}
           {threadModel.entries.map((entry) => {
@@ -1608,6 +1651,8 @@ export function MatterXrayView({
                     hasVisibleReply
                     disableLogStepFallback
                     onOpenLink={onOpenLink}
+                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewToolImage={setPreviewToolImage}
                     headerLeading={segHeader}
                   />
                 </article>
@@ -1628,6 +1673,8 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
+                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewToolImage={setPreviewToolImage}
                       headerLeading={interimOwnerHeaderLeading}
                     />
                   ) : (
@@ -1675,6 +1722,8 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
+                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewToolImage={setPreviewToolImage}
                       headerLeading={rootReportHeaderLeading}
                     />
                   ) : (
@@ -1720,6 +1769,8 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
+                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewToolImage={setPreviewToolImage}
                       headerLeading={(
                         <>
                           {rootReportHeaderLeading}
@@ -1788,22 +1839,38 @@ export function MatterXrayView({
             const ev = entry.item;
 
             if (isBossInstructionItem(ev)) {
-              const bossText = ev.body || ev.title;
+              const rawBossText = ev.body || ev.title;
+              const bossAttachments = (ev.artifactIds ?? [])
+                .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
+                .filter((a): a is Artifact => Boolean(a));
+              const bossText = stripLegacyAttachmentDisplayText(
+                rawBossText,
+                bossAttachments.length > 0,
+                ev.metadata?.emptyText === true,
+              );
               const deliveryMode = typeof ev.metadata?.deliveryMode === "string" ? ev.metadata.deliveryMode : undefined;
               const bossDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
               return (
                 <article key={ev.id} className="pp-user-msg-wrap" aria-label="补充说明">
-                  <div className="pp-chat-user-bubble">
-                    <UserMessageText
-                      text={bossText}
-                      agents={agents}
-                      commands={matterSlashCommands}
-                      playbooks={playbooks}
-                      skills={availableSkills}
-                      onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
-                      onOpenLink={onOpenLink}
+                  {bossAttachments.length > 0 && (
+                    <UserMessageAttachments
+                      attachments={bossAttachments}
+                      onOpenPreview={setPreviewArtifact}
                     />
-                  </div>
+                  )}
+                  {(bossText.trim() || bossAttachments.length === 0) && (
+                    <div className="pp-chat-user-bubble">
+                      <UserMessageText
+                        text={bossText || rawBossText}
+                        agents={agents}
+                        commands={matterSlashCommands}
+                        playbooks={playbooks}
+                        skills={availableSkills}
+                        onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                        onOpenLink={onOpenLink}
+                      />
+                    </div>
+                  )}
                   <div className="pp-user-foot">
                     {bossText.trim() && (
                       <div className="pp-user-actions">
@@ -1916,6 +1983,8 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
+                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewToolImage={setPreviewToolImage}
                       headerLeading={followupHeader}
                     />
                   ) : (
@@ -2062,6 +2131,8 @@ export function MatterXrayView({
                     hasVisibleReply={Boolean(bodyText.trim())}
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
+                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewToolImage={setPreviewToolImage}
                     headerLeading={actorHeader}
                   />
                 ) : (
@@ -2553,20 +2624,38 @@ export function MatterXrayView({
     </div>
   );
 
-  const previewModalNode = previewArtifact ? (
-    <Modal
-      open
-      className="agent-artifact-modal agent-preview-modal"
-      title={previewArtifact.name}
-      onCancel={() => setPreviewArtifact(null)}
-    >
-      <AgentArtifactPreview
-        artifact={previewArtifact}
-        onClose={() => setPreviewArtifact(null)}
-        onOpenLink={onOpenLink}
-      />
-    </Modal>
-  ) : null;
+  const previewModalNode = (
+    <>
+      {previewArtifact && (
+        <Modal
+          open
+          className="agent-artifact-modal agent-preview-modal"
+          title={previewArtifact.name}
+          onCancel={() => setPreviewArtifact(null)}
+        >
+          <AgentArtifactPreview
+            artifact={previewArtifact}
+            onClose={() => setPreviewArtifact(null)}
+            onOpenLink={onOpenLink}
+          />
+        </Modal>
+      )}
+      {previewToolImage && (
+        <Modal
+          open
+          className="agent-artifact-modal agent-preview-modal"
+          title={previewToolImage.name}
+          onCancel={() => setPreviewToolImage(null)}
+        >
+          <ToolImagePreview
+            target={previewToolImage}
+            onClose={() => setPreviewToolImage(null)}
+            onOpenLink={onOpenLink}
+          />
+        </Modal>
+      )}
+    </>
+  );
 
   if (embedded) {
     const hasTaskSwitcher = Boolean(onSelectSwitcherTask);

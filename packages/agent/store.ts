@@ -820,6 +820,21 @@ export class AgentStore {
     });
   }
 
+  saveInputAttachments(
+    inputs: Send["attachments"],
+    orgId?: string | null,
+    runId: string | null = null,
+  ): Artifact[] {
+    if (!inputs?.length) return [];
+    const written: string[] = [];
+    try {
+      return this.transaction(() => this.saveAttachments(runId, inputs, written, orgId));
+    } catch (error) {
+      for (const filename of written) rmSync(filename, { force: true });
+      throw error;
+    }
+  }
+
   findBackgroundRequest(requestId: string) {
     const task = this.background.findRequest(requestId);
     return task ? this.withTaskResults(task) : undefined;
@@ -1562,6 +1577,14 @@ export class AgentStore {
     }
 
     const artifactMap = new Map<string, Artifact>();
+    const inputArtifactMap = new Map<string, Artifact>();
+    const rememberInputArtifact = (artId: string) => {
+      if (inputArtifactMap.has(artId)) return;
+      try {
+        inputArtifactMap.set(artId, this.artifact(artId));
+      } catch { /* ignore dangling artifact reference */ }
+    };
+    for (const artId of matter.task.attachmentIds ?? []) rememberInputArtifact(artId);
     for (const art of matter.task.result?.artifacts ?? []) artifactMap.set(art.id, art);
     for (const sub of subtasks) {
       for (const art of sub.result?.artifacts ?? []) artifactMap.set(art.id, art);
@@ -1638,6 +1661,15 @@ export class AgentStore {
       const fArts = (liveResult?.artifacts ?? []).map((a) => a.id);
 
       const linkedMail = instructionMailByFollowup.get(f.id);
+      if (f.attachmentIds?.length) {
+        for (const artId of f.attachmentIds) rememberInputArtifact(artId);
+        if (linkedMail) {
+          const linkedMailItem = mailTimelineItemById.get(linkedMail.id);
+          if (linkedMailItem && !(linkedMailItem.artifactIds?.length)) {
+            linkedMailItem.artifactIds = [...f.attachmentIds];
+          }
+        }
+      }
       const minFollowupStartAt = prevLeadNeedsStrictAfter ? prevLeadEndAt + 1 : prevLeadEndAt;
       let linkedMailSortAt = linkedMail?.createdAt;
       if (linkedMail && linkedMailSortAt !== undefined && linkedMailSortAt < minFollowupStartAt) {
@@ -1716,7 +1748,12 @@ export class AgentStore {
     matterTimeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
 
     for (const m of mails) {
+      const isBossInput = m.kind === "boss_instruction";
       for (const artId of m.artifactIds) {
+        if (isBossInput) {
+          rememberInputArtifact(artId);
+          continue;
+        }
         if (artifactMap.has(artId)) continue;
         try {
           artifactMap.set(artId, this.artifact(artId));
@@ -1731,6 +1768,7 @@ export class AgentStore {
       timeline: matterTimeline,
       decisions,
       artifacts: [...artifactMap.values()],
+      inputArtifacts: [...inputArtifactMap.values()],
       documents: this.workspace.listDocuments({ rootTaskId: matter.task.id }),
       runsByTask,
       reviewsByTask,
@@ -2372,6 +2410,55 @@ export class AgentStore {
   runArtifacts(runId: string): Artifact[] {
     return this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
       .all(runId) as unknown as ArtifactRecord[];
+  }
+
+  getRunToolImageContext(runId: string): {
+    runId: string;
+    workspacePath?: string;
+    backgroundTaskId?: string;
+    tools: ToolExecution[];
+  } | undefined {
+    const runRow = this.db.prepare(
+      "SELECT id, workspace_path AS workspacePath, background_task_id AS backgroundTaskId FROM runs WHERE id = ?",
+    ).get(runId) as { id: string; workspacePath: string | null; backgroundTaskId: string | null } | undefined;
+    if (!runRow) return undefined;
+    const toolRows = this.db.prepare(
+      "SELECT id, name, label, status, error, input, output FROM tool_executions WHERE run_id = ? ORDER BY rowid ASC",
+    ).all(runId) as unknown as {
+      id: string;
+      name: string;
+      label: string | null;
+      status: ToolExecution["status"];
+      error: string | null;
+      input: string | null;
+      output: string | null;
+    }[];
+    const tools: ToolExecution[] = toolRows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      ...(row.label ? { label: row.label } : {}),
+      status: row.status,
+      ...(row.error ? { error: row.error } : {}),
+      ...(row.input ? { input: row.input } : {}),
+      ...(row.output ? { output: row.output } : {}),
+    }));
+    return {
+      runId: runRow.id,
+      ...(runRow.workspacePath ? { workspacePath: runRow.workspacePath } : {}),
+      ...(runRow.backgroundTaskId ? { backgroundTaskId: runRow.backgroundTaskId } : {}),
+      tools,
+    };
+  }
+
+  findImageArtifactByPrefix(prefix8: string, origName: string): Artifact | undefined {
+    if (!/^[0-9a-f]{8}$/i.test(prefix8)) return undefined;
+    const rows = this.db.prepare(
+      "SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE lower(substr(id, 1, 8)) = lower(?) ORDER BY created_at DESC LIMIT 12",
+    ).all(prefix8) as unknown as Artifact[];
+    const imageRows = rows.filter((row) => /^image\//i.test(row.mimeType) || /\.(?:png|jpe?g|webp|gif|avif|bmp|ico|svg)$/i.test(row.name));
+    if (!imageRows.length) return undefined;
+    const targetLower = origName.trim().toLowerCase();
+    return imageRows.find((row) => row.name.toLowerCase() === targetLower) ?? imageRows[0];
   }
 
   readArtifact(id: string, offset: number, length: number, maximum = MAX_ARTIFACT_READ_BYTES) {

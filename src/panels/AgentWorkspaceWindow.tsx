@@ -59,7 +59,9 @@ import {
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
-import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import type { ToolImageTarget } from "./agent-image";
+import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -528,7 +530,8 @@ export function AgentWorkspaceWindow({
   const lastOnboardingDiscoverKeyRef = useRef("");
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
-  const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
+  const [chatPreviewArtifact, setChatPreviewArtifact] = useState<AgentArtifactFile | null>(null);
+  const [chatPreviewToolImage, setChatPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "github_watcher" | "create-partner" | null>(null);
   // GitHub Repository Watcher modal state
   const [editingGhWatcherId, setEditingGhWatcherId] = useState<string | null>(null);
@@ -4005,6 +4008,7 @@ export function AgentWorkspaceWindow({
     || Boolean(playbookEditorDraft)
     || Boolean(activeMicroToolId)
     || Boolean(chatPreviewArtifact)
+    || Boolean(chatPreviewToolImage)
     || Boolean(editingOrg)
     || Boolean(projectModal)
     || Boolean(waitModalMatter);
@@ -5976,27 +5980,37 @@ export function AgentWorkspaceWindow({
                                       交接摘要：{originBadge.handoffSummary}
                                     </div>
                                   )}
-                                  <div className="pp-chat-user-bubble">
-                                    {cleanBody && (
-                                      <UserMessageText
-                                        text={cleanBody}
-                                        agents={bundle?.agents}
-                                        commands={BUILTIN_SLASH_COMMANDS}
-                                        playbooks={agentPlaybooks}
-                                        skills={availableComposerSkills}
-                                        onOpenAgent={(agentId) => {
-                                          const target = agentsById.get(agentId);
-                                          if (target) void ensureDirectChannel(target);
-                                        }}
-                                        onOpenLink={openExternalLink}
-                                      />
-                                    )}
-                                    {Boolean(msg.attachments?.length) && (
-                                      <div className="pp-user-bubble-atts">
-                                        {msg.attachments.map((att) => <span key={att.id}>{att.name}</span>)}
+                                  {Boolean(msg.attachments?.length) && (
+                                    <UserMessageAttachments
+                                      attachments={msg.attachments}
+                                      onOpenPreview={setChatPreviewArtifact}
+                                    />
+                                  )}
+                                  {(() => {
+                                    const displayBody = stripLegacyAttachmentDisplayText(
+                                      cleanBody,
+                                      Boolean(msg.attachments?.length),
+                                    );
+                                    if (!displayBody.trim() && msg.attachments?.length) return null;
+                                    return (
+                                      <div className="pp-chat-user-bubble">
+                                        {displayBody && (
+                                          <UserMessageText
+                                            text={displayBody}
+                                            agents={bundle?.agents}
+                                            commands={BUILTIN_SLASH_COMMANDS}
+                                            playbooks={agentPlaybooks}
+                                            skills={availableComposerSkills}
+                                            onOpenAgent={(agentId) => {
+                                              const target = agentsById.get(agentId);
+                                              if (target) void ensureDirectChannel(target);
+                                            }}
+                                            onOpenLink={openExternalLink}
+                                          />
+                                        )}
                                       </div>
-                                    )}
-                                  </div>
+                                    );
+                                  })()}
                                   <div className="pp-user-foot">
                                     {cleanBody.trim() && (
                                       <div className="pp-user-actions">
@@ -6034,6 +6048,8 @@ export function AgentWorkspaceWindow({
                                   hasVisibleReply={visibleReplies.length > 0}
                                   onLoadLogs={loadRunLogs}
                                   onOpenLink={openExternalLink}
+                                  onPreviewArtifact={setChatPreviewArtifact}
+                                  onPreviewToolImage={setChatPreviewToolImage}
                                   headerLeading={(
                                     <strong className="pp-assistant-name">{runAgent?.name ?? "伙伴"}</strong>
                                   )}
@@ -6450,7 +6466,7 @@ export function AgentWorkspaceWindow({
       </main>
       </div>
 
-      {/* Artifact Preview Modal from Chat */}
+      {/* Artifact & Tool Image Preview Modals from Chat */}
       {chatPreviewArtifact && (
         <Modal
           open
@@ -6461,6 +6477,20 @@ export function AgentWorkspaceWindow({
           <AgentArtifactPreview
             artifact={chatPreviewArtifact}
             onClose={() => setChatPreviewArtifact(null)}
+            onOpenLink={openExternalLink}
+          />
+        </Modal>
+      )}
+      {chatPreviewToolImage && (
+        <Modal
+          open
+          className="agent-form-modal agent-preview-modal"
+          title={chatPreviewToolImage.name}
+          onCancel={() => setChatPreviewToolImage(null)}
+        >
+          <ToolImagePreview
+            target={chatPreviewToolImage}
+            onClose={() => setChatPreviewToolImage(null)}
             onOpenLink={openExternalLink}
           />
         </Modal>

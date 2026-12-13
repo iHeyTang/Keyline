@@ -37,7 +37,7 @@ type TaskRow = Omit<BackgroundTask,
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "handoffBrief" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
-  "scheduleId" | "scheduledAt" | "finishedAt" | "error"
+  "scheduleId" | "scheduledAt" | "finishedAt" | "error" | "attachmentIds"
 > & {
   orgId: string | null;
   projectId: string | null;
@@ -79,6 +79,7 @@ type TaskRow = Omit<BackgroundTask,
   scheduledAt: number | null;
   finishedAt: number | null;
   error: string | null;
+  attachmentsJson: string | null;
 };
 
 type ScheduleRow = Omit<TaskSchedule,
@@ -149,6 +150,7 @@ const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, text, 
   ${DISCUSSION_ONLY} AS discussionOnly,
   (SELECT topic_id FROM runs WHERE id = background_tasks.source_run_id) AS topicId,
   schedule_id AS scheduleId, scheduled_at AS scheduledAt, error, finished_at AS finishedAt,
+  attachments AS attachmentsJson,
   created_at AS createdAt, updated_at AS updatedAt`;
 const HAS_VISIBLE_WORK = `NOT (
   ${DISCUSSION_ONLY} AND NOT EXISTS (
@@ -200,9 +202,10 @@ function taskFromRow({
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, handoffBriefJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, executionSafetyMode, runtimeProviderId, reviewRound, maxReviewRounds, priority,
-  scheduleId, scheduledAt, finishedAt, error, ...task
+  scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
 }: TaskRow): BackgroundTask {
   const collaboratorIds = parseStringList(collaboratorIdsJson);
+  const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const handoffBrief = parseJsonObject<MatterHandoffBrief>(handoffBriefJson);
   return {
@@ -247,6 +250,7 @@ function taskFromRow({
     ...(scheduledAt !== null ? { scheduledAt } : {}),
     ...(finishedAt !== null ? { finishedAt } : {}),
     ...(error ? { error } : {}),
+    ...(attachmentIds.length ? { attachmentIds } : {}),
   };
 }
 

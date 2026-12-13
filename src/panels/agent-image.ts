@@ -15,6 +15,26 @@ export interface WorkspaceFileTarget {
   updatedAt?: number;
 }
 
+export interface ToolImageTarget {
+  runId: string;
+  toolCallId?: string;
+  path: string;
+  name: string;
+  mimeType?: string;
+}
+
+export function toolImageStreamUrl(target: ToolImageTarget): string {
+  const isWin = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
+  const origin = isWin ? "http://keyline-artifact.localhost" : "keyline-artifact://localhost";
+  const ext = fileExtension(target.name) || fileExtension(target.path);
+  const tail = ext ? `file.${ext}` : "file.png";
+  const params = new URLSearchParams();
+  params.set("runId", target.runId);
+  if (target.toolCallId) params.set("toolCallId", target.toolCallId);
+  params.set("path", target.path);
+  return `${origin}/_tool_img/${tail}?${params.toString()}`;
+}
+
 export function artifactStreamUrl(artifact: { id: string; name: string }): string {
   const isWin = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
   const origin = isWin ? "http://keyline-artifact.localhost" : "keyline-artifact://localhost";
@@ -189,4 +209,90 @@ export async function readWorkspaceFileBlob(
   const bytes = await readWorkspaceFileBytes(target, signal);
   const type = inferPreviewMimeType(target);
   return new Blob([bytes.slice().buffer], { type });
+}
+
+interface ToolImageSliceResponse {
+  name: string;
+  mimeType: string;
+  size: number;
+  offset: number;
+  nextOffset: number | null;
+  base64: string;
+}
+
+export async function readToolImageSliceRpc(
+  target: Pick<ToolImageTarget, "runId" | "toolCallId" | "path">,
+  offset = 0,
+  length = CHUNK_BYTES,
+): Promise<ToolImageSliceResponse> {
+  return invoke<ToolImageSliceResponse>("agent_workspace_rpc", {
+    method: "run_tool_image_read",
+    args: {
+      runId: target.runId,
+      ...(target.toolCallId ? { toolCallId: target.toolCallId } : {}),
+      path: target.path,
+      offset,
+      length,
+    },
+  });
+}
+
+export async function readToolImageBytes(
+  target: ToolImageTarget,
+  signal?: AbortSignal,
+): Promise<{ bytes: Uint8Array; name: string; mimeType: string }> {
+  const cacheKey = `tool-img:${target.runId}:${target.toolCallId ?? ""}:${target.path}`;
+  const hit = artifactBytesCache.get(cacheKey);
+  if (hit) {
+    artifactBytesCache.delete(cacheKey);
+    artifactBytesCache.set(cacheKey, hit);
+    return {
+      bytes: hit.bytes,
+      name: target.name,
+      mimeType: inferPreviewMimeType({ name: target.name, mimeType: target.mimeType || "" }),
+    };
+  }
+
+  let offset = 0;
+  let totalSize = 0;
+  let resolvedName = target.name;
+  let resolvedMime = target.mimeType || "";
+  const chunks: Uint8Array[] = [];
+
+  for (;;) {
+    signal?.throwIfAborted();
+    const res = await readToolImageSliceRpc(target, offset, CHUNK_BYTES);
+    totalSize = res.size;
+    if (res.name) resolvedName = res.name;
+    if (res.mimeType) resolvedMime = res.mimeType;
+    if (!totalSize || totalSize > MAX_ARTIFACT_BYTES) {
+      throw new Error("图片超出 16 MiB 在线预览限制。");
+    }
+    const binary = atob(res.base64);
+    const chunk = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      chunk[i] = binary.charCodeAt(i);
+    }
+    chunks.push(chunk);
+    if (res.nextOffset == null || res.nextOffset <= offset) break;
+    offset = res.nextOffset;
+  }
+
+  const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+  rememberArtifactBytes(cacheKey, out);
+  const mimeType = inferPreviewMimeType({ name: resolvedName, mimeType: resolvedMime });
+  return { bytes: out, name: resolvedName, mimeType };
+}
+
+export async function readToolImageBlob(
+  target: ToolImageTarget,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const { bytes, mimeType } = await readToolImageBytes(target, signal);
+  return new Blob([bytes.slice().buffer], { type: mimeType });
 }
