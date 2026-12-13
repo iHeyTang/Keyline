@@ -32,14 +32,6 @@ import {
 import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
-function SparkToolGlyph() {
-  return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
-    </svg>
-  );
-}
-
 export interface ProjectToolsLaunchRequest {
   toolId?: string;
   tab?: "shortcuts";
@@ -565,11 +557,19 @@ export function ProjectToolsView({
 
       <DeskHeader
         leading={sidebarToggle}
-        title={`${project.name} · 工具箱`}
+        title={isEmpty
+          ? "工具箱"
+          : activeTab === "shortcuts"
+            ? "快捷指令"
+            : (selectedTool?.title ?? "工具箱")}
         badge={(
           <span className="pp-phase-pill">
             <span className="pp-project-dot-xs" style={{ background: project.color }} aria-hidden="true" />
-            <span>项目工具箱</span>
+            <span>
+              {selectedTool && effectiveToolScopeMode(selectedTool) === "project_bound"
+                ? `${project.name} · 多项目复用`
+                : project.name}
+            </span>
           </span>
         )}
         actions={(
@@ -783,6 +783,44 @@ export function ProjectToolsView({
                       <div className="tools-ws-menu-sep" role="separator" />
                     </>
                   )}
+                  {activeTab !== "shortcuts" && projectPlaybooks.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="tools-ws-menu-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setActiveTab("shortcuts");
+                        setError("");
+                      }}
+                    >
+                      <span>查看项目快捷指令（{projectPlaybooks.length}）</span>
+                    </button>
+                  )}
+                  {disabledTools.length > 0 && (
+                    <>
+                      <div className="tools-ws-menu-sep" role="separator" />
+                      <div className="tools-ws-menu-meta">
+                        <span>已停用工具（{disabledTools.length}）</span>
+                      </div>
+                      {disabledTools.map((disabledTool) => (
+                        <button
+                          key={disabledTool.id}
+                          type="button"
+                          role="menuitem"
+                          className="tools-ws-menu-item"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            setActiveTab(disabledTool.id);
+                            setError("");
+                          }}
+                        >
+                          <span>{disabledTool.title}</span>
+                          <span className="tools-ws-menu-check">{activeTab === disabledTool.id ? "✓" : "已停用"}</span>
+                        </button>
+                      ))}
+                    </>
+                  )}
                   {onCreatePlaybook && activeTab !== "shortcuts" && (
                     <button
                       type="button"
@@ -905,55 +943,8 @@ export function ProjectToolsView({
           </div>
         </div>
       ) : (
-        <>
-          <div className="proj-tools-tabbar" role="tablist" aria-label={`${project.name} 工具与指令`}>
-            {orderedTools.map((tool) => {
-              const active = activeTab === tool.id;
-              const isShared = effectiveToolScopeMode(tool) === "project_bound";
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  title={isShared ? "所有项目复用：当前自动绑定本项目目录与独立数据" : undefined}
-                  className="proj-tools-tab"
-                  data-active={active || undefined}
-                  data-disabled={!tool.enabled || undefined}
-                  onClick={() => {
-                    setActiveTab(tool.id);
-                    setError("");
-                  }}
-                >
-                  <SparkToolGlyph />
-                  <span className="proj-tools-tab-label">{tool.title}</span>
-                  {isShared && tool.enabled && <span className="proj-tools-tab-tag">多项目</span>}
-                  {!tool.enabled && <span className="proj-tools-tab-tag">停用</span>}
-                </button>
-              );
-            })}
-            {orderedTools.length > 0 && <span className="proj-tools-tab-sep" aria-hidden="true" />}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "shortcuts"}
-              className="proj-tools-tab"
-              data-active={activeTab === "shortcuts" || undefined}
-              onClick={() => {
-                setActiveTab("shortcuts");
-                setError("");
-              }}
-            >
-              <span className="proj-tools-tab-slash" aria-hidden="true">/</span>
-              <span className="proj-tools-tab-label">快捷指令</span>
-              {projectPlaybooks.length > 0 && (
-                <span className="proj-tools-tab-count">{projectPlaybooks.length}</span>
-              )}
-            </button>
-          </div>
-
-          <div className="proj-tools-stage-body">
-            {activeTab === "shortcuts" ? (
+        <div className="proj-tools-stage-body">
+          {activeTab === "shortcuts" ? (
               <ShortcutsPanelView
                 playbooks={projectPlaybooks}
                 projects={projects}
@@ -1010,8 +1001,7 @@ export function ProjectToolsView({
                 </div>
               )
             ) : null}
-          </div>
-        </>
+        </div>
       )}
 
       <Modal

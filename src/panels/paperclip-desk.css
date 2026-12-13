@@ -18469,26 +18469,26 @@ button.pp-list-row[aria-selected="true"],
 .pp-task-rail-project-head {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 0 2px 10px;
-  padding-bottom: 10px;
+  gap: 4px;
+  margin: 0 2px 6px;
+  padding-bottom: 7px;
   border-bottom: 1px solid var(--pp-hairline);
 }
 
 .pp-task-rail-project-nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .pp-task-rail-proj-entry {
   appearance: none;
   width: 100%;
-  min-height: 31px;
+  min-height: 27px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 9px;
+  gap: 7px;
+  padding: 3px 8px;
   border: 0;
   border-radius: var(--pp-radius-row);
   background: transparent;
@@ -18552,14 +18552,12 @@ button.pp-list-row[aria-selected="true"],
   white-space: nowrap;
 }
 
-/* Project Rail: flat grouped Toolbox section (small muted group header + zero-indent full-width items) */
+/* Project Rail: compact grouped Toolbox section inside project head (single bottom hairline, zero indent) */
 .pp-task-rail-tools-section {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  margin: 0 2px 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--pp-hairline);
+  gap: 1px;
+  margin-top: 2px;
 }
 
 .pp-task-rail-tools-head {
@@ -18576,7 +18574,7 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -18584,6 +18582,7 @@ button.pp-list-row[aria-selected="true"],
   font-family: var(--keyline-font-sans);
   font-size: 11px;
   font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.3;
   text-align: left;
   cursor: pointer;
   transition: color 100ms ease;
@@ -18601,8 +18600,8 @@ button.pp-list-row[aria-selected="true"],
 .pp-task-rail-tools-manage-btn {
   appearance: none;
   flex: none;
-  height: 22px;
-  padding: 0 7px;
+  height: 19px;
+  padding: 0 6px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -18628,7 +18627,7 @@ button.pp-list-row[aria-selected="true"],
 .pp-task-rail-tools-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .pp-task-rail-tool-row {
@@ -18652,11 +18651,11 @@ button.pp-list-row[aria-selected="true"],
   appearance: none;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 31px;
+  min-height: 27px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 9px;
+  gap: 7px;
+  padding: 3px 8px;
   border: 0;
   border-radius: var(--pp-radius-row);
   background: transparent;

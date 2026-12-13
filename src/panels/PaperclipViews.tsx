@@ -1377,9 +1377,8 @@ export function TasksView({
           ) : undefined}
         >
           {selectedProject && (
-            <>
-              <div className="pp-task-rail-project-head">
-                <div className="pp-task-rail-project-nav" role="navigation" aria-label={`${selectedProject.name} 项目能力`}>
+            <div className="pp-task-rail-project-head">
+              <div className="pp-task-rail-project-nav" role="navigation" aria-label={`${selectedProject.name} 项目能力`}>
                   <button
                     type="button"
                     className="pp-task-rail-proj-entry"
@@ -1432,21 +1431,7 @@ export function TasksView({
                     {automationCount > 0 && (
                       <span className="pp-project-rail-count" data-muted="true">{automationCount}</span>
                     )}
-                  </button>
-                </div>
-                {selectedProject.archived && onToggleProjectArchived && (
-                  <div className="pp-task-rail-proj-note">
-                    <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
-                    <span className="pp-task-rail-proj-note-text">已归档项目</span>
-                    <button
-                      type="button"
-                      className="pp-text-link"
-                      onClick={() => { void onToggleProjectArchived(selectedProject); }}
-                    >
-                      恢复
-                    </button>
-                  </div>
-                )}
+                </button>
               </div>
 
               {(() => {
@@ -1635,7 +1620,21 @@ export function TasksView({
                   </div>
                 );
               })()}
-            </>
+
+              {selectedProject.archived && onToggleProjectArchived && (
+                <div className="pp-task-rail-proj-note">
+                  <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
+                  <span className="pp-task-rail-proj-note-text">已归档项目</span>
+                  <button
+                    type="button"
+                    className="pp-text-link"
+                    onClick={() => { void onToggleProjectArchived(selectedProject); }}
+                  >
+                    恢复
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {totalVisibleTasks === 0 ? (
