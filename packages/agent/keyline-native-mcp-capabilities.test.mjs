@@ -749,17 +749,28 @@ process.stdout.write(JSON.stringify({
 }));
 `, "utf8");
     writeFileSync(join(pkgDir, "command.mjs"), `
-export async function init(input, ctx) {
-  const res = await ctx.exec("worker.mjs", [String(input?.q || "boot")]);
-  const parsed = JSON.parse(res.stdout);
+export function init(input, ctx) {
+  const q = String(input?.q || "boot");
+  void ctx.exec("worker.mjs", [q]).then((res) => {
+    const parsed = JSON.parse(res.stdout);
+    ctx.update({
+      rootId: "root",
+      components: [
+        { id: "root", type: "Column", children: ["txt", "btn"] },
+        { id: "txt", type: "Text", text: parsed.arg + ":" + String(parsed.hasDataDir) },
+        { id: "btn", type: "Button", label: "刷新", action: { name: "refresh" } },
+      ],
+      dataModel: { last: parsed.arg },
+    });
+  });
   return {
     rootId: "root",
     components: [
       { id: "root", type: "Column", children: ["txt", "btn"] },
-      { id: "txt", type: "Text", text: parsed.arg + ":" + String(parsed.hasDataDir) },
+      { id: "txt", type: "Text", text: "loading:" + q },
       { id: "btn", type: "Button", label: "刷新", action: { name: "refresh" } },
     ],
-    dataModel: { last: parsed.arg },
+    dataModel: { last: q },
   };
 }
 export async function onAction(action, _state, ctx) {
@@ -780,17 +791,19 @@ export default async function run(input, ctx) {
 }
 `, "utf8");
 
-    // 3. Sandbox-test the multi-file package in BOTH a2ui (with testAction) and schema modes
+    // 3. Sandbox-test the multi-file package in BOTH a2ui (with testAction + waitForUpdateMs) and schema modes
     const testedA2ui = await callMcpTool(issued.url, issued.token, "keyline_test_micro_tool", {
       sourceDir: pkgDir,
       mode: "a2ui",
       input: { q: "demo" },
       testAction: { actionName: "refresh" },
+      waitForUpdateMs: 300,
     });
     assert.equal(testedA2ui.testedMode, "a2ui");
     assert.equal(testedA2ui.output.ok, true);
     assert.ok(testedA2ui.a2ui.messages.length >= 2);
     assert.ok(testedA2ui.actionResult.messages.length >= 2);
+    assert.ok(Array.isArray(testedA2ui.pushedUpdates) && testedA2ui.pushedUpdates.length >= 1);
 
     const testedSchema = await callMcpTool(issued.url, issued.token, "keyline_test_micro_tool", {
       sourceDir: pkgDir,

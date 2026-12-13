@@ -181,7 +181,7 @@ function build(count) {
     dataModel: { count, label: "Count: " + count },
   };
 }
-export async function render(input) {
+export function render(input) {
   return build(Number(input?.start ?? 0));
 }
 export async function onAction(action, state) {
@@ -287,7 +287,7 @@ function render(val) {
     data: { out: String(val).toUpperCase() },
   };
 }
-export async function init(input) { return render(input?.text || "ok"); }
+export function init(input) { return render(input?.text || "ok"); }
 export async function onAction(action) { return render(action.actionName); }
 `;
 
@@ -319,8 +319,204 @@ export async function onAction(action) { return render(action.actionName); }
     assert.equal(classifyAcpPermissionRequest("mcp__keyline__keyline_test_micro_tool", {}, "workspace_write").decision, "allow");
     assert.equal(classifyAcpPermissionRequest("mcp__keyline__keyline_save_micro_tool", {}, "workspace_write").decision, "allow");
     assert.equal(classifyAcpPermissionRequest("mcp__keyline__keyline_save_micro_tool", {}, "readonly").decision, "reject");
+
+    // Reject async init on inline single-file draft test & save
+    const badCode = `
+export async function init() { return { rootId: "root", components: [{ id: "root", type: "Text", text: "bad" }] }; }
+export async function onAction() { return { rootId: "root", components: [{ id: "root", type: "Text", text: "bad" }] }; }
+`;
+    const badTestRes = await fetch(issued.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${issued.token}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "keyline_test_micro_tool", arguments: { slug: "bad-async-draft", title: "坏草稿", ui: "a2ui", code: badCode } },
+      }),
+    });
+    const badTestJson = await badTestRes.json();
+    const badTestErr = badTestJson.error?.message ?? (badTestJson.result?.isError ? badTestJson.result?.content?.[0]?.text : "");
+    assert.match(badTestErr ?? "", /必须是同步函数/);
+
+    const badSaveRes = await fetch(issued.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${issued.token}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "keyline_save_micro_tool", arguments: { slug: "bad-async-draft", title: "坏草稿", ui: "a2ui", code: badCode } },
+      }),
+    });
+    const badSaveJson = await badSaveRes.json();
+    const badSaveErr = badSaveJson.error?.message ?? (badSaveJson.result?.isError ? badSaveJson.result?.content?.[0]?.text : "");
+    assert.match(badSaveErr ?? "", /必须是同步函数/);
   } finally {
     await bridge.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("A2UI init strictly enforces synchronous execution, supports sync ctx.storage, and streams async ctx.update pushes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-a2ui-sync-init-"));
+  const store = new AgentStore(join(dir, "agent-data"));
+  const emittedEvents = [];
+  const engine = new AgentEngine(
+    store,
+    async () => ({}),
+    () => {},
+    (event, payload) => { emittedEvents.push({ event, payload }); },
+  );
+  try {
+    // 1. Async init function is rejected at inspect & import time
+    const badAsyncDir = join(dir, "bad-async-pkg");
+    mkdirSync(badAsyncDir, { recursive: true });
+    writeFileSync(join(badAsyncDir, "manifest.json"), JSON.stringify({
+      schemaVersion: 2,
+      slug: "bad-async-init",
+      title: "异步 Init 违规测试",
+      description: "should fail",
+      version: "1.0.0",
+      entry: "command.mjs",
+      ui: "a2ui",
+      permissions: [],
+      inputSchema: { type: "object", properties: {} },
+    }), "utf8");
+    writeFileSync(join(badAsyncDir, "command.mjs"), `
+export async function init() {
+  return { rootId: "root", components: [{ id: "root", type: "Text", text: "nope" }] };
+}
+export async function onAction() {
+  return { rootId: "root", components: [{ id: "root", type: "Text", text: "nope" }] };
+}
+`, "utf8");
+
+    assert.throws(
+      () => engine.handle("tool_inspect_import", { sourceDir: badAsyncDir }),
+      /必须是同步函数/,
+    );
+    assert.throws(
+      () => engine.handle("tool_import_package", { sourceDir: badAsyncDir }),
+      /必须是同步函数/,
+    );
+
+    // 2. Non-async init returning a Promise / thenable is rejected at runtime
+    const badPromiseDir = join(dir, "bad-promise-pkg");
+    mkdirSync(badPromiseDir, { recursive: true });
+    writeFileSync(join(badPromiseDir, "manifest.json"), JSON.stringify({
+      schemaVersion: 2,
+      slug: "bad-promise-init",
+      title: "返回 Promise 违规测试",
+      description: "should fail at runtime",
+      version: "1.0.0",
+      entry: "command.mjs",
+      ui: "a2ui",
+      permissions: [],
+      inputSchema: { type: "object", properties: {} },
+    }), "utf8");
+    writeFileSync(join(badPromiseDir, "command.mjs"), `
+export function init() {
+  return Promise.resolve({ rootId: "root", components: [{ id: "root", type: "Text", text: "nope" }] });
+}
+`, "utf8");
+    const badPromiseTool = await engine.handle("tool_import_package", { sourceDir: badPromiseDir });
+    await assert.rejects(
+      () => engine.handle("tool_a2ui_init", { toolId: badPromiseTool.id, input: {} }),
+      /禁止返回 Promise/,
+    );
+
+    // 3. Valid sync init with synchronous ctx.storage + progressive async ctx.update pushes
+    const goodDir = join(dir, "swr-dashboard");
+    mkdirSync(goodDir, { recursive: true });
+    writeFileSync(join(goodDir, "manifest.json"), JSON.stringify({
+      schemaVersion: 2,
+      slug: "swr-dashboard",
+      title: "秒开异步看板",
+      description: "sync init + cache + ctx.update",
+      version: "1.0.0",
+      entry: "command.mjs",
+      ui: "a2ui",
+      permissions: ["storage"],
+      inputSchema: { type: "object", properties: {} },
+    }), "utf8");
+    writeFileSync(join(goodDir, "command.mjs"), `
+function build(phase, value, cached) {
+  return {
+    rootId: "root",
+    components: [
+      { id: "root", type: "Column", children: ["txt"] },
+      { id: "txt", type: "Text", text: { path: "/summary" } },
+    ],
+    dataModel: { phase, value, cached, summary: phase + ":" + value + ":cached=" + cached },
+  };
+}
+export function init(_input, ctx) {
+  const cached = String(ctx.storage.get("lastValue", "none"));
+  // Immediate push tests pre-flush ordering; delayed timer tests live push
+  ctx.update({ dataModel: { phase: "microtask", value: "early", cached, summary: "microtask:early:cached=" + cached } });
+  setTimeout(() => {
+    ctx.storage.set("lastValue", "fresh-42");
+    ctx.update(build("loaded", "fresh-42", cached));
+  }, 40);
+  return build("init", "loading", cached);
+}
+export async function onAction(action, state, ctx) {
+  if (action.actionName === "check_storage_await") {
+    const val = await ctx.storage.get("lastValue", "none");
+    return { dataModel: { ...state, summary: "awaited:" + val } };
+  }
+  return build("action", String(state?.value ?? ""), String(state?.cached ?? ""));
+}
+`, "utf8");
+
+    const installed = await engine.handle("tool_import_package", { sourceDir: goodDir });
+    const initRes = await engine.handle("tool_a2ui_init", { toolId: installed.id, input: {} });
+    let surface = applyA2UIMessages(null, initRes.messages);
+    assert.equal(getDataAtPath(surface.dataModel, "/summary"), "init:loading:cached=none");
+
+    // Wait for both early queued push and async timer push
+    const deadline = Date.now() + 2_000;
+    while (
+      emittedEvents.filter((e) => e.event === "a2ui-session-update" && e.payload?.sessionId === initRes.sessionId).length < 2
+      && Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const sessionUpdates = emittedEvents.filter(
+      (e) => e.event === "a2ui-session-update" && e.payload?.sessionId === initRes.sessionId,
+    );
+    assert.equal(sessionUpdates.length, 2, "expected early queued push and delayed async push");
+    surface = applyA2UIMessages(surface, sessionUpdates[0].payload.update.messages);
+    assert.equal(getDataAtPath(surface.dataModel, "/summary"), "microtask:early:cached=none");
+    surface = applyA2UIMessages(surface, sessionUpdates[1].payload.update.messages);
+    assert.equal(getDataAtPath(surface.dataModel, "/summary"), "loaded:fresh-42:cached=none");
+
+    // Verify await ctx.storage.get(...) compatibility inside async onAction + patch-only response
+    const actRes = await engine.handle("tool_a2ui_action", {
+      sessionId: initRes.sessionId,
+      action: {
+        surfaceId: surface.surfaceId,
+        actionName: "check_storage_await",
+        sourceComponentId: "root",
+        context: {},
+        dataModel: surface.dataModel,
+      },
+    });
+    surface = applyA2UIMessages(surface, actRes.messages);
+    assert.equal(getDataAtPath(surface.dataModel, "/summary"), "awaited:fresh-42");
+
+    await engine.handle("tool_a2ui_close", { sessionId: initRes.sessionId });
+
+    // Re-opening synchronously reads the persisted cache on the very first frame
+    const initRes2 = await engine.handle("tool_a2ui_init", { toolId: installed.id, input: {} });
+    const surface2 = applyA2UIMessages(null, initRes2.messages);
+    assert.equal(getDataAtPath(surface2.dataModel, "/summary"), "init:loading:cached=fresh-42");
+    await engine.handle("tool_a2ui_close", { sessionId: initRes2.sessionId });
+  } finally {
+    engine.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

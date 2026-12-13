@@ -750,6 +750,18 @@ export function removeToolPackageDir(rootToolsDir: string, slug: string): boolea
  * Package Import / Export / Pre-install Inspection (.kltool ZIP v2 + JSON v1)
  * ============================================================================ */
 
+const ASYNC_A2UI_INIT_RE = /^\s*export\s+async\s+function\s+(?:init|onInit|render)\b|^\s*export\s+const\s+(?:init|onInit|render)\s*=\s*async\b/m;
+
+function assertSyncA2UIEntrySource(packageDir: string, manifest: MicroToolManifest): void {
+  if (manifest.ui !== "a2ui") return;
+  const entryPath = join(packageDir, manifest.entry);
+  if (!existsSync(entryPath)) return;
+  const code = readFileSync(entryPath, "utf8");
+  if (ASYNC_A2UI_INIT_RE.test(code)) {
+    throw new Error("A2UI 微工具的 init / render 必须是同步函数（禁止使用 async）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
+  }
+}
+
 export function importMicroToolPackage(
   sourceDir: string,
   rootToolsDir: string,
@@ -768,6 +780,7 @@ export function importMicroToolPackage(
   const resolvedSource = realpathSync(trimmed);
   inspectPackageDirectory(resolvedSource);
   const manifest = readMicroToolManifest(resolvedSource);
+  assertSyncA2UIEntrySource(resolvedSource, manifest);
 
   if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
     throw new Error(`该插件仅支持 ${manifest.os.join(" / ")}，与当前系统不兼容。`);
@@ -1079,6 +1092,7 @@ function buildImportPreview(params: {
   existingTools?: ToolRegistryRecord[];
 }): KltoolImportPreview {
   const { manifest, existingTools = [] } = params;
+  assertSyncA2UIEntrySource(params.packageDir, manifest);
   if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
     throw new Error(`该插件仅支持 ${manifest.os.join(" / ")}，与当前系统不兼容。`);
   }
@@ -1633,20 +1647,20 @@ function __createManagedStorage(dataDir) {
     renameSync(tmpFile, file);
   };
   return Object.freeze({
-    async get(key, fallback) {
+    get(key, fallback) {
       const k = String(key ?? "");
       if (!k || k.length > 256) throw new Error("storage key 不能为空且不超过 256 字符。");
       const map = readMap();
       return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : fallback;
     },
-    async set(key, value) {
+    set(key, value) {
       const k = String(key ?? "");
       if (!k || k.length > 256) throw new Error("storage key 不能为空且不超过 256 字符。");
       const map = readMap();
       map[k] = value;
       writeMap(map);
     },
-    async delete(key) {
+    delete(key) {
       const k = String(key ?? "");
       const map = readMap();
       const existed = Object.prototype.hasOwnProperty.call(map, k);
@@ -1656,13 +1670,13 @@ function __createManagedStorage(dataDir) {
       }
       return existed;
     },
-    async keys() {
+    keys() {
       return Object.keys(readMap());
     },
-    async getAll() {
+    getAll() {
       return readMap();
     },
-    async clear() {
+    clear() {
       writeMap({});
     },
   });
@@ -2083,8 +2097,9 @@ export async function testMicroToolDraft(options: {
     dataModel?: Record<string, unknown>;
   };
   timeoutMs?: number;
+  waitForUpdateMs?: number;
   projectContext?: MicroToolProjectContext;
-}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse }> {
+}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse; pushedUpdates?: A2UIResponse[] }> {
   const isA2UI = options.ui === "a2ui" || (
     options.ui !== "schema"
     && /\bexport\s+(?:async\s+)?function\s+init\b|\bexport\s+const\s+init\b/.test(options.code)
@@ -2132,7 +2147,13 @@ export async function testMicroToolDraft(options: {
     const mockSecrets = createInMemoryToolSecretStore();
     if (isA2UI) {
       const started = Date.now();
-      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot, mockSecrets);
+      const pushedUpdates: A2UIResponse[] = [];
+      const sessions = new MicroToolA2UISessionManager(
+        process.execPath,
+        stagingDataRoot,
+        mockSecrets,
+        ({ update }) => { pushedUpdates.push(update); },
+      );
       try {
         const initRes = await sessions.initSession(mockTool, options.input, {
           ...(options.projectContext ? { projectContext: options.projectContext } : {}),
@@ -2147,16 +2168,24 @@ export async function testMicroToolDraft(options: {
             dataModel: options.testAction.dataModel ?? {},
           });
         }
+        const waitMs = typeof options.waitForUpdateMs === "number" && Number.isFinite(options.waitForUpdateMs)
+          ? Math.max(0, Math.min(Math.round(options.waitForUpdateMs), 10_000))
+          : 0;
+        if (waitMs > 0) {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
         return {
           output: {
             ok: true,
             ui: "a2ui",
             initMessages: initRes.messages.length,
             ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
+            ...(pushedUpdates.length > 0 ? { pushedUpdateCount: pushedUpdates.length } : {}),
           },
           artifacts: [],
           a2ui: initRes,
           ...(actionResult ? { actionResult } : {}),
+          ...(pushedUpdates.length > 0 ? { pushedUpdates } : {}),
           durationMs: Date.now() - started,
         };
       } finally {
@@ -2186,12 +2215,14 @@ export async function testMicroToolPackageDir(options: {
     dataModel?: Record<string, unknown>;
   };
   timeoutMs?: number;
+  waitForUpdateMs?: number;
   projectContext?: MicroToolProjectContext;
 }): Promise<MicroToolExecutionOutput & {
   manifest: MicroToolManifest;
   testedMode: "schema" | "a2ui";
   a2ui?: A2UIResponse;
   actionResult?: A2UIResponse;
+  pushedUpdates?: A2UIResponse[];
 }> {
   const trimmed = options.sourceDir.trim();
   if (!trimmed || !existsSync(trimmed)) {
@@ -2204,6 +2235,7 @@ export async function testMicroToolPackageDir(options: {
   const resolvedSource = realpathSync(trimmed);
   inspectPackageDirectory(resolvedSource);
   const manifest = readMicroToolManifest(resolvedSource);
+  assertSyncA2UIEntrySource(resolvedSource, manifest);
   if (manifest.os && manifest.os.length > 0 && !manifest.os.includes(currentPlatformTag())) {
     throw new Error(`该插件仅支持 ${manifest.os.join(" / ")}，与当前系统不兼容。`);
   }
@@ -2248,7 +2280,13 @@ export async function testMicroToolPackageDir(options: {
     const mockSecrets = createInMemoryToolSecretStore();
     if (testedMode === "a2ui") {
       const started = Date.now();
-      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot, mockSecrets);
+      const pushedUpdates: A2UIResponse[] = [];
+      const sessions = new MicroToolA2UISessionManager(
+        process.execPath,
+        stagingDataRoot,
+        mockSecrets,
+        ({ update }) => { pushedUpdates.push(update); },
+      );
       try {
         const initRes = await sessions.initSession(mockTool, sampleInput, {
           ...(options.projectContext ? { projectContext: options.projectContext } : {}),
@@ -2263,18 +2301,26 @@ export async function testMicroToolPackageDir(options: {
             dataModel: options.testAction.dataModel ?? {},
           });
         }
+        const waitMs = typeof options.waitForUpdateMs === "number" && Number.isFinite(options.waitForUpdateMs)
+          ? Math.max(0, Math.min(Math.round(options.waitForUpdateMs), 10_000))
+          : 0;
+        if (waitMs > 0) {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
         return {
           output: {
             ok: true,
             ui: "a2ui",
             initMessages: initRes.messages.length,
             ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
+            ...(pushedUpdates.length > 0 ? { pushedUpdateCount: pushedUpdates.length } : {}),
           },
           artifacts: [],
           manifest,
           testedMode,
           a2ui: initRes,
           ...(actionResult ? { actionResult } : {}),
+          ...(pushedUpdates.length > 0 ? { pushedUpdates } : {}),
           durationMs: Date.now() - started,
         };
       } finally {
@@ -2328,12 +2374,66 @@ import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 ${SHARED_HARNESS_PREAMBLE}
 
+process.on("unhandledRejection", (reason) => {
+  __stderrLog("[a2ui-unhandled-rejection]", reason && reason.stack ? reason.stack : String(reason));
+});
+
 const rl = createInterface({ input: process.stdin });
 let booted = false;
+let initFlushed = false;
+const pendingPushes = [];
 let renderFn = null;
 let actionFn = null;
 let ctx = null;
 let sessionState = {};
+
+function __isThenable(val) {
+  return val !== null && val !== undefined && (typeof val === "object" || typeof val === "function") && typeof val.then === "function";
+}
+
+function __unwrapA2UI(raw) {
+  let response = raw;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if ("__a2ui" in raw) response = raw.__a2ui;
+    else if (raw.output && typeof raw.output === "object" && "__a2ui" in raw.output) response = raw.output.__a2ui;
+  }
+  return response;
+}
+
+function __syncSessionStateFromResponse(response) {
+  if (!response || typeof response !== "object" || Array.isArray(response)) return;
+  if (response.dataModel && typeof response.dataModel === "object" && !Array.isArray(response.dataModel)) {
+    sessionState = { ...sessionState, ...response.dataModel };
+  }
+  if (Array.isArray(response.messages)) {
+    for (const m of response.messages) {
+      if (m && typeof m === "object" && m.updateDataModel && typeof m.updateDataModel === "object") {
+        const dm = m.updateDataModel;
+        if ((!dm.path || dm.path === "/") && dm.value && typeof dm.value === "object" && !Array.isArray(dm.value)) {
+          sessionState = { ...sessionState, ...dm.value };
+        }
+      }
+    }
+  }
+}
+
+function __writePush(response) {
+  __syncSessionStateFromResponse(response);
+  process.stdout.write(JSON.stringify({ __a2uiPush: true, response }) + "\\n");
+}
+
+function __pushUpdate(raw) {
+  const response = __unwrapA2UI(raw);
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return false;
+  }
+  if (!initFlushed) {
+    pendingPushes.push(response);
+    return true;
+  }
+  __writePush(response);
+  return true;
+}
 
 rl.on("line", (line) => {
   const trimmed = line.trim();
@@ -2364,7 +2464,10 @@ rl.on("line", (line) => {
               : (typeof mod.default === "function" ? mod.default : null)));
         actionFn = typeof mod.onAction === "function" ? mod.onAction : null;
         if (!renderFn) {
-          throw new Error("A2UI 微工具必须导出 init / render / default 函数。");
+          throw new Error("A2UI 微工具必须导出同步的 init / render 函数。");
+        }
+        if (renderFn.constructor && renderFn.constructor.name === "AsyncFunction") {
+          throw new Error("A2UI 微工具的 init / render 必须是同步函数（禁止使用 async function）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
         }
         ctx = Object.freeze({
           toolId: req.toolId,
@@ -2377,6 +2480,7 @@ rl.on("line", (line) => {
           storage: __createManagedStorage(req.dataDir),
           secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
+          update: __pushUpdate,
         });
         process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
       } catch (err) {
@@ -2396,14 +2500,20 @@ rl.on("line", (line) => {
     try {
       let raw;
       if (req.type === "init") {
-        raw = await renderFn(req.input ?? {}, ctx);
+        raw = renderFn(req.input ?? {}, ctx);
+        if (__isThenable(raw)) {
+          throw new Error("A2UI 微工具的 init / render 必须同步返回界面描述（禁止返回 Promise）：请先同步返回缓存或首屏占位，再在后台异步加载数据并通过 ctx.update() 推送更新。");
+        }
       } else if (req.type === "action") {
         const action = req.action ?? {};
         sessionState = { ...sessionState, ...(action.dataModel ?? {}) };
         if (actionFn) {
           raw = await actionFn(action, sessionState, ctx);
         } else {
-          raw = await renderFn(sessionState, ctx);
+          raw = renderFn(sessionState, ctx);
+          if (__isThenable(raw)) {
+            throw new Error("A2UI 微工具的 init / render 必须同步返回界面描述（禁止返回 Promise）。");
+          }
         }
       } else if (req.type === "close") {
         process.stdout.write(JSON.stringify({ id: reqId, ok: true }) + "\\n");
@@ -2412,13 +2522,17 @@ rl.on("line", (line) => {
       } else {
         throw new Error("Unsupported A2UI session command");
       }
-      let response = raw;
-      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-        if ("__a2ui" in raw) response = raw.__a2ui;
-        else if (raw.output && typeof raw.output === "object" && "__a2ui" in raw.output) response = raw.output.__a2ui;
-      }
+      const response = __unwrapA2UI(raw);
+      __syncSessionStateFromResponse(response);
       process.stdout.write(JSON.stringify({ id: reqId, ok: true, response }) + "\\n");
+      if (req.type === "init") {
+        initFlushed = true;
+        while (pendingPushes.length > 0) {
+          __writePush(pendingPushes.shift());
+        }
+      }
     } catch (err) {
+      if (req.type === "init") pendingPushes.length = 0;
       process.stdout.write(JSON.stringify({
         id: reqId,
         ok: false,
@@ -2429,14 +2543,22 @@ rl.on("line", (line) => {
 });
 `;
 
+export interface A2UISessionUpdateEvent {
+  sessionId: string;
+  toolId: string;
+  update: A2UIResponse;
+}
+
 interface LiveA2UISession {
   id: string;
   toolId: string;
+  slug: string;
   child: ChildProcessWithoutNullStreams;
   pending: Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   loadedSecrets: Set<string>;
   lastUsedAt: number;
   closed: boolean;
+  onUpdate?: (event: A2UISessionUpdateEvent) => void;
 }
 
 const MAX_A2UI_SESSIONS = 12;
@@ -2448,12 +2570,19 @@ export class MicroToolA2UISessionManager {
   private readonly nodePath: string;
   private readonly rootDataDir?: string;
   private readonly secretStore?: MicroToolSecretStore;
+  private readonly onSessionUpdate?: (event: A2UISessionUpdateEvent) => void;
   private reqCounter = 0;
 
-  constructor(nodePath = process.execPath, rootDataDir?: string, secretStore?: MicroToolSecretStore) {
+  constructor(
+    nodePath = process.execPath,
+    rootDataDir?: string,
+    secretStore?: MicroToolSecretStore,
+    onSessionUpdate?: (event: A2UISessionUpdateEvent) => void,
+  ) {
     this.nodePath = nodePath;
     this.rootDataDir = rootDataDir;
     this.secretStore = secretStore;
+    this.onSessionUpdate = onSessionUpdate;
   }
 
   private pruneIdle() {
@@ -2500,6 +2629,7 @@ export class MicroToolA2UISessionManager {
       allowWriteDirs?: string[];
       projectContext?: MicroToolProjectContext;
       secretStore?: MicroToolSecretStore;
+      onUpdate?: (event: A2UISessionUpdateEvent) => void;
     } = {},
   ): Promise<A2UIResponse> {
     this.pruneIdle();
@@ -2576,11 +2706,13 @@ export class MicroToolA2UISessionManager {
     const session: LiveA2UISession = {
       id: sessionId,
       toolId: tool.id,
+      slug: tool.slug,
       child,
       pending: new Map(),
       loadedSecrets: new Set<string>(),
       lastUsedAt: Date.now(),
       closed: false,
+      onUpdate: options.onUpdate,
     };
 
     const failAll = (reason: string) => {
@@ -2663,6 +2795,29 @@ export class MicroToolA2UISessionManager {
         return;
       }
 
+      if (msg.__a2uiPush === true) {
+        if (session.closed) return;
+        session.lastUsedAt = Date.now();
+        const redacted = redactSecretValues(msg.response, session.loadedSecrets);
+        const normalized = normalizeA2UIResponse(redacted, session.slug, { allowPatchOnly: true });
+        if (!normalized) return;
+        const event: A2UISessionUpdateEvent = {
+          sessionId,
+          toolId: session.toolId,
+          update: {
+            ...normalized,
+            sessionId,
+          },
+        };
+        try {
+          session.onUpdate?.(event);
+          this.onSessionUpdate?.(event);
+        } catch {
+          /* ignore listener error */
+        }
+        return;
+      }
+
       if (typeof msg.id !== "string") return;
       const waiter = session.pending.get(msg.id);
       if (!waiter) return;
@@ -2707,7 +2862,7 @@ export class MicroToolA2UISessionManager {
     }
     const startedAt = Date.now();
     const raw = await this.sendRequest(session, { type: "action", action });
-    const normalized = normalizeA2UIResponse(raw, action.surfaceId || "main");
+    const normalized = normalizeA2UIResponse(raw, action.surfaceId || session.slug || "main", { allowPatchOnly: true });
     if (!normalized) {
       throw new Error("微工具未返回有效的 A2UI 更新消息。");
     }

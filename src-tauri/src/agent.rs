@@ -720,6 +720,23 @@ impl Client {
             let _ = self.app.emit_to("launcher", "browser-state", payload);
             return true;
         }
+        if frame.get("event").and_then(Value::as_str) == Some("a2ui-session-update") {
+            let payload = frame["payload"].take();
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "a2ui-session-update",
+                payload.clone(),
+            );
+            let _ = self.app.emit_to("launcher", "a2ui-session-update", payload.clone());
+            for label in self.app.webview_windows().keys() {
+                if crate::launcher::pinned::is_pinned_label(label) {
+                    let _ = self
+                        .app
+                        .emit_to(label.as_str(), "a2ui-session-update", payload.clone());
+                }
+            }
+            return true;
+        }
         let Some(host_call) = frame.get("hostCall").cloned() else {
             return false;
         };
