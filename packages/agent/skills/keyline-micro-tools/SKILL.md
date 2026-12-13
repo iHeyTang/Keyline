@@ -20,6 +20,10 @@ metadata:
   - Node 入口通过 `ctx.storage`（KV，8 MiB 上限）或 `ctx.dataDir` 读写文件 / `node:sqlite`。
   - Python / 脚本子进程通过环境变量 `KEYLINE_TOOL_DATA_DIR`（子进程默认 `cwd` 即此目录）读写 SQLite、缓存与状态文件。
   - **严禁**私自在 `~/Library/Application Support/<自造目录>` 或宿主任意路径创建数据库或配置文件，否则 Keyline 工具面板无法统一统计、打开与清理数据。
+- **机密令牌与密钥（绝不明文落盘，也绝不要求用户手配「钥匙串访问」）**：
+  - 工具需要 API Token / 密码 / 密钥时，**必须**在 `manifest.json` 声明 `"secrets"` 权限，通过 `ctx.secrets.has(key)` / `ctx.secrets.get(key)` 隔离读取本工具专属系统钥匙串项。
+  - 当检测到未配置密钥时，在 A2UI 面板放一个「配置令牌」按钮，点击后返回 `effects: [{ type: "prompt_secret", key, label, title?, description?, placeholder?, afterAction: "refresh" }]`——Keyline 宿主会原生弹出密码框并由 Rust 直写本机钥匙串，保存后自动触发 `afterAction` 刷新面板（0 Token、无 macOS 钥匙串重复弹窗、明文永不进 `dataModel` 或对话上下文）。
+  - **严禁**把密钥存入 `ctx.storage` / `_kv.json` / 普通配置文件，也**不要**再用 `security find-generic-password` 逼用户手动打开「钥匙串访问」。
 - **已安装运行槽（只读产物，禁止手改）**：`{{micro_tool_packages_dir}}/<slug>/`
   - 由 `keyline_save_micro_tool` 或 `keyline_import_tool_package` 自动原子同步；切勿直接修改此目录。
 

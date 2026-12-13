@@ -2435,6 +2435,7 @@ export function MatterXrayView({
             focusedApprovalId={focusedApprovalId}
             onConsumeFocusedApproval={onConsumeFocusedApproval}
             onResolve={onResolveApproval}
+            onSecretSubmitted={() => onRefresh(matter.task.id)}
             showAgentBadge
           />
         )}

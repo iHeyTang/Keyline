@@ -204,6 +204,11 @@ export function resolvePetBubbleWindowSize(params: {
 }
 
 export function resolveApprovalDisplayOptions(approval: ApprovalRequest): DecisionOption[] {
+  // Blind secret input requires typing into Keyline's desktop password form;
+  // never expose a 1-click approve button on the floating pet bubble.
+  if (approval.actionKind === "secret_input") {
+    return [];
+  }
   const rawOpts: DecisionOption[] = Array.isArray(approval.options) && approval.options.length > 0
     ? approval.options
     : [];

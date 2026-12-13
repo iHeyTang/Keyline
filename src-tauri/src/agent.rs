@@ -739,6 +739,11 @@ impl Client {
                 | "connector.secret_delete"
                 | "connector.ai_connection"
                 | "connector.notify"
+                | "tool.secret_get"
+                | "tool.secret_has"
+                | "tool.secret_keys"
+                | "tool.secret_delete"
+                | "tool.secret_purge"
         ) {
             let client = self.clone();
             let backup_id = id.clone();
@@ -761,6 +766,39 @@ impl Client {
                             let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
                             credentials::connector_secret_delete(&client.app, key)
                                 .map(|()| json!({ "ok": true }))
+                        }
+                        "tool.secret_get" => {
+                            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+                            let project_scope = args.get("projectScope").and_then(Value::as_str);
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            credentials::tool_secret_get(&client.app, slug, project_scope, key)
+                                .map(|value| json!({ "value": value }))
+                        }
+                        "tool.secret_has" => {
+                            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+                            let project_scope = args.get("projectScope").and_then(Value::as_str);
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            credentials::tool_secret_has(&client.app, slug, project_scope, key)
+                                .map(|exists| json!({ "exists": exists }))
+                        }
+                        "tool.secret_keys" => {
+                            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+                            let project_scope = args.get("projectScope").and_then(Value::as_str);
+                            credentials::tool_secret_keys(&client.app, slug, project_scope)
+                                .map(|keys| json!({ "keys": keys }))
+                        }
+                        "tool.secret_delete" => {
+                            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+                            let project_scope = args.get("projectScope").and_then(Value::as_str);
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            credentials::tool_secret_delete(&client.app, slug, project_scope, key)
+                                .map(|deleted| json!({ "deleted": deleted }))
+                        }
+                        "tool.secret_purge" => {
+                            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+                            let project_scope = args.get("projectScope").and_then(Value::as_str);
+                            credentials::tool_secret_purge(&client.app, slug, project_scope)
+                                .map(|removed| json!({ "removed": removed }))
                         }
                         "connector.ai_connection" => Ok(Value::Null),
                         "connector.notify" => {
@@ -2620,6 +2658,331 @@ pub(crate) async fn agent_tool_source_reveal(
         opened
             .then_some(())
             .ok_or_else(|| "无法在访达中打开该小工具源码目录。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+/// Blind-write handler for `secret_input` approval requests.
+/// Writes plaintext directly into OS Keychain inside Rust and forwards ONLY
+/// non-secret completion metadata to the Node agent engine (zero secret bytes
+/// ever enter the engine, SQLite, or LLM context).
+#[tauri::command]
+pub(crate) async fn agent_secret_approval_submit(
+    window: WebviewWindow,
+    approval_id: String,
+    values: HashMap<String, String>,
+) -> Reply {
+    let label = window.label();
+    if !matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL) {
+        return Err("机密信息仅允许在 Keyline 桌面工作台录入。".into());
+    }
+    let approval_id = approval_id.trim().to_owned();
+    if !valid_id(&approval_id) {
+        return Err("审批标识无效。".into());
+    }
+    if values.is_empty() || values.len() > 32 {
+        return Err("请填写至少一项机密内容。".into());
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let approval = app.state::<AgentState>().call(
+            &app,
+            "approval_get",
+            json!({ "approvalId": approval_id }),
+        )?;
+        let action_kind = approval
+            .get("actionKind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let status = approval
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if action_kind != "secret_input" {
+            return Err("该审批项不是机密盲填请求。".into());
+        }
+        if status != "pending" {
+            return Err("该机密录入请求已处理或已失效。".into());
+        }
+        let detail = approval
+            .get("detail")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "机密请求缺少目标定义。".to_owned())?;
+        let target = detail
+            .get("target")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "机密请求缺少写入目标。".to_owned())?;
+        let fields = detail
+            .get("fields")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "机密请求缺少字段定义。".to_owned())?;
+        if fields.is_empty() || fields.len() > 16 {
+            return Err("机密请求字段定义无效。".into());
+        }
+
+        struct SubmittedField {
+            id: String,
+            target_key: String,
+            mcp_field_kind: String,
+            value: String,
+        }
+
+        let mut submitted: Vec<SubmittedField> = Vec::new();
+        for field_val in fields {
+            let Some(field) = field_val.as_object() else {
+                continue;
+            };
+            let id = field
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let required = field
+                .get("required")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let target_key = field
+                .get("targetKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            let mcp_field_kind = field
+                .get("mcpFieldKind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("env");
+            let raw_val = values
+                .get(id)
+                .map(|s| s.trim())
+                .unwrap_or_default();
+            if raw_val.is_empty() {
+                if required {
+                    let label = field
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id);
+                    return Err(format!("请填写「{label}」。"));
+                }
+                continue;
+            }
+            submitted.push(SubmittedField {
+                id: id.to_owned(),
+                target_key: target_key.to_owned(),
+                mcp_field_kind: mcp_field_kind.to_owned(),
+                value: raw_val.to_owned(),
+            });
+        }
+        drop(values);
+
+        if submitted.is_empty() {
+            return Err("请至少填写一项机密内容后再保存。".into());
+        }
+
+        let target_kind = target
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let saved_field_ids: Vec<String> = submitted.iter().map(|f| f.id.clone()).collect();
+        let mut fulfilled = json!({
+            "targetKind": target_kind,
+            "savedFieldIds": saved_field_ids,
+        });
+
+        match target_kind.as_str() {
+            "tool_secret" => {
+                let tool_slug = target
+                    .get("toolSlug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "缺少微工具标识。".to_owned())?;
+                let project_scope = target.get("projectScope").and_then(Value::as_str);
+                for item in &submitted {
+                    credentials::tool_secret_set(
+                        &app,
+                        tool_slug,
+                        project_scope,
+                        &item.target_key,
+                        &item.value,
+                    )?;
+                }
+            }
+            "keychain_generic" => {
+                let service = target
+                    .get("service")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "缺少钥匙串项目名称。".to_owned())?;
+                let account = target
+                    .get("account")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "缺少钥匙串账户名称。".to_owned())?;
+                let first = submitted
+                    .first()
+                    .ok_or_else(|| "请填写要存入钥匙串的密码或令牌。".to_owned())?;
+                credentials::keychain_generic_set(&app, service, account, &first.value)?;
+            }
+            "mcp_secret" => {
+                let server_id = target
+                    .get("serverId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "缺少 MCP 服务标识。".to_owned())?;
+                let mut env_entries: Vec<(String, String)> = Vec::new();
+                let mut header_entries: Vec<(String, String)> = Vec::new();
+                for item in &submitted {
+                    if item.mcp_field_kind == "header" {
+                        header_entries.push((item.target_key.clone(), item.value.clone()));
+                    } else {
+                        env_entries.push((item.target_key.clone(), item.value.clone()));
+                    }
+                }
+                let (env_keys, header_keys) = credentials::mcp_secret_merge_set(
+                    &app,
+                    server_id,
+                    &env_entries,
+                    &header_entries,
+                )?;
+                fulfilled["mcpEnvKeys"] = json!(env_keys);
+                fulfilled["mcpHeaderKeys"] = json!(header_keys);
+            }
+            "connector_secret" => {
+                let credential_key = target
+                    .get("credentialKey")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "缺少连接器凭据标识。".to_owned())?;
+                let entries: Vec<(String, String)> = submitted
+                    .iter()
+                    .map(|item| (item.target_key.clone(), item.value.clone()))
+                    .collect();
+                let updated_keys =
+                    credentials::connector_secret_merge_set(&app, credential_key, &entries)?;
+                fulfilled["connectorUpdatedKeys"] = json!(updated_keys);
+            }
+            _ => return Err("不支持的机密写入目标类型。".into()),
+        }
+
+        // Explicitly drop all plaintext values before notifying the Node engine.
+        drop(submitted);
+
+        app.state::<AgentState>().call(
+            &app,
+            "approval_resolve",
+            json!({
+                "approvalId": approval_id,
+                "status": "approved",
+                "chosenOptionId": "secret_saved",
+                "secretFulfilled": fulfilled,
+            }),
+        )
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+/// Direct 0-Token blind-write command for A2UI micro-tool `prompt_secret` flows.
+/// Resolves authoritative tool slug & project scope from engine, then writes directly
+/// to OS Keychain in Rust without sending plaintext through Node or A2UI dataModel.
+#[tauri::command]
+pub(crate) async fn agent_tool_secret_set(
+    window: WebviewWindow,
+    tool_id: String,
+    project_id: Option<String>,
+    key: String,
+    value: String,
+) -> Reply {
+    let label = window.label();
+    let allowed = matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
+        || crate::launcher::pinned::is_pinned_label(label);
+    if !allowed {
+        return Err("当前窗口无权写入微工具密钥。".into());
+    }
+    let tool_id = tool_id.trim().to_owned();
+    let key = key.trim().to_owned();
+    let clean_value = value.trim().to_owned();
+    if tool_id.is_empty() || tool_id.len() > 120 {
+        return Err("工具标识无效。".into());
+    }
+    if key.is_empty() || key.len() > 64 {
+        return Err("密钥键名无效。".into());
+    }
+    if clean_value.is_empty() {
+        return Err("密钥内容不能为空。".into());
+    }
+    let clean_project_id = project_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = json!({ "toolId": tool_id });
+        if let Some(pid) = clean_project_id {
+            payload["projectId"] = json!(pid);
+        }
+        let resolved = app.state::<AgentState>().call(
+            &app,
+            "tool_secret_target_resolve",
+            payload,
+        )?;
+        let allowed_perm = resolved
+            .get("hasSecretsPermission")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !allowed_perm {
+            return Err("该微工具未声明 secrets 权限，已拒绝写入密钥。".into());
+        }
+        let slug = resolved
+            .get("slug")
+            .and_then(Value::as_str)
+            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+        let project_scope = resolved.get("projectScope").and_then(Value::as_str);
+        credentials::tool_secret_set(&app, slug, project_scope, &key, &clean_value)?;
+        Ok(json!({ "ok": true, "key": key }))
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_tool_secret_delete(
+    window: WebviewWindow,
+    tool_id: String,
+    project_id: Option<String>,
+    key: String,
+) -> Reply {
+    let label = window.label();
+    let allowed = matches!(label, "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
+        || crate::launcher::pinned::is_pinned_label(label);
+    if !allowed {
+        return Err("当前窗口无权删除微工具密钥。".into());
+    }
+    let tool_id = tool_id.trim().to_owned();
+    let key = key.trim().to_owned();
+    if tool_id.is_empty() || tool_id.len() > 120 || key.is_empty() || key.len() > 64 {
+        return Err("参数无效。".into());
+    }
+    let clean_project_id = project_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = json!({ "toolId": tool_id });
+        if let Some(pid) = clean_project_id {
+            payload["projectId"] = json!(pid);
+        }
+        let resolved = app.state::<AgentState>().call(
+            &app,
+            "tool_secret_target_resolve",
+            payload,
+        )?;
+        let slug = resolved
+            .get("slug")
+            .and_then(Value::as_str)
+            .ok_or_else(|| PROTOCOL_ERROR.to_owned())?;
+        let project_scope = resolved.get("projectScope").and_then(Value::as_str);
+        let deleted = credentials::tool_secret_delete(&app, slug, project_scope, &key)?;
+        Ok(json!({ "ok": true, "deleted": deleted, "key": key }))
     })
     .await
     .map_err(|_| WORKER_ERROR.to_owned())?

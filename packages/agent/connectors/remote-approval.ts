@@ -570,6 +570,11 @@ function deriveCompactCommandTitle(title: string): string {
 
 function defaultApprovalOptions(approval: ApprovalRequest): DecisionOption[] {
   if (approval.options?.length) return approval.options;
+  if (approval.actionKind === "secret_input") {
+    return [
+      { id: "cancel", label: "暂不配置（仅限桌面端录入）", tone: "destructive" },
+    ];
+  }
   if (approval.actionKind === "browser_takeover") {
     return [
       { id: "resume", label: "已完成，交还伙伴继续", tone: "primary" },

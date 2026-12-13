@@ -51,6 +51,8 @@ import {
   runMicroToolSandbox,
   testMicroToolDraft,
   testMicroToolPackageDir,
+  validateToolSecretKeyName,
+  type MicroToolSecretStore,
 } from "./micro-tool-runner.ts";
 import {
   isBuiltinAdminOnlySkill,
@@ -67,6 +69,7 @@ import {
   type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
+  type SecretInputFieldSpec, type SecretInputTarget,
   type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
 } from "./protocol.ts";
 import type { ControlledBrowserManager } from "./browser/browser-manager.ts";
@@ -150,6 +153,21 @@ export interface McpBridgeCallbacks {
     },
     signal?: AbortSignal,
   ) => Promise<ApprovalDecisionResult>;
+  requestSecretInput?: (
+    input: {
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      runId: string;
+      agentId: string;
+      title: string;
+      summary: string;
+      options: DecisionOption[];
+      detail: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ) => Promise<ApprovalDecisionResult>;
+  toolSecretStore?: MicroToolSecretStore;
   onEscalateToBoss?: (params: {
     rootTaskId: string;
     taskId?: string;
@@ -905,6 +923,56 @@ export class LocalMcpBridge {
       });
     }
 
+    if ((grant.externalTrustScope ?? "owner") === "owner") {
+      tools.push({
+        name: "boss_request_secret",
+        description: [
+          "Pop a password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",
+          "Keyline's Rust desktop host writes the submitted secret directly to OS Keychain and returns ONLY `{ status: 'saved', configured: true, savedFieldIds }` (zero secret bytes ever enter the model context, SQLite, or logs).",
+          "ALWAYS call this tool instead of asking the user to manually open Keychain Access, paste tokens into chat, or edit credential configs by hand.",
+          "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
+        ].join(" "),
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "Concise headline (<= 60 chars), e.g. '配置 Mofli 官网下载统计令牌'." },
+            summary: { type: "string", description: "1-2 clear sentences explaining what this secret is for and where the user can copy it from." },
+            targetKind: {
+              type: "string",
+              enum: ["tool_secret", "keychain_generic", "mcp_secret", "connector_secret"],
+              description: "Destination where Keyline Desktop writes the secret directly into OS Keychain.",
+            },
+            toolId: { type: "string", description: "Required when targetKind='tool_secret': installed micro-tool ID or slug." },
+            projectId: { type: "string", description: "Optional TaskProject ID for `project_bound` micro-tools." },
+            service: { type: "string", description: "Required when targetKind='keychain_generic': OS Keychain item/service name." },
+            account: { type: "string", description: "Required when targetKind='keychain_generic': OS Keychain account name." },
+            mcpServerId: { type: "string", description: "Required when targetKind='mcp_secret': registered MCP server ID or name." },
+            endpointId: { type: "string", description: "Required when targetKind='connector_secret': connector endpoint ID or binding ID." },
+            fields: {
+              type: "array",
+              description: "1 to 8 password-masked input fields shown in the approval dock (use 1 field for `keychain_generic`).",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string", description: "Stable field key (e.g. 'stats_token', 'OPENAI_API_KEY', 'appSecret')." },
+                  label: { type: "string", description: "Human-readable field label shown above the password box." },
+                  placeholder: { type: "string", description: "Optional placeholder hint (never include real secret values)." },
+                  hint: { type: "string", description: "Optional 1-line helper text." },
+                  required: { type: "boolean", description: "Default true." },
+                  targetKey: { type: "string", description: "Optional storage key name (defaults to `id`)." },
+                  mcpFieldKind: { type: "string", enum: ["env", "header"], description: "Only for targetKind='mcp_secret' (default 'env')." },
+                },
+                required: ["id", "label"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["title", "summary", "targetKind", "fields"],
+          additionalProperties: false,
+        },
+      });
+    }
+
     if (!grant.rootTaskId && (grant.externalTrustScope ?? "owner") === "owner") {
       tools.push({
         name: "boss_ask_decision",
@@ -949,6 +1017,56 @@ export class LocalMcpBridge {
             },
           },
           required: ["title", "summary"],
+          additionalProperties: false,
+        },
+      });
+    }
+
+    if ((grant.externalTrustScope ?? "owner") === "owner") {
+      tools.push({
+        name: "boss_request_secret",
+        description: [
+          "Pop a password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",
+          "Keyline's Rust desktop host writes the submitted secret directly to OS Keychain and returns ONLY `{ status: 'saved', configured: true, savedFieldIds }` (zero secret bytes ever enter the model context, SQLite, or logs).",
+          "ALWAYS call this tool instead of asking the user to manually open Keychain Access, paste tokens into chat, or edit credential configs by hand.",
+          "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
+        ].join(" "),
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "Concise headline (<= 60 chars), e.g. '配置 Mofli 官网下载统计令牌'." },
+            summary: { type: "string", description: "1-2 clear sentences explaining what this secret is for and where the user can copy it from." },
+            targetKind: {
+              type: "string",
+              enum: ["tool_secret", "keychain_generic", "mcp_secret", "connector_secret"],
+              description: "Destination where Keyline Desktop writes the secret directly into OS Keychain.",
+            },
+            toolId: { type: "string", description: "Required when targetKind='tool_secret': installed micro-tool ID or slug." },
+            projectId: { type: "string", description: "Optional TaskProject ID for `project_bound` micro-tools." },
+            service: { type: "string", description: "Required when targetKind='keychain_generic': OS Keychain item/service name." },
+            account: { type: "string", description: "Required when targetKind='keychain_generic': OS Keychain account name." },
+            mcpServerId: { type: "string", description: "Required when targetKind='mcp_secret': registered MCP server ID or name." },
+            endpointId: { type: "string", description: "Required when targetKind='connector_secret': connector endpoint ID or binding ID." },
+            fields: {
+              type: "array",
+              description: "1 to 8 password-masked input fields shown in the approval dock (use 1 field for `keychain_generic`).",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string", description: "Stable field key (e.g. 'stats_token', 'OPENAI_API_KEY', 'appSecret')." },
+                  label: { type: "string", description: "Human-readable field label shown above the password box." },
+                  placeholder: { type: "string", description: "Optional placeholder hint (never include real secret values)." },
+                  hint: { type: "string", description: "Optional 1-line helper text." },
+                  required: { type: "boolean", description: "Default true." },
+                  targetKey: { type: "string", description: "Optional storage key name (defaults to `id`)." },
+                  mcpFieldKind: { type: "string", enum: ["env", "header"], description: "Only for targetKind='mcp_secret' (default 'env')." },
+                },
+                required: ["id", "label"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["title", "summary", "targetKind", "fields"],
           additionalProperties: false,
         },
       });
@@ -1328,7 +1446,7 @@ export class LocalMcpBridge {
                 inputSchema: { type: "object" },
                 permissions: {
                   type: "array",
-                  items: { type: "string", enum: ["storage", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
+                  items: { type: "string", enum: ["storage", "secrets", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
                 },
                 code: { type: "string", description: "ESM JavaScript source for inline single-file command.mjs testing" },
                 input: { type: "object", description: "Sample JSON input passed to run(input, ctx) or init(input, ctx)" },
@@ -1367,7 +1485,7 @@ export class LocalMcpBridge {
                 inputSchema: { type: "object" },
                 permissions: {
                   type: "array",
-                  items: { type: "string", enum: ["storage", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
+                  items: { type: "string", enum: ["storage", "secrets", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
                 },
                 code: { type: "string", description: "Self-contained ESM JavaScript source for command.mjs (Node 22 built-ins only, zero external npm packages)" },
                 scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Scope mode: 'global' (everyday utility), 'project' (dedicated to projectId), or 'project_bound' (reusable across all projects with per-project isolated dataDir & ctx.project)." },
@@ -3239,6 +3357,198 @@ export class LocalMcpBridge {
         return { status: fallbackStatus };
       }
 
+      case "boss_request_secret": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("仅允许在本人桌面对话或任务中发起机密盲填请求。");
+        }
+        if (!this.callbacks.requestSecretInput) {
+          throw new Error("当前运行环境暂不支持机密盲填卡片。");
+        }
+        const title = boundText(String(args.title ?? "").trim(), 80);
+        const summary = boundText(String(args.summary ?? "").trim(), 480);
+        const targetKind = String(args.targetKind ?? "").trim();
+        if (!title || !summary) throw new Error("机密录入卡的标题和说明不能为空。");
+        const rawFields = Array.isArray(args.fields) ? args.fields : [];
+        if (rawFields.length === 0 || rawFields.length > 8) {
+          throw new Error("请提供 1~8 个机密录入字段。");
+        }
+
+        const fields: SecretInputFieldSpec[] = [];
+        const seenFieldIds = new Set<string>();
+        for (const item of rawFields) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const obj = item as Record<string, unknown>;
+          const id = typeof obj.id === "string" ? obj.id.trim().slice(0, 64) : "";
+          const label = typeof obj.label === "string" ? boundText(obj.label.trim(), 80) : "";
+          if (!id || !label || seenFieldIds.has(id)) continue;
+          seenFieldIds.add(id);
+          const targetKey = typeof obj.targetKey === "string" && obj.targetKey.trim()
+            ? obj.targetKey.trim().slice(0, 64)
+            : id;
+          const placeholder = typeof obj.placeholder === "string" && obj.placeholder.trim()
+            ? boundText(obj.placeholder.trim(), 100)
+            : undefined;
+          const hint = typeof obj.hint === "string" && obj.hint.trim()
+            ? boundText(obj.hint.trim(), 180)
+            : undefined;
+          const required = obj.required === false ? false : true;
+          const mcpFieldKind = obj.mcpFieldKind === "header" ? "header" : (obj.mcpFieldKind === "env" ? "env" : undefined);
+          fields.push({
+            id,
+            label,
+            targetKey,
+            required,
+            ...(placeholder ? { placeholder } : {}),
+            ...(hint ? { hint } : {}),
+            ...(mcpFieldKind ? { mcpFieldKind } : {}),
+          });
+        }
+        if (fields.length === 0) {
+          throw new Error("请至少提供一个有效的机密字段（包含 id 和 label）。");
+        }
+
+        let target: SecretInputTarget;
+        let targetSummary: string;
+
+        if (targetKind === "tool_secret") {
+          const toolRef = String(args.toolId ?? "").trim();
+          if (!toolRef) throw new Error("targetKind='tool_secret' 时必须指定 toolId 或 slug。");
+          const tool = ws.getTool(toolRef);
+          if (!tool.permissions.includes("secrets")) {
+            throw new Error(`微工具「${tool.title}」尚未声明 secrets 权限。请先为工具添加 secrets 权限并使用 ctx.secrets，或若该工具直接读取系统钥匙串，请改用 targetKind='keychain_generic'。`);
+          }
+          for (const field of fields) {
+            validateToolSecretKeyName(field.targetKey ?? field.id);
+          }
+          const grantProjectId = (grant.rootTaskId ? this.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+            ?? (grant.taskId ? this.store.background.findTask(grant.taskId)?.projectId : undefined);
+          const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+          const projectScope = tool.scopeMode === "project_bound"
+            ? (explicitProjectId ?? grantProjectId ?? undefined)
+            : undefined;
+          target = {
+            kind: "tool_secret",
+            toolId: tool.id,
+            toolSlug: tool.slug,
+            toolTitle: tool.title,
+            ...(projectScope ? { projectScope } : {}),
+          };
+          targetSummary = projectScope
+            ? `Keyline 工具密钥库 · ${tool.title}（${tool.slug} · 项目隔离）`
+            : `Keyline 工具密钥库 · ${tool.title}（${tool.slug}）`;
+        } else if (targetKind === "keychain_generic") {
+          const service = String(args.service ?? "").trim();
+          const account = String(args.account ?? "").trim();
+          const controlRe = /[\u0000-\u001f\u007f]/;
+          if (!service || service.length > 128 || controlRe.test(service)) {
+            throw new Error("targetKind='keychain_generic' 需要有效的 service（1~128 个非控制字符）。");
+          }
+          if (!account || account.length > 128 || controlRe.test(account)) {
+            throw new Error("targetKind='keychain_generic' 需要有效的 account（1~128 个非控制字符）。");
+          }
+          const lowerSvc = service.toLowerCase();
+          const reserved = new Set([
+            "login", "system", "icloud", "airport",
+            "chrome safe storage", "chromium safe storage", "brave safe storage",
+            "microsoft edge safe storage", "arc safe storage", "opera safe storage",
+            "1password", "bitwarden", "keepass", "keepassxc", "keyline",
+          ]);
+          if (lowerSvc.startsWith("com.apple.") || lowerSvc.startsWith("apple.") || lowerSvc.startsWith("dev.keyline") || reserved.has(lowerSvc)) {
+            throw new Error("安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。");
+          }
+          if (fields.length !== 1) {
+            throw new Error("targetKind='keychain_generic' 仅支持录入单个密码/令牌字段。");
+          }
+          target = { kind: "keychain_generic", service, account };
+          targetSummary = `系统钥匙串 · ${service} / ${account}`;
+        } else if (targetKind === "mcp_secret") {
+          const serverRef = String(args.mcpServerId ?? "").trim();
+          if (!serverRef) throw new Error("targetKind='mcp_secret' 时必须指定 mcpServerId。");
+          const server = ws.listMcpServers(false).find((s) => s.id === serverRef || s.name === serverRef);
+          if (!server) throw new Error(`未找到 MCP 服务：${serverRef}`);
+          for (const field of fields) {
+            const key = (field.targetKey ?? field.id).trim();
+            if (!key || /[\s\u0000-\u001f]/.test(key)) {
+              throw new Error(`MCP 密钥字段名无效：${field.id}`);
+            }
+          }
+          target = { kind: "mcp_secret", serverId: server.id, serverName: server.name };
+          targetSummary = `Keyline MCP 密钥库 · ${server.name}`;
+        } else if (targetKind === "connector_secret") {
+          const epRef = String(args.endpointId ?? "").trim();
+          if (!epRef) throw new Error("targetKind='connector_secret' 时必须指定 endpointId。");
+          const endpoint = this.store.connectors.getEndpoint(epRef)
+            ?? (() => {
+              const binding = this.store.connectors.getBinding(epRef);
+              return binding ? this.store.connectors.getEndpoint(binding.endpointId) : undefined;
+            })();
+          if (!endpoint) throw new Error(`未找到连接器端点：${epRef}`);
+          target = {
+            kind: "connector_secret",
+            endpointId: endpoint.id,
+            credentialKey: endpoint.credentialKey,
+            platform: endpoint.platform,
+            endpointLabel: endpoint.label,
+          };
+          targetSummary = `Keyline 连接器密钥库 · ${endpoint.label}（${platformDisplayName(endpoint.platform)}）`;
+        } else {
+          throw new Error(`不支持的机密写入目标类型：${targetKind}`);
+        }
+
+        const options: DecisionOption[] = [
+          {
+            id: "secret_saved",
+            label: "安全保存至本机钥匙串",
+            description: "由桌面宿主直写系统钥匙串，不进入对话上下文",
+            tone: "primary",
+            recommended: true,
+          },
+          {
+            id: "cancel",
+            label: "暂不配置",
+            tone: "destructive",
+          },
+        ];
+
+        const detail: Record<string, unknown> = {
+          desktopOnly: true,
+          target,
+          targetSummary,
+          fields,
+        };
+        const abortSignal = this.callbacks.getRunAbortSignal?.(grant.runId);
+        const decision = await this.callbacks.requestSecretInput(
+          {
+            channelId: grant.channelId,
+            ...(grant.taskId ? { taskId: grant.taskId } : {}),
+            ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
+            runId: grant.runId,
+            agentId: grant.agentId,
+            title,
+            summary,
+            options,
+            detail,
+          },
+          abortSignal,
+        );
+
+        if (decision.status === "approved" && decision.secretFulfilled) {
+          return {
+            status: "saved",
+            configured: true,
+            targetKind: target.kind,
+            targetSummary,
+            savedFieldIds: decision.secretFulfilled.savedFieldIds,
+          };
+        }
+        return {
+          status: "cancelled",
+          configured: false,
+          targetKind: target.kind,
+          targetSummary,
+        };
+      }
+
       case "artifact_list": {
         if (typeof args.taskId === "string" && args.taskId.trim()) {
           const detail = this.store.backgroundDetail(args.taskId.trim(), false);
@@ -3715,6 +4025,7 @@ export class LocalMcpBridge {
             const ran = await runMicroToolSandbox(tool, input, {
               actor: "agent",
               rootDataDir: join(this.store.dataDir, "micro-tools-data"),
+              ...(this.callbacks.toolSecretStore ? { secretStore: this.callbacks.toolSecretStore } : {}),
               ...(projectContext ? { projectContext } : {}),
             });
             const artifacts = ran.artifacts.map((art) =>

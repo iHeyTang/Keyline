@@ -258,6 +258,9 @@ export function buildAutonomyProtocolLines(params: {
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
     lines.push(
+      `${lines.length}. 机密凭据走「盲填卡」，绝不让用户手配钥匙串或发到聊天框：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，立即调用 \`boss_request_secret\` 在输入框上方弹出本机安全密码框（支持 \`tool_secret\` / \`keychain_generic\` / \`mcp_secret\` / \`connector_secret\`），由 Keyline 桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证，禁止让用户手动开「钥匙串访问」或把明文粘贴进聊天里。`,
+    );
+    lines.push(
       `${lines.length}. 主动识别可沉淀能力（宁缺毋滥，不要每轮都推）：一次性问答或偶发排障无需提议；只有当你真正发现这次工作具备高复用价值时，才在回复末尾顺手附 1 张 \`\`\`keyline-card JSON 建议卡，用大白话说明好处（禁用“0 Token”等内部术语），让用户一键决定要不要沉淀：`,
       `   - 适合做成独立小工具（确定性转换/校验/查询/批处理）：\`{"type":"micro_tool","title":"...","reason":"一句话说明做成工具后省什么事","brief":"工具输入、处理逻辑与输出说明"}\``,
       `   - 适合固化为常用流程（以后会反复按固定步骤执行的任务模板，可变项用 \`{{变量}}\` 表示）：\`{"type":"playbook","title":"...","slashSlug":"...","reason":"一句话说明固化后怎么复用","prompt":"可直接复用的提示词模板"}\``,

@@ -1149,6 +1149,7 @@ export function KeylineA2UIRenderer({
         const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
         const isSearch = comp.inputType === "search";
+        const isPassword = comp.inputType === "password";
 
         const updateVal = (nextVal: string) => {
           const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
@@ -1166,6 +1167,7 @@ export function KeylineA2UIRenderer({
             type={isSearch ? "text" : (comp.inputType ?? "text")}
             value={val}
             autoFocus={comp.autoFocus}
+            autoComplete={isPassword ? "new-password" : undefined}
             placeholder={comp.placeholder}
             spellCheck={false}
             style={comp.mono ? { fontFamily: "var(--keyline-font-mono)" } : undefined}

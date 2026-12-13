@@ -46,6 +46,7 @@ export const MICRO_TOOL_PACKAGES_DIR_NAME = "micro-tools";
 export const MICRO_TOOL_DATA_DIR_NAME = "micro-tools-data";
 export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set([
   "storage",
+  "secrets",
   "fs:read",
   "fs:write",
   "net:read",
@@ -54,6 +55,156 @@ export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set([
   "env:read",
   "process:exec",
 ]);
+
+export interface MicroToolSecretStore {
+  get: (slug: string, projectScope: string | undefined, key: string) => Promise<string | null>;
+  has: (slug: string, projectScope: string | undefined, key: string) => Promise<boolean>;
+  keys: (slug: string, projectScope: string | undefined) => Promise<string[]>;
+  delete: (slug: string, projectScope: string | undefined, key: string) => Promise<boolean>;
+  purge?: (slug: string, projectScope: string | undefined) => Promise<number>;
+}
+
+const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const MIN_REDACT_SECRET_LEN = 6;
+
+export function validateToolSecretKeyName(raw: unknown): string {
+  const key = typeof raw === "string" ? raw.trim() : "";
+  if (!key || key === "__index__" || key.includes("..") || !SECRET_KEY_RE.test(key)) {
+    throw new Error("密钥键名无效（需为 1~64 位字母、数字、点、下划线或连字符）。");
+  }
+  return key;
+}
+
+export function createInMemoryToolSecretStore(
+  initial?: Record<string, Record<string, string>>,
+): MicroToolSecretStore & { setForTest: (slug: string, projectScope: string | undefined, key: string, value: string) => void } {
+  const buckets = new Map<string, Map<string, string>>();
+  const scopeKey = (slug: string, projectScope: string | undefined) =>
+    projectScope ? `${slug}::p::${projectScope}` : slug;
+  const ensureBucket = (slug: string, projectScope: string | undefined) => {
+    const id = scopeKey(slug, projectScope);
+    let b = buckets.get(id);
+    if (!b) {
+      b = new Map<string, string>();
+      buckets.set(id, b);
+    }
+    return b;
+  };
+  if (initial) {
+    for (const [slug, map] of Object.entries(initial)) {
+      const bucket = ensureBucket(slug, undefined);
+      for (const [k, v] of Object.entries(map)) {
+        if (v) bucket.set(k, v);
+      }
+    }
+  }
+  return {
+    setForTest(slug, projectScope, key, value) {
+      const validKey = validateToolSecretKeyName(key);
+      ensureBucket(slug, projectScope).set(validKey, value);
+    },
+    async get(slug, projectScope, key) {
+      const validKey = validateToolSecretKeyName(key);
+      return buckets.get(scopeKey(slug, projectScope))?.get(validKey) ?? null;
+    },
+    async has(slug, projectScope, key) {
+      const validKey = validateToolSecretKeyName(key);
+      const val = buckets.get(scopeKey(slug, projectScope))?.get(validKey);
+      return typeof val === "string" && val.length > 0;
+    },
+    async keys(slug, projectScope) {
+      return [...(buckets.get(scopeKey(slug, projectScope))?.keys() ?? [])].sort();
+    },
+    async delete(slug, projectScope, key) {
+      const validKey = validateToolSecretKeyName(key);
+      return buckets.get(scopeKey(slug, projectScope))?.delete(validKey) ?? false;
+    },
+    async purge(slug, projectScope) {
+      const id = scopeKey(slug, projectScope);
+      const count = buckets.get(id)?.size ?? 0;
+      buckets.delete(id);
+      return count;
+    },
+  };
+}
+
+export function redactSecretText(text: string, secrets: ReadonlySet<string>): string {
+  if (!text || secrets.size === 0) return text;
+  const candidates = [...secrets]
+    .filter((s) => s.length >= MIN_REDACT_SECRET_LEN)
+    .sort((a, b) => b.length - a.length);
+  if (candidates.length === 0) return text;
+  let out = text;
+  for (const secret of candidates) {
+    if (out.includes(secret)) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+  return out;
+}
+
+export function redactSecretValues<T>(value: T, secrets: ReadonlySet<string>, depth = 0): T {
+  if (secrets.size === 0 || depth > 24 || value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    return redactSecretText(value, secrets) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSecretValues(item, secrets, depth + 1)) as T;
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[redactSecretText(k, secrets)] = redactSecretValues(v, secrets, depth + 1);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+async function handleToolSecretHostRpc(params: {
+  method: string;
+  request: Record<string, unknown>;
+  declaredPermissions: Set<string>;
+  slug: string;
+  projectScope?: string;
+  secretStore?: MicroToolSecretStore;
+  loadedSecrets: Set<string>;
+}): Promise<unknown> {
+  if (!params.declaredPermissions.has("secrets")) {
+    throw new Error("此微工具未声明 secrets 权限，禁止访问密钥库。");
+  }
+  if (!params.secretStore) {
+    throw new Error("当前运行环境未挂载系统密钥库。");
+  }
+  switch (params.method) {
+    case "secrets.get": {
+      const key = validateToolSecretKeyName(params.request.key);
+      const value = await params.secretStore.get(params.slug, params.projectScope, key);
+      if (typeof value === "string" && value.length > 0) {
+        params.loadedSecrets.add(value);
+        const trimmed = value.trim();
+        if (trimmed.length >= MIN_REDACT_SECRET_LEN) params.loadedSecrets.add(trimmed);
+      }
+      return { value: value ?? null };
+    }
+    case "secrets.has": {
+      const key = validateToolSecretKeyName(params.request.key);
+      const exists = await params.secretStore.has(params.slug, params.projectScope, key);
+      return { exists };
+    }
+    case "secrets.keys": {
+      const keys = await params.secretStore.keys(params.slug, params.projectScope);
+      return { keys };
+    }
+    case "secrets.delete": {
+      const key = validateToolSecretKeyName(params.request.key);
+      const deleted = await params.secretStore.delete(params.slug, params.projectScope, key);
+      return { deleted };
+    }
+    default:
+      throw new Error(`不支持的密钥库宿主方法：${params.method}`);
+  }
+}
 
 export const DEFAULT_TOOL_DATA_QUOTA_BYTES = 100 * 1024 * 1024; // 100 MiB per tool
 
@@ -1547,6 +1698,35 @@ function __createHostExec(perms) {
     });
   };
 }
+function __createHostSecrets(perms) {
+  const ensurePerm = () => {
+    if (!perms.has("secrets")) {
+      throw new Error("此微工具未声明 secrets 权限，禁止访问安全密钥库。");
+    }
+  };
+  return Object.freeze({
+    async get(key) {
+      ensurePerm();
+      const res = await __callHost("secrets.get", { key: String(key ?? "") });
+      return res && typeof res.value === "string" ? res.value : null;
+    },
+    async has(key) {
+      ensurePerm();
+      const res = await __callHost("secrets.has", { key: String(key ?? "") });
+      return Boolean(res && res.exists);
+    },
+    async keys() {
+      ensurePerm();
+      const res = await __callHost("secrets.keys", {});
+      return Array.isArray(res && res.keys) ? res.keys : [];
+    },
+    async delete(key) {
+      ensurePerm();
+      const res = await __callHost("secrets.delete", { key: String(key ?? "") });
+      return Boolean(res && res.deleted);
+    },
+  });
+}
 `;
 
 const HARNESS_CODE = `
@@ -1588,6 +1768,7 @@ rl.on("line", (line) => {
           dataDir: payload.dataDir,
           project: payload.project ? Object.freeze({ ...payload.project }) : null,
           storage: __createManagedStorage(payload.dataDir),
+          secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
           clipboard: {
             writeText: async (text) => {
@@ -1648,6 +1829,7 @@ export async function runMicroToolSandbox(
     allowReadDirs?: string[];
     allowWriteDirs?: string[];
     projectContext?: MicroToolProjectContext;
+    secretStore?: MicroToolSecretStore;
   } = {},
 ): Promise<MicroToolExecutionOutput> {
   if (!tool.packageDir) {
@@ -1748,6 +1930,7 @@ export async function runMicroToolSandbox(
 
     const stderrChunks: Buffer[] = [];
     let stderrBytes = 0;
+    const loadedSecrets = new Set<string>();
     let settled = false;
     let finalReceived = false;
 
@@ -1781,20 +1964,33 @@ export async function runMicroToolSandbox(
 
       if (msg.__hostReq === true && typeof msg.callId === "string") {
         const callId = msg.callId;
+        const methodName = typeof msg.method === "string" ? msg.method : "";
         void (async () => {
           try {
-            if (msg.method !== "exec") {
-              throw new Error(`不支持的宿主代理方法：${String(msg.method ?? "")}`);
+            let res: unknown;
+            if (methodName === "exec") {
+              res = await executeWhitelistedToolCommand({
+                manifest,
+                declaredPermissions,
+                resolvedPackageDir: resolvedDir,
+                toolDataDir,
+                nodePath,
+                projectContext: options.projectContext,
+                request: isPlainObject(msg.params) ? msg.params : {},
+              });
+            } else if (methodName.startsWith("secrets.")) {
+              res = await handleToolSecretHostRpc({
+                method: methodName,
+                request: isPlainObject(msg.params) ? msg.params : {},
+                declaredPermissions,
+                slug: tool.slug,
+                projectScope: dataProjectScopeId,
+                secretStore: options.secretStore,
+                loadedSecrets,
+              });
+            } else {
+              throw new Error(`不支持的宿主代理方法：${methodName}`);
             }
-            const res = await executeWhitelistedToolCommand({
-              manifest,
-              declaredPermissions,
-              resolvedPackageDir: resolvedDir,
-              toolDataDir,
-              nodePath,
-              projectContext: options.projectContext,
-              request: isPlainObject(msg.params) ? msg.params : {},
-            });
             if (!settled && !child.killed) {
               child.stdin.write(`${JSON.stringify({ __hostRes: true, callId, ok: true, result: res })}\n`);
             }
@@ -1804,7 +2000,7 @@ export async function runMicroToolSandbox(
                 __hostRes: true,
                 callId,
                 ok: false,
-                error: err instanceof Error ? err.message : String(err),
+                error: redactSecretText(err instanceof Error ? err.message : String(err), loadedSecrets),
               })}\n`);
             }
           }
@@ -1816,21 +2012,30 @@ export async function runMicroToolSandbox(
         finalReceived = true;
         const durationMs = Math.max(1, Date.now() - startedAt);
         if (!msg.ok || typeof msg.error === "string") {
-          const rawErr = typeof msg.error === "string" && msg.error.trim() ? msg.error.trim() : "未知错误";
+          const rawErr = redactSecretText(
+            typeof msg.error === "string" && msg.error.trim() ? msg.error.trim() : "未知错误",
+            loadedSecrets,
+          );
           const formatted = rawErr.startsWith("微工具执行失败") ? rawErr : `微工具执行失败：${rawErr}`;
           finish(new Error(formatted));
           return;
         }
         try {
-          const artifacts = validateArtifacts(msg.artifacts);
+          const artifacts = validateArtifacts(msg.artifacts).map((art) => ({
+            ...art,
+            name: redactSecretText(art.name, loadedSecrets),
+            ...(art.text !== undefined ? { text: redactSecretText(art.text, loadedSecrets) } : {}),
+          }));
           finish(null, {
-            output: msg.output ?? null,
+            output: redactSecretValues(msg.output ?? null, loadedSecrets),
             artifacts,
-            ...(typeof msg.clipboardText === "string" ? { clipboardText: msg.clipboardText } : {}),
+            ...(typeof msg.clipboardText === "string"
+              ? { clipboardText: redactSecretText(msg.clipboardText, loadedSecrets) }
+              : {}),
             durationMs,
           });
         } catch (err) {
-          finish(new Error(`微工具返回结果解析失败：${err instanceof Error ? err.message : String(err)}`));
+          finish(new Error(`微工具返回结果解析失败：${redactSecretText(err instanceof Error ? err.message : String(err), loadedSecrets)}`));
         }
       }
     });
@@ -1849,7 +2054,7 @@ export async function runMicroToolSandbox(
     child.on("close", (code) => {
       if (finalReceived || settled) return;
       const durationMs = Math.max(1, Date.now() - startedAt);
-      const stderrText = Buffer.concat(stderrChunks).toString("utf8").trim();
+      const stderrText = redactSecretText(Buffer.concat(stderrChunks).toString("utf8").trim(), loadedSecrets);
       if (code !== 0) {
         const detail = stderrText ? boundText(stderrText, 600) : `进程退出码 ${code ?? "unknown"}`;
         finish(new Error(`微工具执行失败：${detail}`));
@@ -1924,9 +2129,10 @@ export async function testMicroToolDraft(options: {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    const mockSecrets = createInMemoryToolSecretStore();
     if (isA2UI) {
       const started = Date.now();
-      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot);
+      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot, mockSecrets);
       try {
         const initRes = await sessions.initSession(mockTool, options.input, {
           ...(options.projectContext ? { projectContext: options.projectContext } : {}),
@@ -1961,6 +2167,7 @@ export async function testMicroToolDraft(options: {
       actor: "human",
       rootDataDir: stagingDataRoot,
       timeoutMs: options.timeoutMs ?? 8_000,
+      secretStore: mockSecrets,
       ...(options.projectContext ? { projectContext: options.projectContext } : {}),
     });
   } finally {
@@ -2038,9 +2245,10 @@ export async function testMicroToolPackageDir(options: {
       updatedAt: Date.now(),
     };
     const sampleInput = options.input ?? {};
+    const mockSecrets = createInMemoryToolSecretStore();
     if (testedMode === "a2ui") {
       const started = Date.now();
-      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot);
+      const sessions = new MicroToolA2UISessionManager(process.execPath, stagingDataRoot, mockSecrets);
       try {
         const initRes = await sessions.initSession(mockTool, sampleInput, {
           ...(options.projectContext ? { projectContext: options.projectContext } : {}),
@@ -2077,6 +2285,7 @@ export async function testMicroToolPackageDir(options: {
       actor: "human",
       rootDataDir: stagingDataRoot,
       timeoutMs: options.timeoutMs ?? 15_000,
+      secretStore: mockSecrets,
       ...(options.projectContext ? { projectContext: options.projectContext } : {}),
     });
     return {
@@ -2166,6 +2375,7 @@ rl.on("line", (line) => {
           dataDir: req.dataDir,
           project: req.project ? Object.freeze({ ...req.project }) : null,
           storage: __createManagedStorage(req.dataDir),
+          secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
         });
         process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
@@ -2224,6 +2434,7 @@ interface LiveA2UISession {
   toolId: string;
   child: ChildProcessWithoutNullStreams;
   pending: Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  loadedSecrets: Set<string>;
   lastUsedAt: number;
   closed: boolean;
 }
@@ -2236,11 +2447,13 @@ export class MicroToolA2UISessionManager {
   private readonly sessions = new Map<string, LiveA2UISession>();
   private readonly nodePath: string;
   private readonly rootDataDir?: string;
+  private readonly secretStore?: MicroToolSecretStore;
   private reqCounter = 0;
 
-  constructor(nodePath = process.execPath, rootDataDir?: string) {
+  constructor(nodePath = process.execPath, rootDataDir?: string, secretStore?: MicroToolSecretStore) {
     this.nodePath = nodePath;
     this.rootDataDir = rootDataDir;
+    this.secretStore = secretStore;
   }
 
   private pruneIdle() {
@@ -2286,6 +2499,7 @@ export class MicroToolA2UISessionManager {
       allowReadDirs?: string[];
       allowWriteDirs?: string[];
       projectContext?: MicroToolProjectContext;
+      secretStore?: MicroToolSecretStore;
     } = {},
   ): Promise<A2UIResponse> {
     this.pruneIdle();
@@ -2364,6 +2578,7 @@ export class MicroToolA2UISessionManager {
       toolId: tool.id,
       child,
       pending: new Map(),
+      loadedSecrets: new Set<string>(),
       lastUsedAt: Date.now(),
       closed: false,
     };
@@ -2403,21 +2618,34 @@ export class MicroToolA2UISessionManager {
 
       if (msg.__hostReq === true && typeof msg.callId === "string") {
         const callId = msg.callId;
+        const methodName = typeof msg.method === "string" ? msg.method : "";
         session.lastUsedAt = Date.now();
         void (async () => {
           try {
-            if (msg.method !== "exec") {
-              throw new Error(`不支持的宿主代理方法：${String(msg.method ?? "")}`);
+            let res: unknown;
+            if (methodName === "exec") {
+              res = await executeWhitelistedToolCommand({
+                manifest,
+                declaredPermissions,
+                resolvedPackageDir: resolvedDir,
+                toolDataDir,
+                nodePath: this.nodePath,
+                projectContext: options.projectContext,
+                request: isPlainObject(msg.params) ? msg.params : {},
+              });
+            } else if (methodName.startsWith("secrets.")) {
+              res = await handleToolSecretHostRpc({
+                method: methodName,
+                request: isPlainObject(msg.params) ? msg.params : {},
+                declaredPermissions,
+                slug: tool.slug,
+                projectScope: dataProjectScopeId,
+                secretStore: options.secretStore ?? this.secretStore,
+                loadedSecrets: session.loadedSecrets,
+              });
+            } else {
+              throw new Error(`不支持的宿主代理方法：${methodName}`);
             }
-            const res = await executeWhitelistedToolCommand({
-              manifest,
-              declaredPermissions,
-              resolvedPackageDir: resolvedDir,
-              toolDataDir,
-              nodePath: this.nodePath,
-              projectContext: options.projectContext,
-              request: isPlainObject(msg.params) ? msg.params : {},
-            });
             if (!session.closed && !child.killed) {
               child.stdin.write(`${JSON.stringify({ __hostRes: true, callId, ok: true, result: res })}\n`);
             }
@@ -2427,7 +2655,7 @@ export class MicroToolA2UISessionManager {
                 __hostRes: true,
                 callId,
                 ok: false,
-                error: err instanceof Error ? err.message : String(err),
+                error: redactSecretText(err instanceof Error ? err.message : String(err), session.loadedSecrets),
               })}\n`);
             }
           }
@@ -2440,8 +2668,8 @@ export class MicroToolA2UISessionManager {
       if (!waiter) return;
       session.pending.delete(msg.id);
       clearTimeout(waiter.timer);
-      if (msg.ok) waiter.resolve(msg.response);
-      else waiter.reject(new Error(typeof msg.error === "string" ? msg.error : "微工具执行失败。"));
+      if (msg.ok) waiter.resolve(redactSecretValues(msg.response, session.loadedSecrets));
+      else waiter.reject(new Error(redactSecretText(typeof msg.error === "string" ? msg.error : "微工具执行失败。", session.loadedSecrets)));
     });
 
     child.on("error", (err) => failAll(`无法启动微工具沙盒：${err.message}`));

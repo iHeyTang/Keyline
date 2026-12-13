@@ -32,7 +32,7 @@
 ```
 
 - **slug**：小写字母或数字开头，仅含 `a-z0-9._-`（1～64 字符），升级时保持不变。
-- **permissions（最小必要权限）**：仅允许 `storage`、`fs:read`、`fs:write`、`net:read`、`net:write`、`clipboard:write`、`env:read`、`process:exec`。纯文本/计算留空数组 `[]`。
+- **permissions（最小必要权限）**：仅允许 `storage`、`secrets`、`fs:read`、`fs:write`、`net:read`、`net:write`、`clipboard:write`、`env:read`、`process:exec`。纯文本/计算留空数组 `[]`。需要令牌/密码时务必声明 `secrets`。
 - **exec 白名单规则**（仅当声明 `process:exec` 时生效）：
   - `exec.scripts`：包内相对路径（支持 `.mjs`/`.js`/`.cjs`、`.py`、`.sh` 或具可执行权限脚本），禁止 `..` 与符号链接。
   - `exec.commands`：纯命令名（如 `git`、`rg`、`glab`、`ffmpeg`），**严禁** `sh`/`bash`/`zsh`/`dash`/`fish`/`cmd`/`powershell`/`pwsh`/`sudo`/`su`/`doas`/`osascript`/`eval`/`exec`。
@@ -55,6 +55,12 @@
 - `ctx.dataDir`：Keyline 托管的专属持久化数据目录（普通工具为 `{{micro_tool_data_dir}}/<slug>`；`project_bound` 多项目复用工具在具体项目下运行时自动隔离到 `{{micro_tool_data_dir}}/<slug>/projects/<projectKey>`），可自由读写文件 / SQLite
 - `ctx.project`：当微工具归属某个项目，或 `project_bound` 工具在某个项目下运行时存在（无项目上下文时为 `null`），包含 `{ id, name, slug?, defaultCwd?, wikiDir?, referencePaths? }`；声明 `fs:read` / `fs:write` 时沙箱自动放行项目目录读写
 - `ctx.storage`：`await ctx.storage.get(key, fallback)` / `set(key, val)` / `delete(key)` / `keys()` / `getAll()` / `clear()`（基于 `ctx.dataDir/_kv.json`，上限 8 MiB）
+- `ctx.secrets`（需声明 `secrets` 权限；按工具 `slug` 严格隔离，`project_bound` 工具额外按当前项目隔离，由 Keyline 宿主代理读写本机系统钥匙串）：
+  - `await ctx.secrets.has(key)` -> `boolean`
+  - `await ctx.secrets.get(key)` -> `string | null`（读取的机密值会被宿主自动追踪并在输出/错误中脱敏，防止意外回流到界面或模型上下文）
+  - `await ctx.secrets.keys()` -> `string[]`（已配置键名列表，不含值）
+  - `await ctx.secrets.delete(key)` -> `boolean`
+  - 写入密钥由用户通过 A2UI `prompt_secret` effect 或伙伴调用 `boss_request_secret` 在 Keyline 桌面端原生密码框中直接完成，工具脚本不直接写明文密钥。
 - `ctx.exec(target, args = [], opts = {})`（需 `process:exec` 且 `target` 已声明于 `exec.scripts` 或 `exec.commands`）：
   - `opts`: `{ stdin?: string, cwd?: "data" | "package" | "project" | "<dataDir内相对路径>", timeoutMs?: number }`（`cwd: "project"` 仅在绑定有工作目录的项目工具中可用）
   - 返回：`{ exitCode, stdout, stderr, timedOut, durationMs }`

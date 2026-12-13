@@ -115,6 +115,11 @@ export function classifyKeylineNativeMcpPermission(
   if (titleLower.includes("external_group_set_reply_mode")) {
     return { decision: "allow", actionKind: "external_send" };
   }
+  // Blind secret input pops its own native desktop-only password card inside Keyline;
+  // do not double-prompt at the runtime layer.
+  if (titleLower.includes("boss_request_secret")) {
+    return { decision: "allow", actionKind: "secret_input" };
+  }
   if (KEYLINE_MCP_READ_TOOLS_RE.test(titleLower)) {
     return { decision: "allow", actionKind: "extension_write" };
   }

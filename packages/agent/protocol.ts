@@ -123,7 +123,8 @@ export type ApprovalActionKind =
   | "budget_override"
   | "external_send"
   | "cross_channel_history"
-  | "browser_takeover";
+  | "browser_takeover"
+  | "secret_input";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
 
@@ -1231,6 +1232,56 @@ export interface ApprovalRequestInput {
   detail?: Record<string, unknown>;
 }
 
+export type SecretInputTargetKind =
+  | "tool_secret"
+  | "keychain_generic"
+  | "mcp_secret"
+  | "connector_secret";
+
+export interface SecretInputFieldSpec {
+  id: string;
+  label: string;
+  placeholder?: string;
+  hint?: string;
+  required?: boolean;
+  targetKey?: string;
+  mcpFieldKind?: "env" | "header";
+}
+
+export type SecretInputTarget =
+  | {
+      kind: "tool_secret";
+      toolId: string;
+      toolSlug: string;
+      toolTitle?: string;
+      projectScope?: string;
+    }
+  | {
+      kind: "keychain_generic";
+      service: string;
+      account: string;
+    }
+  | {
+      kind: "mcp_secret";
+      serverId: string;
+      serverName?: string;
+    }
+  | {
+      kind: "connector_secret";
+      endpointId: string;
+      credentialKey: string;
+      platform: ConnectorPlatform;
+      endpointLabel?: string;
+    };
+
+export interface SecretFulfilledMeta {
+  targetKind: SecretInputTargetKind;
+  savedFieldIds: string[];
+  mcpEnvKeys?: string[];
+  mcpHeaderKeys?: string[];
+  connectorUpdatedKeys?: string[];
+}
+
 export interface ApprovalDecisionResult {
   status: "approved" | "rejected";
   chosenOptionId?: string;
@@ -1240,6 +1291,7 @@ export interface ApprovalDecisionResult {
     key: string;
     value: string;
   };
+  secretFulfilled?: SecretFulfilledMeta;
 }
 
 export type QuickActionKind = "agent_prompt" | "extension" | "transform_copy";

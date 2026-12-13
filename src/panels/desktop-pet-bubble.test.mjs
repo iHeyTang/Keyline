@@ -106,6 +106,25 @@ test("resolveApprovalDisplayOptions enriches external_send approvals with approv
   assert.deepEqual(opts.map((o) => o.id), ["approve", "approve_and_auto_send", "reject"]);
 });
 
+test("resolveApprovalDisplayOptions suppresses 1-click actions for secret_input approvals", () => {
+  const opts = resolveApprovalDisplayOptions({
+    id: "ap-secret",
+    agentId: "ag-1",
+    title: "配置统计令牌",
+    summary: "机密盲填",
+    status: "pending",
+    actionKind: "secret_input",
+    detail: { desktopOnly: true },
+    options: [
+      { id: "secret_saved", label: "安全保存", tone: "primary" },
+      { id: "cancel", label: "暂不配置", tone: "destructive" },
+    ],
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  assert.deepEqual(opts, []);
+});
+
 test("resolvePetBubbleWindowSize reserves room for stacked peeking layers and fanned-out deck", () => {
   const single = resolvePetBubbleWindowSize({ queueLength: 1, hasInlineActions: false, fanned: false });
   const twoStacked = resolvePetBubbleWindowSize({ queueLength: 2, hasInlineActions: false, fanned: false });
