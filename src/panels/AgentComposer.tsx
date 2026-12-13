@@ -12,6 +12,7 @@ import {
   type SetStateAction,
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
+import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
 import { selectPlaybooksForComposer } from "../shared/capability-scope";
@@ -44,6 +45,73 @@ import { tokenizeComposerSyntax } from "../shared/composer-syntax";
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
+
+function ComposerAttachmentChip({
+  attachment,
+  pending,
+  onRemove,
+}: {
+  attachment: AgentDraftAttachment;
+  pending: boolean;
+  onRemove(): void;
+}) {
+  const isImage = detectArtifactPreviewKind({
+    name: attachment.name,
+    mimeType: attachment.type || attachment.file?.type || "",
+  }) === "image";
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isImage || !attachment.file) {
+      setThumbUrl(null);
+      return;
+    }
+    const created = URL.createObjectURL(attachment.file);
+    setThumbUrl(created);
+    return () => {
+      URL.revokeObjectURL(created);
+    };
+  }, [attachment.file, isImage]);
+
+  return (
+    <span data-has-thumb={Boolean(thumbUrl) || undefined}>
+      {thumbUrl ? (
+        <img className="agent-attachment-thumb" src={thumbUrl} alt={attachment.name} />
+      ) : isImage ? (
+        <svg
+          className="agent-attachment-icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" />
+          <circle cx="5.7" cy="6.3" r="1.05" fill="currentColor" stroke="none" />
+          <path d="m2.9 11.4 3-3 2.3 2.2 1.9-1.9 3 2.7" />
+        </svg>
+      ) : null}
+      <b title={attachment.name}>{attachment.name}</b>
+      <Tooltip content="移除附件" placement="up" renderAnchor={(props) => (
+        <Button
+          {...props}
+          variant="text"
+          size="small"
+          iconOnly
+          disabled={pending}
+          aria-label={`移除 ${attachment.name}`}
+          onClick={onRemove}
+        >
+          ×
+        </Button>
+      )} />
+    </span>
+  );
+}
 
 type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "clipboard" | "browser" | "command";
 
@@ -1712,32 +1780,24 @@ export function AgentComposer({
           </div>
         )}
 
-        <div className="agent-attachments">
-          {draft.attachments.map((attachment) => (
-            <span key={attachment.id}>
-              <b title={attachment.name}>{attachment.name}</b>
-              <Tooltip content="移除附件" placement="up" renderAnchor={(props) => (
-                <Button
-                  {...props}
-                  variant="text"
-                  size="small"
-                  iconOnly
-                  disabled={pending}
-                  aria-label={`移除 ${attachment.name}`}
-                  onClick={() =>
-                    onDraftChange((current) => ({
-                      ...current,
-                      requestId: crypto.randomUUID(),
-                      attachments: current.attachments.filter((item) => item.id !== attachment.id),
-                    }))
-                  }
-                >
-                  ×
-                </Button>
-              )} />
-            </span>
-          ))}
-        </div>
+        {draft.attachments.length > 0 && (
+          <div className="agent-attachments">
+            {draft.attachments.map((attachment) => (
+              <ComposerAttachmentChip
+                key={attachment.id}
+                attachment={attachment}
+                pending={pending}
+                onRemove={() =>
+                  onDraftChange((current) => ({
+                    ...current,
+                    requestId: crypto.randomUUID(),
+                    attachments: current.attachments.filter((item) => item.id !== attachment.id),
+                  }))
+                }
+              />
+            ))}
+          </div>
+        )}
 
         <div
           className="agent-composer-input-wrap"

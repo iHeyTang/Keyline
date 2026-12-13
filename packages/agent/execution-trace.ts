@@ -5,12 +5,21 @@ export type ExecutionStepKind =
   | "command"
   | "file_change"
   | "file_read"
+  | "image_view"
   | "web_search"
   | "mcp"
   | "plan"
   | "tool"
   | "error"
   | "terminal";
+
+export interface ExecutionStepImage {
+  kind: "path" | "artifact";
+  path?: string;
+  artifactId?: string;
+  name: string;
+  mimeType?: string;
+}
 
 export interface FileChangeItem {
   path: string;
@@ -34,6 +43,7 @@ export interface ExecutionStep {
   command?: string;
   exitCode?: number;
   files?: FileChangeItem[];
+  images?: ExecutionStepImage[];
   planItems?: PlanChecklistItem[];
   detail?: string;
   input?: string;
@@ -127,6 +137,201 @@ function shortPath(filePath: string): string {
   const parts = clean.split("/").filter(Boolean);
   if (parts.length <= 2) return clean;
   return parts.slice(-2).join("/");
+}
+
+const DISPLAYABLE_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|avif|bmp|ico|svg)$/i;
+const DISPLAYABLE_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)$/i;
+const RUN_INPUT_IMAGE_PATH_RE = /(?:^|\/)runs\/[^/]+\/inputs\/(?:steer-)?[0-9a-f]{8}-([^/]+)$/i;
+const ARTIFACT_LINK_RE = /^keyline:\/\/artifact\/([a-zA-Z0-9_-]{6,64})$/;
+
+export function isDisplayableImagePath(filePath?: string): boolean {
+  if (!filePath) return false;
+  const trimmed = filePath.trim().replace(/[?#].*$/, "");
+  return DISPLAYABLE_IMAGE_EXT_RE.test(trimmed);
+}
+
+export function isDisplayableImageMime(mimeType?: string): boolean {
+  return typeof mimeType === "string" && DISPLAYABLE_IMAGE_MIME_RE.test(mimeType.trim());
+}
+
+export function formatToolImageName(rawPath: string): string {
+  const clean = rawPath.trim().replace(/\\/g, "/");
+  const inputMatch = clean.match(RUN_INPUT_IMAGE_PATH_RE);
+  if (inputMatch?.[1]) return inputMatch[1];
+  const parts = clean.split("/").filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+export function formatToolImageTitlePath(rawPath: string): string {
+  const clean = rawPath.trim().replace(/\\/g, "/");
+  const inputMatch = clean.match(RUN_INPUT_IMAGE_PATH_RE);
+  if (inputMatch?.[1]) return inputMatch[1];
+  return shortPath(clean);
+}
+
+function collectArtifactImagesFromValue(
+  value: unknown,
+  out: ExecutionStepImage[],
+  seen: Set<string>,
+  depth = 0,
+): void {
+  if (depth > 4 || out.length >= 6 || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      const parsed = tryParseJson(trimmed);
+      if (parsed !== undefined) collectArtifactImagesFromValue(parsed, out, seen, depth + 1);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (out.length >= 6) break;
+      collectArtifactImagesFromValue(item, out, seen, depth + 1);
+    }
+    return;
+  }
+  const rec = asRecord(value);
+  if (!rec) return;
+
+  // Unwrap MCP content blocks: { content: [{ type: "text", text: "{...}" }] }
+  if (Array.isArray(rec.content)) {
+    for (const part of rec.content) {
+      const partRec = asRecord(part);
+      if (partRec?.type === "text" && typeof partRec.text === "string") {
+        collectArtifactImagesFromValue(partRec.text, out, seen, depth + 1);
+      }
+    }
+  }
+
+  const pushArtifact = (id: string, name?: string, mimeType?: string) => {
+    const cleanId = id.trim();
+    if (!cleanId || seen.has(`artifact:${cleanId}`) || out.length >= 6) return;
+    const resolvedName = name?.trim() || "图片";
+    if (!isDisplayableImageMime(mimeType) && !isDisplayableImagePath(resolvedName)) return;
+    seen.add(`artifact:${cleanId}`);
+    out.push({
+      kind: "artifact",
+      artifactId: cleanId,
+      name: resolvedName,
+      ...(mimeType?.trim() ? { mimeType: mimeType.trim() } : {}),
+    });
+  };
+
+  if (typeof rec.id === "string" && (typeof rec.mimeType === "string" || typeof rec.name === "string")) {
+    pushArtifact(
+      rec.id,
+      typeof rec.name === "string" ? rec.name : undefined,
+      typeof rec.mimeType === "string" ? rec.mimeType : undefined,
+    );
+  }
+  if (typeof rec.artifactId === "string") {
+    pushArtifact(
+      rec.artifactId,
+      typeof rec.name === "string" ? rec.name : undefined,
+      typeof rec.mimeType === "string" ? rec.mimeType : undefined,
+    );
+  }
+  if (typeof rec.previewLink === "string") {
+    const linkMatch = rec.previewLink.trim().match(ARTIFACT_LINK_RE);
+    if (linkMatch?.[1]) {
+      const artRec = asRecord(rec.artifact);
+      pushArtifact(
+        linkMatch[1],
+        typeof artRec?.name === "string" ? artRec.name : (typeof rec.name === "string" ? rec.name : "screenshot.png"),
+        typeof artRec?.mimeType === "string" ? artRec.mimeType : (typeof rec.mimeType === "string" ? rec.mimeType : undefined),
+      );
+    }
+  }
+  if (rec.artifact && typeof rec.artifact === "object") {
+    collectArtifactImagesFromValue(rec.artifact, out, seen, depth + 1);
+  }
+  if (Array.isArray(rec.artifacts)) {
+    collectArtifactImagesFromValue(rec.artifacts, out, seen, depth + 1);
+  }
+}
+
+export function extractToolImages(tool: Pick<ToolExecution, "name" | "label" | "input" | "output">): ExecutionStepImage[] {
+  const lower = tool.name.trim().toLowerCase();
+  const parsedInput = asRecord(tryParseJson(tool.input));
+  const parsedOutput = tryParseJson(tool.output);
+  const out: ExecutionStepImage[] = [];
+  const seen = new Set<string>();
+
+  const pushPath = (raw: string, requireImageExt: boolean) => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes("\n") || trimmed.length > 4_096) return;
+    if (requireImageExt && !isDisplayableImagePath(trimmed)) return;
+    if (seen.has(`path:${trimmed}`) || out.length >= 6) return;
+    seen.add(`path:${trimmed}`);
+    out.push({
+      kind: "path",
+      path: trimmed,
+      name: formatToolImageName(trimmed),
+    });
+  };
+
+  const isExplicitImageTool = lower === "image_view" || lower === "view_image" || lower === "read_image";
+  if (isExplicitImageTool) {
+    if (parsedInput) {
+      for (const key of ["path", "file_path", "image_path", "filepath", "file"] as const) {
+        const val = parsedInput[key];
+        if (typeof val === "string") pushPath(val, false);
+        else if (Array.isArray(val)) {
+          for (const entry of val) {
+            if (typeof entry === "string") pushPath(entry, false);
+          }
+        }
+      }
+    } else if (typeof tool.input === "string" && tool.input.trim()) {
+      pushPath(tool.input, false);
+    }
+    if (out.length === 0 && typeof tool.label === "string") {
+      const m = tool.label.trim().match(/^查看图片\s+(.+)$/);
+      if (m?.[1] && !m[1].endsWith("…") && !m[1].endsWith("...")) {
+        pushPath(m[1], false);
+      }
+    }
+  } else if (lower === "read" || lower === "read_file" || lower === "view_file" || lower === "fs_read") {
+    const candidate = typeof parsedInput?.file_path === "string" ? parsedInput.file_path
+      : typeof parsedInput?.path === "string" ? parsedInput.path : "";
+    if (candidate) pushPath(candidate, true);
+  } else if (lower === "reference_read" || lower === "keyline_read_reference" || lower.endsWith("__keyline_read_reference")) {
+    const refId = typeof parsedInput?.id === "string" ? parsedInput.id.trim() : "";
+    const outputRec = asRecord(parsedOutput);
+    const looksLikeImage = Boolean(
+      (typeof tool.output === "string" && /已读取图片附件|image\//i.test(tool.output))
+      || isDisplayableImageMime(typeof outputRec?.mimeType === "string" ? outputRec.mimeType : undefined)
+      || isDisplayableImagePath(typeof outputRec?.name === "string" ? outputRec.name : undefined),
+    );
+    if (refId && looksLikeImage && !seen.has(`artifact:${refId}`)) {
+      seen.add(`artifact:${refId}`);
+      out.push({
+        kind: "artifact",
+        artifactId: refId,
+        name: typeof outputRec?.name === "string" && outputRec.name.trim() ? outputRec.name.trim() : "图片附件",
+        ...(typeof outputRec?.mimeType === "string" ? { mimeType: outputRec.mimeType } : {}),
+      });
+    }
+  }
+
+  // Extract image artifacts returned in any tool output (e.g. browser_screenshot, artifact_publish, keyline_run_tool)
+  if (parsedOutput !== undefined) {
+    collectArtifactImagesFromValue(parsedOutput, out, seen, 0);
+  } else if (typeof tool.output === "string" && tool.output.trim()) {
+    const linkMatches = tool.output.matchAll(/keyline:\/\/artifact\/([a-zA-Z0-9_-]{6,64})/g);
+    const isLikelyImageTool = lower.includes("screenshot") || lower.includes("image");
+    if (isLikelyImageTool) {
+      for (const m of linkMatches) {
+        const id = m[1];
+        if (!id || seen.has(`artifact:${id}`) || out.length >= 6) continue;
+        seen.add(`artifact:${id}`);
+        out.push({ kind: "artifact", artifactId: id, name: "screenshot.png", mimeType: "image/png" });
+      }
+    }
+  }
+
+  return out;
 }
 
 function tryParseJson(text?: string): unknown {
@@ -868,6 +1073,31 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       return actions;
     }
 
+    if (itemType === "image_view" || itemType === "imageView") {
+      const rawPath = typeof item.path === "string" ? item.path.trim() : "";
+      const display = rawPath ? formatToolImageTitlePath(rawPath) : "";
+      const label = display ? `查看图片 ${truncateText(display, 80)}` : "查看图片";
+      if (!isCompleted) {
+        actions.push({
+          type: "tool_start",
+          id: itemId,
+          name: "image_view",
+          label,
+          ...(rawPath ? { input: rawPath } : {}),
+        });
+      } else {
+        actions.push({
+          type: "tool_end",
+          id: itemId,
+          name: "image_view",
+          label,
+          ...(rawPath ? { input: rawPath } : {}),
+          status: item.status === "failed" ? "failed" : "completed",
+        });
+      }
+      return actions;
+    }
+
     if (itemType === "error") {
       const msg = unwrapStructuredError(item.message ?? item.error ?? item);
       if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
@@ -1261,12 +1491,54 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
     };
   }
 
+  const extractedImages = extractToolImages(tool);
+  const stepImages = extractedImages.length > 0 ? extractedImages : undefined;
+
+  // 2.5 Explicit image view (Codex image_view, view_image, etc.)
+  if (lower === "image_view" || lower === "view_image" || lower === "read_image") {
+    const firstPath = stepImages?.find((img) => img.kind === "path")?.path;
+    const titleTarget = firstPath ? formatToolImageTitlePath(firstPath) : "";
+    const title = titleTarget ? `查看图片 ${truncateText(titleTarget, 72)}` : "查看图片";
+    return {
+      id: `tool-${tool.id}`,
+      kind: "image_view",
+      title,
+      ...(stepImages ? { images: stepImages } : {}),
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
   // 3. File read / workspace search
   if (lower === "read" || lower === "read_file" || lower === "view_file" || lower === "fs_read"
     || lower === "grep" || lower === "search_file_content" || lower === "glob"
     || lower === "find_files" || lower === "ls" || lower === "list_directory" || lower === "fs_search") {
     const isSearch = lower === "grep" || lower === "search_file_content" || lower === "glob" || lower === "find_files" || lower === "fs_search";
     const isList = lower === "ls" || lower === "list_directory";
+    if (!isSearch && !isList && stepImages?.length) {
+      const firstPath = stepImages[0]?.path;
+      const titleTarget = firstPath ? formatToolImageTitlePath(firstPath) : stepImages[0]!.name;
+      return {
+        id: `tool-${tool.id}`,
+        kind: "image_view",
+        title: `查看图片 ${truncateText(titleTarget, 72)}`,
+        images: stepImages,
+        status: tool.status,
+        order,
+        startedAt: tool.startedAt,
+        finishedAt: tool.finishedAt,
+        input: tool.input,
+        output: tool.output,
+        error: tool.error,
+        tool,
+      };
+    }
     const target = typeof parsedInput?.pattern === "string" ? parsedInput.pattern
       : typeof parsedInput?.query === "string" ? parsedInput.query
         : typeof parsedInput?.file_path === "string" ? shortPath(parsedInput.file_path)
@@ -1346,10 +1618,12 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
   // 6. MCP tool calls
   if (lower === "mcp_tool_call" || lower.startsWith("mcp__")) {
     const label = tool.label?.trim() || summarizeToolCallLabel(tool.name, tool.input);
+    const isScreenshot = lower.endsWith("__browser_screenshot");
     return {
       id: `tool-${tool.id}`,
-      kind: "mcp",
-      title: label,
+      kind: isScreenshot && stepImages?.length ? "image_view" : "mcp",
+      title: isScreenshot && stepImages?.length ? `页面截图 ${stepImages[0]!.name}` : label,
+      ...(stepImages ? { images: stepImages } : {}),
       status: tool.status,
       order,
       startedAt: tool.startedAt,
@@ -1370,8 +1644,9 @@ export function classifyToolExecution(tool: ToolExecution, fallbackOrder: number
       : displayName;
   return {
     id: `tool-${tool.id}`,
-    kind: "tool",
-    title,
+    kind: (lower === "reference_read" && stepImages?.length) ? "image_view" : "tool",
+    title: (lower === "reference_read" && stepImages?.length) ? `查看图片 ${stepImages[0]!.name}` : title,
+    ...(stepImages ? { images: stepImages } : {}),
     status: tool.status,
     order,
     startedAt: tool.startedAt,
@@ -1705,6 +1980,7 @@ export function summarizeExecutionTrace(
       if (active.kind === "command") head = `正在运行 ${truncateText(active.title, 44)}`;
       else if (active.kind === "file_change") head = `正在${active.title}`;
       else if (active.kind === "file_read") head = `正在${active.title}`;
+      else if (active.kind === "image_view") head = `正在${active.title}`;
       else if (active.kind === "web_search") head = active.title;
       else if (active.kind === "thinking") head = "思考中";
       else head = active.title;
@@ -1716,6 +1992,7 @@ export function summarizeExecutionTrace(
   let commandCount = 0;
   let fileChangeCount = 0;
   let fileReadCount = 0;
+  let imageViewCount = 0;
   let webSearchCount = 0;
   let otherToolCount = 0;
 
@@ -1725,6 +2002,7 @@ export function summarizeExecutionTrace(
       case "command": commandCount += 1; break;
       case "file_change": fileChangeCount += step.files?.length || 1; break;
       case "file_read": fileReadCount += 1; break;
+      case "image_view": imageViewCount += 1; break;
       case "web_search": webSearchCount += 1; break;
       case "mcp":
       case "tool":
@@ -1741,6 +2019,7 @@ export function summarizeExecutionTrace(
   if (commandCount > 0) parts.push(`运行 ${commandCount} 条命令`);
   if (fileChangeCount > 0) parts.push(`修改 ${fileChangeCount} 个文件`);
   if (fileReadCount > 0) parts.push(`查阅 ${fileReadCount} 处文件`);
+  if (imageViewCount > 0) parts.push(`查看 ${imageViewCount} 张图片`);
   if (webSearchCount > 0) parts.push(`搜索 ${webSearchCount} 次网页`);
   if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
 

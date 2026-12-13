@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import {
   buildSkillMarkdown,
   discoverLocalFilesystemSkills,
@@ -10,7 +10,7 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, boundText, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
@@ -19,7 +19,14 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type MatterDocumentStatus, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
-import { accumulateUsage, mergeUsage } from "./execution-trace.ts";
+import {
+  accumulateUsage,
+  extractToolImages,
+  formatToolImageName,
+  isDisplayableImageMime,
+  mergeUsage,
+  parseCliLogsToTrace,
+} from "./execution-trace.ts";
 import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { buildFeishuActionCardSnippet, buildOfficialLarkMcpConfig, parseStoredUserOAuthState } from "./connectors/feishu-workspace.ts";
@@ -119,7 +126,7 @@ import {
   type PersistedRuntimeQuotaState,
 } from "./runtime-quota.ts";
 import {
-  cleanupLegacyManagedWorkspaceSkills, collectOutputArtifacts, ensureMatterSharedDir, materializeArtifactToDir,
+  cleanupLegacyManagedWorkspaceSkills, collectOutputArtifacts, ensureMatterSharedDir, inferMimeType, materializeArtifactToDir,
   prepareExecutionWorkspace, resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills, writeWorkspaceMcpConfig,
 } from "./workspace-isolation.ts";
 import {
@@ -2302,6 +2309,10 @@ export class AgentEngine {
           validation(args.runId, "运行标识", 64),
           typeof args.limit === "number" ? args.limit : 200,
         );
+      case "run_tool_image_resolve":
+        return this.resolveRunToolImage(args);
+      case "run_tool_image_read":
+        return this.readRunToolImageSlice(args);
       case "channel_workspace_bundle": {
         const includeArchived = Boolean(args.includeArchived);
         const organizations = this.store.workspace.listOrganizations(false);
@@ -4140,6 +4151,161 @@ export class AgentEngine {
     return this.listExternalProviders();
   }
 
+  private resolveRunToolImage(args: Record<string, unknown>):
+    | { kind: "file"; path: string; name: string; displayPath: string; mimeType: string; size: number; updatedAt: number }
+    | { kind: "artifact"; artifact: import("./protocol.ts").Artifact } {
+    const runId = validation(args.runId, "运行标识", 64);
+    const rawPath = validation(args.path, "图片路径", 4_096);
+    const toolCallId = typeof args.toolCallId === "string" && args.toolCallId.trim()
+      ? args.toolCallId.trim()
+      : undefined;
+
+    const ctx = this.store.getRunToolImageContext(runId);
+    if (!ctx) throw new Error("未找到对应的运行记录。");
+
+    const matchedPaths = new Set<string>();
+    const scopedTools = toolCallId
+      ? ctx.tools.filter((tool) => tool.id === toolCallId)
+      : ctx.tools;
+    for (const tool of scopedTools) {
+      for (const img of extractToolImages(tool)) {
+        if (img.kind === "path" && img.path) matchedPaths.add(img.path);
+      }
+    }
+    // If a specific toolCallId wasn't found in structured DB (e.g. reconstructed from CLI logs), check all tools & logs.
+    if (!matchedPaths.has(rawPath)) {
+      if (toolCallId) {
+        for (const tool of ctx.tools) {
+          for (const img of extractToolImages(tool)) {
+            if (img.kind === "path" && img.path) matchedPaths.add(img.path);
+          }
+        }
+      }
+      if (!matchedPaths.has(rawPath)) {
+        const logs = this.store.runCliLogs(runId, 400);
+        if (logs.length > 0) {
+          const parsedTrace = parseCliLogsToTrace(logs);
+          for (const step of parsedTrace.steps) {
+            for (const img of step.images ?? []) {
+              if (img.kind === "path" && img.path) matchedPaths.add(img.path);
+            }
+          }
+        }
+      }
+    }
+    if (!matchedPaths.has(rawPath)) {
+      throw new Error("无权读取该图片路径。");
+    }
+
+    let baseCwd = ctx.workspacePath?.trim() || "";
+    if (!baseCwd && ctx.backgroundTaskId) {
+      try {
+        baseCwd = this.store.background.task(ctx.backgroundTaskId).workspacePath?.trim() || "";
+      } catch { /* ignore */ }
+    }
+    const candidatePath = isAbsolute(rawPath) ? rawPath : (baseCwd ? resolve(baseCwd, rawPath) : "");
+    if (candidatePath && existsSync(candidatePath)) {
+      let canonical: string;
+      try {
+        canonical = realpathSync(candidatePath);
+      } catch {
+        throw new Error("找不到该工具查看的图片文件。");
+      }
+      const stat = statSync(canonical);
+      if (!stat.isFile()) throw new Error("目标不是有效的图片文件。");
+      if (stat.size <= 0 || stat.size > MAX_UPLOAD_BYTES) {
+        throw new Error("图片大小超出在线预览限制。");
+      }
+      let mimeType = inferMimeType(basename(canonical));
+      if (!isDisplayableImageMime(mimeType)) {
+        // Sniff common binary image magic bytes if extension is missing or non-standard
+        const probe = Buffer.alloc(16);
+        const fd = openSync(canonical, "r");
+        try {
+          const n = readSync(fd, probe, 0, Math.min(16, stat.size), 0);
+          if (n >= 8 && probe[0] === 0x89 && probe[1] === 0x50 && probe[2] === 0x4e && probe[3] === 0x47) {
+            mimeType = "image/png";
+          } else if (n >= 3 && probe[0] === 0xff && probe[1] === 0xd8 && probe[2] === 0xff) {
+            mimeType = "image/jpeg";
+          } else if (n >= 6 && (probe.subarray(0, 6).toString("ascii") === "GIF87a" || probe.subarray(0, 6).toString("ascii") === "GIF89a")) {
+            mimeType = "image/gif";
+          } else if (n >= 12 && probe.subarray(0, 4).toString("ascii") === "RIFF" && probe.subarray(8, 12).toString("ascii") === "WEBP") {
+            mimeType = "image/webp";
+          }
+        } finally {
+          closeSync(fd);
+        }
+      }
+      if (!isDisplayableImageMime(mimeType)) {
+        throw new Error("该文件不是可展示的图片格式。");
+      }
+      return {
+        kind: "file",
+        path: canonical,
+        name: formatToolImageName(rawPath),
+        displayPath: rawPath,
+        mimeType,
+        size: stat.size,
+        updatedAt: Math.floor(stat.mtimeMs),
+      };
+    }
+
+    // Fallback: if a materialized run-input image was cleaned up, recover its stored Artifact by 8-hex prefix.
+    const inputMatch = rawPath.replace(/\\/g, "/").match(/(?:^|\/)runs\/[^/]+\/inputs\/([0-9a-f]{8})-([^/]+)$/i);
+    if (inputMatch?.[1] && inputMatch?.[2]) {
+      const artifact = this.store.findImageArtifactByPrefix(inputMatch[1], inputMatch[2]);
+      if (artifact) {
+        return { kind: "artifact", artifact };
+      }
+    }
+    throw new Error("找不到该工具查看的图片文件。");
+  }
+
+  private readRunToolImageSlice(args: Record<string, unknown>) {
+    const resolved = this.resolveRunToolImage(args);
+    const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
+    const requestedLength = typeof args.length === "number" && Number.isSafeInteger(args.length) && args.length >= 1
+      ? Math.min(args.length, MAX_ARTIFACT_READ_BYTES)
+      : 512 * 1024;
+    if (resolved.kind === "artifact") {
+      const slice = this.store.readArtifact(resolved.artifact.id, offset, requestedLength);
+      return {
+        name: slice.artifact.name,
+        mimeType: slice.artifact.mimeType,
+        size: slice.artifact.size,
+        offset: slice.offset,
+        nextOffset: slice.nextOffset,
+        base64: slice.buffer.toString("base64"),
+      };
+    }
+    if (offset > resolved.size) throw new Error("读取范围无效。");
+    const toRead = Math.min(requestedLength, Math.max(0, resolved.size - offset));
+    const buffer = Buffer.alloc(toRead);
+    if (toRead > 0) {
+      const fd = openSync(resolved.path, "r");
+      try {
+        let total = 0;
+        while (total < toRead) {
+          const n = readSync(fd, buffer, total, toRead - total, offset + total);
+          if (n <= 0) break;
+          total += n;
+        }
+        if (total !== toRead) throw new Error("图片文件内容不完整。");
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const nextOffset = offset + toRead < resolved.size ? offset + toRead : null;
+    return {
+      name: resolved.name,
+      mimeType: resolved.mimeType,
+      size: resolved.size,
+      offset,
+      nextOffset,
+      base64: buffer.toString("base64"),
+    };
+  }
+
   private resolveWorkspaceRoots(args: Record<string, unknown>): {
     scope: WorkspaceFileScope;
     root: WorkspaceRootInfo;
@@ -4486,6 +4652,17 @@ export class AgentEngine {
       if (!steered) {
         return interruptAndEnqueue();
       }
+      let steeredArtifactIds: string[] = [];
+      if (safeAttachments.length > 0) {
+        try {
+          steeredArtifactIds = this.store.saveInputAttachments(safeAttachments, matter.orgId ?? null, null).map((a) => a.id);
+        } catch {
+          steeredArtifactIds = [];
+        }
+      }
+      const effectiveMailBody = steeredArtifactIds.length > 0
+        ? (cleanText || displayBody)
+        : mailBody;
       this.store.workspace.sendMail({
         channelId,
         taskId: steerRun.backgroundTaskId ?? rootId,
@@ -4493,12 +4670,14 @@ export class AgentEngine {
         toAgentId: ownerAgentId,
         kind: "boss_instruction",
         subject: `即时插话：${matter.title}`,
-        body: mailBody,
+        body: effectiveMailBody,
+        ...(steeredArtifactIds.length > 0 ? { artifactIds: steeredArtifactIds } : {}),
         metadata: {
           deliveryMode: "steer",
           steeredTaskId: steerRun.backgroundTaskId ?? rootId,
           steeredRunId: steerRun.id,
           ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+          ...(steeredArtifactIds.length > 0 && !cleanText ? { emptyText: true } : {}),
         },
       });
       this.store.updateMatterMeta(rootId, {

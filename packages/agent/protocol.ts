@@ -1552,6 +1552,7 @@ export interface BackgroundTask {
   scheduledAt?: number;
   finishedAt?: number;
   error?: string;
+  attachmentIds?: string[];
   result?: { text: string; artifacts: Artifact[]; extensions?: ExtensionHandoff[] };
   previousAttempts?: {
     runId: string;
@@ -1649,6 +1650,7 @@ export interface MatterXray {
   timeline: MatterTimelineItem[];
   decisions: ApprovalRequest[];
   artifacts: Artifact[];
+  inputArtifacts?: Artifact[];
   documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;

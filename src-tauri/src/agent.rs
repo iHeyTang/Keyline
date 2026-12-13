@@ -1114,6 +1114,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "approval_resolve",
     "approvals_list",
     "run_logs",
+    "run_tool_image_resolve",
+    "run_tool_image_read",
     "channel_workspace_bundle",
     "quick_actions_list",
     "quick_action_upsert",
@@ -3360,6 +3362,259 @@ fn serve_workspace_file_protocol(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ToolImageStreamQuery {
+    run_id: String,
+    tool_call_id: Option<String>,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ToolImageResolved {
+    File {
+        path: String,
+        name: String,
+        #[serde(rename = "mimeType", default)]
+        mime_type: String,
+    },
+    Artifact {
+        artifact: ToolImageArtifactRef,
+    },
+}
+
+#[derive(Deserialize)]
+struct ToolImageArtifactRef {
+    id: String,
+}
+
+fn parse_tool_image_stream_query(uri: &tauri::http::Uri) -> Option<ToolImageStreamQuery> {
+    if !uri.path().starts_with("/_tool_img/") {
+        return None;
+    }
+    let parsed = tauri::Url::parse(&uri.to_string()).ok()?;
+    let mut run_id = String::new();
+    let mut tool_call_id = None;
+    let mut path = String::new();
+    for (k, v) in parsed.query_pairs() {
+        let val = v.into_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "runId" => run_id = val,
+            "toolCallId" => tool_call_id = Some(val),
+            "path" => path = val,
+            _ => {}
+        }
+    }
+    if !valid_id(&run_id) || path.trim().is_empty() || path.len() > 4_096 {
+        return None;
+    }
+    Some(ToolImageStreamQuery {
+        run_id,
+        tool_call_id,
+        path,
+    })
+}
+
+fn serve_cached_artifact_response(
+    method: &Method,
+    cached: &CachedArtifact,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let total_len = cached.bytes.len();
+    let svg_csp = (cached.mime_type == "image/svg+xml")
+        .then_some("default-src 'none'; style-src 'unsafe-inline'");
+
+    match parse_byte_range(range_header, total_len) {
+        Ok(Some((start, end))) => {
+            let chunk_len = end - start + 1;
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                cached.bytes[start..=end].to_vec()
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, &cached.mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "private, max-age=3600")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Ok(None) => {
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                cached.bytes.as_ref().clone()
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, &cached.mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "private, max-age=3600")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Err(()) => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
+    }
+}
+
+fn serve_tool_image_protocol(
+    app: &AppHandle,
+    method: &Method,
+    query: &ToolImageStreamQuery,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let mut payload = json!({
+        "runId": query.run_id,
+        "path": query.path,
+    });
+    if let Some(tool_call_id) = query.tool_call_id.as_deref() {
+        payload["toolCallId"] = json!(tool_call_id);
+    }
+    let Ok(raw) = app
+        .state::<AgentState>()
+        .call(app, "run_tool_image_resolve", payload)
+    else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    let Ok(resolved) = serde_json::from_value::<ToolImageResolved>(raw) else {
+        return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    match resolved {
+        ToolImageResolved::Artifact { artifact } => {
+            if !valid_id(&artifact.id) {
+                return empty_protocol_response(StatusCode::BAD_REQUEST);
+            }
+            let cached = match load_cached_artifact(app, &artifact.id) {
+                Ok(item) => item,
+                Err(code) => return empty_protocol_response(code),
+            };
+            if !cached.mime_type.starts_with("image/") {
+                return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+            serve_cached_artifact_response(method, &cached, range_header)
+        }
+        ToolImageResolved::File {
+            path,
+            name,
+            mime_type,
+        } => {
+            let Ok(target) = std::fs::canonicalize(&path) else {
+                return empty_protocol_response(StatusCode::NOT_FOUND);
+            };
+            if !target.is_file() {
+                return empty_protocol_response(StatusCode::BAD_REQUEST);
+            }
+            let resolved_mime = resolve_artifact_mime(&name, &mime_type);
+            if !resolved_mime.starts_with("image/") {
+                return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+            let Ok(mut file) = fs::File::open(&target) else {
+                return empty_protocol_response(StatusCode::NOT_FOUND);
+            };
+            let Ok(meta) = file.metadata() else {
+                return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let file_len = meta.len();
+            if file_len == 0 || file_len > ARTIFACT_MAX_BYTES as u64 {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let Ok(total_len) = usize::try_from(file_len) else {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            };
+            let svg_csp = (resolved_mime == "image/svg+xml")
+                .then_some("default-src 'none'; style-src 'unsafe-inline'");
+
+            match parse_byte_range(range_header, total_len) {
+                Ok(Some((start, end))) => {
+                    let chunk_len = end - start + 1;
+                    let body = if *method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        if file.seek(SeekFrom::Start(start as u64)).is_err() {
+                            return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                        }
+                        let mut buf = vec![0u8; chunk_len];
+                        if file.read_exact(&mut buf).is_err() {
+                            return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                        }
+                        buf
+                    };
+                    let mut builder = Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(header::CONTENT_TYPE, &resolved_mime)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
+                        .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .header(header::CACHE_CONTROL, "private, max-age=300")
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                    if let Some(csp) = svg_csp {
+                        builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+                    }
+                    builder
+                        .body(body)
+                        .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+                }
+                Ok(None) => {
+                    let body = if *method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        let mut buf = Vec::with_capacity(total_len);
+                        if file.read_to_end(&mut buf).is_err() {
+                            return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                        }
+                        buf
+                    };
+                    let mut builder = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, &resolved_mime)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CONTENT_LENGTH, total_len.to_string())
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .header(header::CACHE_CONTROL, "private, max-age=300")
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                    if let Some(csp) = svg_csp {
+                        builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+                    }
+                    builder
+                        .body(body)
+                        .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+                }
+                Err(()) => Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                    .header(header::CONTENT_LENGTH, "0")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
+            }
+        }
+    }
+}
+
 pub(crate) fn serve_artifact_protocol(
     app: &AppHandle,
     webview_label: &str,
@@ -3400,6 +3655,13 @@ pub(crate) fn serve_artifact_protocol(
         return serve_workspace_file_protocol(app, &method, &query, range_header);
     }
 
+    if request.uri().path().starts_with("/_tool_img/") {
+        let Some(query) = parse_tool_image_stream_query(request.uri()) else {
+            return empty_protocol_response(StatusCode::BAD_REQUEST);
+        };
+        return serve_tool_image_protocol(app, &method, &query, range_header);
+    }
+
     let id = request
         .uri()
         .path()
@@ -3415,62 +3677,7 @@ pub(crate) fn serve_artifact_protocol(
         Ok(item) => item,
         Err(code) => return empty_protocol_response(code),
     };
-    let total_len = cached.bytes.len();
-    let svg_csp = (cached.mime_type == "image/svg+xml")
-        .then_some("default-src 'none'; style-src 'unsafe-inline'");
-
-    match parse_byte_range(range_header, total_len) {
-        Ok(Some((start, end))) => {
-            let chunk_len = end - start + 1;
-            let body = if method == Method::HEAD {
-                Vec::new()
-            } else {
-                cached.bytes[start..=end].to_vec()
-            };
-            let mut builder = Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_TYPE, &cached.mime_type)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
-                .header(header::CONTENT_LENGTH, chunk_len.to_string())
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "private, max-age=3600")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(csp) = svg_csp {
-                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-            }
-            builder
-                .body(body)
-                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        Ok(None) => {
-            let body = if method == Method::HEAD {
-                Vec::new()
-            } else {
-                cached.bytes.as_ref().clone()
-            };
-            let mut builder = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, &cached.mime_type)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_LENGTH, total_len.to_string())
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "private, max-age=3600")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(csp) = svg_csp {
-                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-            }
-            builder
-                .body(body)
-                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        Err(()) => Response::builder()
-            .status(StatusCode::RANGE_NOT_SATISFIABLE)
-            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
-            .header(header::CONTENT_LENGTH, "0")
-            .body(Vec::new())
-            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
-    }
+    serve_cached_artifact_response(&method, &cached, range_header)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -3533,6 +3740,33 @@ mod tests {
                 .parse()
                 .unwrap();
         assert_eq!(parse_workspace_stream_query(&regular_artifact), None);
+    }
+
+    #[test]
+    fn tool_image_stream_query_parser_validates_run_and_decodes_paths() {
+        let uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_tool_img/file.png?runId=b706a4de-b2b8-4875-90f0-82afad264d6a&toolCallId=call-1&path=%2Ftmp%2F%E6%88%AA%E5%9B%BE.png"
+                .parse()
+                .unwrap();
+        assert!(valid_artifact_uri(&uri));
+        assert_eq!(
+            parse_tool_image_stream_query(&uri),
+            Some(ToolImageStreamQuery {
+                run_id: "b706a4de-b2b8-4875-90f0-82afad264d6a".into(),
+                tool_call_id: Some("call-1".into()),
+                path: "/tmp/截图.png".into(),
+            })
+        );
+        let bad_run: tauri::http::Uri =
+            "keyline-artifact://localhost/_tool_img/file.png?runId=../bad&path=%2Ftmp%2Fa.png"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_tool_image_stream_query(&bad_run), None);
+        let missing_path: tauri::http::Uri =
+            "keyline-artifact://localhost/_tool_img/file.png?runId=b706a4de-b2b8-4875-90f0-82afad264d6a"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_tool_image_stream_query(&missing_path), None);
     }
 
     #[test]

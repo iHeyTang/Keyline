@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button } from "../../packages/ui/index.js";
-import type { Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button, Modal } from "../../packages/ui/index.js";
+import type { Artifact, Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
   formatCompactTokens,
@@ -10,9 +10,24 @@ import {
   stripAnsi,
   summarizeExecutionTrace,
   type ExecutionStep,
+  type ExecutionStepImage,
   type ExecutionStepKind,
   type FileChangeItem,
 } from "../../packages/agent/execution-trace.ts";
+import {
+  AgentArtifactPreview,
+  FileTypeIcon,
+  ToolImagePreview,
+  useMediaStreamSource,
+  type AgentArtifactFile,
+} from "./AgentArtifactPreview";
+import {
+  artifactStreamUrl,
+  readAgentArtifactBlob,
+  readToolImageBlob,
+  toolImageStreamUrl,
+  type ToolImageTarget,
+} from "./agent-image";
 import { getAgentToolPresentation } from "./agent-tool-presentation";
 import type { CliLogEntry } from "./PaperclipViews";
 
@@ -53,6 +68,8 @@ export interface RunExecutionTraceProps {
    * on a single header row, with any expanded step rail directly beneath.
    */
   headerLeading?: ReactNode;
+  onPreviewArtifact?: (artifact: AgentArtifactFile) => void;
+  onPreviewToolImage?: (target: ToolImageTarget) => void;
 }
 
 function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
@@ -86,6 +103,14 @@ function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M9.5 2.5H4.8A1.3 1.3 0 0 0 3.5 3.8v8.4a1.3 1.3 0 0 0 1.3 1.3h6.4a1.3 1.3 0 0 0 1.3-1.3V5.5L9.5 2.5Z" />
           <path d="M6 8.3h4M6 10.7h2.5" />
+        </svg>
+      );
+    case "image_view":
+      return (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" />
+          <circle cx="5.7" cy="6.3" r="1.05" fill="currentColor" stroke="none" />
+          <path d="m2.9 11.4 3-3 2.3 2.2 1.9-1.9 3 2.7" />
         </svg>
       );
     case "web_search":
@@ -153,14 +178,148 @@ function stepDurationShort(step: ExecutionStep): string | undefined {
   return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${secs % 60}s`;
 }
 
+function TraceStepImageThumb({
+  runId,
+  toolCallId,
+  image,
+  single,
+  onOpenArtifact,
+  onOpenToolImage,
+}: {
+  runId: string;
+  toolCallId?: string;
+  image: ExecutionStepImage;
+  single: boolean;
+  onOpenArtifact(artifact: AgentArtifactFile): void;
+  onOpenToolImage(target: ToolImageTarget): void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const artifactMetaRef = useRef<AgentArtifactFile | null>(null);
+
+  const isArtifact = image.kind === "artifact" && Boolean(image.artifactId);
+  const toolTarget = useMemo<ToolImageTarget | null>(() => (
+    !isArtifact && image.path
+      ? {
+          runId,
+          ...(toolCallId ? { toolCallId } : {}),
+          path: image.path,
+          name: image.name,
+          ...(image.mimeType ? { mimeType: image.mimeType } : {}),
+        }
+      : null
+  ), [image.mimeType, image.name, image.path, isArtifact, runId, toolCallId]);
+
+  const streamUrl = useMemo(() => {
+    if (isArtifact && image.artifactId) {
+      return artifactStreamUrl({ id: image.artifactId, name: image.name });
+    }
+    if (toolTarget) {
+      return toolImageStreamUrl(toolTarget);
+    }
+    return "";
+  }, [image.artifactId, image.name, isArtifact, toolTarget]);
+
+  const sourceKey = isArtifact
+    ? `trace-art:${image.artifactId}:${image.name}`
+    : `trace-img:${runId}:${toolCallId ?? ""}:${image.path ?? image.name}`;
+
+  const loadBlob = useCallback(async (signal: AbortSignal): Promise<Blob> => {
+    if (isArtifact && image.artifactId) {
+      let meta = artifactMetaRef.current;
+      if (!meta) {
+        meta = await invoke<Artifact>("agent_artifact_get", { id: image.artifactId });
+        artifactMetaRef.current = meta;
+      }
+      return readAgentArtifactBlob(meta, signal);
+    }
+    if (toolTarget) {
+      return readToolImageBlob(toolTarget, signal);
+    }
+    throw new Error("无效的图片引用。");
+  }, [image.artifactId, isArtifact, toolTarget]);
+
+  const { url, stage, handleMediaError } = useMediaStreamSource({
+    sourceKey,
+    streamUrl,
+    loadBlob,
+    enabled: Boolean(streamUrl),
+  });
+
+  const handleOpen = () => {
+    if (isArtifact && image.artifactId) {
+      const cached = artifactMetaRef.current;
+      if (cached) {
+        onOpenArtifact(cached);
+        return;
+      }
+      void invoke<Artifact>("agent_artifact_get", { id: image.artifactId })
+        .then((meta) => {
+          artifactMetaRef.current = meta;
+          onOpenArtifact(meta);
+        })
+        .catch(() => {
+          onOpenArtifact({
+            id: image.artifactId!,
+            name: image.name,
+            mimeType: image.mimeType || "image/png",
+            size: 0,
+          });
+        });
+      return;
+    }
+    if (toolTarget) {
+      onOpenToolImage(toolTarget);
+    }
+  };
+
+  if (stage === "failed") {
+    return (
+      <span className="pp-trace-image-missing" title={image.path || image.name}>
+        <FileTypeIcon kind="image" />
+        <span>{image.name}</span>
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="pp-trace-image-thumb"
+      data-single={single || undefined}
+      data-loaded={loaded || undefined}
+      title={image.path ? `查看图片 ${image.name} (${image.path})` : `查看图片 ${image.name}`}
+      aria-label={`放大预览图片 ${image.name}`}
+      onClick={handleOpen}
+    >
+      {url ? (
+        <img
+          key={url}
+          src={url}
+          alt={image.name}
+          loading="lazy"
+          onLoad={() => setLoaded(true)}
+          onError={handleMediaError}
+        />
+      ) : (
+        <span className="pp-trace-image-loading" role="status" aria-label="正在加载图片" />
+      )}
+      <span className="pp-trace-image-caption">{image.name}</span>
+    </button>
+  );
+}
+
 function TraceStepItem({
   runId,
   step,
   onOpenLink,
+  onOpenArtifact,
+  onOpenToolImage,
 }: {
   runId: string;
   step: ExecutionStep;
   onOpenLink: (url: string) => void;
+  onOpenArtifact: (artifact: AgentArtifactFile) => void;
+  onOpenToolImage: (target: ToolImageTarget) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [deferredRead, setDeferredRead] = useState<{ output: string } | { error: string } | undefined>();
@@ -373,6 +532,22 @@ function TraceStepItem({
           </div>
         )}
 
+        {step.images && step.images.length > 0 && (
+          <div className="pp-trace-images" data-count={step.images.length === 1 ? "1" : "many"}>
+            {step.images.map((img, idx) => (
+              <TraceStepImageThumb
+                key={`${idx}-${img.artifactId ?? img.path ?? img.name}`}
+                runId={runId}
+                toolCallId={step.tool?.id}
+                image={img}
+                single={step.images!.length === 1}
+                onOpenArtifact={onOpenArtifact}
+                onOpenToolImage={onOpenToolImage}
+              />
+            ))}
+          </div>
+        )}
+
         {detailNode}
       </div>
     </li>
@@ -389,13 +564,33 @@ export function RunExecutionTrace({
   showDiagnostics = false,
   disableLogStepFallback = false,
   headerLeading,
+  onPreviewArtifact,
+  onPreviewToolImage,
 }: RunExecutionTraceProps) {
   const running = run.status === "running";
   const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
   const [now, setNow] = useState(Date.now);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [showRawLogs, setShowRawLogs] = useState(false);
+  const [localPreviewArtifact, setLocalPreviewArtifact] = useState<AgentArtifactFile | null>(null);
+  const [localPreviewToolImage, setLocalPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const requestedLogsRef = useRef(false);
+
+  const handleOpenArtifact = useCallback((artifact: AgentArtifactFile) => {
+    if (onPreviewArtifact) {
+      onPreviewArtifact(artifact);
+    } else {
+      setLocalPreviewArtifact(artifact);
+    }
+  }, [onPreviewArtifact]);
+
+  const handleOpenToolImage = useCallback((target: ToolImageTarget) => {
+    if (onPreviewToolImage) {
+      onPreviewToolImage(target);
+    } else {
+      setLocalPreviewToolImage(target);
+    }
+  }, [onPreviewToolImage]);
 
   useEffect(() => {
     if (!running) return;
@@ -511,6 +706,8 @@ export function RunExecutionTrace({
               runId={run.id}
               step={step}
               onOpenLink={onOpenLink}
+              onOpenArtifact={handleOpenArtifact}
+              onOpenToolImage={handleOpenToolImage}
             />
           ))}
         </ol>
@@ -545,6 +742,39 @@ export function RunExecutionTrace({
       )}
     </div>
   ) : null;
+
+  const localPreviewModalNode = (
+    <>
+      {localPreviewArtifact && (
+        <Modal
+          open
+          className="agent-form-modal agent-preview-modal"
+          title={localPreviewArtifact.name}
+          onCancel={() => setLocalPreviewArtifact(null)}
+        >
+          <AgentArtifactPreview
+            artifact={localPreviewArtifact}
+            onClose={() => setLocalPreviewArtifact(null)}
+            onOpenLink={onOpenLink}
+          />
+        </Modal>
+      )}
+      {localPreviewToolImage && (
+        <Modal
+          open
+          className="agent-form-modal agent-preview-modal"
+          title={localPreviewToolImage.name}
+          onCancel={() => setLocalPreviewToolImage(null)}
+        >
+          <ToolImagePreview
+            target={localPreviewToolImage}
+            onClose={() => setLocalPreviewToolImage(null)}
+            onOpenLink={onOpenLink}
+          />
+        </Modal>
+      )}
+    </>
+  );
 
   if (headerLeading) {
     return (
@@ -587,6 +817,7 @@ export function RunExecutionTrace({
           )}
         </div>
         {railNode}
+        {localPreviewModalNode}
       </div>
     );
   }
@@ -619,6 +850,7 @@ export function RunExecutionTrace({
         <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
       </button>
       {railNode}
+      {localPreviewModalNode}
     </div>
   );
 }

@@ -689,6 +689,7 @@ function isToolExecutionStep(step: ExecutionStep): boolean {
     || step.kind === "terminal"
     || step.kind === "file_change"
     || step.kind === "file_read"
+    || step.kind === "image_view"
     || step.kind === "web_search"
     || step.kind === "mcp"
     || step.kind === "tool"
