@@ -262,6 +262,7 @@ export function ComposerApprovalDock({
   const choiceListOptions = meta.shouldRenderChoiceList
     ? orderDecisionChoicesForList(current.options ?? orderedOptions, meta.recommendedOptionId)
     : [];
+  const hasChoiceList = meta.shouldRenderChoiceList && choiceListOptions.length > 0;
   const summaryText = meta.isConnectorExternalSend && meta.initialDraftText
     ? meta.initialDraftText
     : current.summary;
@@ -432,7 +433,7 @@ export function ComposerApprovalDock({
               </details>
             )}
 
-            {meta.shouldRenderChoiceList && choiceListOptions.length > 0 && (
+            {hasChoiceList && (
               <div className="pp-decision-choice-list" role="group" aria-label="可选方案">
                 {choiceListOptions.map((opt) => {
                   const isRec = opt.id === meta.recommendedOptionId;
@@ -469,7 +470,11 @@ export function ComposerApprovalDock({
                   className="pp-decision-note-input pp-approval-dock-note"
                   value={note}
                   disabled={busy}
-                  placeholder="可选：补充说明或调整意见（点击上方选项时一并附带）…"
+                  placeholder={
+                    hasChoiceList
+                      ? "可选：补充说明或调整意见（点击上方选项时一并附带）…"
+                      : "可选：补充说明或拒绝理由…"
+                  }
                   onChange={(e) => setNote(e.target.value)}
                 />
                 {meta.canRememberPreference && (
@@ -488,7 +493,7 @@ export function ComposerApprovalDock({
               <span className="pp-approval-dock-spacer" />
             )}
 
-            {(!meta.shouldRenderChoiceList || choiceListOptions.length === 0) && (
+            {!hasChoiceList && (
               <div className="pp-approval-dock-actions">
                 {current.actionKind === "browser_takeover" && (
                   <Button
