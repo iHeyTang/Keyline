@@ -65,6 +65,7 @@ export function ProjectToolsView({
   onMovePlaybookProject,
   onToolsChanged,
   onOpenLink,
+  onActiveTabChange,
 }: {
   project: TaskProject;
   projects?: readonly TaskProject[];
@@ -84,6 +85,7 @@ export function ProjectToolsView({
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
+  onActiveTabChange?: (tab: string) => void;
 }) {
   const { allTools: projectTools } = useMemo(
     () => selectToolsForProjectToolbox(tools, project.id),
@@ -200,6 +202,12 @@ export function ProjectToolsView({
     () => (activeTab === "shortcuts" ? null : orderedTools.find((t) => t.id === activeTab) ?? null),
     [activeTab, orderedTools],
   );
+
+  const onActiveTabChangeRef = useRef(onActiveTabChange);
+  onActiveTabChangeRef.current = onActiveTabChange;
+  useEffect(() => {
+    onActiveTabChangeRef.current?.(activeTab);
+  }, [activeTab]);
 
   useEffect(() => {
     setMenuOpen(false);
