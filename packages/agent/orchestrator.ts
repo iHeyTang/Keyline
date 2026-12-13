@@ -418,8 +418,8 @@ export class TeamOrchestrator {
       bossSummary: `已收到你的指示：${boundText(displayBody, 100)}`,
     });
 
-    this.callbacks.onStateChange(channelId);
     if (!options?.deferTick) {
+      this.callbacks.onStateChange(channelId);
       this.callbacks.scheduleTick();
     }
     return this.store.getMatterXray(rootId);
@@ -434,6 +434,7 @@ export class TeamOrchestrator {
     runtimeProviderId?: string;
     agentId?: string;
     instruction?: string;
+    deferTick?: boolean;
   }) {
     const target = this.store.background.task(params.rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
@@ -507,8 +508,10 @@ export class TeamOrchestrator {
       bossSummary: boundText(summaryLine, 120),
     });
 
-    this.callbacks.onStateChange(channelId);
-    this.callbacks.scheduleTick();
+    if (!params.deferTick) {
+      this.callbacks.onStateChange(channelId);
+      this.callbacks.scheduleTick();
+    }
     return this.store.getMatterXray(rootId);
   }
 
