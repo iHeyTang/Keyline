@@ -492,7 +492,11 @@ export function applyA2UIMessages(
  * surface object (`{ surfaceId?, rootId, components, dataModel?, effects? }`)
  * into a canonical A2UIResponse.
  */
-export function normalizeA2UIResponse(raw: unknown, fallbackSurfaceId = "main"): A2UIResponse | null {
+export function normalizeA2UIResponse(
+  raw: unknown,
+  fallbackSurfaceId = "main",
+  options?: { allowPatchOnly?: boolean },
+): A2UIResponse | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const effects = Array.isArray(obj.effects) ? (obj.effects as A2UIEffect[]) : undefined;
@@ -549,6 +553,24 @@ export function normalizeA2UIResponse(raw: unknown, fallbackSurfaceId = "main"):
       ...(effects ? { effects } : {}),
       ...(durationMs !== undefined ? { durationMs } : {}),
     };
+  }
+
+  if (options?.allowPatchOnly) {
+    const hasDataModel = Boolean(obj.dataModel && typeof obj.dataModel === "object" && !Array.isArray(obj.dataModel));
+    if (hasDataModel || effects) {
+      const surfaceId = typeof obj.surfaceId === "string" && obj.surfaceId.trim()
+        ? obj.surfaceId.trim()
+        : fallbackSurfaceId;
+      const messages: A2UIMessage[] = hasDataModel
+        ? [{ updateDataModel: { surfaceId, value: obj.dataModel } }]
+        : [];
+      return {
+        ...(sessionId ? { sessionId } : {}),
+        messages,
+        ...(effects ? { effects } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      };
+    }
   }
 
   return null;

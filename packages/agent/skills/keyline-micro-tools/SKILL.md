@@ -24,6 +24,11 @@ metadata:
   - 工具需要 API Token / 密码 / 密钥时，**必须**在 `manifest.json` 声明 `"secrets"` 权限，通过 `ctx.secrets.has(key)` / `ctx.secrets.get(key)` 隔离读取本工具专属系统钥匙串项。
   - 当检测到未配置密钥时，在 A2UI 面板放一个「配置令牌」按钮，点击后返回 `effects: [{ type: "prompt_secret", key, label, title?, description?, placeholder?, afterAction: "refresh" }]`——Keyline 宿主会原生弹出密码框并由 Rust 直写本机钥匙串，保存后自动触发 `afterAction` 刷新面板（0 Token、无 macOS 钥匙串重复弹窗、明文永不进 `dataModel` 或对话上下文）。
   - **严禁**把密钥存入 `ctx.storage` / `_kv.json` / 普通配置文件，也**不要**再用 `security find-generic-password` 逼用户手动打开「钥匙串访问」。
+- **首屏秒开与异步加载铁律（强制同步 `init` + `ctx.update`）**：
+  - A2UI 面板的 `init(input, ctx)`（或 `render` / `onInit`）**必须是同步函数**，运行时与导入校验都会直接拒绝 `async function` 或返回 `Promise`；同时也**严禁在模块顶层用 `await` 执行网络请求、子进程或耗时 I/O**（顶层仅可放轻量同步初始化或静态资源读取）。
+  - **零等待首帧**：在同步 `init()` 中直接用同步 `ctx.storage.get(key, fallback)`、`readFileSync` 或 `node:sqlite` (`DatabaseSync`) 读取本地缓存并立即返回完整界面（有缓存则展示上次结果 + 轻量「正在刷新…」状态；首次无缓存则渲染清晰的加载骨架/空状态，绝不让用户干等宿主通用加载页）。
+  - **异步数据自行处理并推送**：若需要调用网络接口、`ctx.exec` 或 `ctx.secrets`，在同步 `init()` 中启动后台异步函数（不 `await`，如 `void refreshInBackground(ctx)`），完成后写入本地缓存并调用 `ctx.update(nextSurface)` 推送最新面板；有多路数据源时可先到先推（渐进呈现），务必用自增序号防旧请求覆盖新结果，并用 `try / catch` 兜底异常通过 `ctx.update(...)` 呈现友好错误。
+  - **交互不卡死**：`onAction` 遇到耗时刷新时，也推荐先立即返回「刷新中」界面，再在后台完成后调用 `ctx.update(...)`，避免面板其他按钮在刷新期间被全局禁用。
 - **已安装运行槽（只读产物，禁止手改）**：`{{micro_tool_packages_dir}}/<slug>/`
   - 由 `keyline_save_micro_tool` 或 `keyline_import_tool_package` 自动原子同步；切勿直接修改此目录。
 
@@ -36,7 +41,7 @@ metadata:
    - **多文件插件包 / Python / 外部命令白名单 / 自定义图标**：必须在 `{{micro_tool_sources_dir}}/<slug>/` 内按 `.kltool` v2 规范组织 `manifest.json`、`command.mjs` 及附属脚本。A2UI 工具建议同时导出 `export default async function run(input, ctx)` 以支持伙伴无头调用。
 3. **编写清单与实现**：参照 `references/manifest-and-runtime.md` 写好 `manifest.json`（`schemaVersion: 2`、最小权限与 `exec` 白名单）和 `command.mjs`；需要交互面板时参照 `references/a2ui-components.md`。
 4. **沙箱自测**：
-   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
+   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction?, waitForUpdateMs? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（确认 `init` 为同步秒开、如需验证后台 `ctx.update(...)` 异步推送可传 `waitForUpdateMs`；同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
    - 单文件草稿：传 `slug`、`title`、`code` 调用 `keyline_test_micro_tool`。
 5. **校验、原生安装/升级与提交**：
    - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含 `process:exec` / `fs:write` / `net:write` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。

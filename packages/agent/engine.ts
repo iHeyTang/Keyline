@@ -594,6 +594,9 @@ export class AgentEngine {
       process.execPath,
       join(store.dataDir, "micro-tools-data"),
       this.toolSecretStore,
+      (event) => {
+        this.emitCustomEvent?.("a2ui-session-update", event);
+      },
     );
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,

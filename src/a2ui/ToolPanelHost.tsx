@@ -160,6 +160,8 @@ export function ToolPanelHost({
 
   useEffect(() => {
     let cancelled = false;
+    let unlistenUpdates: (() => void) | null = null;
+    const bufferedUpdates: Array<{ sessionId: string; update: A2UIResponse }> = [];
     setLoading(true);
     setError("");
     setSurface(null);
@@ -179,6 +181,31 @@ export function ToolPanelHost({
             }).then(() => onUsageChangedRef.current?.()).catch(() => {});
           }
         } else {
+          if (isTauri()) {
+            const unlisten = await listen<{ sessionId?: string; toolId?: string; update?: A2UIResponse }>(
+              "a2ui-session-update",
+              (event) => {
+                if (cancelled) return;
+                const payload = event.payload;
+                if (!payload?.sessionId || !payload.update) return;
+                const activeSid = sessionIdRef.current;
+                if (!activeSid) {
+                  if (!payload.toolId || payload.toolId === toolId) {
+                    bufferedUpdates.push({ sessionId: payload.sessionId, update: payload.update });
+                  }
+                  return;
+                }
+                if (payload.sessionId === activeSid) {
+                  applyResponse(payload.update);
+                }
+              },
+            );
+            if (cancelled) {
+              unlisten();
+              return;
+            }
+            unlistenUpdates = unlisten;
+          }
           const res = await invoke<A2UIResponse>("agent_workspace_rpc", {
             method: "tool_a2ui_init",
             args: {
@@ -197,6 +224,14 @@ export function ToolPanelHost({
             return;
           }
           applyResponse(res);
+          if (res.sessionId && bufferedUpdates.length > 0) {
+            for (const item of bufferedUpdates) {
+              if (item.sessionId === res.sessionId) {
+                applyResponse(item.update);
+              }
+            }
+          }
+          bufferedUpdates.length = 0;
           onUsageChangedRef.current?.();
         }
       } catch (err) {
@@ -212,6 +247,11 @@ export function ToolPanelHost({
 
     return () => {
       cancelled = true;
+      bufferedUpdates.length = 0;
+      if (unlistenUpdates) {
+        unlistenUpdates();
+        unlistenUpdates = null;
+      }
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
       if (sid && isTauri()) {

@@ -1449,7 +1449,7 @@ export class LocalMcpBridge {
         tools.push(
           {
             name: "keyline_test_micro_tool",
-            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`.",
+            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Enforces that A2UI `init`/`render` is strictly synchronous (never async / never returns a Promise). Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`.",
             inputSchema: {
               type: "object",
               properties: {
@@ -1478,6 +1478,7 @@ export class LocalMcpBridge {
                   required: ["actionName"],
                 },
                 timeoutMs: { type: "integer", description: "Optional execution timeout in milliseconds (1000..60000)." },
+                waitForUpdateMs: { type: "integer", description: "Optional milliseconds (0..10000) to wait after A2UI init/testAction to collect asynchronous `ctx.update(...)` pushed updates." },
                 projectId: { type: "string", description: "Optional project ID whose project context (ctx.project / KEYLINE_PROJECT_CWD) should be injected during sandbox testing; defaults to the current task's project when applicable." },
               },
               additionalProperties: false,
@@ -1488,7 +1489,7 @@ export class LocalMcpBridge {
             description: [
               "Save or update a verified single-file Keyline 0-Token Micro-Tool (also persists its source files to Keyline's global unified `micro-tool-sources/<slug>/`) so it appears immediately in Keyline's Tools workspace or the target Project's Toolbox.",
               "Read built-in skill `keyline-micro-tools` (its `SKILL.md` or `skill_read(id=\"keyline-micro-tools\")`) first for the full spec, and always run `keyline_test_micro_tool` to verify zero errors. For multi-file packages or tools requiring `process:exec` / `exec.scripts` / `exec.commands`, author the package inside `sourcesRootDir/<slug>/` and install it via `keyline_inspect_tool_package` + `keyline_import_tool_package` instead.",
-              "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export `init(input, ctx)` and `onAction(action, state, ctx)` returning `{ rootId, components, dataModel, effects? }` or `{ messages, effects? }`.",
+              "Prefer `ui: \"a2ui\"` for interactive tools (keep layouts minimal and clean: 1-2 primary buttons, zero clutter). Export a strictly synchronous `export function init(input, ctx)` (never `async`, never returning a Promise — render local cache via synchronous `ctx.storage.get(...)` or a clear loading skeleton immediately, then fetch async data in the background and push updates via `ctx.update(...)`) and `onAction(action, state, ctx)` returning `{ rootId, components, dataModel, effects? }` or `{ messages, effects? }`.",
               "For simple one-shot calculators/converters, `ui: \"schema\"` with `export default async function run(input, ctx) { return { output }; }` is also supported.",
             ].join(" "),
             inputSchema: {
@@ -4414,6 +4415,9 @@ export class LocalMcpBridge {
         const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
           ? Math.max(1_000, Math.min(Math.round(args.timeoutMs), 60_000))
           : undefined;
+        const waitForUpdateMs = typeof args.waitForUpdateMs === "number" && Number.isFinite(args.waitForUpdateMs)
+          ? Math.max(0, Math.min(Math.round(args.waitForUpdateMs), 10_000))
+          : undefined;
         const testProjectId = (typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined)
           ?? (grant.rootTaskId ? this.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
           ?? (grant.taskId ? this.store.background.findTask(grant.taskId)?.projectId : undefined);
@@ -4438,6 +4442,7 @@ export class LocalMcpBridge {
             mode,
             testAction,
             timeoutMs,
+            waitForUpdateMs,
             ...(testProjectContext ? { projectContext: testProjectContext } : {}),
           });
         }
@@ -4465,6 +4470,7 @@ export class LocalMcpBridge {
           input,
           testAction,
           timeoutMs,
+          waitForUpdateMs,
           ...(testProjectContext ? { projectContext: testProjectContext } : {}),
         });
       }

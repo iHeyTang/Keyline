@@ -33,6 +33,10 @@ test("reads Agent Skills frontmatter and protects built-ins, existing imports an
   assert.equal(microToolSkill.enabled, true);
   assert.ok(microToolSkill.files.some((f) => f.relativePath === "references/manifest-and-runtime.md"));
   assert.ok(microToolSkill.files.some((f) => f.relativePath === "references/a2ui-components.md"));
+  assert.match(microToolSkill.instructions, /同步函数/);
+  assert.match(microToolSkill.instructions, /ctx\.update/);
+  assert.match(skills.readPackageFile("keyline-micro-tools", "references/manifest-and-runtime.md").content, /export function init\(input, ctx\)/);
+  assert.match(skills.readPackageFile("keyline-micro-tools", "references/manifest-and-runtime.md").content, /ctx\.update\(/);
   assert.match(skills.readPackageFile("keyline-micro-tools", "references/a2ui-components.md").content, /Keyline A2UI/);
   const partnerAdminSkill = skills.get("keyline-partner-admin");
   assert.ok(partnerAdminSkill);

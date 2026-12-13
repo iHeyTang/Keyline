@@ -27,7 +27,13 @@ function makeTempDir(prefix) {
 test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-256 checksums, and never leaks persistent data", async () => {
   const root = makeTempDir("keyline-kltool-v2-zip-");
   const store = new AgentStore(join(root, "data"));
-  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const emittedEvents = [];
+  const engine = new AgentEngine(
+    store,
+    async () => ({}),
+    () => {},
+    (event, payload) => { emittedEvents.push({ event, payload }); },
+  );
   try {
     const srcDir = join(root, "src-plugin");
     mkdirSync(join(srcDir, "scripts"), { recursive: true });
@@ -54,9 +60,9 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
     writeFileSync(join(srcDir, "assets", "seed.bin"), Buffer.from([0x00, 0xff, 0x10, 0x89, 0x42]));
     writeFileSync(
       join(srcDir, "scripts", "main.mjs"),
-      `export async function init(_input, ctx) {
-        const count = Number(await ctx.storage.get("opens", 0)) + 1;
-        await ctx.storage.set("opens", count);
+      `export function init(_input, ctx) {
+        const count = Number(ctx.storage.get("opens", 0)) + 1;
+        ctx.storage.set("opens", count);
         return {
           rootId: "root",
           components: [
@@ -173,7 +179,13 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
 test("Host-managed persistent data container survives restarts & upgrades, isolates cross-tool access, and obeys host lifecycle", async () => {
   const root = makeTempDir("keyline-kltool-data-container-");
   const store = new AgentStore(join(root, "data"));
-  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const emittedEvents = [];
+  const engine = new AgentEngine(
+    store,
+    async () => ({}),
+    () => {},
+    (event, payload) => { emittedEvents.push({ event, payload }); },
+  );
   try {
     const toolADir = join(root, "tool-a");
     mkdirSync(toolADir, { recursive: true });
@@ -202,8 +214,8 @@ function build(count, customLog, dataDir) {
   };
 }
 
-export async function init(_input, ctx) {
-  const count = Number(await ctx.storage.get("count", 0));
+export function init(_input, ctx) {
+  const count = Number(ctx.storage.get("count", 0));
   const logFile = join(ctx.dataDir, "custom.log");
   const customLog = existsSync(logFile) ? readFileSync(logFile, "utf8").trim() : "empty";
   return build(count, customLog, ctx.dataDir);
@@ -329,7 +341,13 @@ export default async function run(input) {
 test("Host-brokered ctx.exec runs whitelisted scripts in tool dataDir while blocking direct child_process & non-whitelisted commands", async () => {
   const root = makeTempDir("keyline-kltool-exec-");
   const store = new AgentStore(join(root, "data"));
-  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const emittedEvents = [];
+  const engine = new AgentEngine(
+    store,
+    async () => ({}),
+    () => {},
+    (event, payload) => { emittedEvents.push({ event, payload }); },
+  );
   try {
     // 1. Forbidden shell commands in manifest.exec.commands are rejected at validation time
     assert.throws(
@@ -397,15 +415,17 @@ export default async function run(input, ctx) {
   return { output: { workerOut: workerRes.stdout, persisted, shOut, exitCode: workerRes.exitCode } };
 }
 
-export async function init(_input, ctx) {
-  const workerRes = await ctx.exec("scripts/worker.mjs", ["a2ui-boot"]);
+export function init(_input, ctx) {
+  void ctx.exec("scripts/worker.mjs", ["a2ui-boot"]).then((workerRes) => {
+    ctx.update({ dataModel: { msg: workerRes.stdout } });
+  });
   return {
     rootId: "root",
     components: [
       { id: "root", type: "Column", children: ["out"] },
       { id: "out", type: "Text", text: { path: "/msg" } }
     ],
-    dataModel: { msg: workerRes.stdout },
+    dataModel: { msg: "loading" },
   };
 }
 `,
@@ -439,9 +459,20 @@ export async function init(_input, ctx) {
       assert.equal(ran.output.shOut, "SH_OK:hi");
     }
 
-    // 5. Whitelisted package scripts ALSO work inside live interactive A2UI sessions
+    // 5. Whitelisted package scripts ALSO work inside live interactive A2UI sessions via async ctx.update
     const a2uiRes = await engine.handle("tool_a2ui_init", { toolId: installed.id, input: {} });
-    const surf = applyA2UIMessages(null, a2uiRes.messages);
+    let surf = applyA2UIMessages(null, a2uiRes.messages);
+    assert.equal(getDataAtPath(surf.dataModel, "/msg"), "loading");
+    const deadline = Date.now() + 5_000;
+    while (
+      !emittedEvents.some((e) => e.event === "a2ui-session-update" && e.payload?.sessionId === a2uiRes.sessionId)
+      && Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const pushed = emittedEvents.find((e) => e.event === "a2ui-session-update" && e.payload?.sessionId === a2uiRes.sessionId);
+    assert.ok(pushed, "expected async ctx.update event after background ctx.exec");
+    surf = applyA2UIMessages(surf, pushed.payload.update.messages);
     assert.equal(getDataAtPath(surf.dataModel, "/msg"), "WORKER_OK:a2ui-boot:script-runner-demo");
     await engine.handle("tool_a2ui_close", { sessionId: a2uiRes.sessionId });
   } finally {

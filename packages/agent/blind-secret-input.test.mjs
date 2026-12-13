@@ -577,9 +577,7 @@ test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leak
     outputSchema: {},
   }));
   writeFileSync(join(pkgA2ui, "command.mjs"), `
-    export async function init(input, ctx) {
-      const configured = await ctx.secrets.has("stats_token");
-      const leaked = configured ? await ctx.secrets.get("stats_token") : "";
+    function renderStatus(status) {
       return {
         rootId: "root",
         components: [
@@ -587,8 +585,17 @@ test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leak
           { id: "txt", type: "Text", text: { path: "/status" } },
           { id: "btn", type: "Button", label: "配置令牌", action: { name: "configure" } },
         ],
-        dataModel: { status: configured ? "OK:" + leaked : "NEED_CONFIG" },
+        dataModel: { status },
       };
+    }
+    async function loadSecretStatus(ctx) {
+      const configured = await ctx.secrets.has("stats_token");
+      const leaked = configured ? await ctx.secrets.get("stats_token") : "";
+      return renderStatus(configured ? "OK:" + leaked : "NEED_CONFIG");
+    }
+    export function init(_input, ctx) {
+      void loadSecretStatus(ctx).then((next) => ctx.update(next));
+      return renderStatus("CHECKING");
     }
     export async function onAction(action, state, ctx) {
       if (action.actionName === "configure") {
@@ -603,16 +610,38 @@ test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leak
           }],
         };
       }
-      return init({}, ctx);
+      return loadSecretStatus(ctx);
     }
   `);
 
-  const sessions = new MicroToolA2UISessionManager(process.execPath, dataRoot, secretStore);
+  const pushedUpdates = [];
+  const sessions = new MicroToolA2UISessionManager(
+    process.execPath,
+    dataRoot,
+    secretStore,
+    ({ update }) => { pushedUpdates.push(update); },
+  );
   t.after(() => sessions.closeAll());
   const a2uiTool = { ...allowedTool, packageDir: pkgA2ui, hasCustomView: true };
   const initRes = await sessions.initSession(a2uiTool, {});
-  assert.equal(JSON.stringify(initRes).includes(SECRET_VALUE), false, "A2UI response must redact secret");
-  assert.match(JSON.stringify(initRes), /OK:\[REDACTED\]/);
+  assert.match(JSON.stringify(initRes), /CHECKING/);
+  const deadline = Date.now() + 3_000;
+  while (pushedUpdates.length === 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(pushedUpdates.length, 1, "expected async ctx.update after background secret check");
+  assert.equal(JSON.stringify(pushedUpdates[0]).includes(SECRET_VALUE), false, "A2UI pushed update must redact secret");
+  assert.match(JSON.stringify(pushedUpdates[0]), /OK:\[REDACTED\]/);
+
+  const refreshRes = await sessions.dispatchAction(initRes.sessionId, {
+    surfaceId: "mofli-stats",
+    actionName: "refresh",
+    sourceComponentId: "btn",
+    context: {},
+    dataModel: {},
+  });
+  assert.equal(JSON.stringify(refreshRes).includes(SECRET_VALUE), false, "A2UI action response must redact secret");
+  assert.match(JSON.stringify(refreshRes), /OK:\[REDACTED\]/);
 
   const actionRes = await sessions.dispatchAction(initRes.sessionId, {
     surfaceId: "mofli-stats",
