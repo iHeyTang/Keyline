@@ -5,9 +5,11 @@ import {
   PROJECT_COLORS,
   extractFolderBaseName,
   isPresetProjectColor,
+  isProjectDeleteNameMatched,
   normalizeProjectColor,
   pickNextProjectColor,
   resolveAutoProjectName,
+  shortProjectDirLabel,
 } from "./project-editor-model.ts";
 
 test("extractFolderBaseName extracts clean directory names across POSIX and Windows paths", () => {
@@ -78,4 +80,19 @@ test("pickNextProjectColor prefers unused presets and balances once all presets 
   assert.equal(pickNextProjectColor(allOnce), "#2563eb");
   // When first preset is used twice, picks the next least-used preset
   assert.equal(pickNextProjectColor([...allOnce, "#2563eb"]), "#0f766e");
+});
+
+test("isProjectDeleteNameMatched requires exact trimmed project name match", () => {
+  assert.equal(isProjectDeleteNameMatched("superun", "superun"), true);
+  assert.equal(isProjectDeleteNameMatched("  superun  ", "superun"), true);
+  assert.equal(isProjectDeleteNameMatched("Superun", "superun"), false);
+  assert.equal(isProjectDeleteNameMatched("super", "superun"), false);
+  assert.equal(isProjectDeleteNameMatched("", "superun"), false);
+  assert.equal(isProjectDeleteNameMatched("", ""), false);
+});
+
+test("shortProjectDirLabel compacts long paths to trailing two segments", () => {
+  assert.equal(shortProjectDirLabel("/Users/zhangdehui/Documents/CodeRepo/superun"), "…/CodeRepo/superun");
+  assert.equal(shortProjectDirLabel("C:\\Work\\ClientApp\\"), "…/Work/ClientApp");
+  assert.equal(shortProjectDirLabel("superun"), "superun");
 });

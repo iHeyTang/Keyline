@@ -1,14 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
+import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
   isPresetProjectColor,
+  isProjectDeleteNameMatched,
   normalizeProjectColor,
   pickNextProjectColor,
   resolveAutoProjectName,
+  shortProjectDirLabel,
 } from "./project-editor-model";
 
 export function ProjectEditorModal({
@@ -46,9 +49,12 @@ export function ProjectEditorModal({
   const [showMore, setShowMore] = useState(false);
   const [pickingDir, setPickingDir] = useState<null | "cwd" | "wiki">(null);
   const [saving, setSaving] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<null | "archive" | "delete">(null);
+  const [deleteNameInput, setDeleteNameInput] = useState("");
   const [colorPopoverPos, setColorPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const deleteInputRef = useRef<HTMLInputElement | null>(null);
+  const deleteIme = useImeCompositionGuard();
   const colorTriggerRef = useRef<HTMLButtonElement | null>(null);
   const colorPopoverRef = useRef<HTMLDivElement | null>(null);
   const autoFilledNameRef = useRef<string | null>(null);
@@ -85,10 +91,17 @@ export function ProjectEditorModal({
     setColorPickerOpen(false);
     setColorPopoverPos(null);
     autoFilledNameRef.current = null;
-    setConfirmDelete(false);
+    setConfirmAction(null);
+    setDeleteNameInput("");
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
   }, [open, project, activeAgents.length]);
+
+  useEffect(() => {
+    if (confirmAction !== "delete") return;
+    setDeleteNameInput("");
+    requestAnimationFrame(() => deleteInputRef.current?.focus());
+  }, [confirmAction]);
 
   useEffect(() => {
     if (!colorPickerOpen) return;
@@ -203,22 +216,27 @@ export function ProjectEditorModal({
     }
   };
 
+  const deleteNameMatched = Boolean(project && isProjectDeleteNameMatched(deleteNameInput, project.name));
+
   const handleArchiveToggle = async () => {
     if (!project || !onToggleArchived || saving) return;
     setSaving(true);
     try {
       await onToggleArchived(project);
+      setConfirmAction(null);
       onClose();
     } finally {
       setSaving(false);
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!project || !onDelete || saving) return;
+  const handleConfirmDelete = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!project || !onDelete || !deleteNameMatched || saving) return;
     setSaving(true);
     try {
       await onDelete(project);
+      setConfirmAction(null);
       onClose();
     } finally {
       setSaving(false);
@@ -258,16 +276,17 @@ export function ProjectEditorModal({
   );
 
   return (
-    <Modal
-      open={open}
-      className="pp-org-modal pp-project-modal"
-      title={isEditing ? "项目设置" : "新建项目"}
-      onCancel={() => {
-        if (!saving) onClose();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
+    <>
+      <Modal
+        open={open}
+        className="pp-org-modal pp-project-modal"
+        title={isEditing ? "项目设置" : "新建项目"}
+        onCancel={() => {
+          if (!confirmAction && !saving) onClose();
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !confirmAction && !saving) onClose();
+        }}
       actions={(
         <div className="pp-org-modal-footer">
           <button
@@ -561,7 +580,7 @@ export function ProjectEditorModal({
                   type="button"
                   className="pp-project-archive-btn"
                   disabled={saving}
-                  onClick={() => { void handleArchiveToggle(); }}
+                  onClick={() => setConfirmAction("archive")}
                 >
                   {project.archived ? "取消归档" : "归档项目"}
                 </button>
@@ -576,41 +595,175 @@ export function ProjectEditorModal({
                     仅移除项目本身，名下任务与自动化将保留并移至「未分类」
                   </span>
                 </div>
-                {confirmDelete ? (
-                  <div className="pp-project-delete-confirm">
-                    <Button
-                      variant="text"
-                      type="button"
-                      size="small"
-                      disabled={saving}
-                      onClick={() => setConfirmDelete(false)}
-                    >
-                      取消
-                    </Button>
-                    <button
-                      type="button"
-                      className="pp-org-danger-btn"
-                      disabled={saving}
-                      onClick={() => { void handleConfirmDelete(); }}
-                    >
-                      {saving ? "删除中…" : "确认删除"}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="pp-org-danger-outline-btn"
-                    disabled={saving}
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    删除项目
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="pp-org-danger-outline-btn"
+                  disabled={saving}
+                  onClick={() => setConfirmAction("delete")}
+                >
+                  删除项目
+                </button>
               </div>
             )}
           </div>
         )}
       </form>
     </Modal>
+
+      {isEditing && project && (
+        <Modal
+          open={open && confirmAction === "archive"}
+          className="pp-org-modal pp-org-modal-confirm"
+          title={project.archived ? `恢复项目「${project.name}」？` : `归档项目「${project.name}」？`}
+          description={
+            project.archived
+              ? "恢复后该项目将重新回到侧边栏活跃项目列表，关联的历史任务与资料库恢复常规展示。"
+              : "归档后该项目会从侧边栏活跃列表收起至「已归档」，后续随时可以恢复。"
+          }
+          onCancel={() => {
+            if (!saving) setConfirmAction(null);
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !saving) setConfirmAction(null);
+          }}
+          actions={(
+            <div className="pp-org-modal-footer">
+              <button
+                type="button"
+                className="pp-org-ghost-btn"
+                disabled={saving}
+                onClick={() => setConfirmAction(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="pp-onboard-primary-btn pp-org-save-btn"
+                disabled={saving}
+                onClick={() => { void handleArchiveToggle(); }}
+              >
+                {saving
+                  ? (project.archived ? "恢复中…" : "归档中…")
+                  : (project.archived ? "确认恢复" : "确认归档")}
+              </button>
+            </div>
+          )}
+        >
+          <ul className="pp-project-confirm-notes">
+            {project.archived ? (
+              <>
+                <li>项目会重新显示在左侧活跃项目列表中，并可再次用于新建任务归类。</li>
+                <li>原有的历史任务、自动化规则与项目资料库（AGENTS.md & Wiki）保持不变。</li>
+              </>
+            ) : (
+              <>
+                <li>历史任务、对话记录与交付产物会完整保留，不会删除任何数据。</li>
+                <li>项目资料库（AGENTS.md 与 Wiki）及绑定的本地目录不受影响。</li>
+                <li>已完成的归档项目任务默认不再显示在「全部任务」中，恢复后即重新可见。</li>
+              </>
+            )}
+          </ul>
+        </Modal>
+      )}
+
+      {isEditing && project && (
+        <Modal
+          open={open && confirmAction === "delete"}
+          className="pp-org-modal pp-org-modal-confirm"
+          title={`删除项目「${project.name}」？`}
+          description={(
+            <>
+              此操作
+              <span className="pp-org-danger-em">不可撤销</span>
+              。删除后项目条目与检索索引将被永久移除，请先确认以下影响：
+            </>
+          )}
+          onCancel={() => {
+            if (!saving) setConfirmAction(null);
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !saving) setConfirmAction(null);
+          }}
+          actions={(
+            <div className="pp-org-modal-footer">
+              <button
+                type="button"
+                className="pp-org-ghost-btn"
+                disabled={saving}
+                onClick={() => setConfirmAction(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="pp-org-danger-btn pp-org-danger-btn-lg"
+                disabled={!deleteNameMatched || saving}
+                onClick={() => { void handleConfirmDelete(); }}
+              >
+                {saving ? "删除中…" : "确认删除"}
+              </button>
+            </div>
+          )}
+        >
+          <form className="pp-org-modal-form" onSubmit={(e) => { void handleConfirmDelete(e); }}>
+            <ul className="pp-project-confirm-notes pp-project-confirm-notes-danger">
+              <li>
+                <strong>将被移除：</strong>
+                项目本身、色标与默认目录 / 默认负责伙伴配置，以及项目资料库的全文搜索索引。
+              </li>
+              <li>
+                <strong>将会保留：</strong>
+                名下的历史任务、定时规则与文件夹监听不会被删除，将自动取消关联并移至「未分类」。
+              </li>
+              <li>
+                <strong>本地文件安全：</strong>
+                绑定的本地工作目录与磁盘上的 AGENTS.md / Wiki 文件不会被自动清理。
+              </li>
+            </ul>
+
+            {project.defaultCwd?.trim() && (
+              <div className="pp-org-dir-bar">
+                <svg className="pp-org-dir-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.4H12.8A1.2 1.2 0 0 1 14 5.6v6.2A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" />
+                </svg>
+                <span className="pp-org-dir-path pp-mono" title={project.defaultCwd}>
+                  {shortProjectDirLabel(project.defaultCwd)}
+                </span>
+                <span className="pp-project-confirm-dir-tag">本地目录将保留</span>
+              </div>
+            )}
+
+            <div className="pp-onboard-field">
+              <label className="pp-onboard-label pp-org-confirm-label" htmlFor="pp-delete-project-confirm-input">
+                <span>请输入项目名称</span>
+                <span className="pp-org-confirm-target">{project.name}</span>
+                <span>以确认删除</span>
+              </label>
+              <input
+                id="pp-delete-project-confirm-input"
+                ref={deleteInputRef}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                className="pp-onboard-input pp-org-confirm-input"
+                value={deleteNameInput}
+                placeholder={`输入「${project.name}」`}
+                onChange={(e) => setDeleteNameInput(e.target.value)}
+                onCompositionStart={deleteIme.onCompositionStart}
+                onCompositionEnd={deleteIme.onCompositionEnd}
+                onBlur={deleteIme.onBlur}
+                onKeyDown={(e) => {
+                  if (deleteIme.shouldIgnoreKeyDown(e, { keys: ["Enter"] })) {
+                    if (e.key === "Enter" && !e.defaultPrevented && !deleteIme.isComposing(e)) {
+                      e.preventDefault();
+                    }
+                  }
+                }}
+              />
+            </div>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }
