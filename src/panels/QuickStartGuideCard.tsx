@@ -2,7 +2,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, Modal, SegmentedCapsule } from "../../packages/ui/index.js";
 import {
-  computeQuickStartProgress,
   formatAcceleratorTokens,
   formatPttKeyCap,
   toLauncherKeyCombo,
@@ -23,6 +22,7 @@ interface LiveShortcutInfo {
   pttKeyCap: string | null;
   contextEnabled: boolean;
   contextReady: boolean;
+  contextHoldMs: number;
 }
 
 function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
@@ -33,6 +33,7 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
     pttKeyCap: isMac ? "右 ⌥" : null,
     contextEnabled: true,
     contextReady: true,
+    contextHoldMs: 200,
   }));
 
   useEffect(() => {
@@ -42,7 +43,7 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
       invoke<{ binding: LauncherBinding }>("launcher_shortcut_settings").catch(() => null),
       invoke<{ enabled: boolean; accelerator: string }>("screenshot_shortcut_settings").catch(() => null),
       invoke<{ enabled: boolean; key: string; supported: boolean }>("ptt_shortcut_settings").catch(() => null),
-      invoke<{ enabled: boolean; accessibility: boolean; inputMonitoring: boolean }>("context_permission_status").catch(() => null),
+      invoke<{ enabled: boolean; accessibility: boolean; inputMonitoring: boolean; holdDurationMs?: number }>("context_permission_status").catch(() => null),
       invoke<{ enabled: boolean; accelerator: string }>("clipboard_shortcut_settings").catch(() => null),
     ]).then(([launcher, shot, ptt, ctx, clip]) => {
       if (!mounted) return;
@@ -64,6 +65,7 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
             : null,
         contextEnabled: ctx ? ctx.enabled : true,
         contextReady: ctx ? (ctx.enabled && (!isMac || ctx.accessibility)) : true,
+        contextHoldMs: ctx?.holdDurationMs ?? 200,
       });
     });
     return () => {
@@ -118,223 +120,308 @@ function KeyPair({ left, right }: { left: string[]; right: string[] }) {
 
 function CheckMark() {
   return (
-    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m3.2 8.4 3.1 3.1 6.5-6.8" />
     </svg>
   );
 }
 
-function StepIcon({ kind }: { kind: QuickStartStepId }) {
-  if (kind === "flash_launcher") {
+/* ============================================================================
+   Miniature UI Visual Diagrams (Show WHERE it happens & WHAT it looks like)
+   ============================================================================ */
+
+function StepIllustration({ stepId }: { stepId: QuickStartStepId }) {
+  if (stepId === "flash_launcher") {
     return (
-      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M11.2 2.5 4.8 11h4.9l-1 6.5L15.2 9h-4.9l.9-6.5Z" />
-      </svg>
+      <div className="qs-scene qs-scene-desktop" aria-hidden="true">
+        <div className="qs-scene-bg-win">
+          <div className="qs-scene-dots"><span /><span /><span /></div>
+          <div className="qs-scene-ghost-lines">
+            <span style={{ width: "52%" }} />
+            <span style={{ width: "78%" }} />
+            <span style={{ width: "40%" }} />
+          </div>
+        </div>
+        <div className="qs-mock-launcher">
+          <div className="qs-mock-launcher-input">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="m10.5 10.5 3 3" />
+            </svg>
+            <span>搜应用、算 128×3.5，或直接问伙伴…</span>
+          </div>
+          <div className="qs-mock-launcher-rows">
+            <div className="qs-mock-launcher-row" data-active="true">
+              <span className="qs-mock-badge">速算</span>
+              <span className="qs-mock-row-text">128 × 3.5 = 448</span>
+              <span className="qs-mock-row-hint">↵ 复制</span>
+            </div>
+            <div className="qs-mock-launcher-row">
+              <span className="qs-mock-badge" data-tone="accent">伙伴</span>
+              <span className="qs-mock-row-text">帮我整理今天的会议纪要</span>
+            </div>
+          </div>
+        </div>
+        <span className="qs-scene-tag">桌面任意界面上方弹出</span>
+      </div>
     );
   }
-  if (kind === "screenshot_ask") {
+
+  if (stepId === "screenshot_ask") {
     return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M2.5 5.2V3.8A1.3 1.3 0 0 1 3.8 2.5h1.4M10.8 2.5h1.4a1.3 1.3 0 0 1 1.3 1.3v1.4M13.5 10.8v1.4a1.3 1.3 0 0 1-1.3 1.3h-1.4M5.2 13.5H3.8a1.3 1.3 0 0 1-1.3-1.3v-1.4" />
-        <rect x="5.2" y="5.2" width="5.6" height="5.6" rx="1" />
-      </svg>
+      <div className="qs-scene qs-scene-shot" aria-hidden="true">
+        <div className="qs-scene-shot-scrim" />
+        <div className="qs-mock-crop">
+          <span className="qs-mock-handle" data-pos="tl" />
+          <span className="qs-mock-handle" data-pos="tr" />
+          <span className="qs-mock-handle" data-pos="bl" />
+          <span className="qs-mock-handle" data-pos="br" />
+          <div className="qs-mock-crop-content">
+            <span className="qs-mock-crop-title">页面报错或外文段落</span>
+            <span className="qs-mock-crop-line" style={{ width: "86%" }} />
+            <span className="qs-mock-crop-line" style={{ width: "64%" }} />
+          </div>
+        </div>
+        <div className="qs-mock-shot-bar">
+          <span>识字</span>
+          <span>翻译</span>
+          <span>批注</span>
+          <span data-active="true">贴图</span>
+        </div>
+        <span className="qs-scene-tag">拖动框选屏幕任意区域</span>
+      </div>
     );
   }
-  if (kind === "context_menu") {
+
+  if (stepId === "context_menu") {
     return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M3.2 2.6 7 13.2l1.7-3.7 3.7-1.7L3.2 2.6Z" />
-        <path d="m9.8 9.8 3 3" />
-      </svg>
+      <div className="qs-scene qs-scene-context" aria-hidden="true">
+        <div className="qs-mock-doc">
+          <div className="qs-scene-dots"><span /><span /><span /></div>
+          <div className="qs-mock-doc-body">
+            <div className="qs-mock-doc-line" style={{ width: "62%" }} />
+            <div className="qs-mock-doc-selected">
+              <span>一段选中的英文或资料</span>
+            </div>
+            <div className="qs-mock-doc-line" style={{ width: "74%" }} />
+            <div className="qs-mock-doc-line" style={{ width: "48%" }} />
+          </div>
+        </div>
+        <div className="qs-mock-popover">
+          <div className="qs-mock-popover-item" data-active="true">翻译选中内容</div>
+          <div className="qs-mock-popover-item">总结核心要点</div>
+          <div className="qs-mock-popover-item">交给伙伴处理</div>
+        </div>
+        <span className="qs-scene-tag">在浏览器 / 文档 / 访达中长按右键</span>
+      </div>
     );
   }
+
   return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5.6 12.8 10.4 3.2" />
-      <path d="M2.8 5.5 1.4 8l1.4 2.5M13.2 5.5 14.6 8l-1.4 2.5" />
-    </svg>
+    <div className="qs-scene qs-scene-chat" aria-hidden="true">
+      <div className="qs-mock-app">
+        <div className="qs-mock-app-rail">
+          <span className="qs-mock-rail-dot" />
+          <span className="qs-mock-rail-line" />
+          <span className="qs-mock-rail-line" data-active="true" />
+          <span className="qs-mock-rail-line" />
+        </div>
+        <div className="qs-mock-app-main">
+          <div className="qs-mock-chat-bubble" />
+          <div className="qs-mock-composer">
+            <div className="qs-mock-tokens">
+              <span className="qs-mock-token" data-kind="slash">/总结</span>
+              <span className="qs-mock-token" data-kind="at">@周报.md</span>
+              <span className="qs-mock-token" data-kind="skill">$润色</span>
+            </div>
+            <div className="qs-mock-composer-sub">
+              <span>/ 指令</span>
+              <span>@ 引用文件或网页</span>
+              <span>$ 指定技能</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <span className="qs-scene-tag">在 Keyline 主窗口底部输入框</span>
+    </div>
   );
 }
 
-interface PillarSpec {
+interface GuideStepSpec {
   id: QuickStartStepId;
+  scope: "global" | "window";
+  index: number;
   title: string;
-  summary: string;
+  subtitle: string;
+  where: string;
+  what: string;
   combo: KeyComboDisplay;
   sequence?: boolean;
-  actionLabel: string;
-  onAction: () => void;
+  needsPermission?: boolean;
 }
 
-function QuickStartContent({
-  state,
-  live,
-  isMac,
-  onToggleStep,
-  onMarkStepDone,
-  onOpenComposer,
-  onOpenContextSettings,
-}: {
-  state: QuickStartGuideState;
-  live: LiveShortcutInfo;
-  isMac: boolean;
-  onToggleStep: (stepId: QuickStartStepId) => void;
-  onMarkStepDone: (stepId: QuickStartStepId) => void;
-  onOpenComposer: () => void;
-  onOpenContextSettings: () => void;
-}) {
+function useGuideSteps(live: LiveShortcutInfo, isMac: boolean): GuideStepSpec[] {
   const caps = usePlatformCapabilities();
   const mod = isMac ? "⌘" : "Ctrl";
-  const progress = useMemo(() => computeQuickStartProgress(state), [state]);
-  const launcherDone = state.completedIds.includes("flash_launcher");
 
-  const secondaryPillars = useMemo<PillarSpec[]>(() => [
+  return useMemo(() => [
+    {
+      id: "flash_launcher",
+      scope: "global",
+      index: 1,
+      title: "桌面随时呼出",
+      subtitle: "浮窗闪派",
+      where: "电脑任意软件上方（不用切回 Keyline）",
+      what: "搜索应用与文件、算术换算，或直接向伙伴提问与派任务。",
+      combo: live.launcherCombo,
+    },
     {
       id: "screenshot_ask",
-      title: "框选截屏",
-      summary: caps.screenshotOverlay
-        ? "识字翻译、批注打码，或钉在屏幕"
-        : "截图粘贴即可识字、翻译或排查",
+      scope: "global",
+      index: 2,
+      title: "框选屏幕内容",
+      subtitle: "截屏识字与贴图",
+      where: caps.screenshotOverlay
+        ? "屏幕任意位置，按快捷键后拖动框选"
+        : "截图后粘贴到浮窗或对话框",
+      what: caps.screenshotOverlay
+        ? "提取文字、翻译界面、画框打码，或将截图钉在屏幕置顶对照。"
+        : "直接识别图片文字、翻译内容或排查页面报错。",
       combo: {
         keys: caps.screenshotOverlay
           ? (live.screenshotTokens ?? (isMac ? ["⇧", "⌥", "A"] : ["Ctrl", "Shift", "A"]))
           : [mod, "V"],
       },
-      actionLabel: caps.screenshotOverlay ? "试试" : "打开",
-      onAction: () => {
-        onMarkStepDone("screenshot_ask");
-        if (isTauri()) {
-          void invoke(caps.screenshotOverlay ? "trigger_screenshot_capture" : "trigger_launcher_open").catch(() => {});
-        }
-      },
     },
     {
       id: "context_menu",
-      title: "右键随境",
-      summary: live.contextReady
-        ? "选中文字或文件，就地翻译与派活"
-        : "开启辅助功能后，随选随处理",
+      scope: "global",
+      index: 3,
+      title: "选中后长按右键",
+      subtitle: "随境菜单",
+      where: "浏览器、文档或访达中选中文字、图片或文件后",
+      what: `长按右键约 ${(live.contextHoldMs / 1000).toFixed(1)} 秒弹出菜单，就地翻译、总结或交办任务。`,
       combo: { prefix: "长按", keys: ["右键"] },
-      actionLabel: live.contextReady ? "设置" : "去授权",
-      onAction: () => {
-        onOpenContextSettings();
-      },
+      needsPermission: !live.contextReady,
     },
     {
       id: "composer_syntax",
-      title: "对话指令",
-      summary: "调指令、引文件网页，或唤起技能",
+      scope: "window",
+      index: 4,
+      title: "对话框符号指令",
+      subtitle: "指令、引用与技能",
+      where: "Keyline 主窗口底部的伙伴对话框中",
+      what: "输入 / 调快捷指令，@ 引用文件、伙伴或网页，输入 $ 指定技能。",
       combo: { keys: ["/", "@", "$"] },
       sequence: true,
-      actionLabel: "去对话",
-      onAction: () => {
-        onMarkStepDone("composer_syntax");
-        onOpenComposer();
-      },
     },
-  ], [caps.screenshotOverlay, isMac, live.contextReady, live.screenshotTokens, mod, onMarkStepDone, onOpenComposer, onOpenContextSettings]);
+  ], [caps.screenshotOverlay, isMac, live.contextHoldMs, live.contextReady, live.launcherCombo, live.screenshotTokens, mod]);
+}
 
-  const handleTryLauncher = () => {
-    onMarkStepDone("flash_launcher");
-    if (isTauri()) {
-      void invoke("trigger_launcher_open").catch(() => {});
-    }
+/* ============================================================================
+   Tab 1: Calm Master-Detail Visual Showcase
+   ============================================================================ */
+
+function QuickStartShowcase({
+  steps,
+  activeStepId,
+  onSelectStep,
+  completedIds,
+  onOpenContextSettings,
+}: {
+  steps: GuideStepSpec[];
+  activeStepId: QuickStartStepId;
+  onSelectStep: (id: QuickStartStepId) => void;
+  completedIds: readonly QuickStartStepId[];
+  onOpenContextSettings: () => void;
+}) {
+  const activeStep = steps.find((s) => s.id === activeStepId) ?? steps[0];
+  const globalSteps = steps.filter((s) => s.scope === "global");
+  const windowSteps = steps.filter((s) => s.scope === "window");
+
+  const renderStepButton = (step: GuideStepSpec) => {
+    const selected = step.id === activeStep.id;
+    const done = completedIds.includes(step.id);
+    return (
+      <button
+        key={step.id}
+        type="button"
+        className="qs-step-item"
+        aria-current={selected ? "step" : undefined}
+        onClick={() => onSelectStep(step.id)}
+      >
+        <span className="qs-step-num" data-done={done || undefined} data-selected={selected || undefined}>
+          {done ? <CheckMark /> : step.index}
+        </span>
+        <span className="qs-step-meta">
+          <span className="qs-step-name">{step.title}</span>
+          <span className="qs-step-sub">{step.subtitle}</span>
+        </span>
+      </button>
+    );
   };
 
   return (
-    <div className="qs-start-body">
-      {/* #1 Core Focus — Unmistakable Primary Entry */}
-      <section className="qs-hero" data-done={launcherDone || undefined} aria-label="核心入口：浮窗闪派">
-        <div className="qs-hero-lead">
-          <div className="qs-hero-icon" aria-hidden="true">
-            <StepIcon kind="flash_launcher" />
-          </div>
-          <div className="qs-hero-copy">
-            <div className="qs-hero-meta">
-              <span className="qs-hero-eyebrow">最常用 · 核心入口</span>
-              {launcherDone && (
-                <button
-                  type="button"
-                  className="qs-done-pill"
-                  data-done="true"
-                  aria-pressed={true}
-                  aria-label="取消标记「浮窗闪派」"
-                  onClick={() => onToggleStep("flash_launcher")}
-                >
-                  <CheckMark />
-                  <span>已体验</span>
-                </button>
-              )}
-            </div>
-            <div className="qs-hero-title-row">
-              <h3 className="qs-hero-title">浮窗闪派</h3>
-              <KeyCombo combo={live.launcherCombo} />
-            </div>
-            <p className="qs-hero-desc">
-              桌面任意位置一键呼出 — 搜应用与文件、本地速算，或随时给伙伴派活。
-            </p>
-          </div>
+    <div className="qs-showcase">
+      <nav
+        className="qs-step-nav"
+        aria-label="核心功能导览"
+        onKeyDown={(event) => {
+          const idx = steps.findIndex((s) => s.id === activeStep.id);
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            onSelectStep(steps[(idx + 1) % steps.length].id);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            onSelectStep(steps[(idx - 1 + steps.length) % steps.length].id);
+          }
+        }}
+      >
+        <div className="qs-step-group">
+          <div className="qs-step-group-label">桌面全局</div>
+          {globalSteps.map(renderStepButton)}
+        </div>
+        <div className="qs-step-group">
+          <div className="qs-step-group-label">Keyline 窗口内</div>
+          {windowSteps.map(renderStepButton)}
+        </div>
+      </nav>
+
+      <div className="qs-stage" aria-live="polite">
+        <StepIllustration stepId={activeStep.id} />
+
+        <div className="qs-stage-head">
+          <h3 className="qs-stage-title">{activeStep.title}</h3>
+          <KeyCombo combo={activeStep.combo} sequence={activeStep.sequence} />
         </div>
 
-        <div className="qs-hero-cta">
-          <Button
-            variant={launcherDone ? "capsule" : "filled"}
-            size="small"
-            onClick={handleTryLauncher}
-          >
-            {launcherDone ? "再试一次" : "立即试试"}
-          </Button>
-        </div>
-      </section>
+        <dl className="qs-stage-facts">
+          <div className="qs-stage-fact">
+            <dt>在哪用</dt>
+            <dd>{activeStep.where}</dd>
+          </div>
+          <div className="qs-stage-fact">
+            <dt>做什么</dt>
+            <dd>{activeStep.what}</dd>
+          </div>
+        </dl>
 
-      {/* Secondary 3 Everyday Tricks */}
-      <div className="qs-section-bar">
-        <span className="qs-section-label">顺手三招</span>
-        <span className="qs-section-progress" aria-label={`已体验 ${progress.done} / ${progress.total}`}>
-          {progress.allDone ? "全部已掌握" : `已体验 ${progress.done} / ${progress.total}`}
-        </span>
-      </div>
-
-      <div className="qs-pillars">
-        {secondaryPillars.map((pillar) => {
-          const done = state.completedIds.includes(pillar.id);
-          return (
-            <article key={pillar.id} className="qs-pillar" data-done={done || undefined}>
-              <div className="qs-pillar-top">
-                <span className="qs-pillar-icon" aria-hidden="true">
-                  <StepIcon kind={pillar.id} />
-                </span>
-                <button
-                  type="button"
-                  className="qs-pillar-check"
-                  data-done={done || undefined}
-                  aria-pressed={done}
-                  aria-label={done ? `取消标记「${pillar.title}」` : `标记「${pillar.title}」已体验`}
-                  onClick={() => onToggleStep(pillar.id)}
-                >
-                  {done && <CheckMark />}
-                </button>
-              </div>
-
-              <div className="qs-pillar-copy">
-                <h4 className="qs-pillar-title">{pillar.title}</h4>
-                <p className="qs-pillar-desc">{pillar.summary}</p>
-              </div>
-
-              <div className="qs-pillar-foot">
-                <KeyCombo combo={pillar.combo} sequence={pillar.sequence} />
-                <button type="button" className="qs-pillar-action" onClick={pillar.onAction}>
-                  <span>{pillar.actionLabel}</span>
-                  <span aria-hidden="true">›</span>
-                </button>
-              </div>
-            </article>
-          );
-        })}
+        {activeStep.needsPermission && (
+          <div className="qs-stage-notice">
+            <span>当前尚未开启辅助功能权限</span>
+            <button type="button" className="qs-stage-notice-link" onClick={onOpenContextSettings}>
+              前往设置开启 →
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
 }
+
+/* ============================================================================
+   Tab 2: Clean Borderless 2-Column Shortcut Table
+   ============================================================================ */
 
 interface ShortcutRowSpec {
   id: string;
@@ -542,31 +629,28 @@ function ShortcutsReferencePanel({
   );
 }
 
+/* ============================================================================
+   Inline Empty-State Overview Card (Quiet, Zero Surprise Jumps)
+   ============================================================================ */
+
 export function QuickStartGuideCard({
-  state,
-  onToggleStep,
-  onMarkStepDone,
   onDismiss,
+  onOpenGuide,
   onOpenShortcuts,
-  onOpenComposer,
-  onOpenContextSettings,
 }: {
-  state: QuickStartGuideState;
-  onToggleStep: (stepId: QuickStartStepId) => void;
-  onMarkStepDone: (stepId: QuickStartStepId) => void;
   onDismiss: () => void;
+  onOpenGuide: (stepId?: QuickStartStepId) => void;
   onOpenShortcuts: () => void;
-  onOpenComposer: () => void;
-  onOpenContextSettings: () => void;
 }) {
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
   const live = useLiveShortcuts(true, isMac);
+  const steps = useGuideSteps(live, isMac);
 
   return (
-    <div className="qs-inline-card" role="region" aria-label="快速上手指南">
+    <div className="qs-inline-card" role="region" aria-label="快速认识 Keyline">
       <div className="qs-inline-head">
-        <span className="qs-inline-title">快速上手</span>
+        <span className="qs-inline-title">快速认识 Keyline</span>
         <div className="qs-inline-actions">
           <Button variant="text" size="small" onClick={onOpenShortcuts}>
             全部快捷键
@@ -577,46 +661,64 @@ export function QuickStartGuideCard({
         </div>
       </div>
 
-      <QuickStartContent
-        state={state}
-        live={live}
-        isMac={isMac}
-        onToggleStep={onToggleStep}
-        onMarkStepDone={onMarkStepDone}
-        onOpenComposer={onOpenComposer}
-        onOpenContextSettings={onOpenContextSettings}
-      />
+      <div className="qs-inline-grid">
+        {steps.map((step) => (
+          <button
+            key={step.id}
+            type="button"
+            className="qs-inline-item"
+            onClick={() => onOpenGuide(step.id)}
+          >
+            <div className="qs-inline-item-top">
+              <span className="qs-inline-item-title">{step.title}</span>
+              <KeyCombo combo={step.combo} sequence={step.sequence} />
+            </div>
+            <span className="qs-inline-item-desc">{step.where}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
+
+/* ============================================================================
+   Unified Guide Modal (Quick-Start Visual Tour + Complete Shortcut Sheet)
+   ============================================================================ */
 
 export function QuickStartGuideModal({
   open,
   activeTab,
   onTabChange,
+  initialStep = "flash_launcher",
   state,
   onClose,
-  onToggleStep,
-  onMarkStepDone,
   onOpenShortcutSettings,
-  onOpenComposer,
   onOpenContextSettings,
 }: {
   open: boolean;
   activeTab: GuideModalTab;
   onTabChange: (tab: GuideModalTab) => void;
+  initialStep?: QuickStartStepId;
   state: QuickStartGuideState;
   onClose: () => void;
-  onToggleStep: (stepId: QuickStartStepId) => void;
-  onMarkStepDone: (stepId: QuickStartStepId) => void;
   onOpenShortcutSettings: () => void;
-  onOpenComposer: () => void;
   onOpenContextSettings: () => void;
 }) {
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
-  const mod = isMac ? "⌘" : "Ctrl";
   const live = useLiveShortcuts(open, isMac);
+  const steps = useGuideSteps(live, isMac);
+  const [selectedStepId, setSelectedStepId] = useState<QuickStartStepId>(initialStep);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedStepId(initialStep);
+    }
+  }, [open, initialStep]);
+
+  const currentIdx = Math.max(0, steps.findIndex((s) => s.id === selectedStepId));
+  const hasPrev = currentIdx > 0;
+  const hasNext = currentIdx < steps.length - 1;
 
   return (
     <Modal
@@ -675,9 +777,25 @@ export function QuickStartGuideModal({
                 自定义全局快捷键 →
               </Button>
             ) : (
-              <span className="qs-modal-foot-hint">
-                随时按 <KeyCombo combo={{ keys: [mod, "/"] }} /> 唤出本指南
-              </span>
+              <div className="qs-pager">
+                <span className="qs-pager-count">{currentIdx + 1} / {steps.length}</span>
+                <Button
+                  variant="text"
+                  size="small"
+                  disabled={!hasPrev}
+                  onClick={() => setSelectedStepId(steps[currentIdx - 1].id)}
+                >
+                  上一项
+                </Button>
+                <Button
+                  variant="text"
+                  size="small"
+                  disabled={!hasNext}
+                  onClick={() => setSelectedStepId(steps[currentIdx + 1].id)}
+                >
+                  下一项
+                </Button>
+              </div>
             )}
           </div>
           <Button
@@ -695,16 +813,11 @@ export function QuickStartGuideModal({
     >
       {open && (
         activeTab === "quickstart" ? (
-          <QuickStartContent
-            state={state}
-            live={live}
-            isMac={isMac}
-            onToggleStep={onToggleStep}
-            onMarkStepDone={onMarkStepDone}
-            onOpenComposer={() => {
-              onClose();
-              onOpenComposer();
-            }}
+          <QuickStartShowcase
+            steps={steps}
+            activeStepId={selectedStepId}
+            onSelectStep={setSelectedStepId}
+            completedIds={state.completedIds}
             onOpenContextSettings={() => {
               onClose();
               onOpenContextSettings();
