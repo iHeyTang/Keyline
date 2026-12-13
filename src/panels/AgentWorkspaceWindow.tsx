@@ -2708,6 +2708,7 @@ export function AgentWorkspaceWindow({
       });
       await loadBundle();
       setTaskProjectFilter(project.id);
+      setTaskAgentFilter("all");
       setTaskWorkbenchView("my_turn");
       setProjectWikiActive(false);
       if (created?.task?.id) {
@@ -2733,6 +2734,7 @@ export function AgentWorkspaceWindow({
         ...(activeOrgId && !input.orgId ? { orgId: activeOrgId } : {}),
       });
       if (!input.id) {
+        let bootstrapFailure = "";
         if (options?.runBootstrap) {
           try {
             const created = await workspaceRpc<MatterSummary>("project_bootstrap_task", {
@@ -2740,6 +2742,7 @@ export function AgentWorkspaceWindow({
             });
             await loadBundle();
             setTaskProjectFilter(saved.id);
+            setTaskAgentFilter("all");
             setTaskWorkbenchView("my_turn");
             setProjectWikiActive(false);
             if (created?.task?.id) {
@@ -2755,17 +2758,22 @@ export function AgentWorkspaceWindow({
             showDotWhisper(`已创建项目「${saved.name}」并启动 AI 初始化任务`);
             return;
           } catch (bootstrapErr) {
-            setError(errorText(bootstrapErr));
+            bootstrapFailure = errorText(bootstrapErr);
           }
         }
         await loadBundle();
         setTaskProjectFilter(saved.id);
+        setTaskAgentFilter("all");
         setTaskWorkbenchView("my_turn");
         setProjectWikiActive(false);
         setSelectedTaskId(null);
         setXrayMatterId(null);
         setSection("tasks");
-        showDotWhisper(`已创建项目「${saved.name}」，已初始化 AGENTS.md`);
+        if (bootstrapFailure) {
+          setError(`项目「${saved.name}」已创建，但启动 AI 初始化失败：${bootstrapFailure}`);
+        } else {
+          showDotWhisper(`已创建项目「${saved.name}」，已初始化 AGENTS.md`);
+        }
       } else {
         await loadBundle();
         showDotWhisper(`已保存项目「${saved.name}」`);
