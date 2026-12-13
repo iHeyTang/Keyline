@@ -15838,11 +15838,41 @@ button.pp-list-row[aria-selected="true"],
   border-top: 1px solid var(--pp-hairline);
 }
 
-.pp-project-delete-confirm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.pp-project-confirm-notes {
+  margin: 0;
+  padding: 11px 14px 11px 28px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pp-project-confirm-notes li::marker {
+  color: var(--pp-ink-faint);
+}
+
+.pp-project-confirm-notes strong {
+  color: var(--keyline-text-primary);
+  font-weight: 550;
+}
+
+.pp-project-confirm-notes-danger {
+  background: rgb(220 38 38 / 5%);
+}
+
+.pp-project-confirm-notes-danger li::marker {
+  color: rgb(220 38 38 / 65%);
+}
+
+.pp-project-confirm-dir-tag {
   flex: none;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  white-space: nowrap;
 }
 
 /* ============================================================================

@@ -130,3 +130,17 @@ export function resolveAutoProjectName(params: {
     didAutoFill: derived !== currentName,
   };
 }
+
+export function isProjectDeleteNameMatched(input: string, projectName: string): boolean {
+  const expected = projectName.trim();
+  return expected.length > 0 && input.trim() === expected;
+}
+
+export function shortProjectDirLabel(fullPath: string): string {
+  const normalized = fullPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length >= 2) {
+    return `…/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return fullPath;
+}
