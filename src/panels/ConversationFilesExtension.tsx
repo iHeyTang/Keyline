@@ -9,7 +9,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceFilesListing,
 } from "../../packages/agent/protocol.ts";
-import { AgentArtifactPreview, FileTypeIcon, WorkspaceFilePreview } from "./AgentArtifactPreview";
+import { AgentArtifactPreview, FileTypeIcon, WorkspaceFilePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import type { WorkspaceFileTarget } from "./agent-image";
 import {
   detectArtifactPreviewKind,
@@ -64,7 +64,7 @@ const DOC_KIND_ZH: Record<MatterDocumentKind, string> = {
 
 const OFFICE_DOC_EXT_RE = /\.(?:docx?|rtf|pptx?|xlsx?|pages|numbers|key|odt|ods|odp)$/i;
 
-function classifyArtifactCategory(art: Artifact, previewKind: ArtifactPreviewKind): SharedFileCategory {
+function classifyArtifactCategory(art: Pick<Artifact, "name">, previewKind: ArtifactPreviewKind): SharedFileCategory {
   if (previewKind === "image" || previewKind === "video" || previewKind === "audio") {
     return "media";
   }
@@ -230,6 +230,8 @@ export interface UseConversationFilesExtensionOptions {
   documents: MatterDocument[];
   activeDocId: string | null;
   docOpenSeq?: number;
+  activeArtifact?: AgentArtifactFile | null;
+  artifactOpenSeq?: number;
   agentsById: Map<string, AgentProfile>;
   defaultChannelId?: string;
   defaultRootTaskId?: string;
@@ -239,6 +241,7 @@ export interface UseConversationFilesExtensionOptions {
   fullscreen: boolean;
   showDocs?: boolean;
   onSelectDoc: (docId: string) => void;
+  onSelectArtifact?: (artifact: AgentArtifactFile | null) => void;
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
   onRefreshShared?: () => void;
   onOpenLink: (url: string) => void;
@@ -253,6 +256,8 @@ export function useConversationFilesExtension({
   documents,
   activeDocId,
   docOpenSeq,
+  activeArtifact,
+  artifactOpenSeq,
   agentsById,
   defaultChannelId,
   defaultRootTaskId,
@@ -262,6 +267,7 @@ export function useConversationFilesExtension({
   fullscreen,
   showDocs = true,
   onSelectDoc,
+  onSelectArtifact,
   onDocumentChanged,
   onRefreshShared,
   onOpenLink,
@@ -275,11 +281,20 @@ export function useConversationFilesExtension({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [inlineFileOpen, setInlineFileOpen] = useState(false);
-  const [inlineSharedOpen, setInlineSharedOpen] = useState(() => Boolean(docOpenSeq && activeDocId && active));
+  const [inlineSharedOpen, setInlineSharedOpen] = useState(() => Boolean(
+    active && ((docOpenSeq && activeDocId) || (artifactOpenSeq && activeArtifact)),
+  ));
   const [inlineDocCreate, setInlineDocCreate] = useState(false);
   const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(null);
   const [selectedSharedKey, setSelectedSharedKey] = useState<string | null>(() => (
-    docOpenSeq && activeDocId ? `doc:${activeDocId}` : null
+    artifactOpenSeq && activeArtifact
+      ? `art:${activeArtifact.id}`
+      : docOpenSeq && activeDocId
+        ? `doc:${activeDocId}`
+        : null
+  ));
+  const [fallbackArtifact, setFallbackArtifact] = useState<AgentArtifactFile | null>(() => (
+    artifactOpenSeq && activeArtifact ? activeArtifact : null
   ));
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
   const userPickedFileFilterRef = useRef(false);
@@ -381,6 +396,7 @@ export function useConversationFilesExtension({
       setListing(null);
       setSelectedFileTarget(null);
       setSelectedSharedKey(null);
+      setFallbackArtifact(null);
       setInlineFileOpen(false);
       setInlineSharedOpen(false);
       setInlineDocCreate(false);
@@ -396,12 +412,32 @@ export function useConversationFilesExtension({
         userPickedFileFilterRef.current = true;
         setInlineDocCreate(false);
         setInlineFileOpen(false);
+        setFallbackArtifact(null);
         setFileFilter((curr) => (curr === "all" || curr === "doc" ? curr : "all"));
         setSelectedSharedKey(`doc:${activeDocId}`);
         setInlineSharedOpen(true);
       }
     }
   }, [docOpenSeq, activeDocId]);
+
+  const prevArtifactOpenSeqRef = useRef(artifactOpenSeq ?? 0);
+  useEffect(() => {
+    const seq = artifactOpenSeq ?? 0;
+    if (seq !== prevArtifactOpenSeqRef.current) {
+      prevArtifactOpenSeqRef.current = seq;
+      if (activeArtifact) {
+        userPickedFileFilterRef.current = true;
+        setInlineDocCreate(false);
+        setInlineFileOpen(false);
+        const previewKind = detectArtifactPreviewKind(activeArtifact);
+        const category = classifyArtifactCategory(activeArtifact, previewKind);
+        setFileFilter((curr) => (curr === "all" || curr === category ? curr : "all"));
+        setFallbackArtifact(activeArtifact);
+        setSelectedSharedKey(`art:${activeArtifact.id}`);
+        setInlineSharedOpen(true);
+      }
+    }
+  }, [artifactOpenSeq, activeArtifact]);
 
   const loadFiles = useCallback(async (opts?: {
     overrideRootKey?: string;
@@ -505,6 +541,9 @@ export function useConversationFilesExtension({
 
   useEffect(() => {
     if (!isSplitView || !active || fileFilter === "local" || inlineDocCreate) return;
+    if (fallbackArtifact && selectedSharedKey === `art:${fallbackArtifact.id}`) {
+      return;
+    }
     if (filteredSharedEntries.length === 0) {
       setSelectedSharedKey(null);
       return;
@@ -512,15 +551,29 @@ export function useConversationFilesExtension({
     if (!selectedSharedKey || !filteredSharedEntries.some((e) => e.key === selectedSharedKey)) {
       setSelectedSharedKey(filteredSharedEntries[0]!.key);
     }
-  }, [isSplitView, active, fileFilter, inlineDocCreate, filteredSharedEntries, selectedSharedKey]);
+  }, [isSplitView, active, fileFilter, inlineDocCreate, filteredSharedEntries, selectedSharedKey, fallbackArtifact]);
 
   const activeSharedEntry = useMemo<SharedFileEntry | null>(() => {
     if (selectedSharedKey) {
       const exact = sharedEntries.find((e) => e.key === selectedSharedKey);
       if (exact) return exact;
+      if (fallbackArtifact && selectedSharedKey === `art:${fallbackArtifact.id}`) {
+        const previewKind = detectArtifactPreviewKind(fallbackArtifact);
+        return {
+          key: selectedSharedKey,
+          kind: "artifact",
+          category: classifyArtifactCategory(fallbackArtifact, previewKind),
+          previewKind,
+          timestamp: 0,
+          item: {
+            artifact: { ...fallbackArtifact, createdAt: 0 },
+            origin: "agent",
+          },
+        };
+      }
     }
     return isSplitView ? (filteredSharedEntries[0] ?? null) : null;
-  }, [sharedEntries, filteredSharedEntries, selectedSharedKey, isSplitView]);
+  }, [sharedEntries, filteredSharedEntries, selectedSharedKey, fallbackArtifact, isSplitView]);
 
   const revealInFinder = useCallback(async (relativePath?: string) => {
     try {
@@ -587,14 +640,18 @@ export function useConversationFilesExtension({
 
   const handleSharedEntryClick = useCallback((entry: SharedFileEntry) => {
     setInlineDocCreate(false);
+    setFallbackArtifact(null);
     setSelectedSharedKey(entry.key);
     if (entry.kind === "doc") {
       onSelectDoc(entry.doc.id);
+      onSelectArtifact?.(null);
+    } else {
+      onSelectArtifact?.(entry.item.artifact);
     }
     if (!isSplitView) {
       setInlineSharedOpen(true);
     }
-  }, [isSplitView, onSelectDoc]);
+  }, [isSplitView, onSelectDoc, onSelectArtifact]);
 
   const breadcrumbSegments = useMemo(() => {
     if (!subpath) return [];
@@ -1158,6 +1215,8 @@ export function useConversationFilesExtension({
       setInlineFileOpen(false);
       setInlineSharedOpen(false);
       setInlineDocCreate(false);
+      setFallbackArtifact(null);
+      onSelectArtifact?.(null);
     },
     onEscape: () => {
       if (rootMenuOpen) {
@@ -1171,6 +1230,8 @@ export function useConversationFilesExtension({
       if (!isSplitView && fileFilter !== "local" && (inlineSharedOpen || inlineDocCreate)) {
         setInlineSharedOpen(false);
         setInlineDocCreate(false);
+        setFallbackArtifact(null);
+        onSelectArtifact?.(null);
         return true;
       }
       return false;
@@ -1269,6 +1330,8 @@ export function useConversationFilesExtension({
               onBack: () => {
                 setInlineSharedOpen(false);
                 setInlineDocCreate(false);
+                setFallbackArtifact(null);
+                onSelectArtifact?.(null);
               },
             })}
           </div>

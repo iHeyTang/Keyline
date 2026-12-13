@@ -35,6 +35,8 @@ import {
 import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
+import { agentInternalLink } from "./agent-links";
 import type { ToolImageTarget } from "./agent-image";
 import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
 import { AgentComposer } from "./AgentComposer";
@@ -45,6 +47,7 @@ import {
   ConversationSidebar,
   ConversationSidebarDrawer,
   ConversationSidebarToggle,
+  SidebarInlineBackButton,
   SidebarRefreshGlyph,
   useConversationSidebar,
   type ConversationSidebarExtension,
@@ -363,7 +366,7 @@ export function MatterXrayView({
   onRetryTask,
   onDeleteTask,
   onLoadLogs,
-  onOpenLink,
+  onOpenLink: onExternalOpenLink,
   onMarkViewed,
   onSetDisposition,
   onRequestWait,
@@ -525,6 +528,9 @@ export function MatterXrayView({
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [matterDocOpenSeq, setMatterDocOpenSeq] = useState(0);
+  const [activeSidebarArtifact, setActiveSidebarArtifact] = useState<AgentArtifactFile | null>(null);
+  const [matterArtifactOpenSeq, setMatterArtifactOpenSeq] = useState(0);
+  const [embeddedPreviewArtifact, setEmbeddedPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [subtaskActionBusy, setSubtaskActionBusy] = useState<string | null>(null);
   const [subtaskError, setSubtaskError] = useState<string>("");
@@ -591,6 +597,9 @@ export function MatterXrayView({
     setDocSidebarOpen(false);
     setActiveDocId(null);
     setMatterDocOpenSeq(0);
+    setActiveSidebarArtifact(null);
+    setMatterArtifactOpenSeq(0);
+    setEmbeddedPreviewArtifact(null);
     setStoppingTaskId(null);
     taskSidebar.setFullscreen(false);
     const keepProjectCompanionTool = Boolean(
@@ -742,9 +751,43 @@ export function MatterXrayView({
     return [...fromXray].sort((a, b) => a.createdAt - b.createdAt);
   }, [matterId, xray?.decisions, approvals]);
 
+  const openArtifactPreview = useCallback((art: AgentArtifactFile) => {
+    if (shouldPreviewArtifactInSidebar(art)) {
+      if (embedded) {
+        setDocSidebarOpen(false);
+        setEmbeddedPreviewArtifact(art);
+      } else {
+        setActiveDocId(null);
+        setActiveSidebarArtifact(art);
+        setMatterArtifactOpenSeq((n) => n + 1);
+        taskSidebar.openExtension("files");
+      }
+      return;
+    }
+    setPreviewArtifact(art);
+  }, [embedded, taskSidebar.openExtension]);
+
+  const onOpenLink = useCallback((url: string) => {
+    const internal = agentInternalLink(url);
+    if (internal?.kind === "artifact") {
+      const localArt = artifactsById.get(internal.id) ?? inputArtifactsById.get(internal.id);
+      if (localArt) {
+        openArtifactPreview(localArt);
+        return;
+      }
+      void invoke<Artifact>("agent_artifact_get", { id: internal.id })
+        .then((file) => openArtifactPreview(file))
+        .catch(() => onExternalOpenLink(url));
+      return;
+    }
+    onExternalOpenLink(url);
+  }, [artifactsById, inputArtifactsById, onExternalOpenLink, openArtifactPreview]);
+
   useEffect(() => {
     if (!initialDocumentId || !matterId) return;
     setActiveDocId(initialDocumentId);
+    setActiveSidebarArtifact(null);
+    setEmbeddedPreviewArtifact(null);
     if (embedded) {
       setDocSidebarOpen(true);
     } else {
@@ -852,6 +895,8 @@ export function MatterXrayView({
     documents: matterDocsForSidebar,
     activeDocId,
     docOpenSeq: matterDocOpenSeq,
+    activeArtifact: activeSidebarArtifact,
+    artifactOpenSeq: matterArtifactOpenSeq,
     agentsById,
     defaultChannelId: matter?.task.channelId,
     defaultRootTaskId: matterId,
@@ -860,7 +905,14 @@ export function MatterXrayView({
     active: !embedded && taskSidebar.activeExtensionId === "files",
     fullscreen: taskSidebar.fullscreen,
     showDocs: true,
-    onSelectDoc: setActiveDocId,
+    onSelectDoc: (docId) => {
+      setActiveDocId(docId);
+      setActiveSidebarArtifact(null);
+    },
+    onSelectArtifact: (art) => {
+      setActiveSidebarArtifact(art);
+      if (art) setActiveDocId(null);
+    },
     onDocumentChanged: (saved) => {
       setActiveDocId(saved.id);
       if (matterId) onRefresh(matterId);
@@ -911,7 +963,7 @@ export function MatterXrayView({
     activeRunScrollSignature,
   ].join(":");
   const threadScroll = useConversationStreamScroll({
-    resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen ? "doc" : "thread") : "page"}`,
+    resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen || embeddedPreviewArtifact ? "doc" : "thread") : "page"}`,
     contentVersion: threadContentVersion,
   });
 
@@ -1129,6 +1181,8 @@ export function MatterXrayView({
   const matterDocs = xray?.documents ?? [];
   const openMatterDoc = (doc: MatterDocument) => {
     setActiveDocId(doc.id);
+    setActiveSidebarArtifact(null);
+    setEmbeddedPreviewArtifact(null);
     if (embedded) {
       setDocSidebarOpen(true);
     } else {
@@ -1136,6 +1190,11 @@ export function MatterXrayView({
       taskSidebar.openExtension("files");
     }
   };
+  const isSidebarArtifactActive = (artifactId: string) => (
+    embedded
+      ? embeddedPreviewArtifact?.id === artifactId
+      : (taskSidebar.open && taskSidebar.activeExtensionId === "files" && activeSidebarArtifact?.id === artifactId)
+  );
 
   const handleCopyText = async (id: string, text: string) => {
     try {
@@ -1478,7 +1537,7 @@ export function MatterXrayView({
                     showDiagnostics
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
-                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewArtifact={openArtifactPreview}
                     onPreviewToolImage={setPreviewToolImage}
                   />
                 )}
@@ -1626,7 +1685,7 @@ export function MatterXrayView({
                 {initialAttachments.length > 0 && (
                   <UserMessageAttachments
                     attachments={initialAttachments}
-                    onOpenPreview={setPreviewArtifact}
+                    onOpenPreview={openArtifactPreview}
                   />
                 )}
                 {(initialText.trim() || initialAttachments.length === 0) && (
@@ -1683,7 +1742,7 @@ export function MatterXrayView({
                     hasVisibleReply
                     disableLogStepFallback
                     onOpenLink={onOpenLink}
-                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewArtifact={openArtifactPreview}
                     onPreviewToolImage={setPreviewToolImage}
                     headerLeading={segHeader}
                   />
@@ -1705,7 +1764,7 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
-                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewArtifact={openArtifactPreview}
                       onPreviewToolImage={setPreviewToolImage}
                       headerLeading={interimOwnerHeaderLeading}
                     />
@@ -1754,7 +1813,7 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
-                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewArtifact={openArtifactPreview}
                       onPreviewToolImage={setPreviewToolImage}
                       headerLeading={rootReportHeaderLeading}
                     />
@@ -1801,7 +1860,7 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
-                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewArtifact={openArtifactPreview}
                       onPreviewToolImage={setPreviewToolImage}
                       headerLeading={(
                         <>
@@ -1837,7 +1896,12 @@ export function MatterXrayView({
                   {rootReportArtifacts.length > 0 && (
                     <div className="agent-artifacts">
                       {rootReportArtifacts.map((art) => (
-                        <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                        <AgentArtifactCard
+                          key={art.id}
+                          artifact={art}
+                          active={isSidebarArtifactActive(art.id)}
+                          onOpenPreview={openArtifactPreview}
+                        />
                       ))}
                     </div>
                   )}
@@ -1887,7 +1951,7 @@ export function MatterXrayView({
                   {bossAttachments.length > 0 && (
                     <UserMessageAttachments
                       attachments={bossAttachments}
-                      onOpenPreview={setPreviewArtifact}
+                      onOpenPreview={openArtifactPreview}
                     />
                   )}
                   {(bossText.trim() || bossAttachments.length === 0) && (
@@ -2019,7 +2083,7 @@ export function MatterXrayView({
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
                       onOpenLink={onOpenLink}
-                      onPreviewArtifact={setPreviewArtifact}
+                      onPreviewArtifact={openArtifactPreview}
                       onPreviewToolImage={setPreviewToolImage}
                       headerLeading={followupHeader}
                     />
@@ -2094,7 +2158,12 @@ export function MatterXrayView({
                   {followupArtifacts.length > 0 && (
                     <div className="agent-artifacts">
                       {followupArtifacts.map((art) => (
-                        <AgentArtifactCard key={art.id} artifact={art} onOpenPreview={() => setPreviewArtifact(art)} />
+                        <AgentArtifactCard
+                          key={art.id}
+                          artifact={art}
+                          active={isSidebarArtifactActive(art.id)}
+                          onOpenPreview={openArtifactPreview}
+                        />
                       ))}
                     </div>
                   )}
@@ -2171,7 +2240,7 @@ export function MatterXrayView({
                     hasVisibleReply={Boolean(bodyText.trim())}
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
-                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewArtifact={openArtifactPreview}
                     onPreviewToolImage={setPreviewToolImage}
                     headerLeading={actorHeader}
                   />
@@ -2191,7 +2260,7 @@ export function MatterXrayView({
                         key={art.id}
                         type="button"
                         className="pp-xray-mini-btn"
-                        onClick={() => setPreviewArtifact(art)}
+                        onClick={() => openArtifactPreview(art)}
                       >
                         📎 {art.name}
                       </button>
@@ -2530,7 +2599,7 @@ export function MatterXrayView({
                           className="pp-handoff-deliverable-chip"
                           onClick={() => {
                             if (entry.kind === "doc") openMatterDoc(entry.doc);
-                            else setPreviewArtifact(entry.artifact);
+                            else openArtifactPreview(entry.artifact);
                           }}
                         >
                           <span className="pp-handoff-deliverable-glyph" aria-hidden="true">
@@ -3023,14 +3092,20 @@ export function MatterXrayView({
             )}
           </div>
           <div className="pp-xray-embedded-head-actions">
-            {(matterDocs.length > 0 || docSidebarOpen) && (
+            {(matterDocs.length > 0 || docSidebarOpen || embeddedPreviewArtifact) && (
               <button
                 type="button"
                 className="pp-xray-mini-btn"
-                data-active={docSidebarOpen || undefined}
-                onClick={() => setDocSidebarOpen((v) => !v)}
+                data-active={(docSidebarOpen || Boolean(embeddedPreviewArtifact)) || undefined}
+                onClick={() => {
+                  if (embeddedPreviewArtifact) {
+                    setEmbeddedPreviewArtifact(null);
+                  } else {
+                    setDocSidebarOpen((v) => !v);
+                  }
+                }}
               >
-                {docSidebarOpen ? "返回进展" : `文档 (${matterDocs.length})`}
+                {docSidebarOpen || embeddedPreviewArtifact ? "返回进展" : `文档 (${matterDocs.length})`}
               </button>
             )}
             {isActiveMatter && (
@@ -3145,7 +3220,21 @@ export function MatterXrayView({
           </div>
         )}
 
-        {docSidebarOpen ? (
+        {embeddedPreviewArtifact ? (
+          <div className="pp-xray-embedded-doc-pane">
+            <AgentArtifactPreview
+              compact
+              artifact={embeddedPreviewArtifact}
+              leadingAction={(
+                <SidebarInlineBackButton
+                  label="返回进展"
+                  onClick={() => setEmbeddedPreviewArtifact(null)}
+                />
+              )}
+              onOpenLink={onOpenLink}
+            />
+          </div>
+        ) : docSidebarOpen ? (
           <div className="pp-xray-embedded-doc-pane">
             <DocumentSidebar
               embedded

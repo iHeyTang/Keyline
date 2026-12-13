@@ -60,6 +60,7 @@ import {
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import type { ToolImageTarget } from "./agent-image";
 import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
 import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
@@ -516,6 +517,8 @@ export function AgentWorkspaceWindow({
   const [partnerSidebarToolReloadSeq, setPartnerSidebarToolReloadSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
+  const [activeSidebarArtifact, setActiveSidebarArtifact] = useState<AgentArtifactFile | null>(null);
+  const [sidebarArtifactOpenSeq, setSidebarArtifactOpenSeq] = useState(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [sentExternalMsgIds, setSentExternalMsgIds] = useState<Record<string, boolean>>({});
   const [pendingExternalSend, setPendingExternalSend] = useState<{
@@ -650,14 +653,33 @@ export function AgentWorkspaceWindow({
     if (section !== "chat") {
       setDocSidebarOpen(false);
       setSidebarDocOpenSeq(0);
+      setActiveSidebarArtifact(null);
+      setSidebarArtifactOpenSeq(0);
     }
   }, [section, partnerConfigMode]);
 
   const openDocumentInSidebar = useCallback((doc: MatterDocument) => {
     setActiveDocId(doc.id);
+    setActiveSidebarArtifact(null);
     setWorkspaceSidebarTab("files");
     setSidebarDocOpenSeq((n) => n + 1);
     setDocSidebarVisible(true);
+  }, [setDocSidebarVisible]);
+
+  const openChatArtifactPreview = useCallback((artifact: AgentArtifactFile) => {
+    if (
+      sectionRef.current === "chat"
+      && !partnerConfigOpenRef.current
+      && shouldPreviewArtifactInSidebar(artifact)
+    ) {
+      setActiveDocId(null);
+      setActiveSidebarArtifact(artifact);
+      setWorkspaceSidebarTab("files");
+      setSidebarArtifactOpenSeq((n) => n + 1);
+      setDocSidebarVisible(true);
+      return;
+    }
+    setChatPreviewArtifact(artifact);
   }, [setDocSidebarVisible]);
 
   const bundleSyncEpochRef = useRef(0);
@@ -1915,6 +1937,7 @@ export function AgentWorkspaceWindow({
     const openDocIfNeeded = () => {
       if (!target.documentId) return;
       setActiveDocId(target.documentId);
+      setActiveSidebarArtifact(null);
       setWorkspaceSidebarTab("files");
       setSidebarDocOpenSeq((n) => n + 1);
       setDocSidebarVisible(true);
@@ -2025,6 +2048,8 @@ export function AgentWorkspaceWindow({
       if (prevSidebarAgentIdRef.current !== undefined) {
         setSidebarTaskId(null);
         setPartnerSidebarToolId(null);
+        setActiveSidebarArtifact(null);
+        setSidebarArtifactOpenSeq(0);
       }
       prevSidebarAgentIdRef.current = primaryAgent?.id;
     }
@@ -2215,7 +2240,7 @@ export function AgentWorkspaceWindow({
       }
       if (internal.kind === "artifact") {
         void invoke<Artifact>("agent_artifact_get", { id: internal.id })
-          .then((file) => setChatPreviewArtifact(file))
+          .then((file) => openChatArtifactPreview(file))
           .catch((failure) => setError(errorText(failure)));
         return;
       }
@@ -3858,6 +3883,8 @@ export function AgentWorkspaceWindow({
     documents: channelDocs,
     activeDocId,
     docOpenSeq: sidebarDocOpenSeq,
+    activeArtifact: activeSidebarArtifact,
+    artifactOpenSeq: sidebarArtifactOpenSeq,
     agentsById,
     defaultChannelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
     refreshToken: workspaceRefreshToken,
@@ -3865,7 +3892,14 @@ export function AgentWorkspaceWindow({
     active: partnerSidebarOpen && workspaceSidebarTab === "files",
     fullscreen: workspaceSidebarFullscreen,
     showDocs: true,
-    onSelectDoc: setActiveDocId,
+    onSelectDoc: (docId) => {
+      setActiveDocId(docId);
+      setActiveSidebarArtifact(null);
+    },
+    onSelectArtifact: (art) => {
+      setActiveSidebarArtifact(art);
+      if (art) setActiveDocId(null);
+    },
     onDocumentChanged: async (saved) => {
       setActiveDocId(saved.id);
       await loadBundle();
@@ -5841,7 +5875,7 @@ export function AgentWorkspaceWindow({
                                   {Boolean(msg.attachments?.length) && (
                                     <UserMessageAttachments
                                       attachments={msg.attachments}
-                                      onOpenPreview={setChatPreviewArtifact}
+                                      onOpenPreview={openChatArtifactPreview}
                                     />
                                   )}
                                   {(() => {
@@ -5906,7 +5940,7 @@ export function AgentWorkspaceWindow({
                                   hasVisibleReply={visibleReplies.length > 0}
                                   onLoadLogs={loadRunLogs}
                                   onOpenLink={openExternalLink}
-                                  onPreviewArtifact={setChatPreviewArtifact}
+                                  onPreviewArtifact={openChatArtifactPreview}
                                   onPreviewToolImage={setChatPreviewToolImage}
                                   headerLeading={(
                                     <strong className="pp-assistant-name">{runAgent?.name ?? "伙伴"}</strong>
@@ -6104,8 +6138,12 @@ export function AgentWorkspaceWindow({
                                 {run.artifacts.length > 0 && (
                                   <div className="agent-artifacts">
                                     {run.artifacts.map((art) => (
-                                      <AgentArtifactCard key={art.id} artifact={art}
-                                        onOpenPreview={() => setChatPreviewArtifact(art)} />
+                                      <AgentArtifactCard
+                                        key={art.id}
+                                        artifact={art}
+                                        active={docSidebarOpen && workspaceSidebarTab === "files" && activeSidebarArtifact?.id === art.id}
+                                        onOpenPreview={openChatArtifactPreview}
+                                      />
                                     ))}
                                   </div>
                                 )}
@@ -7492,6 +7530,7 @@ export function AgentWorkspaceWindow({
           setSection("chat");
           setPartnerConfigMode(null);
           setActiveDocId(doc.id);
+          setActiveSidebarArtifact(null);
           setWorkspaceSidebarTab("files");
           setSidebarDocOpenSeq((n) => n + 1);
           setDocSidebarVisible(true);
