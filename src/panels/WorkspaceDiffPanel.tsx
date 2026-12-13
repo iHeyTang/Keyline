@@ -102,7 +102,7 @@ export function WorkspaceDiffPanel({
     void loadDiff();
   }, [loadDiff, refreshSeq]);
 
-  const isReviewable = Boolean(summary && (summary.canApply || summary.isGitWorktree) && summary.files.length > 0);
+  const isReviewable = Boolean(summary && summary.isGitWorktree && summary.canApply && summary.files.length > 0);
   if (loading && !summary) return null;
   if (!summary || (!isReviewable && !notice)) return null;
 
@@ -219,7 +219,7 @@ export function WorkspaceDiffPanel({
           >
             <span className="pp-diff-chev" aria-hidden="true">›</span>
             <span className="pp-diff-title">
-              {summary.isGitWorktree ? "隔离工作区改动" : "待应用改动"}
+              隔离工作区改动
             </span>
             <span className="pp-diff-stats">
               <span>{summary.files.length} 个文件</span>
@@ -252,7 +252,7 @@ export function WorkspaceDiffPanel({
           <div className="pp-diff-header">
             <div className="pp-diff-header-lead">
               <span className="pp-diff-title">
-                {summary.isGitWorktree ? "隔离工作区改动" : "待应用改动"}
+                隔离工作区改动
               </span>
               {summary.files.length > 0 && (
                 <span className="pp-diff-stats">

@@ -135,6 +135,7 @@ import {
   discardWorkspaceChanges,
   hasMeaningfulWorkspaceChanges,
   inspectWorkspaceDiff,
+  isGitWorktreeOfTarget,
 } from "./workspace-diff.ts";
 import {
   distillTaskToMicroToolDraft,
@@ -6283,19 +6284,21 @@ export class AgentEngine {
     }
 
     const runWorkspaces = this.store.listMatterRunWorkspaces(rootTask.id);
-    // Prefer the latest existing run workspace that actually has changes
+    // Prefer the latest existing isolated Git worktree of targetDir that actually has changes
     for (const rw of runWorkspaces) {
-      if (rw.workspacePath && existsSync(rw.workspacePath) && hasMeaningfulWorkspaceChanges(rw.workspacePath)) {
+      if (
+        rw.workspacePath
+        && existsSync(rw.workspacePath)
+        && isGitWorktreeOfTarget(rw.workspacePath, targetDir)
+        && hasMeaningfulWorkspaceChanges(rw.workspacePath)
+      ) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
     }
     for (const rw of runWorkspaces) {
-      if (rw.workspacePath && existsSync(rw.workspacePath)) {
+      if (rw.workspacePath && existsSync(rw.workspacePath) && isGitWorktreeOfTarget(rw.workspacePath, targetDir)) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
-    }
-    if (rootTask.workspacePath && existsSync(rootTask.workspacePath)) {
-      return { workspaceDir: rootTask.workspacePath, targetDir };
     }
     return { workspaceDir: "", targetDir };
   }
