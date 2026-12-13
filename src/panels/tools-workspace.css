@@ -60,23 +60,23 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong, var(--keyline-surface-border)) transparent;
-  padding: 12px 8px 16px;
+  padding: 8px 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .tools-ws-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .tools-ws-group-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 5px;
+  padding: 0 9px 3px;
   font-size: 11px;
   font-weight: var(--keyline-font-weight-medium);
   color: var(--pp-ink-faint, var(--keyline-text-secondary));
@@ -109,9 +109,9 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 31px;
-  padding: 0 10px;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 9px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -630,9 +630,9 @@
 
 /* Global tools rail: flat grouped project-scoped tools & scope banner */
 .tools-ws-group.is-project-section {
-  padding-top: 12px;
+  padding-top: 8px;
   border-top: 1px solid var(--pp-hairline, var(--keyline-surface-border));
-  gap: 6px;
+  gap: 3px;
 }
 
 .tools-ws-group-toggle {
@@ -641,8 +641,8 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 20px;
-  padding: 0 10px 2px;
+  min-height: 18px;
+  padding: 0 9px 1px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -678,13 +678,13 @@
 .tools-ws-proj-groups {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
 .tools-ws-proj-subgroup {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .tools-ws-proj-subhead {
@@ -693,8 +693,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 22px;
-  padding: 2px 10px;
+  min-height: 20px;
+  padding: 1px 9px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -722,7 +722,7 @@
 .tools-ws-proj-items {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .tools-ws-scope-bar {
@@ -790,87 +790,6 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-}
-
-.proj-tools-tabbar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border));
-  background: var(--pp-paper-bg, var(--keyline-surface-canvas));
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.proj-tools-tabbar::-webkit-scrollbar {
-  display: none;
-}
-
-.proj-tools-tab {
-  appearance: none;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 29px;
-  padding: 0 11px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--keyline-text-secondary);
-  font-family: var(--keyline-font-sans);
-  font-size: 12.5px;
-  font-weight: var(--keyline-font-weight-regular);
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
-}
-
-.proj-tools-tab:hover {
-  background: var(--pp-row-hover, var(--keyline-state-hover));
-  color: var(--keyline-text-primary);
-}
-
-.proj-tools-tab[data-active="true"] {
-  background: var(--pp-row-selected, var(--keyline-state-selected));
-  color: var(--keyline-text-primary);
-  font-weight: var(--keyline-font-weight-medium);
-}
-
-.proj-tools-tab[data-disabled="true"] {
-  opacity: 0.56;
-}
-
-.proj-tools-tab-label {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.proj-tools-tab-slash {
-  font-family: var(--keyline-font-mono);
-  font-size: 12px;
-  font-weight: var(--keyline-font-weight-semibold, 600);
-}
-
-.proj-tools-tab-tag,
-.proj-tools-tab-count {
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--pp-surface-subtle, var(--keyline-surface-control));
-  font-size: 10.5px;
-  color: var(--keyline-text-secondary);
-  line-height: 1.5;
-}
-
-.proj-tools-tab-sep {
-  flex: none;
-  width: 1px;
-  height: 15px;
-  margin: 0 4px;
-  background: var(--pp-hairline, var(--keyline-surface-border));
 }
 
 .proj-tools-stage-body {
