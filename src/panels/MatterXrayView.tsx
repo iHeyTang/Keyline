@@ -346,6 +346,7 @@ export function MatterXrayView({
   onCreateTask,
   onChangeProject,
   headerLeading,
+  headerExtraActions,
   onBack,
   onOpenFullPage,
   onRefresh,
@@ -405,6 +406,7 @@ export function MatterXrayView({
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
   headerLeading?: ReactNode;
+  headerExtraActions?: ReactNode;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onRefresh: (rootTaskId: string) => void;
@@ -947,6 +949,7 @@ export function MatterXrayView({
           leading={headerLeading ?? (onBack ? <Button variant="glass" onClick={onBack}>← 返回任务</Button> : undefined)}
           title="任务详情"
           subtitle="正在读取任务进展…"
+          actions={headerExtraActions}
         />
         <section className="pp-xray-shell">
           <div className="pp-empty-note">正在读取任务详情…</div>
@@ -3125,6 +3128,7 @@ export function MatterXrayView({
                   文档 ({matterDocs.length})
                 </Button>
               )}
+              {headerExtraActions}
             </>
           );
         })()}

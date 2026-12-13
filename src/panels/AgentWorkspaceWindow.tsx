@@ -4809,13 +4809,14 @@ export function AgentWorkspaceWindow({
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
             revealListSeq={tasksRailRevealSeq}
-            renderMatterDetail={(matterId, { sidebarToggle }) => {
+            renderMatterDetail={(matterId, { sidebarToggle, headerActions }) => {
               const activeMatterSummary = xrayByMatter[matterId]?.matter ?? matters.find((m) => m.task.id === matterId);
               const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
               const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
               return (
                 <MatterXrayView
                   headerLeading={sidebarToggle}
+                  headerExtraActions={headerActions}
                   xray={xrayByMatter[matterId]}
                   fallbackMatter={matters.find((m) => m.task.id === matterId)}
                   allMatters={matters}

@@ -567,7 +567,7 @@ export function TasksView({
   onProjectsChanged?: () => void;
   projectScopedBySidebar?: boolean;
   revealListSeq?: number;
-  renderMatterDetail?: (matterId: string, ctx: { sidebarToggle: ReactNode }) => ReactNode;
+  renderMatterDetail?: (matterId: string, ctx: { sidebarToggle: ReactNode; headerActions?: ReactNode }) => ReactNode;
   agentFilter?: string;
   onAgentFilterChange?: (agentId: string) => void;
   projectFilter?: string;
@@ -1193,6 +1193,51 @@ export function TasksView({
     />
   );
 
+  const projectWikiHeaderButton = selectedProject ? (
+    <Tooltip
+      content={activeStage.kind === "wiki"
+        ? `关闭「${selectedProject.name}」资料库`
+        : selectedProject.defaultCwd
+          ? `项目资料库 · ${shortFolderTail(selectedProject.defaultCwd)}`
+          : "项目资料库（AGENTS.md & Wiki）"}
+      placement="down"
+      renderAnchor={(props) => (
+        <button
+          {...props}
+          type="button"
+          className="pp-topbar-icon-btn pp-topbar-wiki-btn"
+          aria-current={activeStage.kind === "wiki" ? "page" : undefined}
+          aria-pressed={activeStage.kind === "wiki"}
+          data-active={activeStage.kind === "wiki" || undefined}
+          onClick={() => {
+            const next = !wikiActive;
+            if (next) {
+              if (automationsActive) setAutomationsActive(false);
+              if (toolsActive) setToolsActive(false);
+            }
+            setWikiActive(next);
+          }}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
+            <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
+          </svg>
+          <span className="pp-topbar-wiki-label">资料库</span>
+        </button>
+      )}
+    />
+  ) : null;
+
   const closedGroupExpanded = closedOpenOverride ?? (openTasksCount === 0);
   const hideProjectFilterChrome = Boolean(projectScopedBySidebar && selectedProject);
   const activeFilterChips = useMemo(
@@ -1229,6 +1274,7 @@ export function TasksView({
               >
                 + 新建任务
               </Button>
+              {projectWikiHeaderButton}
             </div>
           )}
         />
@@ -1276,6 +1322,7 @@ export function TasksView({
               ) : (
                 <Button variant="glass" onClick={() => onCreateSchedule(activeProjectIdForCreate)}>+ 新建</Button>
               )}
+              {projectWikiHeaderButton}
             </div>
           )}
         />
@@ -1292,12 +1339,15 @@ export function TasksView({
             </span>
           )}
           actions={(
-            <Button
-              variant="glass"
-              onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
-            >
-              + 新建任务
-            </Button>
+            <div className="pp-header-action-group">
+              <Button
+                variant="glass"
+                onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
+              >
+                + 新建任务
+              </Button>
+              {projectWikiHeaderButton}
+            </div>
           )}
         />
       )}
@@ -1317,6 +1367,7 @@ export function TasksView({
               >
                 + 新建任务
               </Button>
+              {projectWikiHeaderButton}
             </div>
           )}
         />
@@ -1435,37 +1486,6 @@ export function TasksView({
         >
           {selectedProject && (
             <div className="pp-task-rail-project-head">
-              <div className="pp-task-rail-project-nav" role="navigation" aria-label={`${selectedProject.name} 项目资料库`}>
-                <button
-                  type="button"
-                  className="pp-task-rail-proj-entry"
-                  aria-current={activeStage.kind === "wiki" ? "page" : undefined}
-                  data-active={activeStage.kind === "wiki" || undefined}
-                  title={selectedProject.defaultCwd ? `AGENTS.md · ${selectedProject.defaultCwd}` : "AGENTS.md 与项目文档型 Wiki"}
-                  onClick={() => {
-                    const next = !wikiActive;
-                    if (next) {
-                      if (automationsActive) setAutomationsActive(false);
-                      if (toolsActive) setToolsActive(false);
-                    }
-                    setWikiActive(next);
-                  }}
-                >
-                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
-                    <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
-                  </svg>
-                  <span className="pp-task-rail-proj-entry-copy">
-                    <span className="pp-task-rail-proj-entry-label">资料库</span>
-                    <span className="pp-task-rail-proj-entry-sub">
-                      {selectedProject.defaultCwd
-                        ? shortFolderTail(selectedProject.defaultCwd)
-                        : "AGENTS.md & Wiki"}
-                    </span>
-                  </span>
-                </button>
-              </div>
-
               {(() => {
                 const visibleRailAutomations = projectRailAutomations.slice(0, 3);
                 const hiddenAutomationsCount = Math.max(0, projectRailAutomations.length - visibleRailAutomations.length);
@@ -1545,8 +1565,8 @@ export function TasksView({
                 ];
 
                 return (
-                  <div className="pp-task-rail-tools-section" role="region" aria-label={`${selectedProject.name} 工具与自动化`}>
-                    <div className="pp-task-rail-tools-head">
+                  <div className="pp-task-rail-group pp-task-rail-tools-section" role="region" aria-label={`${selectedProject.name} 工具与自动化`}>
+                    <div className="pp-task-rail-tools-head" data-collapsible={hasCapabilityRows || undefined}>
                       {hasCapabilityRows ? (
                         <button
                           type="button"
@@ -1554,12 +1574,11 @@ export function TasksView({
                           aria-expanded={!projectToolsTreeCollapsed}
                           onClick={() => setProjectToolsTreeCollapsed((v) => !v)}
                         >
-                          <span className="pp-task-rail-tools-heading">工具与自动化</span>
                           <svg
                             className="pp-task-rail-chevron"
                             data-expanded={!projectToolsTreeCollapsed || undefined}
-                            width="9"
-                            height="9"
+                            width="10"
+                            height="10"
                             viewBox="0 0 12 12"
                             fill="none"
                             stroke="currentColor"
@@ -1570,11 +1589,25 @@ export function TasksView({
                           >
                             <path d="M4.3 2.5 7.8 6 4.3 9.5" />
                           </svg>
-                          <span className="pp-project-rail-count" data-muted="true">{totalCapabilityCount}</span>
+                          <span className="pp-task-rail-group-title">工具与自动化</span>
                         </button>
                       ) : (
                         <span className="pp-task-rail-tools-static-head">
-                          <span className="pp-task-rail-tools-heading">工具与自动化</span>
+                          <svg
+                            className="pp-task-rail-chevron pp-task-rail-chevron-muted"
+                            width="10"
+                            height="10"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                          </svg>
+                          <span className="pp-task-rail-group-title">工具与自动化</span>
                         </span>
                       )}
 
@@ -1595,12 +1628,21 @@ export function TasksView({
                             title="添加工具、快捷指令或自动化"
                             aria-label={`为「${selectedProject.name}」添加工具或自动化`}
                           >
-                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                            <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
                               <path d="M8 3.2v9.6M3.2 8h9.6" />
                             </svg>
                           </button>
                         )}
                       />
+
+                      {hasCapabilityRows && (
+                        <span
+                          className="pp-project-rail-count pp-task-rail-tools-count"
+                          onClick={() => setProjectToolsTreeCollapsed((v) => !v)}
+                        >
+                          {totalCapabilityCount}
+                        </span>
+                      )}
                     </div>
 
                     {hasCapabilityRows && !projectToolsTreeCollapsed && (
@@ -1637,9 +1679,11 @@ export function TasksView({
                                   }
                                 }}
                               >
-                                <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
-                                </svg>
+                                <span className="pp-task-rail-tool-glyph" aria-hidden="true">
+                                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
+                                  </svg>
+                                </span>
                                 <span className="pp-task-rail-tool-label">{tool.title}</span>
                                 {isCompanionOpen && (
                                   <span
@@ -1695,7 +1739,7 @@ export function TasksView({
                                   }
                                 }}
                               >
-                                <span className="pp-task-rail-tool-slash" aria-hidden="true">/</span>
+                                <span className="pp-task-rail-tool-glyph pp-task-rail-tool-slash" aria-hidden="true">/</span>
                                 <span className="pp-task-rail-tool-label">快捷指令</span>
                                 <span className="pp-project-rail-count" data-muted="true">{projectPlaybooks.length}</span>
                               </button>
@@ -1719,23 +1763,25 @@ export function TasksView({
                                 title={`${rule.title}（${rule.enabled ? "运行中" : "已暂停"} · 点击查看自动化详情）`}
                                 onClick={() => openProjectAutomations(rule.key)}
                               >
-                                {rule.kind === "schedule" ? (
-                                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                    <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
-                                    <path d="M12.8 3.2v3h-3" />
-                                  </svg>
-                                ) : rule.kind === "watcher" ? (
-                                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                    <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
-                                  </svg>
-                                ) : (
-                                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                    <circle cx="5" cy="4" r="1.6" />
-                                    <circle cx="5" cy="12" r="1.6" />
-                                    <circle cx="11.5" cy="6.2" r="1.6" />
-                                    <path d="M5 5.6v4.8M11.5 7.8c0 2-1.8 2.8-4.9 2.8" />
-                                  </svg>
-                                )}
+                                <span className="pp-task-rail-tool-glyph" aria-hidden="true">
+                                  {rule.kind === "schedule" ? (
+                                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
+                                      <path d="M12.8 3.2v3h-3" />
+                                    </svg>
+                                  ) : rule.kind === "watcher" ? (
+                                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
+                                    </svg>
+                                  ) : (
+                                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                      <circle cx="5" cy="4" r="1.6" />
+                                      <circle cx="5" cy="12" r="1.6" />
+                                      <circle cx="11.5" cy="6.2" r="1.6" />
+                                      <path d="M5 5.6v4.8M11.5 7.8c0 2-1.8 2.8-4.9 2.8" />
+                                    </svg>
+                                  )}
+                                </span>
                                 <span className="pp-task-rail-tool-label">{rule.title}</span>
                                 <span
                                   className="pp-task-rail-auto-dot"
@@ -1990,6 +2036,7 @@ export function TasksView({
             playbooks={playbooks}
             agents={agents}
             sidebarToggle={sidebarToggle}
+            headerExtraActions={projectWikiHeaderButton}
             launchRequest={projectToolsLaunchRequest}
             onEditProject={onEditProject}
             onCreateMicroTool={(pid) => onCreateMicroTool?.(pid)}
@@ -2005,7 +2052,7 @@ export function TasksView({
             onActiveTabChange={setActiveProjectToolsStageTab}
           />
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
-          renderMatterDetail(activeStage.matterId, { sidebarToggle })
+          renderMatterDetail(activeStage.matterId, { sidebarToggle, headerActions: projectWikiHeaderButton })
         ) : activeStage.kind === "external" ? (() => {
           const item = activeStage.item;
           const itemAgent = item.agentId ? agentsById.get(item.agentId) : undefined;
@@ -2139,6 +2186,7 @@ export function TasksView({
                       size="small"
                       onClick={() => {
                         if (automationsActive) setAutomationsActive(false);
+                        if (toolsActive) setToolsActive(false);
                         setWikiActive(true);
                       }}
                     >
