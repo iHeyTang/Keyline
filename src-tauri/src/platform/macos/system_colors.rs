@@ -82,8 +82,7 @@ fn css_rgb(color: &NSColor, space: &NSColorSpace) -> Option<String> {
 }
 
 /// AppKit owns one sampling session across all windows.
-#[allow(dead_code)]
-pub(crate) fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + 'static) {
+pub fn sample_screen_color(done: impl FnOnce(Result<Option<String>, String>) + 'static) {
     thread_local! { static ACTIVE: Cell<bool> = const { Cell::new(false) }; }
     if ACTIVE.with(|active| active.replace(true)) {
         done(Err("屏幕取色已在进行中。".into()));

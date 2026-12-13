@@ -2717,6 +2717,83 @@ async fn launcher_open_path(
     close_launcher_on_main(&window).await
 }
 
+fn is_tool_host_window(label: &str) -> bool {
+    label == "launcher" || label == "agent-workspace" || label.starts_with("pinned-tool-")
+}
+
+#[tauri::command]
+async fn quick_search_local_files(
+    window: WebviewWindow,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<platform::LocalFileHit>, String> {
+    if !is_tool_host_window(window.label()) {
+        return Err("当前窗口不支持本地文件速查。".into());
+    }
+    let trimmed = query.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cap = limit.unwrap_or(24).clamp(1, 40);
+    tauri::async_runtime::spawn_blocking(move || platform::search_local_files(&trimmed, cap))
+        .await
+        .map_err(|_| "文件搜索任务中断。".to_owned())
+}
+
+#[tauri::command]
+async fn quick_open_local_path(
+    window: WebviewWindow,
+    path: String,
+    reveal: Option<bool>,
+) -> Result<(), String> {
+    if !is_tool_host_window(window.label()) {
+        return Err("当前窗口不支持打开本地路径。".into());
+    }
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("文件路径不能为空。".into());
+    }
+    let target = std::path::PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err("该文件或文件夹已不存在。".into());
+    }
+    let should_reveal = reveal.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if should_reveal {
+            platform::reveal_path(&target)
+        } else {
+            platform::open_app(&target)
+        }
+    })
+    .await
+    .map_err(|_| "打开本地路径任务中断。".to_owned())?
+}
+
+#[tauri::command]
+async fn sample_screen_color(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Option<String>, String>>(1);
+        app.run_on_main_thread(move || {
+            platform::sample_screen_color(move |res| {
+                let _ = tx.send(res);
+            });
+        })
+        .map_err(|_| "无法在主线程唤起系统屏幕取色器。".to_owned())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv()
+                .map_err(|_| "屏幕取色会话已中断。".to_owned())?
+        })
+        .await
+        .map_err(|_| "屏幕取色任务中断。".to_owned())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("当前系统暂不支持原生屏幕取色器，请直接输入 HEX 或 RGB 色值。".into())
+    }
+}
+
 #[tauri::command]
 async fn launcher_run_system_action(
     window: WebviewWindow,
@@ -2954,6 +3031,9 @@ pub fn run() {
             launcher_frontmost_context,
             launcher_search_files,
             launcher_open_path,
+            quick_search_local_files,
+            quick_open_local_path,
+            sample_screen_color,
             launcher_run_system_action,
             copy_text,
             crate::system_clipboard::launcher_clipboard_preview,

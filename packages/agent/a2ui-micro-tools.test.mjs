@@ -94,7 +94,16 @@ test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless
       assert.equal(tools.length, BUILTIN_A2UI_TOOLS.length);
       assert.deepEqual(
         tools.map((t) => t.id).sort(),
-        ["keyline.clipboard-history", "keyline.diff", "keyline.json-viewer", "keyline.qr-code"],
+        [
+          "keyline.calc-converter",
+          "keyline.clipboard-history",
+          "keyline.color-picker",
+          "keyline.diff",
+          "keyline.image-compressor",
+          "keyline.json-viewer",
+          "keyline.qr-code",
+          "keyline.quick-files",
+        ],
       );
 
       // Disabling a builtin tool is preserved across re-sync
@@ -122,7 +131,7 @@ test("Built-in 0-Token A2UI tools auto-seed into WorkspaceStore and run headless
       const reopenedTools = reopened.workspace.listTools({ sourceKind: "builtin" });
       assert.deepEqual(
         reopenedTools.map((t) => t.id).sort(),
-        ["keyline.clipboard-history", "keyline.diff", "keyline.json-viewer", "keyline.qr-code"],
+        BUILTIN_A2UI_TOOLS.map((t) => t.id).sort(),
       );
       assert.equal(reopened.workspace.findTool("keyline.hosts"), undefined);
       assert.equal(reopened.workspace.getTool("keyline.diff").enabled, false);

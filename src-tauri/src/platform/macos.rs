@@ -40,7 +40,9 @@ pub(crate) use notifications::{
     request_notification_permission, setup_notifications,
 };
 pub(crate) use pinned_windows::{install_pinned_window_shortcut, remove_pinned_window_shortcut, sync_pinned_window_levels};
-pub use system_colors::{observe_system_colors, read_system_colors, stop_observing_system_colors};
+pub use system_colors::{
+    observe_system_colors, read_system_colors, sample_screen_color, stop_observing_system_colors,
+};
 
 pub type FocusAnchor = i32;
 
