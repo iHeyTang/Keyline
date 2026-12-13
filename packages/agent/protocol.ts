@@ -124,7 +124,13 @@ export type ApprovalActionKind =
   | "external_send"
   | "cross_channel_history"
   | "browser_takeover"
-  | "secret_input";
+  | "secret_input"
+  | "capability_grant";
+export type PartnerCapabilityKey =
+  | "extensions"
+  | "partner_admin"
+  | "team"
+  | "memory_write";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 export type ScheduleWorkflowMode = "single" | "team_pipeline";
 

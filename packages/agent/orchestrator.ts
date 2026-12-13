@@ -54,7 +54,9 @@ export class TeamOrchestrator {
         waitingMeta: null,
         bossSummary: approval.actionKind === "secret_input"
           ? `待安全配置：${boundText(approval.title, 120)}`
-          : `待你拍板：${boundText(approval.title, 120)}`,
+          : approval.actionKind === "capability_grant"
+            ? `待授权开通：${boundText(approval.title, 120)}`
+            : `待你拍板：${boundText(approval.title, 120)}`,
       });
     }
     this.callbacks.onStateChange(input.channelId);
@@ -125,6 +127,7 @@ export class TeamOrchestrator {
         });
         if (remaining.length === 0) {
           const isSecret = resolved.actionKind === "secret_input";
+          const isCapability = resolved.actionKind === "capability_grant";
           this.store.updateMatterMeta(resolved.rootTaskId, {
             matterPhase: "running",
             disposition: "in_progress",
@@ -132,10 +135,14 @@ export class TeamOrchestrator {
             bossSummary: status === "approved"
               ? (isSecret
                 ? `已安全保存「${boundText(resolved.title, 90)}」，继续执行中`
-                : `已批准「${boundText(resolved.title, 90)}」，继续执行中`)
+                : isCapability
+                  ? `已开通「${boundText(resolved.title, 90)}」，正在加载能力并继续执行`
+                  : `已批准「${boundText(resolved.title, 90)}」，继续执行中`)
               : (isSecret
                 ? `已取消「${boundText(resolved.title, 90)}」配置，伙伴正在调整`
-                : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`),
+                : isCapability
+                  ? `暂未开通「${boundText(resolved.title, 90)}」，伙伴已停止操作`
+                  : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`),
           });
         }
       } else {
@@ -355,7 +362,7 @@ export class TeamOrchestrator {
       ...(docs.length > 0
         ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
         : []),
-      `请你作为任务负责人直接响应用户的最新消息：若可独立完成，直接执行并输出更新后的完整回复；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若需拆分步骤或请其他伙伴协助，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
+      `请你作为任务负责人直接响应用户的最新消息：若可独立完成，直接执行并输出更新后的完整回复；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若需拆分步骤或请其他伙伴协助，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
     ];
 
     const followup = this.store.createBackgroundTask({
@@ -645,7 +652,7 @@ export class TeamOrchestrator {
       `可用处理手段：`,
       `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的伙伴重做）；`,
       `2. 调用 team_plan_subtasks 调整拆解方案，或对已无需执行/已被取代的子步骤调用 team_skip_subtask 跳过关闭；`,
-      `3. 仅当确实需要老板提供业务决策或授权时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报；若是需要老板录入 API Key、令牌、密码等机密凭据，必须调用 boss_request_secret 弹出本机机密盲填卡直存钥匙串（绝不让老板贴进聊天框或手动开钥匙串访问）。`,
+      `3. 仅当确实需要老板提供业务决策或授权时，调用 team_escalate_to_boss 整理成 1 张带选项的决策卡呈报；若缺少 Keyline 宿主权限（如微工具 extensions、伙伴管理 partner_admin），调用 boss_request_capability 弹卡请老板一键开通（不要私自做降级替代品）；若是需要老板录入 API Key、令牌、密码等机密凭据，必须调用 boss_request_secret 弹出本机机密盲填卡直存钥匙串（绝不让老板贴进聊天框或手动开钥匙串访问）。`,
     ].join("\n");
 
     this.store.createBackgroundTask({

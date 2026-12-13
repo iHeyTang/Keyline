@@ -16,7 +16,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
-  type MatterDocumentStatus, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
+  type MatterDocumentStatus, type PartnerCapabilityKey, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import {
@@ -179,12 +179,20 @@ import {
 } from "./unified-memory.ts";
 import {
   buildAutonomyProtocolLines,
+  buildCapabilityRequestTurnGuidance,
   buildDecisionPreferenceMemoryEntry,
   buildSecretRequestTurnGuidance,
   type AutonomyPromptMode,
 } from "./autonomy-protocol.ts";
 
 type HostCall = (method: string, args: object) => Promise<unknown>;
+
+interface PendingCapabilityGrantNotice {
+  capability: PartnerCapabilityKey;
+  capabilityLabel: string;
+  unlockedTools: string[];
+  nextStep?: string;
+}
 
 interface ActiveRun {
   id: string;
@@ -202,6 +210,7 @@ interface ActiveRun {
   externalAbort?: AbortController;
   steer?: RuntimeSteerHandler;
   inputsDir?: string;
+  pendingCapabilityGrants?: PendingCapabilityGrantNotice[];
 }
 
 const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中断。已有进展已保留。";
@@ -866,6 +875,44 @@ export class AgentEngine {
           signal ?? active?.externalAbort?.signal,
         );
       },
+      requestCapabilityGrant: (input, signal) => {
+        const active = this.activeByRunId(input.runId);
+        return this.orchestrator.requestApprovalDecision(
+          {
+            channelId: input.channelId,
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+            runId: input.runId,
+            agentId: input.agentId,
+            actionKind: "capability_grant",
+            title: input.title,
+            summary: input.summary,
+            options: input.options,
+            detail: input.detail,
+          },
+          signal ?? active?.externalAbort?.signal,
+        );
+      },
+      onCapabilityGranted: (event) => {
+        const active = this.activeByRunId(event.runId);
+        if (active && event.needsSessionRefresh) {
+          active.pendingCapabilityGrants ??= [];
+          active.pendingCapabilityGrants.push({
+            capability: event.capability,
+            capabilityLabel: event.capabilityLabel,
+            unlockedTools: event.unlockedTools,
+            ...(event.nextStep ? { nextStep: event.nextStep } : {}),
+          });
+        }
+        this.store.event(event.runId, "capability_granted", {
+          agentId: event.agentId,
+          capability: event.capability,
+          capabilityLabel: event.capabilityLabel,
+          unlockedTools: event.unlockedTools,
+          needsSessionRefresh: event.needsSessionRefresh,
+        });
+        this.publish(this.snapshot(undefined, event.channelId));
+      },
       toolSecretStore: this.toolSecretStore,
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
@@ -1265,17 +1312,30 @@ export class AgentEngine {
     const enabledMcpServers = resolvedMcpServers.filter((s) => s.enabled !== false);
     const hasCustomTools = agent.mcpPolicy.extensions !== false && agent.extensionIds.length > 0;
     const toolSourcesRoot = ensureToolSourcesRoot(this.store.dataDir);
-    if (enabledMcpServers.length > 0 || hasCustomTools) {
+    if (enabledMcpServers.length > 0 || hasCustomTools || trustScope === "owner") {
       const toolLines: string[] = ["【已绑定的工具与 MCP 能力】"];
       if (hasCustomTools) {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
             ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（完整开发、自测、安装与管理规范见内置技能 `keyline-micro-tools`）。"
-            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建或导入工具请先阅读内置技能 \`keyline-micro-tools\`）。`,
+            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建或导入工具请先阅读内置技能 \`keyline-micro-tools\`；若需调用白名单外的微工具，可调用 \`boss_request_capability\` 请主人授权）。`,
+        );
+      } else if (trustScope === "owner") {
+        toolLines.push(
+          "- Keyline 微工具与扩展能力：**当前未开通**（属于本伙伴自身的权限开关，与桌面端或飞书单聊无关）。若用户要求制作、安装、修改、查看或运行 Keyline 小工具/微工具，**严禁擅自降级做独立 HTML 网页、外部脚本或源码压缩包**，也严禁归咎于“飞书/当前会话缺少接口”；必须第一时间调用 `boss_request_capability({ capability: \"extensions\", reason: \"...\", nextStep: \"...\" })` 弹出原生一键开通卡，主人点按开通后宿主会自动刷新工具并继续执行。",
         );
       }
       if (trustScope === "owner") {
+        const disabledHostCaps: string[] = [];
+        if (!agent.mcpPolicy.partnerAdmin) disabledHostCaps.push("伙伴与工作台管理（`partner_admin`）");
+        if (agent.mcpPolicy.team === false) disabledHostCaps.push("团队协作（`team`）");
+        if (!agent.mcpPolicy.memoryWrite) disabledHostCaps.push("长期记忆写入（`memory_write`）");
+        if (disabledHostCaps.length > 0) {
+          toolLines.push(
+            `- 当前未开通的其他 Keyline 宿主权限：${disabledHostCaps.join("、")}。仅当用户的明确需求涉及对应能力时，第一时间调用 \`boss_request_capability\` 向主人弹卡申请一键开通，不要擅自降级或绕道。`,
+          );
+        }
         toolLines.push(
           "- Keyline 内置机密盲填卡（`boss_request_secret`）：需要用户录入令牌/API Key/密码/钥匙串项时直接调用此 MCP 工具在输入框上方弹出安全密码框，由 Rust 直写本机系统钥匙串且明文不进上下文（严禁打开 Terminal、写 `.command`/`osascript` 脚本或让用户手开「钥匙串访问」）。",
         );
@@ -5385,9 +5445,10 @@ export class AgentEngine {
       const orgSharedDir = org ? join(orgWorkspaceDir, "shared") : undefined;
       const baseCwd = explicitBaseCwd
         ?? (rootTaskId && policy === "shared" ? sharedDir : (agentDirs?.workspaceDir ?? orgWorkspaceDir));
-      const v2Guidance = this.v2PromptLines(agent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
-      const boundSkills = this.resolveAgentBoundSkills(agent);
-      const extraMcpServers = await this.resolveAgentMcpServersWithSecrets(agent);
+      let currentAgent: AgentProfile = agent;
+      let v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
+      const boundSkills = this.resolveAgentBoundSkills(currentAgent);
+      const extraMcpServers = await this.resolveAgentMcpServersWithSecrets(currentAgent);
 
       // Prepare separated execution directories:
       // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json, inputs, outputs)
@@ -5415,8 +5476,8 @@ export class AgentEngine {
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
 
-      const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, agent.id);
-      const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, boundSkills, {
+      const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, currentAgent.id);
+      let syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, boundSkills, {
         templateVars: this.skillTemplateVars(),
         readOnly: true,
       });
@@ -5424,8 +5485,8 @@ export class AgentEngine {
       const extMeta = this.externalRunMeta.get(runId);
       const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
       const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
-      const capabilityGuidance = this.buildBoundCapabilitiesPrompt(
-        agent,
+      let capabilityGuidance = this.buildBoundCapabilitiesPrompt(
+        currentAgent,
         syncedSkills,
         extraMcpServers,
         runtimeSkillsDir,
@@ -5434,8 +5495,8 @@ export class AgentEngine {
       const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text);
       const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: effectiveTrustScope, externalLink } : undefined));
       const memoryUpdatesPath = join(executionWorkspace.taskDir, MEMORY_UPDATES_FILENAME);
-      const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
-        agent,
+      let unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
+        agent: currentAgent,
         provider,
         channelId: channel.id,
         trustScope: effectiveTrustScope,
@@ -5452,12 +5513,12 @@ export class AgentEngine {
             : task?.taskKind === "recovery"
               ? "matter_recovery"
               : "subtask";
-      const autonomyGuidance = buildAutonomyProtocolLines({
+      let autonomyGuidance = buildAutonomyProtocolLines({
         mode: autonomyMode,
         trustScope: effectiveTrustScope,
         canEscalateMatter: Boolean(rootTaskId),
         canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider),
-        canWriteMemory: Boolean(agent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
+        canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
         canReportHandoff: Boolean(rootTaskId),
       });
       const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
@@ -5639,14 +5700,24 @@ export class AgentEngine {
       const secretTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider)
         ? buildSecretRequestTurnGuidance(request.text)
         : undefined;
-      const perTurnContext = [
-        ...explicitSkillBlocks,
-        ...connectorGuidance,
-        ...(secretTurnGuidance ? [secretTurnGuidance] : []),
-      ].filter(Boolean).join("\n\n");
+      const buildPerTurnContext = (targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord): string => {
+        const capTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider)
+          ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
+          : undefined;
+        return [
+          ...explicitSkillBlocks,
+          ...connectorGuidance,
+          ...(secretTurnGuidance ? [secretTurnGuidance] : []),
+          ...(capTurnGuidance ? [capTurnGuidance] : []),
+        ].filter(Boolean).join("\n\n");
+      };
+      let perTurnContext = buildPerTurnContext(currentAgent, provider);
 
       const orderedChain = providerChain.length > 0 ? providerChain : [provider];
       const maxAttempts = Math.min(orderedChain.length, 3);
+      const MAX_CAPABILITY_REFRESH_HOPS = 2;
+      let capabilityRefreshHops = 0;
+      let attemptRunCount = 0;
       let currentPrompt = request.text;
       let currentResumeSessionId = resumeSession?.externalSessionId;
 
@@ -5654,20 +5725,23 @@ export class AgentEngine {
         const currentProvider = orderedChain[attemptIdx]!;
         activeProvider = currentProvider;
         const attemptAdapter = currentProvider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
-        const attemptAgent: AgentProfile = currentProvider.id === agent.runtimeProviderId
-          ? agent
-          : { ...agent, runtimeProviderId: currentProvider.id, runtimeOverride: undefined };
+        const attemptAgent: AgentProfile = currentProvider.id === currentAgent.runtimeProviderId
+          ? currentAgent
+          : { ...currentAgent, runtimeProviderId: currentProvider.id, runtimeOverride: undefined };
 
-        if (attemptIdx > 0) {
+        if (attemptRunCount > 0) {
           status = "completed";
           failure = undefined;
           answer = "";
           partial = "";
+          active.phase = "thinking";
+          this.store.saveAssistant(runId, submission.assistantId, "");
           thinkingOrdinal += 1;
           openThinkingOrdinal = thinkingOrdinal;
           this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
           publish();
         }
+        attemptRunCount += 1;
 
         await attemptAdapter.run({
           runId,
@@ -5809,6 +5883,90 @@ export class AgentEngine {
         });
 
         closeOpenThinking();
+
+        // Check mid-run seamless continuation when the owner approved a capability grant via `boss_request_capability`
+        // so the CLI starts a fresh MCP session and loads all newly unlocked tools automatically.
+        const drainedCapabilities = active.pendingCapabilityGrants?.length
+          ? active.pendingCapabilityGrants.splice(0)
+          : [];
+        if (
+          drainedCapabilities.length > 0
+          && !active.stopRequested
+          && !active.interruptedByShutdown
+          && !this.closed
+          && capabilityRefreshHops < MAX_CAPABILITY_REFRESH_HOPS
+        ) {
+          capabilityRefreshHops += 1;
+          currentAgent = this.store.workspace.findAgent(agent.id) ?? currentAgent;
+          this.mcp.refreshRunGrantAgent(runId, currentAgent);
+          const refreshedBoundSkills = this.resolveAgentBoundSkills(currentAgent);
+          syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, refreshedBoundSkills, {
+            templateVars: this.skillTemplateVars(),
+            readOnly: true,
+          });
+          capabilityGuidance = this.buildBoundCapabilitiesPrompt(
+            currentAgent,
+            syncedSkills,
+            extraMcpServers,
+            runtimeSkillsDir,
+            effectiveTrustScope,
+          );
+          unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
+            agent: currentAgent,
+            provider: currentProvider,
+            channelId: channel.id,
+            trustScope: effectiveTrustScope,
+            memories: this.store.listMemory(),
+            memoryUpdatesPath,
+            query: request.text,
+          });
+          autonomyGuidance = buildAutonomyProtocolLines({
+            mode: autonomyMode,
+            trustScope: effectiveTrustScope,
+            canEscalateMatter: Boolean(rootTaskId),
+            canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(currentProvider),
+            canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
+            canReportHandoff: Boolean(rootTaskId),
+          });
+          v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
+          perTurnContext = buildPerTurnContext(currentAgent, currentProvider);
+
+          const grantedLabels = drainedCapabilities.map((g) => `「${g.capabilityLabel}」`).join("、");
+          const grantedDetails = drainedCapabilities
+            .map((g) => `「${g.capabilityLabel}」（已解锁工具：${g.unlockedTools.join("、")}${g.nextStep ? `；计划动作：${g.nextStep}` : ""}）`)
+            .join("；");
+          thinkingOrdinal += 1;
+          this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
+          this.store.thinkingEnd(
+            runId,
+            thinkingOrdinal,
+            `主人已一键开通 ${grantedLabels} 权限，正在刷新工具列表并无缝继续执行。`,
+          );
+          if (rootTaskId) {
+            this.store.workspace.sendMail({
+              channelId: channel.id,
+              taskId: backgroundTaskId ?? rootTaskId,
+              rootTaskId,
+              fromAgentId: currentAgent.id,
+              kind: "status",
+              subject: `权限已开通：${grantedLabels}`,
+              body: `主人已一键开通 ${grantedLabels} 权限，已自动刷新 Keyline MCP 工具列表并继续执行原任务。`,
+              metadata: {
+                capabilityGrantRefresh: true,
+                capabilities: drainedCapabilities.map((g) => g.capability),
+              },
+            });
+          }
+          currentPrompt = [
+            "【权限已由主人一键开通，工具会话已自动刷新】",
+            `主人刚刚已批准为你开通以下 Keyline 宿主权限：${grantedDetails}。`,
+            "当前会话已经重新加载了包含新解锁工具的完整 Keyline MCP 工具列表。请直接继续完成用户的原始需求并交付真正的目标结果（不要重复申请已开通的权限，也不要降级做替代品）：",
+            `\n【用户原始需求】\n${request.text}`,
+          ].join("\n");
+          currentResumeSessionId = undefined;
+          attemptIdx -= 1;
+          continue;
+        }
 
         // Check mid-run automatic failover when a rate-limit / auth / unavailable error occurred
         const attemptStatus = status as Exclude<RunStatus, "running">;
