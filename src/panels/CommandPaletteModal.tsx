@@ -384,10 +384,10 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:cheatsheet",
             group: "快捷操作",
-            title: "快捷键与玩法速查",
-            subtitle: "一页查看所有全局热键、手势与输入框 `/` `@` `$` 语法",
+            title: "使用指南 · 快捷键",
+            subtitle: "查看全局热键、手势、对话指令与工作台快捷键",
             shortcut: `${modKey}/`,
-            keywords: ["shortcut", "cheatsheet", "help", "kuaijiejian", "快捷键", "速查", "帮助", "手势"],
+            keywords: ["shortcut", "cheatsheet", "help", "kuaijiejian", "快捷键", "速查", "帮助", "手势", "指南"],
             onSelect: onOpenCheatsheet,
           }]
         : []),
@@ -395,8 +395,8 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:quickstart",
             group: "快捷操作",
-            title: "打开 3 分钟快速上手指南",
-            subtitle: "互动体验浮窗闪派、截屏、右键随境与对话语法",
+            title: "使用指南 · 快速上手",
+            subtitle: "掌握浮窗闪派、框选截屏、右键随境与对话指令",
             keywords: ["quickstart", "onboarding", "guide", "tutorial", "shangshou", "新手", "引导", "指南", "教程"],
             onSelect: onOpenQuickStart,
           }]
