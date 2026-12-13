@@ -759,6 +759,7 @@ impl Client {
                 | "connector.ai_connection"
                 | "connector.notify"
                 | "tool.secret_get"
+                | "tool.secret_set"
                 | "tool.secret_has"
                 | "tool.secret_keys"
                 | "tool.secret_delete"
@@ -792,6 +793,20 @@ impl Client {
                             let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
                             credentials::tool_secret_get(&client.app, slug, project_scope, key)
                                 .map(|value| json!({ "value": value }))
+                        }
+                        "tool.secret_set" => {
+                            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+                            let project_scope = args.get("projectScope").and_then(Value::as_str);
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                            let value = args.get("value").and_then(Value::as_str).unwrap_or_default();
+                            credentials::tool_secret_set(
+                                &client.app,
+                                slug,
+                                project_scope,
+                                key,
+                                value,
+                            )
+                            .map(|()| json!({ "ok": true }))
                         }
                         "tool.secret_has" => {
                             let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
@@ -1271,6 +1286,16 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_backup_export",
     "workspace_backup_inspect",
     "workspace_backup_restore",
+    "workspace_backup_export_v2",
+    "workspace_backup_inspect_v2",
+    "workspace_backup_restore_v2",
+    "workspace_snapshots_list",
+    "workspace_snapshot_create",
+    "workspace_snapshot_restore",
+    "workspace_snapshot_delete",
+    "workspace_sync_config_get",
+    "workspace_sync_config_update",
+    "workspace_sync_run",
     "micro_tool_draft",
     "micro_tool_test",
     "micro_tool_publish",
