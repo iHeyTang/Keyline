@@ -94,7 +94,11 @@ const TASK_IN_SEGMENT = `EXISTS (SELECT 1 FROM memory_task_runs tr JOIN runs r O
   WHERE tr.task_id = t.id AND r.topic_id IS NULL AND r.rowid > ?)`;
 
 export class MemoryStore {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   initialize() {
     const backfill = !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_episodes'").get();

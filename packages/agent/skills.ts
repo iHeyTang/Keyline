@@ -616,10 +616,16 @@ export interface SkillUpstreamSourceInput {
 }
 
 export class SkillStore {
+  private readonly db: DatabaseSync;
+  readonly skillsDir?: string;
+
   constructor(
-    private readonly db: DatabaseSync,
-    readonly skillsDir?: string,
-  ) {}
+    db: DatabaseSync,
+    skillsDir?: string,
+  ) {
+    this.db = db;
+    this.skillsDir = skillsDir;
+  }
 
   initialize() {
     // NULL document fields store only a preference for a bundled skill, whose text ships with Keyline.
