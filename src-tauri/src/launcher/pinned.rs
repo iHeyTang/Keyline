@@ -26,12 +26,16 @@ struct PinnedTool {
     always_on_top: bool,
 }
 
+pub(crate) fn is_pinned_tool_label(label: &str) -> bool {
+    label.starts_with(PREFIX)
+}
+
 pub(crate) fn is_pinned_shot_label(label: &str) -> bool {
     label.starts_with(SHOT_PREFIX)
 }
 
 pub(crate) fn is_pinned_label(label: &str) -> bool {
-    label.starts_with(PREFIX) || label.starts_with(SHOT_PREFIX)
+    is_pinned_tool_label(label) || is_pinned_shot_label(label)
 }
 
 fn compute_pinned_shot_size(raw_w: Option<f64>, raw_h: Option<f64>) -> (f64, f64) {
@@ -114,6 +118,37 @@ fn validate_launch(launch: &Value) -> Result<(String, String, f64, f64), String>
     Ok((tool_id, title, width, height))
 }
 
+fn build_pinned_tool_window(
+    app: &AppHandle,
+    label: &str,
+    title: String,
+    width: f64,
+    height: f64,
+) -> tauri::Result<WebviewWindow> {
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+        .title(title)
+        .inner_size(width, height)
+        .min_inner_size(520.0, 380.0)
+        .center()
+        .visible(false)
+        .focused(false)
+        .disable_drag_drop_handler();
+    #[cfg(target_os = "macos")]
+    {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0))
+            .transparent(false)
+            .accept_first_mouse(true)
+            .build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder.decorations(true).build()
+    }
+}
+
 pub(super) async fn open_or_toggle_tool_window(
     app: &AppHandle,
     launch: Value,
@@ -172,18 +207,7 @@ pub(super) async fn open_or_toggle_tool_window(
             },
         );
 
-    let result = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
-        .title(title)
-        .inner_size(width, height)
-        .min_inner_size(520.0, 380.0)
-        .center()
-        .visible(false)
-        .focused(false)
-        .decorations(!cfg!(target_os = "macos"))
-        .transparent(cfg!(target_os = "macos"))
-        .accept_first_mouse(cfg!(target_os = "macos"))
-        .disable_drag_drop_handler()
-        .build();
+    let result = build_pinned_tool_window(app, &label, title, width, height);
     let pinned = match result {
         Ok(pinned) => pinned,
         Err(error) => {
@@ -242,6 +266,10 @@ pub(super) async fn open_pinned_tool(
         return Err("工具启动数据过大，无法打开独立窗口。".into());
     }
     let (tool_id, title, width, height) = validate_launch(&launch)?;
+    let always_on_top = launch
+        .get("alwaysOnTop")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let app = window.app_handle();
     let label = format!("{PREFIX}{}", uuid::Uuid::new_v4());
     let (boot, receive) = channel(1);
@@ -254,22 +282,11 @@ pub(super) async fn open_pinned_tool(
             PinnedTool {
                 tool_id,
                 boot: Some(receive),
-                always_on_top: false,
+                always_on_top,
             },
         );
 
-    let result = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
-        .title(title)
-        .inner_size(width, height)
-        .min_inner_size(520.0, 380.0)
-        .center()
-        .visible(false)
-        .focused(false)
-        .decorations(!cfg!(target_os = "macos"))
-        .transparent(cfg!(target_os = "macos"))
-        .accept_first_mouse(cfg!(target_os = "macos"))
-        .disable_drag_drop_handler()
-        .build();
+    let result = build_pinned_tool_window(app, &label, title, width, height);
     let pinned = match result {
         Ok(pinned) => pinned,
         Err(error) => {
@@ -281,6 +298,10 @@ pub(super) async fn open_pinned_tool(
         destroy(app, &label);
         let _ = pinned.destroy();
         return Err(error);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if always_on_top {
+        let _ = pinned.set_always_on_top(true);
     }
     #[cfg(target_os = "macos")]
     {
@@ -464,17 +485,22 @@ pub(super) async fn set_pinned_always_on_top(
 
 #[tauri::command]
 pub(super) async fn take_pinned_tool(window: WebviewWindow) -> Result<Value, String> {
-    let mut boot = window
+    let (mut boot, always_on_top) = window
         .state::<PinnedTools>()
         .0
         .lock()
         .map_err(friendly)?
         .get_mut(window.label())
-        .and_then(|entry| entry.boot.take())
+        .and_then(|entry| entry.boot.take().map(|rx| (rx, entry.always_on_top)))
         .ok_or("此工具窗口没有待加载的内容。")?;
-    boot.recv()
+    let mut payload = boot
+        .recv()
         .await
-        .ok_or_else(|| "无法加载独立工具窗口。".into())
+        .ok_or_else(|| "无法加载独立工具窗口。".to_owned())?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("alwaysOnTop".into(), Value::Bool(always_on_top));
+    }
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -546,10 +572,13 @@ mod tests {
 
     #[test]
     fn recognizes_pinned_tool_and_shot_labels() {
+        assert!(is_pinned_tool_label("pinned-tool-123"));
         assert!(is_pinned_label("pinned-tool-123"));
         assert!(!is_pinned_shot_label("pinned-tool-123"));
+        assert!(!is_pinned_tool_label("pinned-shot-456"));
         assert!(is_pinned_label("pinned-shot-456"));
         assert!(is_pinned_shot_label("pinned-shot-456"));
+        assert!(!is_pinned_tool_label("launcher"));
         assert!(!is_pinned_label("launcher"));
     }
 

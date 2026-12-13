@@ -1293,7 +1293,7 @@
   align-items: center;
   justify-content: space-between;
   height: 44px;
-  padding: 0 12px 0 80px;
+  padding: 0 12px 0 14px;
   border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border));
   background: var(--pp-paper-bg, var(--keyline-surface-canvas));
   flex-shrink: 0;
@@ -1301,8 +1301,8 @@
   -webkit-user-select: none;
 }
 
-:root[data-window="pinned-tool"]:not([data-material="glass"]):not([data-material="vibrancy"]) .pinned-tool-header {
-  padding-left: 14px;
+.pinned-tool-shell[data-macos="true"] .pinned-tool-header {
+  padding-left: 84px;
 }
 
 .pinned-tool-title-group {

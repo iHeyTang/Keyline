@@ -8,26 +8,6 @@ import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-laun
 import type { ConversationSidebarExtension } from "./ConversationSidebar";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
-function PopOutGlyph() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="13.5"
-      height="13.5"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M9.5 3h3.5v3.5" />
-      <path d="M13 3 7.5 8.5" />
-      <path d="M12 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.2A1.2 1.2 0 0 1 4.2 4h2.6" />
-    </svg>
-  );
-}
-
 function ToolboxManageGlyph() {
   return (
     <svg
@@ -113,19 +93,6 @@ export function useConversationToolsExtension({
     setSchemaError(null);
   }, [activeTool?.id, project?.id]);
 
-  const handlePopOut = useCallback(async () => {
-    if (!activeTool || !project) return;
-    try {
-      await openPinnedToolWindow({
-        toolId: activeTool.id,
-        title: `${project.name} · ${activeTool.title}`,
-        projectId: project.id,
-      });
-    } catch {
-      // ignore window open failure
-    }
-  }, [activeTool, project]);
-
   const handleSchemaRun = useCallback(async (args: Record<string, unknown>) => {
     if (!activeTool || !project || schemaRunning) return;
     setSchemaRunning(true);
@@ -186,19 +153,6 @@ export function useConversationToolsExtension({
       ...(enabledTools.length > 1 ? { badge: enabledTools.length } : {}),
       renderHeaderActions: ({ usesExternalHeader }) => (
         <>
-          {supportsA2UI && (
-            <Tooltip content="弹出置顶独立小窗" placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-                aria-label="弹出置顶独立小窗"
-                onClick={() => { void handlePopOut(); }}
-              >
-                <PopOutGlyph />
-              </button>
-            )} />
-          )}
           {onOpenProjectTools && (
             <Tooltip content="打开完整工具页（适用范围、数据与设置）" placement="down" renderAnchor={(props) => (
               <button
@@ -280,7 +234,6 @@ export function useConversationToolsExtension({
     activeTool,
     enabledTools,
     handleOpenToolFromA2UI,
-    handlePopOut,
     handleSchemaRun,
     onOpenLink,
     onOpenProjectTools,

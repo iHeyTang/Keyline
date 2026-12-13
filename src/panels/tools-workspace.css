@@ -220,9 +220,10 @@
   top: calc(100% + 6px);
   right: 0;
   z-index: 60;
-  min-width: 224px;
-  max-height: min(72vh, 520px);
+  min-width: 196px;
+  max-height: min(72vh, 420px);
   overflow-y: auto;
+  scrollbar-width: thin;
   padding: 5px;
   border-radius: 11px;
   border: 0;
@@ -921,4 +922,182 @@
   text-align: center;
   font-size: 12.5px;
   color: var(--keyline-text-secondary);
+}
+
+/* Unified Tool Settings Modal (`ToolSettingsModal`) */
+.tool-settings-modal {
+  width: min(492px, calc(100vw - 48px));
+}
+
+.tool-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tool-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.tool-settings-section-title {
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-secondary);
+}
+
+.tool-settings-section-meta {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+}
+
+.tool-settings-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, var(--keyline-surface-control));
+  box-shadow: inset 0 0 0 1px var(--pp-hairline, var(--keyline-surface-border));
+  overflow: hidden;
+}
+
+.tool-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+}
+
+.tool-settings-row + .tool-settings-row,
+.tool-settings-scope-block + .tool-settings-row {
+  border-top: 1px solid var(--pp-hairline, var(--keyline-surface-border));
+}
+
+.tool-settings-row[data-disabled="true"] .tool-settings-row-copy {
+  opacity: 0.5;
+}
+
+.tool-settings-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tool-settings-row-label {
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+}
+
+.tool-settings-row-desc {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  line-height: 1.4;
+}
+
+.tool-settings-scope-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.tool-settings-scope-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--pp-row-hover, rgb(0 0 0 / 4%));
+}
+
+.tool-settings-scope-tab {
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  font-family: var(--keyline-font-sans);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.tool-settings-scope-tab:hover:not(:disabled):not([data-active="true"]) {
+  color: var(--keyline-text-primary);
+}
+
+.tool-settings-scope-tab[data-active="true"] {
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas));
+  color: var(--keyline-text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 5%);
+}
+
+.tool-settings-scope-tab:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.tool-settings-scope-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+}
+
+.tool-settings-project-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tool-settings-select {
+  height: 28px;
+  max-width: 200px;
+  padding: 0 24px 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-hairline-strong, var(--keyline-surface-border));
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas));
+  color: var(--keyline-text-primary);
+  font-size: 12.5px;
+  font-family: var(--keyline-font-sans);
+}
+
+.tool-settings-actions-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.tool-settings-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tool-settings-delete-btn {
+  color: var(--keyline-status-destructive) !important;
+}
+
+.tool-settings-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
