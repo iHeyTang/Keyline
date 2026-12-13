@@ -27,6 +27,7 @@ import {
 } from "./runtime-permissions.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
+import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 
 export type { RuntimePermissionCallback, RuntimePermissionRequest, ApprovalDecisionResult };
 
@@ -83,6 +84,7 @@ export interface RuntimeLaunchRequest {
   timeoutMs: number;
   signal: AbortSignal;
   executionSafetyMode?: ExecutionSafetyMode;
+  osSandbox?: OsSandboxSettings;
   onPermissionRequest?: RuntimePermissionCallback;
   onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
 }
@@ -2243,12 +2245,37 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
-    const child = spawn(executable, args, {
+    const sandboxWrapped = request.osSandbox?.enabled && request.osSandbox.applyToCliRuntimes
+      ? wrapCommandWithOsSandbox(executable, args, {
+          enabled: true,
+          safetyMode: request.executionSafetyMode ?? "workspace_write",
+          protectSensitivePaths: request.osSandbox.protectSensitivePaths,
+          allowedWriteDirs: [
+            request.cwd,
+            request.taskDir,
+            ...(request.orgSharedDir ? [request.orgSharedDir] : []),
+            ...request.osSandbox.extraAllowedWritePaths,
+            join(homedir(), ".codex"),
+            join(homedir(), ".claude"),
+            join(homedir(), ".gemini"),
+            join(homedir(), ".qwen"),
+            join(homedir(), ".cursor"),
+            join(homedir(), ".config"),
+            join(homedir(), ".cache"),
+          ],
+          deniedPaths: request.osSandbox.extraDeniedPaths,
+          networkPolicy: "allow",
+        })
+      : { command: executable, args, active: false, engine: "none" as const, cleanup: () => {} };
+
+    const child = spawn(sandboxWrapped.command, sandboxWrapped.args, {
       cwd: request.cwd,
       env: extendedEnv(envExtra),
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
+    child.once("close", () => sandboxWrapped.cleanup());
+    child.once("error", () => sandboxWrapped.cleanup());
 
     const outputMode = cfg.outputMode ?? "plain_text";
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;

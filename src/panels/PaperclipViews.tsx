@@ -64,6 +64,9 @@ const UsageAnalyticsPreferences = lazy(() =>
 const BackupAndDeeplinkPreferences = lazy(() =>
   import("../settings/UsageBackupSettings").then(({ BackupAndDeeplinkPreferences }) => ({ default: BackupAndDeeplinkPreferences })),
 );
+const SecurityAuditSettings = lazy(() =>
+  import("../settings/SecurityAuditSettings").then(({ SecurityAuditSettings }) => ({ default: SecurityAuditSettings })),
+);
 
 export type SettingsPageId =
   | "runtimes"
@@ -75,6 +78,7 @@ export type SettingsPageId =
   | "notifications"
   | "desktop-pet"
   | "permissions"
+  | "security"
   | "usage"
   | "backup";
 
@@ -2721,6 +2725,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
       { id: "notifications", label: "通知与提醒", summary: "管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。" },
       { id: "desktop-pet", label: "桌面宠物", summary: "管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。" },
       { id: "permissions", label: "系统权限", summary: "统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。" },
+      { id: "security", label: "安全沙箱与审计", summary: "管理 macOS 内核级硬沙箱策略，并按风险级别检索与导出统一安全审计时间线。" },
     ],
   },
   {
@@ -2814,6 +2819,13 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4.5 11.5h7.2a2.6 2.6 0 0 0 .3-5.18A4 4 0 0 0 4.3 5.8 2.4 2.4 0 0 0 4.5 11.5Z" />
           <path d="M8 7v6M6.2 9.2 8 7l1.8 2.2" />
+        </svg>
+      );
+    case "security":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Z" />
+          <path d="M6.2 8.2 7.5 9.5l2.5-2.7" />
         </svg>
       );
   }
@@ -2923,6 +2935,11 @@ export function SettingsView({
                 />
               )}
               {activePage === "permissions" && <SystemPermissionsPreferences />}
+              {activePage === "security" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在加载安全沙箱与审计日志…</p>}>
+                  <SecurityAuditSettings />
+                </Suspense>
+              )}
               {activePage === "desktop-pet" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">正在加载桌面宠物设定…</p>}>

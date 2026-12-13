@@ -157,6 +157,13 @@ import {
   type BackupSecretVaultCallbacks,
 } from "./workspace-backup-v2.ts";
 import {
+  isMacOsSandboxAvailable,
+  normalizeOsSandboxSettings,
+  OS_SANDBOX_SETTING_KEY,
+  type OsSandboxSettings,
+} from "./os-sandbox.ts";
+import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
+import {
   createLocalSnapshot,
   deleteLocalSnapshot,
   getBackupSyncConfig,
@@ -3613,6 +3620,15 @@ export class AgentEngine {
             ...(browserLibrary ? { browserLibrary } : {}),
             ...(passphrase ? { passphrase, secretCallbacks: this.backupSecretCallbacks() } : {}),
           });
+          this.store.audit.record({
+            category: "backup_sync",
+            action: "workspace_backup_export_v2",
+            actorType: "user",
+            target: exported.filename,
+            riskLevel: passphrase ? "high" : "low",
+            outcome: "allowed",
+            detail: { includeToolData, hasEncryptedSecrets: exported.manifest.hasEncryptedSecrets },
+          });
           return {
             filename: exported.filename,
             base64: exported.base64,
@@ -3700,6 +3716,15 @@ export class AgentEngine {
           const rawAction = String(args.action ?? "both");
           const action = rawAction === "push" || rawAction === "pull" ? rawAction : "both";
           const result = await runWorkspaceByoSync(this.store, action);
+          this.store.audit.record({
+            category: "backup_sync",
+            action: `workspace_sync_${action}`,
+            actorType: "user",
+            target: result.mode,
+            riskLevel: "medium",
+            outcome: result.ok ? "allowed" : "error",
+            detail: { pushed: result.pushed, pulled: result.pulled, message: result.message },
+          });
           if (result.pulled) {
             this.folderWatchers.sync();
             this.githubWatchers.sync();
@@ -3707,6 +3732,94 @@ export class AgentEngine {
           }
           return result;
         })();
+      }
+      case "os_sandbox_settings_get": {
+        const saved = this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY);
+        return {
+          ...normalizeOsSandboxSettings(saved),
+          supported: isMacOsSandboxAvailable(),
+          platform: process.platform,
+        };
+      }
+      case "os_sandbox_settings_update": {
+        const patch = (args.settings && typeof args.settings === "object" && !Array.isArray(args.settings)
+          ? args.settings
+          : args) as Partial<OsSandboxSettings>;
+        const current = normalizeOsSandboxSettings(
+          this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
+        );
+        const next = normalizeOsSandboxSettings({ ...current, ...patch });
+        this.store.workspace.setWorkspaceSettingJson(OS_SANDBOX_SETTING_KEY, next);
+        this.store.audit.record({
+          category: "sandbox_policy",
+          action: "os_sandbox_settings_update",
+          actorType: "user",
+          riskLevel: next.enabled ? "low" : "high",
+          outcome: "allowed",
+          detail: {
+            enabled: next.enabled,
+            applyToCliRuntimes: next.applyToCliRuntimes,
+            applyToMicroTools: next.applyToMicroTools,
+            protectSensitivePaths: next.protectSensitivePaths,
+            networkPolicyForMicroTools: next.networkPolicyForMicroTools,
+          },
+        });
+        return {
+          ...next,
+          supported: isMacOsSandboxAvailable(),
+          platform: process.platform,
+        };
+      }
+      case "audit_trail_list": {
+        const filter: SecurityAuditFilter = {
+          ...(typeof args.category === "string" && args.category ? { category: args.category as AuditCategory } : {}),
+          ...(typeof args.riskLevel === "string" && args.riskLevel ? { riskLevel: args.riskLevel as AuditRiskLevel } : {}),
+          ...(typeof args.outcome === "string" && args.outcome ? { outcome: args.outcome as AuditOutcome } : {}),
+          ...(typeof args.actorId === "string" && args.actorId ? { actorId: args.actorId } : {}),
+          ...(typeof args.query === "string" && args.query ? { query: args.query } : {}),
+          ...(typeof args.since === "number" && Number.isFinite(args.since) ? { since: args.since } : {}),
+          ...(typeof args.limit === "number" && Number.isFinite(args.limit) ? { limit: args.limit } : {}),
+          ...(typeof args.offset === "number" && Number.isFinite(args.offset) ? { offset: args.offset } : {}),
+        };
+        return { events: this.store.audit.list(filter) };
+      }
+      case "audit_trail_summary": {
+        const days = typeof args.days === "number" && Number.isFinite(args.days) ? args.days : 30;
+        return this.store.audit.summary(days);
+      }
+      case "audit_trail_export": {
+        const format = args.format === "csv" ? "csv" : "json";
+        const filter: SecurityAuditFilter = {
+          ...(typeof args.category === "string" && args.category ? { category: args.category as AuditCategory } : {}),
+          ...(typeof args.riskLevel === "string" && args.riskLevel ? { riskLevel: args.riskLevel as AuditRiskLevel } : {}),
+          ...(typeof args.outcome === "string" && args.outcome ? { outcome: args.outcome as AuditOutcome } : {}),
+          ...(typeof args.query === "string" && args.query ? { query: args.query } : {}),
+          limit: 500,
+        };
+        const content = format === "csv" ? this.store.audit.exportCsv(filter) : this.store.audit.exportJson(filter);
+        return {
+          format,
+          filename: `keyline-security-audit-${new Date().toISOString().slice(0, 10)}.${format}`,
+          content,
+        };
+      }
+      case "audit_trail_clear": {
+        const olderThanDays = typeof args.olderThanDays === "number" && Number.isFinite(args.olderThanDays)
+          ? args.olderThanDays
+          : undefined;
+        const cutoff = olderThanDays && olderThanDays > 0
+          ? Date.now() - olderThanDays * 24 * 60 * 60 * 1000
+          : undefined;
+        const removed = this.store.audit.clear(cutoff);
+        this.store.audit.record({
+          category: "sandbox_policy",
+          action: "audit_trail_clear",
+          actorType: "user",
+          riskLevel: "medium",
+          outcome: "allowed",
+          detail: { removed, olderThanDays: olderThanDays ?? "all" },
+        });
+        return { removed };
       }
       case "browser_status":
         return this.browser.getStatus();
@@ -5076,6 +5189,32 @@ export class AgentEngine {
           }
         : undefined,
     );
+    this.store.audit.record({
+      category: resolved.actionKind === "secret_input"
+        ? "secret_access"
+        : resolved.actionKind === "capability_grant"
+          ? "capability_grant"
+          : resolved.actionKind === "external_send"
+            ? "external_send"
+            : resolved.actionKind === "browser_takeover"
+              ? "browser_takeover"
+              : "approval",
+      action: `${resolved.actionKind}:${params.status}`,
+      actorType: "user",
+      actorId: resolved.agentId,
+      taskId: resolved.taskId,
+      runId: resolved.runId,
+      target: resolved.title,
+      riskLevel: resolved.actionKind === "secret_input" || resolved.actionKind === "destructive_command"
+        ? "high"
+        : "medium",
+      outcome: params.status === "approved" ? "approved" : "rejected",
+      detail: {
+        approvalId: resolved.id,
+        source,
+        ...(params.chosenOptionId ? { chosenOptionId: params.chosenOptionId } : {}),
+      },
+    });
     if (isSecretInput && resolved.status === "approved" && params.secretFulfilled) {
       const target = resolved.detail && typeof resolved.detail.target === "object" && resolved.detail.target !== null
         ? (resolved.detail.target as Record<string, unknown>)
@@ -5736,6 +5875,9 @@ export class AgentEngine {
           timeoutMs: channel.guardrails.taskTimeoutMs,
           signal: active.externalAbort!.signal,
           ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
+          osSandbox: normalizeOsSandboxSettings(
+            this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
+          ),
           onSteerReady: (steer) => {
             active.steer = steer ?? undefined;
             if (steer) publish();
