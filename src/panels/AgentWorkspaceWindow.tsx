@@ -9,14 +9,15 @@ import {
 } from "../../packages/ui/index.js";
 import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
-  BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
-  MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization,
+  BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, GitHubWatcher, GitHubWatchEventType, GitHubWatchReplyMode, InboxItem,
+  MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization, PlatformEndpoint,
   QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, VibeMicroToolDraft, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import feishuLogoUrl from "./assets/connectors/feishu.svg";
+import githubLogoUrl from "./assets/connectors/github.svg";
 import redditLogoUrl from "./assets/connectors/reddit.svg";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
@@ -198,7 +199,9 @@ interface WorkspaceBundle {
   allTasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
   watchers?: FolderWatcher[];
+  githubWatchers?: GitHubWatcher[];
   connectors?: PartnerConnectorRecord[];
+  endpoints?: PlatformEndpoint[];
   externalChannelLinks?: ExternalChannelLink[];
   tools?: ToolRegistryRecord[];
   activity?: ActivityFeedItem[];
@@ -347,6 +350,7 @@ const CONNECTOR_PLATFORM_LOGO_URLS: Record<ConnectorPlatform, string> = {
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
   wecom: wecomLogoUrl,
+  github: githubLogoUrl,
   reddit: redditLogoUrl,
   webhook: WEBHOOK_LOGO_DATA_URL,
 };
@@ -515,7 +519,25 @@ export function AgentWorkspaceWindow({
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<Artifact | null>(null);
-  const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "create-partner" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "github_watcher" | "create-partner" | null>(null);
+  // GitHub Repository Watcher modal state
+  const [editingGhWatcherId, setEditingGhWatcherId] = useState<string | null>(null);
+  const [ghWatchTitle, setGhWatchTitle] = useState("");
+  const [ghWatchEndpointId, setGhWatchEndpointId] = useState("");
+  const [ghWatchRepo, setGhWatchRepo] = useState("");
+  const [ghWatchEvents, setGhWatchEvents] = useState<GitHubWatchEventType[]>(["issues_opened", "issue_comments"]);
+  const [ghWatchLabels, setGhWatchLabels] = useState("");
+  const [ghWatchReplyMode, setGhWatchReplyMode] = useState<GitHubWatchReplyMode>("require_approval");
+  const [ghWatchPollSec, setGhWatchPollSec] = useState(120);
+  const [ghWatchPrompt, setGhWatchPrompt] = useState("");
+  const [ghWatchAgentId, setGhWatchAgentId] = useState("");
+  const [ghWatchProjectId, setGhWatchProjectId] = useState("");
+  const [ghWatchNotifyRef, setGhWatchNotifyRef] = useState("");
+  const [ghWatchIgnoreSelf, setGhWatchIgnoreSelf] = useState(false);
+  const [ghWatchAdvancedOpen, setGhWatchAdvancedOpen] = useState(false);
+  const [submittingGhWatcher, setSubmittingGhWatcher] = useState(false);
+  const [ghReposOptions, setGhReposOptions] = useState<Array<{ fullName: string; private: boolean; description?: string }>>([]);
+  const [loadingGhRepos, setLoadingGhRepos] = useState(false);
   const [taskModalIntent, setTaskModalIntent] = useState<"task" | "micro_tool">("task");
   const [taskModalSourceContext, setTaskModalSourceContext] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -3532,6 +3554,121 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  useEffect(() => {
+    if (modal !== "github_watcher" || !ghWatchEndpointId) {
+      setGhReposOptions([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingGhRepos(true);
+    void workspaceRpc<{ repos?: Array<{ fullName: string; private: boolean; description?: string }> }>("github_repos_list", {
+      endpointId: ghWatchEndpointId,
+      perPage: 100,
+    })
+      .then((res) => {
+        if (!cancelled) setGhReposOptions(Array.isArray(res?.repos) ? res.repos : []);
+      })
+      .catch(() => {
+        if (!cancelled) setGhReposOptions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingGhRepos(false);
+      });
+    return () => { cancelled = true; };
+  }, [modal, ghWatchEndpointId]);
+
+  const openNewGitHubWatcherModal = (projectId?: string) => {
+    const ghEndpoints = (bundle?.endpoints ?? []).filter((ep) => ep.platform === "github" && ep.enabled);
+    const firstEp = ghEndpoints[0] ?? (bundle?.endpoints ?? []).find((ep) => ep.platform === "github");
+    const targetProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
+    // If project contextUrls has a github.com/owner/repo entry, prefill it automatically!
+    const projectGhUrl = (targetProject?.contextUrls ?? []).find((u) => /github\.com\/[^/]+\/[^/]+/i.test(u));
+    const prefilledRepo = projectGhUrl
+      ? (projectGhUrl.match(/github\.com\/([^/\s#?]+\/[^/\s#?]+)/i)?.[1]?.replace(/\.git$/i, "") ?? "")
+      : "";
+    setEditingGhWatcherId(null);
+    setGhWatchTitle("");
+    setGhWatchEndpointId(firstEp?.id ?? "");
+    setGhWatchRepo(prefilledRepo);
+    setGhWatchEvents(["issues_opened", "issue_comments"]);
+    setGhWatchLabels("");
+    setGhWatchReplyMode("require_approval");
+    setGhWatchPollSec(120);
+    setGhWatchPrompt("");
+    setGhWatchAgentId(targetProject?.defaultAgentId ?? activeAgents[0]?.id ?? "");
+    setGhWatchProjectId(projectId ?? "");
+    setGhWatchNotifyRef("");
+    setGhWatchIgnoreSelf(false);
+    setGhWatchAdvancedOpen(false);
+    setModal("github_watcher");
+  };
+
+  const openEditGitHubWatcherModal = (gw: GitHubWatcher) => {
+    setEditingGhWatcherId(gw.id);
+    setGhWatchTitle(gw.title);
+    setGhWatchEndpointId(gw.endpointId);
+    setGhWatchRepo(gw.repo);
+    setGhWatchEvents(gw.events.length ? [...gw.events] : ["issues_opened", "issue_comments"]);
+    setGhWatchLabels(gw.labelFilter.join(", "));
+    setGhWatchReplyMode(gw.replyMode);
+    setGhWatchPollSec(gw.pollIntervalSec || 120);
+    setGhWatchPrompt(gw.promptTemplate || "");
+    setGhWatchAgentId(gw.targetAgentId ?? "");
+    setGhWatchProjectId(gw.projectId ?? "");
+    setGhWatchNotifyRef(gw.notifyConnectorBindingId ?? "");
+    setGhWatchIgnoreSelf(Boolean(gw.ignoreSelf));
+    setGhWatchAdvancedOpen(Boolean(gw.labelFilter.length || gw.promptTemplate || gw.notifyConnectorBindingId || gw.ignoreSelf || gw.pollIntervalSec !== 120));
+    setModal("github_watcher");
+  };
+
+  const handlePollGitHubWatcherNow = async (watcherId: string) => {
+    try {
+      await workspaceRpc("github_watcher_poll_now", { watcherId });
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  const submitGitHubWatcherForm = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!ghWatchEndpointId || !ghWatchRepo.trim() || submittingGhWatcher) return;
+    setSubmittingGhWatcher(true);
+    try {
+      const repoClean = ghWatchRepo.trim();
+      const titleClean = ghWatchTitle.trim() || `监听 ${repoClean}`;
+      const labelFilter = ghWatchLabels.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+      const payload = {
+        ...(activeOrgId ? { orgId: activeOrgId } : {}),
+        projectId: ghWatchProjectId || null,
+        title: titleClean,
+        endpointId: ghWatchEndpointId,
+        repo: repoClean,
+        events: ghWatchEvents.length ? ghWatchEvents : ["issues_opened", "issue_comments"],
+        labelFilter,
+        ignoreSelf: ghWatchIgnoreSelf,
+        pollIntervalSec: Math.max(30, Math.min(3600, Number(ghWatchPollSec) || 120)),
+        replyMode: ghWatchReplyMode,
+        promptTemplate: ghWatchPrompt.trim(),
+        targetAgentId: ghWatchAgentId || undefined,
+        channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
+        notifyConnectorBindingId: ghWatchNotifyRef || undefined,
+      };
+      if (editingGhWatcherId) {
+        await workspaceRpc("github_watcher_update", { watcherId: editingGhWatcherId, ...payload });
+      } else {
+        await workspaceRpc("github_watcher_create", payload);
+      }
+      setEditingGhWatcherId(null);
+      setModal(null);
+      await loadBundle();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSubmittingGhWatcher(false);
+    }
+  };
+
   const normalizedQuery = convQuery.trim().toLowerCase();
   const topicChannels = useMemo(
     () => selectTopicChannels(bundle?.channels ?? [], agentsById, convQuery),
@@ -4596,7 +4733,9 @@ export function AgentWorkspaceWindow({
             inboxItems={inboxItems}
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
+            githubWatchers={bundle?.githubWatchers ?? []}
             connectors={bundle?.connectors ?? []}
+            endpoints={bundle?.endpoints ?? []}
             approvals={pendingApprovals}
             selectedMatterId={xrayMatterId ?? selectedTaskId}
             onSelectMatter={(matterId) => {
@@ -4753,6 +4892,17 @@ export function AgentWorkspaceWindow({
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
             onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
+            onCreateGitHubWatcher={(projectId) => openNewGitHubWatcherModal(projectId)}
+            onEditGitHubWatcher={(gw) => openEditGitHubWatcherModal(gw)}
+            onToggleGitHubWatcher={(watcherId, enabled) => {
+              void workspaceRpc("github_watcher_set_enabled", { watcherId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteGitHubWatcher={(watcherId) => {
+              void workspaceRpc("github_watcher_delete", { watcherId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onPollGitHubWatcherNow={(watcherId) => handlePollGitHubWatcherNow(watcherId)}
             activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
             onAutomationApplied={async () => { await loadBundle(); }}
             onFineTuneAutomationDraft={openFineTuneAutomationDraft}
@@ -5205,6 +5355,11 @@ export function AgentWorkspaceWindow({
                   onOpenRemoteApprovalSettings={() => {
                     setPartnerConfigMode(null);
                     setSettingsPage("notifications");
+                    setSection("settings");
+                  }}
+                  onOpenGlobalConnections={() => {
+                    setPartnerConfigMode(null);
+                    setSettingsPage("connections");
                     setSection("settings");
                   }}
                 />
@@ -6342,29 +6497,31 @@ export function AgentWorkspaceWindow({
       {/* Scheduled Task Modal — 3 primary fields + flat disclosure for advanced options */}
       {modal === "schedule" && (() => {
         const previewNextAt = computeStartsAtFromDraft(schedTiming);
-        const pushConnectors = (bundle?.connectors ?? []).filter(
-          (c) => c.binding.enabled && (
-            c.endpoint.platform === "feishu"
-            || c.endpoint.platform === "dingtalk"
-            || c.endpoint.platform === "wechat"
-            || c.endpoint.platform === "wecom"
-            || c.endpoint.platform === "webhook"
+        const pushEndpoints = (bundle?.endpoints ?? []).filter(
+          (ep) => ep.enabled && (
+            ep.platform === "feishu"
+            || ep.platform === "dingtalk"
+            || ep.platform === "wechat"
+            || ep.platform === "wecom"
+            || ep.platform === "webhook"
           ),
         );
         const microTools = (bundle?.tools ?? []).filter((t) => t.enabled && t.sourceKind !== "builtin");
         const selectedSchedTool = schedToolId
           ? microTools.find((t) => t.id === schedToolId)
           : undefined;
-        const selectedSchedConnector = schedNotifyBindingId
-          ? pushConnectors.find((c) => c.binding.id === schedNotifyBindingId)
+        const selectedSchedEndpoint = schedNotifyBindingId
+          ? (pushEndpoints.find((ep) => ep.id === schedNotifyBindingId)
+            ?? (bundle?.connectors ?? []).find((c) => c.binding.id === schedNotifyBindingId)?.endpoint)
           : undefined;
         const platformShort = (platform: ConnectorPlatform) => (
           platform === "feishu" ? "飞书"
             : platform === "dingtalk" ? "钉钉"
               : platform === "wechat" ? "微信"
                 : platform === "wecom" ? "企业微信"
-                  : platform === "webhook" ? "Webhook"
-                    : "Reddit"
+                  : platform === "github" ? "GitHub"
+                    : platform === "webhook" ? "Webhook"
+                      : "Reddit"
         );
         const advancedCount = countScheduleAdvancedOptions({
           notifyConnectorBindingId: schedNotifyBindingId,
@@ -6575,27 +6732,27 @@ export function AgentWorkspaceWindow({
                       )}
                     </div>
 
-                    {pushConnectors.length > 0 && (
-                      <div className={schedNotifyBindingId && selectedSchedConnector?.endpoint.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
+                    {pushEndpoints.length > 0 && (
+                      <div className={schedNotifyBindingId && selectedSchedEndpoint?.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
                         <div className="pp-onboard-field">
                           <label className="pp-onboard-label" htmlFor="sched-connector">完成后推送</label>
                           <CapsuleSelect
                             id="sched-connector"
                             className="pp-onboard-select"
                             variant="compact"
-                            selectedLabel={selectedSchedConnector ? `${platformShort(selectedSchedConnector.endpoint.platform)} · ${selectedSchedConnector.endpoint.label}` : "仅保留在工作台"}
-                            value={schedNotifyBindingId}
+                            selectedLabel={selectedSchedEndpoint ? `${platformShort(selectedSchedEndpoint.platform)} · ${selectedSchedEndpoint.label}` : "仅保留在工作台"}
+                            value={selectedSchedEndpoint?.id ?? schedNotifyBindingId}
                             onChange={(e) => setSchedNotifyBindingId(e.target.value)}
                           >
                             <option value="">仅保留在工作台</option>
-                            {pushConnectors.map((c) => (
-                              <option key={c.binding.id} value={c.binding.id}>
-                                {platformShort(c.endpoint.platform)} · {c.endpoint.label}
+                            {pushEndpoints.map((ep) => (
+                              <option key={ep.id} value={ep.id}>
+                                {platformShort(ep.platform)} · {ep.label}
                               </option>
                             ))}
                           </CapsuleSelect>
                         </div>
-                        {schedNotifyBindingId && selectedSchedConnector?.endpoint.platform !== "webhook" && (
+                        {schedNotifyBindingId && selectedSchedEndpoint?.platform !== "webhook" && (
                           <div className="pp-onboard-field">
                             <label className="pp-onboard-label" htmlFor="sched-chat-id">
                               指定群 / 会话 ID
@@ -6654,13 +6811,13 @@ export function AgentWorkspaceWindow({
 
       {/* Folder Auto-Watcher Modal — 3 primary fields + flat disclosure for advanced options */}
       {modal === "watcher" && (() => {
-        const pushConnectors = (bundle?.connectors ?? []).filter(
-          (c) => c.binding.enabled && (
-            c.endpoint.platform === "feishu"
-            || c.endpoint.platform === "dingtalk"
-            || c.endpoint.platform === "wechat"
-            || c.endpoint.platform === "wecom"
-            || c.endpoint.platform === "webhook"
+        const pushEndpoints = (bundle?.endpoints ?? []).filter(
+          (ep) => ep.enabled && (
+            ep.platform === "feishu"
+            || ep.platform === "dingtalk"
+            || ep.platform === "wechat"
+            || ep.platform === "wecom"
+            || ep.platform === "webhook"
           ),
         );
         const microTools = (bundle?.tools ?? []).filter((t) => t.enabled && t.sourceKind !== "builtin");
@@ -6668,16 +6825,18 @@ export function AgentWorkspaceWindow({
         const selectedWatchTool = watchToolId
           ? microTools.find((t) => t.id === watchToolId)
           : undefined;
-        const selectedWatchConnector = watchNotifyBindingId
-          ? pushConnectors.find((c) => c.binding.id === watchNotifyBindingId)
+        const selectedWatchEndpoint = watchNotifyBindingId
+          ? (pushEndpoints.find((ep) => ep.id === watchNotifyBindingId)
+            ?? (bundle?.connectors ?? []).find((c) => c.binding.id === watchNotifyBindingId)?.endpoint)
           : undefined;
         const platformShort = (platform: ConnectorPlatform) => (
           platform === "feishu" ? "飞书"
             : platform === "dingtalk" ? "钉钉"
               : platform === "wechat" ? "微信"
                 : platform === "wecom" ? "企业微信"
-                  : platform === "webhook" ? "Webhook"
-                    : "Reddit"
+                  : platform === "github" ? "GitHub"
+                    : platform === "webhook" ? "Webhook"
+                      : "Reddit"
         );
         const normalizedExtKey = normalizeExtensionListKey(watchExtensionsText);
         const hasCustomExt = Boolean(watchExtensionsText.trim() && !isPresetWatcherExtensions(watchExtensionsText));
@@ -6921,27 +7080,27 @@ export function AgentWorkspaceWindow({
                       />
                     </div>
 
-                    {pushConnectors.length > 0 && (
-                      <div className={watchNotifyBindingId && selectedWatchConnector?.endpoint.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
+                    {pushEndpoints.length > 0 && (
+                      <div className={watchNotifyBindingId && selectedWatchEndpoint?.platform !== "webhook" ? "pp-auto-modal-grid" : undefined}>
                         <div className="pp-onboard-field">
                           <label className="pp-onboard-label" htmlFor="watch-connector">完成后推送</label>
                           <CapsuleSelect
                             id="watch-connector"
                             className="pp-onboard-select"
                             variant="compact"
-                            selectedLabel={selectedWatchConnector ? `${platformShort(selectedWatchConnector.endpoint.platform)} · ${selectedWatchConnector.endpoint.label}` : "仅保留在工作台"}
-                            value={watchNotifyBindingId}
+                            selectedLabel={selectedWatchEndpoint ? `${platformShort(selectedWatchEndpoint.platform)} · ${selectedWatchEndpoint.label}` : "仅保留在工作台"}
+                            value={selectedWatchEndpoint?.id ?? watchNotifyBindingId}
                             onChange={(e) => setWatchNotifyBindingId(e.target.value)}
                           >
                             <option value="">仅保留在工作台</option>
-                            {pushConnectors.map((c) => (
-                              <option key={c.binding.id} value={c.binding.id}>
-                                {platformShort(c.endpoint.platform)} · {c.endpoint.label}
+                            {pushEndpoints.map((ep) => (
+                              <option key={ep.id} value={ep.id}>
+                                {platformShort(ep.platform)} · {ep.label}
                               </option>
                             ))}
                           </CapsuleSelect>
                         </div>
-                        {watchNotifyBindingId && selectedWatchConnector?.endpoint.platform !== "webhook" && (
+                        {watchNotifyBindingId && selectedWatchEndpoint?.platform !== "webhook" && (
                           <div className="pp-onboard-field">
                             <label className="pp-onboard-label" htmlFor="watch-chat-id">
                               指定群 / 会话 ID
@@ -6980,6 +7139,319 @@ export function AgentWorkspaceWindow({
                   </div>
                 )}
               </div>
+            </form>
+          </Modal>
+        );
+      })()}
+
+      {/* GitHub Repository Watcher Modal */}
+      {modal === "github_watcher" && (() => {
+        const ghEndpoints = (bundle?.endpoints ?? []).filter((ep) => ep.platform === "github");
+        const pushEndpoints = (bundle?.endpoints ?? []).filter(
+          (ep) => ep.enabled && (
+            ep.platform === "feishu"
+            || ep.platform === "dingtalk"
+            || ep.platform === "wechat"
+            || ep.platform === "wecom"
+            || ep.platform === "webhook"
+          ),
+        );
+        const selectedGhEp = ghEndpoints.find((ep) => ep.id === ghWatchEndpointId);
+        const selectedGhAgent = (bundle?.agents ?? []).find((a) => a.id === ghWatchAgentId);
+        const selectedGhProject = ghWatchProjectId ? projects.find((p) => p.id === ghWatchProjectId) : undefined;
+        const selectedGhNotify = ghWatchNotifyRef ? pushEndpoints.find((ep) => ep.id === ghWatchNotifyRef) : undefined;
+        const canSubmitGh = Boolean(ghWatchEndpointId && ghWatchRepo.trim() && !submittingGhWatcher);
+        const toggleGhEvent = (ev: GitHubWatchEventType) => {
+          setGhWatchEvents((prev) => {
+            const exists = prev.includes(ev);
+            const next = exists ? prev.filter((item) => item !== ev) : [...prev, ev];
+            return next.length ? next : [ev];
+          });
+        };
+        return (
+          <Modal
+            open
+            className="pp-org-modal pp-auto-form-modal"
+            title={editingGhWatcherId ? "编辑 GitHub 仓库监听" : "新建 GitHub 仓库监听"}
+            onCancel={() => {
+              setEditingGhWatcherId(null);
+              setModal(null);
+            }}
+            actions={(
+              <div className="pp-org-modal-footer">
+                <button
+                  type="button"
+                  className="pp-org-ghost-btn"
+                  disabled={submittingGhWatcher}
+                  onClick={() => {
+                    setEditingGhWatcherId(null);
+                    setModal(null);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="pp-onboard-primary-btn pp-org-save-btn"
+                  disabled={!canSubmitGh}
+                  onClick={() => { void submitGitHubWatcherForm(); }}
+                >
+                  {submittingGhWatcher ? "保存中…" : editingGhWatcherId ? "保存修改" : "开启监听"}
+                </button>
+              </div>
+            )}
+          >
+            <form className="pp-org-form" onSubmit={(e) => { void submitGitHubWatcherForm(e); }}>
+              {ghEndpoints.length === 0 ? (
+                <div className="pp-set-card" style={{ padding: 16 }}>
+                  <div className="pp-set-copy" style={{ gap: 6 }}>
+                    <span className="pp-set-label">尚未接入 GitHub 账号</span>
+                    <span className="pp-set-desc">
+                      请先在「设置 → 外部连接」接入至少 1 个 GitHub 账号（支持多账号与 gh CLI 一键导入），再来配置仓库监听。
+                    </span>
+                    <div style={{ marginTop: 8 }}>
+                      <Button
+                        variant="filled"
+                        size="small"
+                        type="button"
+                        onClick={() => {
+                          setModal(null);
+                          setSettingsPage("connections");
+                          setSection("settings");
+                        }}
+                      >
+                        前往「外部连接」接入 GitHub →
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="pp-auto-modal-grid">
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="gh-watch-endpoint">GitHub 账号</label>
+                      <CapsuleSelect
+                        id="gh-watch-endpoint"
+                        className="pp-onboard-select"
+                        variant="compact"
+                        selectedLabel={selectedGhEp ? `${selectedGhEp.label}${selectedGhEp.config.githubLogin ? ` (@${selectedGhEp.config.githubLogin})` : ""}` : "选择账号"}
+                        value={ghWatchEndpointId}
+                        onChange={(e) => setGhWatchEndpointId(e.target.value)}
+                      >
+                        {ghEndpoints.map((ep) => (
+                          <option key={ep.id} value={ep.id}>
+                            {ep.label}{ep.config.githubLogin ? ` (@${ep.config.githubLogin})` : ""}{!ep.enabled ? "（已停用）" : ""}
+                          </option>
+                        ))}
+                      </CapsuleSelect>
+                    </div>
+
+                    <div className="pp-onboard-field">
+                      <label className="pp-onboard-label" htmlFor="gh-watch-agent">负责伙伴</label>
+                      <CapsuleSelect
+                        id="gh-watch-agent"
+                        className="pp-onboard-select"
+                        variant="compact"
+                        selectedLabel={selectedGhAgent ? selectedGhAgent.name : "自动指派"}
+                        value={ghWatchAgentId}
+                        onChange={(e) => setGhWatchAgentId(e.target.value)}
+                      >
+                        <option value="">自动指派</option>
+                        {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
+                          <option key={a.id} value={a.id}>{a.name}</option>
+                        ))}
+                      </CapsuleSelect>
+                    </div>
+                  </div>
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="gh-watch-repo">
+                      目标仓库（owner/repo）
+                      {loadingGhRepos && <span className="pp-onboard-optional">加载仓库列表中…</span>}
+                    </label>
+                    <input
+                      id="gh-watch-repo"
+                      type="text"
+                      list="gh-watch-repo-datalist"
+                      className="pp-onboard-input"
+                      value={ghWatchRepo}
+                      placeholder="例如 octocat/hello-world 或直接选择下拉项"
+                      onChange={(e) => setGhWatchRepo(e.target.value)}
+                    />
+                    <datalist id="gh-watch-repo-datalist">
+                      {ghReposOptions.map((r) => (
+                        <option key={r.fullName} value={r.fullName}>
+                          {r.private ? "🔒 " : ""}{r.description ? `${r.fullName} — ${r.description.slice(0, 60)}` : r.fullName}
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">触发事件</label>
+                    <div className="pp-set-pills">
+                      {([
+                        ["issues_opened", "新 Issue"],
+                        ["issue_comments", "Issue 新评论"],
+                        ["pr_opened", "新 PR"],
+                        ["pr_comments", "PR 新评论"],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className="pp-set-pill"
+                          aria-pressed={ghWatchEvents.includes(key)}
+                          onClick={() => toggleGhEvent(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">回复方式</label>
+                    <div className="pp-set-pills">
+                      {([
+                        ["require_approval", "审批后回复 GitHub（推荐）"],
+                        ["auto_reply", "自动直接回复 GitHub"],
+                        ["notify_only", "仅分析并汇报（不发评论）"],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className="pp-set-pill"
+                          aria-pressed={ghWatchReplyMode === key}
+                          onClick={() => setGhWatchReplyMode(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pp-auto-advanced">
+                    <button
+                      type="button"
+                      className="pp-auto-advanced-toggle"
+                      aria-expanded={ghWatchAdvancedOpen}
+                      onClick={() => setGhWatchAdvancedOpen((v) => !v)}
+                    >
+                      <span>更多选项（标题 / 标签过滤 / 轮询间隔 / 附加要求）</span>
+                      <span>{ghWatchAdvancedOpen ? "收起" : "展开"}</span>
+                    </button>
+                    {ghWatchAdvancedOpen && (
+                      <div className="pp-auto-advanced-body">
+                        <div className="pp-auto-modal-grid">
+                          <div className="pp-onboard-field">
+                            <label className="pp-onboard-label" htmlFor="gh-watch-title">规则名称（选填）</label>
+                            <input
+                              id="gh-watch-title"
+                              type="text"
+                              className="pp-onboard-input"
+                              value={ghWatchTitle}
+                              placeholder={ghWatchRepo ? `监听 ${ghWatchRepo}` : "自动按仓库名生成"}
+                              onChange={(e) => setGhWatchTitle(e.target.value)}
+                            />
+                          </div>
+                          <div className="pp-onboard-field">
+                            <label className="pp-onboard-label" htmlFor="gh-watch-poll">轮询间隔（秒）</label>
+                            <input
+                              id="gh-watch-poll"
+                              type="number"
+                              min={30}
+                              max={3600}
+                              className="pp-onboard-input"
+                              value={ghWatchPollSec}
+                              onChange={(e) => setGhWatchPollSec(Number(e.target.value) || 120)}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="gh-watch-labels">
+                            仅监听指定标签（逗号分隔，留空监听全部）
+                          </label>
+                          <input
+                            id="gh-watch-labels"
+                            type="text"
+                            className="pp-onboard-input"
+                            value={ghWatchLabels}
+                            placeholder="例如 bug, help wanted"
+                            onChange={(e) => setGhWatchLabels(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="pp-onboard-field">
+                          <label className="pp-onboard-label" htmlFor="gh-watch-prompt">给伙伴的附加处理指令（选填）</label>
+                          <textarea
+                            id="gh-watch-prompt"
+                            className="pp-onboard-input"
+                            rows={2}
+                            value={ghWatchPrompt}
+                            placeholder="例如：优先定位报错模块、给出复现步骤确认问题，回答保持礼貌简洁。"
+                            onChange={(e) => setGhWatchPrompt(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="pp-auto-modal-grid">
+                          {(activeProjects.length > 0 || selectedGhProject) && (
+                            <div className="pp-onboard-field">
+                              <label className="pp-onboard-label" htmlFor="gh-watch-project">所属项目</label>
+                              <CapsuleSelect
+                                id="gh-watch-project"
+                                className="pp-onboard-select"
+                                variant="compact"
+                                selectedLabel={selectedGhProject ? selectedGhProject.name : "不归属项目"}
+                                value={selectedGhProject ? ghWatchProjectId : ""}
+                                onChange={(e) => setGhWatchProjectId(e.target.value)}
+                              >
+                                <option value="">不归属项目</option>
+                                {projects.filter((p) => !p.archived || p.id === selectedGhProject?.id).map((p) => (
+                                  <option key={p.id} value={p.id}>{p.archived ? `${p.name}（已归档）` : p.name}</option>
+                                ))}
+                              </CapsuleSelect>
+                            </div>
+                          )}
+
+                          {pushEndpoints.length > 0 && (
+                            <div className="pp-onboard-field">
+                              <label className="pp-onboard-label" htmlFor="gh-watch-notify">完成后推送</label>
+                              <CapsuleSelect
+                                id="gh-watch-notify"
+                                className="pp-onboard-select"
+                                variant="compact"
+                                selectedLabel={selectedGhNotify ? selectedGhNotify.label : "仅保留在工作台"}
+                                value={ghWatchNotifyRef}
+                                onChange={(e) => setGhWatchNotifyRef(e.target.value)}
+                              >
+                                <option value="">仅保留在工作台</option>
+                                {pushEndpoints.map((ep) => (
+                                  <option key={ep.id} value={ep.id}>{ep.label}</option>
+                                ))}
+                              </CapsuleSelect>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="pp-auto-flat-switch">
+                          <div className="pp-auto-flat-switch-copy">
+                            <span className="pp-auto-flat-switch-title">忽略本人账号发起的动态</span>
+                            <span className="pp-auto-flat-switch-sub">
+                              注：Keyline 自身发出的评论始终自动去重防循环；开启此项将额外忽略你在 GitHub 网页端亲自发的 Issue/评论
+                            </span>
+                          </div>
+                          <Switch
+                            checked={ghWatchIgnoreSelf}
+                            aria-label="忽略本人账号发起的动态"
+                            onChange={(e) => setGhWatchIgnoreSelf(e.target.checked)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </form>
           </Modal>
         );

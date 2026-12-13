@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { PartnerConnectorRecord, PartnerConnectorUpsertInput } from "../protocol.ts";
+import type {
+  PartnerConnectorRecord,
+  PartnerConnectorUpsertInput,
+  PlatformEndpoint,
+  PlatformEndpointUpsertInput,
+} from "../protocol.ts";
 import { DEFAULT_WECHAT_ILINK_BASE } from "./plugins/wechat-plugin.ts";
 
 export type QrOnboardingPlatform = "feishu" | "dingtalk" | "wechat";
@@ -20,14 +25,14 @@ export interface QrOnboardingBeginResult {
 
 export interface QrOnboardingPollInput {
   sessionId: string;
-  agentId: string;
+  agentId?: string;
   agentName?: string;
   label?: string;
 }
 
 export type QrOnboardingPollResult =
   | { status: "pending"; intervalSeconds: number; scanned?: boolean }
-  | { status: "success"; record: PartnerConnectorRecord; ownerOpenId?: string; domain?: string }
+  | { status: "success"; record?: PartnerConnectorRecord; endpoint: PlatformEndpoint; ownerOpenId?: string; domain?: string }
   | { status: "denied"; error: string }
   | { status: "expired"; error: string }
   | { status: "failed"; error: string };
@@ -330,6 +335,7 @@ export class QrOnboardingService {
   async poll(
     input: QrOnboardingPollInput,
     upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+    upsertEndpoint?: (payload: PlatformEndpointUpsertInput) => Promise<PlatformEndpoint>,
   ): Promise<QrOnboardingPollResult> {
     this.pruneExpired();
     const completed = this.completedSessions.get(input.sessionId);
@@ -346,18 +352,19 @@ export class QrOnboardingService {
     }
 
     if (session.platform === "feishu") {
-      return this.pollFeishu(session, input, upsertConnector);
+      return this.pollFeishu(session, input, upsertConnector, upsertEndpoint);
     }
     if (session.platform === "wechat") {
-      return this.pollWechat(session, input, upsertConnector);
+      return this.pollWechat(session, input, upsertConnector, upsertEndpoint);
     }
-    return this.pollDingtalk(session, input, upsertConnector);
+    return this.pollDingtalk(session, input, upsertConnector, upsertEndpoint);
   }
 
   private async pollFeishu(
     session: QrOnboardingSession,
     input: QrOnboardingPollInput,
     upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+    upsertEndpoint?: (payload: PlatformEndpointUpsertInput) => Promise<PlatformEndpoint>,
   ): Promise<QrOnboardingPollResult> {
     const pollOnce = async (baseUrl: string) => fetchJsonSafe(
       this.fetchImpl,
@@ -399,9 +406,10 @@ export class QrOnboardingService {
         ? finalUserInfo.union_id.trim()
         : undefined;
       const ownerCanonicalIds = [...new Set([ownerUnionId, ownerOpenId].filter((v): v is string => Boolean(v)))];
-      const defaultLabel = `${input.agentName?.trim() || "伙伴"} · ${isLark ? "Lark" : "飞书"}`;
-      const record = await upsertConnector({
-        agentId: input.agentId,
+      const defaultLabel = input.agentId
+        ? `${input.agentName?.trim() || "伙伴"} · ${isLark ? "Lark" : "飞书"}`
+        : `${isLark ? "Lark" : "飞书"}机器人`;
+      const endpointPayload: PlatformEndpointUpsertInput = {
         platform: "feishu",
         identityKind: "bot",
         label: input.label?.trim() || defaultLabel,
@@ -413,29 +421,42 @@ export class QrOnboardingService {
           ...(ownerOpenId ? { ownerOpenIds: [ownerOpenId] } : {}),
         },
         secrets: { appSecret: clientSecret },
-        modes: ["interactive", "observe_and_digest"],
-        scope: {
-          allowDm: true,
-          dmPolicy: ownerOpenId ? "owner_only" : "open",
-          ownerCanonicalIds,
-          groupPolicy: "mention_only",
-          allowChatIds: [],
-        },
-        outboundPolicy: "auto_in_allowlist",
-        relayPolicy: {
-          allowInternalCollab: true,
-          allowInGroupRelay: true,
-          maxGroupRelayHops: 2,
-        },
-        triagePolicy: {
-          enabled: true,
-          notifyOnUrgency: "P1",
-          urgentKeywords: [],
-        },
-      });
+      };
+      let record: PartnerConnectorRecord | undefined;
+      let endpoint: PlatformEndpoint;
+      if (input.agentId?.trim()) {
+        record = await upsertConnector({
+          ...endpointPayload,
+          agentId: input.agentId.trim(),
+          modes: ["interactive", "observe_and_digest"],
+          scope: {
+            allowDm: true,
+            dmPolicy: ownerOpenId ? "owner_only" : "open",
+            ownerCanonicalIds,
+            groupPolicy: "mention_only",
+            allowChatIds: [],
+          },
+          outboundPolicy: "auto_in_allowlist",
+          relayPolicy: {
+            allowInternalCollab: true,
+            allowInGroupRelay: true,
+            maxGroupRelayHops: 2,
+          },
+          triagePolicy: {
+            enabled: true,
+            notifyOnUrgency: "P1",
+            urgentKeywords: [],
+          },
+        });
+        endpoint = record.endpoint;
+      } else {
+        if (!upsertEndpoint) throw new Error("未提供软件级连接保存回调。");
+        endpoint = await upsertEndpoint(endpointPayload);
+      }
       const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
         status: "success",
-        record,
+        ...(record ? { record } : {}),
+        endpoint,
         ...(ownerOpenId ? { ownerOpenId } : {}),
         domain: openDomain,
       };
@@ -471,6 +492,7 @@ export class QrOnboardingService {
     session: QrOnboardingSession,
     input: QrOnboardingPollInput,
     upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+    upsertEndpoint?: (payload: PlatformEndpointUpsertInput) => Promise<PlatformEndpoint>,
   ): Promise<QrOnboardingPollResult> {
     const res = await fetchJsonSafe(this.fetchImpl, `${session.baseUrl}/app/registration/poll`, {
       method: "POST",
@@ -495,9 +517,10 @@ export class QrOnboardingService {
         return { status: "failed", error: "授权成功但未返回有效凭证，请重试。" };
       }
       this.sessions.delete(session.sessionId);
-      const defaultLabel = `${input.agentName?.trim() || "伙伴"} · 钉钉`;
-      const record = await upsertConnector({
-        agentId: input.agentId,
+      const defaultLabel = input.agentId
+        ? `${input.agentName?.trim() || "伙伴"} · 钉钉`
+        : "钉钉机器人";
+      const endpointPayload: PlatformEndpointUpsertInput = {
         platform: "dingtalk",
         identityKind: "bot",
         label: input.label?.trim() || defaultLabel,
@@ -505,27 +528,43 @@ export class QrOnboardingService {
         externalAppId: clientId,
         config: {},
         secrets: { clientSecret },
-        modes: ["interactive", "observe_and_digest"],
-        scope: {
-          allowDm: true,
-          dmPolicy: "open",
-          ownerCanonicalIds: [],
-          groupPolicy: "mention_only",
-          allowChatIds: [],
-        },
-        outboundPolicy: "require_approval",
-        relayPolicy: {
-          allowInternalCollab: true,
-          allowInGroupRelay: true,
-          maxGroupRelayHops: 2,
-        },
-        triagePolicy: {
-          enabled: true,
-          notifyOnUrgency: "P1",
-          urgentKeywords: [],
-        },
-      });
-      const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = { status: "success", record };
+      };
+      let record: PartnerConnectorRecord | undefined;
+      let endpoint: PlatformEndpoint;
+      if (input.agentId?.trim()) {
+        record = await upsertConnector({
+          ...endpointPayload,
+          agentId: input.agentId.trim(),
+          modes: ["interactive", "observe_and_digest"],
+          scope: {
+            allowDm: true,
+            dmPolicy: "open",
+            ownerCanonicalIds: [],
+            groupPolicy: "mention_only",
+            allowChatIds: [],
+          },
+          outboundPolicy: "require_approval",
+          relayPolicy: {
+            allowInternalCollab: true,
+            allowInGroupRelay: true,
+            maxGroupRelayHops: 2,
+          },
+          triagePolicy: {
+            enabled: true,
+            notifyOnUrgency: "P1",
+            urgentKeywords: [],
+          },
+        });
+        endpoint = record.endpoint;
+      } else {
+        if (!upsertEndpoint) throw new Error("未提供软件级连接保存回调。");
+        endpoint = await upsertEndpoint(endpointPayload);
+      }
+      const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
+        status: "success",
+        ...(record ? { record } : {}),
+        endpoint,
+      };
       this.recordCompleted(session.sessionId, successResult);
       return successResult;
     }
@@ -544,6 +583,7 @@ export class QrOnboardingService {
     session: QrOnboardingSession,
     input: QrOnboardingPollInput,
     upsertConnector: (payload: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>,
+    upsertEndpoint?: (payload: PlatformEndpointUpsertInput) => Promise<PlatformEndpoint>,
   ): Promise<QrOnboardingPollResult> {
     let res: { status: number; data: Record<string, unknown> };
     try {
@@ -592,9 +632,10 @@ export class QrOnboardingService {
       }
       this.sessions.delete(session.sessionId);
       const ownerCanonicalIds = ilinkUserId ? [ilinkUserId] : [];
-      const defaultLabel = `${input.agentName?.trim() || "伙伴"} · 微信`;
-      const record = await upsertConnector({
-        agentId: input.agentId,
+      const defaultLabel = input.agentId
+        ? `${input.agentName?.trim() || "伙伴"} · 微信`
+        : "微信（个人号）";
+      const endpointPayload: PlatformEndpointUpsertInput = {
         platform: "wechat",
         identityKind: "bot",
         label: input.label?.trim() || defaultLabel,
@@ -605,30 +646,43 @@ export class QrOnboardingService {
           ...(ownerCanonicalIds.length ? { ownerCanonicalIds, ownerOpenIds: ownerCanonicalIds } : {}),
         },
         secrets: { botToken },
-        modes: ["interactive", "observe_and_digest"],
-        scope: {
-          allowDm: true,
-          dmPolicy: ilinkUserId ? "owner_only" : "open",
-          ownerCanonicalIds,
-          groupPolicy: "disabled",
-          typingReaction: true,
-          allowChatIds: [],
-        },
-        outboundPolicy: "auto_in_allowlist",
-        relayPolicy: {
-          allowInternalCollab: false,
-          allowInGroupRelay: false,
-          maxGroupRelayHops: 1,
-        },
-        triagePolicy: {
-          enabled: true,
-          notifyOnUrgency: "P1",
-          urgentKeywords: [],
-        },
-      });
+      };
+      let record: PartnerConnectorRecord | undefined;
+      let endpoint: PlatformEndpoint;
+      if (input.agentId?.trim()) {
+        record = await upsertConnector({
+          ...endpointPayload,
+          agentId: input.agentId.trim(),
+          modes: ["interactive", "observe_and_digest"],
+          scope: {
+            allowDm: true,
+            dmPolicy: ilinkUserId ? "owner_only" : "open",
+            ownerCanonicalIds,
+            groupPolicy: "disabled",
+            typingReaction: true,
+            allowChatIds: [],
+          },
+          outboundPolicy: "auto_in_allowlist",
+          relayPolicy: {
+            allowInternalCollab: false,
+            allowInGroupRelay: false,
+            maxGroupRelayHops: 1,
+          },
+          triagePolicy: {
+            enabled: true,
+            notifyOnUrgency: "P1",
+            urgentKeywords: [],
+          },
+        });
+        endpoint = record.endpoint;
+      } else {
+        if (!upsertEndpoint) throw new Error("未提供软件级连接保存回调。");
+        endpoint = await upsertEndpoint(endpointPayload);
+      }
       const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
         status: "success",
-        record,
+        ...(record ? { record } : {}),
+        endpoint,
         ...(ilinkUserId ? { ownerOpenId: ilinkUserId } : {}),
         domain: rawBaseUrl,
       };

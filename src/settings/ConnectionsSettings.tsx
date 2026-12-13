@@ -1,0 +1,1360 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import type {
+  ConnectorEndpointStatus,
+  ConnectorPlatform,
+  ConnectorVerifyResult,
+  PlatformEndpoint,
+  PlatformEndpointSummary,
+  PlatformEndpointUpsertInput,
+} from "../../packages/agent/protocol.ts";
+import { encodeQrDataUrl } from "../shared/qr-svg";
+import dingtalkLogoUrl from "../panels/assets/connectors/dingtalk.png";
+import feishuLogoUrl from "../panels/assets/connectors/feishu.svg";
+import githubLogoUrl from "../panels/assets/connectors/github.svg";
+import redditLogoUrl from "../panels/assets/connectors/reddit.svg";
+import wechatLogoUrl from "../panels/assets/connectors/wechat.svg";
+import wecomLogoUrl from "../panels/assets/connectors/wecom.svg";
+import { SettingsHeading } from "./controls";
+
+interface GhCliStatus {
+  installed: boolean;
+  authenticated: boolean;
+  hostname?: string;
+  login?: string;
+  message?: string;
+}
+
+interface QrBeginResponse {
+  sessionId: string;
+  platform: "feishu" | "dingtalk" | "wechat";
+  verificationUri: string;
+  userCode?: string;
+  expiresInSeconds: number;
+  intervalSeconds: number;
+}
+
+type QrPollResponse =
+  | { status: "pending"; intervalSeconds: number; scanned?: boolean }
+  | { status: "success"; endpoint?: PlatformEndpoint; ownerOpenId?: string; domain?: string }
+  | { status: "denied" | "expired" | "failed"; error: string };
+
+type QrUiState =
+  | { phase: "idle" }
+  | { phase: "loading" }
+  | { phase: "waiting"; sessionId: string; verificationUri: string; qrDataUrl: string; userCode?: string; scanned?: boolean }
+  | { phase: "success" }
+  | { phase: "error"; message: string };
+
+interface EndpointFormState {
+  endpointId?: string;
+  platform: ConnectorPlatform;
+  label: string;
+  enabled: boolean;
+  hasExistingSecret: boolean;
+  // GitHub
+  githubToken: string;
+  githubApiBaseUrl: string;
+  githubWebBaseUrl: string;
+  githubAuthKind: "pat" | "oauth" | "gh_cli";
+  // Feishu
+  appId: string;
+  appSecret: string;
+  feishuDomain: string;
+  // DingTalk
+  clientId: string;
+  clientSecret: string;
+  robotCode: string;
+  // WeChat
+  wechatBotToken: string;
+  wechatBotId: string;
+  wechatDomain: string;
+  // WeCom
+  wecomBotId: string;
+  wecomBotSecret: string;
+  wecomWsUrl: string;
+  // Reddit
+  redditMode: "rss" | "oauth";
+  redditClientId: string;
+  redditClientSecret: string;
+  redditRefreshToken: string;
+  subreddits: string;
+  keywords: string;
+  // Webhook
+  webhookUrl: string;
+  webhookSecret: string;
+  webhookFormat: "generic" | "slack" | "discord" | "wecom";
+  webhookPollUrl: string;
+  // Owner IDs
+  ownerCanonicalIds: string;
+}
+
+const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+)}`;
+
+const PLATFORM_LOGOS: Record<ConnectorPlatform, string> = {
+  github: githubLogoUrl,
+  feishu: feishuLogoUrl,
+  wechat: wechatLogoUrl,
+  wecom: wecomLogoUrl,
+  dingtalk: dingtalkLogoUrl,
+  reddit: redditLogoUrl,
+  webhook: WEBHOOK_LOGO_DATA_URL,
+};
+
+const PLATFORM_LABELS: Record<ConnectorPlatform, string> = {
+  github: "GitHub",
+  feishu: "飞书 / Lark",
+  wechat: "微信（个人号）",
+  wecom: "企业微信",
+  dingtalk: "钉钉",
+  reddit: "Reddit",
+  webhook: "通用 Webhook",
+};
+
+const PLATFORM_SHORT: Record<ConnectorPlatform, string> = {
+  github: "GitHub",
+  feishu: "飞书",
+  wechat: "微信",
+  wecom: "企业微信",
+  dingtalk: "钉钉",
+  reddit: "Reddit",
+  webhook: "Webhook",
+};
+
+interface PlatformCatalogItem {
+  platform: ConnectorPlatform;
+  name: string;
+  category: string;
+  tagline: string;
+  capabilities: readonly string[];
+}
+
+const PLATFORM_CATALOG: readonly PlatformCatalogItem[] = [
+  {
+    platform: "github",
+    name: "GitHub",
+    category: "代码与协作",
+    tagline: "软件层统一绑定个人或企业 GitHub 账号（支持多账号）；全部伙伴可按需读仓库与 Issue/PR，配合「自动化监听」自动响应指定仓库动态",
+    capabilities: ["多账号支持", "Issue / PR 桥接", "仓库监听自动化"],
+  },
+  {
+    platform: "feishu",
+    name: "飞书 / Lark",
+    category: "办公协作",
+    tagline: "软件层接入飞书机器人，支持同时接入多个；独立用于手机远程拍板、飞书文档/知识库桥接，也可一键绑定给指定伙伴聊天",
+    capabilities: ["扫码即用", "通知 / 文档桥接", "可绑伙伴聊天"],
+  },
+  {
+    platform: "wechat",
+    name: "微信（个人号）",
+    category: "即时通讯",
+    tagline: "微信官方 iLink 协议，扫码直连免公网部署；可用于手机远程拍板或绑定给伙伴私聊",
+    capabilities: ["扫码即用", "1 对 1 私聊", "远程拍板"],
+  },
+  {
+    platform: "wecom",
+    name: "企业微信",
+    category: "办公协作",
+    tagline: "企业微信智能机器人 WebSocket 长连接，支持私聊、群聊与手机审批推送",
+    capabilities: ["WebSocket 长连接", "私聊 / 群聊", "远程拍板"],
+  },
+  {
+    platform: "dingtalk",
+    name: "钉钉",
+    category: "办公协作",
+    tagline: "Stream 长连接直连企业群与单聊机器人，支持扫码快速注册",
+    capabilities: ["Stream 长连接", "扫码注册", "远程拍板"],
+  },
+  {
+    platform: "reddit",
+    name: "Reddit",
+    category: "社区信息流",
+    tagline: "免凭证 RSS 或 OAuth 监听子版块与关键词动态",
+    capabilities: ["子版块监听", "RSS / OAuth"],
+  },
+  {
+    platform: "webhook",
+    name: "通用 Webhook",
+    category: "开放集成",
+    tagline: "推送定时汇报与监听结果到 Slack、Discord、企微群或自定义 HTTP 服务",
+    capabilities: ["HMAC 签名", "定时/监听推送"],
+  },
+];
+
+const STATUS_META: Record<ConnectorEndpointStatus, { label: string; state: "ready" | "busy" | "warn" | "offline" }> = {
+  connected: { label: "已连接", state: "ready" },
+  connecting: { label: "连接中", state: "busy" },
+  reconnecting: { label: "重连中", state: "warn" },
+  error: { label: "连接异常", state: "warn" },
+  idle: { label: "待启动", state: "offline" },
+  disabled: { label: "已停用", state: "offline" },
+};
+
+function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
+  return invoke<T>("agent_workspace_rpc", { method, args });
+}
+
+function errorText(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return "操作失败，请检查配置后重试。";
+}
+
+function splitCsv(raw: string): string[] {
+  return [...new Set(raw.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
+}
+
+function isQrPlatform(platform: ConnectorPlatform): platform is "feishu" | "dingtalk" | "wechat" {
+  return platform === "feishu" || platform === "dingtalk" || platform === "wechat";
+}
+
+function createEmptyForm(platform: ConnectorPlatform, existingCount: number): EndpointFormState {
+  const suffix = existingCount > 0 ? ` ${existingCount + 1}` : "";
+  const defaultLabel = platform === "github"
+    ? `GitHub 账号${suffix}`
+    : platform === "feishu"
+      ? `飞书机器人${suffix}`
+      : platform === "wechat"
+        ? `微信（个人号）${suffix}`
+        : platform === "wecom"
+          ? `企业微信机器人${suffix}`
+          : platform === "dingtalk"
+            ? `钉钉机器人${suffix}`
+            : platform === "webhook"
+              ? `Webhook 推送${suffix}`
+              : `Reddit 监听${suffix}`;
+  return {
+    platform,
+    label: defaultLabel,
+    enabled: true,
+    hasExistingSecret: false,
+    githubToken: "",
+    githubApiBaseUrl: "https://api.github.com",
+    githubWebBaseUrl: "https://github.com",
+    githubAuthKind: "pat",
+    appId: "",
+    appSecret: "",
+    feishuDomain: "https://open.feishu.cn",
+    clientId: "",
+    clientSecret: "",
+    robotCode: "",
+    wechatBotToken: "",
+    wechatBotId: "",
+    wechatDomain: "https://ilinkai.weixin.qq.com",
+    wecomBotId: "",
+    wecomBotSecret: "",
+    wecomWsUrl: "wss://openws.work.weixin.qq.com",
+    redditMode: "rss",
+    redditClientId: "",
+    redditClientSecret: "",
+    redditRefreshToken: "",
+    subreddits: "LocalLLaMA",
+    keywords: "",
+    webhookUrl: "",
+    webhookSecret: "",
+    webhookFormat: "generic",
+    webhookPollUrl: "",
+    ownerCanonicalIds: "",
+  };
+}
+
+function formFromEndpoint(ep: PlatformEndpoint): EndpointFormState {
+  return {
+    endpointId: ep.id,
+    platform: ep.platform,
+    label: ep.label,
+    enabled: ep.enabled,
+    hasExistingSecret: Boolean(ep.hasSecret),
+    githubToken: "",
+    githubApiBaseUrl: ep.config.githubApiBaseUrl || "https://api.github.com",
+    githubWebBaseUrl: ep.config.githubWebBaseUrl || "https://github.com",
+    githubAuthKind: ep.config.githubAuthKind || "pat",
+    appId: ep.platform === "feishu" ? (ep.externalAppId ?? "") : "",
+    appSecret: "",
+    feishuDomain: ep.platform === "feishu" ? (ep.config.domain || "https://open.feishu.cn") : "https://open.feishu.cn",
+    clientId: ep.platform === "dingtalk" ? (ep.externalAppId ?? "") : "",
+    clientSecret: "",
+    robotCode: ep.config.robotCode ?? "",
+    wechatBotToken: "",
+    wechatBotId: ep.platform === "wechat" ? (ep.externalAppId ?? "") : "",
+    wechatDomain: ep.platform === "wechat" ? (ep.config.domain || "https://ilinkai.weixin.qq.com") : "https://ilinkai.weixin.qq.com",
+    wecomBotId: ep.platform === "wecom" ? (ep.externalAppId ?? "") : "",
+    wecomBotSecret: "",
+    wecomWsUrl: ep.platform === "wecom" ? (ep.config.domain || "wss://openws.work.weixin.qq.com") : "wss://openws.work.weixin.qq.com",
+    redditMode: ep.identityKind === "user_oauth" && !ep.config.useRssFallback ? "oauth" : "rss",
+    redditClientId: ep.platform === "reddit" ? (ep.externalAppId ?? "") : "",
+    redditClientSecret: "",
+    redditRefreshToken: "",
+    subreddits: (ep.config.subreddits ?? []).join(", "),
+    keywords: (ep.config.keywords ?? []).join(", "),
+    webhookUrl: ep.config.webhookUrl ?? "",
+    webhookSecret: "",
+    webhookFormat: ep.config.webhookFormat ?? "generic",
+    webhookPollUrl: ep.config.pollUrl ?? "",
+    ownerCanonicalIds: (ep.config.ownerCanonicalIds ?? []).join(", "),
+  };
+}
+
+export function ConnectionsSettings({
+  onOpenNotifications,
+}: {
+  onOpenNotifications?: () => void;
+}) {
+  const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [form, setForm] = useState<EndpointFormState>(() => createEmptyForm("github", 0));
+  const [setupMode, setSetupMode] = useState<"qr" | "manual">("manual");
+  const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
+  const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
+  const [qrNonce, setQrNonce] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ConnectorVerifyResult | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const [ghCliStatus, setGhCliStatus] = useState<GhCliStatus | null>(null);
+  const [importingGhCli, setImportingGhCli] = useState(false);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<PlatformEndpointSummary | null>(null);
+
+  const loadSummaries = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await workspaceRpc<PlatformEndpointSummary[]>("endpoints_list");
+      setSummaries(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSummaries();
+  }, [loadSummaries]);
+
+  const showToast = useCallback((msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      setNotice((curr) => (curr === msg ? "" : curr));
+    }, 2400);
+  }, []);
+
+  // Probe local `gh` CLI availability when opening GitHub connection modal
+  useEffect(() => {
+    if (!modalOpen || form.platform !== "github") {
+      setGhCliStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void workspaceRpc<GhCliStatus>("github_gh_cli_inspect", {})
+      .then((res) => {
+        if (!cancelled) setGhCliStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setGhCliStatus(null);
+      });
+    return () => { cancelled = true; };
+  }, [modalOpen, form.platform]);
+
+  // Software-level QR onboarding (creates standalone endpoint with 0 forced partner bindings!)
+  const isQrFlowActive = modalOpen
+    && !form.endpointId
+    && isQrPlatform(form.platform)
+    && setupMode === "qr";
+
+  useEffect(() => {
+    if (!isQrFlowActive) {
+      setQrState({ phase: "idle" });
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | null = null;
+    const platform = form.platform as "feishu" | "dingtalk" | "wechat";
+
+    const run = async () => {
+      setQrState({ phase: "loading" });
+      try {
+        const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
+          platform,
+          ...(platform === "feishu" ? { feishuRegion } : {}),
+        });
+        if (cancelled) return;
+        const qrDataUrl = encodeQrDataUrl(begun.verificationUri);
+        setQrState({
+          phase: "waiting",
+          sessionId: begun.sessionId,
+          verificationUri: begun.verificationUri,
+          qrDataUrl,
+          userCode: begun.userCode,
+          scanned: false,
+        });
+
+        const schedulePoll = (delayMs: number) => {
+          timerId = window.setTimeout(async () => {
+            if (cancelled) return;
+            try {
+              const polled = await workspaceRpc<QrPollResponse>("connector_qr_poll", {
+                sessionId: begun.sessionId,
+                label: form.label.trim() || undefined,
+              });
+              if (cancelled) return;
+              if (polled.status === "pending") {
+                if (polled.scanned) {
+                  setQrState((prev) => (prev.phase === "waiting" ? { ...prev, scanned: true } : prev));
+                }
+                const nextMs = platform === "wechat"
+                  ? (polled.scanned ? 700 : 1000)
+                  : Math.max(2, polled.intervalSeconds || begun.intervalSeconds) * 1000;
+                schedulePoll(nextMs);
+                return;
+              }
+              if (polled.status === "success") {
+                setQrState({ phase: "success" });
+                await loadSummaries();
+                showToast(`已接入 ${PLATFORM_LABELS[platform]}`);
+                if (!cancelled) {
+                  timerId = window.setTimeout(() => {
+                    if (!cancelled) setModalOpen(false);
+                  }, 950);
+                }
+                return;
+              }
+              setQrState({ phase: "error", message: polled.error });
+            } catch (err) {
+              if (!cancelled) setQrState({ phase: "error", message: errorText(err) });
+            }
+          }, delayMs);
+        };
+        schedulePoll(platform === "wechat" ? 500 : Math.max(2, begun.intervalSeconds) * 1000);
+      } catch (err) {
+        if (!cancelled) setQrState({ phase: "error", message: errorText(err) });
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [feishuRegion, form.label, form.platform, isQrFlowActive, loadSummaries, qrNonce, showToast]);
+
+  const countByPlatform = useMemo(() => {
+    const map = new Map<ConnectorPlatform, number>();
+    for (const s of summaries) {
+      map.set(s.endpoint.platform, (map.get(s.endpoint.platform) ?? 0) + 1);
+    }
+    return map;
+  }, [summaries]);
+
+  const openCreateModal = (platform: ConnectorPlatform) => {
+    setForm(createEmptyForm(platform, countByPlatform.get(platform) ?? 0));
+    setSetupMode(isQrPlatform(platform) ? "qr" : "manual");
+    setFeishuRegion("feishu");
+    setQrNonce((n) => n + 1);
+    setTestResult(null);
+    setModalError(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (ep: PlatformEndpoint) => {
+    setForm(formFromEndpoint(ep));
+    setSetupMode("manual");
+    setTestResult(null);
+    setModalError(null);
+    setModalOpen(true);
+  };
+
+  const buildPayload = (): PlatformEndpointUpsertInput => {
+    const ownerIds = splitCsv(form.ownerCanonicalIds);
+    if (form.platform === "github") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "github",
+        identityKind: "user_oauth",
+        label: form.label.trim() || "GitHub 账号",
+        enabled: form.enabled,
+        config: {
+          githubApiBaseUrl: form.githubApiBaseUrl.trim() || "https://api.github.com",
+          githubWebBaseUrl: form.githubWebBaseUrl.trim() || "https://github.com",
+          githubAuthKind: form.githubAuthKind,
+        },
+        ...(form.githubToken.trim() ? { secrets: { githubToken: form.githubToken.trim() } } : {}),
+      };
+    }
+    if (form.platform === "feishu") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "feishu",
+        identityKind: "bot",
+        label: form.label.trim() || "飞书机器人",
+        enabled: form.enabled,
+        externalAppId: form.appId.trim() || undefined,
+        config: {
+          domain: form.feishuDomain.trim() || "https://open.feishu.cn",
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(form.appId.trim() || form.appSecret.trim()
+          ? { secrets: { appId: form.appId.trim() || undefined, appSecret: form.appSecret.trim() || undefined } }
+          : {}),
+      };
+    }
+    if (form.platform === "dingtalk") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "dingtalk",
+        identityKind: "bot",
+        label: form.label.trim() || "钉钉机器人",
+        enabled: form.enabled,
+        externalAppId: form.clientId.trim() || undefined,
+        config: {
+          ...(form.robotCode.trim() ? { robotCode: form.robotCode.trim() } : {}),
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(form.clientId.trim() || form.clientSecret.trim()
+          ? { secrets: { clientId: form.clientId.trim() || undefined, clientSecret: form.clientSecret.trim() || undefined } }
+          : {}),
+      };
+    }
+    if (form.platform === "wechat") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "wechat",
+        identityKind: "bot",
+        label: form.label.trim() || "微信（个人号）",
+        enabled: form.enabled,
+        externalAppId: form.wechatBotId.trim() || undefined,
+        config: {
+          domain: form.wechatDomain.trim() || "https://ilinkai.weixin.qq.com",
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(form.wechatBotToken.trim() ? { secrets: { botToken: form.wechatBotToken.trim() } } : {}),
+      };
+    }
+    if (form.platform === "wecom") {
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "wecom",
+        identityKind: "bot",
+        label: form.label.trim() || "企业微信机器人",
+        enabled: form.enabled,
+        externalAppId: form.wecomBotId.trim() || undefined,
+        config: {
+          domain: form.wecomWsUrl.trim() || "wss://openws.work.weixin.qq.com",
+          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
+        },
+        ...(form.wecomBotId.trim() || form.wecomBotSecret.trim()
+          ? { secrets: { botId: form.wecomBotId.trim() || undefined, botSecret: form.wecomBotSecret.trim() || undefined } }
+          : {}),
+      };
+    }
+    if (form.platform === "reddit") {
+      const subs = splitCsv(form.subreddits);
+      const kws = splitCsv(form.keywords);
+      return {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        platform: "reddit",
+        identityKind: form.redditMode === "oauth" ? "user_oauth" : "feed_public",
+        label: form.label.trim() || "Reddit 监听",
+        enabled: form.enabled,
+        externalAppId: form.redditClientId.trim() || undefined,
+        config: {
+          useRssFallback: form.redditMode !== "oauth",
+          subreddits: subs,
+          keywords: kws,
+        },
+        ...(form.redditMode === "oauth" && (form.redditClientId.trim() || form.redditClientSecret.trim() || form.redditRefreshToken.trim())
+          ? {
+              secrets: {
+                redditClientId: form.redditClientId.trim() || undefined,
+                redditClientSecret: form.redditClientSecret.trim() || undefined,
+                redditRefreshToken: form.redditRefreshToken.trim() || undefined,
+              },
+            }
+          : {}),
+      };
+    }
+    return {
+      ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+      platform: "webhook",
+      identityKind: "bot",
+      label: form.label.trim() || "Webhook 推送",
+      enabled: form.enabled,
+      config: {
+        webhookUrl: form.webhookUrl.trim(),
+        webhookFormat: form.webhookFormat,
+        ...(form.webhookPollUrl.trim() ? { pollUrl: form.webhookPollUrl.trim() } : {}),
+      },
+      ...(form.webhookUrl.trim() || form.webhookSecret.trim()
+        ? { secrets: { webhookUrl: form.webhookUrl.trim() || undefined, webhookSecret: form.webhookSecret.trim() || undefined } }
+        : {}),
+    };
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setModalError(null);
+    setTestResult(null);
+    try {
+      const payload = buildPayload();
+      const res = await workspaceRpc<ConnectorVerifyResult>("connector_test", {
+        ...(payload.endpointId ? { endpointId: payload.endpointId } : {}),
+        platform: payload.platform,
+        externalAppId: payload.externalAppId,
+        config: payload.config,
+        secrets: payload.secrets,
+      });
+      setTestResult(res);
+    } catch (err) {
+      setModalError(errorText(err));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setModalError(null);
+    try {
+      const payload = buildPayload();
+      if (payload.platform === "github" && !payload.endpointId && !payload.secrets?.githubToken) {
+        setModalError("请填写 GitHub Personal Access Token，或点击上方「从本机 gh CLI 一键导入」。");
+        return;
+      }
+      if (payload.platform === "webhook" && !payload.config?.webhookUrl) {
+        setModalError("请填写目标 Webhook URL。");
+        return;
+      }
+      await workspaceRpc("endpoint_upsert", payload as unknown as Record<string, unknown>);
+      setModalOpen(false);
+      await loadSummaries();
+      showToast("外部连接已保存");
+    } catch (err) {
+      setModalError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleImportGhCli = async () => {
+    setImportingGhCli(true);
+    setModalError(null);
+    try {
+      const saved = await workspaceRpc<PlatformEndpoint>("github_gh_cli_import", {
+        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
+        ...(form.label.trim() ? { label: form.label.trim() } : {}),
+      });
+      setModalOpen(false);
+      await loadSummaries();
+      showToast(`已导入 ${saved.label}`);
+    } catch (err) {
+      setModalError(errorText(err));
+    } finally {
+      setImportingGhCli(false);
+    }
+  };
+
+  const handleToggle = async (endpointId: string, enabled: boolean) => {
+    setBusyId(endpointId);
+    setError("");
+    try {
+      await workspaceRpc("endpoint_toggle", { endpointId, enabled });
+      await loadSummaries();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSync = async (endpointId: string) => {
+    setBusyId(endpointId);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ ok: boolean; message: string }>("endpoint_sync_now", { endpointId });
+      await loadSummaries();
+      showToast(res?.message || "已刷新连接");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteTarget) return;
+    const targetId = confirmDeleteTarget.endpoint.id;
+    setBusyId(targetId);
+    setConfirmDeleteTarget(null);
+    setError("");
+    try {
+      await workspaceRpc("endpoint_delete", { endpointId: targetId });
+      await loadSummaries();
+      showToast("已删除外部连接");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section className="settings-page" aria-labelledby="connections-settings-heading">
+      <SettingsHeading
+        id="connections-settings-heading"
+        title="外部连接"
+        description="在软件层统一接入 GitHub、飞书、微信等账号与机器人（支持同平台多实例）。系统通知、文档与仓库工具直接走这里桥接；伙伴侧可随时一键绑定或换绑。"
+      />
+
+      {notice && <p className="settings-saved" role="status" style={{ marginBottom: 10 }}>{notice}</p>}
+      {error && <p className="settings-error keyline-error-text" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
+
+      <div className="pp-conn-stack">
+        {/* Software-level connected endpoints */}
+        <div className="pp-set-section">
+          <div className="pp-set-section-head pp-set-section-head-bar">
+            <div className="pp-set-section-title-group">
+              <h3>已接入连接</h3>
+              <span className="pp-set-count-tag">{summaries.length}</span>
+            </div>
+            <div className="pp-set-inline-actions">
+              {onOpenNotifications && (
+                <button
+                  type="button"
+                  className="pp-set-inline-btn"
+                  onClick={onOpenNotifications}
+                >
+                  配置手机审批通知 →
+                </button>
+              )}
+            </div>
+          </div>
+
+          {loading && summaries.length === 0 ? (
+            <div className="pp-set-card">
+              <div className="pp-set-row">
+                <span className="pp-set-desc">正在读取软件级外部连接…</span>
+              </div>
+            </div>
+          ) : summaries.length === 0 ? (
+            <div className="pp-set-card">
+              <div className="pp-set-row">
+                <div className="pp-set-copy">
+                  <span className="pp-set-label">暂未接入外部连接</span>
+                  <span className="pp-set-desc">
+                    点击下方任意平台接入一次，密钥仅加密保存在本机系统钥匙串；接入后可用于系统通知、伙伴聊天或自动化仓库监听。
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="pp-set-card pp-conn-live-card">
+              {summaries.map((item) => {
+                const { endpoint, bindings, isRemoteApprovalTarget, hasOwnerDm, githubWatcherCount } = item;
+                const st = STATUS_META[endpoint.status] ?? STATUS_META.idle;
+                const liveState = endpoint.enabled ? st.state : "offline";
+                const busy = busyId === endpoint.id;
+                const platformShort = PLATFORM_SHORT[endpoint.platform];
+                const actorHandle = endpoint.config.githubLogin || endpoint.externalActorName;
+                const activeBindings = bindings.filter((b) => b.enabled);
+                return (
+                  <div key={endpoint.id} className="pp-conn-live-item">
+                    <div className="pp-conn-live-top">
+                      <div className="pp-conn-live-lead">
+                        <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={endpoint.platform}>
+                          <img className="pp-conn-brand-img" src={PLATFORM_LOGOS[endpoint.platform]} alt="" draggable={false} />
+                          <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
+                        </span>
+                        <div className="pp-conn-live-identity">
+                          <div className="pp-conn-live-head">
+                            <span className="pp-set-label">{endpoint.label}</span>
+                            <span className="pp-skill-source">{platformShort}</span>
+                            {actorHandle && (
+                              <span className="pp-conn-handle">@{actorHandle}</span>
+                            )}
+                          </div>
+                          <div className="pp-conn-live-sub" style={{ flexWrap: "wrap", gap: 6 }}>
+                            <span className="pp-conn-status-text" data-state={liveState}>
+                              {endpoint.enabled ? st.label : "已停用"}
+                            </span>
+                            {endpoint.platform === "github" ? (
+                              <>
+                                <span className="pp-conn-live-stat">· 全部伙伴可用（桥接工具）</span>
+                                {(githubWatcherCount ?? 0) > 0 && (
+                                  <span className="pp-conn-live-stat">· {githubWatcherCount} 条仓库监听</span>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {activeBindings.length > 0 ? (
+                                  <span className="pp-conn-live-stat">
+                                    · 聊天归属：{activeBindings.map((b) => b.agentName).join("、")}
+                                  </span>
+                                ) : (
+                                  <span className="pp-conn-live-stat">· 未绑聊天伙伴（软件级桥接）</span>
+                                )}
+                                {isRemoteApprovalTarget && (
+                                  <span className="pp-conn-live-stat">· 手机审批通道</span>
+                                )}
+                                {!isRemoteApprovalTarget && hasOwnerDm && (
+                                  <span className="pp-conn-live-stat">· 本人私聊已就绪</span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pp-conn-live-trail">
+                        <div className="pp-conn-live-actions">
+                          <button
+                            type="button"
+                            className="pp-conn-act-btn"
+                            disabled={busy}
+                            onClick={() => { void handleSync(endpoint.id); }}
+                          >
+                            {endpoint.platform === "github" ? "验证" : endpoint.platform === "reddit" || endpoint.platform === "webhook" ? "同步" : "重连"}
+                          </button>
+                          <button
+                            type="button"
+                            className="pp-conn-act-btn pp-conn-act-btn-primary"
+                            disabled={busy}
+                            onClick={() => openEditModal(endpoint)}
+                          >
+                            配置
+                          </button>
+                          <button
+                            type="button"
+                            className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteTarget(item)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                        <span className="pp-conn-trail-sep" aria-hidden="true" />
+                        <Switch
+                          checked={endpoint.enabled}
+                          disabled={busy}
+                          onChange={(e) => { void handleToggle(endpoint.id, e.target.checked); }}
+                        />
+                      </div>
+                    </div>
+
+                    {endpoint.lastError && endpoint.enabled && (
+                      <div className="pp-conn-warn-banner">
+                        最近异常：{endpoint.lastError}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Add new software-level platform connection */}
+        <div className="pp-set-section">
+          <div className="pp-set-section-head">
+            <div className="pp-set-section-title-group">
+              <h3>添加外部连接</h3>
+              <span className="pp-set-hint">同一平台支持接入多个账号或机器人 · 密钥仅存系统钥匙串</span>
+            </div>
+          </div>
+
+          <div className="pp-conn-grid">
+            {PLATFORM_CATALOG.map((item) => {
+              const count = countByPlatform.get(item.platform) ?? 0;
+              return (
+                <button
+                  key={item.platform}
+                  type="button"
+                  className="pp-conn-tile"
+                  data-platform={item.platform}
+                  onClick={() => openCreateModal(item.platform)}
+                >
+                  <div className="pp-conn-tile-top">
+                    <div className="pp-conn-tile-brand">
+                      <span className="pp-conn-brand-icon" data-platform={item.platform}>
+                        <img className="pp-conn-brand-img" src={PLATFORM_LOGOS[item.platform]} alt="" draggable={false} />
+                      </span>
+                      <div className="pp-conn-tile-titles">
+                        <span className="pp-conn-tile-name">{item.name}</span>
+                        <span className="pp-conn-tile-cat">{item.category}</span>
+                      </div>
+                    </div>
+                    <span className="pp-conn-tile-cta">
+                      {count > 0 ? `+ 再添一个 (${count})` : "接入"}
+                    </span>
+                  </div>
+                  <p className="pp-conn-tile-desc">{item.tagline}</p>
+                  <div className="pp-conn-tile-tags">
+                    {item.capabilities.map((cap) => (
+                      <span key={cap} className="pp-conn-tile-tag">{cap}</span>
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Create / Edit Endpoint Modal */}
+      <Modal
+        open={modalOpen}
+        title={form.endpointId ? `配置 ${PLATFORM_LABELS[form.platform]}` : `接入 ${PLATFORM_LABELS[form.platform]}`}
+        onCancel={() => setModalOpen(false)}
+      >
+        <div className="pp-conn-modal-body">
+          <div className="pp-conn-modal-top">
+            <div className="pp-conn-modal-brand">
+              <span className="pp-conn-brand-icon" data-platform={form.platform}>
+                <img className="pp-conn-brand-img" src={PLATFORM_LOGOS[form.platform]} alt="" draggable={false} />
+              </span>
+              <div className="pp-conn-tile-titles">
+                <span className="pp-conn-tile-name">{form.label.trim() || PLATFORM_LABELS[form.platform]}</span>
+                <span className="pp-conn-tile-cat">
+                  {form.platform === "github"
+                    ? "绑定到软件连接池，支持 Personal Access Token 或从本机 gh CLI 一键导入"
+                    : isQrPlatform(form.platform) && !form.endpointId
+                      ? "扫码直接接入软件连接池，接入后可用于通知或绑定任意伙伴"
+                      : "凭证加密保存在本机系统钥匙串"}
+                </span>
+              </div>
+            </div>
+
+            {!form.endpointId && isQrPlatform(form.platform) && (
+              <div className="pp-set-pills" role="tablist" aria-label="接入方式">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={setupMode === "qr"}
+                  aria-pressed={setupMode === "qr"}
+                  className="pp-set-pill"
+                  onClick={() => { setSetupMode("qr"); setModalError(null); setTestResult(null); }}
+                >
+                  扫码一键接入
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={setupMode === "manual"}
+                  aria-pressed={setupMode === "manual"}
+                  className="pp-set-pill"
+                  onClick={() => { setSetupMode("manual"); setModalError(null); }}
+                >
+                  手动填写凭证
+                </button>
+              </div>
+            )}
+          </div>
+
+          {isQrFlowActive ? (
+            <div className="pp-conn-qr-stage">
+              <div className="pp-onboard-field" style={{ width: "100%", maxWidth: 340, marginBottom: 12 }}>
+                <label className="pp-onboard-label">连接别名（选填）</label>
+                <input
+                  type="text"
+                  className="pp-onboard-input"
+                  value={form.label}
+                  onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
+                  placeholder="例如：工作飞书机器人"
+                />
+              </div>
+              {form.platform === "feishu" && (
+                <div className="pp-set-pills" style={{ marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    className="pp-set-pill"
+                    aria-pressed={feishuRegion === "feishu"}
+                    onClick={() => { setFeishuRegion("feishu"); setQrNonce((n) => n + 1); }}
+                  >
+                    飞书（中国版）
+                  </button>
+                  <button
+                    type="button"
+                    className="pp-set-pill"
+                    aria-pressed={feishuRegion === "lark"}
+                    onClick={() => { setFeishuRegion("lark"); setQrNonce((n) => n + 1); }}
+                  >
+                    Lark（国际版）
+                  </button>
+                </div>
+              )}
+              {qrState.phase === "loading" && <p className="pp-set-desc">正在获取授权二维码…</p>}
+              {qrState.phase === "waiting" && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+                  <img
+                    src={qrState.qrDataUrl}
+                    alt="授权二维码"
+                    style={{ width: 196, height: 196, borderRadius: 12, background: "#fff", padding: 8 }}
+                  />
+                  {qrState.userCode && <span className="pp-mono">验证码：{qrState.userCode}</span>}
+                  <span className="pp-set-desc">
+                    {qrState.scanned
+                      ? "已扫码，请在手机端点击确认…"
+                      : `请使用手机${PLATFORM_SHORT[form.platform]}扫描二维码完成接入`}
+                  </span>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <Button variant="capsule" size="small" onClick={() => setQrNonce((n) => n + 1)}>
+                      刷新二维码
+                    </Button>
+                    <Button
+                      variant="text"
+                      size="small"
+                      onClick={() => { void invoke("agent_open_link", { url: qrState.verificationUri }).catch(() => {}); }}
+                    >
+                      在浏览器打开
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {qrState.phase === "success" && (
+                <p className="pp-set-label" style={{ color: "var(--status-ready, #16a34a)" }}>
+                  ✅ 已成功接入软件连接池！
+                </p>
+              )}
+              {qrState.phase === "error" && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                  <p className="keyline-error-text">{qrState.message}</p>
+                  <Button variant="capsule" size="small" onClick={() => setQrNonce((n) => n + 1)}>
+                    重新生成
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="pp-conn-form-stack" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label">连接名称</label>
+                <input
+                  type="text"
+                  className="pp-onboard-input"
+                  value={form.label}
+                  onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
+                  placeholder="例如：个人 GitHub / 公司飞书机器人"
+                />
+              </div>
+
+              {form.platform === "github" && (
+                <>
+                  {ghCliStatus?.authenticated && (
+                    <div
+                      className="pp-set-card"
+                      style={{ padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+                    >
+                      <div className="pp-set-copy">
+                        <span className="pp-set-label">检测到本机已登录 GitHub CLI</span>
+                        <span className="pp-set-desc">{ghCliStatus.message}</span>
+                      </div>
+                      <Button
+                        variant="filled"
+                        size="small"
+                        disabled={importingGhCli || saving}
+                        onClick={() => { void handleImportGhCli(); }}
+                      >
+                        {importingGhCli ? "导入中…" : "一键导入"}
+                      </Button>
+                    </div>
+                  )}
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      Personal Access Token (PAT)
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留现有密钥</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.githubToken}
+                      onChange={(e) => setForm((p) => ({ ...p, githubToken: e.target.value, githubAuthKind: "pat" }))}
+                      placeholder={form.hasExistingSecret ? "已保存（输入新 Token 可覆盖）" : "ghp_... 或 github_pat_..."}
+                    />
+                    <span className="pp-set-desc" style={{ marginTop: 4 }}>
+                      建议授予仓库 Issues / Pull Requests 读写权限（Fine-grained PAT 或 classic `repo`）。
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        style={{ marginLeft: 6 }}
+                        onClick={() => { void invoke("agent_open_link", { url: "https://github.com/settings/personal-access-tokens/new" }).catch(() => {}); }}
+                      >
+                        去 GitHub 创建 Token →
+                      </button>
+                    </span>
+                  </div>
+
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      API 地址
+                      <span className="pp-onboard-optional">GitHub Enterprise 可改</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.githubApiBaseUrl}
+                      onChange={(e) => setForm((p) => ({ ...p, githubApiBaseUrl: e.target.value }))}
+                      placeholder="https://api.github.com"
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "feishu" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">App ID</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.appId}
+                      onChange={(e) => setForm((p) => ({ ...p, appId: e.target.value }))}
+                      placeholder="cli_xxxxxxxxxxxxxxxx"
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      App Secret
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留现有密钥</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.appSecret}
+                      onChange={(e) => setForm((p) => ({ ...p, appSecret: e.target.value }))}
+                      placeholder={form.hasExistingSecret ? "已保存在系统钥匙串" : "填写飞书应用 App Secret"}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">服务区域</label>
+                    <CapsuleSelect
+                      variant="compact"
+                      value={form.feishuDomain}
+                      selectedLabel={form.feishuDomain.includes("larksuite") ? "Lark 国际版" : "飞书中国版"}
+                      onChange={(e) => setForm((p) => ({ ...p, feishuDomain: e.target.value }))}
+                    >
+                      <option value="https://open.feishu.cn">飞书中国版 (open.feishu.cn)</option>
+                      <option value="https://open.larksuite.com">Lark 国际版 (open.larksuite.com)</option>
+                    </CapsuleSelect>
+                  </div>
+                </>
+              )}
+
+              {form.platform === "dingtalk" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">Client ID (AppKey)</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.clientId}
+                      onChange={(e) => setForm((p) => ({ ...p, clientId: e.target.value }))}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      Client Secret
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.clientSecret}
+                      onChange={(e) => setForm((p) => ({ ...p, clientSecret: e.target.value }))}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">Robot Code（选填）</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.robotCode}
+                      onChange={(e) => setForm((p) => ({ ...p, robotCode: e.target.value }))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "wechat" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      iLink Bot Token
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.wechatBotToken}
+                      onChange={(e) => setForm((p) => ({ ...p, wechatBotToken: e.target.value }))}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">iLink Bot ID（选填）</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.wechatBotId}
+                      onChange={(e) => setForm((p) => ({ ...p, wechatBotId: e.target.value }))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "wecom" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">智能机器人 Bot ID</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.wecomBotId}
+                      onChange={(e) => setForm((p) => ({ ...p, wecomBotId: e.target.value }))}
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">
+                      Bot Secret
+                      {form.hasExistingSecret && <span className="pp-onboard-optional">留空保留</span>}
+                    </label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.wecomBotSecret}
+                      onChange={(e) => setForm((p) => ({ ...p, wecomBotSecret: e.target.value }))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "reddit" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">监听子版块（逗号分隔）</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.subreddits}
+                      onChange={(e) => setForm((p) => ({ ...p, subreddits: e.target.value }))}
+                      placeholder="LocalLLaMA, programming"
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">关键词过滤（选填）</label>
+                    <input
+                      type="text"
+                      className="pp-onboard-input"
+                      value={form.keywords}
+                      onChange={(e) => setForm((p) => ({ ...p, keywords: e.target.value }))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {form.platform === "webhook" && (
+                <>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">目标 Webhook URL</label>
+                    <input
+                      type="url"
+                      className="pp-onboard-input"
+                      value={form.webhookUrl}
+                      onChange={(e) => setForm((p) => ({ ...p, webhookUrl: e.target.value }))}
+                      placeholder="https://..."
+                    />
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">消息格式</label>
+                    <CapsuleSelect
+                      variant="compact"
+                      value={form.webhookFormat}
+                      selectedLabel={form.webhookFormat}
+                      onChange={(e) => setForm((p) => ({ ...p, webhookFormat: e.target.value as EndpointFormState["webhookFormat"] }))}
+                    >
+                      <option value="generic">Generic JSON</option>
+                      <option value="slack">Slack</option>
+                      <option value="discord">Discord</option>
+                      <option value="wecom">企业微信群机器人</option>
+                    </CapsuleSelect>
+                  </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label">签名密钥（选填，HMAC-SHA256）</label>
+                    <input
+                      type="password"
+                      className="pp-onboard-input"
+                      value={form.webhookSecret}
+                      onChange={(e) => setForm((p) => ({ ...p, webhookSecret: e.target.value }))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {testResult && (
+                <div
+                  className="pp-conn-warn-banner"
+                  style={testResult.ok ? { borderColor: "var(--status-ready, #16a34a)", color: "var(--status-ready, #16a34a)" } : undefined}
+                >
+                  {testResult.ok ? `✅ ${testResult.message}` : `⚠ ${testResult.message}`}
+                </div>
+              )}
+              {modalError && <p className="keyline-error-text">{modalError}</p>}
+
+              <div className="pp-org-modal-footer" style={{ marginTop: 6 }}>
+                <Button variant="capsule" size="small" disabled={testing || saving} onClick={() => { void handleTest(); }}>
+                  {testing ? "测试中…" : "测试连通性"}
+                </Button>
+                <div style={{ flex: 1 }} />
+                <Button variant="text" size="small" disabled={saving} onClick={() => setModalOpen(false)}>
+                  取消
+                </Button>
+                <Button variant="filled" size="small" disabled={saving} onClick={() => { void handleSave(); }}>
+                  {saving ? "保存中…" : "保存连接"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Delete confirmation modal */}
+      <Modal
+        open={Boolean(confirmDeleteTarget)}
+        title="确认删除外部连接"
+        onCancel={() => setConfirmDeleteTarget(null)}
+      >
+        {confirmDeleteTarget && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>
+              确定彻底删除「<strong>{confirmDeleteTarget.endpoint.label}</strong>」及其钥匙串中的密钥吗？
+            </p>
+            {(confirmDeleteTarget.bindings.length > 0 || confirmDeleteTarget.isRemoteApprovalTarget || (confirmDeleteTarget.githubWatcherCount ?? 0) > 0) && (
+              <div className="pp-conn-warn-banner">
+                该连接当前正在被使用：
+                {confirmDeleteTarget.bindings.length > 0 && ` 绑定伙伴（${confirmDeleteTarget.bindings.map((b) => b.agentName).join("、")}）`}
+                {confirmDeleteTarget.isRemoteApprovalTarget && " · 手机远程拍板渠道"}
+                {(confirmDeleteTarget.githubWatcherCount ?? 0) > 0 && ` · ${confirmDeleteTarget.githubWatcherCount} 条 GitHub 仓库监听（将被自动暂停）`}
+              </div>
+            )}
+            <div className="pp-org-modal-footer">
+              <Button variant="text" size="small" onClick={() => setConfirmDeleteTarget(null)}>
+                取消
+              </Button>
+              <Button variant="filled" size="small" onClick={() => { void handleConfirmDelete(); }}>
+                确认删除
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </section>
+  );
+}

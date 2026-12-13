@@ -4,6 +4,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
+  type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterWaitingMeta,
   type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
@@ -529,6 +530,36 @@ export class BackgroundStore {
       if (!watcherCols.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE folder_watchers ADD COLUMN ${col} ${def}`);
     }
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS github_watchers (
+        id TEXT PRIMARY KEY,
+        org_id TEXT,
+        project_id TEXT,
+        title TEXT NOT NULL,
+        endpoint_id TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        events_json TEXT NOT NULL DEFAULT '["issues_opened","issue_comments"]',
+        label_filter_json TEXT NOT NULL DEFAULT '[]',
+        ignore_self INTEGER NOT NULL DEFAULT 0,
+        poll_interval_sec INTEGER NOT NULL DEFAULT 120,
+        reply_mode TEXT NOT NULL DEFAULT 'require_approval',
+        prompt_template TEXT NOT NULL DEFAULT '',
+        target_agent_id TEXT,
+        channel_id TEXT,
+        notify_connector_binding_id TEXT,
+        notify_external_chat_id TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        seeded INTEGER NOT NULL DEFAULT 0,
+        processed_events_json TEXT NOT NULL DEFAULT '{}',
+        trigger_count INTEGER NOT NULL DEFAULT 0,
+        last_triggered_at INTEGER,
+        last_event_title TEXT,
+        last_polled_at INTEGER,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS github_watchers_org_idx ON github_watchers(org_id, enabled, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS github_watchers_endpoint_idx ON github_watchers(endpoint_id);
       CREATE INDEX IF NOT EXISTS background_tasks_org_idx ON background_tasks(org_id, task_kind, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_project_idx ON background_tasks(org_id, project_id, task_kind, updated_at DESC);
       CREATE INDEX IF NOT EXISTS background_tasks_channel_idx ON background_tasks(channel_id, status, updated_at);
@@ -1641,6 +1672,219 @@ export class BackgroundStore {
       this.db.prepare("UPDATE folder_watchers SET processed_files_json = ? WHERE id = ?")
         .run(JSON.stringify(map), id);
     }
+  }
+
+  // --- GitHub Repository Watchers ---
+
+  private rowToGitHubWatcher(row: Record<string, unknown>): GitHubWatcher {
+    let rawEvents: unknown = [];
+    try { rawEvents = JSON.parse(String(row.events_json ?? "[]")); } catch { rawEvents = []; }
+    const validEvents = Array.isArray(rawEvents)
+      ? rawEvents.filter((e): e is GitHubWatchEventType =>
+          e === "issues_opened" || e === "issue_comments" || e === "pr_opened" || e === "pr_comments",
+        )
+      : [];
+    let rawLabels: unknown = [];
+    try { rawLabels = JSON.parse(String(row.label_filter_json ?? "[]")); } catch { rawLabels = []; }
+    const labelFilter = Array.isArray(rawLabels)
+      ? rawLabels.filter((s): s is string => typeof s === "string" && Boolean(s.trim())).map((s) => s.trim())
+      : [];
+    const replyMode: GitHubWatchReplyMode =
+      row.reply_mode === "auto_reply" || row.reply_mode === "notify_only" ? row.reply_mode : "require_approval";
+    return {
+      id: String(row.id),
+      ...(row.org_id ? { orgId: String(row.org_id) } : {}),
+      ...(row.project_id ? { projectId: String(row.project_id) } : {}),
+      title: String(row.title),
+      endpointId: String(row.endpoint_id),
+      repo: String(row.repo),
+      events: validEvents.length ? validEvents : ["issues_opened", "issue_comments"],
+      labelFilter,
+      ignoreSelf: Boolean(row.ignore_self),
+      pollIntervalSec: Math.max(30, Math.min(3600, Number(row.poll_interval_sec ?? 120) || 120)),
+      replyMode,
+      promptTemplate: String(row.prompt_template ?? ""),
+      ...(row.target_agent_id ? { targetAgentId: String(row.target_agent_id) } : {}),
+      ...(row.channel_id ? { channelId: String(row.channel_id) } : {}),
+      ...(row.notify_connector_binding_id ? { notifyConnectorBindingId: String(row.notify_connector_binding_id) } : {}),
+      ...(row.notify_external_chat_id ? { notifyExternalChatId: String(row.notify_external_chat_id) } : {}),
+      enabled: Boolean(row.enabled),
+      triggerCount: Number(row.trigger_count ?? 0),
+      ...(typeof row.last_triggered_at === "number" ? { lastTriggeredAt: row.last_triggered_at } : {}),
+      ...(row.last_event_title ? { lastEventTitle: String(row.last_event_title) } : {}),
+      ...(typeof row.last_polled_at === "number" ? { lastPolledAt: row.last_polled_at } : {}),
+      ...(row.last_error ? { lastError: String(row.last_error) } : {}),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  listGitHubWatchers(orgId?: string): GitHubWatcher[] {
+    const rows = (orgId
+      ? this.db.prepare("SELECT * FROM github_watchers WHERE org_id = ? OR org_id IS NULL ORDER BY updated_at DESC").all(orgId)
+      : this.db.prepare("SELECT * FROM github_watchers ORDER BY updated_at DESC").all()) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToGitHubWatcher(r));
+  }
+
+  countGitHubWatchersForEndpoint(endpointId: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM github_watchers WHERE endpoint_id = ?").get(endpointId) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  githubWatcher(id: string): GitHubWatcher {
+    const row = this.db.prepare("SELECT * FROM github_watchers WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!row) throw new Error("找不到这项 GitHub 仓库监听规则。");
+    return this.rowToGitHubWatcher(row);
+  }
+
+  createGitHubWatcher(input: GitHubWatcherInput, at: number): GitHubWatcher {
+    const id = `ghwatch:${randomUUID().slice(0, 12)}`;
+    const events: GitHubWatchEventType[] = input.events?.length
+      ? [...new Set(input.events)]
+      : ["issues_opened", "issue_comments"];
+    const labels = [...new Set((input.labelFilter ?? []).map((s) => s.trim()).filter(Boolean))];
+    const pollIntervalSec = Math.max(30, Math.min(3600, Math.round(input.pollIntervalSec ?? 120)));
+    const replyMode: GitHubWatchReplyMode =
+      input.replyMode === "auto_reply" || input.replyMode === "notify_only" ? input.replyMode : "require_approval";
+    this.db.prepare(`INSERT INTO github_watchers
+      (id, org_id, project_id, title, endpoint_id, repo, events_json, label_filter_json,
+       ignore_self, poll_interval_sec, reply_mode, prompt_template, target_agent_id, channel_id,
+       notify_connector_binding_id, notify_external_chat_id, enabled, seeded, processed_events_json,
+       trigger_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '{}', 0, ?, ?)`)
+      .run(
+        id,
+        input.orgId?.trim() || null,
+        input.projectId?.trim() || null,
+        input.title.trim(),
+        input.endpointId.trim(),
+        input.repo.trim(),
+        JSON.stringify(events),
+        JSON.stringify(labels),
+        input.ignoreSelf ? 1 : 0,
+        pollIntervalSec,
+        replyMode,
+        (input.promptTemplate ?? "").trim(),
+        input.targetAgentId?.trim() || null,
+        input.channelId?.trim() || DEFAULT_CHANNEL_ID,
+        input.notifyConnectorBindingId?.trim() || null,
+        input.notifyExternalChatId?.trim() || null,
+        at,
+        at,
+      );
+    return this.githubWatcher(id);
+  }
+
+  updateGitHubWatcher(id: string, input: GitHubWatcherInput, at: number): GitHubWatcher {
+    const existing = this.githubWatcher(id);
+    const events: GitHubWatchEventType[] = input.events?.length
+      ? [...new Set(input.events)]
+      : existing.events;
+    const labels = input.labelFilter !== undefined
+      ? [...new Set(input.labelFilter.map((s) => s.trim()).filter(Boolean))]
+      : existing.labelFilter;
+    const pollIntervalSec = input.pollIntervalSec !== undefined
+      ? Math.max(30, Math.min(3600, Math.round(input.pollIntervalSec)))
+      : existing.pollIntervalSec;
+    const replyMode: GitHubWatchReplyMode = input.replyMode !== undefined
+      ? (input.replyMode === "auto_reply" || input.replyMode === "notify_only" ? input.replyMode : "require_approval")
+      : existing.replyMode;
+    const targetChanged = existing.endpointId !== input.endpointId.trim()
+      || existing.repo.toLowerCase() !== input.repo.trim().toLowerCase();
+    this.db.prepare(`UPDATE github_watchers SET
+      project_id = ?, title = ?, endpoint_id = ?, repo = ?, events_json = ?, label_filter_json = ?,
+      ignore_self = ?, poll_interval_sec = ?, reply_mode = ?, prompt_template = ?,
+      target_agent_id = ?, channel_id = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      ${targetChanged ? "seeded = 0, processed_events_json = '{}'," : ""}
+      updated_at = ?
+      WHERE id = ?`)
+      .run(
+        input.projectId !== undefined ? (input.projectId?.trim() || null) : (existing.projectId ?? null),
+        input.title.trim(),
+        input.endpointId.trim(),
+        input.repo.trim(),
+        JSON.stringify(events),
+        JSON.stringify(labels),
+        input.ignoreSelf !== undefined ? (input.ignoreSelf ? 1 : 0) : (existing.ignoreSelf ? 1 : 0),
+        pollIntervalSec,
+        replyMode,
+        input.promptTemplate !== undefined ? input.promptTemplate.trim() : existing.promptTemplate,
+        input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (existing.targetAgentId ?? null),
+        input.channelId?.trim() || existing.channelId || DEFAULT_CHANNEL_ID,
+        input.notifyConnectorBindingId !== undefined
+          ? (input.notifyConnectorBindingId?.trim() || null)
+          : (existing.notifyConnectorBindingId ?? null),
+        input.notifyExternalChatId !== undefined
+          ? (input.notifyExternalChatId?.trim() || null)
+          : (existing.notifyExternalChatId ?? null),
+        at,
+        id,
+      );
+    return this.githubWatcher(id);
+  }
+
+  setGitHubWatcherEnabled(id: string, enabled: boolean, at: number): GitHubWatcher {
+    this.githubWatcher(id);
+    this.db.prepare("UPDATE github_watchers SET enabled = ?, updated_at = ? WHERE id = ?")
+      .run(Number(enabled), at, id);
+    return this.githubWatcher(id);
+  }
+
+  deleteGitHubWatcher(id: string) {
+    const res = this.db.prepare("DELETE FROM github_watchers WHERE id = ?").run(id);
+    if (res.changes !== 1) throw new Error("找不到这项 GitHub 仓库监听规则。");
+  }
+
+  isGitHubWatcherSeeded(id: string): boolean {
+    const row = this.db.prepare("SELECT seeded FROM github_watchers WHERE id = ?").get(id) as { seeded?: number } | undefined;
+    return Boolean(row?.seeded);
+  }
+
+  isGitHubWatcherEventProcessed(id: string, signature: string): boolean {
+    const row = this.db.prepare("SELECT processed_events_json AS json FROM github_watchers WHERE id = ?")
+      .get(id) as { json?: string } | undefined;
+    if (!row?.json) return false;
+    try {
+      const map = JSON.parse(row.json) as Record<string, number>;
+      return Boolean(map && Object.prototype.hasOwnProperty.call(map, signature));
+    } catch {
+      return false;
+    }
+  }
+
+  markGitHubWatcherEventProcessed(id: string, signature: string, eventTitle: string, countIncrement: boolean, at: number) {
+    const row = this.db.prepare("SELECT processed_events_json AS json FROM github_watchers WHERE id = ?")
+      .get(id) as { json?: string } | undefined;
+    if (!row) return;
+    let map: Record<string, number> = {};
+    try {
+      const parsed = JSON.parse(row.json ?? "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        map = parsed as Record<string, number>;
+      }
+    } catch { /* ignore */ }
+    map[signature] = at;
+    const keys = Object.keys(map);
+    if (keys.length > 500) {
+      keys.sort((a, b) => (map[a] ?? 0) - (map[b] ?? 0));
+      for (const old of keys.slice(0, keys.length - 500)) delete map[old];
+    }
+    if (countIncrement) {
+      this.db.prepare(`UPDATE github_watchers
+        SET processed_events_json = ?, trigger_count = trigger_count + 1, last_triggered_at = ?, last_event_title = ?, updated_at = ?
+        WHERE id = ?`)
+        .run(JSON.stringify(map), at, eventTitle.slice(0, 180), at, id);
+    } else {
+      this.db.prepare("UPDATE github_watchers SET processed_events_json = ? WHERE id = ?")
+        .run(JSON.stringify(map), id);
+    }
+  }
+
+  recordGitHubWatcherPollState(id: string, status: { polledAt: number; error?: string | null }) {
+    this.db.prepare(`UPDATE github_watchers
+      SET seeded = 1, last_polled_at = ?, last_error = ?
+      WHERE id = ?`)
+      .run(status.polledAt, status.error ?? null, id);
   }
 
   scheduleHistory(scheduleId: string, limit = 16): BackgroundTask[] {

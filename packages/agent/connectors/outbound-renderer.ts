@@ -196,6 +196,7 @@ export function platformDisplayName(platform: ConnectorPlatform): string {
     case "dingtalk": return "钉钉";
     case "wechat": return "微信";
     case "wecom": return "企业微信";
+    case "github": return "GitHub";
     case "reddit": return "Reddit";
     case "webhook": return "Webhook";
   }

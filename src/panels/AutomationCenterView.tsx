@@ -3,7 +3,9 @@ import { Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   FolderWatcher,
+  GitHubWatcher,
   MatterPhase,
+  PlatformEndpoint,
   ScheduleRunHistoryItem,
   TaskProject,
   TaskSchedule,
@@ -15,6 +17,8 @@ import { AutomationNLComposer } from "./AutomationNLComposer";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import {
   buildAutomationStarterScenarios,
+  formatGitHubReplyModeLabel,
+  formatGitHubWatchEventsLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
   sortUnifiedAutomationRules,
@@ -49,6 +53,18 @@ function FolderGlyph() {
   );
 }
 
+function GitHubGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M8 1.5a6.5 6.5 0 0 0-2.055 12.668c.325.06.444-.14.444-.312 0-.154-.006-.562-.009-1.103-1.808.393-2.19-.871-2.19-.871-.296-.752-.722-.952-.722-.952-.59-.403.045-.395.045-.395.653.046.996.67.996.67.58.994 1.522.707 1.893.541.059-.42.227-.707.413-.87-1.443-.164-2.961-.722-2.961-3.212 0-.71.254-1.29.67-1.744-.067-.165-.29-.826.063-1.721 0 0 .546-.175 1.788.666a6.23 6.23 0 0 1 1.628-.219c.552.003 1.108.075 1.628.219 1.241-.841 1.786-.666 1.786-.666.355.895.132 1.556.065 1.72.417.455.669 1.035.669 1.745 0 2.496-1.52 3.046-2.968 3.206.233.201.441.598.441 1.204 0 .869-.008 1.57-.008 1.783 0 .173.117.375.447.311A6.501 6.501 0 0 0 8 1.5Z"
+      />
+    </svg>
+  );
+}
+
 function MoreDotsGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -62,9 +78,11 @@ function MoreDotsGlyph() {
 export interface AutomationCenterViewProps {
   schedules: readonly TaskSchedule[];
   watchers: readonly FolderWatcher[];
+  githubWatchers?: readonly GitHubWatcher[];
   agentsById: ReadonlyMap<string, AgentProfile>;
   projectsById: ReadonlyMap<string, TaskProject>;
   connectorsByBindingId: ReadonlyMap<string, PartnerConnectorRecord>;
+  endpointsById?: ReadonlyMap<string, PlatformEndpoint>;
   selectedProject?: TaskProject;
   effectiveProjectFilter: string;
   activeProjectIdForCreate?: string;
@@ -81,6 +99,10 @@ export interface AutomationCenterViewProps {
   onDeleteWatcher?: (watcherId: string) => void;
   onEditWatcher?: (watcher: FolderWatcher) => void;
   onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onToggleGitHubWatcher?: (watcherId: string, enabled: boolean) => void;
+  onDeleteGitHubWatcher?: (watcherId: string) => void;
+  onEditGitHubWatcher?: (watcher: GitHubWatcher) => void;
+  onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
   onOpenMatterXray: (matterId: string) => void;
   expandedScheduleId: string | null;
   scheduleHistoryMap: Record<string, ScheduleRunHistoryItem[]>;
@@ -93,9 +115,11 @@ export interface AutomationCenterViewProps {
 export function AutomationCenterView({
   schedules,
   watchers,
+  githubWatchers = [],
   agentsById,
   projectsById,
   connectorsByBindingId,
+  endpointsById,
   selectedProject,
   effectiveProjectFilter,
   activeProjectIdForCreate,
@@ -112,6 +136,10 @@ export function AutomationCenterView({
   onDeleteWatcher,
   onEditWatcher,
   onScanWatcherNow,
+  onToggleGitHubWatcher,
+  onDeleteGitHubWatcher,
+  onEditGitHubWatcher,
+  onPollGitHubWatcherNow,
   onOpenMatterXray,
   expandedScheduleId,
   scheduleHistoryMap,
@@ -123,12 +151,20 @@ export function AutomationCenterView({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
+  const [pollingGhId, setPollingGhId] = useState<string | null>(null);
   const [starterRequest, setStarterRequest] = useState<{ id: number; prompt: string } | null>(null);
   const requestSeqRef = useRef(0);
 
+  const resolveNotifyLabel = (ref?: string): string | undefined => {
+    if (!ref) return undefined;
+    const byBinding = connectorsByBindingId.get(ref);
+    if (byBinding) return byBinding.endpoint.label;
+    return endpointsById?.get(ref)?.label;
+  };
+
   const unifiedRules = useMemo(
-    () => sortUnifiedAutomationRules(schedules, watchers),
-    [schedules, watchers],
+    () => sortUnifiedAutomationRules(schedules, watchers, githubWatchers),
+    [schedules, watchers, githubWatchers],
   );
   const enabledCount = useMemo(
     () => unifiedRules.filter((rule) => rule.enabled).length,
@@ -229,9 +265,7 @@ export function AutomationCenterView({
                 if (rule.kind === "schedule") {
                   const s = rule.schedule;
                   const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
-                  const linkedConnector = s.notifyConnectorBindingId
-                    ? connectorsByBindingId.get(s.notifyConnectorBindingId)
-                    : undefined;
+                  const linkedNotifyLabel = resolveNotifyLabel(s.notifyConnectorBindingId);
                   const linkedProject = s.projectId ? projectsById.get(s.projectId) : undefined;
                   const historyOpen = expandedScheduleId === s.id;
                   const historyItems = scheduleHistoryMap[s.id] ?? [];
@@ -297,8 +331,8 @@ export function AutomationCenterView({
                                   {linkedProject.name}
                                 </span>
                               )}
-                              {linkedConnector && (
-                                <span className="pp-auto-badge">推送 · {linkedConnector.endpoint.label}</span>
+                              {linkedNotifyLabel && (
+                                <span className="pp-auto-badge">推送 · {linkedNotifyLabel}</span>
                               )}
                             </span>
                             <span className="pp-row-sub">{subParts.join(" · ")}</span>
@@ -372,11 +406,123 @@ export function AutomationCenterView({
                   );
                 }
 
+                if (rule.kind === "github_watcher") {
+                  const gw = rule.githubWatcher;
+                  const target = gw.targetAgentId ? agentsById.get(gw.targetAgentId) : undefined;
+                  const linkedNotifyLabel = resolveNotifyLabel(gw.notifyConnectorBindingId);
+                  const linkedProject = gw.projectId ? projectsById.get(gw.projectId) : undefined;
+                  const linkedGhEndpoint = endpointsById?.get(gw.endpointId);
+                  const isPolling = pollingGhId === gw.id;
+                  const subParts = [
+                    gw.repo,
+                    formatGitHubWatchEventsLabel(gw.events),
+                    formatGitHubReplyModeLabel(gw.replyMode),
+                    target ? target.name : "自动指派",
+                    gw.lastError
+                      ? `异常：${gw.lastError.slice(0, 48)}`
+                      : gw.triggerCount > 0
+                        ? `已处理 ${gw.triggerCount} 条动态`
+                        : gw.enabled ? "监听中" : "已暂停",
+                  ];
+                  const menuGroups: MenuGroup[] = [
+                    {
+                      actions: [
+                        ...(onPollGitHubWatcherNow && gw.enabled
+                          ? [{
+                              title: isPolling ? "检查中…" : "立即检查新动态",
+                              disabled: isPolling,
+                              onSelect: () => {
+                                setPollingGhId(gw.id);
+                                void Promise.resolve(onPollGitHubWatcherNow(gw.id))
+                                  .finally(() => setPollingGhId((curr) => (curr === gw.id ? null : curr)));
+                              },
+                            }]
+                          : []),
+                        ...(onEditGitHubWatcher
+                          ? [{
+                              title: "编辑",
+                              onSelect: () => onEditGitHubWatcher(gw),
+                            }]
+                          : []),
+                      ],
+                    },
+                    ...(onDeleteGitHubWatcher
+                      ? [{
+                          actions: [
+                            {
+                              title: "删除",
+                              destructive: true,
+                              onSelect: () => onDeleteGitHubWatcher(gw.id),
+                            },
+                          ],
+                        }]
+                      : []),
+                  ];
+                  return (
+                    <div key={rule.id} className="pp-schedule-row-group">
+                      <div className="pp-list-row pp-auto-rule-row" data-paused={!gw.enabled || undefined}>
+                        <div className="pp-row-lead">
+                          <span className="pp-auto-rule-icon" data-kind="watcher" data-active={gw.enabled || undefined}>
+                            <GitHubGlyph />
+                          </span>
+                          <div className="pp-row-copy">
+                            <span className="pp-row-title-line">
+                              <span className="pp-row-title">{gw.title}</span>
+                              {linkedGhEndpoint && (
+                                <span className="pp-auto-badge">{linkedGhEndpoint.label}</span>
+                              )}
+                              {linkedProject && effectiveProjectFilter === "all" && (
+                                <span className="pp-auto-badge pp-auto-badge-project">
+                                  <span className="pp-project-dot-xs" style={{ background: linkedProject.color }} aria-hidden="true" />
+                                  {linkedProject.name}
+                                </span>
+                              )}
+                              {linkedNotifyLabel && (
+                                <span className="pp-auto-badge">推送 · {linkedNotifyLabel}</span>
+                              )}
+                            </span>
+                            <span className="pp-row-sub" title={gw.lastError || gw.repo}>
+                              {subParts.join(" · ")}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="pp-row-trail pp-auto-rule-trail">
+                          {isPolling && <span className="pp-auto-status-chip">检查中…</span>}
+                          {onToggleGitHubWatcher && (
+                            <Switch
+                              checked={gw.enabled}
+                              aria-label={`启停 ${gw.title}`}
+                              onChange={(e) => onToggleGitHubWatcher(gw.id, e.target.checked)}
+                            />
+                          )}
+                          <Menu
+                            open={openMenuId === rule.id}
+                            onOpenChange={(next) => setOpenMenuId(next ? rule.id : null)}
+                            label={`${gw.title} 更多操作`}
+                            placement={menuPlacement}
+                            align="end"
+                            contentClassName="pp-auto-row-menu"
+                            groups={menuGroups}
+                            renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                className="pp-auto-more-btn"
+                                aria-label={`${gw.title} 更多操作`}
+                              >
+                                <MoreDotsGlyph />
+                              </button>
+                            )}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
                 const w = rule.watcher;
                 const target = w.targetAgentId ? agentsById.get(w.targetAgentId) : undefined;
-                const linkedConnector = w.notifyConnectorBindingId
-                  ? connectorsByBindingId.get(w.notifyConnectorBindingId)
-                  : undefined;
+                const linkedNotifyLabel = resolveNotifyLabel(w.notifyConnectorBindingId);
                 const linkedProject = w.projectId ? projectsById.get(w.projectId) : undefined;
                 const isScanning = scanningWatcherId === w.id;
                 const folderLabel = formatWatcherFolderLabel(w.folderPath);
@@ -440,8 +586,8 @@ export function AutomationCenterView({
                                 {linkedProject.name}
                               </span>
                             )}
-                            {linkedConnector && (
-                              <span className="pp-auto-badge">推送 · {linkedConnector.endpoint.label}</span>
+                            {linkedNotifyLabel && (
+                              <span className="pp-auto-badge">推送 · {linkedNotifyLabel}</span>
                             )}
                           </span>
                           <span className="pp-row-sub" title={w.folderPath}>

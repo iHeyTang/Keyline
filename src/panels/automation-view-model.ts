@@ -1,4 +1,11 @@
-import type { FolderWatcher, QuickAction, TaskSchedule } from "../../packages/agent/protocol.ts";
+import type {
+  FolderWatcher,
+  GitHubWatcher,
+  GitHubWatchEventType,
+  GitHubWatchReplyMode,
+  QuickAction,
+  TaskSchedule,
+} from "../../packages/agent/protocol.ts";
 
 export type AutomationTab = "rules" | "shortcuts";
 
@@ -13,7 +20,8 @@ export interface AutomationStarterScenario {
 
 export type UnifiedAutomationRule =
   | { readonly kind: "schedule"; readonly id: string; readonly enabled: boolean; readonly schedule: TaskSchedule }
-  | { readonly kind: "watcher"; readonly id: string; readonly enabled: boolean; readonly watcher: FolderWatcher };
+  | { readonly kind: "watcher"; readonly id: string; readonly enabled: boolean; readonly watcher: FolderWatcher }
+  | { readonly kind: "github_watcher"; readonly id: string; readonly enabled: boolean; readonly githubWatcher: GitHubWatcher };
 
 const BASE_STARTER_SCENARIOS: readonly AutomationStarterScenario[] = [
   {
@@ -81,9 +89,29 @@ export function formatWatcherExtensionsLabel(extensions: readonly string[] | und
   return `${cleaned.slice(0, 2).join(" / ")} 等 ${cleaned.length} 类`;
 }
 
+export function formatGitHubWatchEventsLabel(events: readonly GitHubWatchEventType[]): string {
+  const labels: Record<GitHubWatchEventType, string> = {
+    issues_opened: "新 Issue",
+    issue_comments: "Issue 评论",
+    pr_opened: "新 PR",
+    pr_comments: "PR 评论",
+  };
+  const out = events.map((e) => labels[e]).filter(Boolean);
+  return out.length ? out.join(" / ") : "Issue 动态";
+}
+
+export function formatGitHubReplyModeLabel(mode: GitHubWatchReplyMode): string {
+  switch (mode) {
+    case "auto_reply": return "自动回复";
+    case "notify_only": return "仅分析提醒";
+    default: return "审批后回复";
+  }
+}
+
 export function sortUnifiedAutomationRules(
   schedules: readonly TaskSchedule[],
   watchers: readonly FolderWatcher[],
+  githubWatchers: readonly GitHubWatcher[] = [],
 ): UnifiedAutomationRule[] {
   const items: UnifiedAutomationRule[] = [
     ...schedules.map((schedule) => ({
@@ -98,15 +126,28 @@ export function sortUnifiedAutomationRules(
       enabled: Boolean(watcher.enabled),
       watcher,
     })),
+    ...githubWatchers.map((githubWatcher) => ({
+      kind: "github_watcher" as const,
+      id: `github_watcher:${githubWatcher.id}`,
+      enabled: Boolean(githubWatcher.enabled),
+      githubWatcher,
+    })),
   ];
+  const ruleTime = (rule: UnifiedAutomationRule): number => {
+    if (rule.kind === "schedule") return rule.schedule.updatedAt ?? rule.schedule.createdAt ?? 0;
+    if (rule.kind === "watcher") return rule.watcher.updatedAt ?? rule.watcher.createdAt ?? 0;
+    return rule.githubWatcher.updatedAt ?? rule.githubWatcher.createdAt ?? 0;
+  };
+  const ruleTitle = (rule: UnifiedAutomationRule): string => {
+    if (rule.kind === "schedule") return rule.schedule.title;
+    if (rule.kind === "watcher") return rule.watcher.title;
+    return rule.githubWatcher.title;
+  };
   return items.sort((a, b) => {
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-    const aTime = a.kind === "schedule" ? (a.schedule.updatedAt ?? a.schedule.createdAt ?? 0) : (a.watcher.updatedAt ?? a.watcher.createdAt ?? 0);
-    const bTime = b.kind === "schedule" ? (b.schedule.updatedAt ?? b.schedule.createdAt ?? 0) : (b.watcher.updatedAt ?? b.watcher.createdAt ?? 0);
-    if (bTime !== aTime) return bTime - aTime;
-    const aTitle = a.kind === "schedule" ? a.schedule.title : a.watcher.title;
-    const bTitle = b.kind === "schedule" ? b.schedule.title : b.watcher.title;
-    return aTitle.localeCompare(bTitle, "zh-CN");
+    const diff = ruleTime(b) - ruleTime(a);
+    if (diff !== 0) return diff;
+    return ruleTitle(a).localeCompare(ruleTitle(b), "zh-CN");
   });
 }
 

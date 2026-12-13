@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  isImChatPlatform,
   normalizeRelayPolicy,
   normalizeScopePolicy,
   normalizeTriagePolicy,
@@ -20,6 +21,7 @@ import {
   type PartnerConnectorUpsertInput,
   type PlatformEndpoint,
   type PlatformEndpointConfig,
+  type PlatformEndpointUpsertInput,
   type TriageLevel,
 } from "./types.ts";
 
@@ -46,6 +48,7 @@ export class ConnectorStore {
         platform TEXT NOT NULL,
         identity_kind TEXT NOT NULL DEFAULT 'bot',
         label TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
         credential_key TEXT NOT NULL,
         external_app_id TEXT,
         external_actor_id TEXT,
@@ -150,6 +153,13 @@ export class ConnectorStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS external_posted_ids (
+        endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+        external_item_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (endpoint_id, external_item_id)
+      ) STRICT;
+
       CREATE INDEX IF NOT EXISTS partner_bindings_agent_idx ON partner_bindings(agent_id, enabled);
       CREATE INDEX IF NOT EXISTS partner_bindings_endpoint_idx ON partner_bindings(endpoint_id);
       CREATE INDEX IF NOT EXISTS external_channel_links_agent_idx ON external_channel_links(agent_id, last_message_at DESC);
@@ -158,7 +168,13 @@ export class ConnectorStore {
       CREATE INDEX IF NOT EXISTS external_actor_aliases_managed_idx ON external_actor_aliases(platform, managed_agent_id);
       CREATE INDEX IF NOT EXISTS external_events_digest_idx ON external_events(endpoint_id, digested_at, created_at);
       CREATE INDEX IF NOT EXISTS group_relay_chains_lookup_idx ON group_relay_chains(platform, external_chat_id, status, expires_at);
+      CREATE INDEX IF NOT EXISTS external_posted_ids_created_idx ON external_posted_ids(created_at);
     `);
+    const epCols = this.db.prepare("PRAGMA table_info(platform_endpoints)").all() as Array<{ name: string }>;
+    if (!epCols.some((c) => c.name === "enabled")) {
+      this.db.exec("ALTER TABLE platform_endpoints ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
+      this.db.exec("UPDATE platform_endpoints SET enabled = 0 WHERE status = 'disabled'");
+    }
   }
 
   private rowToEndpoint(row: Record<string, unknown>): PlatformEndpoint {
@@ -167,6 +183,7 @@ export class ConnectorStore {
       platform: String(row.platform) as ConnectorPlatform,
       identityKind: String(row.identity_kind ?? "bot") as ConnectorIdentityKind,
       label: String(row.label),
+      enabled: row.enabled === undefined ? String(row.status ?? "idle") !== "disabled" : Boolean(row.enabled),
       credentialKey: String(row.credential_key),
       ...(row.external_app_id ? { externalAppId: String(row.external_app_id) } : {}),
       ...(row.external_actor_id ? { externalActorId: String(row.external_actor_id) } : {}),
@@ -330,19 +347,23 @@ export class ConnectorStore {
     return results;
   }
 
-  upsertPartnerConnector(input: PartnerConnectorUpsertInput, now = Date.now()): PartnerConnectorRecord {
-    const existingBinding = input.bindingId ? this.getBinding(input.bindingId) : undefined;
-    const endpointId = input.endpointId?.trim() || existingBinding?.endpointId || `ep:${input.platform}:${randomUUID().slice(0, 8)}`;
+  upsertEndpoint(input: PlatformEndpointUpsertInput, now = Date.now()): PlatformEndpoint {
+    const endpointId = input.endpointId?.trim() || `ep:${input.platform}:${randomUUID().slice(0, 8)}`;
     const existingEndpoint = this.getEndpoint(endpointId);
     const credentialKey = existingEndpoint?.credentialKey ?? `connector:${endpointId}`;
     const identityKind: ConnectorIdentityKind = input.identityKind
       ?? existingEndpoint?.identityKind
-      ?? (input.platform === "reddit" && input.config?.useRssFallback ? "feed_public" : "bot");
-    const label = input.label.trim() || `${input.platform} 连接`;
+      ?? (input.platform === "github"
+        ? "user_oauth"
+        : input.platform === "reddit" && input.config?.useRssFallback
+          ? "feed_public"
+          : "bot");
+    const label = input.label.trim() || existingEndpoint?.label || `${input.platform} 连接`;
     const mergedConfig: PlatformEndpointConfig = {
       ...(existingEndpoint?.config ?? {}),
       ...(input.config ?? {}),
     };
+    const enabled = input.enabled ?? existingEndpoint?.enabled ?? true;
     const externalAppId = input.externalAppId?.trim()
       || input.secrets?.appId?.trim()
       || input.secrets?.clientId?.trim()
@@ -351,38 +372,134 @@ export class ConnectorStore {
       || null;
 
     if (existingEndpoint) {
+      const nextStatus: ConnectorEndpointStatus = !enabled
+        ? "disabled"
+        : existingEndpoint.status === "disabled"
+          ? "idle"
+          : existingEndpoint.status;
       this.db.prepare(`
         UPDATE platform_endpoints
-        SET platform = ?, identity_kind = ?, label = ?, external_app_id = ?, config_json = ?, updated_at = ?
+        SET platform = ?, identity_kind = ?, label = ?, enabled = ?, external_app_id = ?, config_json = ?, status = ?, updated_at = ?
         WHERE id = ?
       `).run(
         input.platform,
         identityKind,
         label,
+        enabled ? 1 : 0,
         externalAppId,
         JSON.stringify(mergedConfig),
+        nextStatus,
         now,
         endpointId,
       );
     } else {
       this.db.prepare(`
         INSERT INTO platform_endpoints (
-          id, platform, identity_kind, label, credential_key, external_app_id,
+          id, platform, identity_kind, label, enabled, credential_key, external_app_id,
           external_actor_id, external_actor_name, config_json, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
       `).run(
         endpointId,
         input.platform,
         identityKind,
         label,
+        enabled ? 1 : 0,
         credentialKey,
         externalAppId,
         JSON.stringify(mergedConfig),
-        input.enabled === false ? "disabled" : "idle",
+        enabled ? "idle" : "disabled",
         now,
         now,
       );
     }
+    const saved = this.getEndpoint(endpointId);
+    if (!saved) throw new Error("保存外部连接失败。");
+    return saved;
+  }
+
+  setEndpointEnabled(endpointId: string, enabled: boolean, now = Date.now()): PlatformEndpoint {
+    const existing = this.getEndpoint(endpointId);
+    if (!existing) throw new Error(`未找到外部连接：${endpointId}`);
+    const nextStatus: ConnectorEndpointStatus = enabled
+      ? (existing.status === "disabled" ? "idle" : existing.status)
+      : "disabled";
+    this.db.prepare("UPDATE platform_endpoints SET enabled = ?, status = ?, updated_at = ? WHERE id = ?")
+      .run(enabled ? 1 : 0, nextStatus, now, endpointId);
+    const updated = this.getEndpoint(endpointId);
+    if (!updated) throw new Error("更新外部连接状态失败。");
+    return updated;
+  }
+
+  deleteEndpoint(endpointId: string): { deletedEndpointId?: string; credentialKey?: string } {
+    const existing = this.getEndpoint(endpointId);
+    if (!existing) return {};
+    this.db.prepare("DELETE FROM platform_endpoints WHERE id = ?").run(existing.id);
+    return { deletedEndpointId: existing.id, credentialKey: existing.credentialKey };
+  }
+
+  recordPostedExternalItem(endpointId: string, externalItemId: string, now = Date.now()) {
+    const cleanId = externalItemId.trim();
+    if (!cleanId) return;
+    this.db.prepare(`
+      INSERT OR REPLACE INTO external_posted_ids (endpoint_id, external_item_id, created_at)
+      VALUES (?, ?, ?)
+    `).run(endpointId, cleanId, now);
+  }
+
+  hasPostedExternalItem(endpointId: string, externalItemId: string): boolean {
+    const cleanId = externalItemId.trim();
+    if (!cleanId) return false;
+    const row = this.db.prepare(`
+      SELECT 1 FROM external_posted_ids WHERE endpoint_id = ? AND external_item_id = ? LIMIT 1
+    `).get(endpointId, cleanId);
+    return Boolean(row);
+  }
+
+  pruneOldPostedExternalItems(maxAgeMs = 30 * 24 * 60 * 60 * 1000, now = Date.now()) {
+    this.db.prepare("DELETE FROM external_posted_ids WHERE created_at < ?").run(now - maxAgeMs);
+  }
+
+  upsertPartnerConnector(input: PartnerConnectorUpsertInput, now = Date.now()): PartnerConnectorRecord {
+    const existingBinding = input.bindingId ? this.getBinding(input.bindingId) : undefined;
+    const requestedEndpointId = input.endpointId?.trim() || existingBinding?.endpointId;
+    const existingEndpoint = requestedEndpointId ? this.getEndpoint(requestedEndpointId) : undefined;
+
+    if (existingEndpoint && isImChatPlatform(existingEndpoint.platform)) {
+      const otherBindings = this.listBindingsForEndpoint(existingEndpoint.id)
+        .filter((b) => b.agentId !== input.agentId);
+      if (otherBindings.length > 0) {
+        if (input.transferFromOtherAgent === false) {
+          throw new Error("该机器人当前已绑定其他伙伴，请先确认转绑或选择其他连接。");
+        }
+        if (input.transferFromOtherAgent === true) {
+          this.db.prepare("DELETE FROM partner_bindings WHERE endpoint_id = ? AND agent_id != ?")
+            .run(existingEndpoint.id, input.agentId);
+          // Transfer existing external chat links & channel primary ownership cleanly to the new partner
+          this.db.prepare(`
+            UPDATE channels
+            SET primary_agent_id = ?
+            WHERE id IN (SELECT channel_id FROM external_channel_links WHERE endpoint_id = ?)
+          `).run(input.agentId, existingEndpoint.id);
+          this.db.prepare("UPDATE external_channel_links SET agent_id = ?, updated_at = ? WHERE endpoint_id = ?")
+            .run(input.agentId, now, existingEndpoint.id);
+        }
+      }
+    }
+
+    // When binding to an existing endpoint without specifying label/enabled, preserve software-level endpoint settings
+    const endpoint = this.upsertEndpoint({
+      ...(requestedEndpointId ? { endpointId: requestedEndpointId } : {}),
+      platform: input.platform,
+      ...(input.identityKind ? { identityKind: input.identityKind } : {}),
+      label: input.label.trim() || existingEndpoint?.label || `${input.platform} 连接`,
+      enabled: existingEndpoint
+        ? (input.enabled === true ? true : existingEndpoint.enabled)
+        : (input.enabled ?? true),
+      ...(input.externalAppId ? { externalAppId: input.externalAppId } : {}),
+      ...(input.config ? { config: input.config } : {}),
+      ...(input.secrets ? { secrets: input.secrets } : {}),
+    }, now);
+    const endpointId = endpoint.id;
 
     const bindingId = existingBinding?.id
       ?? (this.db.prepare("SELECT id FROM partner_bindings WHERE agent_id = ? AND endpoint_id = ?")
@@ -439,9 +556,12 @@ export class ConnectorStore {
     if (!binding) throw new Error(`未找到连接绑定：${bindingId}`);
     this.db.prepare("UPDATE partner_bindings SET enabled = ?, updated_at = ? WHERE id = ?")
       .run(enabled ? 1 : 0, now, bindingId);
-    if (!enabled) {
-      const remainingActive = this.listBindingsForEndpoint(binding.endpointId).some((b) => b.id !== bindingId && b.enabled);
-      if (!remainingActive) this.updateEndpointStatus(binding.endpointId, "disabled", undefined, now);
+    if (enabled) {
+      // Activating a partner binding ensures the underlying software endpoint is enabled too
+      const ep = this.getEndpoint(binding.endpointId);
+      if (ep && !ep.enabled) {
+        this.setEndpointEnabled(ep.id, true, now);
+      }
     }
     const record = this.listPartnerConnectors(binding.agentId).find((item) => item.binding.id === bindingId);
     if (!record) throw new Error("更新连接状态失败。");
@@ -465,17 +585,21 @@ export class ConnectorStore {
     return record;
   }
 
-  deleteBinding(bindingId: string): { deletedEndpointId?: string; credentialKey?: string } {
+  deleteBinding(bindingId: string): {
+    unboundEndpointId?: string;
+    remainingBindings: number;
+    deletedEndpointId?: string;
+    credentialKey?: string;
+  } {
     const binding = this.getBinding(bindingId);
-    if (!binding) return {};
-    const endpoint = this.getEndpoint(binding.endpointId);
+    if (!binding) return { remainingBindings: 0 };
     this.db.prepare("DELETE FROM partner_bindings WHERE id = ?").run(bindingId);
     const remaining = this.listBindingsForEndpoint(binding.endpointId);
-    if (remaining.length === 0 && endpoint) {
-      this.db.prepare("DELETE FROM platform_endpoints WHERE id = ?").run(endpoint.id);
-      return { deletedEndpointId: endpoint.id, credentialKey: endpoint.credentialKey };
-    }
-    return {};
+    // Software-level endpoints outlive partner bindings (so notifications, OAuth, and keychain secrets stay intact)
+    return {
+      unboundEndpointId: binding.endpointId,
+      remainingBindings: remaining.length,
+    };
   }
 
   updateEndpointStatus(

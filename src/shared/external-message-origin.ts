@@ -43,6 +43,7 @@ const KNOWN_PLATFORMS: Record<string, ConnectorPlatform> = {
   "企微": "wecom",
   wecom: "wecom",
   wework: "wecom",
+  github: "github",
   reddit: "reddit",
   webhook: "webhook",
   "通用 webhook": "webhook",
