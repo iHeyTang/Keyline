@@ -1209,11 +1209,12 @@ export function ToolsWorkspaceView({
                         aria-expanded={expanded}
                         onClick={() => setProjectToolsExpanded((v) => !v)}
                       >
+                        <span className="tools-ws-group-toggle-label">项目专属</span>
                         <svg
                           className="pp-task-rail-chevron"
                           data-expanded={expanded || undefined}
-                          width="10"
-                          height="10"
+                          width="9"
+                          height="9"
                           viewBox="0 0 12 12"
                           fill="none"
                           stroke="currentColor"
@@ -1224,7 +1225,6 @@ export function ToolsWorkspaceView({
                         >
                           <path d="M4.3 2.5 7.8 6 4.3 9.5" />
                         </svg>
-                        <span>项目专属</span>
                         {!expanded && hasActiveProjectTool && selectedToolProject && (
                           <span
                             className="pp-project-dot-xs tools-ws-group-active-dot"
@@ -1237,15 +1237,15 @@ export function ToolsWorkspaceView({
                       </button>
 
                       {expanded && (
-                        <div className="tools-ws-proj-tree" role="group" aria-label="按项目分组的专属工具">
+                        <div className="tools-ws-proj-groups" role="group" aria-label="按项目分组的专属工具">
                           {filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => {
                             const projExpanded = isSearching || !collapsedProjectIds.includes(grpProject.id);
                             const projHasActive = !shortcutsActive && selectedToolProject?.id === grpProject.id;
                             return (
-                              <div key={grpProject.id} className="tools-ws-proj-branch">
+                              <div key={grpProject.id} className="tools-ws-proj-subgroup">
                                 <button
                                   type="button"
-                                  className="tools-ws-proj-folder-toggle"
+                                  className="tools-ws-proj-subhead"
                                   data-has-active={(!projExpanded && projHasActive) || undefined}
                                   aria-expanded={projExpanded}
                                   onClick={() => {
@@ -1256,6 +1256,8 @@ export function ToolsWorkspaceView({
                                     );
                                   }}
                                 >
+                                  <span className="pp-project-dot-xs" style={{ background: grpProject.color }} aria-hidden="true" />
+                                  <span className="tools-ws-proj-subhead-name">{grpProject.name}</span>
                                   <svg
                                     className="pp-task-rail-chevron"
                                     data-expanded={projExpanded || undefined}
@@ -1271,18 +1273,16 @@ export function ToolsWorkspaceView({
                                   >
                                     <path d="M4.3 2.5 7.8 6 4.3 9.5" />
                                   </svg>
-                                  <span className="pp-project-dot-xs" style={{ background: grpProject.color }} aria-hidden="true" />
-                                  <span className="tools-ws-proj-folder-name">{grpProject.name}</span>
                                   <span className="tools-ws-group-count">{grpTools.length}</span>
                                 </button>
                                 {projExpanded && (
-                                  <div className="tools-ws-proj-children">
+                                  <div className="tools-ws-proj-items">
                                     {grpTools.map((tool) => {
                                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                                       return (
                                         <div
                                           key={tool.id}
-                                          className="tools-ws-nav-row is-nested"
+                                          className="tools-ws-nav-row"
                                           data-selected={active || undefined}
                                           data-disabled={!tool.enabled || undefined}
                                         >

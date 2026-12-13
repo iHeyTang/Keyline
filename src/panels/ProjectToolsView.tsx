@@ -41,7 +41,8 @@ function SparkToolGlyph() {
 }
 
 export interface ProjectToolsLaunchRequest {
-  toolId: string;
+  toolId?: string;
+  tab?: "shortcuts";
   initialInput?: Record<string, unknown>;
   nonce: number;
 }
@@ -124,6 +125,7 @@ export function ProjectToolsView({
   const hasMovableGlobalItems = globalCustomTools.length > 0 || globalCustomPlaybooks.length > 0;
 
   const [activeTab, setActiveTab] = useState<"shortcuts" | string>(() => {
+    if (launchRequest?.tab === "shortcuts") return "shortcuts";
     if (launchRequest?.toolId) return launchRequest.toolId;
     return orderedTools[0]?.id ?? "shortcuts";
   });
@@ -166,7 +168,13 @@ export function ProjectToolsView({
   }, [project.id, orderedTools, projectPlaybooks.length]);
 
   useEffect(() => {
-    if (!launchRequest?.toolId) return;
+    if (!launchRequest) return;
+    if (launchRequest.tab === "shortcuts") {
+      setActiveTab("shortcuts");
+      setHandoffState(null);
+      return;
+    }
+    if (!launchRequest.toolId) return;
     if (orderedTools.some((t) => t.id === launchRequest.toolId || t.slug === launchRequest.toolId)) {
       const matched = orderedTools.find((t) => t.id === launchRequest.toolId || t.slug === launchRequest.toolId);
       if (matched) {
