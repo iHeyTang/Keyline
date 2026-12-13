@@ -643,6 +643,7 @@ export function TasksView({
   const toolsActive = onShowToolsChange ? showTools : localShowTools;
   const setToolsActive = onShowToolsChange ?? setLocalShowTools;
   const [projectToolsTreeCollapsed, setProjectToolsTreeCollapsed] = useState(false);
+  const [tasksSectionCollapsed, setTasksSectionCollapsed] = useState(false);
   const [activeProjectToolsStageTab, setActiveProjectToolsStageTab] = useState<string | null>(null);
   const [projectCapMenuOpen, setProjectCapMenuOpen] = useState(false);
   const [selectedRailAutomationKey, setSelectedRailAutomationKey] = useState<string | null>(null);
@@ -1899,172 +1900,245 @@ export function TasksView({
             </div>
           )}
 
-          {totalVisibleTasks === 0 ? (
-            <div className="pp-task-rail-empty">
-              {normalizedQuery || effectiveAgentFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
-                <>
-                  <span>没有匹配的任务</span>
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setCurrentAgentFilter("all");
-                      if (!hideProjectFilterChrome) setCurrentProjectFilter("all");
-                    }}
-                  >
-                    清空筛选
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span>还没有任务</span>
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
-                  >
-                    + 新建任务
-                  </button>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="pp-task-rail-groups">
-              {myTurnTotalCount > 0 && (
-                <div className="pp-task-rail-group">
-                  <button
-                    type="button"
-                    className="pp-task-rail-group-btn"
-                    aria-expanded={myTurnOpen}
-                    onClick={() => setMyTurnOpen((v) => !v)}
-                  >
-                    <svg className="pp-task-rail-chevron" data-expanded={myTurnOpen || undefined} width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                    </svg>
-                    <span className="pp-task-rail-group-title">待我处理</span>
-                    <span className="pp-project-rail-count" data-tone="warn">{myTurnTotalCount}</span>
-                  </button>
+          {(() => {
+            const tasksSectionExpanded = !tasksSectionCollapsed || Boolean(normalizedQuery);
+            const createTaskLabel = selectedProject ? `在「${selectedProject.name}」新建任务` : "新建任务";
+            return (
+              <div className="pp-task-rail-group pp-task-rail-tasks-section" role="region" aria-label={selectedProject ? `${selectedProject.name} 任务` : "任务"}>
+                <div className="pp-task-rail-tools-head" data-collapsible={totalVisibleTasks > 0 || undefined}>
+                  {totalVisibleTasks > 0 ? (
+                    <button
+                      type="button"
+                      className="pp-task-rail-tools-toggle"
+                      aria-expanded={tasksSectionExpanded}
+                      onClick={() => setTasksSectionCollapsed((v) => !v)}
+                    >
+                      <svg
+                        className="pp-task-rail-chevron"
+                        data-expanded={tasksSectionExpanded || undefined}
+                        width="10"
+                        height="10"
+                        viewBox="0 0 12 12"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                      </svg>
+                      <span className="pp-task-rail-group-title">任务</span>
+                      <span className="pp-project-rail-count">{totalVisibleTasks}</span>
+                    </button>
+                  ) : (
+                    <span className="pp-task-rail-tools-static-head">
+                      <svg
+                        className="pp-task-rail-chevron pp-task-rail-chevron-muted"
+                        width="10"
+                        height="10"
+                        viewBox="0 0 12 12"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                      </svg>
+                      <span className="pp-task-rail-group-title">任务</span>
+                    </span>
+                  )}
 
-                  {myTurnOpen && (
-                    <div className="pp-task-rail-group-list">
-                      {scopedExternalPending.map((item) => {
-                        const isSelected = activeStage.kind === "external" && activeStage.item.id === item.id;
-                        const source = resolveInboxItemSource(item, {
-                          channelsById,
-                          externalChannelLinksById,
-                          mattersById,
-                          agentsById,
-                        });
-                        return (
-                          <div
-                            key={item.id}
-                            className="pp-task-rail-item"
-                            role="button"
-                            tabIndex={0}
-                            aria-selected={isSelected}
-                            data-selected={isSelected || undefined}
-                            data-unseen="true"
-                            onClick={() => handleSelectExternalItem(item.id)}
-                            onKeyDown={(e) => {
-                              if (e.target !== e.currentTarget) return;
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                handleSelectExternalItem(item.id);
-                              }
-                            }}
-                          >
-                            <span className="pp-task-rail-glyph" aria-hidden="true">
-                              <span className="pp-dot" data-state="warn" />
-                            </span>
-                            <div className="pp-task-rail-copy">
-                              <div className="pp-task-rail-top">
-                                <span className="pp-task-rail-title">{item.title}</span>
-                                <span className="pp-task-rail-time">{formatShortTime(item.updatedAt)}</span>
-                              </div>
-                              <div className="pp-task-rail-sub">
-                                <span className="pp-task-rail-tag" data-tone="warn">
-                                  {item.kind === "decision" ? "待拍板" : "待审方案"}
-                                </span>
-                                <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
-                              </div>
-                            </div>
+                  <Tooltip
+                    content={createTaskLabel}
+                    placement="down"
+                    renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-task-rail-tools-add-btn pp-task-rail-tasks-add-btn"
+                        aria-label={createTaskLabel}
+                        onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
+                      >
+                        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                          <path d="M8 3.2v9.6M3.2 8h9.6" />
+                        </svg>
+                      </button>
+                    )}
+                  />
+                </div>
+
+                {totalVisibleTasks === 0 ? (
+                  <div className="pp-task-rail-empty">
+                    {normalizedQuery || effectiveAgentFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
+                      <>
+                        <span>没有匹配的任务</span>
+                        <button
+                          type="button"
+                          className="pp-text-link"
+                          onClick={() => {
+                            setSearchQuery("");
+                            setCurrentAgentFilter("all");
+                            if (!hideProjectFilterChrome) setCurrentProjectFilter("all");
+                          }}
+                        >
+                          清空筛选
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span>还没有任务</span>
+                        <button
+                          type="button"
+                          className="pp-text-link"
+                          onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}
+                        >
+                          + 新建任务
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : tasksSectionExpanded ? (
+                  <div className="pp-task-rail-groups">
+                    {myTurnTotalCount > 0 && (
+                      <div className="pp-task-rail-group">
+                        <button
+                          type="button"
+                          className="pp-task-rail-group-btn"
+                          aria-expanded={myTurnOpen}
+                          onClick={() => setMyTurnOpen((v) => !v)}
+                        >
+                          <svg className="pp-task-rail-chevron" data-expanded={myTurnOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                          </svg>
+                          <span className="pp-task-rail-group-title">待我处理</span>
+                          <span className="pp-project-rail-count" data-tone="warn">{myTurnTotalCount}</span>
+                        </button>
+
+                        {myTurnOpen && (
+                          <div className="pp-task-rail-group-list">
+                            {scopedExternalPending.map((item) => {
+                              const isSelected = activeStage.kind === "external" && activeStage.item.id === item.id;
+                              const source = resolveInboxItemSource(item, {
+                                channelsById,
+                                externalChannelLinksById,
+                                mattersById,
+                                agentsById,
+                              });
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="pp-task-rail-item"
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
+                                  data-selected={isSelected || undefined}
+                                  data-unseen="true"
+                                  onClick={() => handleSelectExternalItem(item.id)}
+                                  onKeyDown={(e) => {
+                                    if (e.target !== e.currentTarget) return;
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      handleSelectExternalItem(item.id);
+                                    }
+                                  }}
+                                >
+                                  <span className="pp-task-rail-glyph" aria-hidden="true">
+                                    <span className="pp-dot" data-state="warn" />
+                                  </span>
+                                  <div className="pp-task-rail-copy">
+                                    <div className="pp-task-rail-top">
+                                      <span className="pp-task-rail-title">{item.title}</span>
+                                      <span className="pp-task-rail-time">{formatShortTime(item.updatedAt)}</span>
+                                    </div>
+                                    <div className="pp-task-rail-sub">
+                                      <span className="pp-task-rail-tag" data-tone="warn">
+                                        {item.kind === "decision" ? "待拍板" : "待审方案"}
+                                      </span>
+                                      <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {myTurnPartition.allMyTurn.map(renderSidebarMatterItem)}
                           </div>
-                        );
-                      })}
-                      {myTurnPartition.allMyTurn.map(renderSidebarMatterItem)}
-                    </div>
-                  )}
-                </div>
-              )}
+                        )}
+                      </div>
+                    )}
 
-              {inProgressMatters.length > 0 && (
-                <div className="pp-task-rail-group">
-                  <button
-                    type="button"
-                    className="pp-task-rail-group-btn"
-                    aria-expanded={inProgressOpen}
-                    onClick={() => setInProgressOpen((v) => !v)}
-                  >
-                    <svg className="pp-task-rail-chevron" data-expanded={inProgressOpen || undefined} width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                    </svg>
-                    <span className="pp-task-rail-group-title">推进中</span>
-                    <span className="pp-project-rail-count">{inProgressMatters.length}</span>
-                  </button>
-                  {inProgressOpen && (
-                    <div className="pp-task-rail-group-list">
-                      {inProgressMatters.map(renderSidebarMatterItem)}
-                    </div>
-                  )}
-                </div>
-              )}
+                    {inProgressMatters.length > 0 && (
+                      <div className="pp-task-rail-group">
+                        <button
+                          type="button"
+                          className="pp-task-rail-group-btn"
+                          aria-expanded={inProgressOpen}
+                          onClick={() => setInProgressOpen((v) => !v)}
+                        >
+                          <svg className="pp-task-rail-chevron" data-expanded={inProgressOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                          </svg>
+                          <span className="pp-task-rail-group-title">推进中</span>
+                          <span className="pp-project-rail-count" data-muted="true">{inProgressMatters.length}</span>
+                        </button>
+                        {inProgressOpen && (
+                          <div className="pp-task-rail-group-list">
+                            {inProgressMatters.map(renderSidebarMatterItem)}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-              {waitingMatters.length > 0 && (
-                <div className="pp-task-rail-group">
-                  <button
-                    type="button"
-                    className="pp-task-rail-group-btn"
-                    aria-expanded={waitingOpen}
-                    onClick={() => setWaitingOpen((v) => !v)}
-                  >
-                    <svg className="pp-task-rail-chevron" data-expanded={waitingOpen || undefined} width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                    </svg>
-                    <span className="pp-task-rail-group-title">等待中</span>
-                    <span className="pp-project-rail-count" data-muted="true">{waitingMatters.length}</span>
-                  </button>
-                  {waitingOpen && (
-                    <div className="pp-task-rail-group-list">
-                      {waitingMatters.map(renderSidebarMatterItem)}
-                    </div>
-                  )}
-                </div>
-              )}
+                    {waitingMatters.length > 0 && (
+                      <div className="pp-task-rail-group">
+                        <button
+                          type="button"
+                          className="pp-task-rail-group-btn"
+                          aria-expanded={waitingOpen}
+                          onClick={() => setWaitingOpen((v) => !v)}
+                        >
+                          <svg className="pp-task-rail-chevron" data-expanded={waitingOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                          </svg>
+                          <span className="pp-task-rail-group-title">等待中</span>
+                          <span className="pp-project-rail-count" data-muted="true">{waitingMatters.length}</span>
+                        </button>
+                        {waitingOpen && (
+                          <div className="pp-task-rail-group-list">
+                            {waitingMatters.map(renderSidebarMatterItem)}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-              {closedMatters.length > 0 && (
-                <div className="pp-task-rail-group">
-                  <button
-                    type="button"
-                    className="pp-task-rail-group-btn"
-                    aria-expanded={closedGroupExpanded}
-                    onClick={() => setClosedOpenOverride(!closedGroupExpanded)}
-                  >
-                    <svg className="pp-task-rail-chevron" data-expanded={closedGroupExpanded || undefined} width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                    </svg>
-                    <span className="pp-task-rail-group-title">已完成</span>
-                    <span className="pp-project-rail-count" data-muted="true">{closedMatters.length}</span>
-                  </button>
-                  {closedGroupExpanded && (
-                    <div className="pp-task-rail-group-list">
-                      {closedMatters.map(renderSidebarMatterItem)}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+                    {closedMatters.length > 0 && (
+                      <div className="pp-task-rail-group">
+                        <button
+                          type="button"
+                          className="pp-task-rail-group-btn"
+                          aria-expanded={closedGroupExpanded}
+                          onClick={() => setClosedOpenOverride(!closedGroupExpanded)}
+                        >
+                          <svg className="pp-task-rail-chevron" data-expanded={closedGroupExpanded || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                          </svg>
+                          <span className="pp-task-rail-group-title">已完成</span>
+                          <span className="pp-project-rail-count" data-muted="true">{closedMatters.length}</span>
+                        </button>
+                        {closedGroupExpanded && (
+                          <div className="pp-task-rail-group-list">
+                            {closedMatters.map(renderSidebarMatterItem)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
         </DeskListSidebar>
 
       <section

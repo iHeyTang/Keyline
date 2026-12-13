@@ -19345,13 +19345,17 @@ button.pp-list-row[aria-selected="true"],
   white-space: nowrap;
 }
 
+.pp-task-rail-tasks-section {
+  min-width: 0;
+}
+
 .pp-task-rail-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 36px 12px;
+  padding: 24px 12px;
   text-align: center;
   font-size: 12.5px;
   color: var(--pp-ink-faint);
@@ -19360,8 +19364,8 @@ button.pp-list-row[aria-selected="true"],
 .pp-task-rail-groups {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 12px;
+  gap: 8px;
+  padding: 2px 0 12px;
 }
 
 .pp-task-rail-group {
@@ -19370,30 +19374,43 @@ button.pp-list-row[aria-selected="true"],
   gap: 2px;
 }
 
+/* Status sub-group header under the top-level 「任务」 section (lighter visual tier) */
 .pp-task-rail-group-btn {
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   width: 100%;
-  min-height: 24px;
-  padding: 4px 8px;
+  min-height: 22px;
+  padding: 3px 8px 3px 12px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--keyline-text-secondary);
+  color: var(--pp-ink-faint, var(--keyline-text-secondary));
   font-family: var(--keyline-font-sans);
-  font-size: 11.5px;
-  font-weight: var(--keyline-font-weight-semibold);
-  line-height: 1.4;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease;
 }
 
+.pp-task-rail-group-btn .pp-task-rail-chevron {
+  opacity: 0.78;
+}
+
+.pp-task-rail-group-btn .pp-project-rail-count {
+  font-size: 10.5px;
+}
+
 .pp-task-rail-group-btn:hover {
   background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
+}
+
+.pp-task-rail-group-btn:hover .pp-task-rail-chevron {
+  opacity: 1;
 }
 
 .pp-task-rail-group-title {
