@@ -421,6 +421,7 @@ function TraceStepItem({
     && Boolean(step.tool.output || step.tool.outputDeferred);
   const hasDetails = Boolean(
     hasRichWebSearch
+    || (step.images && step.images.length > 0)
     || step.output?.trim()
     || step.error?.trim()
     || (step.kind === "command" && step.command && step.command.includes("\n"))
@@ -532,7 +533,7 @@ function TraceStepItem({
           </div>
         )}
 
-        {step.images && step.images.length > 0 && (
+        {expanded && step.images && step.images.length > 0 && (
           <div className="pp-trace-images" data-count={step.images.length === 1 ? "1" : "many"}>
             {step.images.map((img, idx) => (
               <TraceStepImageThumb
