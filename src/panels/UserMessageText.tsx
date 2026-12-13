@@ -1,14 +1,27 @@
-import { Fragment, useMemo } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  createContext,
+  memo,
+  useContext,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { MentionableAgent } from "../../packages/agent/agent-mention.ts";
 import type {
   ComposerSkillItem,
   ComposerSlashCommand,
   PlaybookLike,
 } from "../../packages/agent/composer-commands.ts";
+import { parseUserBubbleContent } from "../shared/composer-syntax";
 import {
-  parseUserBubbleContent,
-  tokenizeComposerSyntax,
-} from "../shared/composer-syntax";
+  remarkUserMessageMarkdown,
+  transformUserMarkdownUrl,
+} from "./user-message-markdown";
 
 export interface UserMessageTextProps {
   text: string;
@@ -17,26 +30,211 @@ export interface UserMessageTextProps {
   playbooks?: readonly Pick<PlaybookLike, "id" | "title" | "slashSlug">[];
   skills?: readonly Pick<ComposerSkillItem, "id" | "name">[];
   onOpenAgent?: (agentId: string) => void;
+  onOpenLink?: (href: string) => void;
 }
 
-export function UserMessageText({
+interface UserMessageRenderContextValue {
+  onOpenAgent?: (agentId: string) => void;
+  onOpenLink?: (href: string) => void;
+}
+
+const UserMessageRenderContext = createContext<UserMessageRenderContextValue>({});
+
+function hasActiveTextSelection(): boolean {
+  if (typeof window === "undefined") return false;
+  const sel = window.getSelection();
+  return Boolean(sel && !sel.isCollapsed && sel.toString().length > 0);
+}
+
+function UserMarkdownCodeBlock({
+  source,
+  children,
+  preProps,
+}: {
+  source: string;
+  children: ReactNode;
+  preProps: Record<string, unknown>;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    const run = isTauri()
+      ? invoke("copy_text", { text: source }).catch(() => navigator.clipboard.writeText(source))
+      : navigator.clipboard.writeText(source);
+    void Promise.resolve(run).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    }).catch(() => {});
+  };
+
+  return (
+    <div className="pp-user-md-code-block">
+      {source.trim().length > 0 && (
+        <div className="pp-user-md-code-actions" role="toolbar" aria-label="代码块操作">
+          <button
+            type="button"
+            className="pp-user-md-code-copy"
+            onClick={handleCopy}
+          >
+            {copied ? "已复制" : "复制"}
+          </button>
+        </div>
+      )}
+      <pre {...preProps}>{children}</pre>
+    </div>
+  );
+}
+
+const UserMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
+  const code = node?.children.length === 1 ? node.children[0] : undefined;
+  if (code?.type !== "element" || code.tagName !== "code") {
+    return <pre {...props}>{children}</pre>;
+  }
+  const source = code.children
+    .map((part) => (part.type === "text" ? part.value : ""))
+    .join("")
+    .trimEnd();
+  return (
+    <UserMarkdownCodeBlock source={source} preProps={props as Record<string, unknown>}>
+      {children}
+    </UserMarkdownCodeBlock>
+  );
+};
+
+const UserMarkdownAnchor: Components["a"] = ({
+  node: _,
+  href,
+  children,
+  ...attributes
+}) => {
+  const { onOpenLink } = useContext(UserMessageRenderContext);
+  if (!href) return <span>{children}</span>;
+  return (
+    <a
+      {...attributes}
+      href={href}
+      tabIndex={0}
+      className="pp-user-md-link"
+      title={href}
+      onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+        event.preventDefault();
+        if (hasActiveTextSelection()) return;
+        onOpenLink?.(href);
+      }}
+      onAuxClick={(event: MouseEvent<HTMLAnchorElement>) => {
+        event.preventDefault();
+      }}
+    >
+      {children}
+    </a>
+  );
+};
+
+type UserSyntaxSpanProps = ComponentProps<"span"> & {
+  node?: unknown;
+  "data-user-syntax"?: string;
+  "data-kind"?: string;
+  "data-agent-id"?: string;
+  "data-agent-name"?: string;
+  "data-command-title"?: string;
+  "data-skill-name"?: string;
+  "data-file-path"?: string;
+};
+
+const UserMarkdownSpan = ({
+  node: _,
+  "data-user-syntax": isUserSyntax,
+  "data-kind": kind,
+  "data-agent-id": agentId,
+  "data-agent-name": agentName,
+  "data-command-title": commandTitle,
+  "data-skill-name": skillName,
+  "data-file-path": filePath,
+  children,
+  ...rest
+}: UserSyntaxSpanProps) => {
+  const { onOpenAgent } = useContext(UserMessageRenderContext);
+
+  if (isUserSyntax !== "true" || !kind) {
+    return <span {...rest}>{children}</span>;
+  }
+
+  const rawText = typeof children === "string" ? children : "";
+  const canOpenPartner = kind === "partner" && Boolean(onOpenAgent && agentId);
+  const title = kind === "partner"
+    ? (canOpenPartner
+        ? `点击前往与「${agentName ?? rawText.slice(1)}」的对话`
+        : `提及伙伴：${agentName ?? rawText.slice(1)}`)
+    : kind === "command"
+      ? (commandTitle ? `指令：${commandTitle}` : `指令：${rawText}`)
+      : kind === "skill"
+        ? `技能：${skillName ?? rawText.slice(1)}`
+        : `引用路径：${filePath ?? rawText.slice(1)}`;
+
+  return (
+    <span
+      className="pp-user-syntax-pill"
+      data-kind={kind}
+      data-clickable={canOpenPartner || undefined}
+      role={canOpenPartner ? "button" : undefined}
+      tabIndex={canOpenPartner ? 0 : undefined}
+      title={title}
+      onClick={canOpenPartner ? () => {
+        if (hasActiveTextSelection()) return;
+        if (agentId) onOpenAgent?.(agentId);
+      } : undefined}
+      onKeyDown={canOpenPartner ? (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          if (agentId) onOpenAgent?.(agentId);
+        }
+      } : undefined}
+    >
+      {children}
+    </span>
+  );
+};
+
+const UserMarkdownImage: Components["img"] = ({ node: _, alt }) => (
+  alt ? <span className="pp-user-md-image">{alt}</span> : null
+);
+
+const UserMarkdownTable: Components["table"] = ({ node: _, children }) => (
+  <div className="pp-user-md-table" role="region" aria-label="表格" tabIndex={0}>
+    <table>{children}</table>
+  </div>
+);
+
+// Keep component identities module-stable so React never unmounts/remounts
+// interactive <a> or @partner pill nodes mid-click across parent re-renders.
+const USER_MARKDOWN_COMPONENTS: Components = {
+  pre: UserMarkdownPre,
+  a: UserMarkdownAnchor,
+  span: UserMarkdownSpan as Components["span"],
+  img: UserMarkdownImage,
+  table: UserMarkdownTable,
+};
+
+export const UserMessageText = memo(function UserMessageText({
   text,
   agents,
   commands,
   playbooks,
   skills,
   onOpenAgent,
+  onOpenLink,
 }: UserMessageTextProps) {
   const { directives, body } = useMemo(() => parseUserBubbleContent(text), [text]);
-  const segments = useMemo(
-    () =>
-      tokenizeComposerSyntax(body, {
-        agents,
-        commands,
-        playbooks,
-        skills,
-      }),
-    [body, agents, commands, playbooks, skills],
+  const remarkPlugins = useMemo<NonNullable<ComponentProps<typeof Markdown>["remarkPlugins"]>>(
+    () => [
+      [remarkGfm, { singleTilde: false }],
+      [remarkUserMessageMarkdown, { agents, commands, playbooks, skills }],
+    ],
+    [agents, commands, playbooks, skills],
+  );
+  const renderContext = useMemo<UserMessageRenderContextValue>(
+    () => ({ onOpenAgent, onOpenLink }),
+    [onOpenAgent, onOpenLink],
   );
 
   if (!text) return null;
@@ -67,46 +265,18 @@ export function UserMessageText({
         </div>
       )}
       {body && (
-        <p className="pp-user-bubble-text">
-          {segments.map((seg) => {
-            if (seg.kind === "text") {
-              return <Fragment key={seg.start}>{seg.text}</Fragment>;
-            }
-            const canOpenPartner = seg.kind === "partner" && Boolean(onOpenAgent && seg.agentId);
-            const title = seg.kind === "partner"
-              ? (canOpenPartner ? `点击前往与「${seg.agentName ?? seg.text.slice(1)}」的对话` : `提及伙伴：${seg.agentName ?? seg.text.slice(1)}`)
-              : seg.kind === "command"
-                ? (seg.commandTitle ? `指令：${seg.commandTitle}` : `指令：${seg.text}`)
-                : seg.kind === "skill"
-                  ? `技能：${seg.skillName ?? seg.text.slice(1)}`
-                  : `引用路径：${seg.filePath ?? seg.text.slice(1)}`;
-            return (
-              <span
-                key={seg.start}
-                className="pp-user-syntax-pill"
-                data-kind={seg.kind}
-                data-clickable={canOpenPartner || undefined}
-                role={canOpenPartner ? "button" : undefined}
-                tabIndex={canOpenPartner ? 0 : undefined}
-                title={title}
-                onClick={canOpenPartner ? () => {
-                  const sel = window.getSelection();
-                  if (sel && !sel.isCollapsed && sel.toString().length > 0) return;
-                  if (seg.agentId) onOpenAgent?.(seg.agentId);
-                } : undefined}
-                onKeyDown={canOpenPartner ? (event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    if (seg.agentId) onOpenAgent?.(seg.agentId);
-                  }
-                } : undefined}
-              >
-                {seg.text}
-              </span>
-            );
-          })}
-        </p>
+        <div className="pp-user-bubble-markdown">
+          <UserMessageRenderContext.Provider value={renderContext}>
+            <Markdown
+              remarkPlugins={remarkPlugins}
+              urlTransform={transformUserMarkdownUrl}
+              components={USER_MARKDOWN_COMPONENTS}
+            >
+              {body}
+            </Markdown>
+          </UserMessageRenderContext.Provider>
+        </div>
       )}
     </>
   );
-}
+});

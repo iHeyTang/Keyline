@@ -5588,6 +5588,7 @@ export function AgentWorkspaceWindow({
                                           const target = agentsById.get(agentId);
                                           if (target) void ensureDirectChannel(target);
                                         }}
+                                        onOpenLink={openExternalLink}
                                       />
                                     )}
                                     {Boolean(msg.attachments?.length) && (
