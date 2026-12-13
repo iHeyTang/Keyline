@@ -126,13 +126,6 @@ import {
   inspectWorkspaceDiff,
 } from "./workspace-diff.ts";
 import {
-  capturePreTurnSnapshot,
-  finalizeTurnSnapshot,
-  listTaskSnapshots,
-  rollbackTaskSnapshot,
-  type PendingTurnSnapshot,
-} from "./workspace-snapshots.ts";
-import {
   distillTaskToMicroToolDraft,
   distillTaskToPlaybookDraft,
   evaluateTwoStageGate,
@@ -3613,15 +3606,6 @@ export class AgentEngine {
         const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
         return discardWorkspaceChanges(workspaceDir, targetDir);
       }
-      case "matter_list_snapshots": {
-        const taskId = validation(args.taskId, "任务标识", 64);
-        return listTaskSnapshots(this.store.dataDir, taskId);
-      }
-      case "matter_rollback_snapshot": {
-        const taskId = validation(args.taskId, "任务标识", 64);
-        const snapshotId = validation(args.snapshotId, "快照标识", 128);
-        return rollbackTaskSnapshot(this.store.dataDir, taskId, snapshotId);
-      }
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
         if (this.foregroundRuns.has(channelId)) throw new Error("请等待当前回复结束后再重新开始。");
@@ -4758,7 +4742,6 @@ export class AgentEngine {
     let lastPublish = 0;
     let publishTimer: NodeJS.Timeout | undefined;
     let workspaceCleanup = () => {};
-    let pendingTurnSnapshot: PendingTurnSnapshot | null = null;
     let mcpToken: string | undefined;
     let externalUsage: RunUsage | undefined;
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
@@ -4814,19 +4797,6 @@ export class AgentEngine {
       };
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
-      if (!executionWorkspace.usedWorktree) {
-        try {
-          pendingTurnSnapshot = capturePreTurnSnapshot({
-            dataDir: this.store.dataDir,
-            taskId: rootTaskId ?? backgroundTaskId ?? runId,
-            runId,
-            workspacePath: executionWorkspace.cwd,
-            label: boundText(request.text, 72),
-          });
-        } catch {
-          pendingTurnSnapshot = null;
-        }
-      }
 
       const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, agent.id);
       const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, boundSkills, {
@@ -5318,23 +5288,6 @@ export class AgentEngine {
       clearTimeout(publishTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       this.browser.markRunCompleted(runId);
-      if (pendingTurnSnapshot) {
-        try {
-          const savedSnapshot = finalizeTurnSnapshot(pendingTurnSnapshot);
-          if (savedSnapshot) {
-            this.store.event(runId, "turn_snapshot", {
-              snapshotId: savedSnapshot.id,
-              workspacePath: savedSnapshot.workspacePath,
-              created: savedSnapshot.created.length,
-              modified: savedSnapshot.modified.length,
-              deleted: savedSnapshot.deleted.length,
-            });
-          }
-        } catch {
-          // Best-effort snapshot finalization should never abort run completion
-        }
-        pendingTurnSnapshot = null;
-      }
       workspaceCleanup();
       if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
         status = "interrupted";
