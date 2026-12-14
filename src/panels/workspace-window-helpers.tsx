@@ -9,6 +9,7 @@ import type {
   FolderWatcher,
   GitHubWatcher,
   InboxItem,
+  LiveRunSummary,
   MailboxMessage,
   MatterDocument,
   MatterSummary,
@@ -75,6 +76,7 @@ export interface WorkspaceBundle {
   quickActions?: QuickAction[];
   inbox?: InboxItem[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
+  liveRuns?: LiveRunSummary[];
   snapshot: Snapshot;
 }
 
