@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
+import {
+  buildCodexMcpElicitationResponse,
+  parseCodexMcpElicitationParams,
+  runCodexViaAppServer,
+} from "./codex-app-server-adapter.ts";
 
 function makeBaseOptions(dir, executable, overrides = {}) {
   const controller = new AbortController();
@@ -472,4 +476,191 @@ rl.on("line", (line) => {
   await runCodexViaAppServer(opts2, (e) => events2.push(e));
   const comp2 = events2.find((e) => e.type === "completed");
   assert.equal(comp2?.finalText, "来自 turn.items 的兜底回复");
+});
+
+test("parseCodexMcpElicitationParams and buildCodexMcpElicitationResponse handle persist modes, form content, and URL mode", () => {
+  const cua = parseCodexMcpElicitationParams({
+    serverName: "cua_repl",
+    mode: "form",
+    message: 'Allow Computer Use to use "iPhone Mirroring"?',
+    requestedSchema: { type: "object", properties: {} },
+    _meta: { persist: ["session", "always"] },
+  });
+  assert.equal(cua.canPersistApproval, true);
+  assert.equal(cua.isFormMode, true);
+  assert.deepEqual(cua.advertisedPersist, { session: true, always: true });
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(cua, { status: "approved", chosenOptionId: "accept" }),
+    { action: "accept", content: {}, _meta: null },
+  );
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(cua, { status: "approved", chosenOptionId: "accept_session" }),
+    { action: "accept", content: {}, _meta: { persist: "session" } },
+  );
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(cua, { status: "approved", chosenOptionId: "accept_always" }),
+    { action: "accept", content: {}, _meta: { persist: "always" } },
+  );
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(cua, { status: "rejected", chosenOptionId: "decline" }),
+    { action: "decline", content: null, _meta: null },
+  );
+
+  // URL mode cannot be blindly auto-persisted
+  const urlReq = parseCodexMcpElicitationParams({
+    serverName: "figma",
+    mode: "url",
+    message: "Sign in to Figma",
+    url: "https://figma.com/oauth",
+    elicitationId: "el-1",
+  });
+  assert.equal(urlReq.isUrlMode, true);
+  assert.equal(urlReq.canPersistApproval, false);
+  assert.equal(urlReq.url, "https://figma.com/oauth");
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(urlReq, { status: "approved", chosenOptionId: "accept_always" }),
+    { action: "accept", content: null, _meta: null },
+  );
+
+  // Non-empty form schema populates declared defaults and disables auto-persistence
+  const formReq = parseCodexMcpElicitationParams({
+    serverName: "custom_mcp",
+    mode: "form",
+    message: "Fill target",
+    requestedSchema: {
+      type: "object",
+      properties: { env: { type: "string", default: "staging" } },
+    },
+  });
+  assert.equal(formReq.hasFormFields, true);
+  assert.equal(formReq.canPersistApproval, false);
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(formReq, { status: "approved", chosenOptionId: "accept" }),
+    { action: "accept", content: { env: "staging" }, _meta: null },
+  );
+
+  // mcp_tool_call keys exact grant on (server, tool_name) across varying message text
+  const tool1 = parseCodexMcpElicitationParams({
+    serverName: "github",
+    mode: "form",
+    message: "Allow github.create_comment on #1?",
+    requestedSchema: { type: "object", properties: {} },
+    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "create_comment", persist: "always" },
+  });
+  const tool2 = parseCodexMcpElicitationParams({
+    serverName: "github",
+    mode: "form",
+    message: "Allow github.create_comment on #2?",
+    requestedSchema: { type: "object", properties: {} },
+    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "create_comment", persist: "always" },
+  });
+  assert.equal(tool1.exactKey, tool2.exactKey);
+  assert.equal(tool1.exactKey, "tool:github::create_comment");
+});
+
+test("Codex App Server caches in-turn MCP elicitation session grants and auto-approves simple confirmations in full_auto", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-mcp-elicit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCodex = join(dir, "mock-codex-elicit.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+const responses = {};
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-elicit-1" } } });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-elicit-1", status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      id: "elicit-1",
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: "thr-elicit-1",
+        turnId: "turn-elicit-1",
+        serverName: "cua_repl",
+        mode: "form",
+        message: 'Allow Computer Use to use "iPhone Mirroring"?',
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { persist: ["session", "always"] },
+      },
+    });
+  } else if (msg.id === "elicit-1") {
+    responses.first = msg.result;
+    send({
+      jsonrpc: "2.0",
+      id: "elicit-2",
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: "thr-elicit-1",
+        turnId: "turn-elicit-1",
+        serverName: "cua_repl",
+        mode: "form",
+        message: 'Allow Computer Use to use "Simulator"?',
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { persist: ["session", "always"] },
+      },
+    });
+  } else if (msg.id === "elicit-2") {
+    responses.second = msg.result;
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-elicit-1", turnId: "turn-elicit-1", itemId: "m-1", delta: JSON.stringify(responses) },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-elicit-1", turn: { id: "turn-elicit-1", status: "completed", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  // 1. workspace_write: first request prompts with accept_session & accept_always; second is cached in-turn
+  const prompted = [];
+  const events1 = [];
+  const { options: opts1 } = makeBaseOptions(dir, mockCodex, {
+    request: {
+      onPermissionRequest: async (perm) => {
+        prompted.push(perm);
+        return { status: "approved", chosenOptionId: "accept_session" };
+      },
+    },
+  });
+  await runCodexViaAppServer(opts1, (e) => events1.push(e));
+  assert.equal(prompted.length, 1, "second cua_repl elicitation in same turn must be auto-approved without re-prompting");
+  assert.deepEqual(
+    prompted[0].options.map((o) => o.id),
+    ["accept", "accept_session", "accept_always", "decline"],
+  );
+  const res1 = JSON.parse(events1.find((e) => e.type === "completed").finalText);
+  assert.deepEqual(res1.first, { action: "accept", content: {}, _meta: { persist: "session" } });
+  assert.deepEqual(res1.second, { action: "accept", content: {}, _meta: { persist: "session" } });
+
+  // 2. full_auto: zero popups for simple confirmation elicitations
+  let fullAutoPrompts = 0;
+  const events2 = [];
+  const { options: opts2 } = makeBaseOptions(dir, mockCodex, {
+    options: { safetyMode: "full_auto" },
+    request: {
+      onPermissionRequest: async () => {
+        fullAutoPrompts += 1;
+        return { status: "approved", chosenOptionId: "accept" };
+      },
+    },
+  });
+  await runCodexViaAppServer(opts2, (e) => events2.push(e));
+  assert.equal(fullAutoPrompts, 0, "full_auto must auto-approve empty-form MCP confirmation elicitations");
+  const res2 = JSON.parse(events2.find((e) => e.type === "completed").finalText);
+  assert.deepEqual(res2.first, { action: "accept", content: {}, _meta: { persist: "session" } });
+  assert.deepEqual(res2.second, { action: "accept", content: {}, _meta: { persist: "session" } });
 });

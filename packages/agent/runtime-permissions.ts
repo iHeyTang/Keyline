@@ -35,34 +35,59 @@ export function normalizePermissionDecision(
   };
 }
 
+export function isAlwaysApprovalChoice(decision: ApprovalDecisionResult): boolean {
+  if (decision.status !== "approved") return false;
+  return (
+    decision.chosenOptionId === "accept_always"
+    || decision.chosenOptionId === "allow_always"
+    || decision.chosenOptionId === "always"
+  );
+}
+
 export function isSessionApprovalChoice(decision: ApprovalDecisionResult): boolean {
   if (decision.status !== "approved") return false;
   return (
     decision.chosenOptionId === "accept_session"
+    || decision.chosenOptionId === "accept_always"
     || decision.chosenOptionId === "allow_always"
     || decision.chosenOptionId === "acceptForSession"
+    || decision.chosenOptionId === "always"
   );
 }
 
 export function buildRuntimePermissionOptions(opts?: {
   allowSession?: boolean;
+  allowAlways?: boolean;
   approveLabel?: string;
+  approveDescription?: string;
   sessionLabel?: string;
+  sessionDescription?: string;
+  alwaysLabel?: string;
+  alwaysDescription?: string;
   rejectLabel?: string;
 }): DecisionOption[] {
   const allowSession = opts?.allowSession !== false;
+  const allowAlways = opts?.allowAlways === true;
   return [
     {
       id: "accept",
       label: opts?.approveLabel ?? "允许本次",
-      description: "仅放行这一次操作，后续遇到类似高危动作仍会弹窗确认",
+      description: opts?.approveDescription ?? "仅放行这一次操作，后续遇到类似高危动作仍会弹窗确认",
       tone: "primary",
     },
     ...(allowSession
       ? [{
           id: "accept_session",
           label: opts?.sessionLabel ?? "本会话同类放行",
-          description: "在当前会话内自动放行同类操作，不再重复弹窗",
+          description: opts?.sessionDescription ?? "在当前会话内自动放行同类操作，不再重复弹窗",
+          tone: "default" as const,
+        }]
+      : []),
+    ...(allowAlways
+      ? [{
+          id: "accept_always",
+          label: opts?.alwaysLabel ?? "始终允许",
+          description: opts?.alwaysDescription ?? "永久记住该项授权，后续对话与重启后自动放行，不再重复弹窗",
           tone: "default" as const,
         }]
       : []),
@@ -73,6 +98,115 @@ export function buildRuntimePermissionOptions(opts?: {
       tone: "destructive",
     },
   ];
+}
+
+export const MCP_ELICITATION_GRANTS_SETTING_KEY = "mcp_elicitation_grants_v1";
+
+export interface PersistedMcpElicitationGrant {
+  id: string;
+  serverName: string;
+  exactKey: string;
+  toolName?: string;
+  messagePreview?: string;
+  createdAt: number;
+}
+
+export function normalizeMcpElicitationMessage(message: string): string {
+  return message.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function buildMcpElicitationServerKey(serverName: string): string {
+  const srv = serverName.trim().toLowerCase() || "mcp";
+  return `server:${srv}`;
+}
+
+export function buildMcpElicitationExactKey(input: {
+  serverName: string;
+  approvalKind?: string;
+  metaToolName?: string;
+  message: string;
+}): string {
+  const srv = input.serverName.trim().toLowerCase() || "mcp";
+  const tool = input.metaToolName?.trim().toLowerCase() || "";
+  if (input.approvalKind === "mcp_tool_call" && tool && tool !== srv) {
+    return `tool:${srv}::${tool}`;
+  }
+  const normMsg = normalizeMcpElicitationMessage(input.message);
+  return `msg:${srv}::${tool ? `${tool}::` : ""}${normMsg}`;
+}
+
+export function normalizePersistedMcpElicitationGrants(raw: unknown): PersistedMcpElicitationGrant[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : (raw && typeof raw === "object" && Array.isArray((raw as { grants?: unknown }).grants)
+      ? (raw as { grants: unknown[] }).grants
+      : []);
+  const seen = new Set<string>();
+  const out: PersistedMcpElicitationGrant[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const serverName = typeof obj.serverName === "string" ? obj.serverName.trim() : "";
+    const exactKey = typeof obj.exactKey === "string" ? obj.exactKey.trim() : "";
+    if (!serverName || !exactKey || seen.has(exactKey)) continue;
+    seen.add(exactKey);
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : exactKey;
+    const toolName = typeof obj.toolName === "string" && obj.toolName.trim() ? obj.toolName.trim() : undefined;
+    const messagePreview = typeof obj.messagePreview === "string" && obj.messagePreview.trim()
+      ? boundText(obj.messagePreview.trim(), 240)
+      : undefined;
+    const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt)
+      ? obj.createdAt
+      : Date.now();
+    out.push({
+      id,
+      serverName,
+      exactKey,
+      ...(toolName ? { toolName } : {}),
+      ...(messagePreview ? { messagePreview } : {}),
+      createdAt,
+    });
+  }
+  return out.slice(0, 200);
+}
+
+export function upsertPersistedMcpElicitationGrant(
+  existing: readonly PersistedMcpElicitationGrant[],
+  next: Omit<PersistedMcpElicitationGrant, "id" | "createdAt"> & { id?: string; createdAt?: number },
+): PersistedMcpElicitationGrant[] {
+  const exactKey = next.exactKey.trim();
+  const serverName = next.serverName.trim() || "MCP";
+  if (!exactKey) return [...existing];
+  const createdAt = typeof next.createdAt === "number" && Number.isFinite(next.createdAt)
+    ? next.createdAt
+    : Date.now();
+  const entry: PersistedMcpElicitationGrant = {
+    id: next.id?.trim() || exactKey,
+    serverName,
+    exactKey,
+    ...(next.toolName?.trim() ? { toolName: next.toolName.trim() } : {}),
+    ...(next.messagePreview?.trim() ? { messagePreview: boundText(next.messagePreview.trim(), 240) } : {}),
+    createdAt,
+  };
+  const filtered = existing.filter((g) => g.exactKey !== exactKey && g.id !== entry.id);
+  return [entry, ...filtered].slice(0, 200);
+}
+
+export function removePersistedMcpElicitationGrant(
+  existing: readonly PersistedMcpElicitationGrant[],
+  idOrKey: string,
+): { grants: PersistedMcpElicitationGrant[]; removed: PersistedMcpElicitationGrant | undefined } {
+  const target = idOrKey.trim();
+  if (!target) return { grants: [...existing], removed: undefined };
+  let removed: PersistedMcpElicitationGrant | undefined;
+  const grants = existing.filter((g) => {
+    if (!removed && (g.id === target || g.exactKey === target)) {
+      removed = g;
+      return false;
+    }
+    return true;
+  });
+  return { grants, removed };
 }
 
 export function isHighRiskDestructiveCommand(haystack: string): boolean {

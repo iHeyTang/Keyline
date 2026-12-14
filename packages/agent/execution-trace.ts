@@ -95,6 +95,9 @@ export function formatApprovalDecisionOutcome(approval: {
     if (kind === "browser_takeover") return { label: "已完成接管", tone: "ready" };
     if (kind === "plan_approval") return { label: "已批准计划", tone: "ready" };
     if (kind === "budget_override") return { label: "已放行预算", tone: "ready" };
+    if (approval.chosenOptionId === "accept_always" || approval.chosenOptionId === "allow_always") {
+      return { label: "已始终允许", tone: "ready" };
+    }
     if (approval.chosenOptionId === "accept_session" || approval.chosenOptionId === "always") {
       return { label: "本会话已批准", tone: "ready" };
     }

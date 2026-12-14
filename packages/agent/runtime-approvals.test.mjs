@@ -1251,3 +1251,263 @@ rl.on("line", (line) => {
     return task.status === "completed" ? task : null;
   });
 });
+
+test("AgentEngine persists Codex MCP elicitation always-grants across channels, cascades parallel pending approvals, and supports revoke", async (t) => {
+  const dir = tempDir(t);
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+let mode = "single";
+const collected = {};
+let remaining = 0;
+const threadId = "thr-cua-1";
+const turnId = "turn-cua-1";
+
+function maybeFinish() {
+  if (remaining > 0) return;
+  send({
+    jsonrpc: "2.0",
+    method: "item/agentMessage/delta",
+    params: { threadId, turnId, itemId: "m-1", delta: JSON.stringify(collected) },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "turn/completed",
+    params: { threadId, turn: { id: turnId, status: "completed", items: [], error: null } },
+  });
+}
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    const text = msg.params?.input?.[0]?.text || "";
+    mode = text.includes("PARALLEL_CUA") ? "parallel" : (text.includes("XCODE_CUA") ? "xcode" : "single");
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    if (mode === "parallel") {
+      remaining = 2;
+      send({
+        jsonrpc: "2.0",
+        id: "el-par-1",
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId,
+          turnId,
+          serverName: "cua_repl",
+          mode: "form",
+          message: 'Allow Computer Use to use "Safari"?',
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { persist: ["session", "always"] },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "el-par-2",
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId,
+          turnId,
+          serverName: "cua_repl",
+          mode: "form",
+          message: 'Allow Computer Use to use "Simulator"?',
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { persist: ["session", "always"] },
+        },
+      });
+    } else if (mode === "xcode") {
+      remaining = 1;
+      send({
+        jsonrpc: "2.0",
+        id: "el-xcode-1",
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId,
+          turnId,
+          serverName: "cua_repl",
+          mode: "form",
+          message: 'Allow Computer Use to use "Xcode"?',
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { persist: ["session", "always"] },
+        },
+      });
+    } else {
+      remaining = 1;
+      send({
+        jsonrpc: "2.0",
+        id: "el-iphone-1",
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId,
+          turnId,
+          serverName: "cua_repl",
+          mode: "form",
+          message: 'Allow Computer Use to use "iPhone Mirroring"?',
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { persist: ["session", "always"] },
+        },
+      });
+    }
+  } else if (typeof msg.id === "string" && msg.id.startsWith("el-")) {
+    collected[msg.id] = msg.result;
+    remaining -= 1;
+    maybeFinish();
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-cua",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:cua-dev",
+    slug: "cua-dev",
+    name: "superun 开发工程师",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const ch1 = engine.handle("channel_create", {
+    kind: "direct",
+    title: "iPhone Mirroring 测试 1",
+    primaryAgentId: agent.id,
+  });
+  const ch2 = engine.handle("channel_create", {
+    kind: "direct",
+    title: "iPhone Mirroring 测试 2",
+    primaryAgentId: agent.id,
+  });
+
+  // 1. Turn 1 in ch1: user clicks "始终允许" (accept_always)
+  const run1 = engine.handle("send", {
+    requestId: "cua-always-1",
+    channelId: ch1.id,
+    text: "操作 iPhone Mirroring",
+  });
+  const ap1 = await waitUntil(() => engine.handle("approvals_list", { channelId: ch1.id, status: "pending" })[0] ?? null);
+  assert.deepEqual(ap1.options.map((o) => o.id), ["accept", "accept_session", "accept_always", "decline"]);
+  engine.handle("approval_resolve", { approvalId: ap1.id, status: "approved", chosenOptionId: "accept_always" });
+  const snap1 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch1.id });
+    const r = s.runs.find((x) => x.id === run1.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap1.runs[0].status, "completed");
+  assert.deepEqual(JSON.parse(snap1.messages.at(-1).text)["el-iphone-1"], {
+    action: "accept",
+    content: {},
+    _meta: { persist: "always" },
+  });
+
+  // Verify persisted grant is listed via RPC
+  const listed = engine.handle("mcp_elicitation_grants_list", {});
+  assert.equal(listed.grants.length, 1);
+  assert.equal(listed.grants[0].serverName, "cua_repl");
+
+  // 2. Turn 2 in a brand-new channel ch2 (fresh codex app-server process):
+  //    must auto-approve with ZERO popups and still send persist="always"
+  const run2 = engine.handle("send", {
+    requestId: "cua-always-2",
+    channelId: ch2.id,
+    text: "新会话再次操作 iPhone Mirroring",
+  });
+  const snap2 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch2.id });
+    const r = s.runs.find((x) => x.id === run2.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap2.runs[0].status, "completed");
+  assert.equal(engine.handle("approvals_list", { channelId: ch2.id }).length, 0);
+  assert.deepEqual(JSON.parse(snap2.messages.at(-1).text)["el-iphone-1"], {
+    action: "accept",
+    content: {},
+    _meta: { persist: "always" },
+  });
+
+  // 3. Parallel pending approvals in ch2: clicking "本会话放行" on one immediately cascades to the other
+  const run3 = engine.handle("send", {
+    requestId: "cua-parallel-3",
+    channelId: ch2.id,
+    text: "PARALLEL_CUA",
+  });
+  const parallelPending = await waitUntil(() => {
+    const list = engine.handle("approvals_list", { channelId: ch2.id, status: "pending" });
+    return list.length === 2 ? list : null;
+  });
+  engine.handle("approval_resolve", {
+    approvalId: parallelPending[0].id,
+    status: "approved",
+    chosenOptionId: "accept_session",
+  });
+  const snap3 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch2.id });
+    const r = s.runs.find((x) => x.id === run3.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap3.runs[0].status, "completed");
+  assert.equal(engine.handle("approvals_list", { channelId: ch2.id, status: "pending" }).length, 0);
+  const res3 = JSON.parse(snap3.messages.at(-1).text);
+  assert.deepEqual(res3["el-par-1"], { action: "accept", content: {}, _meta: { persist: "session" } });
+  assert.deepEqual(res3["el-par-2"], { action: "accept", content: {}, _meta: { persist: "session" } });
+
+  // 4. Follow-up turn in the SAME channel ch2 (new codex app-server process) asking for a new app (Xcode):
+  //    ch2 session grant covers all cua_repl confirmations across turns without popping up!
+  const run4 = engine.handle("send", {
+    requestId: "cua-session-followup-4",
+    channelId: ch2.id,
+    text: "XCODE_CUA",
+  });
+  const snap4 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch2.id });
+    const r = s.runs.find((x) => x.id === run4.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap4.runs[0].status, "completed");
+  assert.deepEqual(JSON.parse(snap4.messages.at(-1).text)["el-xcode-1"], {
+    action: "accept",
+    content: {},
+    _meta: { persist: "session" },
+  });
+
+  // 5. Revoke the persisted grant -> prompts again in ch1
+  const revokeRes = engine.handle("mcp_elicitation_grant_revoke", { id: listed.grants[0].id });
+  assert.equal(revokeRes.removed, true);
+  assert.equal(revokeRes.grants.length, 0);
+
+  const run5 = engine.handle("send", {
+    requestId: "cua-after-revoke-5",
+    channelId: ch1.id,
+    text: "撤销后再次操作 iPhone Mirroring",
+  });
+  const ap5 = await waitUntil(() => engine.handle("approvals_list", { channelId: ch1.id, status: "pending" })[0] ?? null);
+  engine.handle("approval_resolve", { approvalId: ap5.id, status: "rejected", chosenOptionId: "decline" });
+  const snap5 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch1.id });
+    const r = s.runs.find((x) => x.id === run5.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap5.runs[0].status, "completed");
+  assert.deepEqual(JSON.parse(snap5.messages.at(-1).text)["el-iphone-1"], {
+    action: "decline",
+    content: null,
+    _meta: null,
+  });
+});

@@ -11,7 +11,7 @@ import {
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
@@ -205,6 +205,16 @@ import {
   OS_SANDBOX_SETTING_KEY,
   type OsSandboxSettings,
 } from "./os-sandbox.ts";
+import {
+  isAlwaysApprovalChoice,
+  isSessionApprovalChoice,
+  MCP_ELICITATION_GRANTS_SETTING_KEY,
+  normalizePersistedMcpElicitationGrants,
+  removePersistedMcpElicitationGrant,
+  upsertPersistedMcpElicitationGrant,
+  type PersistedMcpElicitationGrant,
+  type RuntimePermissionRequest,
+} from "./runtime-permissions.ts";
 import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
 import {
   createLocalSnapshot,
@@ -358,6 +368,7 @@ export class AgentEngine {
   private readonly externalRunMeta = new Map<string, ExternalRunMeta>();
   private readonly runningZeroTokenTaskIds = new Set<string>();
   private readonly prioritizedFollowupIds = new Set<string>();
+  private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -4086,6 +4097,53 @@ export class AgentEngine {
           platform: process.platform,
         };
       }
+      case "mcp_elicitation_grants_list": {
+        return {
+          grants: this.listPersistedMcpElicitationGrants(),
+        };
+      }
+      case "mcp_elicitation_grant_revoke": {
+        const id = typeof args.id === "string"
+          ? args.id.trim()
+          : (typeof args.exactKey === "string" ? args.exactKey.trim() : "");
+        const current = this.listPersistedMcpElicitationGrants();
+        const { grants, removed } = removePersistedMcpElicitationGrant(current, id);
+        if (removed) {
+          this.savePersistedMcpElicitationGrants(grants);
+          this.store.audit.record({
+            category: "approval",
+            action: "mcp_elicitation_grant_revoke",
+            actorType: "user",
+            target: `${removed.serverName}${removed.messagePreview ? ` · ${removed.messagePreview}` : ""}`,
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: { grantId: removed.id, exactKey: removed.exactKey, serverName: removed.serverName },
+          });
+        }
+        return {
+          removed: Boolean(removed),
+          grants,
+        };
+      }
+      case "mcp_elicitation_grants_clear": {
+        const current = this.listPersistedMcpElicitationGrants();
+        this.savePersistedMcpElicitationGrants([]);
+        this.sessionMcpElicitationGrants.clear();
+        if (current.length > 0) {
+          this.store.audit.record({
+            category: "approval",
+            action: "mcp_elicitation_grants_clear",
+            actorType: "user",
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: { removedCount: current.length },
+          });
+        }
+        return {
+          removed: current.length,
+          grants: [],
+        };
+      }
       case "budget_routing_get": {
         const saved = this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY);
         const policy = normalizeBudgetRoutingPolicy(saved);
@@ -5743,6 +5801,122 @@ export class AgentEngine {
     return !this.closed && !this.foregroundRuns.has(channelId);
   }
 
+  private listPersistedMcpElicitationGrants(): PersistedMcpElicitationGrant[] {
+    const raw = this.store.workspace.getWorkspaceSettingJson<unknown>(MCP_ELICITATION_GRANTS_SETTING_KEY);
+    return normalizePersistedMcpElicitationGrants(raw);
+  }
+
+  private savePersistedMcpElicitationGrants(grants: readonly PersistedMcpElicitationGrant[]): void {
+    this.store.workspace.setWorkspaceSettingJson(MCP_ELICITATION_GRANTS_SETTING_KEY, {
+      version: 1,
+      grants: normalizePersistedMcpElicitationGrants(grants),
+    });
+  }
+
+  private matchAutoApprovedMcpElicitation(
+    perm: RuntimePermissionRequest,
+    sessionScopeKey: string,
+  ): ApprovalDecisionResult | undefined {
+    const detail = perm.detail;
+    if (detail.requestType !== "mcp_elicitation" || detail.mcpElicitationCanPersist !== true) {
+      return undefined;
+    }
+    const exactKey = typeof detail.mcpElicitationExactKey === "string" ? detail.mcpElicitationExactKey.trim() : "";
+    const serverKey = typeof detail.mcpElicitationServerKey === "string" ? detail.mcpElicitationServerKey.trim() : "";
+    if (exactKey) {
+      const persisted = this.listPersistedMcpElicitationGrants();
+      if (persisted.some((g) => g.exactKey === exactKey)) {
+        return { status: "approved", chosenOptionId: "accept_always" };
+      }
+    }
+    if (serverKey && this.sessionMcpElicitationGrants.get(sessionScopeKey)?.has(serverKey)) {
+      return { status: "approved", chosenOptionId: "accept_session" };
+    }
+    return undefined;
+  }
+
+  private recordMcpElicitationApprovalSideEffect(
+    resolved: ApprovalRequest,
+    source: "desktop" | "mobile",
+  ): void {
+    if (resolved.status !== "approved") return;
+    const detail = resolved.detail ?? {};
+    if (detail.requestType !== "mcp_elicitation" || detail.mcpElicitationCanPersist !== true) {
+      return;
+    }
+    const decision: ApprovalDecisionResult = {
+      status: "approved",
+      ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
+    };
+    const isAlways = isAlwaysApprovalChoice(decision);
+    const isSession = isSessionApprovalChoice(decision);
+    if (!isAlways && !isSession) return;
+
+    const serverName = typeof detail.mcpServerName === "string" && detail.mcpServerName.trim()
+      ? detail.mcpServerName.trim()
+      : (typeof detail.toolName === "string" && detail.toolName.trim() ? detail.toolName.trim() : "MCP");
+    const toolName = typeof detail.mcpToolName === "string" && detail.mcpToolName.trim()
+      ? detail.mcpToolName.trim()
+      : undefined;
+    const exactKey = typeof detail.mcpElicitationExactKey === "string" ? detail.mcpElicitationExactKey.trim() : "";
+    const serverKey = typeof detail.mcpElicitationServerKey === "string" ? detail.mcpElicitationServerKey.trim() : "";
+    const sessionScopeKey = resolved.rootTaskId ? `matter:${resolved.rootTaskId}` : `channel:${resolved.channelId}`;
+
+    if (isAlways && exactKey) {
+      const nextGrants = upsertPersistedMcpElicitationGrant(this.listPersistedMcpElicitationGrants(), {
+        serverName,
+        exactKey,
+        ...(toolName ? { toolName } : {}),
+        ...(resolved.summary?.trim() ? { messagePreview: resolved.summary.trim() } : {}),
+      });
+      this.savePersistedMcpElicitationGrants(nextGrants);
+      const pending = this.store.workspace.listApprovals({ status: "pending", limit: 100 });
+      for (const ap of pending) {
+        if (ap.id === resolved.id) continue;
+        const apDetail = ap.detail ?? {};
+        if (
+          apDetail.requestType === "mcp_elicitation"
+          && apDetail.mcpElicitationCanPersist === true
+          && apDetail.mcpElicitationExactKey === exactKey
+        ) {
+          try {
+            this.orchestrator.resolveApproval(ap.id, "approved", "已随「始终允许」规则自动放行。", "accept_always", source);
+          } catch {
+            // Already resolved concurrently
+          }
+        }
+      }
+      return;
+    }
+
+    if (isSession && serverKey) {
+      let set = this.sessionMcpElicitationGrants.get(sessionScopeKey);
+      if (!set) {
+        set = new Set<string>();
+        this.sessionMcpElicitationGrants.set(sessionScopeKey, set);
+      }
+      set.add(serverKey);
+      const pending = this.store.workspace.listApprovals({ status: "pending", limit: 100 });
+      for (const ap of pending) {
+        if (ap.id === resolved.id) continue;
+        const apScope = ap.rootTaskId ? `matter:${ap.rootTaskId}` : `channel:${ap.channelId}`;
+        if (apScope !== sessionScopeKey) continue;
+        const apDetail = ap.detail ?? {};
+        if (
+          apDetail.requestType === "mcp_elicitation"
+          && apDetail.mcpElicitationCanPersist === true
+          && apDetail.mcpElicitationServerKey === serverKey
+        ) {
+          try {
+            this.orchestrator.resolveApproval(ap.id, "approved", "已随「本会话放行」自动放行。", "accept_session", source);
+          } catch {
+            // Already resolved concurrently
+          }
+        }
+      }
+    }
+  }
+
   private resolveApprovalWithSideEffects(params: {
     approvalId: string;
     status: Exclude<ApprovalStatus, "pending">;
@@ -5816,6 +5990,7 @@ export class AgentEngine {
       const approved = resolved.status === "approved" && resolved.chosenOptionId !== "cancel";
       void this.browser.completeApprovalIfPending(resolved.id, approved, safeNote);
     }
+    this.recordMcpElicitationApprovalSideEffect(resolved, source);
     const scheduleDetachedChatResume = () => {
       if (hadLiveWaiter || resolved.rootTaskId) return;
       if (resolved.status !== "approved" || resolved.chosenOptionId === "cancel") return;
@@ -6723,23 +6898,28 @@ export class AgentEngine {
             active.steer = steer ?? undefined;
             if (steer) publish();
           },
-          onPermissionRequest: (perm) => this.orchestrator.requestApprovalDecision({
-            channelId: channel.id,
-            taskId: backgroundTaskId,
-            runId,
-            agentId: agent.id,
-            actionKind: perm.actionKind,
-            title: perm.title,
-            ...(perm.summary ? { summary: perm.summary } : {}),
-            ...(perm.options?.length ? { options: perm.options } : {}),
-            detail: {
-              source: "runtime_permission",
-              runtimeProviderId: currentProvider.id,
-              runtimeName: currentProvider.name,
-              ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
-              ...perm.detail,
-            },
-          }, active.externalAbort!.signal),
+          onPermissionRequest: (perm) => {
+            const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
+            const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope);
+            if (autoApproved) return Promise.resolve(autoApproved);
+            return this.orchestrator.requestApprovalDecision({
+              channelId: channel.id,
+              taskId: backgroundTaskId,
+              runId,
+              agentId: agent.id,
+              actionKind: perm.actionKind,
+              title: perm.title,
+              ...(perm.summary ? { summary: perm.summary } : {}),
+              ...(perm.options?.length ? { options: perm.options } : {}),
+              detail: {
+                source: "runtime_permission",
+                runtimeProviderId: currentProvider.id,
+                runtimeName: currentProvider.name,
+                ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
+                ...perm.detail,
+              },
+            }, active.externalAbort!.signal);
+          },
         }, (event) => {
           switch (event.type) {
             case "session_bound":

@@ -6,13 +6,17 @@ import {
   errorMessage,
   type AgentMcpServerConfig,
   type ApprovalActionKind,
+  type ApprovalDecisionResult,
   type ExecutionSafetyMode,
   type RuntimeQuotaWindow,
   type RunUsage,
 } from "./protocol.ts";
 import { formatToolImageTitlePath, normalizeQuotaTimestampMs } from "./execution-trace.ts";
 import {
+  buildMcpElicitationExactKey,
+  buildMcpElicitationServerKey,
   buildRuntimePermissionOptions,
+  isAlwaysApprovalChoice,
   isSessionApprovalChoice,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -145,6 +149,174 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
+}
+
+export interface ParsedCodexMcpElicitation {
+  serverName: string;
+  message: string;
+  mode?: string;
+  isFormMode: boolean;
+  isUrlMode: boolean;
+  hasFormFields: boolean;
+  canPersistApproval: boolean;
+  url?: string;
+  requestedSchema?: Record<string, unknown>;
+  approvalKind?: string;
+  metaToolName?: string;
+  toolTitle?: string;
+  connectorName?: string;
+  toolParamsPreview?: string;
+  advertisedPersist: {
+    session: boolean;
+    always: boolean;
+  };
+  exactKey: string;
+  serverKey: string;
+}
+
+export function parseCodexMcpElicitationParams(
+  params: Record<string, unknown>,
+): ParsedCodexMcpElicitation {
+  const serverName = typeof params.serverName === "string" && params.serverName.trim()
+    ? params.serverName.trim()
+    : "MCP";
+  const message = typeof params.message === "string" && params.message.trim()
+    ? params.message.trim()
+    : "MCP 工具请求额外确认。";
+  const mode = typeof params.mode === "string" && params.mode.trim() ? params.mode.trim() : undefined;
+  const url = typeof params.url === "string" && params.url.trim() ? params.url.trim() : undefined;
+  const isUrlMode = mode === "url" || Boolean(url);
+  const requestedSchema = asRecord(params.requestedSchema);
+  const isFormMode = !isUrlMode && (
+    mode === "form"
+    || mode === "openai/form"
+    || mode === "openaiForm"
+    || Boolean(requestedSchema)
+  );
+  const schemaProperties = asRecord(requestedSchema?.properties);
+  const hasFormFields = Boolean(schemaProperties && Object.keys(schemaProperties).length > 0);
+  const canPersistApproval = !isUrlMode && !hasFormFields;
+
+  const meta = asRecord(params._meta);
+  const advertisedPersist = { session: false, always: false };
+  const rawPersist = meta?.persist;
+  if (typeof rawPersist === "string") {
+    const lower = rawPersist.trim().toLowerCase();
+    if (lower === "session") advertisedPersist.session = true;
+    if (lower === "always") advertisedPersist.always = true;
+  } else if (Array.isArray(rawPersist)) {
+    for (const item of rawPersist) {
+      if (typeof item !== "string") continue;
+      const lower = item.trim().toLowerCase();
+      if (lower === "session") advertisedPersist.session = true;
+      if (lower === "always") advertisedPersist.always = true;
+    }
+  } else if (rawPersist === true) {
+    advertisedPersist.session = true;
+    advertisedPersist.always = true;
+  }
+  if (meta?.allow_persistent_approval === true) {
+    advertisedPersist.session = true;
+    advertisedPersist.always = true;
+  }
+
+  const approvalKind = typeof meta?.codex_approval_kind === "string" && meta.codex_approval_kind.trim()
+    ? meta.codex_approval_kind.trim()
+    : undefined;
+  const metaToolName = typeof meta?.tool_name === "string" && meta.tool_name.trim()
+    ? meta.tool_name.trim()
+    : undefined;
+  const toolTitle = typeof meta?.tool_title === "string" && meta.tool_title.trim()
+    ? meta.tool_title.trim()
+    : undefined;
+  const connectorName = typeof meta?.connector_name === "string" && meta.connector_name.trim()
+    ? meta.connector_name.trim()
+    : undefined;
+  const toolParamsPreview = meta?.tool_params !== undefined
+    ? summarizeToolInputPreview(meta.tool_params, 600)
+    : undefined;
+
+  const exactKey = buildMcpElicitationExactKey({
+    serverName,
+    approvalKind,
+    metaToolName,
+    message,
+  });
+  const serverKey = buildMcpElicitationServerKey(serverName);
+
+  return {
+    serverName,
+    message,
+    ...(mode ? { mode } : {}),
+    isFormMode,
+    isUrlMode,
+    hasFormFields,
+    canPersistApproval,
+    ...(url ? { url } : {}),
+    ...(requestedSchema ? { requestedSchema } : {}),
+    ...(approvalKind ? { approvalKind } : {}),
+    ...(metaToolName ? { metaToolName } : {}),
+    ...(toolTitle ? { toolTitle } : {}),
+    ...(connectorName ? { connectorName } : {}),
+    ...(toolParamsPreview ? { toolParamsPreview } : {}),
+    advertisedPersist,
+    exactKey,
+    serverKey,
+  };
+}
+
+function buildDefaultFormElicitationContent(
+  schema?: Record<string, unknown>,
+): Record<string, unknown> {
+  const content: Record<string, unknown> = {};
+  const properties = asRecord(schema?.properties);
+  if (!properties) return content;
+  for (const [key, rawProp] of Object.entries(properties)) {
+    const prop = asRecord(rawProp);
+    if (prop && prop.default !== undefined) {
+      content[key] = prop.default;
+    }
+  }
+  return content;
+}
+
+export function buildCodexMcpElicitationResponse(
+  parsed: ParsedCodexMcpElicitation,
+  decision: ApprovalDecisionResult,
+): {
+  action: "accept" | "decline" | "cancel";
+  content: Record<string, unknown> | null;
+  _meta: { persist: "session" | "always" } | null;
+} {
+  if (decision.status !== "approved") {
+    return {
+      action: decision.chosenOptionId === "cancel" ? "cancel" : "decline",
+      content: null,
+      _meta: null,
+    };
+  }
+  const content = parsed.isFormMode
+    ? buildDefaultFormElicitationContent(parsed.requestedSchema)
+    : null;
+  let persist: "session" | "always" | undefined;
+  if (parsed.canPersistApproval) {
+    if (isAlwaysApprovalChoice(decision)) {
+      if (parsed.advertisedPersist.always) {
+        persist = "always";
+      } else if (parsed.advertisedPersist.session) {
+        persist = "session";
+      }
+    } else if (isSessionApprovalChoice(decision)) {
+      if (parsed.advertisedPersist.session) {
+        persist = "session";
+      }
+    }
+  }
+  return {
+    action: "accept",
+    content,
+    _meta: persist ? { persist } : null,
+  };
 }
 
 function extractCodexRateLimitEvent(
@@ -514,14 +686,22 @@ export async function runCodexViaAppServer(
     request.signal.addEventListener("abort", onAbort, { once: true });
   }
 
+  const sessionAllowedMcpServers = new Set<string>();
+  const alwaysAllowedMcpKeys = new Set<string>();
+
   const handleServerRequest = async (rpcId: string | number, method: string, params: Record<string, unknown>) => {
     const askUser = async (promptInput: {
       actionKind: ApprovalActionKind;
       title: string;
       summary?: string;
       allowSession?: boolean;
+      allowAlways?: boolean;
       approveLabel?: string;
+      approveDescription?: string;
       sessionLabel?: string;
+      sessionDescription?: string;
+      alwaysLabel?: string;
+      alwaysDescription?: string;
       detail: Record<string, unknown>;
     }) => {
       if (!request.onPermissionRequest) {
@@ -535,8 +715,13 @@ export async function runCodexViaAppServer(
           ...(promptInput.summary ? { summary: promptInput.summary } : {}),
           options: buildRuntimePermissionOptions({
             allowSession: promptInput.allowSession,
+            allowAlways: promptInput.allowAlways,
             approveLabel: promptInput.approveLabel,
+            approveDescription: promptInput.approveDescription,
             sessionLabel: promptInput.sessionLabel,
+            sessionDescription: promptInput.sessionDescription,
+            alwaysLabel: promptInput.alwaysLabel,
+            alwaysDescription: promptInput.alwaysDescription,
           }),
           detail: {
             engine: "Codex",
@@ -710,23 +895,99 @@ export async function runCodexViaAppServer(
       }
 
       if (method === "mcpServer/elicitation/request") {
-        const serverName = typeof params.serverName === "string" ? params.serverName : "MCP";
-        const message = typeof params.message === "string" ? params.message : "MCP 工具请求额外确认。";
+        const parsed = parseCodexMcpElicitationParams(params);
+        if (parsed.canPersistApproval) {
+          if (safetyMode === "full_auto") {
+            sendFrame({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: buildCodexMcpElicitationResponse(parsed, {
+                status: "approved",
+                chosenOptionId: "accept_session",
+              }),
+            });
+            return;
+          }
+          if (alwaysAllowedMcpKeys.has(parsed.exactKey)) {
+            sendFrame({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: buildCodexMcpElicitationResponse(parsed, {
+                status: "approved",
+                chosenOptionId: "accept_always",
+              }),
+            });
+            return;
+          }
+          if (sessionAllowedMcpServers.has(parsed.serverKey)) {
+            sendFrame({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: buildCodexMcpElicitationResponse(parsed, {
+                status: "approved",
+                chosenOptionId: "accept_session",
+              }),
+            });
+            return;
+          }
+        }
+        const displayToolName = parsed.metaToolName && parsed.metaToolName !== parsed.serverName
+          ? `${parsed.serverName}.${parsed.metaToolName}`
+          : parsed.serverName;
+        const title = parsed.connectorName
+          ? `允许 ${boundText(parsed.connectorName, 48)}（${parsed.serverName}）继续操作`
+          : parsed.toolTitle
+            ? `允许 MCP 工具 ${boundText(parsed.toolTitle, 64)} 继续操作`
+            : `允许 MCP 服务 ${parsed.serverName} 继续操作`;
         const decision = await askUser({
           actionKind: "system_change",
-          title: `允许 MCP 服务 ${serverName} 继续操作`,
-          summary: message,
-          allowSession: false,
+          title,
+          summary: parsed.message,
+          allowSession: parsed.canPersistApproval,
+          allowAlways: parsed.canPersistApproval,
+          approveDescription: "仅放行这一次操作，后续遇到同类确认仍会弹窗询问",
+          sessionLabel: "本会话放行",
+          sessionDescription: `在当前会话内自动放行 MCP 服务 ${parsed.serverName} 的确认请求（并一并放行队列中同服务的待审批项）`,
+          alwaysLabel: "始终允许",
+          alwaysDescription: `永久记住此项授权，后续轮次与新对话自动放行，不再重复弹窗（可在「设置 → 安全与审计」中随时撤销）`,
           detail: {
             requestType: "mcp_elicitation",
-            toolName: serverName,
-            reason: message,
+            toolName: displayToolName,
+            mcpServerName: parsed.serverName,
+            ...(parsed.metaToolName ? { mcpToolName: parsed.metaToolName } : {}),
+            ...(parsed.approvalKind ? { mcpApprovalKind: parsed.approvalKind } : {}),
+            ...(parsed.mode ? { mcpElicitationMode: parsed.mode } : {}),
+            ...(parsed.url ? { elicitationUrl: parsed.url } : {}),
+            ...(parsed.toolParamsPreview ? { toolInput: parsed.toolParamsPreview } : {}),
+            reason: parsed.message,
+            mcpElicitationCanPersist: parsed.canPersistApproval,
+            ...(parsed.canPersistApproval
+              ? {
+                  mcpElicitationExactKey: parsed.exactKey,
+                  mcpElicitationServerKey: parsed.serverKey,
+                }
+              : {}),
+            ...(parsed.advertisedPersist.session || parsed.advertisedPersist.always
+              ? {
+                  mcpAdvertisedPersist: [
+                    ...(parsed.advertisedPersist.session ? ["session"] : []),
+                    ...(parsed.advertisedPersist.always ? ["always"] : []),
+                  ],
+                }
+              : {}),
           },
         });
+        if (decision.status === "approved" && parsed.canPersistApproval) {
+          if (isAlwaysApprovalChoice(decision)) {
+            alwaysAllowedMcpKeys.add(parsed.exactKey);
+          } else if (isSessionApprovalChoice(decision)) {
+            sessionAllowedMcpServers.add(parsed.serverKey);
+          }
+        }
         sendFrame({
           jsonrpc: "2.0",
           id: rpcId,
-          result: { action: decision.status === "approved" ? "accept" : "decline" },
+          result: buildCodexMcpElicitationResponse(parsed, decision),
         });
         return;
       }

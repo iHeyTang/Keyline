@@ -41,6 +41,7 @@ export function ApprovalDetailBlock({
     || meta.cwd
     || meta.paths.length > 0
     || meta.networkHost
+    || meta.elicitationUrl
     || meta.toolName
     || (meta.reason && meta.reason !== approval.summary)
     || meta.toolInput
@@ -92,6 +93,13 @@ export function ApprovalDetailBlock({
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">目标主机</span>
           <span className="pp-mono pp-approval-path">{meta.networkHost}</span>
+        </div>
+      )}
+
+      {meta.elicitationUrl && (
+        <div className="pp-approval-detail-row">
+          <span className="pp-approval-detail-label">授权链接</span>
+          <span className="pp-mono pp-approval-path">{meta.elicitationUrl}</span>
         </div>
       )}
 

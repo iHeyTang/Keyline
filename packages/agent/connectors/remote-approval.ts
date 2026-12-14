@@ -554,6 +554,9 @@ function stripShellWrapper(raw: string): string {
 }
 
 const STANDARD_SELF_EXPLANATORY_OPTION_IDS = new Set([
+  "accept",
+  "accept_session",
+  "accept_always",
   "allow_once",
   "allow_session",
   "allow_always",
