@@ -35,6 +35,7 @@ import {
 import {
   classifyMatterTimelineItem,
   collectFoldedRunApprovals,
+  hasSubsequentConversationAfter,
   type MatterTimelinePresentation,
   type SystemNoticeIcon,
 } from "../shared/matter-thread-presentation";
@@ -1924,7 +1925,7 @@ export function MatterXrayView({
           })()}
 
           {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies) */}
-          {threadModel.entries.map((entry) => {
+          {threadModel.entries.map((entry, entryIndex) => {
             if (entry.kind === "run_segment") {
               const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
               const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
@@ -2092,7 +2093,9 @@ export function MatterXrayView({
                       <p className="pp-assistant-terminal-note" role="status">
                         {matter.task.error?.trim() || (
                           isRootInterrupted
-                            ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。"
+                            ? (threadModel.hasFollowupAfterRoot
+                              ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展。"
+                              : "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。")
                             : isRootStopped
                               ? "任务已停止，未完成最终交付。"
                               : "任务未能完成，以上为失败前的阶段输出。"
@@ -2221,6 +2224,7 @@ export function MatterXrayView({
             if (presentation.kind === "followup") {
               const followupAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
               const followupEntryApprovals = entryApprovalsById.get(entry.id);
+              const hasSubsequentConversation = hasSubsequentConversationAfter(threadModel.entries, entryIndex);
               const followupStatus = (
                 typeof ev.metadata?.status === "string"
                   ? ev.metadata.status
@@ -2321,7 +2325,9 @@ export function MatterXrayView({
                         <p className="pp-assistant-terminal-note" role="status">
                           {followupError?.trim() || (
                             isFollowupInterrupted
-                              ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。"
+                              ? (hasSubsequentConversation
+                                ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展。"
+                                : "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。")
                               : isFollowupStopped
                                 ? "已停止此次跟进。"
                                 : "跟进未能完成，以上为失败前的阶段输出。"
@@ -2408,7 +2414,7 @@ export function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {isFollowupIncompleteTerminal && ev.taskId && (
+                        {isFollowupIncompleteTerminal && ev.taskId && !hasSubsequentConversation && !hasActiveLeadTurn && (
                           <button
                             type="button"
                             className="pp-xray-mini-btn"
