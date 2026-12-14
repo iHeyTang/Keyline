@@ -13,11 +13,12 @@ import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { AutomationCenterView } from "./AutomationCenterView";
 import {
+  canMarkMatterComplete,
   formatWaitingSummary,
   getMatterCurrentStateLine,
   isMatterUnseen,
   partitionTaskRailMatters,
-  resolveMatterDisposition,
+  resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
@@ -776,7 +777,7 @@ export const TasksView = memo(function TasksView({
     : "all";
   const activeFilterAgent = effectiveAgentFilter !== "all" ? agentsById.get(effectiveAgentFilter) : undefined;
 
-  const isOpenMatter = (m: MatterSummary) => resolveMatterDisposition(m) !== "closed";
+  const isOpenMatter = (m: MatterSummary) => resolveMatterInteractionState(m) !== "closed";
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const externalPendingInboxItems = useMemo(
@@ -1040,7 +1041,7 @@ export const TasksView = memo(function TasksView({
     }
     prevEffectiveMatterIdRef.current = effectiveMatterId;
     const m = mattersById.get(effectiveMatterId);
-    if (m && resolveMatterDisposition(m) === "closed") {
+    if (m && resolveMatterInteractionState(m) === "closed") {
       setClosedOpenOverride(true);
     }
   }, [effectiveMatterId, mattersById]);
@@ -1088,8 +1089,8 @@ export const TasksView = memo(function TasksView({
   const renderSidebarMatterItem = (matter: MatterSummary) => {
     const owner = agentsById.get(matter.ownerAgentId);
     const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
-    const disp = resolveMatterDisposition(matter);
-    const unseen = isMatterUnseen(matter);
+    const state = resolveMatterInteractionState(matter);
+    const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
     const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     const canMoveProject = Boolean(
@@ -1104,13 +1105,13 @@ export const TasksView = memo(function TasksView({
     const statusTag = sidebarStatus.railTag;
 
     const subtitleText = (() => {
-      if (disp === "waiting") {
+      if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }
       const bits: string[] = [];
       if (owner?.name) bits.push(owner.name);
       if (effectiveProjectFilter === "all" && matterProject) bits.push(matterProject.name);
-      if (disp === "closed" && matter.artifactCount > 0) bits.push(`${matter.artifactCount} 产物`);
+      if (state === "closed" && matter.artifactCount > 0) bits.push(`${matter.artifactCount} 产物`);
       return bits.join(" · ") || getMatterCurrentStateLine(matter);
     })();
 
@@ -1122,8 +1123,8 @@ export const TasksView = memo(function TasksView({
         tabIndex={0}
         aria-selected={isSelected}
         data-selected={isSelected || undefined}
-        data-unseen={unseen || undefined}
-        data-closed={disp === "closed" || undefined}
+        data-unseen={needsAttentionBold || undefined}
+        data-closed={state === "closed" || undefined}
         data-menu-open={isMenuOpen || undefined}
         data-dragging-task={isDraggingRow || undefined}
         onPointerDown={(e) => {
@@ -1207,7 +1208,7 @@ export const TasksView = memo(function TasksView({
               )}
             />
           )}
-          {(disp === "needs_action" || disp === "waiting") && onSetMatterDisposition && (
+          {canMarkMatterComplete(state) && onSetMatterDisposition && (
             <Tooltip content="标记完成" placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -1227,7 +1228,7 @@ export const TasksView = memo(function TasksView({
               </button>
             )} />
           )}
-          {disp === "closed" && onSetMatterDisposition && (
+          {state === "closed" && onSetMatterDisposition && (
             <Tooltip content="重新打开" placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -2301,13 +2302,14 @@ export const TasksView = memo(function TasksView({
       {(() => {
         const ctxMatter = contextMenu ? mattersById.get(contextMenu.matterId) : undefined;
         if (!contextMenu || !ctxMatter) return null;
-        const ctxDisp = resolveMatterDisposition(ctxMatter);
+        const ctxState = resolveMatterInteractionState(ctxMatter);
         const showMoveSection = Boolean(
           onMoveMatterToProject && (activeProjects.length > 0 || ctxMatter.task.projectId || canCreateProjectFromPicker),
         );
+        const canCloseCtx = canMarkMatterComplete(ctxState);
         const leadingActions = (
           <>
-            {(ctxDisp === "needs_action" || ctxDisp === "waiting") && onSetMatterDisposition && (
+            {canCloseCtx && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"
@@ -2324,7 +2326,7 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">标记完成</span>
               </button>
             )}
-            {ctxDisp === "closed" && onSetMatterDisposition && (
+            {ctxState === "closed" && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"
@@ -2345,7 +2347,7 @@ export const TasksView = memo(function TasksView({
           </>
         );
         const hasLeading = Boolean(
-          onSetMatterDisposition && (ctxDisp === "needs_action" || ctxDisp === "waiting" || ctxDisp === "closed"),
+          onSetMatterDisposition && (canCloseCtx || ctxState === "closed"),
         );
         const trailingActions = onDeleteMatter ? (
           <button

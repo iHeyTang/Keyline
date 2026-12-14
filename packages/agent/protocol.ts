@@ -65,6 +65,22 @@ export type MatterPhase =
   | "interrupted"
   | "cancelled";
 export type MatterDisposition = "in_progress" | "needs_action" | "waiting" | "closed";
+/**
+ * Mutually exclusive user-facing interaction state for a Matter:
+ * - `awaiting_approval`: mid-run pause awaiting permission, secret input, browser takeover,
+ *   or an explicit decision card (single action surface: ComposerApprovalDock; never a review/closing card).
+ * - `needs_review`: turn finished with no pending approvals; ready for user review, follow-up,
+ *   re-run, snooze, or closing (single action surface: Handoff closing card).
+ * - `waiting`: explicitly snoozed / waiting on wake timer or dependency matter.
+ * - `in_progress`: actively executing autonomously with no user intervention needed.
+ * - `closed`: completed and closed, or cancelled.
+ */
+export type MatterInteractionState =
+  | "awaiting_approval"
+  | "needs_review"
+  | "waiting"
+  | "in_progress"
+  | "closed";
 export type MatterReadiness = "ready_to_close" | "needs_next_step" | "blocked";
 
 export interface MatterWaitingMeta {
@@ -1792,6 +1808,7 @@ export interface MatterSummary {
   collaboratorIds: string[];
   matterPhase: MatterPhase;
   disposition: MatterDisposition;
+  interactionState?: MatterInteractionState;
   lastDeliveredAt?: number;
   lastViewedAt?: number;
   closedAt?: number;

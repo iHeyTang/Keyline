@@ -279,12 +279,17 @@ export function formatRemotePlateSummary(
     `📋 任务概览（待你处理 ${needsAction.length} · 进行中 ${inProgress.length} · 等待中 ${waiting.length}）`,
   ];
 
+  const isAwaitingApproval = (m: MatterSummary) =>
+    m.interactionState === "awaiting_approval" || (m.pendingDecisionCount > 0 && m.matterPhase !== "cancelled");
+
   if (needsAction.length > 0) {
     lines.push("", "【待你处理】");
     for (const m of needsAction.slice(0, 6)) {
       const code = shortCodesByTaskId?.get(m.task.id);
       const prefix = code ? `[${code}] ` : "• ";
-      const state = truncate(m.handoffBrief?.currentState || m.bossSummary || "等待查看", 60);
+      const state = isAwaitingApproval(m)
+        ? "执行暂停，等待你的授权或确认"
+        : truncate(m.handoffBrief?.currentState || m.bossSummary || "等待查看", 60);
       lines.push(`${prefix}${truncate(m.task.title, 44)}（${getAgentName(m.ownerAgentId)}）— ${state}`);
     }
     if (needsAction.length > 6) lines.push(`… 其余 ${needsAction.length - 6} 项`);

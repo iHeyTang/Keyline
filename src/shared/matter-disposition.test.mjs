@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   RESUME_INTERRUPTED_ACTION_ID,
+  canMarkMatterComplete,
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
@@ -16,9 +17,9 @@ import {
   partitionTaskRailMatters,
   resolveHandoffCardPresentation,
   resolveMatterDisposition,
+  resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
-  resolveMatterThreadFooterCardMode,
 } from "./matter-disposition.ts";
 
 function makeMatter(id, overrides = {}) {
@@ -593,20 +594,23 @@ test("partitionTaskRailMatters orders needs_action -> waiting -> in_progress so 
   );
 });
 
-test("resolveMatterThreadFooterCardMode suppresses handoff card while approval dock or active turn is live", () => {
+test("resolveMatterInteractionState strictly separates awaiting_approval from needs_review across backend, rail, header, and thread", () => {
   const midRunPermission = makeMatter("perm-mid-run", {
     disposition: "in_progress",
     matterPhase: "running",
     pendingDecisionCount: 1,
+    lastDeliveredAt: 1000,
+    lastViewedAt: 5000,
     task: { id: "perm-mid-run", status: "running" },
   });
-  // Sidebar still treats pending approvals as needs_action, but in-thread footer must stay hidden
-  // because ComposerApprovalDock is already the single active action box.
-  assert.equal(resolveMatterDisposition(midRunPermission), "needs_action");
   assert.equal(
-    resolveMatterThreadFooterCardMode(midRunPermission, { pendingApprovalCount: 1, hasActiveLeadTurn: true }),
-    "none",
+    resolveMatterInteractionState(midRunPermission, { pendingApprovalCount: 1, hasActiveLeadTurn: true }),
+    "awaiting_approval",
   );
+  assert.equal(canMarkMatterComplete("awaiting_approval"), false);
+  // A mid-run permission prompt is NOT a post-turn review delivery (neither unseen nor viewed-pending).
+  assert.equal(isMatterUnseen(midRunPermission), false);
+  assert.equal(isMatterViewedPending(midRunPermission), false);
 
   const postTurnApproval = makeMatter("approval-paused", {
     disposition: "needs_action",
@@ -614,8 +618,8 @@ test("resolveMatterThreadFooterCardMode suppresses handoff card while approval d
     pendingDecisionCount: 1,
   });
   assert.equal(
-    resolveMatterThreadFooterCardMode(postTurnApproval, { pendingApprovalCount: 1, hasActiveLeadTurn: false }),
-    "none",
+    resolveMatterInteractionState(postTurnApproval, { pendingApprovalCount: 1, hasActiveLeadTurn: false }),
+    "awaiting_approval",
   );
 
   const activeTurnBeforePhaseSync = makeMatter("active-turn", {
@@ -624,19 +628,43 @@ test("resolveMatterThreadFooterCardMode suppresses handoff card while approval d
     pendingDecisionCount: 0,
   });
   assert.equal(
-    resolveMatterThreadFooterCardMode(activeTurnBeforePhaseSync, { pendingApprovalCount: 0, hasActiveLeadTurn: true }),
-    "none",
+    resolveMatterInteractionState(activeTurnBeforePhaseSync, { pendingApprovalCount: 0, hasActiveLeadTurn: true }),
+    "in_progress",
   );
+  assert.equal(canMarkMatterComplete("in_progress"), false);
+  // Header badge with live active turn falls back to "推进中" instead of stale "已完成".
+  const liveActiveStatus = resolveMatterSidebarStatus(activeTurnBeforePhaseSync, "已完成", {
+    pendingApprovalCount: 0,
+    hasActiveLeadTurn: true,
+  });
+  assert.equal(liveActiveStatus.statusTone, "busy");
+  assert.equal(liveActiveStatus.statusLabel, "推进中");
 
-  const settledNeedsAction = makeMatter("settled", {
+  const settledNeedsReview = makeMatter("settled", {
     disposition: "needs_action",
     matterPhase: "completed",
     pendingDecisionCount: 0,
+    lastDeliveredAt: 3000,
+    lastViewedAt: undefined,
   });
   assert.equal(
-    resolveMatterThreadFooterCardMode(settledNeedsAction, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
-    "handoff",
+    resolveMatterInteractionState(settledNeedsReview, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
+    "needs_review",
   );
+  assert.equal(canMarkMatterComplete("needs_review"), true);
+
+  // Even after briefly viewing an awaiting_approval matter, it stays pinned ABOVE unseen needs_review matters.
+  const myTurn = partitionMyTurnMatters([settledNeedsReview, midRunPermission]);
+  assert.deepEqual(myTurn.awaitingApproval.map((m) => m.task.id), ["perm-mid-run"]);
+  assert.deepEqual(myTurn.unseen.map((m) => m.task.id), ["settled"]);
+  assert.deepEqual(myTurn.viewedPending.map((m) => m.task.id), []);
+  assert.deepEqual(myTurn.allMyTurn.map((m) => m.task.id), ["perm-mid-run", "settled"]);
+
+  const badge = computeTasksNavBadgeSummary([settledNeedsReview, midRunPermission], []);
+  assert.equal(badge.awaitingApprovalCount, 1);
+  assert.equal(badge.unseenCount, 2);
+  assert.equal(badge.viewedPendingCount, 0);
+  assert.equal(badge.hasUrgent, true);
 
   const settledWaiting = makeMatter("waiting", {
     disposition: "waiting",
@@ -644,9 +672,10 @@ test("resolveMatterThreadFooterCardMode suppresses handoff card while approval d
     pendingDecisionCount: 0,
   });
   assert.equal(
-    resolveMatterThreadFooterCardMode(settledWaiting, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
+    resolveMatterInteractionState(settledWaiting, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
     "waiting",
   );
+  assert.equal(canMarkMatterComplete("waiting"), true);
 
   const closedMatter = makeMatter("closed", {
     disposition: "closed",
@@ -654,15 +683,23 @@ test("resolveMatterThreadFooterCardMode suppresses handoff card while approval d
     pendingDecisionCount: 0,
   });
   assert.equal(
-    resolveMatterThreadFooterCardMode(closedMatter, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
-    "none",
+    resolveMatterInteractionState(closedMatter, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
+    "closed",
   );
+  assert.equal(canMarkMatterComplete("closed"), false);
 
-  // Wiring guard: MatterXrayView uses resolveMatterThreadFooterCardMode with pendingDecisions.length & hasActiveLeadTurn
+  // Structural wiring guards: single interactionState drives approval dock, handoff card, header & rail close actions, and backend inbox
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const xraySrc = fs.readFileSync(path.resolve(here, "../panels/MatterXrayView.tsx"), "utf8");
-  assert.match(
-    xraySrc,
-    /resolveMatterThreadFooterCardMode\(matter,\s*\{\s*pendingApprovalCount:\s*pendingDecisions\.length,\s*hasActiveLeadTurn,\s*\}\)/,
-  );
+  const repoRoot = path.resolve(here, "../..");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const storeSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/store.ts"), "utf8");
+
+  assert.match(xraySrc, /const interactionState = resolveMatterInteractionState\(matter, interactionCtx\);/);
+  assert.match(xraySrc, /if \(interactionState !== "needs_review" && interactionState !== "waiting"\) return null;/);
+  assert.match(xraySrc, /\{interactionState === "awaiting_approval" && \(\s*<ComposerApprovalDock/);
+  assert.match(xraySrc, /const showMarkCompleteAction = canMarkMatterComplete\(interactionState\)/);
+  assert.match(viewsSrc, /const canCloseCtx = canMarkMatterComplete\(ctxState\);/);
+  assert.match(storeSrc, /const interactionState: MatterInteractionState =/);
+  assert.match(storeSrc, /=== "needs_review";/);
 });
