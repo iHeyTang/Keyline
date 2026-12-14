@@ -1096,8 +1096,8 @@
 }
 
 .pp-project-nav-dot[data-status="running"] {
-  background: var(--keyline-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent) 18%, transparent);
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb)) 20%, transparent);
 }
 
 .pp-project-nav-dot[data-status="running"]::after {
@@ -1105,7 +1105,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--keyline-accent);
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb));
   opacity: 0;
   animation: pp-project-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   pointer-events: none;
@@ -1580,10 +1580,11 @@
 
 .pp-dot[data-state="ready"] { background: var(--keyline-status-success-dot, var(--keyline-status-success)); }
 .pp-dot[data-state="busy"] {
-  background: var(--keyline-accent);
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb));
 }
 .pp-dot[data-state="warn"] { background: var(--keyline-status-warning-dot, var(--keyline-status-warning)); }
 .pp-dot[data-state="error"] { background: var(--keyline-status-error-dot, var(--keyline-status-error)); }
+.pp-dot[data-state="done"] { background: color-mix(in srgb, var(--keyline-text-secondary) 52%, transparent); }
 
 .pp-mono {
   font-family: var(--keyline-font-mono);

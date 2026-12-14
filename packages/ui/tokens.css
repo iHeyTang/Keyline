@@ -58,13 +58,16 @@
     --keyline-status-destructive: #dc2626;
     --keyline-status-success: #15803d;
     --keyline-status-warning: #b76e00;
+    --keyline-status-info: #2563eb;
     --keyline-status-error-bg: #fef2f2;
     --keyline-status-destructive-bg: #fef2f2;
     --keyline-status-success-bg: #ecfdf3;
     --keyline-status-warning-bg: #fef7e6;
+    --keyline-status-info-bg: #eff6ff;
     --keyline-status-error-dot: #ef4444;
     --keyline-status-success-dot: #22c55e;
     --keyline-status-warning-dot: #f59e0b;
+    --keyline-status-info-dot: #3b82f6;
     --keyline-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 35%), 0 8px 25px rgb(18 23 35 / 15%);
     --keyline-surface-card: color-mix(in srgb, var(--keyline-surface-editor) 75%, transparent);
     --keyline-surface-border: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
@@ -93,13 +96,16 @@
     --keyline-dark-status-destructive: #f87171;
     --keyline-dark-status-success: #4ade80;
     --keyline-dark-status-warning: #fbbf24;
+    --keyline-dark-status-info: #60a5fa;
     --keyline-dark-status-error-bg: rgb(239 68 68 / 15%);
     --keyline-dark-status-destructive-bg: rgb(239 68 68 / 15%);
     --keyline-dark-status-success-bg: rgb(34 197 94 / 14%);
     --keyline-dark-status-warning-bg: rgb(245 158 11 / 14%);
+    --keyline-dark-status-info-bg: rgb(59 130 246 / 16%);
     --keyline-dark-status-error-dot: #f87171;
     --keyline-dark-status-success-dot: #4ade80;
     --keyline-dark-status-warning-dot: #fbbf24;
+    --keyline-dark-status-info-dot: #60a5fa;
     --keyline-dark-shadow-popover: inset 0 1px 0 rgb(255 255 255 / 15%), 0 8px 25px rgb(0 0 0 / 31%);
   }
 
@@ -130,13 +136,16 @@
       --keyline-status-destructive: var(--keyline-dark-status-destructive);
       --keyline-status-success: var(--keyline-dark-status-success);
       --keyline-status-warning: var(--keyline-dark-status-warning);
+      --keyline-status-info: var(--keyline-dark-status-info);
       --keyline-status-error-bg: var(--keyline-dark-status-error-bg);
       --keyline-status-destructive-bg: var(--keyline-dark-status-destructive-bg);
       --keyline-status-success-bg: var(--keyline-dark-status-success-bg);
       --keyline-status-warning-bg: var(--keyline-dark-status-warning-bg);
+      --keyline-status-info-bg: var(--keyline-dark-status-info-bg);
       --keyline-status-error-dot: var(--keyline-dark-status-error-dot);
       --keyline-status-success-dot: var(--keyline-dark-status-success-dot);
       --keyline-status-warning-dot: var(--keyline-dark-status-warning-dot);
+      --keyline-status-info-dot: var(--keyline-dark-status-info-dot);
       --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
     }
   }
@@ -164,13 +173,16 @@
     --keyline-status-destructive: var(--keyline-dark-status-destructive);
     --keyline-status-success: var(--keyline-dark-status-success);
     --keyline-status-warning: var(--keyline-dark-status-warning);
+    --keyline-status-info: var(--keyline-dark-status-info);
     --keyline-status-error-bg: var(--keyline-dark-status-error-bg);
     --keyline-status-destructive-bg: var(--keyline-dark-status-destructive-bg);
     --keyline-status-success-bg: var(--keyline-dark-status-success-bg);
     --keyline-status-warning-bg: var(--keyline-dark-status-warning-bg);
+    --keyline-status-info-bg: var(--keyline-dark-status-info-bg);
     --keyline-status-error-dot: var(--keyline-dark-status-error-dot);
     --keyline-status-success-dot: var(--keyline-dark-status-success-dot);
     --keyline-status-warning-dot: var(--keyline-dark-status-warning-dot);
+    --keyline-status-info-dot: var(--keyline-dark-status-info-dot);
     --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
   }
 }

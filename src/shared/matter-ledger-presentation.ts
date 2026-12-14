@@ -8,15 +8,15 @@ import type {
   MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
 
-export type LedgerTone = "ready" | "accent" | "warn" | "muted" | "error";
+export type LedgerTone = "done" | "ready" | "busy" | "accent" | "warn" | "muted" | "error";
 
 export const LEDGER_ITEM_STATUS_META: Record<
   MatterLedgerItemStatus,
   { label: string; shortLabel: string; tone: LedgerTone }
 > = {
-  done: { label: "已完成", shortLabel: "完成", tone: "ready" },
+  done: { label: "已完成", shortLabel: "完成", tone: "done" },
   partial: { label: "部分完成", shortLabel: "部分", tone: "warn" },
-  in_progress: { label: "进行中", shortLabel: "进行中", tone: "accent" },
+  in_progress: { label: "进行中", shortLabel: "进行中", tone: "busy" },
   todo: { label: "待开始", shortLabel: "待开始", tone: "muted" },
   deferred: { label: "已暂缓", shortLabel: "暂缓", tone: "muted" },
   blocked: { label: "已阻塞", shortLabel: "阻塞", tone: "error" },
@@ -36,10 +36,10 @@ export const LEDGER_DELIVERABLE_STATUS_META: Record<
   { label: string; tone: LedgerTone }
 > = {
   draft: { label: "草稿", tone: "warn" },
-  open: { label: "未合入", tone: "accent" },
-  merged: { label: "已合入", tone: "ready" },
+  open: { label: "未合入", tone: "busy" },
+  merged: { label: "已合入", tone: "done" },
   closed: { label: "已关闭", tone: "muted" },
-  ready: { label: "已生成", tone: "ready" },
+  ready: { label: "已生成", tone: "done" },
   unknown: { label: "待核对", tone: "muted" },
 };
 

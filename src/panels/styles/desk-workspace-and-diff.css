@@ -1034,6 +1034,35 @@
   margin-top: 5px;
 }
 
+.pp-ws-task-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 17px;
+  margin-top: 1px;
+}
+
+.pp-ws-task-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pp-ws-task-meta-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-ws-task-row[data-closed="true"]:not(:hover):not([data-selected="true"]) .pp-ws-task-title {
+  color: var(--keyline-text-secondary);
+}
+
 .pp-ws-task-copy {
   gap: 3px;
 }
@@ -1250,6 +1279,16 @@
 .pp-xray-switcher-item-dot {
   flex: none;
   margin-top: 5px;
+}
+
+.pp-xray-switcher-item-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 17px;
+  margin-top: 1px;
 }
 
 .pp-xray-switcher-item-copy {

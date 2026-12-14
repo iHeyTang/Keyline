@@ -34,8 +34,8 @@
 }
 
 .pp-phase-pill[data-tone="busy"] {
-  background: color-mix(in srgb, var(--keyline-accent) 9%, transparent);
-  color: var(--keyline-accent);
+  background: var(--keyline-status-info-bg, color-mix(in srgb, var(--keyline-status-info, #2563eb) 10%, transparent));
+  color: var(--keyline-status-info, #2563eb);
 }
 
 .pp-phase-pill[data-tone="warn"] {
@@ -46,6 +46,16 @@
 .pp-phase-pill[data-tone="ready"] {
   background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 9%, transparent));
   color: var(--keyline-status-success);
+}
+
+.pp-phase-pill[data-tone="done"] {
+  background: var(--pp-surface-control);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-phase-pill-check {
+  flex: none;
+  opacity: 0.78;
 }
 
 .pp-header-subtasks-btn {
@@ -83,8 +93,8 @@
 }
 
 .pp-header-subtasks-btn[data-running="true"]:not([data-active="true"]) {
-  border-color: color-mix(in srgb, var(--keyline-accent) 22%, transparent);
-  color: var(--keyline-accent);
+  border-color: color-mix(in srgb, var(--keyline-status-info, #2563eb) 24%, transparent);
+  color: var(--keyline-status-info, #2563eb);
 }
 
 .pp-header-subtasks-chev {
@@ -210,12 +220,20 @@
   height: 3px;
 }
 
+.pp-progress-fill[data-tone="busy"] {
+  background: var(--keyline-status-info, #2563eb);
+}
+
 .pp-progress-fill[data-tone="warn"] {
   background: var(--keyline-status-warning);
 }
 
 .pp-progress-fill[data-tone="ready"] {
   background: var(--keyline-status-success);
+}
+
+.pp-progress-fill[data-tone="done"] {
+  background: color-mix(in srgb, var(--keyline-text-secondary) 54%, transparent);
 }
 
 .pp-progress-fill[data-tone="muted"] {
@@ -651,6 +669,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pp-subtask-side-item[data-status="completed"]:not([data-expanded="true"]) .pp-subtask-side-head:not(:hover) .pp-subtask-side-title {
+  color: var(--keyline-text-secondary);
 }
 
 .pp-subtask-side-meta {

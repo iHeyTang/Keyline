@@ -318,9 +318,10 @@
 }
 
 .pp-subtask-status-icon[data-tone="ready"] { color: var(--keyline-status-success); }
-.pp-subtask-status-icon[data-tone="busy"] { color: var(--keyline-accent); }
+.pp-subtask-status-icon[data-tone="busy"] { color: var(--keyline-status-info, #2563eb); }
 .pp-subtask-status-icon[data-tone="warn"] { color: var(--keyline-status-warning); }
 .pp-subtask-status-icon[data-tone="error"] { color: var(--keyline-status-error); }
+.pp-subtask-status-icon[data-tone="done"] { color: color-mix(in srgb, var(--keyline-text-secondary) 64%, transparent); }
 .pp-subtask-status-icon[data-tone="muted"] { color: var(--pp-ink-faint); }
 
 .pp-subtask-tree-title {

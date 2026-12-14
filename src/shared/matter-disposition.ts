@@ -530,3 +530,104 @@ export function resolveMatterStatusIconKind(matter: MatterSummary): MatterStatus
   }
   return isMatterUnseen(matter) ? "unseen_reply" : "seen_pending";
 }
+
+export type MatterSidebarStatusTone = "busy" | "ready" | "warn" | "done" | "muted";
+
+export interface MatterSidebarStatusPresentation {
+  iconKind: MatterStatusIconKind;
+  iconTone: MatterSidebarStatusTone;
+  /** Short pill shown in task lists (null for closed/archived rows). */
+  railTag: { label: string; tone: Exclude<MatterSidebarStatusTone, "done"> } | null;
+  /** Concise status label for compact metadata & preview badges. */
+  statusLabel: string;
+  /** Canonical semantic tone for pills/dots representing this matter's state. */
+  statusTone: MatterSidebarStatusTone;
+}
+
+/**
+ * Resolves the canonical sidebar status presentation (icon, tone, tag, label) shared across
+ * the Tasks left rail, Partner right Tasks sidebar, and Task header badge:
+ * - in_progress -> fixed semantic blue ("busy"), immune to macOS system accent color
+ * - unseen_reply -> green ("ready"), clearly distinct from running and completed
+ * - decision / interrupted -> amber ("warn")
+ * - closed -> calm neutral gray checkmark ("done"), never competing with active highlights
+ * - seen_pending / waiting / cancelled -> faint neutral gray ("muted")
+ */
+export function resolveMatterSidebarStatus(
+  matter: MatterSummary,
+  phaseLabel: string,
+): MatterSidebarStatusPresentation {
+  const disp = resolveMatterDisposition(matter);
+  const iconKind = resolveMatterStatusIconKind(matter);
+
+  if (disp === "closed") {
+    if (matter.matterPhase === "cancelled") {
+      return {
+        iconKind,
+        iconTone: "muted",
+        railTag: null,
+        statusLabel: "已终止",
+        statusTone: "muted",
+      };
+    }
+    return {
+      iconKind,
+      iconTone: "done",
+      railTag: null,
+      statusLabel: "已完成",
+      statusTone: "done",
+    };
+  }
+  if (disp === "waiting") {
+    return {
+      iconKind,
+      iconTone: "muted",
+      railTag: { label: "等待中", tone: "muted" },
+      statusLabel: "等待中",
+      statusTone: "muted",
+    };
+  }
+  if (disp === "in_progress") {
+    return {
+      iconKind,
+      iconTone: "busy",
+      railTag: { label: phaseLabel, tone: "busy" },
+      statusLabel: phaseLabel,
+      statusTone: "busy",
+    };
+  }
+  if (matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss") {
+    return {
+      iconKind,
+      iconTone: "warn",
+      railTag: { label: "待拍板", tone: "warn" },
+      statusLabel: "待拍板",
+      statusTone: "warn",
+    };
+  }
+  if (matter.matterPhase === "interrupted") {
+    return {
+      iconKind,
+      iconTone: "warn",
+      railTag: { label: "已中断", tone: "warn" },
+      statusLabel: "已中断",
+      statusTone: "warn",
+    };
+  }
+  if (isMatterUnseen(matter)) {
+    return {
+      iconKind,
+      iconTone: "ready",
+      railTag: { label: "新回复", tone: "ready" },
+      statusLabel: "新回复",
+      statusTone: "ready",
+    };
+  }
+  return {
+    iconKind,
+    iconTone: "muted",
+    railTag: { label: "已看未处理", tone: "muted" },
+    statusLabel: "已看未处理",
+    statusTone: "muted",
+  };
+}

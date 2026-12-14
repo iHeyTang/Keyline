@@ -18,9 +18,29 @@ import {
   buildSyncLedgerPrompt,
   buildVerifyDeliverablesPrompt,
   summarizeLedgerPresentation,
+  type LedgerTone,
   type MatterOverviewTabId,
 } from "../shared/matter-ledger-presentation";
 import "./styles/matter-ledger.css";
+
+function LedgerStatusIndicator({ tone }: { tone: LedgerTone }) {
+  if (tone === "done") {
+    return (
+      <svg
+        className="pp-ledger-done-icon"
+        width="13"
+        height="13"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M5.2 8.2 7.1 10.1 10.9 6.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  return <span className="pp-ledger-dot" data-tone={tone} aria-hidden="true" />;
+}
 
 function LedgerBoardGlyph() {
   return (
@@ -53,7 +73,7 @@ function DeliverableStatusChip({
         className="pp-ledger-del-chip"
         onClick={() => onOpenDeliverable(deliverable)}
       >
-        <span className="pp-ledger-dot" data-tone={meta.tone} />
+        <LedgerStatusIndicator tone={meta.tone} />
         <span className="pp-ledger-del-chip-label">{deliverable.label}</span>
       </button>
     )} />
@@ -111,9 +131,8 @@ export function MatterLedgerContextStrip({
               onClick={() => onOpenOverviewTab?.(primaryTab)}
             >
               <span className="pp-ledger-strip-focus">
-                <span
-                  className="pp-ledger-dot"
-                  data-tone={focusItem ? LEDGER_ITEM_STATUS_META[focusItem.status].tone : (stats.unfinishedCount > 0 ? "accent" : "ready")}
+                <LedgerStatusIndicator
+                  tone={focusItem ? LEDGER_ITEM_STATUS_META[focusItem.status].tone : (stats.unfinishedCount > 0 ? "busy" : "done")}
                 />
                 <span className="pp-ledger-strip-focus-title">
                   {focusItem ? `聚焦：${focusItem.title}` : "任务进度"}
@@ -122,7 +141,7 @@ export function MatterLedgerContextStrip({
 
               {stats.totalItems > 0 && (
                 <span className="pp-ledger-strip-counts">
-                  <span className="pp-ledger-count-pill" data-tone={stats.doneCount === stats.totalItems ? "ready" : "muted"}>
+                  <span className="pp-ledger-count-pill" data-tone={stats.doneCount === stats.totalItems ? "done" : "muted"}>
                     {stats.doneCount}/{stats.totalItems} 完成
                   </span>
                   {stats.partialCount > 0 && (
@@ -182,7 +201,7 @@ export interface MatterLedgerOverviewBoardProps {
   hasRunningSubtask?: boolean;
   matterProgressLabel?: string;
   matterProgressPct?: number;
-  matterProgressTone?: "ready" | "busy" | "warn" | "muted";
+  matterProgressTone?: "done" | "ready" | "busy" | "warn" | "muted";
   renderSubtasks: () => ReactNode;
   renderTaskInfo: () => ReactNode;
   busy?: boolean;
@@ -288,7 +307,7 @@ export function MatterLedgerOverviewBoard({
     || Boolean(matterProgressLabel);
   const barPct = stats.totalItems > 0 ? stats.progressPct : (matterProgressPct ?? 0);
   const barTone = stats.totalItems > 0
-    ? (stats.blockedCount > 0 ? "warn" : (stats.doneCount === stats.totalItems ? "ready" : "busy"))
+    ? (stats.blockedCount > 0 ? "warn" : (stats.doneCount === stats.totalItems ? "done" : "busy"))
     : matterProgressTone;
   const headerMetricText = stats.totalItems > 0
     ? `${stats.doneCount}/${stats.totalItems} (${stats.progressPct}%)`
@@ -310,7 +329,7 @@ export function MatterLedgerOverviewBoard({
       id: "deliverables",
       label: "产出",
       ...(stats.totalDeliverables > 0 ? { badge: String(stats.totalDeliverables) } : {}),
-      ...(stats.openDeliverableCount > 0 ? { dotTone: "accent" as const } : {}),
+      ...(stats.openDeliverableCount > 0 ? { dotTone: "busy" as const } : {}),
     },
     ...(subtaskCount > 0
       ? [{
@@ -520,7 +539,7 @@ export function MatterLedgerOverviewBoard({
                   >
                     <div className="pp-ledger-item-card-top">
                       <div className="pp-ledger-row-head" style={{ flex: 1, minWidth: 0 }}>
-                        <span className="pp-ledger-dot" data-tone={meta.tone} />
+                        <LedgerStatusIndicator tone={meta.tone} />
                         <span className="pp-ledger-row-title">{item.title}</span>
                         {isFocused && <span className="pp-ledger-focus-tag">聚焦</span>}
                       </div>
@@ -707,7 +726,7 @@ export function MatterLedgerOverviewBoard({
                         data-clickable={Boolean(del.href) || undefined}
                         onClick={() => onOpenDeliverable(del)}
                       >
-                        <span className="pp-ledger-dot" data-tone={meta.tone} />
+                        <LedgerStatusIndicator tone={meta.tone} />
                         <span className="pp-ledger-del-chip-label">{del.label}</span>
                         {del.scope && <span className="pp-ledger-scope-tag">{del.scope}</span>}
                       </button>

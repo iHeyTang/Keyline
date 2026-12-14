@@ -16,6 +16,7 @@ import {
   isMatterUnseen,
   resolveHandoffCardPresentation,
   resolveMatterDisposition,
+  resolveMatterSidebarStatus,
   type HandoffCardVariant,
 } from "../shared/matter-disposition";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
@@ -75,7 +76,7 @@ import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
-  MATTER_PHASE_META, type CliLogEntry,
+  MATTER_PHASE_META, MatterStatusGlyph, type CliLogEntry,
 } from "./PaperclipViews";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
@@ -378,14 +379,28 @@ function formatThreadTime(ts: number): string {
   return exactClockFormatter.format(ts);
 }
 
-const SUBTASK_STATUS_META: Record<BackgroundTask["status"], { label: string; tone: "ready" | "busy" | "warn" | "error" | "muted" }> = {
-  completed: { label: "已完成", tone: "ready" },
+const SUBTASK_STATUS_META: Record<BackgroundTask["status"], { label: string; tone: "done" | "busy" | "warn" | "error" | "muted" }> = {
+  completed: { label: "已完成", tone: "done" },
   running: { label: "执行中", tone: "busy" },
   queued: { label: "排队中", tone: "muted" },
   failed: { label: "受阻", tone: "error" },
   interrupted: { label: "已中断", tone: "warn" },
   stopped: { label: "已停止", tone: "muted" },
 };
+
+function SubtaskStatusGlyph({ status }: { status: BackgroundTask["status"] }) {
+  if (status === "completed") return <MatterStatusGlyph kind="closed" />;
+  if (status === "running") return <MatterStatusGlyph kind="in_progress" />;
+  if (status === "interrupted") return <MatterStatusGlyph kind="interrupted" />;
+  if (status === "queued") return <MatterStatusGlyph kind="waiting" />;
+  if (status === "stopped") return <MatterStatusGlyph kind="cancelled" />;
+  return (
+    <svg className="pp-subtask-status-icon" data-tone="error" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
+      <path d="m5.8 5.8 4.4 4.4M10.2 5.8l-4.4 4.4" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 function SystemNoticeGlyph({ icon }: { icon: SystemNoticeIcon }) {
   switch (icon) {
@@ -1872,7 +1887,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                    <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
+                    <SubtaskStatusGlyph status={node.task.status} />
                     <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {node.task.title}
                     </span>
@@ -1903,14 +1918,14 @@ export const MatterXrayView = memo(function MatterXrayView({
         const subReviews = reviewsByTask[sub.id] ?? [];
         const expanded = expandedSubtaskId === sub.id;
         return (
-          <div key={sub.id} className="pp-subtask-side-item" data-expanded={expanded || undefined}>
+          <div key={sub.id} className="pp-subtask-side-item" data-expanded={expanded || undefined} data-status={sub.status}>
             <button
               type="button"
               className="pp-subtask-side-head"
               aria-expanded={expanded}
               onClick={() => setExpandedSubtaskId(expanded ? null : sub.id)}
             >
-              <span className="pp-dot" data-state={stMeta.tone === "muted" ? "offline" : stMeta.tone} />
+              <SubtaskStatusGlyph status={sub.status} />
               <span className="pp-subtask-side-title">{sub.title}</span>
               <span className="pp-subtask-side-meta">
                 {subReviews.length > 0 ? `${assignee?.name ?? stMeta.label} · 审校 ${subReviews.length}` : (assignee?.name ?? stMeta.label)}
@@ -3499,7 +3514,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   title={`${matter.task.title}\n点击切换任务`}
                   onClick={() => setTaskSwitcherOpen((v) => !v)}
                 >
-                  <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                  <MatterStatusGlyph kind={resolveMatterSidebarStatus(matter, phaseMeta.label).iconKind} />
                   <span className="pp-xray-embedded-title">{matter.task.title}</span>
                   <svg
                     aria-hidden="true"
@@ -3557,9 +3572,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                       ) : (
                         filteredSwitcherList.map((item) => {
                           const itemPhase = MATTER_PHASE_META[item.matter.matterPhase] ?? MATTER_PHASE_META.running;
+                          const itemSidebarStatus = resolveMatterSidebarStatus(item.matter, itemPhase.label);
                           const itemOwner = agentsById.get(item.matter.ownerAgentId);
                           const isCurrent = item.matter.task.id === matter.task.id;
-                          const metaParts: string[] = [itemPhase.label];
+                          const metaParts: string[] = [itemSidebarStatus.statusLabel];
                           if (item.matter.progressTotal > 1) {
                             metaParts.push(`${item.matter.progressDone}/${item.matter.progressTotal}`);
                           }
@@ -3580,11 +3596,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                                 if (!isCurrent) onSelectSwitcherTask?.(item.matter.task.id);
                               }}
                             >
-                              <span
-                                className="pp-dot pp-xray-switcher-item-dot"
-                                data-state={itemPhase.tone === "muted" ? "offline" : itemPhase.tone}
-                                aria-hidden="true"
-                              />
+                              <span className="pp-xray-switcher-item-glyph" aria-hidden="true">
+                                <MatterStatusGlyph kind={itemSidebarStatus.iconKind} />
+                              </span>
                               <span className="pp-xray-switcher-item-copy">
                                 <span className="pp-xray-switcher-item-top">
                                   <span className="pp-xray-switcher-item-title">{item.matter.task.title}</span>
@@ -3635,7 +3649,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               </div>
             ) : (
               <>
-                <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                <MatterStatusGlyph kind={resolveMatterSidebarStatus(matter, phaseMeta.label).iconKind} />
                 <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
               </>
             )}
@@ -3738,9 +3752,14 @@ export const MatterXrayView = memo(function MatterXrayView({
 
         <div className="pp-xray-embedded-meta">
           <span className="pp-xray-embedded-meta-item">
-            <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-              <span>{phaseMeta.label}</span>
-            </span>
+            {(() => {
+              const embeddedStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+              return (
+                <span className="pp-phase-pill" data-tone={embeddedStatus.statusTone}>
+                  <span>{embeddedStatus.statusLabel}</span>
+                </span>
+              );
+            })()}
           </span>
           <span className="pp-xray-embedded-meta-item">
             负责：{owner?.name ?? matter.ownerAgentId}
@@ -3920,7 +3939,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             hasRunningSubtask={hasRunningSubtask}
             matterProgressLabel={matter.progressTotal > 1 ? `${matter.progressDone}/${matter.progressTotal} (${pct}%)` : undefined}
             matterProgressPct={matter.progressTotal > 1 ? pct : undefined}
-            matterProgressTone={phaseMeta.tone === "ready" || phaseMeta.tone === "warn" || phaseMeta.tone === "muted" ? phaseMeta.tone : "busy"}
+            matterProgressTone={phaseMeta.tone === "ready" ? "done" : phaseMeta.tone === "warn" || phaseMeta.tone === "muted" ? phaseMeta.tone : "busy"}
             busy={ledgerBusy || instructing}
             canSendPrompt={!instructing}
             hasMultiTurnHistory={hasMultiTurnHistory}
@@ -4081,49 +4100,19 @@ export const MatterXrayView = memo(function MatterXrayView({
         ) : undefined)}
         title={matter.task.title}
         badge={(() => {
-          const disp = resolveMatterDisposition(matter);
-          const statusPill = (() => {
-            if (disp === "needs_action") {
-              const unseen = isMatterUnseen(matter);
-              const isInterrupted = matter.matterPhase === "interrupted";
-              const label = matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss"
-                ? "待拍板"
-                : isInterrupted
-                  ? "已中断"
-                  : unseen ? "新回复" : "已看未处理";
-              const pillTone = (unseen || matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss" || isInterrupted)
-                ? "warn"
-                : "ready";
-              return (
-                <span className="pp-phase-pill" data-tone={pillTone}>
-                  <span className="pp-dot" data-state={pillTone} />
-                  <span>{label}</span>
-                </span>
-              );
-            }
-            if (disp === "waiting") {
-              return (
-                <span className="pp-phase-pill" data-tone="muted">
-                  <span className="pp-dot" data-state="offline" />
-                  <span>等待中</span>
-                </span>
-              );
-            }
-            if (disp === "closed") {
-              return (
-                <span className="pp-phase-pill" data-tone="ready">
-                  <span className="pp-dot" data-state="ready" />
-                  <span>已完成</span>
-                </span>
-              );
-            }
-            return (
-              <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-                <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
-                <span>{phaseMeta.label}</span>
-              </span>
-            );
-          })();
+          const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+          const statusPill = (
+            <span className="pp-phase-pill" data-tone={sidebarStatus.statusTone}>
+              {sidebarStatus.statusTone === "done" ? (
+                <svg className="pp-phase-pill-check" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.4 8.3 6.5 11.4 12.6 4.8" />
+                </svg>
+              ) : (
+                <span className="pp-dot" data-state={sidebarStatus.statusTone === "muted" ? "offline" : sidebarStatus.statusTone} />
+              )}
+              <span>{sidebarStatus.statusLabel}</span>
+            </span>
+          );
           const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
           if (subtasks.length === 0 && !ledgerStats.headerChipLabel) return statusPill;
           return (

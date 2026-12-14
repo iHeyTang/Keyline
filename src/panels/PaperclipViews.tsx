@@ -18,6 +18,7 @@ import {
   isMatterUnseen,
   partitionMyTurnMatters,
   resolveMatterDisposition,
+  resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
   type MatterStatusIconKind,
@@ -154,10 +155,10 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
 export { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 
-function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
+export function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
   if (kind === "closed") {
     return (
-      <svg className="pp-subtask-status-icon" data-tone="ready" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg className="pp-subtask-status-icon" data-tone="done" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
         <path d="M5.2 8.2 7.1 10.1 10.9 6.1" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
@@ -165,7 +166,7 @@ function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
   }
   if (kind === "unseen_reply") {
     return (
-      <svg className="pp-subtask-status-icon" data-tone="busy" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg className="pp-subtask-status-icon" data-tone="ready" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.45" />
         <circle cx="8" cy="8" r="2.75" fill="currentColor" />
       </svg>
@@ -1119,28 +1120,8 @@ export const TasksView = memo(function TasksView({
     const isMenuOpen = isMovePopoverOpen || isContextMenuOpen;
     const isDraggingRow = draggingMatterId === matter.task.id;
 
-    const statusTag = (() => {
-      if (disp === "needs_action") {
-        if (matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss") {
-          return { label: "待拍板", tone: "warn" as const };
-        }
-        if (matter.matterPhase === "interrupted") {
-          return { label: "已中断", tone: "warn" as const };
-        }
-        if (unseen) return { label: "新回复", tone: "accent" as const };
-        return { label: "已看未处理", tone: "muted" as const };
-      }
-      if (disp === "in_progress") {
-        return {
-          label: phaseMeta.label,
-          tone: "accent" as const,
-        };
-      }
-      if (disp === "waiting") {
-        return { label: "等待中", tone: "muted" as const };
-      }
-      return null;
-    })();
+    const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+    const statusTag = sidebarStatus.railTag;
 
     const subtitleText = (() => {
       if (disp === "waiting") {
@@ -1162,6 +1143,7 @@ export const TasksView = memo(function TasksView({
         aria-selected={isSelected}
         data-selected={isSelected || undefined}
         data-unseen={unseen || undefined}
+        data-closed={disp === "closed" || undefined}
         data-menu-open={isMenuOpen || undefined}
         data-dragging-task={isDraggingRow || undefined}
         onPointerDown={(e) => {
