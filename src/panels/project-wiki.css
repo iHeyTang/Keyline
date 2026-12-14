@@ -173,7 +173,7 @@
 }
 
 .pw-inline-danger {
-  background: var(--keyline-status-danger, #dc2626);
+  background: var(--keyline-status-error, #ef4444);
   color: #ffffff;
 }
 
@@ -304,8 +304,8 @@
 }
 
 .pw-tree-pill[data-tone="warn"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 15%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 15%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .pw-tree-row-actions {
@@ -537,8 +537,8 @@
 }
 
 .pw-source-tag[data-readonly="true"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 11%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 11%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .pw-dirty-pill {
@@ -593,13 +593,13 @@
 }
 
 .pw-banner[data-tone="ok"] {
-  background: color-mix(in srgb, #10b981 10%, var(--pp-paper-bg));
-  color: #047857;
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 10%, var(--pp-paper-bg));
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .pw-banner[data-tone="err"] {
-  background: color-mix(in srgb, #ef4444 10%, var(--pp-paper-bg));
-  color: #b91c1c;
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, var(--pp-paper-bg));
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .pw-banner-actions {

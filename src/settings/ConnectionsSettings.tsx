@@ -1229,7 +1229,7 @@ export function ConnectionsSettings({
                 </div>
               )}
               {qrState.phase === "success" && (
-                <p className="pp-set-label" style={{ color: "var(--status-ready, #16a34a)" }}>
+                <p className="pp-set-label" style={{ color: "var(--keyline-status-success, #22c55e)" }}>
                   ✅ 已成功接入软件连接池！
                 </p>
               )}
@@ -1694,7 +1694,7 @@ export function ConnectionsSettings({
               {testResult && (
                 <div
                   className="pp-conn-warn-banner"
-                  style={testResult.ok ? { borderColor: "var(--status-ready, #16a34a)", color: "var(--status-ready, #16a34a)" } : undefined}
+                  style={testResult.ok ? { borderColor: "var(--keyline-status-success, #22c55e)", color: "var(--keyline-status-success, #22c55e)" } : undefined}
                 >
                   {testResult.ok ? `✅ ${testResult.message}` : `⚠ ${testResult.message}`}
                 </div>

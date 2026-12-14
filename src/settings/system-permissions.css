@@ -21,13 +21,13 @@
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 13%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 13%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .perm-summary-badge[data-ready] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--settings-positive, #168049) 13%, transparent));
-  color: var(--settings-positive, #168049);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--settings-positive, #22c55e) 13%, transparent));
+  color: var(--settings-positive, #22c55e);
 }
 
 .perm-summary-copy {
@@ -75,13 +75,13 @@
 }
 
 .perm-row-icon[data-tone="granted"] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--settings-positive, #168049) 11%, transparent));
-  color: var(--settings-positive, #168049);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--settings-positive, #22c55e) 11%, transparent));
+  color: var(--settings-positive, #22c55e);
 }
 
 .perm-row-icon[data-tone="denied"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 12%, transparent));
-  color: var(--keyline-status-warning, #cf6800);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 12%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .perm-row-copy {
@@ -129,11 +129,11 @@
 }
 
 .perm-status-pill[data-tone="granted"] {
-  color: var(--settings-positive, #168049);
+  color: var(--settings-positive, #22c55e);
 }
 
 .perm-status-pill[data-tone="denied"] {
-  color: var(--keyline-status-warning, #cf6800);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .perm-status-pill[data-tone="pending"] {

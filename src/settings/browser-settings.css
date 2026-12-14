@@ -93,5 +93,5 @@
 .browser-settings-error {
   margin: 0;
   font-size: 12px;
-  color: var(--keyline-status-danger, #dc2626);
+  color: var(--keyline-status-error, #ef4444);
 }

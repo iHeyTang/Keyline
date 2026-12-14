@@ -174,7 +174,7 @@ export function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
   }
   if (kind === "seen_pending") {
     return (
-      <svg className="pp-subtask-status-icon" data-tone="muted" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg className="pp-subtask-status-icon" data-tone="purple" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
       </svg>
     );

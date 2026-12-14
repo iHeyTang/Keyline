@@ -430,8 +430,9 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
     makeMatter("seen", { disposition: "needs_action", matterPhase: "completed", lastDeliveredAt: 2000, lastViewedAt: 2500 }),
     "已完成",
   );
-  assert.equal(seen.iconTone, "muted");
-  assert.deepEqual(seen.railTag, { label: "已看未处理", tone: "muted" });
+  assert.equal(seen.iconTone, "purple");
+  assert.equal(seen.statusTone, "purple");
+  assert.deepEqual(seen.railTag, { label: "已看未处理", tone: "purple" });
 
   const decision = resolveMatterSidebarStatus(
     makeMatter("decision", { disposition: "needs_action", matterPhase: "needs_boss", pendingDecisionCount: 1 }),
@@ -473,19 +474,31 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const ledgerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterLedgerPanel.tsx"), "utf8");
 
-  assert.match(tokensCss, /--keyline-status-info:\s*#2563eb;/);
+  assert.match(tokensCss, /--keyline-status-error:\s*#ef4444;/);
+  assert.match(tokensCss, /--keyline-status-destructive:\s*#ef4444;/);
+  assert.match(tokensCss, /--keyline-status-success:\s*#22c55e;/);
+  assert.match(tokensCss, /--keyline-status-warning:\s*#f59e0b;/);
+  assert.match(tokensCss, /--keyline-status-info:\s*#3b82f6;/);
+  assert.match(tokensCss, /--keyline-status-purple:\s*#8b5cf6;/);
   assert.match(tokensCss, /--keyline-dark-status-info:\s*#60a5fa;/);
+  assert.match(tokensCss, /--keyline-dark-status-purple:\s*#a78bfa;/);
   assert.match(deskCss, /\.pp-subtask-status-icon\[data-tone="busy"\]\s*\{\s*color:\s*var\(--keyline-status-info/);
+  assert.match(deskCss, /\.pp-subtask-status-icon\[data-tone="purple"\]\s*\{\s*color:\s*var\(--keyline-status-purple/);
   assert.match(deskCss, /\.pp-subtask-status-icon\[data-tone="done"\]\s*\{[^}]*--keyline-text-secondary/);
   assert.match(deskCss, /\.pp-task-rail-tag\[data-tone="busy"\][\s\S]*?--keyline-status-info/);
   assert.match(deskCss, /\.pp-task-rail-tag\[data-tone="ready"\][\s\S]*?--keyline-status-success/);
+  assert.match(deskCss, /\.pp-task-rail-tag\[data-tone="purple"\][\s\S]*?--keyline-status-purple/);
+  assert.match(deskCss, /\.pp-phase-pill\[data-tone="purple"\][\s\S]*?--keyline-status-purple/);
   assert.match(deskCss, /\.pp-dot\[data-state="busy"\][\s\S]*?--keyline-status-info-dot/);
+  assert.match(deskCss, /\.pp-dot\[data-state="purple"\][\s\S]*?--keyline-status-purple-dot/);
   assert.match(deskCss, /\.pp-project-nav-dot\[data-status="running"\][\s\S]*?--keyline-status-info-dot/);
+  assert.match(deskCss, /\.pp-composer-approval-dock\s*\{[^}]*background:\s*var\(--pp-paper-bg\);/);
   assert.match(ledgerCss, /\.pp-ledger-dot\[data-tone="busy"\][\s\S]*?--keyline-status-info-dot/);
   assert.match(ledgerCss, /\.pp-ledger-done-icon\s*\{[^}]*--keyline-text-secondary/);
 
   assert.match(viewsSrc, /if \(kind === "closed"\)[\s\S]*?data-tone="done"/);
   assert.match(viewsSrc, /if \(kind === "unseen_reply"\)[\s\S]*?data-tone="ready"/);
+  assert.match(viewsSrc, /if \(kind === "seen_pending"\)[\s\S]*?data-tone="purple"/);
   assert.match(partnerTasksSrc, /resolveMatterSidebarStatus/);
   assert.match(partnerTasksSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
   assert.match(xraySrc, /<SubtaskStatusGlyph status=/);

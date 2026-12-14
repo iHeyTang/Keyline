@@ -208,11 +208,11 @@ export function RuntimeInstallModal({ onRequestLogin }: RuntimeInstallModalProps
           <span className="rt-install-hero">
             <span className="rt-install-hero-icon" data-status={batchHeroStatus}>
               {batchHeroStatus === "succeeded" ? (
-                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#16a34a" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="var(--keyline-status-success, #22c55e)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M4.5 10.4 8.3 14.2 15.6 6.4" />
                 </svg>
               ) : batchHeroStatus === "failed" ? (
-                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#dc2626" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="var(--keyline-status-error, #ef4444)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M10 6.2v4.6M10 14h.01" />
                 </svg>
               ) : (

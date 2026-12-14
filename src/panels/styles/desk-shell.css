@@ -823,7 +823,7 @@
   --pp-dev-yield-hover-bg: rgb(15 23 42 / 6.5%);
   --pp-dev-yield-shadow: inset 0 0 0 0.5px rgb(15 23 42 / 10.5%);
   --pp-dev-yield-fg: #585d68;
-  --pp-dev-yield-ring: #d97706;
+  --pp-dev-yield-ring: var(--keyline-status-warning, #f59e0b);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1096,8 +1096,8 @@
 }
 
 .pp-project-nav-dot[data-status="running"] {
-  background: var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb)) 20%, transparent);
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 20%, transparent);
 }
 
 .pp-project-nav-dot[data-status="running"]::after {
@@ -1105,7 +1105,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb));
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
   opacity: 0;
   animation: pp-project-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   pointer-events: none;
@@ -1578,12 +1578,13 @@
   background: color-mix(in srgb, var(--keyline-text-secondary) 40%, transparent);
 }
 
-.pp-dot[data-state="ready"] { background: var(--keyline-status-success-dot, var(--keyline-status-success)); }
+.pp-dot[data-state="ready"] { background: var(--keyline-status-success-dot, var(--keyline-status-success, #22c55e)); }
 .pp-dot[data-state="busy"] {
-  background: var(--keyline-status-info-dot, var(--keyline-status-info, #2563eb));
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
 }
-.pp-dot[data-state="warn"] { background: var(--keyline-status-warning-dot, var(--keyline-status-warning)); }
-.pp-dot[data-state="error"] { background: var(--keyline-status-error-dot, var(--keyline-status-error)); }
+.pp-dot[data-state="warn"] { background: var(--keyline-status-warning-dot, var(--keyline-status-warning, #f59e0b)); }
+.pp-dot[data-state="purple"] { background: var(--keyline-status-purple-dot, var(--keyline-status-purple, #8b5cf6)); }
+.pp-dot[data-state="error"] { background: var(--keyline-status-error-dot, var(--keyline-status-error, #ef4444)); }
 .pp-dot[data-state="done"] { background: color-mix(in srgb, var(--keyline-text-secondary) 52%, transparent); }
 
 .pp-mono {

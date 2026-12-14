@@ -373,8 +373,8 @@
 }
 
 .skm-pill-warn {
-  background: color-mix(in srgb, #f59e0b 14%, transparent);
-  color: color-mix(in srgb, #d97706 78%, var(--keyline-text-primary));
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .skm-row-controls {
@@ -467,7 +467,7 @@
 .skm-error {
   margin: 0;
   font-size: 12px;
-  color: var(--keyline-error, #d93025);
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .skm-notice {

@@ -67,9 +67,9 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 const RISK_COLORS: Record<string, string> = {
   low: "#64748b",
-  medium: "#d97706",
-  high: "#dc2626",
-  critical: "#991b1b",
+  medium: "var(--keyline-status-warning, #f59e0b)",
+  high: "var(--keyline-status-error, #ef4444)",
+  critical: "var(--keyline-status-error, #ef4444)",
 };
 
 export function SecurityAuditSettings() {
@@ -317,7 +317,7 @@ export function SecurityAuditSettings() {
             </div>
             <div>
               <div style={{ fontSize: 12, opacity: 0.65 }}>高风险事件</div>
-              <div style={{ fontSize: 20, fontWeight: 600, color: summary.highRiskCount > 0 ? "#dc2626" : undefined }}>
+              <div style={{ fontSize: 20, fontWeight: 600, color: summary.highRiskCount > 0 ? "var(--keyline-status-error, #ef4444)" : undefined }}>
                 {summary.highRiskCount}
               </div>
             </div>
