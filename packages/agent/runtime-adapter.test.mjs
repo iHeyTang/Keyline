@@ -1466,3 +1466,150 @@ rl.on("line", (line) => {
   assert.ok(payload.userContent.includes("CLAUDE_PER_TURN_EXPLICIT"));
   assert.ok(payload.userContent.includes("actual user request"));
 });
+
+test("AcpLocalAdapter suppresses historical session/load replay updates and prefers session/resume when advertised", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-replay-"));
+  const mockLoadOnly = join(dir, "mock-acp-load.mjs");
+  writeFileSync(mockLoadOnly, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === "session/load") {
+    const sid = msg.params.sessionId;
+    // Simulate ACP spec history replay before session/load resolves
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "OLD_USER_TURN" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "OLD_THOUGHT" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "old-tc-1", title: "OLD_TOOL", kind: "read" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "old-tc-1", status: "completed", content: "old output" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD_ASSISTANT_REPLY_SHOULD_NOT_LEAK" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", usage: { inputTokens: 99999, outputTokens: 8888 } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "FRESH_THOUGHT" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "new-tc-1", title: "FRESH_TOOL", kind: "read" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "new-tc-1", status: "completed", content: "fresh output" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FRESH_ANSWER_ONLY" } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 30 } } });
+  }
+});
+`, { mode: 0o755 });
+
+  const mockResumeCapable = join(dir, "mock-acp-resume.mjs");
+  writeFileSync(mockResumeCapable, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const seenMethods = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method) seenMethods.push(msg.method);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, load: {} } } } });
+  } else if (msg.method === "session/resume") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } });
+  } else if (msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "should not call session/load when session/resume succeeds" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(seenMethods) } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new AcpLocalAdapter();
+  t.after(() => {
+    adapter.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const baseAgent = {
+    id: "agent:acp-replay",
+    slug: "acp-replay",
+    name: "ACP Replay Test",
+    description: "test",
+    systemPrompt: "",
+    mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+    runtimeProviderId: "rt:acp-load",
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+    memoryMode: "private_only",
+    skillIds: [],
+    extensionIds: [],
+    maxConcurrency: 1,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  // 1. session/load replay must be completely stripped from text, thinking, tools, and usage
+  const loadEvents = [];
+  await adapter.run({
+    runId: "r-load-1",
+    channelId: "ch-load",
+    agent: baseAgent,
+    provider: {
+      id: "rt:acp-load",
+      name: "Mock ACP Load",
+      kind: "acp_local",
+      preset: "acp",
+      command: mockLoadOnly,
+      config: { args: [] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    cwd: dir,
+    prompt: "new question",
+    systemContext: "sys",
+    attachments: [],
+    resumeSessionId: "sess-existing-1",
+    taskDir: join(dir, "task-load"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  }, (e) => loadEvents.push(e));
+
+  const completedLoad = loadEvents.find((e) => e.type === "completed");
+  assert.equal(completedLoad?.finalText, "FRESH_ANSWER_ONLY");
+  assert.equal(loadEvents.some((e) => e.type === "text_delta" && e.text.includes("OLD_ASSISTANT_REPLY")), false);
+  assert.equal(loadEvents.some((e) => e.type === "thinking" && e.detail.includes("OLD_THOUGHT")), false);
+  assert.ok(loadEvents.some((e) => e.type === "thinking" && e.detail.includes("FRESH_THOUGHT")));
+  assert.deepEqual(loadEvents.filter((e) => e.type === "tool_start").map((e) => e.id), ["new-tc-1"]);
+  assert.deepEqual(loadEvents.filter((e) => e.type === "usage").map((e) => e.usage.inputTokens), [120]);
+
+  // 2. When server advertises sessionCapabilities.resume (like agy acp), use session/resume directly
+  const resumeEvents = [];
+  await adapter.run({
+    runId: "r-resume-1",
+    channelId: "ch-resume",
+    agent: { ...baseAgent, runtimeProviderId: "rt:acp-resume" },
+    provider: {
+      id: "rt:acp-resume",
+      name: "Mock ACP Resume",
+      kind: "acp_local",
+      preset: "acp",
+      command: mockResumeCapable,
+      config: { args: [] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    cwd: dir,
+    prompt: "resume question",
+    systemContext: "sys",
+    attachments: [],
+    resumeSessionId: "sess-agy-1",
+    taskDir: join(dir, "task-resume"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  }, (e) => resumeEvents.push(e));
+
+  const completedResume = resumeEvents.find((e) => e.type === "completed");
+  assert.deepEqual(JSON.parse(completedResume.finalText), ["initialize", "session/resume", "session/prompt"]);
+});
