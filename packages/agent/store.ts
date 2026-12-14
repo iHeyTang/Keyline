@@ -282,6 +282,16 @@ export class AgentStore {
   readonly fts: WorkspaceFtsIndex;
   readonly audit: SecurityAuditStore;
   readonly webWatchers: WebWatcherStore;
+  private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
+
+  private invalidateRunCache(runId?: string) {
+    if (!runId) {
+      this.completedRunCache.clear();
+      return;
+    }
+    this.completedRunCache.delete(`${runId}|0`);
+    this.completedRunCache.delete(`${runId}|1`);
+  }
 
   constructor(directory: string) {
     this.dataDir = directory;
@@ -303,6 +313,9 @@ export class AgentStore {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 3000;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -32000;
+      PRAGMA mmap_size = 134217728;
     `);
     // Node.js `node:sqlite` enables `PRAGMA foreign_keys = 1` by default.
     // Table-rebuild migrations (`DROP TABLE` + `ALTER TABLE ... RENAME TO`) must run
@@ -363,6 +376,7 @@ export class AgentStore {
       CREATE INDEX IF NOT EXISTS messages_run_idx ON messages(run_id);
       CREATE INDEX IF NOT EXISTS artifacts_run_idx ON artifacts(run_id);
       CREATE INDEX IF NOT EXISTS events_run_idx ON events(run_id, seq);
+      CREATE INDEX IF NOT EXISTS events_run_kind_seq_idx ON events(run_id, kind, seq);
       CREATE INDEX IF NOT EXISTS checkpoints_run_idx ON checkpoints(run_id, kind, seq);
       CREATE INDEX IF NOT EXISTS run_memory_lookup_idx ON run_memory(scope, key);
     `);
@@ -693,6 +707,7 @@ export class AgentStore {
   }
 
   event(runId: string, kind: string, payload: unknown = {}) {
+    this.invalidateRunCache(runId);
     this.db.prepare("INSERT INTO events (run_id, kind, created_at, payload) VALUES (?, ?, ?, ?)")
       .run(runId, kind, Date.now(), JSON.stringify(payload));
   }
@@ -708,6 +723,7 @@ export class AgentStore {
   }
 
   restart(channelId = DEFAULT_CHANNEL_ID) {
+    this.invalidateRunCache();
     this.transaction(() => {
       const channel = this.workspace.getChannel(channelId);
       if (this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' AND background_task_id IS NULL AND channel_id = ? LIMIT 1").get(channel.id)) {
@@ -903,6 +919,7 @@ export class AgentStore {
         attachments: unpack<Artifact[]>(run.attachments).map(({ id }) => id),
       }, run, at);
       this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, runId);
+      this.invalidateRunCache(runId);
       return task;
     });
   }
@@ -933,6 +950,7 @@ export class AgentStore {
     }, run, at);
     if (existing?.mode !== "foreground") {
       this.db.prepare("UPDATE runs SET foreground_task_id = ? WHERE id = ?").run(task.id, run.id);
+      this.invalidateRunCache(run.id);
     }
     return task;
   }
@@ -953,6 +971,7 @@ export class AgentStore {
         channelId: this.channelForRun(runId), attachments,
       }, at);
       this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?").run(task.id, runId);
+      this.invalidateRunCache(runId);
       if (!moved) this.background.start(task.id, runId, at);
       return this.background.task(task.id);
     });
@@ -1924,11 +1943,13 @@ export class AgentStore {
   setRunExternalSession(runId: string, externalSessionId: string) {
     this.db.prepare("UPDATE runs SET external_session_id = ?, updated_at = ? WHERE id = ?")
       .run(externalSessionId, Date.now(), runId);
+    this.invalidateRunCache(runId);
   }
 
   setRunWorkspacePath(runId: string, workspacePath: string) {
     this.db.prepare("UPDATE runs SET workspace_path = ?, updated_at = ? WHERE id = ?")
       .run(workspacePath, Date.now(), runId);
+    this.invalidateRunCache(runId);
   }
 
   runCliLogs(runId: string, limit = 200): { seq: number; stream: string; line: string; createdAt: number }[] {
@@ -1958,6 +1979,7 @@ export class AgentStore {
       if (task.runId) {
         this.db.prepare("UPDATE runs SET status = 'stopped', updated_at = ? WHERE id = ? AND status = 'running'")
           .run(at, task.runId);
+        this.invalidateRunCache(task.runId);
       }
       return this.background.forceStopTask(id, at);
     });
@@ -1997,6 +2019,7 @@ export class AgentStore {
 
       this.db.prepare(`UPDATE runs SET topic_id = NULL WHERE topic_id IN (${placeholders})`).run(...deletedIds);
       this.db.prepare(`UPDATE runs SET foreground_task_id = NULL WHERE foreground_task_id IN (${placeholders})`).run(...deletedIds);
+      this.invalidateRunCache();
       this.db.prepare(`DELETE FROM channel_sessions WHERE task_id IN (${placeholders})`).run(...deletedIds);
       this.db.prepare(`DELETE FROM agent_mailbox WHERE task_id IN (${placeholders}) OR root_task_id IN (${placeholders})`)
         .run(...deletedIds, ...deletedIds);
@@ -2383,6 +2406,7 @@ export class AgentStore {
       writeFileSync(filename, binary, { flag: "wx", mode: 0o600, flush: !process.permission });
       this.db.prepare("INSERT INTO artifacts (id, run_id, name, mime_type, size, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(artifact.id, runId, artifact.name, artifact.mimeType, artifact.size, artifact.createdAt, orgId);
+      if (runId) this.invalidateRunCache(runId);
       pending?.push(filename);
     } catch (error) {
       rmSync(filename, { force: true });
@@ -2819,6 +2843,7 @@ export class AgentStore {
     text: string,
     options?: { skipFts?: boolean },
   ) {
+    this.invalidateRunCache(runId);
     if (!text) {
       this.db.prepare("DELETE FROM messages WHERE id = ? AND run_id = ? AND role = 'assistant'").run(assistantId, runId);
       return;
@@ -2856,6 +2881,7 @@ export class AgentStore {
   }
 
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
+    this.invalidateRunCache(runId);
     this.transaction(() => {
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, input)
         VALUES (?, ?, ?, ?, 'running', ?)`).run(runId, id, name, label ?? null, input ?? null);
@@ -2871,6 +2897,7 @@ export class AgentStore {
     output?: string,
     opts?: { status?: "completed" | "failed"; label?: string; input?: string },
   ) {
+    this.invalidateRunCache(runId);
     this.transaction(() => {
       const status = opts?.status ?? (error ? "failed" : "completed");
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output)
@@ -2894,6 +2921,7 @@ export class AgentStore {
   }
 
   finish(runId: string, status: Exclude<RunStatus, "running">, error?: string) {
+    this.invalidateRunCache(runId);
     this.transaction(() => {
       const at = Date.now();
       const run = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
@@ -3207,6 +3235,7 @@ export class AgentStore {
   }
 
   excludeFromHistory(runId: string, removeIndex = true) {
+    this.invalidateRunCache(runId);
     this.db.prepare("UPDATE runs SET reinject = 0 WHERE id = ?").run(runId);
     this.db.prepare("DELETE FROM checkpoints WHERE run_id = ?").run(runId);
     this.db.prepare(`DELETE FROM events WHERE kind = 'context_summary' AND (run_id = ?
@@ -3267,75 +3296,224 @@ export class AgentStore {
   }
 
   private readRuns(rows: RunRow[], hideMovedReplies = false) {
-    const byRun = this.db.prepare(`WITH calls AS (
-      SELECT id, name, label, status, error, input, output, rowid,
-        name IN (?, ?) AND length(CAST(output AS BLOB)) > ? AS deferred
-      FROM tool_executions WHERE run_id = ?
-    )
-    SELECT id, name, label, status, error, input, deferred, CASE WHEN deferred THEN NULL ELSE output END AS output
-    FROM calls ORDER BY rowid`);
-    const activityByRun = this.db.prepare(`SELECT seq, CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
-      created_at AS createdAt, payload FROM events
-      WHERE run_id = ? AND kind IN ('started', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
-      ORDER BY seq`);
-    const cliLogCountByRun = this.db.prepare(`SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND kind = 'cli_log'`);
-    const getMessages = this.db.prepare(`SELECT ${messageColumns} FROM messages m WHERE m.run_id = ? ORDER BY m.rowid`);
-    const messages: ConversationMessage[] = [];
-    const runs = rows.map(({
-      error, restartAfter, backgroundTaskId, taskId, topicId,
-      channelId, agentId, runtimeKind, externalSessionId, workspacePath, parentRunId, ...run
-    }): Run => {
-      const summary = {
-        ...run, ...(backgroundTaskId ? { backgroundTaskId } : {}), ...(taskId ? { taskId } : {}), ...(error ? { error } : {}),
-        ...(topicId ? { topicId } : {}),
-        ...(channelId ? { channelId } : {}),
-        ...(agentId ? { agentId } : {}),
-        ...(runtimeKind ? { runtimeKind } : {}),
-        ...(externalSessionId ? { externalSessionId } : {}),
-        ...(workspacePath ? { workspacePath } : {}),
-        ...(parentRunId ? { parentRunId } : {}),
-        ...(restartAfter !== null ? { restartAfter } : {}),
-      };
-      const inputs = new Set<string>();
-      const hideActivity = hideMovedReplies && Boolean(backgroundTaskId);
-      const filtered = hasFilteredReply(run.status, error);
-      let filteredReplyId: string | undefined;
-      for (const row of getMessages.all(run.id) as unknown as MessageRow[]) {
-        if (hideActivity && row.role === "assistant") continue;
-        const message = this.presentMessage(row, filtered);
-        if (filtered && row.role === "assistant" && !message.attachments.length) filteredReplyId = row.id;
-        for (const artifact of message.attachments) inputs.add(artifact.id);
-        messages.push(message);
+    if (rows.length === 0) return { messages: [] as ConversationMessage[], runs: [] as Run[] };
+
+    const hideFlag = hideMovedReplies ? "1" : "0";
+    const resolvedByIndex = new Array<{ run: Run; messages: ConversationMessage[] } | undefined>(rows.length);
+    const uncachedIndices: number[] = [];
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]!;
+      if (row.status !== "running") {
+        const cacheKey = `${row.id}|${hideFlag}`;
+        const sig = `${row.status}|${row.updatedAt}|${row.error ?? ""}|${row.backgroundTaskId ?? ""}|${row.taskId ?? ""}|${row.topicId ?? ""}|${row.restartAfter ?? ""}`;
+        const hit = this.completedRunCache.get(cacheKey);
+        if (hit && hit.sig === sig) {
+          // Promote to MRU position
+          this.completedRunCache.delete(cacheKey);
+          this.completedRunCache.set(cacheKey, hit);
+          resolvedByIndex[i] = { run: hit.run, messages: hit.messages };
+          continue;
+        }
       }
-      if (hideActivity) return { ...summary, tools: [], artifacts: [] };
-      const {
-        thinking: activity,
-        toolTiming,
-        runtimeProviderId,
-        runtimeModel,
-        usage,
-      } = timeline(activityByRun.all(run.id) as unknown as ActivityEvent[]);
-      const cliCountRow = cliLogCountByRun.get(run.id) as { count?: number } | undefined;
-      const cliLogCount = typeof cliCountRow?.count === "number" ? cliCountRow.count : 0;
-      const resolvedProviderId = runtimeProviderId;
-      const tools = (byRun.all(...WEB_SEARCH_HISTORY_NAMES, INLINE_SEARCH_OUTPUT_BYTES, run.id) as unknown as
-          (ToolExecution & { deferred: number | null })[])
-        .map(({ error, label, input, output, deferred, ...tool }) => ({
-          ...tool, name: canonicalToolName(tool.name), ...toolTiming.get(tool.id), ...(label ? { label } : {}), ...(error ? { error } : {}),
-          ...(input ? { input } : {}), ...(output ? { output } : {}), ...(deferred ? { outputDeferred: true as const } : {}),
-        }));
-      const thinking = run.status === "running" ? activity
-        : activity.filter(({ detail }) => detail?.trim() && detail !== error);
-      const artifacts = this.runArtifacts(run.id).filter(({ id }) => !inputs.has(id));
-      const extensions = this.runExtensions(run.id);
-      return { ...summary, ...(filteredReplyId ? { filteredReplyId } : {}),
-        ...(resolvedProviderId ? { runtimeProviderId: resolvedProviderId } : {}),
-        ...(runtimeModel ? { runtimeModel } : {}),
-        ...(usage ? { usage } : {}),
-        ...(cliLogCount > 0 ? { cliLogCount } : {}),
-        ...(thinking.length ? { thinking } : {}), tools, artifacts,
-        ...(extensions.length ? { extensions } : {}) };
-    });
+      uncachedIndices.push(i);
+    }
+
+    if (uncachedIndices.length > 0) {
+      const uncachedRows = uncachedIndices.map((idx) => rows[idx]!);
+      const allUncachedIds = uncachedRows.map((r) => r.id);
+      const allPlaceholders = allUncachedIds.map(() => "?").join(", ");
+
+      // Batch 1: messages for all uncached runs
+      const messagesByRun = new Map<string, MessageRow[]>();
+      const allMessageRows = this.db.prepare(
+        `SELECT ${messageColumns} FROM messages m WHERE m.run_id IN (${allPlaceholders}) ORDER BY m.rowid`,
+      ).all(...allUncachedIds) as unknown as MessageRow[];
+      for (const mRow of allMessageRows) {
+        const bucket = messagesByRun.get(mRow.runId);
+        if (bucket) bucket.push(mRow);
+        else messagesByRun.set(mRow.runId, [mRow]);
+      }
+
+      // Only query activity/tools/artifacts/extensions for runs that don't hide activity
+      const detailIds = uncachedRows
+        .filter((r) => !(hideMovedReplies && Boolean(r.backgroundTaskId)))
+        .map((r) => r.id);
+
+      const activitiesByRun = new Map<string, ActivityEvent[]>();
+      const cliLogCountsByRun = new Map<string, number>();
+      const toolsByRun = new Map<string, (ToolExecution & { deferred: number | null })[]>();
+      const artifactsByRun = new Map<string, Artifact[]>();
+      const extensionsByRun = new Map<string, ExtensionHandoff[]>();
+
+      if (detailIds.length > 0) {
+        const detailPlaceholders = detailIds.map(() => "?").join(", ");
+
+        // Batch 2: activity events
+        const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
+          CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
+          created_at AS createdAt, payload FROM events
+          WHERE run_id IN (${detailPlaceholders})
+            AND kind IN ('started', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+          ORDER BY seq`).all(...detailIds) as unknown as (ActivityEvent & { runId: string })[];
+        for (const ev of activityRows) {
+          const bucket = activitiesByRun.get(ev.runId);
+          if (bucket) bucket.push(ev);
+          else activitiesByRun.set(ev.runId, [ev]);
+        }
+
+        // Batch 3: cli_log counts
+        const cliRows = this.db.prepare(
+          `SELECT run_id AS runId, COUNT(*) AS count FROM events WHERE run_id IN (${detailPlaceholders}) AND kind = 'cli_log' GROUP BY run_id`,
+        ).all(...detailIds) as unknown as { runId: string; count: number }[];
+        for (const cr of cliRows) {
+          cliLogCountsByRun.set(cr.runId, Number(cr.count ?? 0));
+        }
+
+        // Batch 4: tool_executions
+        const toolRows = this.db.prepare(`WITH calls AS (
+          SELECT run_id AS runId, id, name, label, status, error, input, output, rowid,
+            name IN (?, ?) AND length(CAST(output AS BLOB)) > ? AS deferred
+          FROM tool_executions WHERE run_id IN (${detailPlaceholders})
+        )
+        SELECT runId, id, name, label, status, error, input, deferred, CASE WHEN deferred THEN NULL ELSE output END AS output
+        FROM calls ORDER BY rowid`).all(
+          ...WEB_SEARCH_HISTORY_NAMES,
+          INLINE_SEARCH_OUTPUT_BYTES,
+          ...detailIds,
+        ) as unknown as (ToolExecution & { runId: string; deferred: number | null })[];
+        for (const tr of toolRows) {
+          const bucket = toolsByRun.get(tr.runId);
+          if (bucket) bucket.push(tr);
+          else toolsByRun.set(tr.runId, [tr]);
+        }
+
+        // Batch 5: artifacts
+        const artRows = this.db.prepare(
+          `SELECT run_id AS runId, id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id IN (${detailPlaceholders}) ORDER BY rowid`,
+        ).all(...detailIds) as unknown as (ArtifactRecord & { runId: string })[];
+        for (const ar of artRows) {
+          const { runId: rId, ...artifact } = ar;
+          const bucket = artifactsByRun.get(rId);
+          if (bucket) bucket.push(artifact);
+          else artifactsByRun.set(rId, [artifact]);
+        }
+
+        // Batch 6: extension handoffs (deduplicated per run, max 8)
+        const extRows = this.db.prepare(
+          `SELECT run_id AS runId, payload FROM events WHERE run_id IN (${detailPlaceholders}) AND kind = 'extension_handoff' ORDER BY seq`,
+        ).all(...detailIds) as unknown as { runId: string; payload: string }[];
+        const seenExtPayload = new Map<string, Set<string>>();
+        for (const er of extRows) {
+          let seen = seenExtPayload.get(er.runId);
+          if (!seen) {
+            seen = new Set<string>();
+            seenExtPayload.set(er.runId, seen);
+          }
+          if (seen.size >= 8 || seen.has(er.payload)) continue;
+          seen.add(er.payload);
+          const bucket = extensionsByRun.get(er.runId);
+          const parsed = unpack<ExtensionHandoff>(String(er.payload));
+          if (bucket) bucket.push(parsed);
+          else extensionsByRun.set(er.runId, [parsed]);
+        }
+      }
+
+      for (const idx of uncachedIndices) {
+        const rawRow = rows[idx]!;
+        const {
+          error, restartAfter, backgroundTaskId, taskId, topicId,
+          channelId, agentId, runtimeKind, externalSessionId, workspacePath, parentRunId, ...run
+        } = rawRow;
+        const summary = {
+          ...run, ...(backgroundTaskId ? { backgroundTaskId } : {}), ...(taskId ? { taskId } : {}), ...(error ? { error } : {}),
+          ...(topicId ? { topicId } : {}),
+          ...(channelId ? { channelId } : {}),
+          ...(agentId ? { agentId } : {}),
+          ...(runtimeKind ? { runtimeKind } : {}),
+          ...(externalSessionId ? { externalSessionId } : {}),
+          ...(workspacePath ? { workspacePath } : {}),
+          ...(parentRunId ? { parentRunId } : {}),
+          ...(restartAfter !== null ? { restartAfter } : {}),
+        };
+        const inputs = new Set<string>();
+        const hideActivity = hideMovedReplies && Boolean(backgroundTaskId);
+        const filtered = hasFilteredReply(run.status, error);
+        let filteredReplyId: string | undefined;
+        let hasReplyReference = false;
+        const runMessages: ConversationMessage[] = [];
+        for (const mRow of messagesByRun.get(run.id) ?? []) {
+          if (hideActivity && mRow.role === "assistant") continue;
+          if (mRow.replyTo) hasReplyReference = true;
+          const message = this.presentMessage(mRow, filtered);
+          if (filtered && mRow.role === "assistant" && !message.attachments.length) filteredReplyId = mRow.id;
+          for (const artifact of message.attachments) inputs.add(artifact.id);
+          runMessages.push(message);
+        }
+        let builtRun: Run;
+        if (hideActivity) {
+          builtRun = { ...summary, tools: [], artifacts: [] };
+        } else {
+          const {
+            thinking: activity,
+            toolTiming,
+            runtimeProviderId,
+            runtimeModel,
+            usage,
+          } = timeline(activitiesByRun.get(run.id) ?? []);
+          const cliLogCount = cliLogCountsByRun.get(run.id) ?? 0;
+          const tools = (toolsByRun.get(run.id) ?? [])
+            .map(({ error: toolErr, label, input, output, deferred, ...tool }) => ({
+              ...tool,
+              name: canonicalToolName(tool.name),
+              ...toolTiming.get(tool.id),
+              ...(label ? { label } : {}),
+              ...(toolErr ? { error: toolErr } : {}),
+              ...(input ? { input } : {}),
+              ...(output ? { output } : {}),
+              ...(deferred ? { outputDeferred: true as const } : {}),
+            }));
+          const thinking = run.status === "running" ? activity
+            : activity.filter(({ detail }) => detail?.trim() && detail !== error);
+          const artifacts = (artifactsByRun.get(run.id) ?? []).filter(({ id }) => !inputs.has(id));
+          const extensions = extensionsByRun.get(run.id) ?? [];
+          builtRun = {
+            ...summary,
+            ...(filteredReplyId ? { filteredReplyId } : {}),
+            ...(runtimeProviderId ? { runtimeProviderId } : {}),
+            ...(runtimeModel ? { runtimeModel } : {}),
+            ...(usage ? { usage } : {}),
+            ...(cliLogCount > 0 ? { cliLogCount } : {}),
+            ...(thinking.length ? { thinking } : {}),
+            tools,
+            artifacts,
+            ...(extensions.length ? { extensions } : {}),
+          };
+        }
+
+        resolvedByIndex[idx] = { run: builtRun, messages: runMessages };
+
+        if (rawRow.status !== "running" && !hasReplyReference) {
+          const cacheKey = `${rawRow.id}|${hideFlag}`;
+          const sig = `${rawRow.status}|${rawRow.updatedAt}|${rawRow.error ?? ""}|${rawRow.backgroundTaskId ?? ""}|${rawRow.taskId ?? ""}|${rawRow.topicId ?? ""}|${rawRow.restartAfter ?? ""}`;
+          this.completedRunCache.set(cacheKey, { sig, run: builtRun, messages: runMessages });
+          if (this.completedRunCache.size > 256) {
+            const oldest = this.completedRunCache.keys().next().value;
+            if (oldest !== undefined) this.completedRunCache.delete(oldest);
+          }
+        }
+      }
+    }
+
+    const messages: ConversationMessage[] = [];
+    const runs: Run[] = new Array(rows.length);
+    for (let i = 0; i < rows.length; i += 1) {
+      const entry = resolvedByIndex[i]!;
+      runs[i] = entry.run;
+      for (let j = 0; j < entry.messages.length; j += 1) {
+        messages.push(entry.messages[j]!);
+      }
+    }
     return { messages, runs };
   }
 

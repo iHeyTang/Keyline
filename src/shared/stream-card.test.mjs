@@ -46,7 +46,7 @@ test("all inline stream card surfaces build on the shared StreamCard primitive",
     "src/panels/AgentArtifactPreview.tsx",
     "src/panels/DocumentSidebar.tsx",
     "src/panels/AgentSnippetCard.tsx",
-    "src/panels/AgentWorkspaceWindow.tsx",
+    "src/panels/ChatTurnRow.tsx",
     "src/panels/MatterXrayView.tsx",
     "src/panels/PaperclipViews.tsx",
   ];

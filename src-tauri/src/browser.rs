@@ -1,5 +1,6 @@
 use std::{
-    sync::OnceLock,
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -165,6 +166,42 @@ extern "C" fn bookmark_menu_trampoline(ctx: *mut c_void, result_json_utf8: *cons
     let _ = tx.try_send(outcome);
 }
 
+#[derive(Default)]
+struct BrowserSidecarQueue {
+    ordered: VecDeque<Value>,
+    meta_by_tab: HashMap<String, Value>,
+    meta_order: VecDeque<String>,
+}
+
+impl BrowserSidecarQueue {
+    fn push(&mut self, event: Value) {
+        if event.get("type").and_then(Value::as_str) == Some("meta") {
+            if let Some(tab_id) = event.get("tabId").and_then(Value::as_str) {
+                let key = tab_id.to_owned();
+                let is_new = !self.meta_by_tab.contains_key(&key);
+                self.meta_by_tab.insert(key.clone(), event);
+                if is_new {
+                    self.meta_order.push_back(key);
+                }
+                return;
+            }
+        }
+        self.ordered.push_back(event);
+    }
+
+    fn pop(&mut self) -> Option<Value> {
+        if let Some(event) = self.ordered.pop_front() {
+            return Some(event);
+        }
+        while let Some(tab_id) = self.meta_order.pop_front() {
+            if let Some(event) = self.meta_by_tab.remove(&tab_id) {
+                return Some(event);
+            }
+        }
+        None
+    }
+}
+
 pub(crate) fn initialize(app: &AppHandle) {
     if NATIVE_EVENT_TX.get().is_some() {
         return;
@@ -178,10 +215,46 @@ pub(crate) fn initialize(app: &AppHandle) {
         keyline_browser_set_event_callback(native_event_trampoline);
     }
 
+    // Decouple sidecar RPC forwarding onto a dedicated thread with per-tab meta coalescing
+    // so keyboard shortcuts and live tab metadata are never head-of-line blocked.
+    let sidecar_queue = Arc::new((Mutex::new(BrowserSidecarQueue::default()), Condvar::new()));
+    let sidecar_worker_queue = Arc::clone(&sidecar_queue);
+    let sidecar_handle = app.clone();
+    let _ = thread::Builder::new()
+        .name("keyline-browser-sidecar-sync".into())
+        .spawn(move || {
+            let (lock, cvar) = &*sidecar_worker_queue;
+            loop {
+                let next = {
+                    let mut guard = match lock.lock() {
+                        Ok(g) => g,
+                        Err(e) => e.into_inner(),
+                    };
+                    loop {
+                        if let Some(ev) = guard.pop() {
+                            break ev;
+                        }
+                        guard = match cvar.wait(guard) {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                    }
+                };
+                crate::agent::notify_browser_native_event(&sidecar_handle, next);
+            }
+        });
+
     let handle = app.clone();
     let _ = thread::Builder::new()
         .name("keyline-browser-events".into())
         .spawn(move || {
+            let enqueue_sidecar = |event: Value| {
+                let (lock, cvar) = &*sidecar_queue;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.push(event);
+                    cvar.notify_one();
+                }
+            };
             while let Ok(raw) = rx.recv() {
                 let Ok(event) = serde_json::from_str::<Value>(&raw) else {
                     continue;
@@ -201,10 +274,10 @@ pub(crate) fn initialize(app: &AppHandle) {
                             "browser-tab-meta",
                             event.clone(),
                         );
-                        crate::agent::notify_browser_native_event(&handle, event);
+                        enqueue_sidecar(event);
                     }
                     "new_tab" | "user_interact" => {
-                        crate::agent::notify_browser_native_event(&handle, event);
+                        enqueue_sidecar(event);
                     }
                     "favicon_hint" => {
                         let page_url = event
@@ -705,7 +778,8 @@ pub(crate) async fn browser_popup_bookmark_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::is_url_safe;
+    use super::{is_url_safe, BrowserSidecarQueue};
+    use serde_json::json;
 
     #[test]
     fn validates_safe_browser_urls() {
@@ -716,5 +790,28 @@ mod tests {
         assert!(is_url_safe("file:///etc/passwd").is_err());
         assert!(is_url_safe("javascript:alert(1)").is_err());
         assert!(is_url_safe("data:text/html,<h1>x</h1>").is_err());
+    }
+
+    #[test]
+    fn coalesces_meta_events_per_tab_while_preserving_ordered_events() {
+        let mut q = BrowserSidecarQueue::default();
+        q.push(json!({ "type": "meta", "tabId": "t1", "title": "Loading 1" }));
+        q.push(json!({ "type": "meta", "tabId": "t2", "title": "Tab 2" }));
+        q.push(json!({ "type": "meta", "tabId": "t1", "title": "Final 1" }));
+        q.push(json!({ "type": "new_tab", "url": "https://example.com" }));
+
+        // Ordered events drain first, then coalesced latest meta per tab in insertion order
+        let first = q.pop().unwrap();
+        assert_eq!(first.get("type").and_then(|v| v.as_str()), Some("new_tab"));
+
+        let second = q.pop().unwrap();
+        assert_eq!(second.get("tabId").and_then(|v| v.as_str()), Some("t1"));
+        assert_eq!(second.get("title").and_then(|v| v.as_str()), Some("Final 1"));
+
+        let third = q.pop().unwrap();
+        assert_eq!(third.get("tabId").and_then(|v| v.as_str()), Some("t2"));
+        assert_eq!(third.get("title").and_then(|v| v.as_str()), Some("Tab 2"));
+
+        assert!(q.pop().is_none());
     }
 }

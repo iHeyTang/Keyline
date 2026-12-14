@@ -461,7 +461,7 @@ export function ContextPanel() {
       listen<MenuPointer>("context-menu-pointer", ({ payload }) => onPassivePointer(payload)).then(keep),
       listen<QuickStreamEvent>("quick-stream", ({ payload }) => onQuickStream(payload)).then(keep),
     ]).then(() => {
-      if (mounted) return readContext();
+      if (mounted && !document.hidden) return readContext();
     }).catch((failure: unknown) => {
       if (mounted) {
         setLoading(false);

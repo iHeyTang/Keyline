@@ -24,9 +24,9 @@ import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
 import {
   formatExternalChannelBadge,
-  resolveExternalMessageDisplay,
   type ExternalOriginScopeKind,
 } from "../shared/external-message-origin";
+import { reconcileValue } from "../shared/structural-share";
 import {
   computeStartsAtFromDraft,
   defaultScheduleDraftTiming,
@@ -49,7 +49,6 @@ import {
   type ComposerSkillItem,
   type ComposerSlashCommand,
 } from "../../packages/agent/composer-commands.ts";
-import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import {
   computeProjectNavActivityMap,
@@ -59,10 +58,9 @@ import {
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
-import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import type { ToolImageTarget } from "./agent-image";
-import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
 import {
   AgentComposer,
   IsolatedAgentComposer,
@@ -71,20 +69,18 @@ import {
   type DraftUpdate,
 } from "./AgentComposer";
 import { AgentLoading } from "./AgentLoading";
-import { AgentMarkdown } from "./AgentMarkdown";
-import { AgentRunError } from "./AgentRunError";
+import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
 import { KeylineMarkdownWorkspaceProvider } from "./AgentSnippetCard";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
-  MATTER_PHASE_META, SettingsView, TasksView,
+  SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView } from "./MatterXrayView";
 import { compilePartnerAppearance, derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { UserMessageText } from "./UserMessageText";
 import { applyAgentOrder } from "./partner-reorder";
 import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
 import { useTaskProjectDrag } from "./useTaskProjectDrag";
@@ -97,12 +93,6 @@ import {
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
-import {
-  StreamCard,
-  StreamCardBody,
-  StreamCardHeader,
-  StreamCardPill,
-} from "../shared/StreamCard";
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
@@ -128,7 +118,7 @@ import { ChatConversationStage } from "./CompanionStageTransition";
 import { runtimeInstallManager } from "../settings/runtime-install-manager";
 import { RuntimeBackgroundUpdateCard, RuntimeInstallModal } from "../settings/RuntimeInstallModal";
 import {
-  formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton,
+  InlineDocAttachmentCard, InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import {
   ConversationSidebar,
@@ -169,7 +159,6 @@ import {
   normalizeExtensionListKey,
 } from "./automation-view-model";
 import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
-import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   findCanonicalDirectChannel,
   isExpertDirectSelected,
@@ -190,7 +179,6 @@ import {
   DEFAULT_SECRETARY_CHANNEL_ID,
   LAST_CHANNEL_KEY,
   LAST_SECTION_KEY,
-  clockFormatter,
   workspaceRpc,
   errorText,
   toBase64,
@@ -209,6 +197,31 @@ import {
   type WorkspaceOpenTarget,
 } from "./workspace-window-helpers";
 export type { AgentWorkspaceProps, DeskSection } from "./workspace-window-helpers";
+
+const EMPTY_RUN_MESSAGES: Snapshot["messages"] = [];
+const EMPTY_RUN_MATTERS: readonly MatterSummary[] = [];
+const EMPTY_RUN_DOCS: readonly MatterDocument[] = [];
+const EMPTY_SENT_EXTERNAL_MAP: Record<string, boolean> = {};
+
+function stabilizeGroupedMap<T>(
+  prevMap: Map<string, T[]>,
+  nextMap: Map<string, T[]>,
+): Map<string, T[]> {
+  for (const [key, nextList] of nextMap) {
+    const prevList = prevMap.get(key);
+    if (prevList && prevList.length === nextList.length) {
+      let same = true;
+      for (let i = 0; i < nextList.length; i += 1) {
+        if (prevList[i] !== nextList[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) nextMap.set(key, prevList);
+    }
+  }
+  return nextMap;
+}
 
 
 export function AgentWorkspaceWindow({
@@ -732,7 +745,7 @@ export function AgentWorkspaceWindow({
             window.clearTimeout(silentBundleRetryTimerRef.current);
             silentBundleRetryTimerRef.current = null;
           }
-          setBundle(next);
+          setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
           setError("");
         }
         return next;
@@ -828,19 +841,53 @@ export function AgentWorkspaceWindow({
     let lastEventBundleSyncAt = 0;
     lastSnapshotStructSigRef.current = "";
     let pendingSnapshot: Snapshot | null = null;
+    let pendingDeltas: Map<string, { channelId?: string; runId: string; assistantId: string; text: string }> | null = null;
     let snapshotRafId = 0;
     let needsRefreshOnVisible = false;
 
     const flushPendingSnapshot = () => {
       snapshotRafId = 0;
       const incoming = pendingSnapshot;
+      const deltas = pendingDeltas;
       pendingSnapshot = null;
-      if (!mounted || !incoming) return;
+      pendingDeltas = null;
+      if (!mounted || (!incoming && !deltas)) return;
+      let missingAssistant = false;
       setBundle((current) => {
         if (!current) return current;
-        if (incoming.channelId && incoming.channelId !== channelId) return current;
-        return { ...current, snapshot: incoming };
+        let nextSnapshot = current.snapshot;
+        if (incoming && (!incoming.channelId || incoming.channelId === channelId)) {
+          nextSnapshot = reconcileValue(nextSnapshot, incoming);
+        }
+        if (deltas && deltas.size > 0) {
+          let nextMessages = nextSnapshot.messages;
+          let copiedMessages = false;
+          for (const delta of deltas.values()) {
+            if (delta.channelId && delta.channelId !== channelId) continue;
+            const idx = nextMessages.findIndex((m) => m.id === delta.assistantId);
+            if (idx >= 0) {
+              const existing = nextMessages[idx]!;
+              if (existing.text !== delta.text) {
+                if (!copiedMessages) {
+                  nextMessages = nextMessages.slice();
+                  copiedMessages = true;
+                }
+                nextMessages[idx] = { ...existing, text: delta.text };
+              }
+            } else {
+              missingAssistant = true;
+            }
+          }
+          if (copiedMessages) {
+            nextSnapshot = { ...nextSnapshot, messages: nextMessages };
+          }
+        }
+        if (nextSnapshot === current.snapshot) return current;
+        return { ...current, snapshot: nextSnapshot };
       });
+      if (missingAssistant) {
+        scheduleEventBundleSync(320);
+      }
     };
 
     const snapshotStructuralSignature = (snapshot: Snapshot): string => {
@@ -898,6 +945,21 @@ export function AgentWorkspaceWindow({
     window.addEventListener("focus", onVisibilityOrFocus);
 
     void Promise.all([
+      listen<{ channelId?: string; runId: string; assistantId: string; text: string }>("agent-delta", (event) => {
+        if (!mounted) return;
+        if (document.hidden) {
+          needsRefreshOnVisible = true;
+          return;
+        }
+        const delta = event.payload;
+        if (!delta || !delta.assistantId) return;
+        if (delta.channelId && delta.channelId !== channelId) return;
+        if (!pendingDeltas) pendingDeltas = new Map();
+        pendingDeltas.set(delta.assistantId, delta);
+        if (snapshotRafId === 0) {
+          snapshotRafId = requestAnimationFrame(flushPendingSnapshot);
+        }
+      }),
       listen<Snapshot>("agent-event", (event) => {
         if (!mounted) return;
         if (document.hidden) {
@@ -971,17 +1033,23 @@ export function AgentWorkspaceWindow({
       ?? bundle?.agents[0],
     [bundle?.secretaryAgentId, bundle?.agents, agentsById],
   );
+  const prevMessagesByRunRef = useRef<Map<string, Snapshot["messages"]>>(new Map());
   const messagesByRun = useMemo(() => {
     const grouped = new Map<string, Snapshot["messages"]>();
     const list = bundle?.snapshot.messages;
-    if (!list) return grouped;
+    if (!list) {
+      prevMessagesByRunRef.current = grouped;
+      return grouped;
+    }
     for (let i = 0; i < list.length; i += 1) {
       const msg = list[i]!;
       const bucket = grouped.get(msg.runId);
       if (bucket) bucket.push(msg);
       else grouped.set(msg.runId, [msg]);
     }
-    return grouped;
+    const stabilized = stabilizeGroupedMap(prevMessagesByRunRef.current, grouped);
+    prevMessagesByRunRef.current = stabilized;
+    return stabilized;
   }, [bundle?.snapshot.messages]);
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
   const hasRuns = Boolean(bundle?.snapshot.runs.length);
@@ -1175,6 +1243,7 @@ export function AgentWorkspaceWindow({
   }, [bundle?.snapshot.runs, channelId, runningRun]);
 
   const matters = useMemo(() => bundle?.matters ?? [], [bundle?.matters]);
+  const prevMattersBySourceRunRef = useRef<Map<string, MatterSummary[]>>(new Map());
   const mattersBySourceRun = useMemo(() => {
     const map = new Map<string, MatterSummary[]>();
     for (const m of matters) {
@@ -1183,7 +1252,9 @@ export function AgentWorkspaceWindow({
       list.push(m);
       map.set(m.task.sourceRunId, list);
     }
-    return map;
+    const stabilized = stabilizeGroupedMap(prevMattersBySourceRunRef.current, map);
+    prevMattersBySourceRunRef.current = stabilized;
+    return stabilized;
   }, [matters]);
 
   const organizations = useMemo(() => bundle?.organizations ?? [], [bundle?.organizations]);
@@ -2048,7 +2119,12 @@ export function AgentWorkspaceWindow({
   const loadMatterXray = useCallback(async (rootTaskId: string) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_xray", { taskId: rootTaskId });
-      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      setXrayByMatter((prev) => {
+        const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
+        const shared = existing ? reconcileValue(existing, xray) : xray;
+        if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
+        return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
+      });
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -3811,6 +3887,11 @@ export function AgentWorkspaceWindow({
       || "机器人";
   }, [bundle?.connectors, currentExternalLink, primaryAgent?.name]);
 
+  const handleRequestExternalSend = useCallback((payload: ExternalSendRequestPayload) => {
+    setExternalSendError("");
+    setPendingExternalSend(payload);
+  }, []);
+
   const handleConfirmExternalSend = useCallback(async () => {
     if (!pendingExternalSend || sendingExternalMessage) return;
     const trimmed = pendingExternalSend.text.trim();
@@ -4190,6 +4271,7 @@ export function AgentWorkspaceWindow({
     partnerToolsExt.extension,
   ]);
 
+  const prevDocsBySourceRunRef = useRef<Map<string, MatterDocument[]>>(new Map());
   const docsBySourceRun = useMemo(() => {
     const map = new Map<string, MatterDocument[]>();
     for (const doc of channelDocs) {
@@ -4198,7 +4280,9 @@ export function AgentWorkspaceWindow({
       list.push(doc);
       map.set(doc.sourceRunId, list);
     }
-    return map;
+    const stabilized = stabilizeGroupedMap(prevDocsBySourceRunRef.current, map);
+    prevDocsBySourceRunRef.current = stabilized;
+    return stabilized;
   }, [channelDocs]);
   const visibleRunIdSet = useMemo(
     () => new Set((bundle?.snapshot.runs ?? []).map((r) => r.id)),
@@ -5973,374 +6057,69 @@ export function AgentWorkspaceWindow({
                             </div>
                           </div>
                         ) : (
-                      bundle!.snapshot.runs.map((run: Run) => {
-                        const runMessages = messagesByRun.get(run.id) ?? [];
-                        const prompts = runMessages.filter((m) => m.role === "user");
-                        const replies = runMessages.filter((m) => m.role === "assistant");
-                        const visibleReplies = replies.filter((m) => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0);
-                        const combinedReplyText = visibleReplies.map((m) => m.text).filter(Boolean).join("\n\n");
+                      bundle!.snapshot.runs.map((run: Run, runIdx: number, allRuns: Run[]) => {
+                        const runMessages = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
                         const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? primaryAgent ?? secretaryAgent;
                         const agentProvider = runAgent?.runtimeProviderId ? providersById.get(runAgent.runtimeProviderId) : undefined;
                         const runProvider = (run.runtimeProviderId ? providersById.get(run.runtimeProviderId) : undefined)
                           ?? (agentProvider && (!run.runtimeKind || agentProvider.kind === run.runtimeKind) ? agentProvider : undefined);
-                        const runMatters = mattersBySourceRun.get(run.id) ?? [];
-                        const runDocs = docsBySourceRun.get(run.id) ?? [];
-                        const logs = logsByRun[run.id];
-                        const runDurationLabel = formatRunElapsedDuration(run);
-                        const hasAssistantTurn = run.status === "running"
-                          || visibleReplies.length > 0
-                          || (run.thinking?.length ?? 0) > 0
-                          || run.tools.length > 0
-                          || runMatters.length > 0
-                          || runDocs.length > 0
-                          || run.status === "failed"
-                          || run.status === "stopped"
-                          || run.status === "interrupted"
-                          || run.artifacts.length > 0
-                          || Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api")
-                          || (run.cliLogCount ?? 0) > 0;
+                        const runMatters = mattersBySourceRun.get(run.id) ?? EMPTY_RUN_MATTERS;
+                        const runDocs = docsBySourceRun.get(run.id) ?? EMPTY_RUN_DOCS;
+                        const turnCopiedMsgId = copiedMsgId && runMessages.some((m) => m.id === copiedMsgId)
+                          ? copiedMsgId
+                          : null;
+                        const turnActiveDocId = docSidebarOpen && activeDocId && runDocs.some((d) => d.id === activeDocId)
+                          ? activeDocId
+                          : null;
+                        const turnActiveArtifactId = docSidebarOpen
+                          && workspaceSidebarTab === "files"
+                          && activeSidebarArtifact
+                          && run.artifacts.some((a) => a.id === activeSidebarArtifact.id)
+                          ? activeSidebarArtifact.id
+                          : null;
+                        const turnActiveTaskId = docSidebarOpen
+                          && workspaceSidebarTab === "tasks"
+                          && sidebarTaskId
+                          && runMatters.some((m) => m.task.id === sidebarTaskId)
+                          ? sidebarTaskId
+                          : null;
+                        const turnSentExternal = canManualSendToExternal
+                          ? sentExternalMsgIds
+                          : EMPTY_SENT_EXTERNAL_MAP;
                         return (
-                          <div key={run.id} className="agent-turn pp-paperclip-turn">
-                            {prompts.map((msg) => {
-                              const display = resolveExternalMessageDisplay(msg, currentExternalLink);
-                              const originBadge = display.badge;
-                              const cleanBody = display.bodyText;
-                              return (
-                                <article
-                                  key={msg.id}
-                                  data-message-id={msg.id}
-                                  className="pp-user-msg-wrap"
-                                  aria-label={originBadge ? `${originBadge.scopeLabel}${originBadge.senderLabel ? ` · ${originBadge.senderLabel}` : ""}` : "你"}
-                                >
-                                  {originBadge && (
-                                    <div className="pp-user-origin-row" title={originBadge.tooltip}>
-                                      <span
-                                        className="pp-origin-pill"
-                                        data-platform={originBadge.platformKey}
-                                        data-scope={originBadge.scopeKind}
-                                      >
-                                        <ExternalOriginGlyph scopeKind={originBadge.scopeKind} />
-                                        <span>{originBadge.scopeLabel}</span>
-                                        {originBadge.chatName && (
-                                          <>
-                                            <span className="pp-origin-sep" aria-hidden="true">·</span>
-                                            <span className="pp-origin-chat">{originBadge.chatName}</span>
-                                          </>
-                                        )}
-                                      </span>
-                                      {originBadge.senderLabel && (
-                                        <span className="pp-origin-sender">{originBadge.senderLabel}</span>
-                                      )}
-                                    </div>
-                                  )}
-                                  {originBadge?.handoffSummary && (
-                                    <div className="pp-origin-handoff">
-                                      交接摘要：{originBadge.handoffSummary}
-                                    </div>
-                                  )}
-                                  {Boolean(msg.attachments?.length) && (
-                                    <UserMessageAttachments
-                                      attachments={msg.attachments}
-                                      onOpenPreview={openChatArtifactPreview}
-                                    />
-                                  )}
-                                  {(() => {
-                                    const displayBody = stripLegacyAttachmentDisplayText(
-                                      cleanBody,
-                                      Boolean(msg.attachments?.length),
-                                    );
-                                    if (!displayBody.trim() && msg.attachments?.length) return null;
-                                    return (
-                                      <div className="pp-chat-user-bubble">
-                                        {displayBody && (
-                                          <UserMessageText
-                                            text={displayBody}
-                                            agents={bundle?.agents}
-                                            commands={BUILTIN_SLASH_COMMANDS}
-                                            playbooks={agentPlaybooks}
-                                            skills={availableComposerSkills}
-                                            onOpenAgent={handleOpenAgentById}
-                                            onOpenLink={openExternalLink}
-                                          />
-                                        )}
-                                      </div>
-                                    );
-                                  })()}
-                                  <div className="pp-user-foot">
-                                    {cleanBody.trim() && (
-                                      <div className="pp-user-actions">
-                                        <Tooltip
-                                          content={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                          placement="up"
-                                          renderAnchor={(props) => (
-                                            <button
-                                              {...props}
-                                              type="button"
-                                              className="pp-msg-action-btn pp-msg-icon-btn"
-                                              data-copied={copiedMsgId === msg.id || undefined}
-                                              aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                              onClick={() => { void handleCopyMessage(msg.id, cleanBody); }}
-                                            >
-                                              <CopyActionIcon copied={copiedMsgId === msg.id} />
-                                            </button>
-                                          )}
-                                        />
-                                      </div>
-                                    )}
-                                    <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
-                                  </div>
-                                </article>
-                              );
-                            })}
-
-                            {hasAssistantTurn && (
-                              <div className="agent-reply pp-assistant-turn" aria-label={runAgent?.name ?? "伙伴"}>
-                                <RunExecutionTrace
-                                  run={run}
-                                  provider={runProvider}
-                                  cliLogs={logs}
-                                  finalReplyText={combinedReplyText}
-                                  hasVisibleReply={visibleReplies.length > 0}
-                                  onLoadLogs={loadRunLogs}
-                                  onOpenLink={openExternalLink}
-                                  onPreviewArtifact={openChatArtifactPreview}
-                                  onPreviewToolImage={setChatPreviewToolImage}
-                                  headerLeading={(
-                                    <strong className="pp-assistant-name">{runAgent?.name ?? "伙伴"}</strong>
-                                  )}
-                                />
-
-                                {visibleReplies.map((msg, replyIdx) => (
-                                  <article key={msg.id} data-message-id={msg.id} className="pp-assistant-msg"
-                                    aria-label={runAgent?.name ?? "伙伴"}>
-                                    <div className="pp-assistant-body">
-                                      <AgentMarkdown text={msg.text} incomplete={run.status === "running"}
-                                        onOpenLink={openExternalLink} />
-                                      {replyIdx === visibleReplies.length - 1
-                                        && (run.status === "stopped" || run.status === "interrupted") && (
-                                        <p className="pp-assistant-terminal-note" role="status">
-                                          {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
-                                        </p>
-                                      )}
-                                    </div>
-                                    {run.status !== "running" && (
-                                      <div className="pp-assistant-foot">
-                                        <div className="pp-assistant-actions">
-                                          <Tooltip
-                                            content={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                            placement="up"
-                                            renderAnchor={(props) => (
-                                              <button
-                                                {...props}
-                                                type="button"
-                                                className="pp-msg-action-btn pp-msg-icon-btn"
-                                                data-copied={copiedMsgId === msg.id || undefined}
-                                                aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
-                                                onClick={() => { void handleCopyMessage(msg.id, msg.text); }}
-                                              >
-                                                <CopyActionIcon copied={copiedMsgId === msg.id} />
-                                              </button>
-                                            )}
-                                          />
-                                          {canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
-                                            <Tooltip
-                                              content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
-                                              placement="up"
-                                              delay="slow"
-                                              renderAnchor={(props) => (
-                                                <button
-                                                  {...props}
-                                                  type="button"
-                                                  className="pp-msg-action-btn pp-msg-ext-send-btn"
-                                                  data-copied={sentExternalMsgIds[msg.id] || undefined}
-                                                  onClick={() => {
-                                                    setExternalSendError("");
-                                                    setPendingExternalSend({
-                                                      messageId: msg.id,
-                                                      channelId: currentExternalLink.channelId,
-                                                      platformLabel: currentExternalHeaderBadge.platformLabel,
-                                                      chatTitle: currentExternalHeaderBadge.cleanTitle,
-                                                      botLabel: currentExternalBotLabel || runAgent?.name || "机器人",
-                                                      text: msg.text,
-                                                    });
-                                                  }}
-                                                >
-                                                  {sentExternalMsgIds[msg.id] ? (
-                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                      <path d="M3.2 8.4 6.4 11.6 12.8 4.8" />
-                                                    </svg>
-                                                  ) : (
-                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                      <path d="M14.2 2.2 7.3 9.1" />
-                                                      <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
-                                                    </svg>
-                                                  )}
-                                                  <span>
-                                                    {sentExternalMsgIds[msg.id]
-                                                      ? `已发到${currentExternalHeaderBadge.platformLabel}`
-                                                      : `发到${currentExternalHeaderBadge.platformLabel}`}
-                                                  </span>
-                                                </button>
-                                              )}
-                                            />
-                                          )}
-                                        </div>
-                                        <div className="pp-msg-meta">
-                                          <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
-                                          {replyIdx === visibleReplies.length - 1 && runDurationLabel && (
-                                            <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </article>
-                                ))}
-
-                                {/* Inline Paperclip-style Plan Pill & DOC Attachment Cards */}
-                                {runDocs.length > 0 && (
-                                  <div className="pp-inline-doc-stack">
-                                    {runDocs.map((doc) => (
-                                      doc.kind === "plan" ? (
-                                        <InlinePlanSidebarButton
-                                          key={doc.id}
-                                          doc={doc}
-                                          active={docSidebarOpen && activeDocId === doc.id}
-                                          onOpen={openDocumentInSidebar}
-                                        />
-                                      ) : (
-                                        <InlineDocAttachmentCard
-                                          key={doc.id}
-                                          doc={doc}
-                                          active={docSidebarOpen && activeDocId === doc.id}
-                                          onOpen={openDocumentInSidebar}
-                                        />
-                                      )
-                                    ))}
-                                  </div>
-                                )}
-
-                                {/* Inline Top-Level Matter Progress Cards Spawned by Secretary Triage */}
-                                {runMatters.map((matter) => {
-                                  const owner = agentsById.get(matter.ownerAgentId);
-                                  const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-                                  const pct = matter.progressTotal > 0
-                                    ? Math.round((matter.progressDone / matter.progressTotal) * 100)
-                                    : (matter.matterPhase === "completed" ? 100 : 0);
-                                  return (
-                                    <StreamCard
-                                      key={matter.task.id}
-                                      as="button"
-                                      category="entity"
-                                      tone={
-                                        matter.matterPhase === "needs_boss"
-                                          ? "attention"
-                                          : matter.matterPhase === "completed"
-                                            ? "success"
-                                            : "progress"
-                                      }
-                                      size="wide"
-                                      interactive
-                                      active={docSidebarOpen && workspaceSidebarTab === "tasks" && sidebarTaskId === matter.task.id}
-                                      className="pp-inline-matter-stream-card"
-                                      onClick={() => openMatterInSidebar(matter.task.id)}
-                                    >
-                                      <StreamCardHeader
-                                        leading={(
-                                          <PartnerAvatar
-                                            agent={owner}
-                                            size="sm"
-                                            animated={
-                                              matter.matterPhase === "running"
-                                              || matter.matterPhase === "planning"
-                                              || matter.matterPhase === "recovering"
-                                              || matter.matterPhase === "finalizing"
-                                              || matter.matterPhase === "needs_boss"
-                                            }
-                                            scene={
-                                              matter.matterPhase === "needs_boss"
-                                                ? "waiting"
-                                                : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
-                                                  ? "thinking"
-                                                  : matter.matterPhase === "finalizing"
-                                                    ? "responding"
-                                                    : matter.matterPhase === "running" || matter.matterPhase === "recovering"
-                                                      ? "tooling"
-                                                      : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
-                                                        ? "interrupted"
-                                                        : "idle"
-                                            }
-                                            fallbackLabel="AI"
-                                          />
-                                        )}
-                                        title={matter.task.title}
-                                        titleAttr={matter.task.title}
-                                        subtitle={`牵头负责人：${owner?.name ?? "伙伴"}${matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}`}
-                                        trailing={(
-                                          <StreamCardPill tone={phaseMeta.tone}>
-                                            <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
-                                            <span>{phaseMeta.label}</span>
-                                          </StreamCardPill>
-                                        )}
-                                      />
-                                      {matter.bossSummary && (
-                                        <StreamCardBody>
-                                          <p>{matter.bossSummary}</p>
-                                        </StreamCardBody>
-                                      )}
-                                      <div className="pp-matter-progress-line">
-                                        <div className="pp-progress-bar">
-                                          <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
-                                        </div>
-                                        <span className="pp-mono">{matter.progressDone}/{matter.progressTotal}</span>
-                                        <span className="kl-sc-nav-hint">查看进度 →</span>
-                                      </div>
-                                    </StreamCard>
-                                  );
-                                })}
-
-                                {run.artifacts.length > 0 && (
-                                  <div className="agent-artifacts">
-                                    {run.artifacts.map((art) => (
-                                      <AgentArtifactCard
-                                        key={art.id}
-                                        artifact={art}
-                                        active={docSidebarOpen && workspaceSidebarTab === "files" && activeSidebarArtifact?.id === art.id}
-                                        onOpenPreview={openChatArtifactPreview}
-                                      />
-                                    ))}
-                                  </div>
-                                )}
-
-                                {run.status === "failed" && (
-                                  <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
-                                )}
-                                {(run.status === "stopped" || run.status === "interrupted")
-                                  && visibleReplies.length === 0 && (
-                                  <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                                    {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
-                                  </div>
-                                )}
-                                {visibleReplies.length === 0 && run.status !== "running" && (
-                                  <div className="pp-assistant-foot">
-                                    <div className="pp-msg-meta">
-                                      <time className="pp-msg-rel-time">
-                                        {formatRelativeDay(run.updatedAt || run.createdAt)}
-                                      </time>
-                                      {runDurationLabel && (
-                                        <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
-                                      )}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            {run.restartAfter !== undefined && (
-                              <div className="agent-restart-divider" role="separator">
-                                <span>重新开始 · <time>{clockFormatter.format(run.restartAfter)}</time></span>
-                              </div>
-                            )}
-                          </div>
+                          <ChatTurnRow
+                            key={run.id}
+                            run={run}
+                            runMessages={runMessages}
+                            runAgent={runAgent}
+                            runProvider={runProvider}
+                            runMatters={runMatters}
+                            runDocs={runDocs}
+                            logs={logsByRun[run.id]}
+                            agents={bundle?.agents}
+                            agentsById={agentsById}
+                            playbooks={agentPlaybooks}
+                            skills={availableComposerSkills}
+                            copiedMsgId={turnCopiedMsgId}
+                            activeDocId={turnActiveDocId}
+                            activeSidebarArtifactId={turnActiveArtifactId}
+                            activeSidebarTaskId={turnActiveTaskId}
+                            currentExternalLink={currentExternalLink}
+                            currentExternalHeaderBadge={currentExternalHeaderBadge}
+                            canManualSendToExternal={canManualSendToExternal}
+                            currentExternalBotLabel={currentExternalBotLabel}
+                            sentExternalMsgIds={turnSentExternal}
+                            isHistorical={allRuns.length >= 16 && runIdx < allRuns.length - 8 && run.status !== "running"}
+                            onOpenAgentById={handleOpenAgentById}
+                            onOpenLink={openExternalLink}
+                            onCopyMessage={handleCopyMessage}
+                            onLoadLogs={loadRunLogs}
+                            onPreviewArtifact={openChatArtifactPreview}
+                            onPreviewToolImage={setChatPreviewToolImage}
+                            onOpenDocumentInSidebar={openDocumentInSidebar}
+                            onOpenMatterInSidebar={openMatterInSidebar}
+                            onRequestExternalSend={handleRequestExternalSend}
+                          />
                         );
                       })
                     )}
@@ -7655,131 +7434,135 @@ export function AgentWorkspaceWindow({
         );
       })()}
 
-      <CommandPaletteModal
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        organizations={organizations}
-        activeOrgId={activeOrg?.id}
-        agents={bundle?.agents ?? []}
-        projects={projects}
-        matters={matters}
-        documents={channelDocs}
-        playbooks={agentPlaybooks}
-        schedules={bundle?.schedules ?? []}
-        tools={bundle?.tools ?? []}
-        petOpen={desktopPetVisible}
-        onOpenBrowser={() => openEmbeddedBrowser()}
-        onOpenCheatsheet={() => setGuideModalTab("shortcuts")}
-        onOpenQuickStart={() => {
-          updateQuickStartState((prev) => reopenQuickStartGuide(prev));
-          setGuideInitialStep("flash_launcher");
-          setGuideModalTab("quickstart");
-        }}
-        onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-        onOpenOrgSwitcher={() => setOrgSwitcherOpen(true)}
-        onSelectAgent={(agentId) => {
-          const target = agentsById.get(agentId);
-          if (!target) return;
-          setSection("chat");
-          setPartnerConfigMode(null);
-          void ensureDirectChannel(target)
-            .then(() => requestAnimationFrame(() => composerRef.current?.focus()))
-            .catch((failure) => setError(errorText(failure)));
-        }}
-        onSelectProject={(projectId, opts) => openProjectNav(projectId, opts)}
-        onSelectMatter={(taskId) => openMatterXray(taskId)}
-        onSelectDocument={(doc) => {
-          setSection("chat");
-          setPartnerConfigMode(null);
-          setActiveDocId(doc.id);
-          setActiveSidebarArtifact(null);
-          setWorkspaceSidebarTab("files");
-          setSidebarDocOpenSeq((n) => n + 1);
-          setDocSidebarVisible(true);
-        }}
-        onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
-        onSelectSchedule={() => {
-          setTaskWorkbenchView("automations");
-          setTasksRailRevealSeq((n) => n + 1);
-          setSection("tasks");
-        }}
-        onRunTool={(tool) => {
-          if (tool.projectId && projects.some((p) => p.id === tool.projectId)) {
-            openProjectNav(tool.projectId, { openTools: true, toolId: tool.id });
-          } else if (section === "tools") {
-            setToolsLaunchRequest({ toolId: tool.id, nonce: Date.now() });
-          } else {
-            setActiveMicroToolId(tool.id);
-          }
-        }}
-        onSelectMessage={(hit) => {
-          setSection("chat");
-          setPartnerConfigMode(null);
-          setXrayMatterId(null);
-          const targetAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
-          if (hit.channelId) {
-            setChannelId(hit.channelId);
-          } else if (targetAgent) {
-            void ensureDirectChannel(targetAgent);
-          }
-          if (hit.messageId) {
-            window.setTimeout(() => {
-              const target = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(hit.messageId)}"]`);
-              if (target) {
-                chatScroll.unpin();
-                target.scrollIntoView({ behavior: "smooth", block: "center" });
-              }
-            }, 220);
-          }
-        }}
-        onSelectMemory={(hit) => {
-          setSection("chat");
-          setPartnerConfigMode(null);
-          setXrayMatterId(null);
-          if (hit.scope.startsWith("agent:")) {
-            const targetAgent = agentsById.get(hit.scope.slice(6));
-            if (targetAgent) void ensureDirectChannel(targetAgent);
-          }
-          setWorkspaceSidebarTab("memory");
-          setDocSidebarVisible(true);
-        }}
-        onNewTask={() => openNewTaskModal()}
-        onNewProject={() => setProjectModal({ mode: "create" })}
-        onNewPartner={() => openCreatePartner()}
-        onNewSchedule={() => openNewScheduleModal()}
-        onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
-        onNewMicroTool={() => openNewMicroToolTask()}
-        onNavigate={(nextSection, nextSettingsPage) => {
-          setPartnerConfigMode(null);
-          if (nextSection === "inbox") {
-            setXrayMatterId(null);
-            setSelectedTaskId(null);
-            setTaskWorkbenchView("my_turn");
+      {commandPaletteOpen && (
+        <CommandPaletteModal
+          open
+          onClose={() => setCommandPaletteOpen(false)}
+          organizations={organizations}
+          activeOrgId={activeOrg?.id}
+          agents={bundle?.agents ?? []}
+          projects={projects}
+          matters={matters}
+          documents={channelDocs}
+          playbooks={agentPlaybooks}
+          schedules={bundle?.schedules ?? []}
+          tools={bundle?.tools ?? []}
+          petOpen={desktopPetVisible}
+          onOpenBrowser={() => openEmbeddedBrowser()}
+          onOpenCheatsheet={() => setGuideModalTab("shortcuts")}
+          onOpenQuickStart={() => {
+            updateQuickStartState((prev) => reopenQuickStartGuide(prev));
+            setGuideInitialStep("flash_launcher");
+            setGuideModalTab("quickstart");
+          }}
+          onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
+          onOpenOrgSwitcher={() => setOrgSwitcherOpen(true)}
+          onSelectAgent={(agentId) => {
+            const target = agentsById.get(agentId);
+            if (!target) return;
+            setSection("chat");
+            setPartnerConfigMode(null);
+            void ensureDirectChannel(target)
+              .then(() => requestAnimationFrame(() => composerRef.current?.focus()))
+              .catch((failure) => setError(errorText(failure)));
+          }}
+          onSelectProject={(projectId, opts) => openProjectNav(projectId, opts)}
+          onSelectMatter={(taskId) => openMatterXray(taskId)}
+          onSelectDocument={(doc) => {
+            setSection("chat");
+            setPartnerConfigMode(null);
+            setActiveDocId(doc.id);
+            setActiveSidebarArtifact(null);
+            setWorkspaceSidebarTab("files");
+            setSidebarDocOpenSeq((n) => n + 1);
+            setDocSidebarVisible(true);
+          }}
+          onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
+          onSelectSchedule={() => {
+            setTaskWorkbenchView("automations");
             setTasksRailRevealSeq((n) => n + 1);
             setSection("tasks");
-            return;
-          }
-          if (nextSection === "tasks") {
-            openTasksNav();
-            return;
-          }
-          if (nextSection === "settings" && nextSettingsPage) {
-            setSettingsPage(nextSettingsPage);
-          }
-          setSection(nextSection);
-        }}
-        onTogglePet={() => { void handleToggleDesktopPet(); }}
-      />
+          }}
+          onRunTool={(tool) => {
+            if (tool.projectId && projects.some((p) => p.id === tool.projectId)) {
+              openProjectNav(tool.projectId, { openTools: true, toolId: tool.id });
+            } else if (section === "tools") {
+              setToolsLaunchRequest({ toolId: tool.id, nonce: Date.now() });
+            } else {
+              setActiveMicroToolId(tool.id);
+            }
+          }}
+          onSelectMessage={(hit) => {
+            setSection("chat");
+            setPartnerConfigMode(null);
+            setXrayMatterId(null);
+            const targetAgent = hit.agentId ? agentsById.get(hit.agentId) : undefined;
+            if (hit.channelId) {
+              setChannelId(hit.channelId);
+            } else if (targetAgent) {
+              void ensureDirectChannel(targetAgent);
+            }
+            if (hit.messageId) {
+              window.setTimeout(() => {
+                const target = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(hit.messageId)}"]`);
+                if (target) {
+                  chatScroll.unpin();
+                  target.scrollIntoView({ behavior: "smooth", block: "center" });
+                }
+              }, 220);
+            }
+          }}
+          onSelectMemory={(hit) => {
+            setSection("chat");
+            setPartnerConfigMode(null);
+            setXrayMatterId(null);
+            if (hit.scope.startsWith("agent:")) {
+              const targetAgent = agentsById.get(hit.scope.slice(6));
+              if (targetAgent) void ensureDirectChannel(targetAgent);
+            }
+            setWorkspaceSidebarTab("memory");
+            setDocSidebarVisible(true);
+          }}
+          onNewTask={() => openNewTaskModal()}
+          onNewProject={() => setProjectModal({ mode: "create" })}
+          onNewPartner={() => openCreatePartner()}
+          onNewSchedule={() => openNewScheduleModal()}
+          onNewPlaybook={() => openSavePlaybookEditor("", "", primaryAgent?.id, "chat")}
+          onNewMicroTool={() => openNewMicroToolTask()}
+          onNavigate={(nextSection, nextSettingsPage) => {
+            setPartnerConfigMode(null);
+            if (nextSection === "inbox") {
+              setXrayMatterId(null);
+              setSelectedTaskId(null);
+              setTaskWorkbenchView("my_turn");
+              setTasksRailRevealSeq((n) => n + 1);
+              setSection("tasks");
+              return;
+            }
+            if (nextSection === "tasks") {
+              openTasksNav();
+              return;
+            }
+            if (nextSection === "settings" && nextSettingsPage) {
+              setSettingsPage(nextSettingsPage);
+            }
+            setSection(nextSection);
+          }}
+          onTogglePet={() => { void handleToggleDesktopPet(); }}
+        />
+      )}
 
-      <MicroToolRunnerModal
-        tool={activeMicroToolId ? (bundle?.tools ?? []).find((t) => t.id === activeMicroToolId) ?? null : null}
-        onClose={() => setActiveMicroToolId(null)}
-        onChanged={() => { void loadBundle(); }}
-        onOpenTool={(nextToolId, initialInput) => {
-          void openPinnedToolWindow({ toolId: nextToolId, initialInput });
-        }}
-        onOpenLink={openExternalLink}
-      />
+      {activeMicroToolId && (
+        <MicroToolRunnerModal
+          tool={(bundle?.tools ?? []).find((t) => t.id === activeMicroToolId) ?? null}
+          onClose={() => setActiveMicroToolId(null)}
+          onChanged={() => { void loadBundle(); }}
+          onOpenTool={(nextToolId, initialInput) => {
+            void openPinnedToolWindow({ toolId: nextToolId, initialInput });
+          }}
+          onOpenLink={openExternalLink}
+        />
+      )}
 
       <PlaybookEditorModal
         open={Boolean(playbookEditorDraft)}
@@ -7799,15 +7582,17 @@ export function AgentWorkspaceWindow({
         onDeleted={() => { void loadBundle(); }}
       />
 
-      <PlaybookRunParamsModal
-        playbook={pendingPlaybookRun?.playbook ?? null}
-        trailingBody={pendingPlaybookRun?.trailingBody ?? ""}
-        onCancel={() => setPendingPlaybookRun(null)}
-        onRun={(renderedText, mode, pb) => {
-          setPendingPlaybookRun(null);
-          void runRenderedPlaybook(renderedText, mode, pb);
-        }}
-      />
+      {pendingPlaybookRun && (
+        <PlaybookRunParamsModal
+          playbook={pendingPlaybookRun.playbook}
+          trailingBody={pendingPlaybookRun.trailingBody}
+          onCancel={() => setPendingPlaybookRun(null)}
+          onRun={(renderedText, mode, pb) => {
+            setPendingPlaybookRun(null);
+            void runRenderedPlaybook(renderedText, mode, pb);
+          }}
+        />
+      )}
 
       <QuickCreatePartnerModal
         open={modal === "create-partner"}
@@ -7843,29 +7628,33 @@ export function AgentWorkspaceWindow({
         }}
       />
 
-      <OrgEditModal
-        open={Boolean(editingOrg)}
-        organization={editingOrg}
-        onClose={() => setEditingOrg(null)}
-        onSave={handleSaveOrgEdit}
-        onDelete={handleDeleteOrg}
-        onOpenWorkspaceDir={(path) => {
-          void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
-        }}
-      />
+      {editingOrg && (
+        <OrgEditModal
+          open
+          organization={editingOrg}
+          onClose={() => setEditingOrg(null)}
+          onSave={handleSaveOrgEdit}
+          onDelete={handleDeleteOrg}
+          onOpenWorkspaceDir={(path) => {
+            void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
+          }}
+        />
+      )}
 
-      <ProjectEditorModal
-        open={Boolean(projectModal)}
-        project={projectModal?.mode === "edit" ? projectModal.project : null}
-        agents={bundle?.agents ?? []}
-        existingProjectColors={(bundle?.projects ?? []).filter((p) => !p.archived).map((p) => p.color)}
-        onClose={() => setProjectModal(null)}
-        onSave={handleSaveProject}
-        onOpenWiki={(proj) => openProjectNav(proj.id, { openWiki: true, wikiPath: "AGENTS.md" })}
-        onBootstrapProject={handleBootstrapProject}
-        onToggleArchived={handleToggleProjectArchived}
-        onDelete={handleDeleteProject}
-      />
+      {projectModal && (
+        <ProjectEditorModal
+          open
+          project={projectModal.mode === "edit" ? projectModal.project : null}
+          agents={bundle?.agents ?? []}
+          existingProjectColors={(bundle?.projects ?? []).filter((p) => !p.archived).map((p) => p.color)}
+          onClose={() => setProjectModal(null)}
+          onSave={handleSaveProject}
+          onOpenWiki={(proj) => openProjectNav(proj.id, { openWiki: true, wikiPath: "AGENTS.md" })}
+          onBootstrapProject={handleBootstrapProject}
+          onToggleArchived={handleToggleProjectArchived}
+          onDelete={handleDeleteProject}
+        />
+      )}
 
       {pendingExternalSend && (
         <Modal
@@ -7933,25 +7722,27 @@ export function AgentWorkspaceWindow({
         }}
       />
 
-      <WaitMatterModal
-        open={Boolean(waitModalMatter)}
-        matter={waitModalMatter}
-        allMatters={matters}
-        busy={waitModalBusy}
-        onCancel={() => {
-          if (!waitModalBusy) setWaitModalMatter(null);
-        }}
-        onConfirm={async (waitingMeta) => {
-          if (!waitModalMatter || waitModalBusy) return;
-          setWaitModalBusy(true);
-          try {
-            await handleSetMatterDisposition(waitModalMatter.task.id, "waiting", waitingMeta);
-            setWaitModalMatter(null);
-          } finally {
-            setWaitModalBusy(false);
-          }
-        }}
-      />
+      {waitModalMatter && (
+        <WaitMatterModal
+          open
+          matter={waitModalMatter}
+          allMatters={matters}
+          busy={waitModalBusy}
+          onCancel={() => {
+            if (!waitModalBusy) setWaitModalMatter(null);
+          }}
+          onConfirm={async (waitingMeta) => {
+            if (!waitModalMatter || waitModalBusy) return;
+            setWaitModalBusy(true);
+            try {
+              await handleSetMatterDisposition(waitModalMatter.task.id, "waiting", waitingMeta);
+              setWaitModalMatter(null);
+            } finally {
+              setWaitModalBusy(false);
+            }
+          }}
+        />
+      )}
 
       {pendingDeleteMatter && (
         <ConfirmModal

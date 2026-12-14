@@ -4,6 +4,10 @@ import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { mountMofliPet, type MountedMofliPet } from "./mofli-live";
 import { createMofliRenderer } from "./mofli-renderer";
 import {
+  getCachedStaticMofliUrl,
+  scheduleStaticMofliBitmapCapture,
+} from "./mofli-static-cache";
+import {
   getMofliRegistry,
   mofliConfigKey,
   normalizeStaticMofliConfig,
@@ -93,14 +97,18 @@ export const PartnerAvatar = memo(function PartnerAvatar({
   const live = interactive || animated;
   sceneRef.current = scene;
 
-  // Static mode: single synchronous cached SVG frame render (keyed strictly by configSig so re-renders never flicker)
+  // Static bitmap cache hit: single <img> with 100% full tactile WebGL2 look and zero SVG/canvas/GPU cost!
+  const staticBitmapUrl = !live && configSig ? getCachedStaticMofliUrl(configSig, size) : null;
+
+  // Static mode cache miss: single synchronous frame render (zero flicker), then composite into
+  // the shared Retina PNG cache so every subsequent mount is an instant <img>.
   useLayoutEffect(() => {
     const cfg = resolvedConfigRef.current;
-    if (live || !cfg || !configSig) return;
+    if (live || staticBitmapUrl || !cfg || !configSig) return;
     const host = hostRef.current;
     if (!host) return;
     host.textContent = "";
-    const surfaceMode = size === "xs" || size === "sm" ? "none" : "canvas";
+    const surfaceMode = size === "xs" ? "none" : "canvas";
     const renderer = createMofliRenderer(host, { surfaceMode });
     renderer.svg.setAttribute("aria-hidden", "true");
     renderer.svg.style.width = "100%";
@@ -110,13 +118,14 @@ export const PartnerAvatar = memo(function PartnerAvatar({
     try {
       const frame = sampleMofliStaticFrame(cfg);
       renderer.render(frame);
+      scheduleStaticMofliBitmapCapture(host, configSig, size);
     } catch {
       // Ignore unexpected frame issues cleanly
     }
     return () => {
       renderer.destroy();
     };
-  }, [live, size, configSig]);
+  }, [live, staticBitmapUrl, size, configSig]);
 
   const hasWindowDrag = Boolean(onWindowDragStart);
   const hasDoubleClick = Boolean(onPetDoubleClick);
@@ -211,7 +220,17 @@ export const PartnerAvatar = memo(function PartnerAvatar({
       aria-hidden={interactive ? undefined : true}
       title={title}
     >
-      <span className="pp-mofli-canvas" ref={hostRef} />
+      <span className="pp-mofli-canvas" ref={hostRef}>
+        {staticBitmapUrl && (
+          <img
+            className="pp-mofli-static-img"
+            src={staticBitmapUrl}
+            alt=""
+            draggable={false}
+            decoding="async"
+          />
+        )}
+      </span>
       {dotState && <span className="pp-conv-dot" data-state={dotState} />}
       {showSceneBadge && live && (
         <span className="pp-mofli-scene-badge" data-scene={scene}>

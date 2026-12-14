@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Condvar, Mutex},
+    sync::{Condvar, Mutex, RwLock},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -114,6 +114,12 @@ impl Default for DesktopNotificationSettings {
 struct NotificationDedup(Mutex<VecDeque<String>>);
 
 #[derive(Default)]
+struct CachedNotificationSettings(RwLock<Option<DesktopNotificationSettings>>);
+
+#[derive(Default)]
+struct CachedDesktopPetSettings(RwLock<Option<DesktopPetSettings>>);
+
+#[derive(Default)]
 struct TrayStatusState {
     item: Option<MenuItem<tauri::Wry>>,
     coexistence_item: Option<MenuItem<tauri::Wry>>,
@@ -131,13 +137,24 @@ fn notification_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, Str
 }
 
 fn load_notification_settings(app: &AppHandle) -> DesktopNotificationSettings {
-    let Ok(path) = notification_settings_path(app) else {
-        return DesktopNotificationSettings::default();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return DesktopNotificationSettings::default();
-    };
-    serde_json::from_str::<DesktopNotificationSettings>(&raw).unwrap_or_default()
+    if let Some(cache) = app.try_state::<CachedNotificationSettings>() {
+        if let Ok(guard) = cache.0.read() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+    }
+    let parsed = notification_settings_path(app)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<DesktopNotificationSettings>(&raw).ok())
+        .unwrap_or_default();
+    if let Some(cache) = app.try_state::<CachedNotificationSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(parsed.clone());
+        }
+    }
+    parsed
 }
 
 fn store_notification_settings(
@@ -150,6 +167,11 @@ fn store_notification_settings(
     }
     let serialized = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    if let Some(cache) = app.try_state::<CachedNotificationSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(settings.clone());
+        }
+    }
     Ok(settings)
 }
 
@@ -667,17 +689,27 @@ fn desktop_pet_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, Stri
 }
 
 fn load_desktop_pet_settings(app: &AppHandle) -> DesktopPetSettings {
-    let Ok(path) = desktop_pet_settings_path(app) else {
-        return DesktopPetSettings::default();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return DesktopPetSettings::default();
-    };
-    let mut parsed = serde_json::from_str::<DesktopPetSettings>(&raw).unwrap_or_default();
+    if let Some(cache) = app.try_state::<CachedDesktopPetSettings>() {
+        if let Ok(guard) = cache.0.read() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+    }
+    let mut parsed = desktop_pet_settings_path(app)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<DesktopPetSettings>(&raw).ok())
+        .unwrap_or_default();
     if parsed.name.trim().is_empty() {
         parsed.name = default_desktop_pet_name();
     }
     parsed.size = clamp_desktop_pet_size(parsed.size);
+    if let Some(cache) = app.try_state::<CachedDesktopPetSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(parsed.clone());
+        }
+    }
     parsed
 }
 
@@ -707,6 +739,11 @@ fn store_desktop_pet_settings(
     }
     let serialized = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
+    if let Some(cache) = app.try_state::<CachedDesktopPetSettings>() {
+        if let Ok(mut guard) = cache.0.write() {
+            *guard = Some(settings.clone());
+        }
+    }
     let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "desktop-pet-config", &settings);
     let _ = app.emit_to("settings", "desktop-pet-config", &settings);
     let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-config", &settings);
@@ -789,25 +826,31 @@ struct AppResult {
 }
 
 #[tauri::command]
-fn app_catalog(catalog: State<'_, Catalog>) -> Result<Option<Vec<AppResult>>, String> {
-    match catalog.0.lock().unwrap().as_ref() {
-        None => Ok(None),
-        Some(Err(error)) => Err(error.clone()),
-        Some(Ok(entries)) => Ok(Some(
-            entries
-                .iter()
-                .enumerate()
-                .map(|(id, entry)| AppResult {
-                    id,
-                    name: entry.name.clone(),
-                    alias: entry.alias.clone(),
-                    english_name: entry.alias.clone(),
-                    location: entry.location.clone(),
-                    icon: entry.icon.clone(),
-                })
-                .collect(),
-        )),
-    }
+async fn app_catalog(app: AppHandle) -> Result<Option<Vec<AppResult>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let catalog = app.state::<Catalog>();
+        let guard = catalog.0.lock().unwrap();
+        match guard.as_ref() {
+            None => Ok(None),
+            Some(Err(error)) => Err(error.clone()),
+            Some(Ok(entries)) => Ok(Some(
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(id, entry)| AppResult {
+                        id,
+                        name: entry.name.clone(),
+                        alias: entry.alias.clone(),
+                        english_name: entry.alias.clone(),
+                        location: entry.location.clone(),
+                        icon: entry.icon.clone(),
+                    })
+                    .collect(),
+            )),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(target_os = "macos")]
@@ -1130,7 +1173,7 @@ fn dismiss_context(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn context_replace_selection(
+async fn context_replace_selection(
     app: AppHandle,
     window: WebviewWindow,
     text: String,
@@ -1141,16 +1184,25 @@ fn context_replace_selection(
     app.clipboard()
         .write_text(text)
         .map_err(|_| "无法写入剪贴板。".to_owned())?;
-    close_panel(&window, true).map_err(|error| error.to_string())?;
+    let (send, mut result) = tauri::async_runtime::channel(1);
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let _ = send.try_send(close_panel(&target, true).map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+    result
+        .recv()
+        .await
+        .ok_or_else(|| "无法关闭随境面板。".to_owned())??;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        Ok(tauri::async_runtime::spawn_blocking(|| {
             std::thread::sleep(Duration::from_millis(90));
-            let pasted = platform::synthesize_paste();
-            let _ = tx.send(pasted);
-        });
-        return Ok(rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false));
+            platform::synthesize_paste()
+        })
+        .await
+        .unwrap_or(false))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -2996,6 +3048,8 @@ pub fn run() {
         .manage(PendingDeepLink::default())
         .manage(DesktopPetAnchor::default())
         .manage(NotificationDedup::default())
+        .manage(CachedNotificationSettings::default())
+        .manage(CachedDesktopPetSettings::default())
         .manage(TrayLiveMenu::default())
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedTools::default())

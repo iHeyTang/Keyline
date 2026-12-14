@@ -776,6 +776,21 @@ impl Client {
             }
             return true;
         }
+        if frame.get("event").and_then(Value::as_str) == Some("agent-delta") {
+            let payload = frame["payload"].take();
+            if self
+                .app
+                .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
+                .is_some_and(|win| win.is_visible().unwrap_or(false))
+            {
+                let _ = self.app.emit_to(
+                    crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                    "agent-delta",
+                    payload,
+                );
+            }
+            return true;
+        }
         if frame.get("event").and_then(Value::as_str) == Some("agent-event") {
             let payload = frame["payload"].take();
             let has_running = payload

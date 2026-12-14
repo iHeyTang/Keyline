@@ -673,28 +673,35 @@ fn persist_gesture_preference(app: &AppHandle, name: &str, value: &[u8]) -> Resu
 }
 
 #[tauri::command]
-pub(crate) fn open_context_permissions(input: Option<ContextField>) -> Result<(), String> {
+pub(crate) async fn open_context_permissions(input: Option<ContextField>) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let _ = input;
     #[cfg(target_os = "macos")]
     {
-        let (accessibility, input_monitoring) = native::permissions();
-        let pane = if input == Some(ContextField::PointerColor) {
-            if native::request_screen_capture_access() { return Ok(()); }
-            "Privacy_ScreenCapture"
-        } else if accessibility && !input_monitoring {
-            "Privacy_ListenEvent"
-        } else {
-            "Privacy_Accessibility"
-        };
-        let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
-        let status = std::process::Command::new("/usr/bin/open")
-            .arg(url)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if !status.success() {
-            return Err("无法打开系统权限设置。".into());
-        }
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let (accessibility, input_monitoring) = native::permissions();
+            let pane = if input == Some(ContextField::PointerColor) {
+                if native::request_screen_capture_access() {
+                    return Ok(());
+                }
+                "Privacy_ScreenCapture"
+            } else if accessibility && !input_monitoring {
+                "Privacy_ListenEvent"
+            } else {
+                "Privacy_Accessibility"
+            };
+            let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg(url)
+                .status()
+                .map_err(|error| error.to_string())?;
+            if !status.success() {
+                return Err("无法打开系统权限设置。".into());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| error.to_string())??;
     }
     Ok(())
 }

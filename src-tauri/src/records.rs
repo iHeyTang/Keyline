@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -29,14 +29,29 @@ const COMMITTED: &str = "committed";
 pub(crate) const CLIPBOARD_CHANGED_EVENT: &str = "clipboard-history-changed";
 
 #[derive(Default)]
-pub(crate) struct RecordStore(pub(crate) Mutex<()>);
+struct RecordCacheState {
+    records_by_ns: HashMap<String, Vec<Record>>,
+    pinned_fps: Option<BTreeSet<String>>,
+}
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Default)]
+pub(crate) struct RecordStore(pub(crate) Mutex<()>, Mutex<RecordCacheState>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub(crate) id: String,
     pub(crate) created_at: u64,
     pub(crate) metadata: Value,
+}
+
+fn sort_records_desc(records: &mut [Record]) {
+    records.sort_unstable_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| right.id.cmp(&left.id))
+    });
 }
 
 pub(crate) fn friendly(error: impl std::fmt::Display) -> String {
@@ -187,11 +202,8 @@ impl Records {
         Ok(id)
     }
 
-    fn create(&self, metadata: Value, attachments: &[(&str, &[u8])]) -> Result<String, String> {
-        self.stage_and_publish(attachments, |id| {
-            self.commit(id, metadata)?;
-            Ok(id.to_owned())
-        })
+    fn create(&self, metadata: Value, attachments: &[(&str, &[u8])]) -> Result<Record, String> {
+        self.stage_and_publish(attachments, |id| self.commit(id, metadata))
     }
 
     fn stage_and_publish<T>(
@@ -236,12 +248,12 @@ impl Records {
         Ok(())
     }
 
-    fn commit(&self, id: &str, metadata: Value) -> Result<(), String> {
+    fn commit(&self, id: &str, metadata: Value) -> Result<Record, String> {
         validate_metadata(&metadata)?;
         if let Some(published) = self.location(id, COMMITTED)? {
             let record = Self::read_descriptor(&published, id)?;
             return if record.metadata == metadata {
-                Ok(())
+                Ok(record)
             } else {
                 Err("记录已发布。".into())
             };
@@ -254,7 +266,8 @@ impl Records {
                 .as_millis() as u64,
             metadata,
         };
-        self.publish(id, &record)
+        self.publish(id, &record)?;
+        Ok(record)
     }
 
     fn import(&self, record: &Record, attachments: &[(&str, &[u8])]) -> Result<bool, String> {
@@ -313,12 +326,7 @@ impl Records {
                 records.push(record);
             }
         }
-        records.sort_unstable_by(|left, right| {
-            right
-                .created_at
-                .cmp(&left.created_at)
-                .then_with(|| right.id.cmp(&left.id))
-        });
+        sort_records_desc(&mut records);
         Ok(records)
     }
 
@@ -410,7 +418,18 @@ pub(crate) fn create_record(
     metadata: Value,
     attachments: &[(&str, &[u8])],
 ) -> Result<String, String> {
-    let id = records_for(app, namespace)?.create(metadata, attachments)?;
+    let record = records_for(app, namespace)?.create(metadata, attachments)?;
+    let id = record.id.clone();
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(mut cache) = state.1.lock() {
+            if let Some(list) = cache.records_by_ns.get_mut(namespace) {
+                if !list.iter().any(|existing| existing.id == record.id) {
+                    list.push(record);
+                    sort_records_desc(list);
+                }
+            }
+        }
+    }
     notify_changed(app, namespace);
     Ok(id)
 }
@@ -422,13 +441,38 @@ pub(crate) fn import_record(
     attachments: &[(&str, &[u8])],
 ) -> Result<(), String> {
     if records_for(app, namespace)?.import(&record, attachments)? {
+        if let Some(state) = app.try_state::<RecordStore>() {
+            if let Ok(mut cache) = state.1.lock() {
+                if let Some(list) = cache.records_by_ns.get_mut(namespace) {
+                    if !list.iter().any(|existing| existing.id == record.id) {
+                        list.push(record);
+                        sort_records_desc(list);
+                    }
+                }
+            }
+        }
         notify_changed(app, namespace);
     }
     Ok(())
 }
 
 pub(crate) fn list_records(app: &AppHandle, namespace: &str) -> Result<Vec<Record>, String> {
-    records_for(app, namespace)?.list()
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(cache) = state.1.lock() {
+            if let Some(cached) = cache.records_by_ns.get(namespace) {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    let loaded = records_for(app, namespace)?.list()?;
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(mut cache) = state.1.lock() {
+            cache
+                .records_by_ns
+                .insert(namespace.to_owned(), loaded.clone());
+        }
+    }
+    Ok(loaded)
 }
 
 pub(crate) fn delete_record(
@@ -437,6 +481,13 @@ pub(crate) fn delete_record(
     record_id: &str,
 ) -> Result<(), String> {
     records_for(app, namespace)?.delete(record_id)?;
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(mut cache) = state.1.lock() {
+            if let Some(list) = cache.records_by_ns.get_mut(namespace) {
+                list.retain(|entry| entry.id != record_id);
+            }
+        }
+    }
     notify_changed(app, namespace);
     Ok(())
 }
@@ -482,17 +533,36 @@ pub struct ClipboardHistorySnapshot {
 const CLIPBOARD_PINS_FILE: &str = "clipboard-pins.json";
 
 pub(crate) fn load_pinned_fingerprints(app: &AppHandle) -> Result<BTreeSet<String>, String> {
-    let path = data_path(app, CLIPBOARD_PINS_FILE)?;
-    match fs::symlink_metadata(&path) {
-        Ok(_) => read_json(&path, MAX_METADATA_BYTES),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(error) => Err(friendly(error)),
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(cache) = state.1.lock() {
+            if let Some(cached) = cache.pinned_fps.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
     }
+    let path = data_path(app, CLIPBOARD_PINS_FILE)?;
+    let loaded = match fs::symlink_metadata(&path) {
+        Ok(_) => read_json(&path, MAX_METADATA_BYTES)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(error) => return Err(friendly(error)),
+    };
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(mut cache) = state.1.lock() {
+            cache.pinned_fps = Some(loaded.clone());
+        }
+    }
+    Ok(loaded)
 }
 
 fn save_pinned_fingerprints(app: &AppHandle, pins: &BTreeSet<String>) -> Result<(), String> {
     let path = data_path(app, CLIPBOARD_PINS_FILE)?;
-    save_json(&path, pins, MAX_METADATA_BYTES)
+    save_json(&path, pins, MAX_METADATA_BYTES)?;
+    if let Some(state) = app.try_state::<RecordStore>() {
+        if let Ok(mut cache) = state.1.lock() {
+            cache.pinned_fps = Some(pins.clone());
+        }
+    }
+    Ok(())
 }
 
 fn collect_clipboard_items(
@@ -828,8 +898,8 @@ pub async fn clipboard_history_clear(window: WebviewWindow) -> Result<usize, Str
     store_job(window.app_handle().clone(), move |app| {
         let store = records_for(app, CLIPBOARD_NAMESPACE)?;
         let pins = load_pinned_fingerprints(app).unwrap_or_default();
-        let all = store.list()?;
-        let mut count = 0usize;
+        let all = list_records(app, CLIPBOARD_NAMESPACE)?;
+        let mut deleted_ids = BTreeSet::new();
         for rec in all {
             let is_pinned = rec
                 .metadata
@@ -840,9 +910,17 @@ pub async fn clipboard_history_clear(window: WebviewWindow) -> Result<usize, Str
                 continue;
             }
             store.delete(&rec.id)?;
-            count += 1;
+            deleted_ids.insert(rec.id);
         }
+        let count = deleted_ids.len();
         if count > 0 {
+            if let Some(state) = app.try_state::<RecordStore>() {
+                if let Ok(mut cache) = state.1.lock() {
+                    if let Some(list) = cache.records_by_ns.get_mut(CLIPBOARD_NAMESPACE) {
+                        list.retain(|entry| !deleted_ids.contains(&entry.id));
+                    }
+                }
+            }
             notify_changed(app, CLIPBOARD_NAMESPACE);
         }
         Ok(count)

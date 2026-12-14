@@ -189,12 +189,18 @@ test("UserMessageText keeps Markdown components module-stable and all call sites
     assert.match(match[0], /onOpenLink=\{onOpenLink\}/, "MatterXrayView UserMessageText must pass onOpenLink");
   }
 
-  const workspaceSource = readFileSync(join(PANELS_DIR, "AgentWorkspaceWindow.tsx"), "utf8");
-  const workspaceMatches = [...workspaceSource.matchAll(/<UserMessageText[\s\S]*?\/>/g)];
-  assert.equal(workspaceMatches.length, 1, "Expected 1 UserMessageText usage in AgentWorkspaceWindow.tsx");
+  const turnRowSource = readFileSync(join(PANELS_DIR, "ChatTurnRow.tsx"), "utf8");
+  const turnRowMatches = [...turnRowSource.matchAll(/<UserMessageText[\s\S]*?\/>/g)];
+  assert.equal(turnRowMatches.length, 1, "Expected 1 UserMessageText usage in ChatTurnRow.tsx");
   assert.match(
-    workspaceMatches[0][0],
-    /onOpenLink=\{openExternalLink\}/,
-    "AgentWorkspaceWindow UserMessageText must pass onOpenLink={openExternalLink}",
+    turnRowMatches[0][0],
+    /onOpenLink=\{onOpenLink\}/,
+    "ChatTurnRow UserMessageText must pass onOpenLink={onOpenLink}",
+  );
+  const workspaceSource = readFileSync(join(PANELS_DIR, "AgentWorkspaceWindow.tsx"), "utf8");
+  assert.match(
+    workspaceSource,
+    /<ChatTurnRow[\s\S]*?onOpenLink=\{openExternalLink\}/,
+    "AgentWorkspaceWindow ChatTurnRow must wire onOpenLink={openExternalLink}",
   );
 });
