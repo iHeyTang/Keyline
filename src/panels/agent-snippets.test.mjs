@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { agentInternalLink, isSafeAgentHref } from "./agent-links.ts";
-import { isSnippetFenceLanguage, parseAgentSnippetBlock, resolveAgentRef } from "./agent-snippets.ts";
+import {
+  buildTriageExecutionPrompt,
+  buildTriageLedgerPatch,
+  isSnippetFenceLanguage,
+  isWideSnippetCard,
+  parseAgentSnippetBlock,
+  resolveAgentRef,
+} from "./agent-snippets.ts";
 
 test("agentInternalLink parses partner chat/config links, prefill prompts, tasks, inbox, and blocks unsafe paths", () => {
   assert.deepEqual(
@@ -249,4 +256,88 @@ test("agentInternalLink and parseAgentSnippetBlock support proactive playbook an
   });
   assert.equal(cards?.[2]?.type, "schedule");
   assert.equal(cards?.[2]?.reason, "每天早上自动检查一次核心接口，有异常再提醒");
+});
+
+test("parseAgentSnippetBlock parses summary, triage, and table structured delivery cards and builds ledger patch + prompt", () => {
+  const parsed = parseAgentSnippetBlock(JSON.stringify([
+    {
+      type: "summary",
+      title: "12 月前 MR 复核结果",
+      metrics: [
+        { label: "建议关闭", value: 3, tone: "danger" },
+        { label: "建议保留", value: "8", tone: "ok" },
+        { label: "仍需确认", value: "3", tone: "warning" },
+      ],
+    },
+    {
+      type: "triage",
+      title: "14 个 MR 处置建议",
+      groups: [
+        { id: "close", label: "建议关闭", tone: "danger", defaultSelected: true, ledgerStatus: "todo" },
+        { id: "keep", label: "建议保留", tone: "ready", ledgerStatus: "in_progress" },
+        { id: "defer", label: "暂缓", tone: "muted", ledgerStatus: "deferred" },
+      ],
+      items: [
+        {
+          id: "glow-2374",
+          group: "close",
+          title: "Glow !2374",
+          reason: "pre 已有等效修复",
+          href: "https://gitlab.example.com/team/glow/-/merge_requests/2374",
+          linkLabel: "MR !2374",
+        },
+        {
+          id: "ios-16",
+          group: "keep",
+          title: "iOS !16",
+          reason: "等待内购结论",
+          href: "javascript:alert(1)",
+        },
+      ],
+      actionLabel: "按已选执行",
+    },
+    {
+      type: "table",
+      title: "优先级对照",
+      columns: [
+        { key: "mr", label: "MR" },
+        { key: "priority", label: "优先级", kind: "badge" },
+      ],
+      rows: [
+        { mr: { text: "Center !65649", href: "https://gitlab.example.com/center/-/merge_requests/65649" }, priority: { text: "优先", tone: "warn" } },
+      ],
+    },
+  ]));
+
+  assert.equal(parsed?.length, 3);
+  assert.equal(isWideSnippetCard(parsed[0]), true);
+  assert.equal(parsed[0].type, "summary");
+  assert.equal(parsed[0].metrics[1].tone, "ready");
+  assert.equal(parsed[0].metrics[2].tone, "warn");
+
+  const triage = parsed[1];
+  assert.equal(triage.type, "triage");
+  assert.equal(triage.items[0].href, "https://gitlab.example.com/team/glow/-/merge_requests/2374");
+  assert.equal(triage.items[1].href, undefined, "unsafe javascript href must be stripped");
+
+  // User moves ios-16 from keep -> defer and selects glow-2374
+  const groupOverrides = new Map([["glow-2374", "close"], ["ios-16", "defer"]]);
+  const selected = new Set(["glow-2374"]);
+  const patch = buildTriageLedgerPatch(triage, groupOverrides, selected);
+  assert.equal(patch.upsertItems?.length, 2);
+  assert.equal(patch.upsertItems?.[0]?.status, "todo");
+  assert.equal(patch.upsertItems?.[1]?.status, "deferred");
+  assert.equal(patch.upsertDeliverables?.length, 1);
+  assert.equal(patch.addDecisions?.length, 1);
+  assert.match(patch.deltaSummary ?? "", /建议关闭 1.*暂缓 1/);
+
+  const prompt = buildTriageExecutionPrompt(triage, groupOverrides, selected);
+  assert.match(prompt, /【建议关闭（1 项）】/);
+  assert.match(prompt, /Glow !2374/);
+  assert.doesNotMatch(prompt, /iOS !16/);
+
+  const table = parsed[2];
+  assert.equal(table.type, "table");
+  assert.equal(table.rows[0].mr.href, "https://gitlab.example.com/center/-/merge_requests/65649");
+  assert.equal(table.rows[0].priority.tone, "warn");
 });

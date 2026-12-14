@@ -5,7 +5,13 @@ import type {
   MatterSuggestedAction,
   MatterSummary,
   MatterWaitingMeta,
+  MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
+import {
+  buildContinueItemPrompt,
+  buildVerifyDeliverablesPrompt,
+  summarizeLedgerPresentation,
+} from "./matter-ledger-presentation.ts";
 
 export type TasksWorkbenchView =
   | "my_turn"
@@ -203,6 +209,14 @@ export type HandoffCardVariant =
   | "needs_next_step"
   | "blocked";
 
+export interface HandoffLedgerSuggestedAction {
+  id: string;
+  label: string;
+  prompt: string;
+  focusItemId?: string;
+  tone: "primary" | "default";
+}
+
 export interface HandoffCardPresentation {
   variant: HandoffCardVariant;
   iconTone: "neutral" | "warn" | "ready" | "accent";
@@ -211,11 +225,80 @@ export interface HandoffCardPresentation {
   pillLabel: string;
   headline: string;
   subtitle?: string;
+  /** Concise single-line closure gate message shown in the slim in-thread bar (never duplicates reply prose). */
+  gateHeadline: string;
+  /** Live working ledger summary chip (e.g. "账本 2/5" or "产出 14") when ledger has content. */
+  ledgerChipLabel?: string;
+  /** Non-empty when closing now would leave unfinished ledger items, open deliverables, or pending blockers. */
+  openLoopWarning?: string;
+  /** True when clicking "标记完成" should require a lightweight inline confirmation first. */
+  confirmBeforeClose: boolean;
   highlights: MatterHandoffHighlight[];
   riskFlags: string[];
   nextActions: MatterSuggestedAction[];
+  /** Action buttons synthesized directly from the live Working Ledger when the agent did not provide followup actions. */
+  ledgerSuggestedActions: HandoffLedgerSuggestedAction[];
   /** True when the card has no extra structured content/actions beyond a simple heuristic completion and can render as a compact 1-row closing strip. */
   compactBar: boolean;
+}
+
+function clipShortLabel(text: string, maxChars: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const chars = Array.from(clean);
+  if (chars.length <= maxChars) return clean;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
+}
+
+function buildLedgerSuggestedActions(
+  ledger: MatterWorkingLedger | null | undefined,
+  existingActions: readonly MatterSuggestedAction[],
+): HandoffLedgerSuggestedAction[] {
+  if (!ledger) return [];
+  const stats = summarizeLedgerPresentation(ledger);
+  if (!stats.hasContent) return [];
+
+  const hasFollowupOrReview = existingActions.some(
+    (a) => a.kind === "followup" || a.kind === "review",
+  );
+  if (hasFollowupOrReview) return [];
+
+  const actions: HandoffLedgerSuggestedAction[] = [];
+  const delById = new Map(ledger.deliverables.map((d) => [d.id, d]));
+
+  const pickNextItem = () => {
+    const focus = stats.activeFocusItem;
+    if (focus && focus.status !== "done" && focus.status !== "deferred") {
+      return focus;
+    }
+    const order = ["blocked", "in_progress", "partial", "todo"] as const;
+    for (const status of order) {
+      const found = ledger.items.find((it) => it.status === status);
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  const nextItem = pickNextItem();
+  if (nextItem) {
+    actions.push({
+      id: `ledger-continue:${nextItem.id}`,
+      label: `继续「${clipShortLabel(nextItem.title, 14)}」`,
+      prompt: buildContinueItemPrompt(nextItem, delById),
+      focusItemId: nextItem.id,
+      tone: existingActions.length === 0 ? "primary" : "default",
+    });
+  }
+
+  if (stats.openDeliverableCount > 0 && actions.length < 2) {
+    actions.push({
+      id: "ledger-verify-deliverables",
+      label: `核对 ${stats.openDeliverableCount} 个产出状态`,
+      prompt: buildVerifyDeliverablesPrompt(ledger.deliverables),
+      tone: actions.length === 0 && existingActions.length === 0 ? "primary" : "default",
+    });
+  }
+
+  return actions;
 }
 
 function buildFallbackResumeAction(): MatterSuggestedAction {
@@ -229,8 +312,14 @@ function buildFallbackResumeAction(): MatterSuggestedAction {
   };
 }
 
-export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCardPresentation {
+export function resolveHandoffCardPresentation(
+  matter: MatterSummary,
+  workingLedgerOverride?: MatterWorkingLedger | null,
+): HandoffCardPresentation {
   const brief = matter.handoffBrief;
+  const ledger = workingLedgerOverride !== undefined ? workingLedgerOverride : matter.workingLedger;
+  const ledgerStats = summarizeLedgerPresentation(ledger);
+  const ledgerChipLabel = ledgerStats.headerChipLabel || undefined;
   const rawNextActions = (brief?.nextActions ?? []).filter((a) => (
     a.kind === "followup"
     || a.kind === "review"
@@ -250,6 +339,9 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
       : buildFallbackResumeAction();
     const rawProgress = brief?.currentState?.trim() || matter.bossSummary?.trim() || "";
     const hasCustomProgress = Boolean(rawProgress) && !GENERIC_INTERRUPTED_COPY_RE.test(rawProgress);
+    const subtitle = hasCustomProgress
+      ? rawProgress
+      : "可接着上次上下文与工作区进展继续执行，无需从头开始。";
     return {
       variant: "interrupted",
       iconTone: "neutral",
@@ -257,22 +349,49 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
       pillDotState: "warn",
       pillLabel: "进展已保留",
       headline: "本次运行已中断",
-      subtitle: hasCustomProgress
-        ? rawProgress
-        : "可接着上次上下文与工作区进展继续执行，无需从头开始。",
+      subtitle,
+      gateHeadline: "本次运行已中断",
+      ...(ledgerChipLabel ? { ledgerChipLabel } : {}),
+      ...(ledgerStats.openLoopWarning ? { openLoopWarning: ledgerStats.openLoopWarning } : {}),
+      confirmBeforeClose: true,
       highlights,
       riskFlags,
       nextActions: [resumeAction, ...otherActions],
+      ledgerSuggestedActions: [],
       compactBar: false,
     };
   }
 
-  if (brief?.readiness === "ready_to_close" || (!brief && matter.matterPhase === "completed")) {
+  const pendingHighlight = highlights.find((h) => h.status === "pending" || h.status === "warn");
+  const pendingHighlightNote = pendingHighlight
+    ? `${pendingHighlight.label}：${pendingHighlight.value}`
+    : undefined;
+  const ledgerOpenLoop = ledgerStats.openLoopWarning ?? undefined;
+  const hasLedgerBlocked = ledgerStats.blockedCount > 0;
+  const hasAnyOpenLoop = Boolean(ledgerOpenLoop || pendingHighlightNote || riskFlags.length > 0);
+
+  // Determine effective readiness with live ledger + pending-blocker guardrails
+  let effectiveVariant: Exclude<HandoffCardVariant, "interrupted">;
+  if (brief?.readiness === "blocked" || matter.matterPhase === "needs_boss" || hasLedgerBlocked) {
+    effectiveVariant = "blocked";
+  } else if (
+    (brief?.readiness === "ready_to_close" || (!brief && matter.matterPhase === "completed"))
+    && !hasAnyOpenLoop
+  ) {
+    effectiveVariant = "ready_to_close";
+  } else {
+    effectiveVariant = "needs_next_step";
+  }
+
+  if (effectiveVariant === "ready_to_close") {
     const compactBar = highlights.length === 0
       && riskFlags.length === 0
       && rawNextActions.length === 0
       && !reason
       && (!brief || brief.source === "heuristic");
+    const gateHeadline = ledgerStats.hasContent && ledgerStats.totalItems > 0
+      ? `已全部闭环（${ledgerStats.doneCount}/${ledgerStats.totalItems} 项完成）`
+      : "本轮已完成，可直接结案或继续补充";
     return {
       variant: "ready_to_close",
       iconTone: "ready",
@@ -280,38 +399,57 @@ export function resolveHandoffCardPresentation(matter: MatterSummary): HandoffCa
       pillLabel: "可直接完成",
       headline: stateLine,
       ...(reason ? { subtitle: reason } : {}),
+      gateHeadline,
+      ...(ledgerChipLabel ? { ledgerChipLabel } : {}),
+      confirmBeforeClose: false,
       highlights,
       riskFlags,
       nextActions: rawNextActions,
+      ledgerSuggestedActions: [],
       compactBar,
     };
   }
 
-  if (brief?.readiness === "blocked" || matter.matterPhase === "needs_boss") {
+  const ledgerSuggestedActions = buildLedgerSuggestedActions(ledger, rawNextActions);
+  const openLoopWarning = ledgerOpenLoop || reason || pendingHighlightNote || riskFlags[0] || undefined;
+
+  if (effectiveVariant === "blocked") {
+    const gateHeadline = openLoopWarning || "存在阻塞或待确认项，需先处理";
     return {
       variant: "blocked",
       iconTone: "warn",
       pillTone: "warn",
       pillLabel: "待你确认",
       headline: stateLine,
-      ...(reason ? { subtitle: reason } : {}),
+      ...(reason ? { subtitle: reason } : (openLoopWarning && openLoopWarning !== stateLine ? { subtitle: openLoopWarning } : {})),
+      gateHeadline,
+      ...(ledgerChipLabel ? { ledgerChipLabel } : {}),
+      ...(openLoopWarning ? { openLoopWarning } : {}),
+      confirmBeforeClose: true,
       highlights,
       riskFlags,
       nextActions: rawNextActions,
+      ledgerSuggestedActions,
       compactBar: false,
     };
   }
 
+  const gateHeadline = openLoopWarning || "本轮尚未闭环，建议继续推进";
   return {
     variant: "needs_next_step",
-    iconTone: "accent",
-    pillTone: "accent",
-    pillLabel: "建议继续",
+    iconTone: ledgerOpenLoop ? "warn" : "accent",
+    pillTone: ledgerOpenLoop ? "warn" : "accent",
+    pillLabel: ledgerOpenLoop ? "未闭环" : "建议继续",
     headline: stateLine,
-    ...(reason ? { subtitle: reason } : {}),
+    ...(reason ? { subtitle: reason } : (openLoopWarning && openLoopWarning !== stateLine ? { subtitle: openLoopWarning } : {})),
+    gateHeadline,
+    ...(ledgerChipLabel ? { ledgerChipLabel } : {}),
+    ...(openLoopWarning ? { openLoopWarning } : {}),
+    confirmBeforeClose: Boolean(openLoopWarning || ledgerStats.unfinishedCount > 0 || ledgerStats.openDeliverableCount > 0),
     highlights,
     riskFlags,
     nextActions: rawNextActions,
+    ledgerSuggestedActions,
     compactBar: false,
   };
 }

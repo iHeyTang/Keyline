@@ -274,7 +274,7 @@ export function buildAutonomyProtocolLines(params: {
     }
     if (params.canReportHandoff !== false) {
       lines.push(
-        "5. 交付尾卡自包含（免翻对话即可核对拍板）：交付前请在 `matter_report_handoff`（或末尾 `keyline-handoff`）上报 1 句完整结论（`currentState`）、2~4 条关键核对要点（`highlights`，含版本号/测试结果/产物或未完成卡点）与真正一步到位的行动按钮（`nextActions`，需跳转其他会话/微工具/产物/链接时用 `kind=\"open_link\"` + `href`，无需凑数）；仅在确有实质风险或未覆盖边界时附 `riskFlags`。",
+        "5. 严谨判断闭环状态并给出可执行下一步：交付前调用 `matter_report_handoff`（或末尾 `keyline-handoff`）上报 1 句任务列表摘要（`currentState`）、**整件任务级**闭环判断（`readiness`）与真正可执行的下一步按钮（`nextActions`，需跳转其他会话/微工具/产物/链接时用 `kind=\"open_link\"` + `href`）。严禁把“本轮回答完了”当成 `ready_to_close`：凡是仅做只读复核/方案整理、有建议执行但尚未动手的事项、或仍有待确认项/未合入产出，必须报 `needs_next_step` 并附 1~2 个直接推进执行的按钮；无需在 `highlights` 里复述正文。多对象评估/排查（≥4 项）或结构化对比时，优先在正文中使用 `keyline-card`（`summary` 指标条、`triage` 分桶处置清单或 `table` 可筛选表格）降低阅读负担，长篇逐项证据写入 `matter_doc_write` 即可，勿再重复导出同名 `.md` 附件。",
       );
     }
   } else if (params.mode === "foreground_chat") {

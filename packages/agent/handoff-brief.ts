@@ -5,7 +5,9 @@ import {
   type MatterPhase,
   type MatterReadiness,
   type MatterSuggestedAction,
+  type MatterWorkingLedger,
 } from "./protocol.ts";
+import { summarizeMatterWorkingLedger } from "./matter-ledger.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export const RESUME_INTERRUPTED_ACTION_ID = "resume-interrupted";
@@ -237,10 +239,10 @@ export function normalizeHandoffBriefInput(
     ? clipHandoffText(obj.currentState, 100)
     : "";
   if (!currentState) return null;
-  const rawReadiness = typeof obj.readiness === "string" ? obj.readiness.trim() : "ready_to_close";
+  const rawReadiness = typeof obj.readiness === "string" ? obj.readiness.trim() : "needs_next_step";
   const readiness: MatterReadiness = VALID_READINESS.has(rawReadiness as MatterReadiness)
     ? (rawReadiness as MatterReadiness)
-    : "ready_to_close";
+    : "needs_next_step";
   const rawReason = typeof obj.readinessReason === "string" && obj.readinessReason.trim()
     ? clipHandoffText(obj.readinessReason, 120)
     : undefined;
@@ -364,4 +366,109 @@ export function buildHeuristicHandoffBrief(params: {
     source: "heuristic",
     generatedAt: now,
   }, cleanResult);
+}
+
+/**
+ * High-precision signals in a turn reply indicating that the agent only performed
+ * read-only review/analysis or left external items unexecuted, so it must NOT
+ * be presented as green "ready_to_close".
+ */
+const READ_ONLY_NON_CLOSURE_RE = /(?:(?:这轮|本轮|本次|目前|当前)?(?:只|仅)(?:做了|完成了?|进行了?)(?:复核|排查|分析|梳理|检查|评估|调研|核对|草拟)|尚未(?:执行|关闭|修改|合入|合并|提交|落地|处理)|仍然打开|仍处于打开|还没(?:执行|关闭|修改|合入|落地|处理))/i;
+
+function formatLedgerOpenLoopReason(ledger?: MatterWorkingLedger | null): {
+  blockedCount: number;
+  hasOpenLoop: boolean;
+  reason?: string;
+} {
+  const stats = summarizeMatterWorkingLedger(ledger);
+  if (!stats.hasContent) {
+    return { blockedCount: 0, hasOpenLoop: false };
+  }
+  const parts: string[] = [];
+  if (stats.blockedCount > 0) parts.push(`${stats.blockedCount} 项阻塞`);
+  const nonBlockedUnfinished = stats.partialCount + stats.inProgressCount + stats.todoCount;
+  if (nonBlockedUnfinished > 0) parts.push(`${nonBlockedUnfinished} 项未完成`);
+  if (stats.openDeliverableCount > 0) parts.push(`${stats.openDeliverableCount} 个外部产出未合入/未关闭`);
+  if (parts.length === 0) {
+    return { blockedCount: 0, hasOpenLoop: false };
+  }
+  return {
+    blockedCount: stats.blockedCount,
+    hasOpenLoop: true,
+    reason: `账本未闭环：${parts.join(" · ")}`,
+  };
+}
+
+/**
+ * Deterministic host guardrail preventing false green "ready_to_close" verdicts when:
+ * 1. The Matter Working Ledger still has blocked, unfinished, or open external deliverables;
+ * 2. The brief itself reports pending/warn highlights or riskFlags;
+ * 3. The reply explicitly states it only performed read-only analysis or left items open.
+ */
+export function guardHandoffBriefReadiness(
+  brief: MatterHandoffBrief,
+  ctx: {
+    workingLedger?: MatterWorkingLedger | null;
+    matterPhase?: MatterPhase;
+    resultText?: string | null;
+  },
+): MatterHandoffBrief {
+  if (ctx.matterPhase === "interrupted") return brief;
+
+  const ledgerCheck = formatLedgerOpenLoopReason(ctx.workingLedger);
+  if (ledgerCheck.blockedCount > 0 && brief.readiness !== "blocked") {
+    return {
+      ...brief,
+      readiness: "blocked",
+      readinessReason: brief.readinessReason || ledgerCheck.reason,
+    };
+  }
+
+  if (brief.readiness !== "ready_to_close") {
+    if (!brief.readinessReason && ledgerCheck.reason) {
+      return { ...brief, readinessReason: ledgerCheck.reason };
+    }
+    return brief;
+  }
+
+  // 1. Ledger open-loop gate
+  if (ledgerCheck.hasOpenLoop) {
+    return {
+      ...brief,
+      readiness: "needs_next_step",
+      readinessReason: brief.readinessReason || ledgerCheck.reason,
+    };
+  }
+
+  // 2. Self-contradictory pending/warn highlights or risk flags
+  const pendingHighlight = (brief.highlights ?? []).find(
+    (h) => h.status === "pending" || h.status === "warn",
+  );
+  if (pendingHighlight) {
+    return {
+      ...brief,
+      readiness: "needs_next_step",
+      readinessReason: brief.readinessReason || clipHandoffText(`${pendingHighlight.label}：${pendingHighlight.value}`, 120),
+    };
+  }
+
+  if ((brief.riskFlags?.length ?? 0) > 0) {
+    return {
+      ...brief,
+      readiness: "needs_next_step",
+      readinessReason: brief.readinessReason || clipHandoffText(brief.riskFlags![0]!, 120),
+    };
+  }
+
+  // 3. Explicit read-only / unexecuted-action admission in reply text
+  const cleanResult = stripHandoffBlocks(ctx.resultText ?? "");
+  if (cleanResult && READ_ONLY_NON_CLOSURE_RE.test(cleanResult)) {
+    return {
+      ...brief,
+      readiness: "needs_next_step",
+      readinessReason: brief.readinessReason || "本轮仅完成复核分析，尚未执行实际变更",
+    };
+  }
+
+  return brief;
 }

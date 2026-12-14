@@ -283,3 +283,42 @@ test("AgentStore persists workingLedger across reads and auto-hydrates legacy mu
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("extractLedgerSignalsFromText captures structured triage keyline-card items and MR links", () => {
+  const triageReply = [
+    "已完成复核，请在下方分类清单中确认：",
+    "```keyline-card",
+    JSON.stringify({
+      type: "triage",
+      title: "MR 处置建议",
+      groups: [
+        { id: "close", label: "建议关闭", tone: "danger", ledgerStatus: "todo" },
+        { id: "hold", label: "仍需确认", tone: "warn", ledgerStatus: "blocked" },
+      ],
+      items: [
+        {
+          id: "glow-2374",
+          group: "close",
+          title: "Glow !2374 · 咨询弹窗提前创建空会话",
+          reason: "pre 已有等效修复",
+          href: "https://gitlab.example.com/team/glow/-/merge_requests/2374",
+          linkLabel: "MR !2374",
+        },
+        {
+          id: "ios-16",
+          group: "hold",
+          title: "iOS !16 · VIP 苹果内购",
+          reason: "取决于 VIP 环境是否开放",
+        },
+      ],
+    }),
+    "```",
+  ].join("\n");
+
+  const signals = extractLedgerSignalsFromText(triageReply, { sourceTaskId: "turn-triage" });
+  assert.ok(signals);
+  assert.equal(signals.upsertItems?.length, 2);
+  assert.equal(signals.upsertItems?.[0]?.status, "todo");
+  assert.equal(signals.upsertItems?.[1]?.status, "blocked");
+  assert.ok(signals.upsertDeliverables?.some((d) => /2374/.test(d.label) || /2374/.test(d.href ?? "")));
+});
