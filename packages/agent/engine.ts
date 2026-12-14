@@ -99,6 +99,7 @@ import { resolveOrgPromptVariables } from "./org-prompt.ts";
 import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch } from "./matter-ledger.ts";
 import {
   curateMatterOverviewWithCompleter,
+  detectExplicitOverviewCurationInstruction,
   shouldAutoCurateMatterOverview,
   type OverviewCuratorTurnInput,
 } from "./matter-overview-curator.ts";
@@ -382,7 +383,8 @@ export class AgentEngine {
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
-  private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean }>();
+  private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean; userInstruction?: string; allowModifyUserLocked?: boolean }>();
+  private readonly lastCuratedTurnByMatter = new Map<string, { taskId: string; at: number }>();
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -772,6 +774,15 @@ export class AgentEngine {
       toolSecretStore: this.toolSecretStore,
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
+      onCurateMatterOverview: async (params) => {
+        const xray = await this.curateMatterOverviewNow(params.rootTaskId, {
+          sourceTaskId: params.sourceTaskId,
+          fullHistory: params.fullHistory ?? true,
+          userInstruction: params.instruction,
+          allowModifyUserLocked: params.allowModifyUserLocked ?? true,
+        });
+        return xray.matter.workingLedger;
+      },
       onSubtaskSkipped: (taskId, channelId, reason) => {
         this.orchestrator.onTaskRunFinished(taskId, "completed", `（已跳过：${reason}）`);
         this.publish(this.snapshot(undefined, channelId));
@@ -3243,6 +3254,7 @@ export class AgentEngine {
           this.prioritizedFollowupIds.delete(idToDelete);
           this.pendingOverviewRecurate.delete(idToDelete);
           this.curatingOverviewMatterIds.delete(idToDelete);
+          this.lastCuratedTurnByMatter.delete(idToDelete);
           const curationCtrl = this.overviewCurationControllers.get(idToDelete);
           if (curationCtrl) {
             curationCtrl.abort();
@@ -4954,7 +4966,14 @@ export class AgentEngine {
     }
   }
 
-  private buildOverviewCuratorInputs(rootId: string, fullHistory: boolean) {
+  private buildOverviewCuratorInputs(
+    rootId: string,
+    opts: {
+      fullHistory: boolean;
+      userInstruction?: string;
+      allowModifyUserLocked?: boolean;
+    },
+  ) {
     const xray = this.store.getMatterXray(rootId);
     const rootTask = xray.matter.task;
     const followups = this.store.listMatterFollowupsWithResults(rootId);
@@ -4981,14 +5000,17 @@ export class AgentEngine {
       }
     }
 
-    const latestTurnTaskId = turns.length > 0 ? turns[turns.length - 1]!.taskId : rootTask.id;
-    const latestAssistantText = turns.length > 0 ? turns[turns.length - 1]!.assistantText : rootTask.result?.text;
+    const latestTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+    const latestTurnTaskId = latestTurn?.taskId ?? rootTask.id;
+    const latestUserPrompt = latestTurn?.userPrompt ?? rootTask.text;
+    const latestAssistantText = latestTurn?.assistantText ?? rootTask.result?.text;
 
     return {
       xray,
       rootTask,
       followups,
       latestTurnTaskId,
+      latestUserPrompt,
       latestAssistantText,
       context: {
         matterTitle: rootTask.title,
@@ -4999,12 +5021,22 @@ export class AgentEngine {
         subtasks: xray.subtasks.map((s) => ({ title: s.title, status: s.status })),
         documents: xray.documents ?? [],
         artifacts: xray.artifacts ?? [],
-        fullHistory,
+        fullHistory: opts.fullHistory,
+        ...(opts.userInstruction?.trim() ? { userInstruction: opts.userInstruction.trim() } : {}),
+        ...(opts.allowModifyUserLocked ? { allowModifyUserLocked: true } : {}),
       },
     };
   }
 
-  private scheduleMatterOverviewCuration(taskOrRootId: string, opts?: { sourceTaskId?: string; fullHistory?: boolean }) {
+  private scheduleMatterOverviewCuration(
+    taskOrRootId: string,
+    opts?: {
+      sourceTaskId?: string;
+      fullHistory?: boolean;
+      userInstruction?: string;
+      allowModifyUserLocked?: boolean;
+    },
+  ) {
     if (this.closed) return;
     const settings = this.readSystemAssistantSettings();
     if (!settings.autoCurateOverview) return;
@@ -5019,18 +5051,38 @@ export class AgentEngine {
       this.pendingOverviewRecurate.set(rootId, {
         sourceTaskId: opts?.sourceTaskId ?? prevPending?.sourceTaskId,
         fullHistory: Boolean(opts?.fullHistory || prevPending?.fullHistory),
+        userInstruction: opts?.userInstruction ?? prevPending?.userInstruction,
+        allowModifyUserLocked: Boolean(opts?.allowModifyUserLocked || prevPending?.allowModifyUserLocked),
       });
       return;
     }
 
     let inputs;
     try {
-      inputs = this.buildOverviewCuratorInputs(rootId, Boolean(opts?.fullHistory));
+      inputs = this.buildOverviewCuratorInputs(rootId, {
+        fullHistory: Boolean(opts?.fullHistory),
+        userInstruction: opts?.userInstruction,
+        allowModifyUserLocked: opts?.allowModifyUserLocked,
+      });
     } catch {
       return;
     }
 
-    if (!opts?.fullHistory && !shouldAutoCurateMatterOverview({
+    const effectiveTurnTaskId = opts?.sourceTaskId ?? inputs.latestTurnTaskId;
+    // Skip duplicate post-turn curation when this exact turn already ran `matter_overview_curate`
+    if (this.lastCuratedTurnByMatter.get(rootId)?.taskId === effectiveTurnTaskId) {
+      return;
+    }
+
+    // If the user explicitly asked in chat to organize/clean up/adjust the overview and the agent
+    // didn't invoke `matter_overview_curate`, automatically upgrade to full-history curation with
+    // the user's request prioritized.
+    const detectedChatInstruction = opts?.userInstruction
+      ?? detectExplicitOverviewCurationInstruction(inputs.latestUserPrompt);
+    const effectiveFullHistory = Boolean(opts?.fullHistory || detectedChatInstruction);
+    const effectiveAllowModifyUserLocked = Boolean(opts?.allowModifyUserLocked || detectedChatInstruction);
+
+    if (!effectiveFullHistory && !shouldAutoCurateMatterOverview({
       existingLedger: inputs.rootTask.workingLedger,
       rootTask: inputs.rootTask,
       followups: inputs.followups,
@@ -5043,22 +5095,32 @@ export class AgentEngine {
     }
 
     void this.runMatterOverviewCuration(rootId, {
-      sourceTaskId: opts?.sourceTaskId ?? inputs.latestTurnTaskId,
-      fullHistory: Boolean(opts?.fullHistory),
+      sourceTaskId: effectiveTurnTaskId,
+      fullHistory: effectiveFullHistory,
+      ...(detectedChatInstruction ? { userInstruction: detectedChatInstruction } : {}),
+      ...(effectiveAllowModifyUserLocked ? { allowModifyUserLocked: true } : {}),
       throwOnFailure: false,
     }).catch(() => {
       // Non-fatal background curation
     });
   }
 
-  private async curateMatterOverviewNow(taskOrRootId: string): Promise<MatterXray> {
+  private async curateMatterOverviewNow(
+    taskOrRootId: string,
+    opts?: {
+      sourceTaskId?: string;
+      fullHistory?: boolean;
+      userInstruction?: string;
+      allowModifyUserLocked?: boolean;
+    },
+  ): Promise<MatterXray> {
     const target = this.store.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const resolved = this.resolveSystemAssistantRuntimeForEngine();
     if (!resolved.provider || !resolved.agent) {
       throw new Error("当前没有可用的系统辅助引擎，请先在「设置 → 执行引擎」中接入并配置可用引擎。");
     }
-    // If a background curation is already in flight for this matter, abort it so manual full curation runs cleanly
+    // If a background curation is already in flight for this matter, abort it so explicit curation runs cleanly
     const prevCtrl = this.overviewCurationControllers.get(rootId);
     if (prevCtrl) {
       prevCtrl.abort();
@@ -5066,7 +5128,10 @@ export class AgentEngine {
     }
     this.pendingOverviewRecurate.delete(rootId);
     await this.runMatterOverviewCuration(rootId, {
-      fullHistory: true,
+      ...(opts?.sourceTaskId ? { sourceTaskId: opts.sourceTaskId } : {}),
+      fullHistory: opts?.fullHistory ?? true,
+      ...(opts?.userInstruction ? { userInstruction: opts.userInstruction } : {}),
+      ...(opts?.allowModifyUserLocked ? { allowModifyUserLocked: true } : {}),
       throwOnFailure: true,
     });
     return this.getMatterXrayWithLiveState(rootId);
@@ -5074,7 +5139,13 @@ export class AgentEngine {
 
   private async runMatterOverviewCuration(
     rootId: string,
-    opts: { sourceTaskId?: string; fullHistory: boolean; throwOnFailure: boolean },
+    opts: {
+      sourceTaskId?: string;
+      fullHistory: boolean;
+      userInstruction?: string;
+      allowModifyUserLocked?: boolean;
+      throwOnFailure: boolean;
+    },
   ): Promise<void> {
     if (this.closed) return;
     const rootBefore = this.store.background.findTask(rootId);
@@ -5096,13 +5167,25 @@ export class AgentEngine {
     this.publish(this.snapshot(undefined, rootBefore.channelId));
 
     try {
-      const inputs = this.buildOverviewCuratorInputs(rootId, opts.fullHistory);
+      const baseInputs = this.buildOverviewCuratorInputs(rootId, {
+        fullHistory: opts.fullHistory,
+        userInstruction: opts.userInstruction,
+        allowModifyUserLocked: opts.allowModifyUserLocked,
+      });
+      // When invoked mid-turn without an explicit instruction string, carry the current turn's user prompt
+      const effectiveInstruction = opts.userInstruction?.trim()
+        || (opts.allowModifyUserLocked ? detectExplicitOverviewCurationInstruction(baseInputs.latestUserPrompt) : undefined);
+      const curatorContext = effectiveInstruction && effectiveInstruction !== baseInputs.context.userInstruction
+        ? { ...baseInputs.context, userInstruction: effectiveInstruction }
+        : baseInputs.context;
+      const effectiveSourceTaskId = opts.sourceTaskId ?? baseInputs.latestTurnTaskId;
+      const now = Date.now();
       const result = await curateMatterOverviewWithCompleter(
         (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: 45_000 }),
-        inputs.context,
+        curatorContext,
         {
-          sourceTaskId: opts.sourceTaskId ?? inputs.latestTurnTaskId,
-          now: Date.now(),
+          sourceTaskId: effectiveSourceTaskId,
+          now,
           signal: controller.signal,
           curatorMeta: {
             providerId: resolved.provider.id,
@@ -5118,6 +5201,7 @@ export class AgentEngine {
         }
         return;
       }
+      this.lastCuratedTurnByMatter.set(rootId, { taskId: effectiveSourceTaskId, at: now });
       if (result.ledger && this.store.background.findTask(rootId)) {
         this.store.saveCuratedMatterWorkingLedger(rootId, result.ledger, { touchUpdatedAt: false });
       }
@@ -7696,6 +7780,7 @@ export class AgentEngine {
           "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏，避免再额外生成同内容 .md 附件；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
           "5. 本轮交付前请调用 matter_report_handoff（或末尾 ```keyline-handoff JSON）上报 1 句摘要（currentState）、严格的整件任务级闭环判断（readiness：仅当整件事全部落地无未闭环项才报 ready_to_close；只读复核/待执行/待确认一律报 needs_next_step + readinessReason）及可一步推进执行的按钮（nextActions），无需在 highlights 复述正文。面对 ≥4 条对象评估/分类处置，优先在正文输出 ```keyline-card 的 summary / triage / table 结构化视图。",
+          "6. 若用户在对话中明确要求整理、清理、合并或重整右侧任务概览，可先按需核实外部状态（如 MR/PR/分支），再调用 matter_overview_curate 委托系统概览整理器做全量收敛（日常轮次无需手动调用，系统会在后台自动整理）。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -9460,6 +9545,7 @@ export class AgentEngine {
     this.overviewCurationControllers.clear();
     this.curatingOverviewMatterIds.clear();
     this.pendingOverviewRecurate.clear();
+    this.lastCuratedTurnByMatter.clear();
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();
