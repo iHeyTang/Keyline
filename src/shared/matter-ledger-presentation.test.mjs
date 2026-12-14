@@ -4,6 +4,7 @@ import {
   buildContinueItemPrompt,
   buildSyncLedgerPrompt,
   buildVerifyDeliverablesPrompt,
+  resolveDefaultOverviewTab,
   summarizeLedgerPresentation,
 } from "./matter-ledger-presentation.ts";
 
@@ -41,7 +42,7 @@ test("summarizeLedgerPresentation computes accurate counts, progress, open-loop 
   assert.equal(stats.unfinishedCount, 1);
   assert.equal(stats.openDeliverableCount, 3);
   assert.equal(stats.activeFocusItem?.id, "item-2");
-  assert.equal(stats.headerChipLabel, "账本 2/5");
+  assert.equal(stats.headerChipLabel, "进度 2/5");
   assert.equal(stats.progressPct, 83); // (2 + 0.5) / (5 - 2) = 83%
   assert.match(stats.openLoopWarning ?? "", /3 个外部产出尚未合入/);
   assert.match(stats.openLoopWarning ?? "", /1 项待补全/);
@@ -60,4 +61,42 @@ test("summarizeLedgerPresentation handles empty or missing ledger cleanly", () =
   assert.equal(empty.hasContent, false);
   assert.equal(empty.headerChipLabel, "");
   assert.equal(empty.openLoopWarning, null);
+});
+
+test("resolveDefaultOverviewTab lands on the most actionable secondary tab", () => {
+  assert.equal(resolveDefaultOverviewTab({
+    itemCount: 1,
+    unfinishedItemCount: 1,
+    deliverableCount: 12,
+    openDeliverableCount: 5,
+    subtaskCount: 2,
+    decisionCount: 0,
+  }), "items");
+
+  assert.equal(resolveDefaultOverviewTab({
+    itemCount: 0,
+    unfinishedItemCount: 0,
+    deliverableCount: 12,
+    openDeliverableCount: 5,
+    subtaskCount: 0,
+    decisionCount: 0,
+  }), "deliverables");
+
+  assert.equal(resolveDefaultOverviewTab({
+    itemCount: 0,
+    unfinishedItemCount: 0,
+    deliverableCount: 0,
+    openDeliverableCount: 0,
+    subtaskCount: 3,
+    decisionCount: 0,
+  }), "subtasks");
+
+  assert.equal(resolveDefaultOverviewTab({
+    itemCount: 0,
+    unfinishedItemCount: 0,
+    deliverableCount: 0,
+    openDeliverableCount: 0,
+    subtaskCount: 0,
+    decisionCount: 0,
+  }), "info");
 });

@@ -95,7 +95,11 @@ import {
   MatterLedgerOverviewBoard,
   MatterTurnLedgerDeltaBadge,
 } from "./MatterLedgerPanel";
-import { summarizeLedgerPresentation } from "../shared/matter-ledger-presentation";
+import {
+  resolveDefaultOverviewTab,
+  summarizeLedgerPresentation,
+  type MatterOverviewTabId,
+} from "../shared/matter-ledger-presentation";
 
 const RUN_SUMMARY_CACHE = new WeakMap<
   MatterRunSummary,
@@ -767,7 +771,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [switcherRoleFilter, setSwitcherRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
-  const subtasksCardRef = useRef<HTMLDivElement>(null);
+  const [overviewTab, setOverviewTab] = useState<MatterOverviewTabId | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [highlightedTurnTaskId, setHighlightedTurnTaskId] = useState<string | null>(null);
@@ -1357,6 +1361,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   useEffect(() => {
     setConfirmCloseOpen(false);
     setRetryEnginePickerOpen(false);
+    setOverviewTab(null);
   }, [matterId, matter?.disposition, matter?.matterPhase]);
 
   const handlePatchLedger = useCallback(async (patch: MatterLedgerPatchInput) => {
@@ -1693,18 +1698,28 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const subtaskProgress = summarizeMatterSubtasks(subtasks);
   const hasRunningSubtask = subtaskProgress.running > 0;
+  const defaultOverviewTab = resolveDefaultOverviewTab({
+    itemCount: ledgerStats.totalItems,
+    unfinishedItemCount: ledgerStats.unfinishedCount,
+    deliverableCount: ledgerStats.totalDeliverables,
+    openDeliverableCount: ledgerStats.openDeliverableCount,
+    subtaskCount: subtasks.length,
+    decisionCount: ledgerStats.decisionCount,
+  });
+  const effectiveOverviewTab: MatterOverviewTabId = overviewTab ?? defaultOverviewTab;
+  const openOverviewOnTab = (tab?: MatterOverviewTabId) => {
+    if (tab) setOverviewTab(tab);
+    if (!embedded) {
+      taskSidebar.openExtension("overview");
+    }
+  };
   const handleToggleSubtasksOverview = () => {
     const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
-    if (isOverviewOpen) {
+    if (isOverviewOpen && effectiveOverviewTab === "subtasks") {
       taskSidebar.setOpen(false);
       return;
     }
-    taskSidebar.openExtension("overview");
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        subtasksCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      });
-    });
+    openOverviewOnTab("subtasks");
   };
   const hasRunningTurn = Object.values(runsByTask).some((r) => r.status === "running");
   const isStoppingRoot = stoppingTaskId === matter.task.id;
@@ -2097,9 +2112,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   };
 
   const handleOpenLedgerOverview = () => {
-    if (!embedded) {
-      taskSidebar.openExtension("overview");
-    }
+    const preferredTab: MatterOverviewTabId = ledgerStats.totalItems > 0
+      ? "items"
+      : ledgerStats.totalDeliverables > 0
+        ? "deliverables"
+        : defaultOverviewTab;
+    openOverviewOnTab(preferredTab);
   };
 
   const hasMultiTurnHistory = Boolean(
@@ -3030,7 +3048,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <button
                   type="button"
                   className="pp-handoff-ledger-pill"
-                  title="查看完整任务活账本"
+                  title="查看任务概览与进度"
                   onClick={handleOpenLedgerOverview}
                 >
                   <span>{card.ledgerChipLabel}</span>
@@ -3890,148 +3908,122 @@ export const MatterXrayView = memo(function MatterXrayView({
     renderContent: ({ isSplitView }) => (
       <div className="pp-ws-body pp-task-overview-body" data-split={isSplitView || undefined}>
         <div className="pp-task-overview-inner">
-          {ledgerStats.hasContent && (
-            <MatterLedgerOverviewBoard
-              ledger={workingLedger}
-              busy={ledgerBusy || instructing}
-              canSendPrompt={!instructing}
-              hasMultiTurnHistory={hasMultiTurnHistory}
-              onPatchLedger={handlePatchLedger}
-              onReconcileFromHistory={handleReconcileLedger}
-              onJumpToTurn={handleJumpToTurn}
-              onContinueItem={handleContinueLedgerItem}
-              onSendLedgerPrompt={handleSendLedgerPrompt}
-              onOpenDeliverable={handleOpenLedgerDeliverable}
-            />
-          )}
-          <div className="pp-xray-card">
-            <div className="pp-section-label">
-              <span>任务信息</span>
-              {matter.progressTotal > 1 && (
-                <span className="pp-mono">{matter.progressDone}/{matter.progressTotal} ({pct}%)</span>
-              )}
-            </div>
-            {matter.progressTotal > 1 && (
-              <div className="pp-progress-bar" style={{ marginBottom: 10 }}>
-                <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
-              </div>
-            )}
-            <div className="pp-kv-row">
-              <span className="pp-kv-key">状态</span>
-              <span className="pp-kv-val">{phaseMeta.label}</span>
-            </div>
-            <div className="pp-kv-row">
-              <span className="pp-kv-key">负责人</span>
-              <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
-            </div>
-            {(projects.length > 0 || matter.task.projectId) && (() => {
-              const currentProj = matter.task.projectId
-                ? projects.find((p) => p.id === matter.task.projectId)
-                : undefined;
-              const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
-              return (
-                <div className="pp-kv-row pp-kv-row-select">
-                  <span className="pp-kv-key">项目</span>
-                  {onChangeProject ? (
-                    <CapsuleSelect
-                      variant="compact"
-                      className="pp-xray-project-select"
-                      aria-label="所属项目"
-                      selectedLabel={currentProj ? currentProj.name : "未分类"}
-                      value={currentProj ? currentProj.id : ""}
-                      onChange={(e) => {
-                        const nextId = e.target.value || null;
-                        void onChangeProject(matter.task.id, nextId);
-                      }}
-                    >
-                      <option value="">未分类</option>
-                      {selectableProjects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.archived ? `${p.name}（已归档）` : p.name}
-                        </option>
-                      ))}
-                    </CapsuleSelect>
-                  ) : (
-                    <span className="pp-kv-val pp-xray-project-val">
-                      {currentProj ? (
-                        <>
-                          <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
-                          <span>{currentProj.name}</span>
-                        </>
-                      ) : "未分类"}
-                    </span>
-                  )}
+          <MatterLedgerOverviewBoard
+            matterKey={matter.task.id}
+            ledger={workingLedger}
+            activeTab={effectiveOverviewTab}
+            onSelectTab={setOverviewTab}
+            subtaskCount={subtasks.length}
+            subtaskCountLabel={subtaskProgress.overviewCountLabel}
+            hasRunningSubtask={hasRunningSubtask}
+            matterProgressLabel={matter.progressTotal > 1 ? `${matter.progressDone}/${matter.progressTotal} (${pct}%)` : undefined}
+            matterProgressPct={matter.progressTotal > 1 ? pct : undefined}
+            matterProgressTone={phaseMeta.tone === "ready" || phaseMeta.tone === "warn" || phaseMeta.tone === "muted" ? phaseMeta.tone : "busy"}
+            busy={ledgerBusy || instructing}
+            canSendPrompt={!instructing}
+            hasMultiTurnHistory={hasMultiTurnHistory}
+            onPatchLedger={handlePatchLedger}
+            onReconcileFromHistory={handleReconcileLedger}
+            onJumpToTurn={handleJumpToTurn}
+            onContinueItem={handleContinueLedgerItem}
+            onSendLedgerPrompt={handleSendLedgerPrompt}
+            onOpenDeliverable={handleOpenLedgerDeliverable}
+            renderSubtasks={() => renderSubtaskAccordionList()}
+            renderTaskInfo={() => (
+              <div className="pp-xray-card">
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">状态</span>
+                  <span className="pp-kv-val">{phaseMeta.label}</span>
                 </div>
-              );
-            })()}
-            {collaborators.length > 0 && (
-              <div className="pp-kv-row">
-                <span className="pp-kv-key">协助伙伴</span>
-                <span className="pp-kv-val">
-                  {collaborators.map((ag) => ag.name).join("、")}
-                </span>
+                <div className="pp-kv-row">
+                  <span className="pp-kv-key">负责人</span>
+                  <span className="pp-kv-val">{owner?.name ?? matter.ownerAgentId}</span>
+                </div>
+                {(projects.length > 0 || matter.task.projectId) && (() => {
+                  const currentProj = matter.task.projectId
+                    ? projects.find((p) => p.id === matter.task.projectId)
+                    : undefined;
+                  const selectableProjects = projects.filter((p) => !p.archived || p.id === currentProj?.id);
+                  return (
+                    <div className="pp-kv-row pp-kv-row-select">
+                      <span className="pp-kv-key">项目</span>
+                      {onChangeProject ? (
+                        <CapsuleSelect
+                          variant="compact"
+                          className="pp-xray-project-select"
+                          aria-label="所属项目"
+                          selectedLabel={currentProj ? currentProj.name : "未分类"}
+                          value={currentProj ? currentProj.id : ""}
+                          onChange={(e) => {
+                            const nextId = e.target.value || null;
+                            void onChangeProject(matter.task.id, nextId);
+                          }}
+                        >
+                          <option value="">未分类</option>
+                          {selectableProjects.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.archived ? `${p.name}（已归档）` : p.name}
+                            </option>
+                          ))}
+                        </CapsuleSelect>
+                      ) : (
+                        <span className="pp-kv-val pp-xray-project-val">
+                          {currentProj ? (
+                            <>
+                              <span className="pp-project-dot-xs" style={{ background: currentProj.color }} aria-hidden="true" />
+                              <span>{currentProj.name}</span>
+                            </>
+                          ) : "未分类"}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+                {collaborators.length > 0 && (
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">协助伙伴</span>
+                    <span className="pp-kv-val">
+                      {collaborators.map((ag) => ag.name).join("、")}
+                    </span>
+                  </div>
+                )}
+                {rootRunSummary && (
+                  <div className="pp-kv-row">
+                    <span className="pp-kv-key">耗时</span>
+                    <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
+                  </div>
+                )}
+                {(isActiveMatter || canRetryMatter || onDeleteTask) && (
+                  <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
+                    {isActiveMatter && (
+                      <Button
+                        variant="glass"
+                        data-destructive=""
+                        disabled={isStoppingRoot}
+                        onClick={() => { void handleStopTask(matter.task.id); }}
+                      >
+                        {isStoppingRoot ? "停止中…" : "停止任务"}
+                      </Button>
+                    )}
+                    {canRetryMatter && (
+                      <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
+                        重启任务
+                      </button>
+                    )}
+                    {onDeleteTask && (
+                      <Button
+                        variant="glass"
+                        data-destructive=""
+                        onClick={() => onDeleteTask(matter)}
+                      >
+                        删除任务
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
-            {rootRunSummary && (
-              <div className="pp-kv-row">
-                <span className="pp-kv-key">耗时</span>
-                <span className="pp-kv-val pp-mono">{formatDurationMs(rootRunSummary.durationMs)}</span>
-              </div>
-            )}
-            {(isActiveMatter || canRetryMatter || onDeleteTask) && (
-              <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
-                {isActiveMatter && (
-                  <Button
-                    variant="glass"
-                    data-destructive=""
-                    disabled={isStoppingRoot}
-                    onClick={() => { void handleStopTask(matter.task.id); }}
-                  >
-                    {isStoppingRoot ? "停止中…" : "停止任务"}
-                  </Button>
-                )}
-                {canRetryMatter && (
-                  <button type="button" className="pp-btn-primary" onClick={() => onRetryTask(matter.task.id)}>
-                    重启任务
-                  </button>
-                )}
-                {onDeleteTask && (
-                  <Button
-                    variant="glass"
-                    data-destructive=""
-                    onClick={() => onDeleteTask(matter)}
-                  >
-                    删除任务
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {subtasks.length > 0 && (
-            <div ref={subtasksCardRef} className="pp-xray-card">
-              <div className="pp-section-label">
-                <span>子任务</span>
-                <span className="pp-mono">{subtaskProgress.overviewCountLabel}</span>
-              </div>
-              {renderSubtaskAccordionList()}
-            </div>
-          )}
-
-          {!ledgerStats.hasContent && (
-            <MatterLedgerOverviewBoard
-              ledger={workingLedger}
-              busy={ledgerBusy || instructing}
-              canSendPrompt={!instructing}
-              hasMultiTurnHistory={hasMultiTurnHistory}
-              onPatchLedger={handlePatchLedger}
-              onReconcileFromHistory={handleReconcileLedger}
-              onJumpToTurn={handleJumpToTurn}
-              onContinueItem={handleContinueLedgerItem}
-              onSendLedgerPrompt={handleSendLedgerPrompt}
-              onOpenDeliverable={handleOpenLedgerDeliverable}
-            />
-          )}
+          />
         </div>
       </div>
     ),
@@ -4157,7 +4149,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               )}
               {ledgerStats.headerChipLabel && (
                 <Tooltip
-                  content={isOverviewOpen ? "收起右侧任务活账本" : "展开右侧任务活账本"}
+                  content={isOverviewOpen ? "收起右侧任务概览" : "展开右侧任务概览"}
                   placement="down"
                   renderAnchor={(props) => (
                     <button
@@ -4167,10 +4159,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                       data-active={isOverviewOpen || undefined}
                       aria-expanded={isOverviewOpen}
                       onClick={() => {
-                        if (isOverviewOpen) {
+                        if (isOverviewOpen && effectiveOverviewTab !== "subtasks") {
                           taskSidebar.setOpen(false);
                         } else {
-                          taskSidebar.openExtension("overview");
+                          handleOpenLedgerOverview();
                         }
                       }}
                     >

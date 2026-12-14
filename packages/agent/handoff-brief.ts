@@ -395,7 +395,7 @@ function formatLedgerOpenLoopReason(ledger?: MatterWorkingLedger | null): {
   return {
     blockedCount: stats.blockedCount,
     hasOpenLoop: true,
-    reason: `账本未闭环：${parts.join(" · ")}`,
+    reason: `未闭环：${parts.join(" · ")}`,
   };
 }
 

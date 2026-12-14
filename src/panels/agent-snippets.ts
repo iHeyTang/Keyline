@@ -792,7 +792,7 @@ export function buildTriageExecutionPrompt(
   }
 
   const header = card.actionPrompt?.trim()
-    || `请按我在「${card.title}」中确认的分类与勾选项执行后续处理，并在完成后同步更新任务活账本：`;
+    || `请按我在「${card.title}」中确认的分类与勾选项执行后续处理，并在完成后同步更新任务进度：`;
   const lines: string[] = [header];
 
   for (const [gid, list] of byGroup) {
