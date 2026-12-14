@@ -208,7 +208,7 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
   assert.notEqual(orgs[0].workspaceDir, orgs[0].stateDir);
 });
 
-test("separates software runtime state from agent-operable workspaces, gives each agent persistent dirs, and purges cleanly", (t) => {
+test("separates software runtime state from agent-operable workspaces, gives each agent persistent dirs, and purges cleanly", async (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -289,7 +289,7 @@ test("separates software runtime state from agent-operable workspaces, gives eac
   assert.ok(sharedA.startsWith(realpathSync(orgA.workspaceDir)), "Matter shared dir lives under Org A workspaceDir");
   writeFileSync(join(sharedA, "draft.md"), "# draft", "utf8");
 
-  const wsA = prepareExecutionWorkspace({
+  const wsA = await prepareExecutionWorkspace({
     stateDir: store.orgStateRoot(orgA.id),
     workspaceDir: store.orgWorkspaceRoot(orgA.id),
     runId: runA.id,

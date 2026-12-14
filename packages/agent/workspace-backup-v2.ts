@@ -11,10 +11,12 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { AgentStore } from "./store.ts";
 import {
-  createZipArchive,
+  createZipArchiveAsync,
   extractZipArchive,
+  extractZipArchiveAsync,
   isZipBuffer,
   sha256Hex,
+  type ZipReadEntry,
   type ZipWriteEntry,
 } from "./kltool-zip.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
@@ -915,7 +917,7 @@ export async function exportFullWorkspaceBackupArchive(
     { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") },
     ...entries,
   ];
-  const archive = createZipArchive(orderedEntries);
+  const archive = await createZipArchiveAsync(orderedEntries);
 
   const d = new Date(exportedAt);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -951,17 +953,18 @@ function decodeArchiveInput(input: { base64?: string; buffer?: Buffer; json?: st
   throw new Error("未提供有效的备份数据。");
 }
 
-function parseZipBackupV2(zipBuffer: Buffer): {
+const BACKUP_V2_ZIP_LIMITS = {
+  maxFiles: 4000,
+  maxTotalBytes: 96 * 1024 * 1024,
+  maxSingleFileBytes: 16 * 1024 * 1024,
+} as const;
+
+function decodeParsedZipBackupEntries(extracted: ZipReadEntry[]): {
   manifest: FullBackupManifestV2;
   workspace: BackupV2WorkspacePayload;
   fileMap: Map<string, Buffer>;
   secretsEnvelope?: EncryptedSecretsEnvelopeV1;
 } {
-  const extracted = extractZipArchive(zipBuffer, {
-    maxFiles: 4000,
-    maxTotalBytes: 96 * 1024 * 1024,
-    maxSingleFileBytes: 16 * 1024 * 1024,
-  });
   const fileMap = new Map<string, Buffer>();
   for (const item of extracted) {
     fileMap.set(item.name, item.data);
@@ -991,6 +994,14 @@ function parseZipBackupV2(zipBuffer: Buffer): {
     secretsEnvelope = JSON.parse(secBuf.toString("utf8")) as EncryptedSecretsEnvelopeV1;
   }
   return { manifest, workspace, fileMap, secretsEnvelope };
+}
+
+function parseZipBackupV2(zipBuffer: Buffer) {
+  return decodeParsedZipBackupEntries(extractZipArchive(zipBuffer, BACKUP_V2_ZIP_LIMITS));
+}
+
+async function parseZipBackupV2Async(zipBuffer: Buffer) {
+  return decodeParsedZipBackupEntries(await extractZipArchiveAsync(zipBuffer, BACKUP_V2_ZIP_LIMITS));
 }
 
 function v1SummaryToV2Counts(summary: WorkspaceBackupSummary): BackupV2Counts {
@@ -1070,7 +1081,7 @@ export async function restoreFullWorkspaceBackupArchive(
     };
   }
 
-  const { workspace, fileMap, secretsEnvelope } = parseZipBackupV2(decoded.zipBuffer!);
+  const { workspace, fileMap, secretsEnvelope } = await parseZipBackupV2Async(decoded.zipBuffer!);
   const restored = emptyBackupV2Counts();
   const updated = emptyBackupV2Counts();
   const warnings: string[] = [];

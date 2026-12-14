@@ -1,7 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { MAX_UPLOAD_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
@@ -90,7 +93,7 @@ export interface PreparedWorkspace {
   mcpConfigPath: string;
   usedWorktree: boolean;
   isolationWarning?: string;
-  cleanup(): void;
+  cleanup(): Promise<void>;
 }
 
 export function ensureMatterSharedDir(dataDir: string, rootTaskId: string): string {
@@ -205,14 +208,13 @@ export function listSharedWorkspaceFiles(sharedDir: string, maxFiles = 100): Sha
   return results;
 }
 
-function isGitRepository(dir: string): boolean {
+async function isGitRepository(dir: string): Promise<boolean> {
   try {
-    const out = execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], {
+    const { stdout } = await execFileAsync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], {
       encoding: "utf8",
       timeout: 3_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    return out === "true";
+    });
+    return stdout.trim() === "true";
   } catch {
     return false;
   }
@@ -590,7 +592,7 @@ export function writeWorkspaceMcpConfig(
   writeFileSync(mcpConfigPath, JSON.stringify(config, null, 2), { encoding: "utf8", mode: 0o600 });
 }
 
-export function prepareExecutionWorkspace(options: {
+export async function prepareExecutionWorkspace(options: {
   /** Keyline internal runtime state root (holds runs/<runId>/brief.md, mcp.json, inputs, outputs, worktrees). */
   stateDir?: string;
   /** Clean agent-operable workspace root (holds matters/<id>/shared and isolated scratch dirs). */
@@ -604,7 +606,7 @@ export function prepareExecutionWorkspace(options: {
   briefMarkdown: string;
   attachments: { artifact: Artifact; readBytes: () => Buffer }[];
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
-}): PreparedWorkspace {
+}): Promise<PreparedWorkspace> {
   const effectiveStateDir = options.stateDir ?? options.dataDir;
   const effectiveWorkspaceDir = options.workspaceDir ?? options.dataDir;
   if (!effectiveStateDir || !effectiveWorkspaceDir) {
@@ -688,29 +690,27 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
   let cwd = join(effectiveWorkspaceDir, "scratch", options.runId);
   let usedWorktree = false;
   let isolationWarning: string | undefined;
-  let cleanup = () => {};
+  let cleanup: () => Promise<void> = async () => {};
 
   if (options.policy === "shared" && normalizedBase) {
     cwd = normalizedBase;
   } else if (
     (options.policy === "isolated_dir" || options.policy === "git_worktree")
     && normalizedBase
-    && isGitRepository(normalizedBase)
+    && await isGitRepository(normalizedBase)
   ) {
     const worktreePath = join(effectiveStateDir, "worktrees", options.runId);
     mkdirSync(dirname(worktreePath), { recursive: true, mode: 0o700 });
     try {
-      execFileSync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
+      await execFileAsync("git", ["-C", normalizedBase, "worktree", "add", "--detach", worktreePath, "HEAD"], {
         timeout: 15_000,
-        stdio: ["ignore", "ignore", "pipe"],
       });
       cwd = worktreePath;
       usedWorktree = true;
-      cleanup = () => {
+      cleanup = async () => {
         try {
-          execFileSync("git", ["-C", normalizedBase, "worktree", "remove", "--force", worktreePath], {
+          await execFileAsync("git", ["-C", normalizedBase, "worktree", "remove", "--force", worktreePath], {
             timeout: 10_000,
-            stdio: ["ignore", "ignore", "ignore"],
           });
         } catch {
           rmSync(worktreePath, { recursive: true, force: true });

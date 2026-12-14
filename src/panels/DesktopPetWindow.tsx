@@ -254,18 +254,33 @@ export function DesktopPetWindow() {
     ].slice(0, 4));
   }, []);
 
-  useEffect(() => () => {
-    if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
-    if (failedTimerRef.current !== null) window.clearTimeout(failedTimerRef.current);
-    if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
+  const bundleInFlightRef = useRef(false);
+  const bundlePendingRef = useRef(false);
+  const petMountedRef = useRef(true);
+  const lastPetSnapshotSigRef = useRef("");
+
+  useEffect(() => {
+    petMountedRef.current = true;
+    return () => {
+      petMountedRef.current = false;
+      if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
+      if (failedTimerRef.current !== null) window.clearTimeout(failedTimerRef.current);
+      if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
+    };
   }, []);
 
   const loadBundle = useCallback(async () => {
+    if (bundleInFlightRef.current) {
+      bundlePendingRef.current = true;
+      return null;
+    }
+    bundleInFlightRef.current = true;
     lastBundleFetchRef.current = Date.now();
     try {
       const next = await workspaceRpc<GlobalPetBundle>("channel_workspace_bundle", {
         channelId: "default",
       });
+      if (!petMountedRef.current) return null;
       setBundle(next);
       // Reconcile authoritative liveRuns from AgentEngine (covers ALL foreground chats + background tasks)
       if (Array.isArray(next.liveRuns)) {
@@ -307,10 +322,16 @@ export function DesktopPetWindow() {
       return next;
     } catch {
       return null;
+    } finally {
+      bundleInFlightRef.current = false;
+      if (bundlePendingRef.current && petMountedRef.current) {
+        bundlePendingRef.current = false;
+        void loadBundle();
+      }
     }
   }, []);
 
-  const scheduleBundleSync = useCallback((immediate = false) => {
+  const scheduleBundleSync = useCallback((immediate = false, minIntervalMs = 320) => {
     if (immediate) {
       if (bundleThrottleRef.current !== null) {
         window.clearTimeout(bundleThrottleRef.current);
@@ -320,7 +341,7 @@ export function DesktopPetWindow() {
       return;
     }
     const elapsed = Date.now() - lastBundleFetchRef.current;
-    if (elapsed >= 320 && bundleThrottleRef.current === null) {
+    if (elapsed >= minIntervalMs && bundleThrottleRef.current === null) {
       void loadBundle();
       return;
     }
@@ -328,7 +349,7 @@ export function DesktopPetWindow() {
       bundleThrottleRef.current = window.setTimeout(() => {
         bundleThrottleRef.current = null;
         void loadBundle();
-      }, Math.max(120, 320 - elapsed));
+      }, Math.max(120, minIntervalMs - elapsed));
     }
   }, [loadBundle]);
 
@@ -469,7 +490,14 @@ export function DesktopPetWindow() {
       }
     }
 
-    scheduleBundleSync(shouldRefreshImmediate);
+    const snapshotSig = `${channelId}|${(snapshot.runs ?? [])
+      .map((r) => `${r.id}:${r.status}:${r.phase ?? ""}:${r.tools?.length ?? 0}`)
+      .join(",")}`;
+    const isPureTextDelta = !shouldRefreshImmediate
+      && Boolean(lastPetSnapshotSigRef.current)
+      && snapshotSig === lastPetSnapshotSigRef.current;
+    lastPetSnapshotSigRef.current = snapshotSig;
+    scheduleBundleSync(shouldRefreshImmediate, isPureTextDelta ? 3_000 : 320);
   }, [pushRecentCompletion, scheduleBundleSync, triggerCelebration, triggerFailureAlert]);
 
   const showTransientNotice = useCallback((msg: string) => {

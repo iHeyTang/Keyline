@@ -5,7 +5,14 @@ import { join } from "node:path";
 import test from "node:test";
 import { applyA2UIMessages, getDataAtPath } from "./a2ui.ts";
 import { AgentEngine } from "./engine.ts";
-import { createZipArchive, extractZipArchive, isZipBuffer, KLTOOL_CHECKSUMS_FILE } from "./kltool-zip.ts";
+import {
+  createZipArchive,
+  createZipArchiveAsync,
+  extractZipArchive,
+  extractZipArchiveAsync,
+  isZipBuffer,
+  KLTOOL_CHECKSUMS_FILE,
+} from "./kltool-zip.ts";
 import {
   exportMicroToolPackage,
   importMicroToolArchive,
@@ -176,6 +183,31 @@ test("kltool ZIP v2 round-trips binary assets & executable bits, enforces SHA-25
   }
 });
 
+test("createZipArchiveAsync and extractZipArchiveAsync match sync ZIP format and preserve permissions", async () => {
+  const mtime = new Date("2026-01-15T10:20:30.000Z");
+  const entries = [
+    { name: "small.txt", data: Buffer.from("hi", "utf8"), mode: 0o644, mtime },
+    { name: "docs/large.md", data: Buffer.from("Keyline async zip compression test line.\n".repeat(400), "utf8"), mode: 0o644, mtime },
+    { name: "bin/run.sh", data: Buffer.from("#!/bin/sh\necho ok\n".repeat(20), "utf8"), mode: 0o755, mtime },
+    { name: "assets/pixel.png", data: SAMPLE_PNG, mode: 0o644, mtime },
+  ];
+
+  const syncZip = createZipArchive(entries);
+  const asyncZip = await createZipArchiveAsync(entries);
+  assert.equal(isZipBuffer(asyncZip), true);
+  assert.deepEqual(asyncZip, syncZip);
+
+  const extracted = await extractZipArchiveAsync(asyncZip);
+  assert.equal(extracted.length, entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    assert.equal(extracted[i].name, entries[i].name);
+    assert.deepEqual(extracted[i].data, entries[i].data);
+    assert.equal(extracted[i].mode, entries[i].mode);
+  }
+  assert.equal(extracted[2].executable, true);
+  assert.equal(extracted[0].executable, false);
+});
+
 test("Host-managed persistent data container survives restarts & upgrades, isolates cross-tool access, and obeys host lifecycle", async () => {
   const root = makeTempDir("keyline-kltool-data-container-");
   const store = new AgentStore(join(root, "data"));
@@ -338,6 +370,31 @@ export default async function run(input) {
   }
 });
 
+test("createZipArchiveAsync and extractZipArchiveAsync match sync ZIP format and preserve permissions", async () => {
+  const mtime = new Date("2026-01-15T10:20:30.000Z");
+  const entries = [
+    { name: "small.txt", data: Buffer.from("hi", "utf8"), mode: 0o644, mtime },
+    { name: "docs/large.md", data: Buffer.from("Keyline async zip compression test line.\n".repeat(400), "utf8"), mode: 0o644, mtime },
+    { name: "bin/run.sh", data: Buffer.from("#!/bin/sh\necho ok\n".repeat(20), "utf8"), mode: 0o755, mtime },
+    { name: "assets/pixel.png", data: SAMPLE_PNG, mode: 0o644, mtime },
+  ];
+
+  const syncZip = createZipArchive(entries);
+  const asyncZip = await createZipArchiveAsync(entries);
+  assert.equal(isZipBuffer(asyncZip), true);
+  assert.deepEqual(asyncZip, syncZip);
+
+  const extracted = await extractZipArchiveAsync(asyncZip);
+  assert.equal(extracted.length, entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    assert.equal(extracted[i].name, entries[i].name);
+    assert.deepEqual(extracted[i].data, entries[i].data);
+    assert.equal(extracted[i].mode, entries[i].mode);
+  }
+  assert.equal(extracted[2].executable, true);
+  assert.equal(extracted[0].executable, false);
+});
+
 test("Host-brokered ctx.exec runs whitelisted scripts in tool dataDir while blocking direct child_process & non-whitelisted commands", async () => {
   const root = makeTempDir("keyline-kltool-exec-");
   const store = new AgentStore(join(root, "data"));
@@ -480,4 +537,29 @@ export function init(_input, ctx) {
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("createZipArchiveAsync and extractZipArchiveAsync match sync ZIP format and preserve permissions", async () => {
+  const mtime = new Date("2026-01-15T10:20:30.000Z");
+  const entries = [
+    { name: "small.txt", data: Buffer.from("hi", "utf8"), mode: 0o644, mtime },
+    { name: "docs/large.md", data: Buffer.from("Keyline async zip compression test line.\n".repeat(400), "utf8"), mode: 0o644, mtime },
+    { name: "bin/run.sh", data: Buffer.from("#!/bin/sh\necho ok\n".repeat(20), "utf8"), mode: 0o755, mtime },
+    { name: "assets/pixel.png", data: SAMPLE_PNG, mode: 0o644, mtime },
+  ];
+
+  const syncZip = createZipArchive(entries);
+  const asyncZip = await createZipArchiveAsync(entries);
+  assert.equal(isZipBuffer(asyncZip), true);
+  assert.deepEqual(asyncZip, syncZip);
+
+  const extracted = await extractZipArchiveAsync(asyncZip);
+  assert.equal(extracted.length, entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    assert.equal(extracted[i].name, entries[i].name);
+    assert.deepEqual(extracted[i].data, entries[i].data);
+    assert.equal(extracted[i].mode, entries[i].mode);
+  }
+  assert.equal(extracted[2].executable, true);
+  assert.equal(extracted[0].executable, false);
 });

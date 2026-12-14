@@ -683,27 +683,88 @@ export function AgentWorkspaceWindow({
   }, [setDocSidebarVisible]);
 
   const bundleSyncEpochRef = useRef(0);
+  const bundleInFlightRef = useRef<Promise<WorkspaceBundle | null> | null>(null);
+  const bundleQueuedSyncRef = useRef<{ channel?: string; orgId?: string; silent: boolean } | null>(null);
+  const silentBundleFailCountRef = useRef(0);
+  const silentBundleRetryTimerRef = useRef<number | null>(null);
+  const workspaceMountedRef = useRef(true);
+  const lastSnapshotStructSigRef = useRef("");
   const partnerReorderSeqRef = useRef(0);
 
-  const loadBundle = useCallback(async (targetChannel?: string, targetOrgId?: string) => {
+  useEffect(() => {
+    workspaceMountedRef.current = true;
+    return () => {
+      workspaceMountedRef.current = false;
+      if (silentBundleRetryTimerRef.current !== null) {
+        window.clearTimeout(silentBundleRetryTimerRef.current);
+        silentBundleRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const loadBundle = useCallback(async (
+    targetChannel?: string,
+    targetOrgId?: string,
+    options?: { silent?: boolean },
+  ): Promise<WorkspaceBundle | null> => {
+    const silent = options?.silent === true;
     const cid = targetChannel ?? channelId;
-    const epoch = ++bundleSyncEpochRef.current;
-    try {
-      const next = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
-        channelId: cid,
-        ...(targetOrgId ? { orgId: targetOrgId } : {}),
-      });
-      if (epoch === bundleSyncEpochRef.current) {
-        setBundle(next);
-        setError("");
-      }
-      return next;
-    } catch (failure) {
-      if (epoch === bundleSyncEpochRef.current) {
-        setError(errorText(failure));
-      }
-      return null;
+    if (silent && bundleInFlightRef.current) {
+      bundleQueuedSyncRef.current = { channel: cid, orgId: targetOrgId, silent: true };
+      return bundleInFlightRef.current;
     }
+    const epoch = ++bundleSyncEpochRef.current;
+    let requestPromise: Promise<WorkspaceBundle | null> | null = null;
+    requestPromise = (async (): Promise<WorkspaceBundle | null> => {
+      try {
+        const next = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
+          channelId: cid,
+          ...(targetOrgId ? { orgId: targetOrgId } : {}),
+        });
+        if (workspaceMountedRef.current && epoch === bundleSyncEpochRef.current) {
+          silentBundleFailCountRef.current = 0;
+          if (silentBundleRetryTimerRef.current !== null) {
+            window.clearTimeout(silentBundleRetryTimerRef.current);
+            silentBundleRetryTimerRef.current = null;
+          }
+          setBundle(next);
+          setError("");
+        }
+        return next;
+      } catch (failure) {
+        if (workspaceMountedRef.current && epoch === bundleSyncEpochRef.current) {
+          if (silent) {
+            silentBundleFailCountRef.current += 1;
+            console.warn("[workspace] silent bundle refresh failed:", failure);
+            if (silentBundleFailCountRef.current < 3) {
+              if (silentBundleRetryTimerRef.current === null) {
+                silentBundleRetryTimerRef.current = window.setTimeout(() => {
+                  silentBundleRetryTimerRef.current = null;
+                  if (!workspaceMountedRef.current) return;
+                  void loadBundle(cid, targetOrgId, { silent: true });
+                }, 2_500);
+              }
+            } else {
+              setError(errorText(failure));
+            }
+          } else {
+            setError(errorText(failure));
+          }
+        }
+        return null;
+      } finally {
+        if (bundleInFlightRef.current === requestPromise) {
+          bundleInFlightRef.current = null;
+          const queued = bundleQueuedSyncRef.current;
+          bundleQueuedSyncRef.current = null;
+          if (queued && workspaceMountedRef.current) {
+            void loadBundle(queued.channel, queued.orgId, { silent: queued.silent });
+          }
+        }
+      }
+    })();
+    bundleInFlightRef.current = requestPromise;
+    return requestPromise;
   }, [channelId]);
 
   // Built-in 0-Token A2UI tools are seeded natively by WorkspaceStore on boot.
@@ -758,23 +819,41 @@ export function AgentWorkspaceWindow({
     void invoke<WorkspaceOpenTarget | null>("agent_workspace_take_target").then(receive).catch(() => {});
     const unlisteners: (() => void)[] = [];
     let eventBundleTimer: number | null = null;
+    let eventBundleTimerDueAt = 0;
     let lastEventBundleSyncAt = 0;
-    const scheduleEventBundleSync = () => {
+    lastSnapshotStructSigRef.current = "";
+    const snapshotStructuralSignature = (snapshot: Snapshot): string => {
+      const runsSig = (snapshot.runs ?? [])
+        .map((r) => `${r.id}:${r.status}:${r.phase ?? ""}:${r.tools?.length ?? 0}:${r.backgroundTaskId ?? ""}:${r.error ? 1 : 0}`)
+        .join(",");
+      const topicSig = snapshot.activeTopicRun
+        ? `${snapshot.activeTopicRun.id}:${snapshot.activeTopicRun.status}:${snapshot.activeTopicRun.phase ?? ""}`
+        : "";
+      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}`;
+    };
+    const scheduleEventBundleSync = (minIntervalMs = 320) => {
       const now = Date.now();
       const elapsed = now - lastEventBundleSyncAt;
-      if (elapsed >= 320 && eventBundleTimer === null) {
+      if (elapsed >= minIntervalMs && eventBundleTimer === null) {
         lastEventBundleSyncAt = now;
-        void loadBundle(channelId);
+        void loadBundle(channelId, undefined, { silent: true });
         return;
       }
-      if (eventBundleTimer === null) {
-        eventBundleTimer = window.setTimeout(() => {
-          eventBundleTimer = null;
-          if (!mounted) return;
-          lastEventBundleSyncAt = Date.now();
-          void loadBundle(channelId);
-        }, Math.max(120, 320 - elapsed));
+      const delay = Math.max(120, minIntervalMs - elapsed);
+      const dueAt = now + delay;
+      if (eventBundleTimer !== null) {
+        if (dueAt >= eventBundleTimerDueAt) return;
+        window.clearTimeout(eventBundleTimer);
+        eventBundleTimer = null;
       }
+      eventBundleTimerDueAt = dueAt;
+      eventBundleTimer = window.setTimeout(() => {
+        eventBundleTimer = null;
+        eventBundleTimerDueAt = 0;
+        if (!mounted) return;
+        lastEventBundleSyncAt = Date.now();
+        void loadBundle(channelId, undefined, { silent: true });
+      }, delay);
     };
     void Promise.all([
       listen<Snapshot>("agent-event", (event) => {
@@ -785,7 +864,15 @@ export function AgentWorkspaceWindow({
           if (incoming.channelId && incoming.channelId !== channelId) return current;
           return { ...current, snapshot: incoming };
         });
-        scheduleEventBundleSync();
+        const isCurrentChannel = !incoming.channelId || incoming.channelId === channelId;
+        if (isCurrentChannel) {
+          const sig = snapshotStructuralSignature(incoming);
+          const isPureTextDelta = Boolean(lastSnapshotStructSigRef.current) && sig === lastSnapshotStructSigRef.current;
+          lastSnapshotStructSigRef.current = sig;
+          scheduleEventBundleSync(isPureTextDelta ? 3_000 : 320);
+        } else {
+          scheduleEventBundleSync(320);
+        }
       }),
       listen<WorkspaceOpenTarget>("agent-workspace-open", (event) => receive(event.payload)),
       listen<string>("agent-runtime-error", (event) => {

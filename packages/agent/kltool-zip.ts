@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { promisify } from "node:util";
+import { deflateRaw, deflateRawSync, inflateRaw, inflateRawSync } from "node:zlib";
+
+const deflateRawAsync = promisify(deflateRaw);
+const inflateRawAsync = promisify(inflateRaw);
 
 export const KLTOOL_CHECKSUMS_FILE = "checksums.json";
 
@@ -89,37 +93,47 @@ function encodeDosDateTime(date: Date): { dosTime: number; dosDate: number } {
   return { dosTime, dosDate };
 }
 
-export function createZipArchive(entries: ZipWriteEntry[]): Buffer {
+interface PreparedZipRecord {
+  nameBuf: Buffer;
+  raw: Buffer;
+  checksum: number;
+  method: number;
+  body: Buffer;
+  dosTime: number;
+  dosDate: number;
+  externalAttr: number;
+}
+
+function normalizeZipWriteEntry(entry: ZipWriteEntry, seen: Set<string>): {
+  nameBuf: Buffer;
+  raw: Buffer;
+  checksum: number;
+  dosTime: number;
+  dosDate: number;
+  externalAttr: number;
+} {
+  const name = entry.name.replace(/\\/g, "/");
+  if (!name || name.startsWith("/") || name.includes("\0") || seen.has(name)) {
+    throw new Error(`ZIP 打包失败：非法或重复文件路径 ${entry.name}`);
+  }
+  seen.add(name);
+  const nameBuf = Buffer.from(name, "utf8");
+  const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
+  const checksum = crc32(raw);
+  const { dosTime, dosDate } = encodeDosDateTime(entry.mtime ?? new Date());
+  const perm = (entry.mode ?? 0o644) & 0o777;
+  const unixMode = 0o100000 | perm;
+  const externalAttr = (unixMode << 16) >>> 0;
+  return { nameBuf, raw, checksum, dosTime, dosDate, externalAttr };
+}
+
+function assembleZipRecords(records: readonly PreparedZipRecord[]): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
-  const seen = new Set<string>();
 
-  for (const entry of entries) {
-    const name = entry.name.replace(/\\/g, "/");
-    if (!name || name.startsWith("/") || name.includes("\0") || seen.has(name)) {
-      throw new Error(`ZIP 打包失败：非法或重复文件路径 ${entry.name}`);
-    }
-    seen.add(name);
-    const nameBuf = Buffer.from(name, "utf8");
-    const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
-    const checksum = crc32(raw);
-
-    let method = METHOD_STORE;
-    let body = raw;
-    if (raw.length > 64) {
-      const deflated = deflateRawSync(raw, { level: 6 });
-      if (deflated.length < raw.length) {
-        method = METHOD_DEFLATE;
-        body = deflated;
-      }
-    }
-
-    const { dosTime, dosDate } = encodeDosDateTime(entry.mtime ?? new Date());
-    const perm = (entry.mode ?? 0o644) & 0o777;
-    const unixMode = 0o100000 | perm;
-    const externalAttr = (unixMode << 16) >>> 0;
-
+  for (const record of records) {
+    const { nameBuf, raw, checksum, method, body, dosTime, dosDate, externalAttr } = record;
     // Local file header (30 bytes + name)
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(LOCAL_FILE_HEADER_SIG, 0);
@@ -165,13 +179,69 @@ export function createZipArchive(entries: ZipWriteEntry[]): Buffer {
   eocd.writeUInt32LE(EOCD_SIG, 0);
   eocd.writeUInt16LE(0, 4); // disk num
   eocd.writeUInt16LE(0, 6); // disk with central dir
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt16LE(records.length, 8);
+  eocd.writeUInt16LE(records.length, 10);
   eocd.writeUInt32LE(centralSize, 12);
   eocd.writeUInt32LE(offset, 16);
   eocd.writeUInt16LE(0, 20); // comment len
 
   return Buffer.concat([...localParts, ...centralParts, eocd]);
+}
+
+export function createZipArchive(entries: ZipWriteEntry[]): Buffer {
+  const seen = new Set<string>();
+  const records: PreparedZipRecord[] = [];
+
+  for (const entry of entries) {
+    const base = normalizeZipWriteEntry(entry, seen);
+    let method = METHOD_STORE;
+    let body = base.raw;
+    if (base.raw.length > 64) {
+      const deflated = deflateRawSync(base.raw, { level: 6 });
+      if (deflated.length < base.raw.length) {
+        method = METHOD_DEFLATE;
+        body = deflated;
+      }
+    }
+    records.push({ ...base, method, body });
+  }
+
+  return assembleZipRecords(records);
+}
+
+/**
+ * Non-blocking ZIP archive builder that offloads zlib deflate compression to
+ * Node's libuv worker pool so large workspace backups/snapshots never stall
+ * the JSON-RPC event loop.
+ */
+export async function createZipArchiveAsync(entries: ZipWriteEntry[]): Promise<Buffer> {
+  const seen = new Set<string>();
+  const prepared = entries.map((entry) => normalizeZipWriteEntry(entry, seen));
+  const records: PreparedZipRecord[] = new Array(prepared.length);
+  const concurrency = Math.min(4, Math.max(1, prepared.length));
+  let cursor = 0;
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < prepared.length) {
+        const idx = cursor;
+        cursor += 1;
+        const base = prepared[idx]!;
+        let method = METHOD_STORE;
+        let body = base.raw;
+        if (base.raw.length > 64) {
+          const deflated = await deflateRawAsync(base.raw, { level: 6 });
+          if (deflated.length < base.raw.length) {
+            method = METHOD_DEFLATE;
+            body = deflated;
+          }
+        }
+        records[idx] = { ...base, method, body };
+      }
+    }),
+  );
+
+  return assembleZipRecords(records);
 }
 
 function findEocdOffset(buffer: Buffer): number {
@@ -187,7 +257,20 @@ function findEocdOffset(buffer: Buffer): number {
   return -1;
 }
 
-export function extractZipArchive(buffer: Buffer, limits: ZipReadLimits = {}): ZipReadEntry[] {
+interface ParsedZipDescriptor {
+  normalizedName: string;
+  method: number;
+  expectedCrc: number;
+  uncompressedSize: number;
+  unixFullMode: number;
+  compressedSlice: Buffer;
+}
+
+function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
+  descriptors: ParsedZipDescriptor[];
+  maxTotalBytes: number;
+  maxSingleFileBytes: number;
+} {
   const maxFiles = limits.maxFiles ?? DEFAULT_MAX_FILES;
   const maxTotalBytes = limits.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
   const maxSingleFileBytes = limits.maxSingleFileBytes ?? DEFAULT_MAX_SINGLE_FILE_BYTES;
@@ -216,9 +299,9 @@ export function extractZipArchive(buffer: Buffer, limits: ZipReadLimits = {}): Z
     throw new Error(".kltool 压缩包目录偏移越界。");
   }
 
-  const results: ZipReadEntry[] = [];
+  const descriptors: ParsedZipDescriptor[] = [];
   const seenNames = new Set<string>();
-  let totalUncompressedBytes = 0;
+  let declaredUncompressedBytes = 0;
   let cursor = cdOffset;
 
   for (let i = 0; i < totalEntries; i += 1) {
@@ -283,15 +366,16 @@ export function extractZipArchive(buffer: Buffer, limits: ZipReadLimits = {}): Z
     }
     seenNames.add(normalizedName);
 
-    if (results.length + 1 > maxFiles) {
+    if (descriptors.length + 1 > maxFiles) {
       throw new Error(`.kltool 包文件数量超出上限（最多 ${maxFiles} 个）。`);
     }
     if (uncompressedSize > maxSingleFileBytes) {
       throw new Error(`.kltool 包内单文件 ${normalizedName} 超出体积上限。`);
     }
-    if (totalUncompressedBytes + uncompressedSize > maxTotalBytes) {
+    if (declaredUncompressedBytes + uncompressedSize > maxTotalBytes) {
       throw new Error(`.kltool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
     }
+    declaredUncompressedBytes += uncompressedSize;
 
     if (localHeaderOffset + 30 > cdOffset) {
       throw new Error(`.kltool 包文件头偏移无效（${normalizedName}）。`);
@@ -307,41 +391,98 @@ export function extractZipArchive(buffer: Buffer, limits: ZipReadLimits = {}): Z
       throw new Error(`.kltool 包文件数据越界（${normalizedName}）。`);
     }
 
-    const compressedSlice = buffer.subarray(dataStart, dataEnd);
+    descriptors.push({
+      normalizedName,
+      method,
+      expectedCrc,
+      uncompressedSize,
+      unixFullMode,
+      compressedSlice: buffer.subarray(dataStart, dataEnd),
+    });
+  }
+
+  return { descriptors, maxTotalBytes, maxSingleFileBytes };
+}
+
+function finalizeExtractedEntry(desc: ParsedZipDescriptor, data: Buffer): ZipReadEntry {
+  if (data.length !== desc.uncompressedSize) {
+    throw new Error(`.kltool 包文件体积校验失败（${desc.normalizedName}）。`);
+  }
+  if (crc32(data) !== desc.expectedCrc) {
+    throw new Error(`.kltool 包文件 CRC32 校验失败（${desc.normalizedName}）。`);
+  }
+  const perm = desc.unixFullMode ? (desc.unixFullMode & 0o777) : 0o644;
+  return {
+    name: desc.normalizedName,
+    data,
+    mode: perm,
+    executable: (perm & 0o111) !== 0,
+  };
+}
+
+export function extractZipArchive(buffer: Buffer, limits: ZipReadLimits = {}): ZipReadEntry[] {
+  const { descriptors, maxTotalBytes, maxSingleFileBytes } = parseZipDirectory(buffer, limits);
+  const results: ZipReadEntry[] = [];
+  let totalUncompressedBytes = 0;
+
+  for (const desc of descriptors) {
     let data: Buffer;
-    if (method === METHOD_STORE) {
-      data = Buffer.from(compressedSlice);
-    } else if (method === METHOD_DEFLATE) {
+    if (desc.method === METHOD_STORE) {
+      data = Buffer.from(desc.compressedSlice);
+    } else if (desc.method === METHOD_DEFLATE) {
       try {
-        data = inflateRawSync(compressedSlice, {
+        data = inflateRawSync(desc.compressedSlice, {
           maxOutputLength: Math.min(maxSingleFileBytes, maxTotalBytes - totalUncompressedBytes),
         });
       } catch {
-        throw new Error(`.kltool 包解压失败或疑似压缩炸弹（${normalizedName}）。`);
+        throw new Error(`.kltool 包解压失败或疑似压缩炸弹（${desc.normalizedName}）。`);
       }
     } else {
-      throw new Error(`.kltool 包使用了不支持的压缩算法（method=${method}）。`);
+      throw new Error(`.kltool 包使用了不支持的压缩算法（method=${desc.method}）。`);
     }
 
-    if (data.length !== uncompressedSize) {
-      throw new Error(`.kltool 包文件体积校验失败（${normalizedName}）。`);
-    }
-    if (crc32(data) !== expectedCrc) {
-      throw new Error(`.kltool 包文件 CRC32 校验失败（${normalizedName}）。`);
-    }
-
-    totalUncompressedBytes += data.length;
+    const entry = finalizeExtractedEntry(desc, data);
+    totalUncompressedBytes += entry.data.length;
     if (totalUncompressedBytes > maxTotalBytes) {
       throw new Error(`.kltool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
     }
+    results.push(entry);
+  }
 
-    const perm = unixFullMode ? (unixFullMode & 0o777) : 0o644;
-    results.push({
-      name: normalizedName,
-      data,
-      mode: perm,
-      executable: (perm & 0o111) !== 0,
-    });
+  return results;
+}
+
+/**
+ * Non-blocking ZIP extractor that offloads zlib inflate decompression to
+ * Node's libuv worker pool so large backup restores never stall the event loop.
+ */
+export async function extractZipArchiveAsync(buffer: Buffer, limits: ZipReadLimits = {}): Promise<ZipReadEntry[]> {
+  const { descriptors, maxTotalBytes, maxSingleFileBytes } = parseZipDirectory(buffer, limits);
+  const results: ZipReadEntry[] = [];
+  let totalUncompressedBytes = 0;
+
+  for (const desc of descriptors) {
+    let data: Buffer;
+    if (desc.method === METHOD_STORE) {
+      data = Buffer.from(desc.compressedSlice);
+    } else if (desc.method === METHOD_DEFLATE) {
+      try {
+        data = await inflateRawAsync(desc.compressedSlice, {
+          maxOutputLength: Math.min(maxSingleFileBytes, maxTotalBytes - totalUncompressedBytes),
+        });
+      } catch {
+        throw new Error(`.kltool 包解压失败或疑似压缩炸弹（${desc.normalizedName}）。`);
+      }
+    } else {
+      throw new Error(`.kltool 包使用了不支持的压缩算法（method=${desc.method}）。`);
+    }
+
+    const entry = finalizeExtractedEntry(desc, data);
+    totalUncompressedBytes += entry.data.length;
+    if (totalUncompressedBytes > maxTotalBytes) {
+      throw new Error(`.kltool 包解压后总大小超出 ${Math.round(maxTotalBytes / (1024 * 1024))} MiB 上限。`);
+    }
+    results.push(entry);
   }
 
   return results;

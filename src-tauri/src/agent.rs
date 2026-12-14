@@ -35,7 +35,8 @@ use crate::{
 };
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
-const NETWORK_SKILL_TIMEOUT: Duration = Duration::from_secs(90);
+const IO_RPC_TIMEOUT: Duration = Duration::from_secs(45);
+const LONG_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PENDING_RPC_REQUESTS: usize = 64;
 const RPC_WRITE_QUEUE_CAPACITY: usize = 64;
 const RPC_WRITE_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -347,28 +348,22 @@ impl AgentState {
             }
             pending.insert(id, reply);
         }
-        let timeout = match method {
-            "skills_remote_browse"
-            | "skill_install_remote"
-            | "skills_check_updates"
-            | "skill_sync_upstream"
-            | "skills_sync_all_upstream"
-            | "runtime_check_updates"
-            | "runtime_auth_status"
-            | "runtime_quota_status"
-            | "runtime_discover"
-            | "browser_tab_create"
-            | "browser_tab_navigate" => NETWORK_SKILL_TIMEOUT,
-            _ => ACK_TIMEOUT,
-        };
+        let timeout = rpc_timeout_for_method(method);
         let result = client
             .write(json!({ "id": id, "method": method, "args": args }))
             .and_then(|()| {
                 response
                     .recv_timeout(timeout)
                     .map_err(|error| match error {
-                        RecvTimeoutError::Timeout => "Agent 未及时确认操作，请查看当前会话。",
-                        RecvTimeoutError::Disconnected => WORKER_ERROR,
+                        RecvTimeoutError::Timeout => {
+                            eprintln!(
+                                "[keyline-agent] RPC timeout after {}s: method={}",
+                                timeout.as_secs(),
+                                method
+                            );
+                            rpc_timeout_error(method, timeout)
+                        }
+                        RecvTimeoutError::Disconnected => WORKER_ERROR.into(),
                     })?
             });
         if let Ok(mut pending) = client.pending.lock() {
@@ -454,6 +449,117 @@ pub(crate) fn notify_browser_native_event(app: &AppHandle, event: Value) {
         return;
     };
     let _ = agent.call_client(&client, "browser_native_event", event);
+}
+
+fn rpc_timeout_for_method(method: &str) -> Duration {
+    match method {
+        // Long-running remote installs/sync, runtime discovery/quota/updates,
+        // LLM sandbox & quick-run (up to 95s), micro-tool execution (up to 60s),
+        // browser creation/navigation, and full v2 backup/snapshot/git-sync archives.
+        "skills_remote_browse"
+        | "skill_install_remote"
+        | "skills_check_updates"
+        | "skill_sync_upstream"
+        | "skills_sync_all_upstream"
+        | "runtime_check_updates"
+        | "runtime_auth_status"
+        | "runtime_quota_status"
+        | "runtime_discover"
+        | "browser_tab_create"
+        | "browser_tab_navigate"
+        | "context_quick_run"
+        | "partner_sandbox_test"
+        | "tool_run"
+        | "tool_chain_run"
+        | "micro_tool_test"
+        | "workspace_backup_export_v2"
+        | "workspace_backup_inspect_v2"
+        | "workspace_backup_restore_v2"
+        | "workspace_snapshot_create"
+        | "workspace_snapshot_restore"
+        | "workspace_sync_run" => LONG_RPC_TIMEOUT,
+
+        // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
+        // sit around 10–30s or perform multi-step disk/git/network I/O.
+        "runtime_probe"
+        | "runtime_models"
+        | "runtime_terminal_login_command"
+        | "mcp_server_test"
+        | "endpoint_sync_now"
+        | "connector_test"
+        | "connector_qr_begin"
+        | "connector_qr_poll"
+        | "connector_sync_now"
+        | "connector_sync_chats"
+        | "connector_send_to_channel"
+        | "connector_digest_now"
+        | "connector_channel_history_search"
+        | "github_status"
+        | "github_repos_list"
+        | "github_gh_cli_inspect"
+        | "github_gh_cli_import"
+        | "github_watcher_poll_now"
+        | "web_watcher_poll_now"
+        | "watcher_scan_now"
+        | "matter_create"
+        | "project_bootstrap_task"
+        | "partner_architect_draft"
+        | "automation_draft_from_text"
+        | "micro_tool_draft"
+        | "tool_hub_catalog"
+        | "tool_hub_install"
+        | "tool_a2ui_init"
+        | "tool_a2ui_action"
+        | "matter_workspace_diff"
+        | "matter_workspace_apply"
+        | "matter_workspace_discard"
+        | "workspace_files_search"
+        | "workspace_backup_export"
+        | "workspace_backup_restore"
+        | "browser_tab_activate"
+        | "browser_tab_close"
+        | "browser_tabs_close_scope"
+        | "browser_tabs_close_all"
+        | "browser_extract_context"
+        | "browser_takeover_begin"
+        | "browser_takeover_resume"
+        | "apple_ecosystem_status"
+        | "apple_calendar_events"
+        | "apple_calendar_create"
+        | "apple_reminders_list"
+        | "apple_reminders_create"
+        | "apple_mail_search"
+        | "app_update_check"
+        | "app_diagnostics_export" => IO_RPC_TIMEOUT,
+
+        _ => ACK_TIMEOUT,
+    }
+}
+
+fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
+    match method {
+        "send"
+        | "background_submit"
+        | "matter_create"
+        | "matter_instruct"
+        | "project_bootstrap_task"
+        | "stop"
+        | "background_stop"
+        | "restart" => "Agent 未及时确认操作，请查看当前会话。".into(),
+        "channel_workspace_bundle"
+        | "snapshot"
+        | "background_snapshot"
+        | "matter_list"
+        | "matter_xray"
+        | "activity_feed"
+        | "inbox_list" => format!("工作台状态刷新超时（{}s，{}），请稍后重试。", timeout.as_secs(), method),
+        _ if timeout >= IO_RPC_TIMEOUT => format!(
+            "操作响应超时（{}s，{}），请检查网络或外部工具状态后重试。",
+            timeout.as_secs(),
+            method
+        ),
+        _ => format!("Agent 响应超时（{}s，{}），请稍后重试。", timeout.as_secs(), method),
+    }
 }
 
 fn attachment_limit_error() -> String {
@@ -4343,5 +4449,29 @@ mod tests {
             enqueue_rpc_frame(&full_tx, b"three\n".to_vec(), Duration::from_millis(50))
                 .unwrap_err();
         assert_eq!(disc_err, WORKER_ERROR);
+    }
+
+    #[test]
+    fn rpc_timeout_tiers_and_messages_match_operation_categories() {
+        assert_eq!(rpc_timeout_for_method("channel_workspace_bundle"), ACK_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("send"), ACK_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("matter_create"), IO_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("matter_workspace_diff"), IO_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("tool_run"), LONG_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("workspace_sync_run"), LONG_RPC_TIMEOUT);
+
+        assert_eq!(
+            rpc_timeout_error("send", ACK_TIMEOUT),
+            "Agent 未及时确认操作，请查看当前会话。"
+        );
+        let bundle_err = rpc_timeout_error("channel_workspace_bundle", ACK_TIMEOUT);
+        assert!(bundle_err.contains("工作台状态刷新超时"));
+        assert!(bundle_err.contains("channel_workspace_bundle"));
+        let io_err = rpc_timeout_error("runtime_probe", IO_RPC_TIMEOUT);
+        assert!(io_err.contains("45s"));
+        assert!(io_err.contains("runtime_probe"));
     }
 }

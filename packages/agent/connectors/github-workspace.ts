@@ -1,4 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import type { ConnectorSecretPayload, PlatformEndpoint, PlatformEndpointConfig } from "./types.ts";
 
 export const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
@@ -633,15 +636,15 @@ export async function createGitHubIssue(
   };
 }
 
-export function inspectGhCliStatus(hostname = "github.com"): GhCliStatus {
+export async function inspectGhCliStatus(hostname = "github.com"): Promise<GhCliStatus> {
   try {
-    const out = execFileSync("gh", ["auth", "status", "--hostname", hostname], {
+    const { stdout, stderr } = await execFileAsync("gh", ["auth", "status", "--hostname", hostname], {
       encoding: "utf8",
       timeout: 5_000,
-      stdio: ["ignore", "pipe", "pipe"],
     });
-    const loginMatch = out.match(/Logged in to [^\s]+ account ([^\s(]+)/i)
-      ?? out.match(/account\s+([A-Za-z0-9_.-]+)/i);
+    const combined = `${stdout}\n${stderr}`;
+    const loginMatch = combined.match(/Logged in to [^\s]+ account ([^\s(]+)/i)
+      ?? combined.match(/account\s+([A-Za-z0-9_.-]+)/i);
     return {
       installed: true,
       authenticated: true,
@@ -675,8 +678,8 @@ export function inspectGhCliStatus(hostname = "github.com"): GhCliStatus {
   }
 }
 
-export function readGhCliToken(hostname = "github.com"): { token: string; login?: string } {
-  const status = inspectGhCliStatus(hostname);
+export async function readGhCliToken(hostname = "github.com"): Promise<{ token: string; login?: string }> {
+  const status = await inspectGhCliStatus(hostname);
   if (!status.installed) {
     throw new Error("未检测到本机 gh CLI，请直接粘贴 GitHub Personal Access Token。");
   }
@@ -684,11 +687,11 @@ export function readGhCliToken(hostname = "github.com"): { token: string; login?
     throw new Error("本机 gh CLI 尚未登录，请先执行 `gh auth login`，或直接粘贴 GitHub Token。");
   }
   try {
-    const token = execFileSync("gh", ["auth", "token", "--hostname", hostname], {
+    const { stdout } = await execFileAsync("gh", ["auth", "token", "--hostname", hostname], {
       encoding: "utf8",
       timeout: 5_000,
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    });
+    const token = stdout.trim();
     if (!token) {
       throw new Error("未能从 gh CLI 读取到有效 Token，请改用手动粘贴 PAT。");
     }

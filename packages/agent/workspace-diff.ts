@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -11,6 +11,10 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const DIFF_CONCURRENCY = 6;
 
 export type WorkspaceDiffFileStatus = "added" | "modified" | "deleted" | "renamed";
 
@@ -92,19 +96,18 @@ interface GitWorktreeIdentity {
   topLevel: string;
 }
 
-function resolveGitWorktreeIdentity(dir: string): GitWorktreeIdentity | undefined {
+async function resolveGitWorktreeIdentity(dir: string): Promise<GitWorktreeIdentity | undefined> {
   if (!dir || !existsSync(dir)) return undefined;
   try {
-    const out = execFileSync(
+    const { stdout } = await execFileAsync(
       "git",
       ["-C", dir, "rev-parse", "--is-inside-work-tree", "--git-common-dir", "--show-toplevel"],
       {
         timeout: 4_000,
-        stdio: ["ignore", "pipe", "ignore"],
         encoding: "utf8",
       },
     );
-    const lines = out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (lines.length < 3 || lines[0] !== "true") return undefined;
     return {
       commonDir: realpathSafe(resolve(dir, lines[1]!)),
@@ -115,21 +118,22 @@ function resolveGitWorktreeIdentity(dir: string): GitWorktreeIdentity | undefine
   }
 }
 
-export function isGitWorkingDir(dir: string): boolean {
-  return Boolean(resolveGitWorktreeIdentity(dir));
+export async function isGitWorkingDir(dir: string): Promise<boolean> {
+  return Boolean(await resolveGitWorktreeIdentity(dir));
 }
 
-export function isGitWorktreeOfTarget(workspaceDir: string, targetDir?: string): boolean {
+export async function isGitWorktreeOfTarget(workspaceDir: string, targetDir?: string): Promise<boolean> {
   const cleanWs = workspaceDir?.trim() || "";
   const cleanTarget = targetDir?.trim() || "";
   if (!cleanWs || !cleanTarget || !existsSync(cleanWs) || !existsSync(cleanTarget)) return false;
   const resolvedWs = realpathSafe(cleanWs);
   const resolvedTarget = realpathSafe(cleanTarget);
   if (resolvedWs === resolvedTarget) return false;
-  const wsId = resolveGitWorktreeIdentity(resolvedWs);
-  if (!wsId) return false;
-  const targetId = resolveGitWorktreeIdentity(resolvedTarget);
-  if (!targetId) return false;
+  const [wsId, targetId] = await Promise.all([
+    resolveGitWorktreeIdentity(resolvedWs),
+    resolveGitWorktreeIdentity(resolvedTarget),
+  ]);
+  if (!wsId || !targetId) return false;
   return wsId.commonDir === targetId.commonDir && wsId.topLevel !== targetId.topLevel;
 }
 
@@ -252,26 +256,87 @@ function parseGitStatusPorcelainZ(raw: string): ParsedGitStatusEntry[] {
   return entries;
 }
 
-export function hasMeaningfulWorkspaceChanges(workspaceDir: string): boolean {
+export async function hasMeaningfulWorkspaceChanges(workspaceDir: string): Promise<boolean> {
   if (!workspaceDir || !existsSync(workspaceDir)) return false;
-  if (!isGitWorkingDir(workspaceDir)) return false;
+  if (!(await isGitWorkingDir(workspaceDir))) return false;
   try {
-    const raw = execFileSync("git", ["-C", workspaceDir, "status", "--porcelain=v1", "-uall", "-z"], {
+    const { stdout } = await execFileAsync("git", ["-C", workspaceDir, "status", "--porcelain=v1", "-uall", "-z"], {
       timeout: 6_000,
-      stdio: ["ignore", "pipe", "ignore"],
       encoding: "utf8",
       maxBuffer: 4 * 1024 * 1024,
     });
-    return parseGitStatusPorcelainZ(raw).length > 0;
+    return parseGitStatusPorcelainZ(stdout).length > 0;
   } catch {
     return false;
   }
 }
 
-export function inspectWorkspaceDiff(
+async function inspectSingleDiffEntry(resolvedWs: string, entry: ParsedGitStatusEntry): Promise<WorkspaceDiffFile> {
+  if (entry.untracked) {
+    const added = buildAddedFileDiff(join(resolvedWs, entry.path), entry.path);
+    return {
+      path: entry.path,
+      status: "added",
+      additions: added.additions,
+      deletions: 0,
+      binary: added.binary,
+      diff: added.diff,
+      ...(added.truncated ? { truncated: true } : {}),
+    };
+  }
+
+  let diffRaw = "";
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "diff", "--no-color", "HEAD", "--", entry.path], {
+      timeout: 6_000,
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    diffRaw = stdout;
+  } catch {
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "diff", "--no-color", "--", entry.path], {
+        timeout: 6_000,
+        encoding: "utf8",
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      diffRaw = stdout;
+    } catch {
+      diffRaw = "";
+    }
+  }
+
+  if (!diffRaw.trim() && entry.status === "added") {
+    const added = buildAddedFileDiff(join(resolvedWs, entry.path), entry.path);
+    return {
+      path: entry.path,
+      status: "added",
+      additions: added.additions,
+      deletions: 0,
+      binary: added.binary,
+      diff: added.diff,
+      ...(added.truncated ? { truncated: true } : {}),
+    };
+  }
+
+  const binary = /^Binary files /m.test(diffRaw) || /^GIT binary patch$/m.test(diffRaw);
+  const stats = binary ? { additions: 0, deletions: 0 } : countDiffStats(diffRaw);
+  const capped = capDiffText(diffRaw.trimEnd());
+  return {
+    path: entry.path,
+    status: entry.status,
+    additions: stats.additions,
+    deletions: stats.deletions,
+    binary,
+    diff: capped.diff,
+    ...(capped.truncated ? { truncated: true } : {}),
+  };
+}
+
+export async function inspectWorkspaceDiff(
   workspaceDir: string,
   targetDir?: string,
-): WorkspaceDiffSummary {
+): Promise<WorkspaceDiffSummary> {
   const cleanWorkspace = workspaceDir?.trim() || "";
   const cleanTarget = targetDir?.trim() || undefined;
   const resolvedTarget = cleanTarget && existsSync(cleanTarget) ? realpathSafe(cleanTarget) : undefined;
@@ -291,7 +356,7 @@ export function inspectWorkspaceDiff(
   const resolvedWs = realpathSafe(cleanWorkspace);
   // Only true isolated Git worktrees belonging to `targetDir` are reviewable/applicable.
   // Non-Git scratch directories never surface raw folder diffs (deliverables use Artifacts instead).
-  const isGitWorktree = isGitWorktreeOfTarget(resolvedWs, resolvedTarget);
+  const isGitWorktree = await isGitWorktreeOfTarget(resolvedWs, resolvedTarget);
   if (!isGitWorktree) {
     return {
       workspacePath: resolvedWs,
@@ -305,83 +370,31 @@ export function inspectWorkspaceDiff(
     };
   }
 
-  const files: WorkspaceDiffFile[] = [];
   let rawStatus = "";
   try {
-    rawStatus = execFileSync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
+    const { stdout } = await execFileAsync("git", ["-C", resolvedWs, "status", "--porcelain=v1", "-uall", "-z"], {
       timeout: 8_000,
-      stdio: ["ignore", "pipe", "ignore"],
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
     });
+    rawStatus = stdout;
   } catch {
     rawStatus = "";
   }
 
   const entries = parseGitStatusPorcelainZ(rawStatus).slice(0, MAX_FILES_PER_INSPECT);
-  for (const entry of entries) {
-    if (entry.untracked) {
-      const added = buildAddedFileDiff(join(resolvedWs, entry.path), entry.path);
-      files.push({
-        path: entry.path,
-        status: "added",
-        additions: added.additions,
-        deletions: 0,
-        binary: added.binary,
-        diff: added.diff,
-        ...(added.truncated ? { truncated: true } : {}),
-      });
-      continue;
-    }
-
-    let diffRaw = "";
-    try {
-      diffRaw = execFileSync("git", ["-C", resolvedWs, "diff", "--no-color", "HEAD", "--", entry.path], {
-        timeout: 6_000,
-        stdio: ["ignore", "pipe", "ignore"],
-        encoding: "utf8",
-        maxBuffer: 4 * 1024 * 1024,
-      });
-    } catch {
-      try {
-        diffRaw = execFileSync("git", ["-C", resolvedWs, "diff", "--no-color", "--", entry.path], {
-          timeout: 6_000,
-          stdio: ["ignore", "pipe", "ignore"],
-          encoding: "utf8",
-          maxBuffer: 4 * 1024 * 1024,
-        });
-      } catch {
-        diffRaw = "";
+  const files: WorkspaceDiffFile[] = new Array(entries.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(DIFF_CONCURRENCY, entries.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < entries.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        files[idx] = await inspectSingleDiffEntry(resolvedWs, entries[idx]!);
       }
-    }
-
-    if (!diffRaw.trim() && entry.status === "added") {
-      const added = buildAddedFileDiff(join(resolvedWs, entry.path), entry.path);
-      files.push({
-        path: entry.path,
-        status: "added",
-        additions: added.additions,
-        deletions: 0,
-        binary: added.binary,
-        diff: added.diff,
-        ...(added.truncated ? { truncated: true } : {}),
-      });
-      continue;
-    }
-
-    const binary = /^Binary files /m.test(diffRaw) || /^GIT binary patch$/m.test(diffRaw);
-    const stats = binary ? { additions: 0, deletions: 0 } : countDiffStats(diffRaw);
-    const capped = capDiffText(diffRaw.trimEnd());
-    files.push({
-      path: entry.path,
-      status: entry.status,
-      additions: stats.additions,
-      deletions: stats.deletions,
-      binary,
-      diff: capped.diff,
-      ...(capped.truncated ? { truncated: true } : {}),
-    });
-  }
+    }),
+  );
 
   let totalAdditions = 0;
   let totalDeletions = 0;
@@ -443,30 +456,36 @@ export interface ApplyWorkspaceChangesResult {
   commitHash?: string;
 }
 
-function gitStdout(cwd: string, args: string[]): string | undefined {
+async function gitStdout(cwd: string, args: string[]): Promise<string | undefined> {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], {
+    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
       timeout: 8_000,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).replace(/[\r\n]+$/, "");
+    });
+    return stdout.replace(/[\r\n]+$/, "");
   } catch {
     return undefined;
   }
 }
 
-function detectGitTargetConflicts(
+async function detectGitTargetConflicts(
   resolvedWs: string,
   resolvedTarget: string,
   candidatePaths: readonly string[],
-): string[] {
-  const isTargetGit = gitStdout(resolvedTarget, ["rev-parse", "--is-inside-work-tree"]) === "true";
-  if (!isTargetGit || candidatePaths.length === 0) return [];
+): Promise<string[]> {
+  if (candidatePaths.length === 0) return [];
+  const isTargetGit = (await gitStdout(resolvedTarget, ["rev-parse", "--is-inside-work-tree"])) === "true";
+  if (!isTargetGit) return [];
   const candidateSet = new Set(candidatePaths);
   const conflicts = new Set<string>();
 
+  const [statusOut, wsHead, targetHead] = await Promise.all([
+    gitStdout(resolvedTarget, ["status", "--porcelain", "-uall"]),
+    gitStdout(resolvedWs, ["rev-parse", "HEAD"]),
+    gitStdout(resolvedTarget, ["rev-parse", "HEAD"]),
+  ]);
+
   // 1. Any target file with uncommitted local edits
-  const statusOut = gitStdout(resolvedTarget, ["status", "--porcelain", "-uall"]);
   if (statusOut) {
     for (const line of statusOut.split(/\r?\n/)) {
       if (line.length < 4) continue;
@@ -479,10 +498,8 @@ function detectGitTargetConflicts(
   }
 
   // 2. Any target file modified by commits landed after the worktree forked from base HEAD
-  const wsHead = gitStdout(resolvedWs, ["rev-parse", "HEAD"]);
-  const targetHead = gitStdout(resolvedTarget, ["rev-parse", "HEAD"]);
   if (wsHead && targetHead && wsHead !== targetHead) {
-    const divergedOut = gitStdout(resolvedTarget, ["diff", "--name-only", `${wsHead}..${targetHead}`]);
+    const divergedOut = await gitStdout(resolvedTarget, ["diff", "--name-only", `${wsHead}..${targetHead}`]);
     if (divergedOut) {
       for (const rel of divergedOut.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
         if (candidateSet.has(rel)) conflicts.add(rel);
@@ -493,12 +510,12 @@ function detectGitTargetConflicts(
   return [...conflicts].sort();
 }
 
-export function applyWorkspaceChanges(
+export async function applyWorkspaceChanges(
   workspaceDir: string,
   targetDir: string,
   selectedPaths?: readonly string[],
   options?: ApplyWorkspaceChangesOptions,
-): ApplyWorkspaceChangesResult {
+): Promise<ApplyWorkspaceChangesResult> {
   if (!workspaceDir || !existsSync(workspaceDir)) {
     throw new Error("隔离工作区目录不存在，无法应用改动。");
   }
@@ -511,7 +528,7 @@ export function applyWorkspaceChanges(
     throw new Error("当前工作区已在原目录中，无需重复应用。");
   }
 
-  const summary = inspectWorkspaceDiff(resolvedWs, resolvedTarget);
+  const summary = await inspectWorkspaceDiff(resolvedWs, resolvedTarget);
   if (!summary.isGitWorktree) {
     throw new Error("仅支持将隔离 Git Worktree 中的代码改动应用到原仓库。");
   }
@@ -530,38 +547,35 @@ export function applyWorkspaceChanges(
     if (!/^[a-zA-Z0-9._/-]{2,80}$/.test(rawBranch) || rawBranch.includes("..") || rawBranch.startsWith("-")) {
       throw new Error("新分支名称不合法，请使用字母、数字、/、-、_。");
     }
-    const isWsGit = gitStdout(resolvedWs, ["rev-parse", "--is-inside-work-tree"]) === "true";
+    const isWsGit = (await gitStdout(resolvedWs, ["rev-parse", "--is-inside-work-tree"])) === "true";
     if (!isWsGit) {
       throw new Error("当前隔离工作区不是 Git 仓库，无法创建新分支提交。");
     }
-    const existingBranch = gitStdout(resolvedTarget, ["rev-parse", "--verify", "--quiet", `refs/heads/${rawBranch}`]);
+    const existingBranch = await gitStdout(resolvedTarget, ["rev-parse", "--verify", "--quiet", `refs/heads/${rawBranch}`]);
     if (existingBranch) {
       throw new Error(`分支「${rawBranch}」已存在，请更换分支名。`);
     }
-    execFileSync("git", ["-C", resolvedWs, "checkout", "-b", rawBranch], {
+    await execFileAsync("git", ["-C", resolvedWs, "checkout", "-b", rawBranch], {
       timeout: 10_000,
-      stdio: ["ignore", "pipe", "pipe"],
     });
     const appliedFiles: string[] = [];
     for (const file of toApply) {
       assertSafeRelativePath(resolvedWs, file.path);
-      execFileSync("git", ["-C", resolvedWs, "add", "--", file.path], {
+      await execFileAsync("git", ["-C", resolvedWs, "add", "--", file.path], {
         timeout: 10_000,
-        stdio: ["ignore", "pipe", "pipe"],
       });
       appliedFiles.push(file.path);
     }
     const commitMsg = options?.commitMessage?.trim() || `feat: apply Keyline agent changes (${appliedFiles.length} files)`;
-    execFileSync("git", [
+    await execFileAsync("git", [
       "-C", resolvedWs,
       "-c", "user.name=Keyline Agent",
       "-c", "user.email=agent@keyline.local",
       "commit", "-m", commitMsg,
     ], {
       timeout: 15_000,
-      stdio: ["ignore", "pipe", "pipe"],
     });
-    const commitHash = gitStdout(resolvedWs, ["rev-parse", "--short", "HEAD"]);
+    const commitHash = await gitStdout(resolvedWs, ["rev-parse", "--short", "HEAD"]);
     return {
       appliedFiles,
       targetDir: resolvedTarget,
@@ -572,7 +586,7 @@ export function applyWorkspaceChanges(
 
   // Option B: Conflict-checked apply into target working directory
   if (!options?.force) {
-    const conflicts = detectGitTargetConflicts(resolvedWs, resolvedTarget, toApply.map((f) => f.path));
+    const conflicts = await detectGitTargetConflicts(resolvedWs, resolvedTarget, toApply.map((f) => f.path));
     if (conflicts.length > 0) {
       return {
         appliedFiles: [],
@@ -602,25 +616,24 @@ export function applyWorkspaceChanges(
   return { appliedFiles, targetDir: resolvedTarget };
 }
 
-export function discardWorkspaceChanges(
+export async function discardWorkspaceChanges(
   workspaceDir: string,
   targetDir?: string,
-): { discarded: boolean; removedWorktree: boolean } {
+): Promise<{ discarded: boolean; removedWorktree: boolean }> {
   if (!workspaceDir || !existsSync(workspaceDir)) {
     return { discarded: false, removedWorktree: false };
   }
   const resolvedWs = realpathSafe(workspaceDir);
   const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
-  if (!isGitWorktreeOfTarget(resolvedWs, resolvedTarget) || !resolvedTarget) {
+  if (!(await isGitWorktreeOfTarget(resolvedWs, resolvedTarget)) || !resolvedTarget) {
     return { discarded: false, removedWorktree: false };
   }
   const isDetachedManagedWorktree = resolvedWs.includes(`${sep}worktrees${sep}`);
 
   if (isDetachedManagedWorktree) {
     try {
-      execFileSync("git", ["-C", resolvedTarget, "worktree", "remove", "--force", resolvedWs], {
+      await execFileAsync("git", ["-C", resolvedTarget, "worktree", "remove", "--force", resolvedWs], {
         timeout: 10_000,
-        stdio: ["ignore", "ignore", "ignore"],
       });
       return { discarded: true, removedWorktree: true };
     } catch {
@@ -629,17 +642,15 @@ export function discardWorkspaceChanges(
     }
   }
 
-  if (isGitWorkingDir(resolvedWs)) {
+  if (await isGitWorkingDir(resolvedWs)) {
     try {
-      execFileSync("git", ["-C", resolvedWs, "checkout", "--", "."], {
+      await execFileAsync("git", ["-C", resolvedWs, "checkout", "--", "."], {
         timeout: 8_000,
-        stdio: ["ignore", "ignore", "ignore"],
       });
     } catch { /* ignore if no tracked commits */ }
     try {
-      execFileSync("git", ["-C", resolvedWs, "clean", "-fd", "-e", ".agents"], {
+      await execFileAsync("git", ["-C", resolvedWs, "clean", "-fd", "-e", ".agents"], {
         timeout: 8_000,
-        stdio: ["ignore", "ignore", "ignore"],
       });
     } catch { /* ignore */ }
     return { discarded: true, removedWorktree: false };

@@ -11,7 +11,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { AgentStore } from "./store.ts";
-import { extractZipArchive } from "./kltool-zip.ts";
+import { extractZipArchiveAsync } from "./kltool-zip.ts";
 import {
   expandHomePath,
   exportFullWorkspaceBackupArchive,
@@ -381,7 +381,7 @@ export async function runWorkspaceByoSync(
       const readableRoot = join(repoDir, "snapshot");
       rmSync(readableRoot, { recursive: true, force: true });
       mkdirSync(readableRoot, { recursive: true, mode: 0o700 });
-      for (const entry of extractZipArchive(exported.archive)) {
+      for (const entry of await extractZipArchiveAsync(exported.archive)) {
         if (entry.name === "secrets.enc.json") continue;
         const target = resolve(readableRoot, ...entry.name.split("/"));
         if (!target.startsWith(resolve(readableRoot))) continue;

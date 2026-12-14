@@ -14,7 +14,7 @@ import {
 } from "./workspace-diff.ts";
 import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
-test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, and applies cleanly", () => {
+test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, and applies cleanly", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-diff-test-"));
   const repoDir = join(root, "repo");
   const worktreesDir = join(root, "worktrees");
@@ -35,7 +35,7 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
     // Keyline-managed .agents/skills alone must NOT count as meaningful changes
     mkdirSync(join(wtDir, ".agents", "skills", "demo"), { recursive: true });
     writeFileSync(join(wtDir, ".agents", "skills", "demo", "SKILL.md"), "# Demo", "utf8");
-    assert.equal(hasMeaningfulWorkspaceChanges(wtDir), false);
+    assert.equal(await hasMeaningfulWorkspaceChanges(wtDir), false);
 
     // Real edits: modify, add, delete
     writeFileSync(join(wtDir, "hello.ts"), "export const greeting = 'hello keyline';\nexport const v = 2;\n", "utf8");
@@ -43,9 +43,9 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
     writeFileSync(join(wtDir, "src", "added.ts"), "export const added = true;\n", "utf8");
     rmSync(join(wtDir, "obsolete.txt"));
 
-    assert.equal(hasMeaningfulWorkspaceChanges(wtDir), true);
+    assert.equal(await hasMeaningfulWorkspaceChanges(wtDir), true);
 
-    const summary = inspectWorkspaceDiff(wtDir, repoDir);
+    const summary = await inspectWorkspaceDiff(wtDir, repoDir);
     assert.equal(summary.isGitWorktree, true);
     assert.equal(summary.canApply, true);
     assert.equal(summary.canDiscard, true);
@@ -58,7 +58,7 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
     assert.ok(summary.totalDeletions >= 2);
 
     // Apply all 3 changes to original repoDir
-    const applied = applyWorkspaceChanges(wtDir, repoDir);
+    const applied = await applyWorkspaceChanges(wtDir, repoDir);
     assert.equal(applied.appliedFiles.length, 3);
     assert.match(readFileSync(join(repoDir, "hello.ts"), "utf8"), /hello keyline/);
     assert.equal(readFileSync(join(repoDir, "src", "added.ts"), "utf8"), "export const added = true;\n");
@@ -66,7 +66,7 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
     assert.equal(existsSync(join(repoDir, ".agents", "skills", "demo", "SKILL.md")), false);
 
     // Discard removes detached worktree cleanly
-    const discarded = discardWorkspaceChanges(wtDir, repoDir);
+    const discarded = await discardWorkspaceChanges(wtDir, repoDir);
     assert.equal(discarded.discarded, true);
     assert.equal(discarded.removedWorktree, true);
     assert.equal(existsSync(wtDir), false);
@@ -75,7 +75,7 @@ test("inspectWorkspaceDiff detects git worktree edits, ignores .agents/skills, a
   }
 });
 
-test("applyWorkspaceChanges detects target conflicts and supports committing cleanly to a new Git branch", () => {
+test("applyWorkspaceChanges detects target conflicts and supports committing cleanly to a new Git branch", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-diff-conflict-"));
   const repoDir = join(root, "repo");
   const wtDir = join(root, "worktrees", "run-conflict");
@@ -96,13 +96,13 @@ test("applyWorkspaceChanges detects target conflicts and supports committing cle
     writeFileSync(join(repoDir, "app.ts"), "export const v = 99; // human local edit\n", "utf8");
 
     // Default apply refuses blind overwrite and reports conflict
-    const conflictRes = applyWorkspaceChanges(wtDir, repoDir);
+    const conflictRes = await applyWorkspaceChanges(wtDir, repoDir);
     assert.deepEqual(conflictRes.conflicts, ["app.ts"]);
     assert.equal(conflictRes.appliedFiles.length, 0);
     assert.match(readFileSync(join(repoDir, "app.ts"), "utf8"), /human local edit/);
 
     // Safe new-branch commit preserves user's dirty working tree while landing agent changes on a real Git branch
-    const branchRes = applyWorkspaceChanges(wtDir, repoDir, undefined, { branchName: "feat/agent-safe" });
+    const branchRes = await applyWorkspaceChanges(wtDir, repoDir, undefined, { branchName: "feat/agent-safe" });
     assert.equal(branchRes.branchName, "feat/agent-safe");
     assert.ok(branchRes.commitHash);
     assert.deepEqual(branchRes.appliedFiles, ["app.ts"]);
@@ -114,7 +114,7 @@ test("applyWorkspaceChanges detects target conflicts and supports committing cle
   }
 });
 
-test("prepareExecutionWorkspace snapshots small non-Git directories into isolated_dir instead of leaving empty scratch", () => {
+test("prepareExecutionWorkspace snapshots small non-Git directories into isolated_dir instead of leaving empty scratch", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-nongit-iso-"));
   const stateDir = join(root, "state");
   const wsRoot = join(root, "ws");
@@ -123,7 +123,7 @@ test("prepareExecutionWorkspace snapshots small non-Git directories into isolate
     mkdirSync(join(projectDir, "notes"), { recursive: true });
     writeFileSync(join(projectDir, "notes", "spec.md"), "# Spec\nHello\n", "utf8");
 
-    const prepared = prepareExecutionWorkspace({
+    const prepared = await prepareExecutionWorkspace({
       stateDir,
       workspaceDir: wsRoot,
       runId: "run-snap-1",
@@ -140,7 +140,7 @@ test("prepareExecutionWorkspace snapshots small non-Git directories into isolate
   }
 });
 
-test("inspectWorkspaceDiff marks standalone isolated scratch and shared git repo as non-applicable and non-discardable", () => {
+test("inspectWorkspaceDiff marks standalone isolated scratch and shared git repo as non-applicable and non-discardable", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-diff-scope-"));
   const scratchDir = join(root, "scratch");
   const sharedRepo = join(root, "shared-repo");
@@ -148,7 +148,7 @@ test("inspectWorkspaceDiff marks standalone isolated scratch and shared git repo
     // 1. Standalone task directory without an external targetDir
     mkdirSync(join(scratchDir, "templates"), { recursive: true });
     writeFileSync(join(scratchDir, "templates", "handoff.md"), "# Handoff\n", "utf8");
-    const scratchSummary = inspectWorkspaceDiff(scratchDir, undefined);
+    const scratchSummary = await inspectWorkspaceDiff(scratchDir, undefined);
     assert.equal(scratchSummary.isGitWorktree, false);
     assert.equal(scratchSummary.canApply, false);
     assert.equal(scratchSummary.canDiscard, false);
@@ -163,18 +163,18 @@ test("inspectWorkspaceDiff marks standalone isolated scratch and shared git repo
     execFileSync("git", ["-C", sharedRepo, "commit", "-m", "init"], { stdio: "ignore" });
     writeFileSync(join(sharedRepo, "index.ts"), "export const a = 2;\n", "utf8");
 
-    const sharedSummary = inspectWorkspaceDiff(sharedRepo, sharedRepo);
+    const sharedSummary = await inspectWorkspaceDiff(sharedRepo, sharedRepo);
     assert.equal(sharedSummary.isGitWorktree, false);
     assert.equal(sharedSummary.canApply, false);
     assert.equal(sharedSummary.canDiscard, false);
-    assert.deepEqual(discardWorkspaceChanges(sharedRepo, sharedRepo), { discarded: false, removedWorktree: false });
+    assert.deepEqual(await discardWorkspaceChanges(sharedRepo, sharedRepo), { discarded: false, removedWorktree: false });
     assert.equal(readFileSync(join(sharedRepo, "index.ts"), "utf8"), "export const a = 2;\n");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("inspectWorkspaceDiff hides non-Git scratch diffs and unrelated Git repos", () => {
+test("inspectWorkspaceDiff hides non-Git scratch diffs and unrelated Git repos", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-diff-nongit-"));
   const scratchDir = join(root, "scratch-run");
   const plainTargetDir = join(root, "plain-coderepo");
@@ -190,12 +190,12 @@ test("inspectWorkspaceDiff hides non-Git scratch diffs and unrelated Git repos",
     writeFileSync(join(scratchDir, ".lark-cli-keyline", "update-state.json"), "{}\n", "utf8");
     writeFileSync(join(scratchDir, "draft.md"), "# scratch note\n", "utf8");
 
-    const plainSummary = inspectWorkspaceDiff(scratchDir, plainTargetDir);
+    const plainSummary = await inspectWorkspaceDiff(scratchDir, plainTargetDir);
     assert.equal(plainSummary.isGitWorktree, false);
     assert.equal(plainSummary.canApply, false);
     assert.equal(plainSummary.canDiscard, false);
     assert.deepEqual(plainSummary.files, []);
-    assert.throws(
+    await assert.rejects(
       () => applyWorkspaceChanges(scratchDir, plainTargetDir),
       /仅支持将隔离 Git Worktree/,
     );
@@ -212,8 +212,8 @@ test("inspectWorkspaceDiff hides non-Git scratch diffs and unrelated Git repos",
     }
     writeFileSync(join(repoA, "README.md"), "modified in repoA\n", "utf8");
 
-    assert.equal(isGitWorktreeOfTarget(repoA, repoB), false);
-    const unrelatedSummary = inspectWorkspaceDiff(repoA, repoB);
+    assert.equal(await isGitWorktreeOfTarget(repoA, repoB), false);
+    const unrelatedSummary = await inspectWorkspaceDiff(repoA, repoB);
     assert.equal(unrelatedSummary.isGitWorktree, false);
     assert.equal(unrelatedSummary.canApply, false);
     assert.deepEqual(unrelatedSummary.files, []);
@@ -221,13 +221,13 @@ test("inspectWorkspaceDiff hides non-Git scratch diffs and unrelated Git repos",
     // 3. Subdirectory inside the same Git checkout is NOT a separate worktree
     const subDir = join(repoA, "nested");
     mkdirSync(subDir, { recursive: true });
-    assert.equal(isGitWorktreeOfTarget(subDir, repoA), false);
+    assert.equal(await isGitWorktreeOfTarget(subDir, repoA), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("Git worktree diff ignores .lark-cli* and untracked runtime cache noise", () => {
+test("Git worktree diff ignores .lark-cli* and untracked runtime cache noise", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-diff-noise-"));
   const repoDir = join(root, "repo");
   const wtDir = join(root, "worktrees", "run-noise");
@@ -261,8 +261,8 @@ test("Git worktree diff ignores .lark-cli* and untracked runtime cache noise", (
     writeFileSync(join(wtDir, ".pytest_cache", "README.md"), "cache\n", "utf8");
     writeFileSync(join(wtDir, "._main.ts"), "appledouble", "utf8");
 
-    assert.equal(hasMeaningfulWorkspaceChanges(wtDir), false);
-    const noiseOnly = inspectWorkspaceDiff(wtDir, repoDir);
+    assert.equal(await hasMeaningfulWorkspaceChanges(wtDir), false);
+    const noiseOnly = await inspectWorkspaceDiff(wtDir, repoDir);
     assert.equal(noiseOnly.isGitWorktree, true);
     assert.equal(noiseOnly.canApply, false);
     assert.equal(noiseOnly.canDiscard, false);
@@ -270,13 +270,13 @@ test("Git worktree diff ignores .lark-cli* and untracked runtime cache noise", (
 
     // Add one real edit alongside the noise -> only main.ts is surfaced and applied
     writeFileSync(join(wtDir, "main.ts"), "export const v = 2;\n", "utf8");
-    assert.equal(hasMeaningfulWorkspaceChanges(wtDir), true);
-    const withRealEdit = inspectWorkspaceDiff(wtDir, repoDir);
+    assert.equal(await hasMeaningfulWorkspaceChanges(wtDir), true);
+    const withRealEdit = await inspectWorkspaceDiff(wtDir, repoDir);
     assert.equal(withRealEdit.canApply, true);
     assert.equal(withRealEdit.canDiscard, true);
     assert.deepEqual(withRealEdit.files.map((f) => f.path), ["main.ts"]);
 
-    const applied = applyWorkspaceChanges(wtDir, repoDir);
+    const applied = await applyWorkspaceChanges(wtDir, repoDir);
     assert.deepEqual(applied.appliedFiles, ["main.ts"]);
     assert.equal(existsSync(join(repoDir, ".lark-cli-keyline")), false);
     assert.equal(existsSync(join(repoDir, ".lark-cli")), false);
