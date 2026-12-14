@@ -132,6 +132,13 @@ import { useConversationToolsExtension } from "./ConversationToolsExtension";
 import { resolveToolInternalLinkDestination } from "./conversation-tool-routing";
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
 import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
+import {
+  formatLiveChatPhaseLabel,
+  reconcileEffectiveLiveRuns,
+  resolveChannelLiveChatRun,
+  resolvePartnerRowLiveStatus,
+  summarizePartnersNavActivity,
+} from "./partner-sidebar-status";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
@@ -4019,6 +4026,43 @@ export function AgentWorkspaceWindow({
     () => countPendingChatApprovalsByChannel(pendingApprovals),
     [pendingApprovals],
   );
+  const totalPendingChatApprovals = useMemo(() => {
+    let total = 0;
+    for (const count of pendingChatApprovalsByChannel.values()) total += count;
+    return total;
+  }, [pendingChatApprovalsByChannel]);
+
+  const effectiveLiveRuns = useMemo(
+    () => reconcileEffectiveLiveRuns({
+      liveRuns: bundle?.liveRuns,
+      snapshotChannelId: bundle?.snapshot.channelId ?? currentChannel?.id,
+      snapshotRuns: bundle?.snapshot.runs,
+      fallbackAgentId: (primaryAgent ?? secretaryAgent)?.id,
+    }),
+    [bundle?.liveRuns, bundle?.snapshot.channelId, bundle?.snapshot.runs, currentChannel?.id, primaryAgent, secretaryAgent],
+  );
+  const partnersNavActivity = useMemo(
+    () => summarizePartnersNavActivity({
+      liveRuns: effectiveLiveRuns,
+      pendingChatApprovalCount: totalPendingChatApprovals,
+    }),
+    [effectiveLiveRuns, totalPendingChatApprovals],
+  );
+  const effectiveActiveRunCounts = useMemo(() => {
+    const baseByAgent = bundle?.activeRunCounts.byAgent ?? {};
+    const byAgent: Record<string, number> = { ...baseByAgent };
+    const fromLive: Record<string, number> = {};
+    for (const run of effectiveLiveRuns) {
+      fromLive[run.agentId] = (fromLive[run.agentId] ?? 0) + 1;
+    }
+    for (const [agId, count] of Object.entries(fromLive)) {
+      byAgent[agId] = Math.max(byAgent[agId] ?? 0, count);
+    }
+    return {
+      total: Math.max(bundle?.activeRunCounts.total ?? 0, effectiveLiveRuns.length),
+      byAgent,
+    };
+  }, [bundle?.activeRunCounts, effectiveLiveRuns]);
 
   // Send native macOS notifications on newly arrived approvals without blocking workspace UI.
   useEffect(() => {
@@ -4336,14 +4380,14 @@ export function AgentWorkspaceWindow({
   const workspaceMattersHydratedRef = useRef(false);
 
   useEffect(() => {
-    const activeTotal = Math.max(activeMatterCount, bundle?.activeRunCounts.total ?? 0);
+    const activeTotal = Math.max(activeMatterCount, effectiveActiveRunCounts.total);
     const urgentTotal = Math.max(pendingCount, inboxUrgentCount);
     void invoke("tray_update_status", {
       activeCount: activeTotal,
       urgentCount: urgentTotal,
       pendingInboxCount: inboxPendingCount,
     }).catch(() => {});
-  }, [activeMatterCount, bundle?.activeRunCounts.total, inboxPendingCount, inboxUrgentCount, pendingCount]);
+  }, [activeMatterCount, effectiveActiveRunCounts.total, inboxPendingCount, inboxUrgentCount, pendingCount]);
 
   useEffect(() => {
     if (!bundle) return;
@@ -4489,7 +4533,14 @@ export function AgentWorkspaceWindow({
     () => starterPromptsFor(primaryAgent ?? secretaryAgent),
     [primaryAgent, secretaryAgent],
   );
-  const primaryAgentBusy = Boolean((primaryAgent ?? secretaryAgent) && (bundle?.activeRunCounts.byAgent[(primaryAgent ?? secretaryAgent)!.id] ?? 0) > 0);
+  const primaryAgentTarget = primaryAgent ?? secretaryAgent;
+  const primaryAgentBusy = Boolean(
+    primaryAgentTarget
+    && (
+      (effectiveActiveRunCounts.byAgent[primaryAgentTarget.id] ?? 0) > 0
+      || effectiveLiveRuns.some((r) => r.agentId === primaryAgentTarget.id)
+    ),
+  );
   const primaryAgentDotState: "busy" | "ready" | "offline" = primaryAgentBusy
     ? "busy"
     : primaryProvider?.available
@@ -4555,7 +4606,7 @@ export function AgentWorkspaceWindow({
     <KeylineMarkdownWorkspaceProvider
       agents={bundle?.agents ?? []}
       matters={matters}
-      busyByAgent={bundle?.activeRunCounts.byAgent}
+      busyByAgent={effectiveActiveRunCounts.byAgent}
     >
     <div
       className="pp-desk"
@@ -4648,13 +4699,26 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              title={`伙伴 (${macShortcut}2)`}
+              title={partnersNavActivity.tooltipSuffix
+                ? `伙伴 · ${partnersNavActivity.tooltipSuffix} (${macShortcut}2)`
+                : `伙伴 (${macShortcut}2)`}
               aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
               disabled={activeAgents.length === 0}
               onClick={() => setSection("chat")}
             >
               <NavIcon kind="chat" />
               <span className="pp-nav-label">伙伴</span>
+              {partnersNavActivity.pendingApprovals > 0 ? (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {partnersNavActivity.pendingApprovals}
+                </span>
+              ) : partnersNavActivity.status === "running" ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={partnersNavActivity.tooltipSuffix}
+                />
+              ) : null}
             </button>
 
             <button
@@ -5572,7 +5636,7 @@ export function AgentWorkspaceWindow({
                   organization={activeOrg ?? null}
                   agents={activeAgents}
                   providers={bundle?.providers ?? []}
-                  activeRunCounts={bundle?.activeRunCounts ?? { total: 0, byAgent: {} }}
+                  activeRunCounts={effectiveActiveRunCounts}
                   matterCountByAgent={matterCountByAgent}
                   probingCli={probing}
                   targetAgentId={editingPartner?.id}
@@ -5697,9 +5761,7 @@ export function AgentWorkspaceWindow({
                         {directChatAgents.map((ag, agIndex) => {
                           const isDirectSelected = isExpertDirectSelected(currentChannel, ag.id);
                           const isDraggingSelf = partnerDrag.draggingAgentId === ag.id;
-                          const busyCount = bundle?.activeRunCounts.byAgent[ag.id] ?? 0;
                           const p = providersById.get(ag.runtimeProviderId);
-                          const dotState: "busy" | "ready" | "offline" = busyCount > 0 ? "busy" : p?.available ? "ready" : "offline";
                           const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
                           const hasSelectedExt = agentExts.some((ch) => !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id));
                           const isExtExpanded = isPartnerExternalListExpanded({
@@ -5719,6 +5781,16 @@ export function AgentWorkspaceWindow({
                             ? agentExts.reduce((sum, ch) => sum + (pendingChatApprovalsByChannel.get(ch.id) ?? 0), 0)
                             : 0;
                           const rowPendingCount = directPendingCount + collapsedExtPendingCount;
+                          const collapsedExtIds = !isExtExpanded ? agentExts.map((ch) => ch.id) : [];
+                          const rowLive = resolvePartnerRowLiveStatus({
+                            agentId: ag.id,
+                            directChannelId: directCh?.id,
+                            collapsedExternalChannelIds: collapsedExtIds,
+                            liveRuns: effectiveLiveRuns,
+                            fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
+                            pendingApprovalCount: rowPendingCount,
+                          });
+                          const dotState: "busy" | "ready" | "offline" = rowLive.isBusy ? "busy" : p?.available ? "ready" : "offline";
                           return (
                             <div
                               key={ag.id}
@@ -5735,6 +5807,7 @@ export function AgentWorkspaceWindow({
                                   type="button"
                                   className="pp-conv-row"
                                   aria-current={isDirectSelected ? "true" : undefined}
+                                  data-running={rowLive.badgeKind === "chat" || undefined}
                                   draggable={false}
                                   onDragStart={(e) => {
                                     if (canReorderPartners) e.preventDefault();
@@ -5749,21 +5822,32 @@ export function AgentWorkspaceWindow({
                                   <PartnerAvatar
                                     agent={ag}
                                     size="sm"
-                                    animated={busyCount > 0}
-                                    scene={rowPendingCount > 0 ? "waiting" : busyCount > 0 ? "tooling" : "idle"}
+                                    animated={rowLive.isBusy}
+                                    scene={rowLive.avatarScene}
                                     dotState={dotState}
                                   />
                                   <span className="pp-conv-copy">
                                     <span className="pp-conv-top">
                                       <span className="pp-conv-name">{ag.name}</span>
-                                      {rowPendingCount > 0 && (
+                                      {rowLive.badgeKind === "approval" ? (
                                         <span
                                           className="pp-conv-approval-pill"
                                           title={`${rowPendingCount} 项待审批`}
                                         >
-                                          {rowPendingCount} 待批
+                                          {rowLive.badgeLabel}
                                         </span>
-                                      )}
+                                      ) : rowLive.badgeKind === "chat" || rowLive.badgeKind === "task" ? (
+                                        <span
+                                          className="pp-conv-live-pill"
+                                          data-kind={rowLive.badgeKind}
+                                          title={rowLive.badgeKind === "chat"
+                                            ? `${ag.name} 正在对话${rowLive.badgeLabel}`
+                                            : `${ag.name} 有 ${rowLive.taskRunCount} 个后台任务推进中`}
+                                        >
+                                          <span className="pp-conv-live-dot" aria-hidden="true" />
+                                          <span>{rowLive.badgeLabel}</span>
+                                        </span>
+                                      ) : null}
                                     </span>
                                     <span className="pp-conv-sub">
                                       {ag.description || ag.roleTitle || "伙伴"}
@@ -5807,6 +5891,7 @@ export function AgentWorkspaceWindow({
                                     const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
                                     const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
                                     const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+                                    const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
                                     return (
                                       <button
                                         key={ch.id}
@@ -5835,6 +5920,11 @@ export function AgentWorkspaceWindow({
                                         {extPendingCount > 0 ? (
                                           <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
                                             {extPendingCount} 待批
+                                          </span>
+                                        ) : extChatRun ? (
+                                          <span className="pp-conv-live-pill" data-kind="chat">
+                                            <span className="pp-conv-live-dot" aria-hidden="true" />
+                                            <span>{formatLiveChatPhaseLabel(extChatRun.phase)}</span>
                                           </span>
                                         ) : (
                                           <span
@@ -5866,6 +5956,7 @@ export function AgentWorkspaceWindow({
                         const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
                         const extInfo = formatExternalChannelBadge(ch, externalChannelLinksById.get(ch.id));
                         const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+                        const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
                             <button
@@ -5891,6 +5982,11 @@ export function AgentWorkspaceWindow({
                                   {extPendingCount > 0 ? (
                                     <span className="pp-conv-approval-pill" title={`${extPendingCount} 项待审批`}>
                                       {extPendingCount} 待批
+                                    </span>
+                                  ) : extChatRun ? (
+                                    <span className="pp-conv-live-pill" data-kind="chat">
+                                      <span className="pp-conv-live-dot" aria-hidden="true" />
+                                      <span>{formatLiveChatPhaseLabel(extChatRun.phase)}</span>
                                     </span>
                                   ) : (
                                     <span
@@ -5920,26 +6016,40 @@ export function AgentWorkspaceWindow({
                         const isSelected = !isConfigOpen && isTopicSelected(currentChannel, ch.id);
                         const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
                         const topicPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+                        const topicChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
                             <button
                               type="button"
                               className="pp-conv-row"
                               aria-current={isSelected ? "true" : undefined}
+                              data-running={Boolean(topicChatRun) || undefined}
                               onClick={() => {
                                 setPartnerConfigMode(null);
                                 setChannelId(ch.id);
                               }}
                             >
-                              <PartnerAvatar agent={chAgent} size="sm" fallbackLabel="AI" />
+                              <PartnerAvatar
+                                agent={chAgent}
+                                size="sm"
+                                animated={Boolean(topicChatRun)}
+                                scene={topicPendingCount > 0 ? "waiting" : topicChatRun ? (topicChatRun.phase === "answer" ? "speaking" : topicChatRun.phase === "tool" ? "tooling" : "thinking") : "idle"}
+                                dotState={topicChatRun ? "busy" : undefined}
+                                fallbackLabel="AI"
+                              />
                               <span className="pp-conv-copy">
                                 <span className="pp-conv-top">
                                   <span className="pp-conv-name">{ch.title}</span>
-                                  {topicPendingCount > 0 && (
+                                  {topicPendingCount > 0 ? (
                                     <span className="pp-conv-approval-pill" title={`${topicPendingCount} 项待审批`}>
                                       {topicPendingCount} 待批
                                     </span>
-                                  )}
+                                  ) : topicChatRun ? (
+                                    <span className="pp-conv-live-pill" data-kind="chat">
+                                      <span className="pp-conv-live-dot" aria-hidden="true" />
+                                      <span>{formatLiveChatPhaseLabel(topicChatRun.phase)}</span>
+                                    </span>
+                                  ) : null}
                                 </span>
                                 <span className="pp-conv-sub">
                                   {chAgent ? `与 ${chAgent.name}` : "独立对话"}
