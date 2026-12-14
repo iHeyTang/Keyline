@@ -212,3 +212,17 @@ test("MatterXrayView and AgentWorkspaceWindow route document artifact cards into
   assert.match(filesExtSrc, /artifactOpenSeq/);
   assert.match(filesExtSrc, /setSelectedSharedKey\(`art:\$\{activeArtifact\.id\}`\)/);
 });
+
+test("agent-file-document fills available sidebar width without a narrow column cap", () => {
+  const artifactCss = readFileSync(new URL("./agent-artifact.css", import.meta.url), "utf8");
+  const docRule = artifactCss.match(/^\.agent-file-document\s*\{[^}]*\}/ms)?.[0] ?? "";
+  assert.ok(docRule, "expected base .agent-file-document rule in agent-artifact.css");
+  assert.match(docRule, /width:\s*100%/);
+  assert.match(docRule, /max-width:\s*none/);
+  assert.doesNotMatch(docRule, /max-width:\s*70ch/);
+  assert.doesNotMatch(docRule, /margin-inline:\s*auto/);
+
+  const compactRule = artifactCss.match(/\.agent-file-preview\[data-compact="true"\]\s+\.agent-file-document\s*\{[^}]*\}/s)?.[0] ?? "";
+  assert.ok(compactRule, "expected compact .agent-file-document rule in agent-artifact.css");
+  assert.doesNotMatch(compactRule, /max-width:/);
+});

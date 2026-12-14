@@ -97,7 +97,7 @@
   padding: 0;
 }
 .agent-file-preview[data-compact="true"] .agent-file-document {
-  padding: 12px 14px 16px;
+  padding: 14px clamp(14px, 2.5%, 22px) 18px;
   border-radius: 7px;
 }
 .agent-file-preview[data-compact="true"] .agent-video-shell[data-variant="modal"] {
@@ -142,9 +142,10 @@
 }
 
 .agent-file-document {
-  max-width: 70ch;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
   min-height: min(100%, 19rem);
-  margin-inline: auto;
   padding: 22px clamp(16px, 3%, 26px) 26px;
   border: 1px solid var(--glass-separator);
   border-radius: 9px;
