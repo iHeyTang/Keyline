@@ -175,7 +175,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape videos tigh
   assert.equal(formatMediaTime(Number.NaN), "0:00");
 });
 
-test("shouldPreviewArtifactInSidebar opens document/file cards in sidebar while keeping media lightbox modal", () => {
+test("shouldPreviewArtifactInSidebar routes all artifact badges and cards (including media) to the Files sidebar", () => {
   assert.equal(shouldPreviewArtifactInSidebar({ name: "Mofli产品机会评估.md", mimeType: "text/markdown" }), true);
   assert.equal(shouldPreviewArtifactInSidebar({ name: "report.pdf", mimeType: "application/pdf" }), true);
   assert.equal(shouldPreviewArtifactInSidebar({ name: "metrics.csv", mimeType: "text/csv" }), true);
@@ -184,16 +184,16 @@ test("shouldPreviewArtifactInSidebar opens document/file cards in sidebar while 
   assert.equal(shouldPreviewArtifactInSidebar({ name: "notes.txt", mimeType: "text/plain" }), true);
   assert.equal(shouldPreviewArtifactInSidebar({ name: "bundle.zip", mimeType: "application/zip" }), true);
   assert.equal(shouldPreviewArtifactInSidebar({ name: "brief.docx", mimeType: "application/octet-stream" }), true);
-
-  assert.equal(shouldPreviewArtifactInSidebar({ name: "cover.png", mimeType: "image/png" }), false);
-  assert.equal(shouldPreviewArtifactInSidebar({ name: "demo.mp4", mimeType: "video/mp4" }), false);
-  assert.equal(shouldPreviewArtifactInSidebar({ name: "voice.mp3", mimeType: "audio/mpeg" }), false);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "cover.png", mimeType: "image/png" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "demo.mp4", mimeType: "video/mp4" }), true);
+  assert.equal(shouldPreviewArtifactInSidebar({ name: "voice.mp3", mimeType: "audio/mpeg" }), true);
 });
 
-test("MatterXrayView and AgentWorkspaceWindow route document artifact cards into the Files sidebar", () => {
+test("MatterXrayView and AgentWorkspaceWindow route all artifact badges and cards into the Files sidebar", () => {
   const matterSrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
   const workspaceSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
   const filesExtSrc = readFileSync(new URL("./ConversationFilesExtension.tsx", import.meta.url), "utf8");
+  const chatTurnSrc = readFileSync(new URL("./ChatTurnRow.tsx", import.meta.url), "utf8");
 
   assert.match(matterSrc, /shouldPreviewArtifactInSidebar/);
   assert.match(matterSrc, /activeArtifact:\s*activeSidebarArtifact/);
@@ -211,6 +211,7 @@ test("MatterXrayView and AgentWorkspaceWindow route document artifact cards into
 
   assert.match(filesExtSrc, /artifactOpenSeq/);
   assert.match(filesExtSrc, /setSelectedSharedKey\(`art:\$\{activeArtifact\.id\}`\)/);
+  assert.match(chatTurnSrc, /dedupeTurnArtifacts/);
 });
 
 test("agent-file-document fills available sidebar width without a narrow column cap", () => {

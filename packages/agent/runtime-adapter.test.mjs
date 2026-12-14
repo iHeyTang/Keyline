@@ -1175,6 +1175,8 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
   const turnOnly = composeTurnPrompt(baseReq, { includeSystemContext: false });
   assert.equal(turnOnly.includes("<available_skills>"), false);
   assert.ok(turnOnly.includes("per-turn explicit skill"));
+  assert.ok(turnOnly.includes("64 MB"));
+  assert.ok(turnOnly.includes("keyline://artifact/"));
   assert.ok(turnOnly.includes("User request:\nhello"));
 });
 

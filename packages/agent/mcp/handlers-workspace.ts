@@ -69,7 +69,7 @@ import {
 } from "../skills.ts";
 import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
 import {
-  DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  DEFAULT_SECRETARY_AGENT_ID, MAX_ARTIFACT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
@@ -210,14 +210,23 @@ export async function handleWorkspaceMcpTool(
           throw new Error("只能发布当前任务目录、工作目录、事项共享目录或小工具源码目录内的文件。");
         }
         const stat = statSync(candidate);
-        if (!stat.isFile() || stat.size > MAX_UPLOAD_BYTES) throw new Error("文件无效或超过 16 MB 上限。");
+        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_ARTIFACT_BYTES) {
+          throw new Error("文件为空、无效或超过 64 MB 上限（可先压缩为预览版再发布，并在正文中用行内代码注明高清原片本地路径）。");
+        }
         const bytes = readFileSync(candidate);
         const name = typeof args.name === "string" && args.name.trim()
           ? args.name.trim() : candidate.split(/[\\/]/).pop() ?? "artifact";
         const mimeType = typeof args.mimeType === "string" && args.mimeType.trim()
           ? args.mimeType.trim() : inferMimeType(name);
-        const artifact = ctx.store.putArtifact(grant.runId, name, mimeType, bytes);
-        return { artifact, previewLink: `keyline://artifact/${artifact.id}` };
+        const existing = ctx.store.findMatchingRunOutputArtifact(grant.runId, name, bytes);
+        const artifact = existing ?? ctx.store.putArtifact(grant.runId, name, mimeType, bytes);
+        return {
+          artifact,
+          previewLink: `keyline://artifact/${artifact.id}`,
+          autoRenderedAsCard: true,
+          ...(existing ? { reusedExisting: true } : {}),
+          displayHint: "该文件已自动作为原生卡片（视频/图片/音频可直接预览播放）附在回复下方，无需再单独罗列一排 keyline://artifact/ 链接；仅在正文句子里顺手引用某份文件时才需要放行内链接。",
+        };
       }
 
       case "matter_doc_list": {

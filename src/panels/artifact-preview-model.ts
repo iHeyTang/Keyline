@@ -136,9 +136,8 @@ export function detectArtifactPreviewKind({ name, mimeType }: ArtifactLike): Art
   return "unsupported";
 }
 
-export function shouldPreviewArtifactInSidebar(file: ArtifactLike): boolean {
-  const kind = detectArtifactPreviewKind(file);
-  return kind !== "image" && kind !== "video" && kind !== "audio";
+export function shouldPreviewArtifactInSidebar(_file: ArtifactLike): boolean {
+  return true;
 }
 
 export function formatArtifactSize(bytes: number): string {

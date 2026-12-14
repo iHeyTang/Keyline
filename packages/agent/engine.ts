@@ -10,7 +10,7 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
@@ -7517,8 +7517,27 @@ export class AgentEngine {
       }
 
       // Auto-collect any deliverable files placed in taskDir/outputs/
-      collectOutputArtifacts(executionWorkspace.outputsDir, (name, mimeType, bytes) =>
-        this.store.putArtifact(runId, name, mimeType, bytes));
+      collectOutputArtifacts(
+        executionWorkspace.outputsDir,
+        (name, mimeType, bytes) => {
+          if (this.store.findMatchingRunOutputArtifact(runId, name, bytes)) {
+            return null;
+          }
+          return this.store.putArtifact(runId, name, mimeType, bytes);
+        },
+        16,
+        {
+          onSkip: (skip) => {
+            if (skip.reason === "duplicate") return;
+            this.store.event(runId, "artifact_skipped", {
+              name: skip.name,
+              size: skip.size,
+              maxBytes: MAX_ARTIFACT_BYTES,
+              reason: skip.reason,
+            });
+          },
+        },
+      );
 
       // Sync optional file-based memory updates written by non-MCP CLI engines
       if (status === "completed" && !active.stopRequested) {

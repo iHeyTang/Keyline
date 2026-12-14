@@ -42,6 +42,7 @@ import {
   InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { clockFormatter, ExternalOriginGlyph } from "./workspace-window-helpers";
 
 export interface ExternalSendRequestPayload {
@@ -138,6 +139,13 @@ export const ChatTurnRow = memo(function ChatTurnRow({
       combinedReplyText: combined,
     };
   }, [runMessages, logs]);
+
+  const visibleArtifacts = useMemo(
+    () => dedupeTurnArtifacts(run.artifacts, {
+      replyText: combinedReplyText ?? visibleReplies.map((m) => m.text).filter(Boolean).join("\n\n"),
+    }),
+    [run.artifacts, combinedReplyText, visibleReplies],
+  );
 
   const runAgentName = runAgent?.name ?? "伙伴";
   const headerLeading = useMemo(
@@ -465,9 +473,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             );
           })}
 
-          {run.artifacts.length > 0 && (
+          {visibleArtifacts.length > 0 && (
             <div className="agent-artifacts">
-              {run.artifacts.map((art) => (
+              {visibleArtifacts.map((art) => (
                 <AgentArtifactCard
                   key={art.id}
                   artifact={art}

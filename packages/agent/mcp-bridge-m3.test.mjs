@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
-import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { DEFAULT_CHANNEL_ID, MAX_ARTIFACT_BYTES } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { collectOutputArtifacts } from "./workspace-isolation.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-m3-"));
@@ -108,13 +109,24 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   assert.equal(toolNames.includes("keyline_run_extension"), false);
   assert.equal(toolNames.includes("team_submit_review"), false);
 
-  // 3. artifact_publish inside taskDir works, traversal outside is rejected!
+  // 3. artifact_publish inside taskDir works, deduplicates repeat calls, and rejects traversal outside!
   const pubOk = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 3, method: "tools/call",
     params: { name: "artifact_publish", arguments: { path: join(taskDir, "report.md") } },
   });
   const published = JSON.parse(pubOk.json.result.content[0].text);
   assert.equal(published.artifact.name, "report.md");
+  assert.equal(published.autoRenderedAsCard, true);
+  assert.match(published.displayHint, /无需再单独罗列/);
+
+  const pubRepeat = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 31, method: "tools/call",
+    params: { name: "artifact_publish", arguments: { path: join(taskDir, "report.md") } },
+  });
+  const publishedAgain = JSON.parse(pubRepeat.json.result.content[0].text);
+  assert.equal(publishedAgain.artifact.id, published.artifact.id);
+  assert.equal(publishedAgain.reusedExisting, true);
+  assert.equal(store.runArtifacts(run.id).length, 1);
 
   const pubBad = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 4, method: "tools/call",
@@ -170,4 +182,100 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   // 7. Revoking token immediately returns 401
   bridge.revokeToken(issued.token);
   assert.equal((await mcpPost(issued.url, issued.token, { jsonrpc: "2.0", id: 10, method: "ping" })).status, 401);
+});
+
+test("artifact_publish and collectOutputArtifacts support files up to 64 MiB, dedupe outputs, and report skipped files", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const taskDir = join(dir, "task-dir");
+  const outputsDir = join(taskDir, "outputs");
+  mkdirSync(outputsDir, { recursive: true });
+
+  const agent = store.workspace.upsertAgent({
+    id: "agent:video-worker",
+    slug: "video-worker",
+    name: "视频工位",
+    roleTitle: "工程师",
+    workspacePolicy: "isolated_dir",
+    mcpPolicy: { artifacts: true },
+  });
+  const run = store.begin({
+    requestId: "mcp-run-video-1",
+    text: "导出宣传片",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "导出宣传片");
+
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: (args) => ({ ok: true, ...args }),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+  t.after(() => bridge.close());
+  const issued = await bridge.issueToken({
+    runId: run.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd: taskDir,
+  });
+
+  // 18 MiB file (larger than legacy 16 MiB cap, within 64 MiB artifact limit)
+  const promoPath = join(outputsDir, "promo-1080p.mp4");
+  const promoBytes = Buffer.alloc(18 * 1024 * 1024, 0x2a);
+  writeFileSync(promoPath, promoBytes);
+
+  // Empty file and oversized (> 64 MiB) sparse file in outputs/
+  const emptyPath = join(outputsDir, "empty.mp4");
+  writeFileSync(emptyPath, "");
+  const hugePath = join(outputsDir, "huge-raw.mov");
+  writeFileSync(hugePath, "x");
+  truncateSync(hugePath, MAX_ARTIFACT_BYTES + 1024);
+
+  // Publish via MCP first, then run collectOutputArtifacts on the same outputsDir
+  const pubRes = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "artifact_publish", arguments: { path: promoPath, mimeType: "video/mp4" } },
+  });
+  const pubPayload = JSON.parse(pubRes.json.result.content[0].text);
+  assert.equal(pubPayload.artifact.name, "promo-1080p.mp4");
+  assert.equal(pubPayload.artifact.size, promoBytes.length);
+
+  // Oversized publish returns an actionable 64 MB error
+  const hugeRes = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "artifact_publish", arguments: { path: hugePath } },
+  });
+  assert.match(hugeRes.json.error.message, /64 MB/);
+
+  const skips = [];
+  const collected = collectOutputArtifacts(
+    outputsDir,
+    (name, mimeType, bytes) => {
+      if (store.findMatchingRunOutputArtifact(run.id, name, bytes)) return null;
+      return store.putArtifact(run.id, name, mimeType, bytes);
+    },
+    16,
+    { onSkip: (skip) => skips.push(skip) },
+  );
+
+  // Already-published outputs/ file must NOT be inserted a second time
+  assert.equal(collected.length, 0);
+  assert.equal(store.runArtifacts(run.id).length, 1);
+  assert.deepEqual(
+    skips.map((s) => `${s.name}:${s.reason}`).sort(),
+    ["empty.mp4:empty", "huge-raw.mov:too_large", "promo-1080p.mp4:duplicate"],
+  );
 });

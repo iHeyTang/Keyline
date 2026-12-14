@@ -1,6 +1,7 @@
 import type { ConnectorPlatform, ConnectorSourceKind } from "./connectors/types.ts";
 
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+export const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
 export const MAX_ARTIFACT_READ_BYTES = 1024 * 1024;
 export const MAX_COMMAND_IMAGE_BYTES = 12 * 1024 * 1024;
