@@ -5818,6 +5818,13 @@ export class AgentEngine {
             channelId: resolved.channelId,
             agentId: resolved.agentId,
             text,
+            connection: {
+              provider: "compatible",
+              model: "external-runtime",
+              baseUrl: "",
+              apiKey: null,
+              primaryLanguage: "zh-CN",
+            },
           });
         } catch {
           // Non-fatal if channel/agent is unavailable or became busy
