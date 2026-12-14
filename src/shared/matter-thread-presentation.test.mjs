@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   classifyMatterTimelineItem,
   collectFoldedRunApprovals,
+  hasSubsequentConversationAfter,
   isQuietInTurnSystemTimelineItem,
   isSyntheticBossInstructionItem,
 } from "./matter-thread-presentation.ts";
@@ -617,4 +618,66 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "browser_takeover", status: "approved" }).label, "已完成接管");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "rejected" }).label, "已拒绝");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "expired" }).label, "授权已失效");
+});
+
+test("hasSubsequentConversationAfter detects superseded interrupted turns while preserving retry on the latest turn", () => {
+  const entries = [
+    {
+      kind: "timeline",
+      id: "followup:f1",
+      item: {
+        id: "followup:f1",
+        kind: "followup",
+        at: 1_000,
+        taskId: "f1",
+        subKind: "followup_interrupted",
+        title: "跟进",
+        body: "",
+      },
+    },
+    {
+      kind: "timeline",
+      id: "mail:resume",
+      item: {
+        id: "mail:resume",
+        kind: "mail",
+        at: 2_000,
+        subKind: "boss_instruction",
+        title: "补充指示",
+        body: "请承接上次中断前的上下文与工作区现状，直接继续完成剩余未完成步骤并输出完整交付。",
+        metadata: { triggerKind: "resume_interrupted" },
+      },
+    },
+    {
+      kind: "timeline",
+      id: "followup:f2",
+      item: {
+        id: "followup:f2",
+        kind: "followup",
+        at: 3_000,
+        taskId: "f2",
+        subKind: "followup_failed",
+        title: "跟进",
+        body: "",
+      },
+    },
+    {
+      kind: "timeline",
+      id: "mail:decision-echo",
+      item: {
+        id: "mail:decision-echo",
+        kind: "mail",
+        at: 3_100,
+        subKind: "boss_instruction",
+        title: "老板已拍板",
+        body: "针对决策卡...",
+        metadata: { approvalId: "ap-1" },
+      },
+    },
+  ];
+
+  // f1 has a subsequent resume trigger & f2 follow-up -> superseded (hide retry)
+  assert.equal(hasSubsequentConversationAfter(entries, 0), true);
+  // f2 only has a decision echo mail after it -> still the latest turn (keep retry)
+  assert.equal(hasSubsequentConversationAfter(entries, 2), false);
 });

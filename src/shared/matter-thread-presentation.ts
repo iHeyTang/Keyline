@@ -261,6 +261,39 @@ export function selectSegmentApprovals(
   });
 }
 
+/**
+ * Returns true when there is already a subsequent conversational turn (user follow-up,
+ * resume/action trigger, or later assistant turn) after `entryIndex` in the thread,
+ * meaning an earlier interrupted/stopped/failed turn has been superseded and no longer
+ * needs an inline "重试" action button.
+ */
+export function hasSubsequentConversationAfter(
+  entries: readonly ({
+    kind: string;
+    item?: MatterTimelineItem;
+  })[],
+  entryIndex: number,
+): boolean {
+  for (let i = entryIndex + 1; i < entries.length; i += 1) {
+    const next = entries[i];
+    if (!next) continue;
+    if (next.kind === "root_report" || next.kind === "root_interim" || next.kind === "root_terminal") {
+      return true;
+    }
+    if (next.kind === "timeline" && next.item) {
+      if (next.item.kind === "followup") return true;
+      if (
+        next.item.kind === "mail"
+        && next.item.subKind === "boss_instruction"
+        && !next.item.metadata?.approvalId
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function classifyBossInstruction(
   ev: MatterTimelineItem,
   decisionById: ReadonlyMap<string, ApprovalRequest>,
