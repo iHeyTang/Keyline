@@ -2138,16 +2138,18 @@ export const MatterXrayView = memo(function MatterXrayView({
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
       <MatterLedgerContextStrip
         ledger={workingLedger}
-        busy={ledgerBusy || instructing}
-        canSendPrompt={!instructing}
-        showSidebarAction={!embedded}
-        onPatchLedger={handlePatchLedger}
-        onPersistDerived={handleReconcileLedger}
-        onJumpToTurn={handleJumpToTurn}
-        onContinueItem={handleContinueLedgerItem}
-        onSendLedgerPrompt={handleSendLedgerPrompt}
+        overviewOpen={!embedded && taskSidebar.open && taskSidebar.activeExtensionId === "overview"}
         onOpenDeliverable={handleOpenLedgerDeliverable}
-        onOpenOverviewSidebar={handleOpenLedgerOverview}
+        onOpenOverviewTab={embedded
+          ? (onOpenFullPage ? () => onOpenFullPage(matter.task.id) : undefined)
+          : (tab) => {
+              const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
+              if (isOverviewOpen && effectiveOverviewTab === tab) {
+                taskSidebar.setOpen(false);
+              } else {
+                openOverviewOnTab(tab);
+              }
+            }}
       />
       <div className="pp-task-thread-viewport">
         <div

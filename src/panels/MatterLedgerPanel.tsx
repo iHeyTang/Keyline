@@ -62,86 +62,86 @@ function DeliverableStatusChip({
 
 export interface MatterLedgerContextStripProps {
   ledger?: MatterWorkingLedger;
-  busy?: boolean;
-  canSendPrompt?: boolean;
-  showSidebarAction?: boolean;
-  onPatchLedger: (patch: MatterLedgerPatchInput) => Promise<void>;
-  onPersistDerived?: () => Promise<void>;
-  onJumpToTurn?: (taskId: string) => void;
-  onContinueItem?: (item: MatterLedgerItem, prompt: string) => void;
-  onSendLedgerPrompt?: (prompt: string) => Promise<void> | void;
+  overviewOpen?: boolean;
   onOpenDeliverable: (deliverable: MatterLedgerDeliverable) => void;
-  onOpenOverviewSidebar?: () => void;
+  onOpenOverviewTab?: (tab: MatterOverviewTabId) => void;
 }
 
 /**
- * Calm, collapsible pinned context strip above the conversation stream.
- * Gives instant peripheral visibility into the Matter's active focus, cumulative A/B/C progress,
- * and open external deliverables (MRs/PRs/docs) so local turn replies never cause global disorientation.
+ * Calm single-line pinned progress strip above the conversation stream.
+ * Gives instant peripheral visibility into active focus, cumulative progress,
+ * and key external deliverables; clicking opens the right Overview sidebar directly.
  */
 export function MatterLedgerContextStrip({
   ledger,
-  busy = false,
-  canSendPrompt = false,
-  showSidebarAction = true,
-  onPatchLedger,
-  onPersistDerived,
-  onJumpToTurn,
-  onContinueItem,
-  onSendLedgerPrompt,
+  overviewOpen = false,
   onOpenDeliverable,
-  onOpenOverviewSidebar,
+  onOpenOverviewTab,
 }: MatterLedgerContextStripProps) {
-  const [expanded, setExpanded] = useState(false);
   const stats = useMemo(() => summarizeLedgerPresentation(ledger), [ledger]);
-  const delById = useMemo(
-    () => new Map((ledger?.deliverables ?? []).map((d) => [d.id, d])),
-    [ledger?.deliverables],
-  );
+
+  const orderedDeliverables = useMemo(() => {
+    if (!ledger?.deliverables.length) return [];
+    const active = ledger.deliverables.filter((d) => d.status === "open" || d.status === "draft");
+    const rest = ledger.deliverables.filter((d) => d.status !== "open" && d.status !== "draft");
+    return [...active, ...rest];
+  }, [ledger?.deliverables]);
 
   if (!ledger || !stats.hasContent) return null;
 
-  const visibleDeliverables = ledger.deliverables.slice(0, 3);
-  const overflowDeliverables = Math.max(0, ledger.deliverables.length - visibleDeliverables.length);
+  const visibleDeliverables = orderedDeliverables.slice(0, 3);
+  const overflowDeliverables = Math.max(0, orderedDeliverables.length - visibleDeliverables.length);
   const focusItem = stats.activeFocusItem;
+  const primaryTab: MatterOverviewTabId = stats.totalItems > 0 ? "items" : "deliverables";
 
   return (
     <section className="pp-ledger-strip" aria-label="任务全局态势条">
       <div className="pp-ledger-strip-bar">
-        <button
-          type="button"
-          className="pp-ledger-strip-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <span className="pp-ledger-strip-focus">
-            <span
-              className="pp-ledger-dot"
-              data-tone={focusItem ? LEDGER_ITEM_STATUS_META[focusItem.status].tone : (stats.unfinishedCount > 0 ? "accent" : "ready")}
-            />
-            <span className="pp-ledger-strip-focus-title">
-              {focusItem ? `聚焦：${focusItem.title}` : "任务进度"}
-            </span>
-          </span>
-
-          {stats.totalItems > 0 && (
-            <span className="pp-ledger-strip-counts">
-              <span className="pp-ledger-count-pill" data-tone={stats.doneCount === stats.totalItems ? "ready" : "muted"}>
-                {stats.doneCount}/{stats.totalItems} 完成
+        <Tooltip
+          content={overviewOpen ? "在右侧概览查看详情" : "点击打开右侧概览"}
+          placement="down"
+          delay="slow"
+          renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-ledger-strip-toggle"
+              aria-label="在右侧概览查看任务进度"
+              disabled={!onOpenOverviewTab}
+              onClick={() => onOpenOverviewTab?.(primaryTab)}
+            >
+              <span className="pp-ledger-strip-focus">
+                <span
+                  className="pp-ledger-dot"
+                  data-tone={focusItem ? LEDGER_ITEM_STATUS_META[focusItem.status].tone : (stats.unfinishedCount > 0 ? "accent" : "ready")}
+                />
+                <span className="pp-ledger-strip-focus-title">
+                  {focusItem ? `聚焦：${focusItem.title}` : "任务进度"}
+                </span>
               </span>
-              {stats.partialCount > 0 && (
-                <span className="pp-ledger-count-pill" data-tone="warn">{stats.partialCount} 部分</span>
+
+              {stats.totalItems > 0 && (
+                <span className="pp-ledger-strip-counts">
+                  <span className="pp-ledger-count-pill" data-tone={stats.doneCount === stats.totalItems ? "ready" : "muted"}>
+                    {stats.doneCount}/{stats.totalItems} 完成
+                  </span>
+                  {stats.partialCount > 0 && (
+                    <span className="pp-ledger-count-pill" data-tone="warn">{stats.partialCount} 部分</span>
+                  )}
+                  {stats.blockedCount > 0 && (
+                    <span className="pp-ledger-count-pill" data-tone="error">{stats.blockedCount} 阻塞</span>
+                  )}
+                  {stats.deferredCount > 0 && (
+                    <span className="pp-ledger-count-pill" data-tone="muted">{stats.deferredCount} 暂缓</span>
+                  )}
+                </span>
               )}
-              {stats.blockedCount > 0 && (
-                <span className="pp-ledger-count-pill" data-tone="error">{stats.blockedCount} 阻塞</span>
+              {onOpenOverviewTab && (
+                <span className="pp-ledger-strip-arrow" aria-hidden="true">›</span>
               )}
-              {stats.deferredCount > 0 && (
-                <span className="pp-ledger-count-pill" data-tone="muted">{stats.deferredCount} 暂缓</span>
-              )}
-            </span>
+            </button>
           )}
-          <span className="pp-ledger-strip-chev" data-open={expanded || undefined} aria-hidden="true">▾</span>
-        </button>
+        />
 
         {visibleDeliverables.length > 0 && (
           <div className="pp-ledger-strip-deliverables" aria-label="累计外部产出">
@@ -152,191 +152,22 @@ export function MatterLedgerContextStrip({
                 onOpenDeliverable={onOpenDeliverable}
               />
             ))}
-            {overflowDeliverables > 0 && (
-              <button
-                type="button"
-                className="pp-ledger-strip-btn"
-                onClick={() => setExpanded(true)}
-              >
-                +{overflowDeliverables}
-              </button>
+            {overflowDeliverables > 0 && onOpenOverviewTab && (
+              <Tooltip content={`在右侧概览查看全部 ${orderedDeliverables.length} 项产出`} placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-ledger-strip-btn"
+                  aria-label={`查看其余 ${overflowDeliverables} 项产出`}
+                  onClick={() => onOpenOverviewTab("deliverables")}
+                >
+                  +{overflowDeliverables}
+                </button>
+              )} />
             )}
           </div>
         )}
-
-        <div className="pp-ledger-strip-actions">
-          {showSidebarAction && onOpenOverviewSidebar && (
-            <Tooltip content="在右侧概览中查看完整进度" placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-ledger-strip-btn"
-                aria-label="在右侧概览中打开任务进度"
-                onClick={onOpenOverviewSidebar}
-              >
-                <LedgerBoardGlyph />
-                <span>概览</span>
-              </button>
-            )} />
-          )}
-        </div>
       </div>
-
-      {expanded && (
-        <div className="pp-ledger-drawer">
-          <div className="pp-ledger-drawer-inner">
-            <div className="pp-ledger-drawer-meta">
-              <span>
-                {ledger.goalSummary || `全局进度：${stats.totalItems > 0 ? `${stats.doneCount}/${stats.totalItems} 项已完成` : `${stats.totalDeliverables} 项产出`}`}
-                {ledger.derived ? " · 已从历史对话自动梳理" : ""}
-              </span>
-              {stats.openLoopWarning && (
-                <span className="pp-ledger-open-loop-note">{stats.openLoopWarning}</span>
-              )}
-            </div>
-
-            {ledger.items.length > 0 && (
-              <div className="pp-ledger-drawer-rows" role="list" aria-label="工作项清单">
-                {ledger.items.map((item) => {
-                  const meta = LEDGER_ITEM_STATUS_META[item.status] ?? LEDGER_ITEM_STATUS_META.in_progress;
-                  const isFocused = ledger.activeFocusItemId === item.id;
-                  const linkedDels = (item.deliverableIds ?? [])
-                    .map((id) => delById.get(id))
-                    .filter((d): d is MatterLedgerDeliverable => Boolean(d));
-                  return (
-                    <div
-                      key={item.id}
-                      role="listitem"
-                      className="pp-ledger-row"
-                      data-focused={isFocused || undefined}
-                      data-status={item.status}
-                    >
-                      <div className="pp-ledger-row-main">
-                        <div className="pp-ledger-row-head">
-                          <span className="pp-ledger-dot" data-tone={meta.tone} />
-                          <span className="pp-ledger-row-title">{item.title}</span>
-                          {isFocused && <span className="pp-ledger-focus-tag">当前聚焦</span>}
-                          {(item.scopes ?? []).map((sc) => (
-                            <span key={sc} className="pp-ledger-scope-tag">{sc}</span>
-                          ))}
-                        </div>
-                        {item.summary && (
-                          <p className="pp-ledger-row-summary">{item.summary}</p>
-                        )}
-                        {linkedDels.length > 0 && (
-                          <div className="pp-ledger-row-chips">
-                            {linkedDels.map((del) => (
-                              <DeliverableStatusChip
-                                key={del.id}
-                                deliverable={del}
-                                onOpenDeliverable={onOpenDeliverable}
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <div className="pp-ledger-row-actions">
-                        <select
-                          className="pp-ledger-status-select"
-                          data-tone={meta.tone}
-                          aria-label={`修改「${item.title}」状态`}
-                          disabled={busy}
-                          value={item.status}
-                          onChange={(e) => {
-                            const nextStatus = e.target.value as MatterLedgerItemStatus;
-                            void onPatchLedger({
-                              upsertItems: [{ id: item.id, title: item.title, status: nextStatus }],
-                            });
-                          }}
-                        >
-                          {LEDGER_ITEM_STATUS_ORDER.map((st) => (
-                            <option key={st} value={st}>{LEDGER_ITEM_STATUS_META[st].label}</option>
-                          ))}
-                        </select>
-                        {item.sourceTaskId && onJumpToTurn && (
-                          <button
-                            type="button"
-                            className="pp-ledger-strip-btn"
-                            title="定位到上次处理此项的对话"
-                            onClick={() => {
-                              setExpanded(false);
-                              onJumpToTurn(item.sourceTaskId!);
-                            }}
-                          >
-                            定位
-                          </button>
-                        )}
-                        {onContinueItem && (
-                          <button
-                            type="button"
-                            className="pp-ledger-strip-btn"
-                            title="带上下文切回继续处理此项"
-                            onClick={() => {
-                              setExpanded(false);
-                              onContinueItem(item, buildContinueItemPrompt(item, delById));
-                            }}
-                          >
-                            继续
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="pp-ledger-drawer-foot">
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                {ledger.derived && onPersistDerived && (
-                  <button
-                    type="button"
-                    className="pp-ledger-strip-btn"
-                    disabled={busy}
-                    onClick={() => { void onPersistDerived(); }}
-                  >
-                    保存进度
-                  </button>
-                )}
-                {canSendPrompt && onSendLedgerPrompt && ledger.deliverables.length > 0 && (
-                  <button
-                    type="button"
-                    className="pp-ledger-strip-btn"
-                    disabled={busy}
-                    onClick={() => {
-                      setExpanded(false);
-                      void onSendLedgerPrompt(buildVerifyDeliverablesPrompt(ledger.deliverables));
-                    }}
-                  >
-                    核对远端产出状态
-                  </button>
-                )}
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                {showSidebarAction && onOpenOverviewSidebar && (
-                  <button
-                    type="button"
-                    className="pp-ledger-strip-btn"
-                    onClick={() => {
-                      setExpanded(false);
-                      onOpenOverviewSidebar();
-                    }}
-                  >
-                    在右侧概览管理 →
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="pp-ledger-strip-btn"
-                  onClick={() => setExpanded(false)}
-                >
-                  收起
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   );
 }
