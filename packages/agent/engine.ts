@@ -442,6 +442,7 @@ export class AgentEngine {
       scheduleTick: () => setImmediate(() => {
         if (!this.closed) this.tickBackground();
       }),
+      isRunActive: (runId) => Boolean(this.activeByRunId(runId)),
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
       },
@@ -5766,6 +5767,8 @@ export class AgentEngine {
       }
     }
     const safeNote = isSecretInput ? undefined : params.note;
+    const hadAnyWaiter = this.orchestrator.hasWaiter(params.approvalId);
+    const hadLiveWaiter = this.orchestrator.hasLiveWaiter(params.approvalId);
     const resolved = this.orchestrator.resolveApproval(
       params.approvalId,
       params.status,
@@ -5779,6 +5782,48 @@ export class AgentEngine {
           }
         : undefined,
     );
+    if (resolved.actionKind === "browser_takeover" && !hadAnyWaiter) {
+      const approved = resolved.status === "approved" && resolved.chosenOptionId !== "cancel";
+      void this.browser.completeApprovalIfPending(resolved.id, approved, safeNote);
+    }
+    const scheduleDetachedChatResume = () => {
+      if (hadLiveWaiter || resolved.rootTaskId) return;
+      if (resolved.status !== "approved" || resolved.chosenOptionId === "cancel") return;
+      if (
+        resolved.actionKind !== "browser_takeover"
+        && resolved.actionKind !== "secret_input"
+        && resolved.actionKind !== "capability_grant"
+      ) {
+        return;
+      }
+      setImmediate(() => {
+        if (this.closed || this.foregroundRuns.has(resolved.channelId)) return;
+        const detail = resolved.detail ?? {};
+        const tabId = typeof detail.tabId === "string" && detail.tabId.trim() ? detail.tabId.trim() : undefined;
+        const text = resolved.actionKind === "browser_takeover"
+          ? [
+              `我已在内置浏览器完成接管（「${resolved.title}」）并点击「已完成，交还伙伴继续」${tabId ? `（页签：${tabId}）` : ""}。`,
+              ...(safeNote?.trim() ? [`补充说明：${safeNote.trim()}`] : []),
+              `请先调用 browser_snapshot 确认最新登录态与页面内容，再直接继续完成刚才的任务。`,
+            ].join("\n")
+          : resolved.actionKind === "secret_input"
+            ? `我已通过安全表单保存「${resolved.title}」所需凭据，请直接继续完成刚才的任务。`
+            : [
+                `我已批准开通「${resolved.title}」权限，请使用新开通的能力继续完成刚才的任务。`,
+                ...(safeNote?.trim() ? [`补充说明：${safeNote.trim()}`] : []),
+              ].join("\n");
+        try {
+          this.send({
+            requestId: `approval-resume:${resolved.id}`,
+            channelId: resolved.channelId,
+            agentId: resolved.agentId,
+            text,
+          });
+        } catch {
+          // Non-fatal if channel/agent is unavailable or became busy
+        }
+      });
+    };
     this.store.audit.record({
       category: resolved.actionKind === "secret_input"
         ? "secret_access"
@@ -5837,9 +5882,11 @@ export class AgentEngine {
         const endpointId = target.endpointId;
         return this.connectors.refreshEndpointAfterBlindSecretSave(endpointId).then(() => {
           this.publish(this.snapshot(undefined, resolved.channelId));
+          scheduleDetachedChatResume();
           return resolved;
         });
       }
+      scheduleDetachedChatResume();
       return resolved;
     }
     const isConnectorExternalSend = resolved.actionKind === "external_send"
@@ -5869,6 +5916,7 @@ export class AgentEngine {
     if (resolved.actionKind === "owner_escalation" && resolved.status === "approved") {
       this.tickBackground();
     }
+    scheduleDetachedChatResume();
     if (rememberedPreference) {
       this.publish(this.snapshot(undefined, resolved.channelId));
       return { ...resolved, rememberedPreference };
@@ -6931,6 +6979,7 @@ export class AgentEngine {
       }
       this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
+      this.orchestrator.onRunEnded(runId, status);
       const extMetaDone = this.externalRunMeta.get(runId);
       if (extMetaDone) {
         this.externalRunMeta.delete(runId);

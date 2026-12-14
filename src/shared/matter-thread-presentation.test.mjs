@@ -681,3 +681,78 @@ test("hasSubsequentConversationAfter detects superseded interrupted turns while 
   // f2 only has a decision echo mail after it -> still the latest turn (keep retry)
   assert.equal(hasSubsequentConversationAfter(entries, 2), false);
 });
+
+test("cross-turn browser_takeover resolved after run finished renders as system_notice with 已完成接管 instead of 审校通过", () => {
+  const matter = {
+    task: { id: "matter-bt", title: "工坊测试", status: "running", createdAt: 1_000, updatedAt: 15_000 },
+    ownerAgentId: "agent:coder",
+    collaboratorIds: [],
+    matterPhase: "running",
+    progressDone: 0,
+    progressTotal: 1,
+    bossSummary: "已完成网页接管，伙伴正在继续执行",
+    pendingDecisionCount: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+  };
+  const takeover = {
+    id: "ap-bt-cross",
+    channelId: "ch-1",
+    taskId: "f1",
+    rootTaskId: "matter-bt",
+    runId: "run-f1",
+    agentId: "agent:coder",
+    actionKind: "browser_takeover",
+    title: "网页需要你接管：扫码 / 账号登录",
+    summary: "请完成登录后交还",
+    status: "approved",
+    chosenOptionId: "resume",
+    createdAt: 2_000,
+    resolvedAt: 15_000,
+  };
+  const runsByTask = {
+    f1: {
+      runId: "run-f1",
+      taskId: "f1",
+      status: "completed",
+      startedAt: 1_000,
+      updatedAt: 5_000,
+      finishedAt: 5_000,
+      durationMs: 4_000,
+      tools: [],
+      cliLogCount: 0,
+    },
+  };
+  const timeline = [
+    { id: "followup:f1", kind: "followup", at: 5_000, taskId: "f1", subKind: "followup_completed", title: "跟进", body: "请先登录" },
+  ];
+
+  const folded = collectFoldedRunApprovals({
+    matter,
+    decisions: [takeover],
+    runsByTask,
+    timeline,
+    hasRenderedRootTurn: false,
+  });
+  assert.equal(folded.foldedDecisionIds.has("ap-bt-cross"), false);
+
+  const pres = classifyMatterTimelineItem({
+    id: "decision:ap-bt-cross",
+    kind: "decision",
+    at: 15_000,
+    taskId: "f1",
+    fromAgentId: "agent:coder",
+    subKind: "approved",
+    title: takeover.title,
+    body: takeover.summary,
+    metadata: { approvalId: "ap-bt-cross", actionKind: "browser_takeover", chosenOptionId: "resume" },
+  }, {
+    rootTaskId: "matter-bt",
+    decisions: [takeover],
+    foldedDecisionIds: folded.foldedDecisionIds,
+    agentsById: AGENTS,
+  });
+  assert.equal(pres.kind, "system_notice");
+  assert.equal(pres.badge?.label, "已完成接管");
+  assert.notEqual(pres.badge?.label, "审校通过");
+});

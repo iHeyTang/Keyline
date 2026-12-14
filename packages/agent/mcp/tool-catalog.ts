@@ -2234,7 +2234,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "browser_request_takeover",
-          description: "Pause web automation on this tab and invite the human user to take over directly inside Keyline's embedded browser (for login/QR scan, CAPTCHA, payment, final submit confirmation, or manual steps). Reveals this tab inside Keyline and surfaces a resume decision card on Desktop & Mobile IM. Returns once the user hands control back or cancels.",
+          description: "Pause web automation on this tab and invite the human user to take over directly inside Keyline's embedded browser (for login/QR scan, CAPTCHA, payment, final submit confirmation, or manual steps). Reveals this tab inside Keyline and surfaces a resume decision card on Desktop & Mobile IM. This call blocks until the user hands control back or cancels—await it directly without a short yield timeout, and once control returns call browser_snapshot first to inspect the updated page.",
           inputSchema: {
             type: "object",
             properties: {

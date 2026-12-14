@@ -602,3 +602,265 @@ test("ControlledBrowserManager preserves conversation scope on human-opened tabs
   await manager.closeAll();
   assert.equal(manager.getSnapshot().tabs.length, 0);
 });
+
+test("detached browser_takeover resumes via continuation follow-up instead of flipping Matter to ready_to_close", async (t) => {
+  const store = new AgentStore(tempDir(t));
+  t.after(() => store.close());
+  const agent = store.workspace.getSecretaryAgent();
+
+  const activeRunIds = new Set(["run-takeover-early-exit"]);
+  let tickCount = 0;
+  const orchestrator = new TeamOrchestrator(store, {
+    onStateChange: () => {},
+    scheduleTick: () => { tickCount += 1; },
+    isRunActive: (runId) => activeRunIds.has(runId),
+  });
+
+  const matter = store.createBackgroundTask({
+    requestId: "req-matter-takeover",
+    title: "Mofli 捏宠测试",
+    text: "打开工坊并上传白兔参考图生成首版",
+    channelId: DEFAULT_CHANNEL_ID,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    taskKind: "matter",
+  });
+  store.updateMatterMeta(matter.id, { status: "completed", matterPhase: "completed", disposition: "needs_action" });
+
+  const followup = store.createBackgroundTask({
+    requestId: "req-followup-takeover",
+    title: "跟进：上传参考图",
+    text: "打开工坊并上传参考图",
+    channelId: DEFAULT_CHANNEL_ID,
+    assigneeAgentId: agent.id,
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "followup",
+  });
+  const submission = store.begin({
+    requestId: "req-run-takeover-early-exit",
+    text: "打开工坊并上传参考图",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+  }, "打开工坊并上传参考图");
+  const earlyRunId = submission.id;
+  activeRunIds.clear();
+  activeRunIds.add(earlyRunId);
+  store.background.updateMatterMeta(followup.id, { status: "running" }, Date.now());
+
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({
+    hostCall: async () => ({ ok: true }),
+    driver,
+    requestTakeoverApproval: (input, signal, onCreated) => orchestrator.requestApprovalDecision(input, signal, onCreated),
+    resolveApproval: (approvalId, status, note, chosenOptionId) =>
+      orchestrator.resolveApproval(approvalId, status, note, chosenOptionId, "desktop"),
+  });
+
+  const opened = await manager.open({
+    url: "https://mofli.superun.yun/studio",
+    context: {
+      actor: "agent",
+      runId: earlyRunId,
+      agentId: agent.id,
+      taskId: followup.id,
+      rootTaskId: matter.id,
+      channelId: DEFAULT_CHANNEL_ID,
+    },
+  });
+
+  const takeoverPromise = manager.requestHumanTakeover({
+    tabId: opened.tabId,
+    reason: "login",
+    summary: "请在工坊完成手机号登录并上传 IMG_2799.JPG 后交还给我。",
+    channelId: DEFAULT_CHANNEL_ID,
+    taskId: followup.id,
+    rootTaskId: matter.id,
+    runId: earlyRunId,
+    agentId: agent.id,
+  });
+
+  await new Promise((r) => setImmediate(r));
+  const pendingBefore = store.workspace.listApprovals({ rootTaskId: matter.id, status: "pending" });
+  assert.equal(pendingBefore.length, 1);
+  assert.equal(manager.getSnapshot().tabs[0].controlState, "awaiting_human");
+
+  // Simulate Codex ending its turn early while the user is still logging in
+  activeRunIds.delete(earlyRunId);
+  store.background.updateMatterMeta(followup.id, { status: "completed", finishedAt: Date.now() }, Date.now());
+  orchestrator.onRunEnded(earlyRunId, "completed");
+  orchestrator.onTaskRunFinished(followup.id, "completed", "已发起接管，请完成登录后点击「已完成，交还伙伴继续」。");
+
+  // Approval MUST remain pending while the user logs in, and Matter stays in needs_boss (not completed)
+  assert.equal(store.workspace.listApprovals({ rootTaskId: matter.id, status: "pending" }).length, 1);
+  assert.equal(store.getMatterXray(matter.id).matter.matterPhase, "needs_boss");
+  assert.equal(manager.getSnapshot().tabs[0].controlState, "awaiting_human");
+
+  // User finishes login and hands control back
+  const ticksBeforeResume = tickCount;
+  await manager.resumeFromHuman(opened.tabId, "已登录并上传兔子图");
+  const outcome = await takeoverPromise;
+
+  assert.equal(outcome.resumed, true);
+  assert.equal(manager.getSnapshot().tabs[0].pendingApprovalId, undefined);
+  assert.equal(manager.getSnapshot().tabs[0].controlState, "idle");
+  assert.ok(tickCount > ticksBeforeResume, "should schedule background tick for continuation follow-up");
+
+  const followupsAfter = store.listFollowupsForMatter(matter.id, false);
+  const continuation = store.background.findRequest(`takeover:${pendingBefore[0].id}`);
+  assert.ok(continuation, "should enqueue a continuation follow-up task when takeover resolves after run exited");
+  assert.equal(followupsAfter.some((f) => f.id === continuation.id), true);
+  assert.equal(continuation.status, "queued");
+  assert.match(continuation.title, /^承接网页接管：/);
+  assert.match(continuation.text, /browser_snapshot/);
+  assert.match(continuation.text, new RegExp(opened.tabId));
+  assert.match(continuation.text, /已登录并上传兔子图/);
+
+  const xrayAfter = store.getMatterXray(matter.id);
+  assert.equal(xrayAfter.matter.matterPhase, "running");
+  assert.equal(xrayAfter.matter.disposition, "in_progress");
+  assert.equal(xrayAfter.matter.handoffBrief, undefined);
+  assert.match(xrayAfter.matter.bossSummary, /已完成网页接管/);
+});
+
+test("cancelling a detached browser_takeover pauses with needs_next_step without cancelling the Matter", async (t) => {
+  const store = new AgentStore(tempDir(t));
+  t.after(() => store.close());
+  const agent = store.workspace.getSecretaryAgent();
+
+  const activeRunIds = new Set(["run-takeover-cancel"]);
+  const orchestrator = new TeamOrchestrator(store, {
+    onStateChange: () => {},
+    scheduleTick: () => {},
+    isRunActive: (runId) => activeRunIds.has(runId),
+  });
+
+  const matter = store.createBackgroundTask({
+    requestId: "req-matter-takeover-cancel",
+    title: "网页操作取消测试",
+    text: "打开后台检查数据",
+    channelId: DEFAULT_CHANNEL_ID,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    taskKind: "matter",
+  });
+  store.updateMatterMeta(matter.id, { status: "completed", matterPhase: "completed", disposition: "needs_action" });
+
+  const cancelSubmission = store.begin({
+    requestId: "req-run-takeover-cancel",
+    text: "打开后台检查数据",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+  }, "打开后台检查数据");
+  const cancelRunId = cancelSubmission.id;
+  activeRunIds.clear();
+  activeRunIds.add(cancelRunId);
+
+  let approvalId = "";
+  const approvalPromise = orchestrator.requestApprovalDecision({
+    channelId: DEFAULT_CHANNEL_ID,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    runId: cancelRunId,
+    agentId: agent.id,
+    actionKind: "browser_takeover",
+    title: "网页需要你接管：扫码 / 账号登录",
+    summary: "请登录后继续",
+    options: [
+      { id: "resume", label: "已完成，交还伙伴继续", tone: "primary" },
+      { id: "cancel", label: "停止当前网页操作", tone: "destructive" },
+    ],
+  }, undefined, (ap) => { approvalId = ap.id; });
+
+  activeRunIds.delete(cancelRunId);
+  orchestrator.onRunEnded(cancelRunId, "completed");
+
+  orchestrator.resolveApproval(approvalId, "rejected", "先不登了", "cancel", "desktop");
+  const decision = await approvalPromise;
+  assert.equal(decision.status, "rejected");
+  assert.equal(decision.detached, true);
+
+  const xray = store.getMatterXray(matter.id);
+  assert.notEqual(xray.matter.matterPhase, "cancelled", "cancelling a browser step must not cancel the parent Matter");
+  assert.equal(xray.matter.disposition, "needs_action");
+  assert.equal(xray.matter.handoffBrief?.readiness, "needs_next_step");
+  assert.match(xray.matter.bossSummary, /已停止当前网页操作/);
+  assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
+});
+
+test("live browser_takeover resumes in-turn without creating a duplicate continuation follow-up", async (t) => {
+  const store = new AgentStore(tempDir(t));
+  t.after(() => store.close());
+  const agent = store.workspace.getSecretaryAgent();
+
+  const activeRunIds = new Set(["run-takeover-live"]);
+  const orchestrator = new TeamOrchestrator(store, {
+    onStateChange: () => {},
+    scheduleTick: () => {},
+    isRunActive: (runId) => activeRunIds.has(runId),
+  });
+
+  const matter = store.createBackgroundTask({
+    requestId: "req-matter-takeover-live",
+    title: "同轮网页接管恢复",
+    text: "打开网站登录并抓取结果",
+    channelId: DEFAULT_CHANNEL_ID,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    taskKind: "matter",
+  });
+  store.background.updateMatterMeta(matter.id, { status: "running", matterPhase: "running" }, Date.now());
+
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({
+    hostCall: async () => ({ ok: true }),
+    driver,
+    requestTakeoverApproval: (input, signal, onCreated) => orchestrator.requestApprovalDecision(input, signal, onCreated),
+    resolveApproval: (approvalId, status, note, chosenOptionId) =>
+      orchestrator.resolveApproval(approvalId, status, note, chosenOptionId, "desktop"),
+  });
+
+  const liveSubmission = store.begin({
+    requestId: "req-run-takeover-live",
+    text: "打开网站登录并抓取结果",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+  }, "打开网站登录并抓取结果");
+  const liveRunId = liveSubmission.id;
+  activeRunIds.clear();
+  activeRunIds.add(liveRunId);
+
+  const opened = await manager.open({
+    url: "https://example.com/login",
+    context: {
+      actor: "agent",
+      runId: liveRunId,
+      agentId: agent.id,
+      taskId: matter.id,
+      rootTaskId: matter.id,
+      channelId: DEFAULT_CHANNEL_ID,
+    },
+  });
+
+  const takeoverPromise = manager.requestHumanTakeover({
+    tabId: opened.tabId,
+    reason: "login",
+    summary: "请登录账号",
+    channelId: DEFAULT_CHANNEL_ID,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    runId: liveRunId,
+    agentId: agent.id,
+  });
+
+  await new Promise((r) => setImmediate(r));
+  await manager.resumeFromHuman(opened.tabId);
+  const outcome = await takeoverPromise;
+
+  assert.equal(outcome.resumed, true);
+  assert.equal(manager.getSnapshot().tabs[0].controlState, "agent");
+  assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
+  const xray = store.getMatterXray(matter.id);
+  assert.equal(xray.matter.matterPhase, "running");
+  assert.equal(xray.matter.bossSummary, "已完成网页接管，伙伴正在继续执行");
+});

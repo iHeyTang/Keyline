@@ -1309,6 +1309,8 @@ export interface ApprovalDecisionResult {
   status: "approved" | "rejected";
   chosenOptionId?: string;
   note?: string;
+  /** True when the originating run had already ended before the user resolved this approval. */
+  detached?: boolean;
   rememberedPreference?: {
     scope: string;
     key: string;
