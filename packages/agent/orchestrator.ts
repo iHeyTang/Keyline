@@ -1274,23 +1274,19 @@ export class TeamOrchestrator {
   }
 
   /**
-   * Select runnable queued tasks whose DAG dependencies are met, respecting
-   * global channel guardrails (maxParallelTasks) and per-agent maxConcurrency.
+   * Select all runnable queued tasks whose DAG dependencies are met.
+   * Cross-task concurrency is uncapped across distinct Matters and partners;
+   * strict single-flight serialization is preserved per Matter (lead-owner turns).
    */
   selectRunnableTasks(
-    activeCounts: { total: number; byAgent: Record<string, number> },
-    globalLimit = 4,
+    _activeCounts?: { total: number; byAgent: Record<string, number> },
+    _globalLimit?: number,
   ): { task: BackgroundTask; attachments: string[] }[] {
-    const slots = Math.max(0, globalLimit - activeCounts.total);
-    if (slots === 0) return [];
-    const candidates = this.store.queuedBackgroundTasks();
+    const candidates = this.store.queuedBackgroundTasks(200);
     const chosen: { task: BackgroundTask; attachments: string[] }[] = [];
-    const agentLoads: Record<string, number> = { ...activeCounts.byAgent };
-
     const chosenMatterRoots = new Set<string>();
 
     for (const candidate of candidates) {
-      if (chosen.length >= slots) break;
       if (!this.store.workspace.areDependenciesMet(candidate.task.id)) continue;
       // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
       // within the same Matter so root + follow-ups never race, duplicate agents, or fight over UI.
@@ -1300,15 +1296,6 @@ export class TeamOrchestrator {
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
       }
-      const agentId = candidate.task.assigneeAgentId ?? "agent:general";
-      let maxAgent = 2;
-      try {
-        maxAgent = this.store.workspace.getAgent(agentId).maxConcurrency;
-      } catch {
-        maxAgent = 2;
-      }
-      if ((agentLoads[agentId] ?? 0) >= maxAgent) continue;
-      agentLoads[agentId] = (agentLoads[agentId] ?? 0) + 1;
       if (isLeadTurn && rootKey) {
         chosenMatterRoots.add(rootKey);
       }

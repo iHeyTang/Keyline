@@ -64,6 +64,57 @@ test("enforces strict single-flight serialization between root matter and follow
   assert.equal(pickedAfterRootDone[0].task.taskKind, "followup");
 });
 
+test("selectRunnableTasks allows unlimited parallel Matters for the same partner while still serializing within each Matter", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "并发测试团队", mission: "验证跨任务并发无硬上限" });
+  const dev = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "开发工程师",
+    description: "主力研发",
+    maxConcurrency: 2,
+  });
+
+  // Create 5 distinct Matters all owned by the SAME partner (with maxConcurrency=2)
+  const matters = [];
+  for (let i = 0; i < 5; i += 1) {
+    matters.push(engine.handle("matter_create", {
+      orgId: org.id,
+      title: `独立任务 ${i + 1}`,
+      text: `执行独立任务 ${i + 1}`,
+      ownerAgentId: dev.id,
+    }));
+  }
+
+  // Mark the first 2 Matters as actively running (would have saturated old maxConcurrency=2 and global=4)
+  startRunForTask(store, matters[0].task, dev.id, matters[0].task.channelId);
+  startRunForTask(store, matters[1].task, dev.id, matters[1].task.channelId);
+  // Queue a same-Matter followup on Matter #0 (must stay blocked while Matter #0 is running)
+  engine.handle("matter_instruct", {
+    taskId: matters[0].task.id,
+    instruction: "同任务追加要求",
+  });
+
+  const picked = engine.orchestrator.selectRunnableTasks({ total: 4, byAgent: { [dev.id]: 4 } }, 4);
+  const pickedIds = new Set(picked.map((entry) => entry.task.id));
+
+  assert.equal(picked.length, 3, "all 3 idle distinct Matters must start immediately regardless of partner/global counts");
+  assert.equal(pickedIds.has(matters[2].task.id), true);
+  assert.equal(pickedIds.has(matters[3].task.id), true);
+  assert.equal(pickedIds.has(matters[4].task.id), true);
+  assert.equal(
+    picked.some((entry) => entry.task.rootTaskId === matters[0].task.id && entry.task.taskKind === "followup"),
+    false,
+    "same-Matter followup must remain serialized behind active Matter #0 turn",
+  );
+});
+
 test("preserves needs_boss when escalating run finishes and auto-enqueues continuation followup on Boss decision", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
