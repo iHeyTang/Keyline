@@ -1110,10 +1110,12 @@ function ArtifactAudioPlayer({
 function InlineMediaArtifactCard({
   artifact,
   kind,
+  active = false,
   onOpenPreview,
 }: {
   artifact: AgentArtifactFile;
   kind: "video" | "audio" | "image";
+  active?: boolean;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
   const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, true);
@@ -1148,7 +1150,7 @@ function InlineMediaArtifactCard({
       : undefined;
 
     return (
-      <Card className="agent-media-card" data-media="video" data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
+      <Card className="agent-media-card" data-media="video" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
         <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
           {url && stage !== "failed" ? (
             <ArtifactVideoPlayer
@@ -1184,7 +1186,7 @@ function InlineMediaArtifactCard({
 
   if (kind === "audio") {
     return (
-      <Card className="agent-media-card" data-media="audio">
+      <Card className="agent-media-card" data-media="audio" data-active={active ? "true" : undefined}>
         <div className="agent-media-bar">
           <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
             <FileMark file={artifact} />
@@ -1194,7 +1196,7 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
-            <Tooltip content="放大预览" placement="up" renderAnchor={(props) => (
+            <Tooltip content="展开预览" placement="up" renderAnchor={(props) => (
               <Button {...props} iconOnly variant="text" aria-label={`预览 ${artifact.name}`}
                 onClick={() => onOpenPreview(artifact)}>
                 <ExpandGlyph />
@@ -1227,7 +1229,7 @@ function InlineMediaArtifactCard({
     : undefined;
 
   return (
-    <Card className="agent-media-card" data-media="image" data-sized={Boolean(mediaLayout) || undefined} style={imageCardStyle}>
+    <Card className="agent-media-card" data-media="image" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={imageCardStyle}>
       <button
         type="button"
         className="agent-image-inline-stage"
@@ -1333,7 +1335,7 @@ export function AgentArtifactCard({
   const [saveError, setSaveError] = useState("");
   const kind = detectArtifactPreviewKind(artifact);
   if (inlineMedia && (kind === "video" || kind === "audio" || kind === "image")) {
-    return <InlineMediaArtifactCard artifact={artifact} kind={kind} onOpenPreview={onOpenPreview} />;
+    return <InlineMediaArtifactCard artifact={artifact} kind={kind} active={active} onOpenPreview={onOpenPreview} />;
   }
   return (
     <StreamCard category="resource" tone="neutral" size="compact" active={active} className="agent-file-card">

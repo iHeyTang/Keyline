@@ -5,7 +5,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-import { MAX_UPLOAD_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
+import { MAX_ARTIFACT_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
 
@@ -745,15 +745,25 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
   };
 }
 
+export interface OutputArtifactSkip {
+  name: string;
+  size: number;
+  reason: "empty" | "too_large" | "duplicate" | "limit_reached";
+}
+
+export interface CollectOutputArtifactsOptions {
+  onSkip?: (skip: OutputArtifactSkip) => void;
+}
+
 export function collectOutputArtifacts(
   outputsDir: string,
-  register: (name: string, mimeType: string, bytes: Buffer) => Artifact,
+  register: (name: string, mimeType: string, bytes: Buffer) => Artifact | null | undefined,
   maxFiles = 16,
+  options?: CollectOutputArtifactsOptions,
 ): Artifact[] {
   if (!existsSync(outputsDir)) return [];
   const artifacts: Artifact[] = [];
   for (const entry of readdirSync(outputsDir).sort()) {
-    if (artifacts.length >= maxFiles) break;
     if (entry.startsWith(".")) continue;
     const full = join(outputsDir, entry);
     let stat;
@@ -762,9 +772,26 @@ export function collectOutputArtifacts(
     } catch {
       continue;
     }
-    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_UPLOAD_BYTES) continue;
+    if (!stat.isFile()) continue;
+    if (artifacts.length >= maxFiles) {
+      options?.onSkip?.({ name: entry, size: stat.size, reason: "limit_reached" });
+      continue;
+    }
+    if (stat.size === 0) {
+      options?.onSkip?.({ name: entry, size: 0, reason: "empty" });
+      continue;
+    }
+    if (stat.size > MAX_ARTIFACT_BYTES) {
+      options?.onSkip?.({ name: entry, size: stat.size, reason: "too_large" });
+      continue;
+    }
     const bytes = readFileSync(full);
-    artifacts.push(register(entry, inferMimeType(entry), bytes));
+    const registered = register(entry, inferMimeType(entry), bytes);
+    if (!registered) {
+      options?.onSkip?.({ name: entry, size: stat.size, reason: "duplicate" });
+      continue;
+    }
+    artifacts.push(registered);
   }
   return artifacts;
 }

@@ -11,7 +11,7 @@ import "./agent-snippet.css";
 type ReferenceKind = AgentInternalLink["kind"];
 const hints: Record<ReferenceKind, string> = {
   message: "跳到原消息",
-  artifact: "在工作台预览产物",
+  artifact: "在侧边栏预览产物",
   record: "查看原记录",
   task: "查看任务或话题",
   agent: "跳转到伙伴对话",

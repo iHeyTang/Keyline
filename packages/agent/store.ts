@@ -16,7 +16,7 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  MAX_ARTIFACT_BYTES, MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterHandoffBrief, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
@@ -2051,7 +2051,7 @@ export class AgentStore {
 
   readArtifactBytes(id: string): Buffer {
     const artifact = this.artifact(id);
-    return this.readArtifact(id, 0, artifact.size, MAX_UPLOAD_BYTES).buffer;
+    return this.readArtifact(id, 0, artifact.size, MAX_ARTIFACT_BYTES).buffer;
   }
 
   stopQueuedBackgroundTask(id: string, reason?: string) {
@@ -2480,6 +2480,39 @@ export class AgentStore {
     };
   }
 
+  private sanitizeArtifactName(name: string): string {
+    return name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").trim().slice(0, 160) || "attachment";
+  }
+
+  /**
+   * Finds an already-published output artifact in the same run whose sanitized name,
+   * byte size, and content match `binary`, excluding the run's user input attachments.
+   */
+  findMatchingRunOutputArtifact(runId: string | null, name: string, binary: Buffer): Artifact | undefined {
+    if (!runId) return undefined;
+    const normalizedName = this.sanitizeArtifactName(name).toLowerCase();
+    const row = this.db.prepare(`SELECT u.attachments
+      FROM runs r JOIN messages u ON u.id = r.user_id
+      WHERE r.id = ?`).get(runId) as { attachments?: string } | undefined;
+    const inputIds = new Set(row?.attachments ? unpack<Artifact[]>(row.attachments).map(({ id }) => id) : []);
+    const candidates = this.runArtifacts(runId).filter(
+      (art) => !inputIds.has(art.id)
+        && art.size === binary.length
+        && art.name.trim().toLowerCase() === normalizedName,
+    );
+    for (const candidate of candidates) {
+      try {
+        const existingBytes = this.readArtifactBytes(candidate.id);
+        if (Buffer.compare(existingBytes, binary) === 0) {
+          return candidate;
+        }
+      } catch {
+        // Ignore unreadable blobs and continue checking remaining candidates
+      }
+    }
+    return undefined;
+  }
+
   putArtifact(
     runId: string | null,
     name: string,
@@ -2488,10 +2521,10 @@ export class AgentStore {
     pending?: string[],
     explicitOrgId?: string | null,
   ): Artifact {
-    if (binary.length > MAX_UPLOAD_BYTES) throw new Error("文件大小不能超过 16 MB。");
+    if (binary.length > MAX_ARTIFACT_BYTES) throw new Error("文件大小不能超过 64 MB。");
     const artifact: Artifact = {
       id: randomUUID(),
-      name: name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").trim().slice(0, 160) || "attachment",
+      name: this.sanitizeArtifactName(name),
       mimeType: /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeType) && mimeType.length < 128
         ? mimeType.toLowerCase() : "application/octet-stream",
       size: binary.length,

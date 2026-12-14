@@ -107,6 +107,11 @@
 .agent-file-preview[data-compact="true"] .agent-video-shell[data-variant="modal"] .agent-video-element {
   max-height: calc(100vh - 190px);
 }
+.agent-file-preview[data-compact="true"] .agent-file-audio-stage {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 20px 16px;
+}
 .agent-file-preview[data-compact="true"] .agent-zip-explorer {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(120px, 38%) minmax(0, 1fr);
@@ -211,6 +216,10 @@
   border-color: var(--pp-hairline, var(--keyline-surface-border, rgb(0 0 0 / 9%)));
   background: var(--pp-surface-subtle, var(--keyline-surface-dialog, #fff));
   box-shadow: none;
+}
+
+.agent-media-card[data-active="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent, #007aff) 46%, transparent);
 }
 
 .agent-media-card[data-media="audio"] {

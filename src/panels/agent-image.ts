@@ -79,10 +79,10 @@ export async function readWorkspaceFileSliceRpc(
   });
 }
 
-const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 const CHUNK_BYTES = 512 * 1024;
 const CACHE_MAX_ENTRIES = 20;
-const CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const CACHE_MAX_BYTES = 128 * 1024 * 1024;
 
 interface CachedArtifactBytes {
   bytes: Uint8Array;
@@ -114,7 +114,7 @@ export async function readAgentArtifactBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (!artifact.size || artifact.size > MAX_ARTIFACT_BYTES) {
-    throw new Error("文件超出 16 MiB 在线预览限制，请保存到本地查看。");
+    throw new Error("文件超出 64 MiB 在线预览限制，请保存到本地查看。");
   }
   const hit = artifactBytesCache.get(artifact.id);
   if (hit && hit.size === artifact.size) {
@@ -169,7 +169,7 @@ export async function readWorkspaceFileBytes(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (!target.size || target.size > MAX_ARTIFACT_BYTES) {
-    throw new Error("文件超出 16 MiB 在线预览限制，请用系统应用打开或在访达中查看。");
+    throw new Error("文件超出 64 MiB 在线预览限制，请用系统应用打开或在访达中查看。");
   }
   const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
   const hit = artifactBytesCache.get(cacheKey);
@@ -266,7 +266,7 @@ export async function readToolImageBytes(
     if (res.name) resolvedName = res.name;
     if (res.mimeType) resolvedMime = res.mimeType;
     if (!totalSize || totalSize > MAX_ARTIFACT_BYTES) {
-      throw new Error("图片超出 16 MiB 在线预览限制。");
+      throw new Error("图片超出 64 MiB 在线预览限制。");
     }
     const binary = atob(res.base64);
     const chunk = new Uint8Array(binary.length);
