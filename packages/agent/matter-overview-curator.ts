@@ -95,6 +95,10 @@ export interface OverviewCuratorContext {
   documents?: readonly MatterDocument[];
   artifacts?: readonly Artifact[];
   fullHistory?: boolean;
+  /** Optional explicit user instruction / freshly verified facts to prioritize during curation. */
+  userInstruction?: string;
+  /** True when the user explicitly asked in chat to reorganize/edit the overview, allowing updates to user-locked entries. */
+  allowModifyUserLocked?: boolean;
 }
 
 export type OverviewCuratorCompleter = (
@@ -175,6 +179,24 @@ function clipBlock(raw: string | undefined, maxChars: number): string {
   return `${chars.slice(0, headCount).join("").trimEnd()}\n…（中间省略）…\n${chars.slice(chars.length - tailCount).join("").trimStart()}`;
 }
 
+const OVERVIEW_TARGET_RE = /(?:任务概览|概览|事项清单|事项列表|任务清单|工作项|任务进度|活账本|账本|\boverview\b|\bledger\b)/i;
+const OVERVIEW_CURATE_ACTION_RE = /(?:重新整理|重新梳理|整理|梳理|重整|重置|重构|清理|清空|合并|精简|去重|更新|修改|调整|删掉|删除|移除|核对|同步|汇总|归纳|\bcurate\b|\breorganize\b|\bclean\s*up\b|\brebuild\b|\bdedupe\b|\bmerge\b|\breset\b|\bsync\b)/i;
+
+/**
+ * Detect whether a user's latest chat message explicitly asks to organize, clean up, merge,
+ * or adjust the Matter's Overview so post-turn curation can automatically upgrade to full-history
+ * convergence with the user's instruction prioritized (even if the task agent didn't call the tool).
+ */
+export function detectExplicitOverviewCurationInstruction(userText?: string): string | undefined {
+  if (!userText) return undefined;
+  const cleaned = stripAgentDirectives(userText).trim();
+  if (!cleaned) return undefined;
+  if (!OVERVIEW_TARGET_RE.test(cleaned) || !OVERVIEW_CURATE_ACTION_RE.test(cleaned)) {
+    return undefined;
+  }
+  return clipBlock(cleaned, 800);
+}
+
 /**
  * Lightweight pre-filter before calling the System Assistant model automatically after a turn.
  * Keeps trivial 1-turn Q&As zero-cost and completely clean without creating empty/noisy overviews.
@@ -242,6 +264,18 @@ export function buildOverviewCuratorUserPrompt(ctx: OverviewCuratorContext): str
       ...(ctx.matterBrief.trim() ? [`原始需求：\n${clipBlock(ctx.matterBrief, 800)}`] : []),
     ].join("\n"),
   );
+
+  if (ctx.userInstruction?.trim()) {
+    sections.push(
+      [
+        "【本轮用户明确整理要求（最高优先级，请严格按此收敛和调整概览）】",
+        clipBlock(ctx.userInstruction, 1_400),
+        ...(ctx.allowModifyUserLocked
+          ? ["（注：本次由用户明确发起概览调整，若上述要求涉及合并、改写或移除带 userLocked 的旧条目，请按用户最新要求执行。）"]
+          : []),
+      ].join("\n"),
+    );
+  }
 
   if (ctx.existingLedger) {
     const compactExisting = {
@@ -509,11 +543,13 @@ export function applyCuratedOverviewSnapshot(
     sourceTaskId?: string;
     now?: number;
     curatorMeta?: Omit<MatterWorkingLedgerCuratorMeta, "curatedAt">;
+    allowModifyUserLocked?: boolean;
   } = {},
 ): MatterWorkingLedger | undefined {
   const now = ctx.now ?? Date.now();
   const prevItems = existing?.items ?? [];
   const prevDeliverables = existing?.deliverables ?? [];
+  const protectUserLocked = ctx.allowModifyUserLocked !== true;
 
   if (
     snapshot.skip
@@ -576,7 +612,7 @@ export function applyCuratedOverviewSnapshot(
     if (input.id && input.id !== id) delIdAlias.set(input.id, id);
     if (canonicalKey) seenDelKeys.add(canonicalKey);
 
-    const isUserLocked = prev?.source === "user";
+    const isUserLocked = protectUserLocked && prev?.source === "user";
     if (isUserLocked && prev) preservedUserDelIds.add(prev.id);
 
     deliverables.push({
@@ -596,14 +632,16 @@ export function applyCuratedOverviewSnapshot(
     if (deliverables.length >= MAX_CURATED_DELIVERABLES) break;
   }
 
-  // Ensure manually added user deliverables are never silently dropped
-  for (const prev of prevDeliverables) {
-    if (prev.source !== "user" || preservedUserDelIds.has(prev.id)) continue;
-    if (deliverables.some((d) => d.id === prev.id)) continue;
-    deliverables.push({
-      ...prev,
-      ...(prev.itemIds ? { itemIds: [...prev.itemIds] } : {}),
-    });
+  // Ensure manually added user deliverables are never silently dropped during routine auto-curation
+  if (protectUserLocked) {
+    for (const prev of prevDeliverables) {
+      if (prev.source !== "user" || preservedUserDelIds.has(prev.id)) continue;
+      if (deliverables.some((d) => d.id === prev.id)) continue;
+      deliverables.push({
+        ...prev,
+        ...(prev.itemIds ? { itemIds: [...prev.itemIds] } : {}),
+      });
+    }
   }
 
   // 2. Build converged items (deduplicated)
@@ -623,7 +661,7 @@ export function applyCuratedOverviewSnapshot(
     if (input.id && input.id !== id) itemIdAlias.set(input.id, id);
     if (normTitle) seenItemTitles.add(normTitle);
 
-    const isUserLocked = prev?.source === "user";
+    const isUserLocked = protectUserLocked && prev?.source === "user";
     if (isUserLocked && prev) preservedUserItemIds.add(prev.id);
 
     const changedSincePrev = !prev
@@ -651,15 +689,17 @@ export function applyCuratedOverviewSnapshot(
     if (items.length >= MAX_CURATED_ITEMS) break;
   }
 
-  // Ensure manually added user items are never silently dropped
-  for (const prev of prevItems) {
-    if (prev.source !== "user" || preservedUserItemIds.has(prev.id)) continue;
-    if (items.some((it) => it.id === prev.id)) continue;
-    items.push({
-      ...prev,
-      ...(prev.scopes ? { scopes: [...prev.scopes] } : {}),
-      ...(prev.deliverableIds ? { deliverableIds: [...prev.deliverableIds] } : {}),
-    });
+  // Ensure manually added user items are never silently dropped during routine auto-curation
+  if (protectUserLocked) {
+    for (const prev of prevItems) {
+      if (prev.source !== "user" || preservedUserItemIds.has(prev.id)) continue;
+      if (items.some((it) => it.id === prev.id)) continue;
+      items.push({
+        ...prev,
+        ...(prev.scopes ? { scopes: [...prev.scopes] } : {}),
+        ...(prev.deliverableIds ? { deliverableIds: [...prev.deliverableIds] } : {}),
+      });
+    }
   }
 
   // 3. Sync bidirectional item <-> deliverable references cleanly
@@ -792,6 +832,7 @@ export async function curateMatterOverviewWithCompleter(
     sourceTaskId: opts.sourceTaskId,
     now: opts.now,
     curatorMeta: opts.curatorMeta,
+    allowModifyUserLocked: ctx.allowModifyUserLocked,
   });
   return {
     ok: true,

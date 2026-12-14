@@ -4,6 +4,7 @@ import {
   applyCuratedOverviewSnapshot,
   buildOverviewCuratorUserPrompt,
   curateMatterOverviewWithCompleter,
+  detectExplicitOverviewCurationInstruction,
   parseCuratedOverviewOutput,
   shouldAutoCurateMatterOverview,
 } from "./matter-overview-curator.ts";
@@ -200,4 +201,57 @@ test("curateMatterOverviewWithCompleter runs end-to-end and handles skip or inva
   );
   assert.equal(invalid.ok, false);
   assert.equal(invalid.ledger, undefined);
+});
+
+test("detectExplicitOverviewCurationInstruction detects direct chat curation requests and ignores normal chat", () => {
+  assert.ok(detectExplicitOverviewCurationInstruction("概览太乱了，帮我重新整理下"));
+  assert.ok(detectExplicitOverviewCurationInstruction("把任务概览里第 4/5 项合并，删掉重复项"));
+  assert.ok(detectExplicitOverviewCurationInstruction("先查下这 3 个 MR 合入没，顺便更新任务进度"));
+  assert.ok(detectExplicitOverviewCurationInstruction("Please clean up and reorganize the overview"));
+
+  assert.equal(detectExplicitOverviewCurationInstruction("帮我修复一下登录弹窗报错"), undefined);
+  assert.equal(detectExplicitOverviewCurationInstruction("这个页面样式有点挤，调宽一点"), undefined);
+});
+
+test("explicit chat curation prompt prioritizes userInstruction and allowModifyUserLocked honors requested edits", () => {
+  const existing = {
+    version: 2,
+    items: [
+      { id: "user-item-a", title: "测试项 A", status: "todo", updatedAt: 100, source: "user" },
+      { id: "user-item-b", title: "测试项 B", status: "todo", updatedAt: 100, source: "user" },
+    ],
+    deliverables: [],
+    decisions: [],
+    turnDeltas: [],
+    updatedAt: 100,
+  };
+
+  const prompt = buildOverviewCuratorUserPrompt({
+    matterTitle: "发版检查",
+    matterBrief: "准备发版",
+    existingLedger: existing,
+    turns: [{ taskId: "f1", kind: "followup", at: 200, userPrompt: "把测试项 A 和 B 合并成一项" }],
+    fullHistory: true,
+    userInstruction: "把测试项 A 和 B 合并成「合并回归测试」",
+    allowModifyUserLocked: true,
+  });
+  assert.match(prompt, /本轮用户明确整理要求（最高优先级/);
+  assert.match(prompt, /把测试项 A 和 B 合并成「合并回归测试」/);
+  assert.match(prompt, /允许|请按用户最新要求执行/);
+
+  // With allowModifyUserLocked: true, removing/merging old user items is honored cleanly
+  const converged = applyCuratedOverviewSnapshot(
+    existing,
+    {
+      goalSummary: "发版前合并回归测试",
+      items: [{ id: "user-item-a", title: "合并回归测试", status: "in_progress" }],
+      deliverables: [],
+      deltaSummary: "按用户要求合并测试项 A/B",
+    },
+    { sourceTaskId: "f1", now: 300, allowModifyUserLocked: true },
+  );
+  assert.ok(converged);
+  assert.equal(converged.items.length, 1);
+  assert.equal(converged.items[0]?.title, "合并回归测试");
+  assert.equal(converged.items[0]?.status, "in_progress");
 });

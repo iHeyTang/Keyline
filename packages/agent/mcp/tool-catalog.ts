@@ -671,8 +671,27 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
 
       tools.push(
         {
+          name: "matter_overview_curate",
+          description: "Delegate full-history, deduplicated curation of this Matter's Overview (items & deliverables) to Keyline's software-level Overview Curator. Call this whenever the user explicitly asks in chat to organize, clean up, merge, reset, or rebuild the Matter Overview. If external verification is also needed (e.g. checking git/MR/PR remote status), verify those facts first and pass them in `instruction` so the Overview Curator converges everything cleanly without leaving stale duplicates.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
+              instruction: {
+                type: "string",
+                description: "User's specific curation/reorganization requirements and/or freshly verified external facts (e.g. '合并第4/5项；已核实 Glow !2613 已合入').",
+              },
+              fullHistory: {
+                type: "boolean",
+                description: "Review the full Matter conversation history for complete convergence (defaults to true).",
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
           name: "matter_ledger_update",
-          description: "Explicitly patch the Matter Overview (work items or external deliverable statuses). Routine overview curation is handled automatically in the background by Keyline's System Assistant — only call this tool when the user explicitly asks to verify or update remote deliverable/item statuses.",
+          description: "Explicitly apply an incremental patch to the Matter Overview (single item or remote deliverable status update). For full overview cleanup, deduplication, or reorganization requested by the user, prefer `matter_overview_curate` instead.",
           inputSchema: {
             type: "object",
             properties: {

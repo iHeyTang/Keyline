@@ -66,7 +66,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
   type RuntimeProviderRecord, type ScheduleWorkflowMode,
@@ -212,6 +212,13 @@ export interface McpBridgeCallbacks {
     preferenceKey?: string;
   }) => unknown;
   onMatterChanged?: (channelId: string) => void;
+  onCurateMatterOverview?: (params: {
+    rootTaskId: string;
+    sourceTaskId?: string;
+    instruction?: string;
+    fullHistory?: boolean;
+    allowModifyUserLocked?: boolean;
+  }) => Promise<MatterWorkingLedger | undefined>;
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
   getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;

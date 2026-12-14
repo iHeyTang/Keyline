@@ -280,6 +280,37 @@ export async function handleWorkspaceMcpTool(
         return saved;
       }
 
+      case "matter_overview_curate": {
+        const targetId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : grant.rootTaskId;
+        if (!targetId) throw new Error("当前不在顶层任务上下文中，无法整理任务概览。");
+        const target = ctx.store.background.findTask(targetId);
+        if (!target) throw new Error("找不到对应的任务。");
+        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+        if (!ctx.callbacks.onCurateMatterOverview) {
+          throw new Error("当前运行环境暂不支持系统概览整理器。");
+        }
+        const instruction = typeof args.instruction === "string" && args.instruction.trim()
+          ? args.instruction.trim().slice(0, 1_400)
+          : undefined;
+        const fullHistory = args.fullHistory === false ? false : true;
+        const curated = await ctx.callbacks.onCurateMatterOverview({
+          rootTaskId: rootId,
+          sourceTaskId: grant.taskId ?? rootId,
+          ...(instruction ? { instruction } : {}),
+          fullHistory,
+          allowModifyUserLocked: true,
+        });
+        return {
+          ok: true,
+          rootTaskId: rootId,
+          itemCount: curated?.items.length ?? 0,
+          deliverableCount: curated?.deliverables.length ?? 0,
+          ...(curated ? { workingLedger: curated } : {}),
+        };
+      }
+
       case "matter_ledger_update": {
         const targetId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
           ? args.rootTaskId.trim()
