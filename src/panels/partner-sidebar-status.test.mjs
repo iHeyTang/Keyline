@@ -58,7 +58,7 @@ test("resolvePartnerRowLiveStatus distinguishes direct chat output, collapsed ex
   assert.equal(collapsedExt.isBusy, true);
   assert.equal(collapsedExt.badgeKind, "chat");
   assert.equal(collapsedExt.badgeLabel, "输出中");
-  assert.equal(collapsedExt.avatarScene, "speaking");
+  assert.equal(collapsedExt.avatarScene, "responding");
 
   // Expanded external channel leaves parent partner row clean (child row renders the badge)
   const expandedExt = resolvePartnerRowLiveStatus({

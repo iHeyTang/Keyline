@@ -9,7 +9,7 @@ export function formatLiveChatPhaseLabel(phase?: RunPhase): string {
 }
 
 export function chatPhaseToAvatarScene(phase?: RunPhase): PartnerCompanionScene {
-  if (phase === "answer") return "speaking";
+  if (phase === "answer") return "responding";
   if (phase === "tool") return "tooling";
   return "thinking";
 }

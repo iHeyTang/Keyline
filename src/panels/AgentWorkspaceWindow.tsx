@@ -133,6 +133,7 @@ import { resolveToolInternalLinkDestination } from "./conversation-tool-routing"
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
 import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
 import {
+  chatPhaseToAvatarScene,
   formatLiveChatPhaseLabel,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
@@ -6033,7 +6034,7 @@ export function AgentWorkspaceWindow({
                                 agent={chAgent}
                                 size="sm"
                                 animated={Boolean(topicChatRun)}
-                                scene={topicPendingCount > 0 ? "waiting" : topicChatRun ? (topicChatRun.phase === "answer" ? "speaking" : topicChatRun.phase === "tool" ? "tooling" : "thinking") : "idle"}
+                                scene={topicPendingCount > 0 ? "waiting" : topicChatRun ? chatPhaseToAvatarScene(topicChatRun.phase) : "idle"}
                                 dotState={topicChatRun ? "busy" : undefined}
                                 fallbackLabel="AI"
                               />
