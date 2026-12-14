@@ -1517,3 +1517,202 @@ rl.on("line", (line) => {
     _meta: null,
   });
 });
+
+test("AcpLocalAdapter safely bounds oversized multi-line agy CommandLine approvals and never crashes on callback errors", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const dir = tempDir(t);
+  const longMultiLineCommand = [
+    'S="/Users/dev/CodeRepo/superun"',
+    'echo "=== macbuild local branches ==="',
+    "for b in feat/20261201/app-native-phase1 feat/20261202/wechat-auth fix/20261203/wechat-auth-nonblocking-build; do",
+    '  echo "[$b] $(git -C "$S/superun-macbuild" log --oneline origin/main..$b)"',
+    "done",
+    `# padding ${"x".repeat(1200)}`,
+  ].join("\n");
+  const hugeExtraBlob = "z".repeat(40_000);
+
+  const mockAgy = join(dir, "agy");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const LONG_CMD = ${JSON.stringify(longMultiLineCommand)};
+const HUGE_BLOB = ${JSON.stringify(hugeExtraBlob)};
+let promptId = null;
+let mode = "";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-long-sess" } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    mode = text.includes("AUTO_APPROVE_WECHAT") ? "auto" : "ask";
+    send({
+      jsonrpc: "2.0",
+      id: "agy-long-perm-1",
+      method: "session/request_permission",
+      params: {
+        toolCall: {
+          toolCallId: "call_long_1",
+          title: LONG_CMD,
+          kind: "execute",
+          rawInput: { CommandLine: LONG_CMD, hugePayload: HUGE_BLOB },
+        },
+        options: [
+          { optionId: "allow_once", kind: "allow_once" },
+          { optionId: "reject_once", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (msg.id === "agy-long-perm-1" && promptId !== null) {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: JSON.stringify({ mode, outcome: msg.result?.outcome }) },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    clearCliInteractiveProtocolCache();
+  });
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+
+  // 1. workspace_write mode: oversized multi-line CommandLine (>1.3KB) + huge rawInput (>40KB)
+  //    must cleanly create a bounded approval card instead of throwing and crashing agent-runner.
+  const askAgent = engine.handle("agent_upsert", {
+    id: "agent:agy-ask",
+    slug: "agy-ask",
+    name: "AGY 审批测试",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const askChannel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "AGY 超长命令审批测试",
+    primaryAgentId: askAgent.id,
+  });
+  const runAsk = engine.handle("send", {
+    requestId: "agy-long-cmd-ask-1",
+    channelId: askChannel.id,
+    text: "ASK_LONG_CMD",
+  });
+
+  const pending = await waitUntil(() => engine.handle("approvals_list", { channelId: askChannel.id, status: "pending" })[0] ?? null);
+  assert.ok(Buffer.byteLength(pending.title, "utf8") <= 320, `title exceeded 320 bytes: ${Buffer.byteLength(pending.title, "utf8")}`);
+  assert.ok(!pending.title.includes("\n"), "approval title must be single-line");
+  assert.ok(pending.title.includes("Antigravity CLI"));
+  assert.ok(typeof pending.detail.command === "string" && pending.detail.command.includes("feat/20261202/wechat-auth"));
+  assert.ok(Buffer.byteLength(JSON.stringify(pending.detail), "utf8") <= 32_768);
+  engine.handle("approval_resolve", { approvalId: pending.id, status: "approved", chosenOptionId: "accept" });
+
+  const snapAsk = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: askChannel.id });
+    const r = s.runs.find((x) => x.id === runAsk.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snapAsk.runs[0].status, "completed", snapAsk.runs[0].error);
+  assert.deepEqual(JSON.parse(snapAsk.messages.at(-1).text).outcome, { outcome: "selected", optionId: "allow_once" });
+
+  // 2. auto_approve mode: same multi-line git command referencing feat/20261202/wechat-auth
+  //    must auto-approve directly with zero popup cards.
+  const autoAgent = engine.handle("agent_upsert", {
+    id: "agent:agy-auto",
+    slug: "agy-auto",
+    name: "AGY 自动放行测试",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "auto_approve",
+  });
+  const autoChannel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "AGY wechat 分支命令自动放行",
+    primaryAgentId: autoAgent.id,
+  });
+  const runAuto = engine.handle("send", {
+    requestId: "agy-long-cmd-auto-1",
+    channelId: autoChannel.id,
+    text: "AUTO_APPROVE_WECHAT",
+  });
+  const snapAuto = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: autoChannel.id });
+    const r = s.runs.find((x) => x.id === runAuto.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snapAuto.runs[0].status, "completed", snapAuto.runs[0].error);
+  assert.equal(engine.handle("approvals_list", { channelId: autoChannel.id }).length, 0);
+  assert.deepEqual(JSON.parse(snapAuto.messages.at(-1).text).outcome, { outcome: "selected", optionId: "allow_once" });
+
+  // 3. Direct AcpLocalAdapter test: if onPermissionRequest rejects/throws, adapter catches it cleanly,
+  //    sends a cancelled response back to ACP child, and NEVER produces an unhandledRejection.
+  const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
+  const adapter = new AcpLocalAdapter();
+  t.after(() => adapter.dispose());
+  let unhandledCount = 0;
+  const onUnhandled = () => { unhandledCount += 1; };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+
+  const events = [];
+  await adapter.run({
+    runId: "acp-throw-test",
+    channelId: "ch-throw",
+    provider: {
+      id: "rt:agy-direct",
+      name: "Antigravity CLI",
+      kind: "acp_local",
+      preset: "agy",
+      command: mockAgy,
+      config: { args: ["acp", "--stdio"] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    agent: autoAgent,
+    executionSafetyMode: "workspace_write",
+    prompt: "ASK_THROW_TEST",
+    systemContext: "",
+    attachments: [],
+    cwd: dir,
+    taskDir: dir,
+    timeoutMs: 15_000,
+    signal: new AbortController().signal,
+    onPermissionRequest: async () => {
+      throw new Error("simulated approval store error");
+    },
+  }, (ev) => events.push(ev));
+
+  assert.equal(unhandledCount, 0, "onPermissionRequest rejection must not leak as unhandledRejection");
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, "ACP turn should still finish after cleanly rejecting failed permission callback");
+  assert.deepEqual(JSON.parse(completed.finalText).outcome, { outcome: "cancelled", optionId: "reject_once" });
+  assert.ok(events.some((e) => e.type === "cli_log" && e.stream === "stderr" && e.line.includes("simulated approval store error")));
+});

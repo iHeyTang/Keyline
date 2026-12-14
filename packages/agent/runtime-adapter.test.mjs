@@ -1001,6 +1001,68 @@ test("classifyAcpPermissionRequest classifies actions accurately and enforces Ex
     classifyAcpPermissionRequest("Modify hosts extension config", { toolCall: { kind: "edit" } }, "workspace_write"),
     { decision: "ask", actionKind: "extension_write" },
   );
+
+  // Local git/test shell commands referencing branch or file names containing wechat/publish/hosts
+  // must NOT be falsely classified as external_send or extension_write under auto_approve.
+  const gitBranchCmd = [
+    'S="/Users/dev/superun"',
+    'for b in feat/20261202/wechat-auth fix/20261203/wechat-auth-nonblocking-build; do',
+    '  git -C "$S/superun-macbuild" log --oneline "origin/main..$b"',
+    "done",
+  ].join("\n");
+  assert.deepEqual(
+    classifyAcpPermissionRequest(gitBranchCmd, {
+      toolCall: { kind: "execute", name: "run_command", rawInput: { CommandLine: gitBranchCmd } },
+    }, "auto_approve"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+  const publishTestCmd = "cd /Users/dev/superun\nnode --test scripts/publish-artifacts.test.mjs";
+  assert.deepEqual(
+    classifyAcpPermissionRequest(publishTestCmd, {
+      toolCall: { kind: "execute", name: "run_command", rawInput: { CommandLine: publishTestCmd } },
+    }, "auto_approve"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("git -C /Users/dev/Keyline-Hosts status", {
+      toolCall: { kind: "execute", rawInput: { CommandLine: "git -C /Users/dev/Keyline-Hosts status" } },
+    }, "auto_approve"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+
+  // Reading or editing source files mentioning wechat/email/publish must not trigger external_send.
+  assert.deepEqual(
+    classifyAcpPermissionRequest("File src/auth/wechat-login.ts", {
+      toolCall: { kind: "read", rawInput: { Path: "src/auth/wechat-login.ts" } },
+    }, "auto_approve"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("File src/auth/wechat-login.ts", {
+      toolCall: { kind: "edit", rawInput: { Path: "src/auth/wechat-login.ts", Replacement: "publish email slack" } },
+    }, "workspace_write"),
+    { decision: "allow", actionKind: "destructive_command" },
+  );
+
+  // Genuine outbound publishing / webhook / messaging shell commands still require approval even in full_auto.
+  assert.deepEqual(
+    classifyAcpPermissionRequest("npm publish --access public", {
+      toolCall: { kind: "execute", rawInput: { CommandLine: "npm publish --access public" } },
+    }, "full_auto"),
+    { decision: "ask", actionKind: "external_send" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("curl -X POST https://open.feishu.cn/open-apis/bot/v2/hook/abc -d '{}'", {
+      toolCall: { kind: "execute", rawInput: { CommandLine: "curl -X POST https://open.feishu.cn/open-apis/bot/v2/hook/abc -d '{}'" } },
+    }, "full_auto"),
+    { decision: "ask", actionKind: "external_send" },
+  );
+  assert.deepEqual(
+    classifyAcpPermissionRequest("echo '127.0.0.1 demo.local' >> /etc/hosts", {
+      toolCall: { kind: "execute", rawInput: { CommandLine: "echo '127.0.0.1 demo.local' >> /etc/hosts" } },
+    }, "auto_approve"),
+    { decision: "ask", actionKind: "destructive_command" },
+  );
 });
 
 test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async () => {

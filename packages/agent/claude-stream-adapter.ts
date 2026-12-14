@@ -9,9 +9,12 @@ import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from 
 import {
   buildRuntimePermissionOptions,
   classifyRuntimePermissionAction,
+  formatRuntimePermissionTitle,
   isSessionApprovalChoice,
+  MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
+  sanitizeRuntimePermissionDetail,
   summarizeToolInputPreview,
 } from "./runtime-permissions.ts";
 import type {
@@ -283,16 +286,20 @@ export async function runClaudeStreamControl(
         const decision = normalizePermissionDecision(
           await request.onPermissionRequest({
             actionKind: classified.actionKind,
-            title: described.title,
-            summary: described.summary,
+            title: formatRuntimePermissionTitle(described.title, {
+              engineLabel,
+              command: typeof described.detail.command === "string" ? described.detail.command : undefined,
+              fallback: `允许 ${engineLabel} 调用工具 ${toolName}`,
+            }),
+            summary: boundText(described.summary, MAX_APPROVAL_SUMMARY_BYTES),
             options: buildRuntimePermissionOptions({
               allowSession: classified.actionKind !== "external_send",
             }),
-            detail: {
+            detail: sanitizeRuntimePermissionDetail({
               engine: engineLabel,
               cwd: request.cwd,
               ...described.detail,
-            },
+            }),
           }),
         );
         allow = decision.status === "approved";
@@ -303,6 +310,14 @@ export async function runClaudeStreamControl(
         if (!allow && decision.note?.trim()) {
           denyMessage = decision.note.trim();
         }
+      } catch (err) {
+        allow = false;
+        denyMessage = `Keyline 审批弹窗创建失败，已自动拒绝：${errorMessage(err)}`;
+        emit({
+          type: "cli_log",
+          stream: "stderr",
+          line: boundText(`[claude-permission] ${denyMessage}`, MAX_LOG_LINE_BYTES),
+        });
       } finally {
         pauseableTimeout.resume();
       }
@@ -354,7 +369,13 @@ export async function runClaudeStreamControl(
       }
     }
     if (parsedFrame?.type === "control_request") {
-      void handleControlRequest(parsedFrame);
+      void handleControlRequest(parsedFrame).catch((err) => {
+        emit({
+          type: "cli_log",
+          stream: "stderr",
+          line: boundText(`[claude-permission] 控制请求处理失败：${errorMessage(err)}`, MAX_LOG_LINE_BYTES),
+        });
+      });
       return true;
     }
     if (parsedFrame?.type === "control_response" || parsedFrame?.type === "keep_alive") {

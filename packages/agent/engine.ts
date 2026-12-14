@@ -218,11 +218,14 @@ import {
   type OsSandboxSettings,
 } from "./os-sandbox.ts";
 import {
+  formatRuntimePermissionTitle,
   isAlwaysApprovalChoice,
   isSessionApprovalChoice,
+  MAX_APPROVAL_SUMMARY_BYTES,
   MCP_ELICITATION_GRANTS_SETTING_KEY,
   normalizePersistedMcpElicitationGrants,
   removePersistedMcpElicitationGrant,
+  sanitizeRuntimePermissionDetail,
   upsertPersistedMcpElicitationGrant,
   type PersistedMcpElicitationGrant,
   type RuntimePermissionRequest,
@@ -7246,16 +7249,20 @@ export class AgentEngine {
               runId,
               agentId: agent.id,
               actionKind: perm.actionKind,
-              title: perm.title,
-              ...(perm.summary ? { summary: perm.summary } : {}),
+              title: formatRuntimePermissionTitle(perm.title, {
+                engineLabel: currentProvider.name,
+                command: typeof perm.detail.command === "string" ? perm.detail.command : undefined,
+                fallback: "工具权限请求",
+              }),
+              ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
               ...(perm.options?.length ? { options: perm.options } : {}),
-              detail: {
+              detail: sanitizeRuntimePermissionDetail({
                 source: "runtime_permission",
                 runtimeProviderId: currentProvider.id,
                 runtimeName: currentProvider.name,
                 ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
                 ...perm.detail,
-              },
+              }),
             }, active.externalAbort!.signal);
           },
         }, (event) => {

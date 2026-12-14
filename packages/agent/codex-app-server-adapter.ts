@@ -16,10 +16,13 @@ import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
   buildRuntimePermissionOptions,
+  formatRuntimePermissionTitle,
   isAlwaysApprovalChoice,
   isSessionApprovalChoice,
+  MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
+  sanitizeRuntimePermissionDetail,
   summarizeToolInputPreview,
 } from "./runtime-permissions.ts";
 import type {
@@ -711,8 +714,12 @@ export async function runCodexViaAppServer(
       try {
         const raw = await request.onPermissionRequest({
           actionKind: promptInput.actionKind,
-          title: promptInput.title,
-          ...(promptInput.summary ? { summary: promptInput.summary } : {}),
+          title: formatRuntimePermissionTitle(promptInput.title, {
+            engineLabel: "Codex",
+            command: typeof promptInput.detail.command === "string" ? promptInput.detail.command : undefined,
+            fallback: "允许 Codex 执行受限操作",
+          }),
+          ...(promptInput.summary ? { summary: boundText(promptInput.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
           options: buildRuntimePermissionOptions({
             allowSession: promptInput.allowSession,
             allowAlways: promptInput.allowAlways,
@@ -723,10 +730,10 @@ export async function runCodexViaAppServer(
             alwaysLabel: promptInput.alwaysLabel,
             alwaysDescription: promptInput.alwaysDescription,
           }),
-          detail: {
+          detail: sanitizeRuntimePermissionDetail({
             engine: "Codex",
             ...promptInput.detail,
-          },
+          }),
         });
         return normalizePermissionDecision(raw);
       } finally {
