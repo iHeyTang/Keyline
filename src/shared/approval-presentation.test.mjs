@@ -83,6 +83,29 @@ test("resolveApprovalOptions orders destructive left and primary right and adds 
   assert.deepEqual(opts.map((o) => o.id), ["reject", "approve_and_auto_send", "approve_send"]);
 });
 
+test("resolveApprovalOptions orders MCP elicitation persist choices cleanly and extracts elicitationUrl", () => {
+  const ap = makeApproval({
+    actionKind: "system_change",
+    title: "允许 MCP 服务 cua_repl 继续操作",
+    summary: 'Allow Computer Use to use "iPhone Mirroring"?',
+    options: [
+      { id: "accept", label: "允许本次", tone: "primary" },
+      { id: "accept_session", label: "本会话放行", tone: "default" },
+      { id: "accept_always", label: "始终允许", tone: "default" },
+      { id: "decline", label: "拒绝", tone: "destructive" },
+    ],
+    detail: {
+      requestType: "mcp_elicitation",
+      toolName: "cua_repl",
+      elicitationUrl: "https://example.com/auth",
+    },
+  });
+  const meta = extractApprovalDetailSummary(ap);
+  assert.equal(meta.elicitationUrl, "https://example.com/auth");
+  const opts = resolveApprovalOptions(ap);
+  assert.deepEqual(opts.map((o) => o.id), ["decline", "accept_session", "accept_always", "accept"]);
+});
+
 test("resolveInboxItemSource accurately resolves task, partner chat, external chat, and topic sources", () => {
   const agentsById = new Map([
     ["agent:chief", { id: "agent:chief", name: "幕僚长" }],

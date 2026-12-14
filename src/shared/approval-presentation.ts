@@ -96,6 +96,7 @@ export interface ApprovalDetailSummary {
   cwd?: string;
   paths: string[];
   networkHost?: string;
+  elicitationUrl?: string;
   toolName?: string;
   toolInput?: string;
   reason?: string;
@@ -141,6 +142,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
   const command = str("command");
   const cwd = str("cwd");
   const networkHost = str("networkHost");
+  const elicitationUrl = str("elicitationUrl");
   const toolName = str("toolName");
   const toolInput = str("toolInput");
   const reason = str("reason");
@@ -275,6 +277,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(cwd ? { cwd } : {}),
     paths,
     ...(networkHost ? { networkHost } : {}),
+    ...(elicitationUrl ? { elicitationUrl } : {}),
     ...(toolName ? { toolName } : {}),
     ...(toolInput ? { toolInput } : {}),
     ...(reason ? { reason } : {}),

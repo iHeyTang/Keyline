@@ -614,6 +614,7 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
 
   // formatApprovalDecisionOutcome covers all action kinds cleanly
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "approved", chosenOptionId: "accept_session" }).label, "本会话已批准");
+  assert.equal(formatApprovalDecisionOutcome({ actionKind: "system_change", status: "approved", chosenOptionId: "accept_always" }).label, "已始终允许");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "secret_input", status: "approved" }).label, "已安全配置");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "browser_takeover", status: "approved" }).label, "已完成接管");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "rejected" }).label, "已拒绝");
