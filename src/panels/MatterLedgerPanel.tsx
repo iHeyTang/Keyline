@@ -10,7 +10,6 @@ import type {
   MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
 import {
-  LEDGER_DECISION_KIND_META,
   LEDGER_DELIVERABLE_STATUS_META,
   LEDGER_DELIVERABLE_STATUS_ORDER,
   LEDGER_ITEM_STATUS_META,
@@ -609,13 +608,13 @@ export function MatterLedgerOverviewBoard({
         })}
       </div>
 
-      {/* Tab 1: 事项（工作项 + 已拍板/暂缓） */}
+      {/* Tab 1: 事项 */}
       {effectiveTab === "items" && (
         <div className="pp-overview-pane" role="tabpanel" aria-label="事项">
-          {!ledger || (ledger.items.length === 0 && ledger.decisions.length === 0) ? (
+          {!ledger || ledger.items.length === 0 ? (
             <div className="pp-xray-card pp-ledger-board">
               <p className="pp-ledger-empty-hint">
-                多轮推进多件事时，这里会自动汇总待办事项、关联产出与已拍板决策，方便随时掌握进度。
+                多轮推进多件事时，这里会自动汇总待办事项与关联产出，方便随时掌握进度。
               </p>
               {addingItem ? addItemFormNode : (
                 <div className="pp-ledger-empty-actions">
@@ -796,37 +795,6 @@ export function MatterLedgerOverviewBoard({
                       让伙伴全量核对
                     </Button>
                   )}
-                </div>
-              )}
-
-              {ledger.decisions.length > 0 && (
-                <div className="pp-ledger-subsection" style={{ marginTop: 4 }}>
-                  <div className="pp-ledger-subsection-title">
-                    <span>已拍板与暂缓 ({ledger.decisions.length})</span>
-                  </div>
-                  {ledger.decisions.map((dec) => {
-                    const kindMeta = LEDGER_DECISION_KIND_META[dec.kind] ?? LEDGER_DECISION_KIND_META.decided;
-                    return (
-                      <div key={dec.id} className="pp-ledger-decision-row">
-                        <div className="pp-ledger-decision-copy">
-                          <div className="pp-ledger-decision-head">
-                            <span className="pp-ledger-count-pill" data-tone={kindMeta.tone}>{kindMeta.label}</span>
-                            <span>{dec.title}</span>
-                          </div>
-                          {dec.detail && <div className="pp-ledger-decision-detail">{dec.detail}</div>}
-                        </div>
-                        <button
-                          type="button"
-                          className="pp-ledger-strip-btn"
-                          disabled={busy}
-                          title="移除记录"
-                          onClick={() => { void onPatchLedger({ removeDecisionIds: [dec.id] }); }}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    );
-                  })}
                 </div>
               )}
             </div>
