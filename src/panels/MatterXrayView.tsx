@@ -18,6 +18,7 @@ import {
   resolveMatterDisposition,
   type HandoffCardVariant,
 } from "../shared/matter-disposition";
+import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import {
   BUILTIN_SLASH_COMMANDS,
   applyPlaybookVariables,
@@ -53,6 +54,7 @@ import {
 } from "./AgentComposer";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import {
   ConversationSidebar,
@@ -687,6 +689,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const headerMoreRef = useRef<HTMLDivElement | null>(null);
   const headerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [crossReviewOpen, setCrossReviewOpen] = useState(false);
   const [crossReviewProviderId, setCrossReviewProviderId] = useState("");
   const [crossReviewFocus, setCrossReviewFocus] = useState("");
@@ -1351,6 +1354,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   }, []);
 
+  useEffect(() => {
+    setConfirmCloseOpen(false);
+    setRetryEnginePickerOpen(false);
+  }, [matterId, matter?.disposition, matter?.matterPhase]);
+
   const handlePatchLedger = useCallback(async (patch: MatterLedgerPatchInput) => {
     if (!matterId || ledgerBusy) return;
     setLedgerBusy(true);
@@ -1403,7 +1411,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     }, 1_650);
   }, []);
 
-  const handleContinueLedgerItem = useCallback((_item: MatterLedgerItem, promptText: string) => {
+  const handlePrefillComposerPrompt = useCallback((promptText: string) => {
     setInstructionDraft((prev) => ({
       ...prev,
       text: promptText,
@@ -1418,6 +1426,10 @@ export const MatterXrayView = memo(function MatterXrayView({
       } catch { /* ignore unsupported selection range */ }
     });
   }, [setInstructionDraft]);
+
+  const handleContinueLedgerItem = useCallback((_item: MatterLedgerItem, promptText: string) => {
+    handlePrefillComposerPrompt(promptText);
+  }, [handlePrefillComposerPrompt]);
 
   const dagLayout = useMemo(
     () => computeMatterDagLayout(subtasks, xray?.edges ?? []),
@@ -1675,7 +1687,10 @@ export const MatterXrayView = memo(function MatterXrayView({
           ? { label: "失败前输出", tone: "error" as const }
           : null;
 
-  const rootReportArtifacts = artifacts.filter((art) => !threadModel.followupArtifactIds.has(art.id));
+  const rootReportArtifacts = dedupeTurnArtifacts(
+    artifacts.filter((art) => !threadModel.followupArtifactIds.has(art.id)),
+    { replyText: matter.task.result?.text, matterDocs },
+  );
   const subtaskProgress = summarizeMatterSubtasks(subtasks);
   const hasRunningSubtask = subtaskProgress.running > 0;
   const handleToggleSubtasksOverview = () => {
@@ -2093,6 +2108,15 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const threadColumnNode = (
+    <MatterReplyInteractionProvider
+      matterId={matter.task.id}
+      workingLedger={workingLedger}
+      busy={ledgerBusy || instructing}
+      onPatchLedger={handlePatchLedger}
+      onSendPrompt={handleSendLedgerPrompt}
+      onPrefillPrompt={handlePrefillComposerPrompt}
+      onOpenLedger={handleOpenLedgerOverview}
+    >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
       <MatterLedgerContextStrip
         ledger={workingLedger}
@@ -2553,9 +2577,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                         : isFollowupFailed && followupBody
                           ? { label: "失败前输出", tone: "error" as const }
                           : null;
-              const followupArtifacts = (ev.artifactIds ?? [])
-                .map((id) => artifactsById.get(id))
-                .filter((a): a is Artifact => Boolean(a));
+              const followupArtifacts = dedupeTurnArtifacts(
+                (ev.artifactIds ?? [])
+                  .map((id) => artifactsById.get(id))
+                  .filter((a): a is Artifact => Boolean(a)),
+                { replyText: ev.body, matterDocs },
+              );
               const followupHeader = (
                 <>
                   <PartnerAvatar
@@ -2728,9 +2755,12 @@ export const MatterXrayView = memo(function MatterXrayView({
             const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
             const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
             const kindMeta = presentation.badge;
-            const linkedArtifacts = (ev.artifactIds ?? [])
-              .map((id) => artifactsById.get(id))
-              .filter((a): a is Artifact => Boolean(a));
+            const linkedArtifacts = dedupeTurnArtifacts(
+              (ev.artifactIds ?? [])
+                .map((id) => artifactsById.get(id))
+                .filter((a): a is Artifact => Boolean(a)),
+              { replyText: ev.body || ev.title, matterDocs },
+            );
             const linkedRunSummary = ev.kind === "subtask_event" && ev.taskId && ev.taskId !== matter.task.id
               ? runsByTask[ev.taskId]
               : undefined;
@@ -2876,39 +2906,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
               </svg>
             );
-            const renderHighlightIcon = (status?: "done" | "pending" | "warn" | "info") => {
-              if (status === "done") {
-                return (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3.5 8.3 6.5 11.3 12.6 4.8" />
-                  </svg>
-                );
-              }
-              if (status === "pending") {
-                return (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="8" cy="8" r="5.5" />
-                    <path d="M8 5.2v3l2 1.2" />
-                  </svg>
-                );
-              }
-              if (status === "warn") {
-                return (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="8" cy="8" r="5.8" />
-                    <path d="M8 5.1v3.3" />
-                    <circle cx="8" cy="10.9" r="0.7" fill="currentColor" stroke="none" />
-                  </svg>
-                );
-              }
-              return (
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <circle cx="8" cy="8" r="2.2" />
-                </svg>
-              );
-            };
             if (disp === "needs_action") {
-              const card = resolveHandoffCardPresentation(matter);
+              const card = resolveHandoffCardPresentation(matter, workingLedger);
               const isReadyToClose = card.variant === "ready_to_close";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
               const canSwitchEngine = Boolean(onRetryWithRuntime) && availableRetryProviders.length >= 2;
@@ -2917,31 +2916,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                 || Boolean(onTriggerNextAction)
                 || (act.id === RESUME_INTERRUPTED_ACTION_ID && canRetryMatter)
               ));
-              const linkedArtifactHrefs = new Set<string>();
-              for (const h of card.highlights) {
-                if (h.href) linkedArtifactHrefs.add(h.href);
-              }
-              for (const act of triggerableNextActions) {
-                if (act.href) linkedArtifactHrefs.add(act.href);
-              }
-              type CardDeliverable =
-                | { kind: "doc"; id: string; label: string; doc: MatterDocument }
-                | { kind: "artifact"; id: string; label: string; artifact: Artifact };
-              const cardDeliverables: CardDeliverable[] = [];
-              for (const doc of matterDocs) {
-                if (cardDeliverables.length >= 4) break;
-                cardDeliverables.push({ kind: "doc", id: `doc:${doc.id}`, label: doc.title, doc });
-              }
-              for (const art of [...artifacts].reverse()) {
-                if (cardDeliverables.length >= 4) break;
-                if (inputArtifactsById.has(art.id)) continue;
-                if (linkedArtifactHrefs.has(`keyline://artifact/${art.id}`)) continue;
-                cardDeliverables.push({ kind: "artifact", id: `art:${art.id}`, label: art.name, artifact: art });
-              }
-
-              const useCompactBar = card.compactBar && cardDeliverables.length === 0;
-              const hasPrimaryActions = (isReadyToClose && Boolean(onSetDisposition)) || triggerableNextActions.length > 0;
+              const ledgerActions = card.ledgerSuggestedActions;
+              const hasPrimaryActions = (isReadyToClose && Boolean(onSetDisposition))
+                || triggerableNextActions.length > 0
+                || ledgerActions.length > 0;
               const utilityTone = hasPrimaryActions ? "ghost" : "secondary";
+              const handleRequestClose = () => {
+                if (!onSetDisposition) return;
+                if (card.confirmBeforeClose && !confirmCloseOpen) {
+                  setConfirmCloseOpen(true);
+                  return;
+                }
+                setConfirmCloseOpen(false);
+                void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
+              };
+
               const utilityActionsNode = (
                 <div className="pp-handoff-utility-actions">
                   {canSwitchEngine && (
@@ -2972,10 +2961,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                       tone={utilityTone}
                       size="sm"
                       className="pp-handoff-utility-btn"
+                      data-active={confirmCloseOpen ? "true" : undefined}
                       disabled={Boolean(handoffBusyKey)}
-                      onClick={() => {
-                        void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
-                      }}
+                      onClick={handleRequestClose}
                     >
                       {checkGlyph}
                       <span>{handoffBusyKey === "close" ? "处理中…" : "标记完成"}</span>
@@ -2983,6 +2971,38 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                 </div>
               );
+
+              const closeConfirmDrawerNode = confirmCloseOpen && onSetDisposition ? (
+                <div className="pp-handoff-close-confirm" role="alert">
+                  <span className="pp-handoff-close-confirm-text">
+                    {card.openLoopWarning
+                      ? `${card.openLoopWarning}，仍要直接结案吗？`
+                      : "当前任务仍有未闭环项，确定直接结案吗？"}
+                  </span>
+                  <div className="pp-handoff-close-confirm-actions">
+                    <StreamCardAction
+                      tone="secondary"
+                      size="sm"
+                      disabled={Boolean(handoffBusyKey)}
+                      onClick={() => {
+                        setConfirmCloseOpen(false);
+                        void runHandoffAction("close", () => onSetDisposition(matter.task.id, "closed"));
+                      }}
+                    >
+                      {handoffBusyKey === "close" ? "处理中…" : "仍要结案"}
+                    </StreamCardAction>
+                    <StreamCardAction
+                      tone="ghost"
+                      size="sm"
+                      disabled={Boolean(handoffBusyKey)}
+                      onClick={() => setConfirmCloseOpen(false)}
+                    >
+                      取消
+                    </StreamCardAction>
+                  </div>
+                </div>
+              ) : null;
+
               const engineDrawerNode = retryEnginePickerOpen && canSwitchEngine && onRetryWithRuntime ? (
                 <div className="pp-handoff-engine-drawer">
                   <span className="pp-handoff-engine-label">选择引擎重跑：</span>
@@ -3006,7 +3026,23 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </div>
               ) : null;
 
-              if (useCompactBar) {
+              const ledgerPillNode = card.ledgerChipLabel ? (
+                <button
+                  type="button"
+                  className="pp-handoff-ledger-pill"
+                  title="查看完整任务活账本"
+                  onClick={handleOpenLedgerOverview}
+                >
+                  <span>{card.ledgerChipLabel}</span>
+                </button>
+              ) : null;
+
+              // Slim 1-row closing bar whenever ready to close with no extra action buttons or risk flags
+              const useCompactClosingBar = isReadyToClose
+                && triggerableNextActions.length === 0
+                && card.riskFlags.length === 0;
+
+              if (useCompactClosingBar) {
                 return (
                   <StreamCard
                     as="section"
@@ -3021,7 +3057,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                         <span className="pp-handoff-icon pp-handoff-icon--compact" data-tone={card.iconTone} aria-hidden="true">
                           {renderHandoffIcon(card.variant)}
                         </span>
-                        <span className="pp-handoff-compact-label">本轮已完成，可直接结案或继续补充</span>
+                        <span className="pp-handoff-compact-label">{card.gateHeadline}</span>
+                        {ledgerPillNode}
                       </div>
                       <div className="pp-handoff-compact-actions">
                         {onSetDisposition && (
@@ -3053,84 +3090,31 @@ export const MatterXrayView = memo(function MatterXrayView({
                   category="handoff"
                   tone="neutral"
                   size="fill"
-                  className="pp-handoff-stream-card"
-                  aria-label={card.variant === "interrupted" ? "运行已中断" : "当前进展"}
+                  className="pp-handoff-stream-card pp-handoff-stream-card--gate"
+                  aria-label={card.variant === "interrupted" ? "运行已中断" : "闭环状态与下一步"}
                 >
-                  <div className="pp-handoff-top">
-                    <span className="pp-handoff-icon" data-tone={card.iconTone} aria-hidden="true">
+                  <div className="pp-handoff-top pp-handoff-top--compact">
+                    <span className="pp-handoff-icon pp-handoff-icon--compact" data-tone={card.iconTone} aria-hidden="true">
                       {renderHandoffIcon(card.variant)}
                     </span>
                     <div className="pp-handoff-copy">
                       <div className="pp-handoff-title-row">
-                        <span className="pp-handoff-title">{card.headline}</span>
-                        <StreamCardPill tone={card.pillTone} className="pp-handoff-pill">
-                          {card.pillDotState && (
-                            <span className="pp-dot" data-state={card.pillDotState} aria-hidden="true" />
-                          )}
-                          <span>{card.pillLabel}</span>
-                        </StreamCardPill>
+                        <span className="pp-handoff-title pp-handoff-title--gate">{card.gateHeadline}</span>
+                        <div className="pp-handoff-pills">
+                          {ledgerPillNode}
+                          <StreamCardPill tone={card.pillTone} className="pp-handoff-pill">
+                            {card.pillDotState && (
+                              <span className="pp-dot" data-state={card.pillDotState} aria-hidden="true" />
+                            )}
+                            <span>{card.pillLabel}</span>
+                          </StreamCardPill>
+                        </div>
                       </div>
-                      {card.subtitle && (
+                      {card.variant === "interrupted" && card.subtitle && (
                         <p className="pp-handoff-subtitle">{card.subtitle}</p>
                       )}
                     </div>
                   </div>
-                  {card.highlights.length > 0 && (
-                    <ul className="pp-handoff-highlights" aria-label="关键核对要点">
-                      {card.highlights.map((item, idx) => {
-                        const status = item.status ?? "info";
-                        const content = (
-                          <>
-                            <span className="pp-handoff-highlight-icon" data-status={status} aria-hidden="true">
-                              {renderHighlightIcon(status)}
-                            </span>
-                            <span className="pp-handoff-highlight-label">{item.label}</span>
-                            <span className="pp-handoff-highlight-value">{item.value}</span>
-                            {item.href && (
-                              <span className="pp-handoff-highlight-link" aria-hidden="true">
-                                {openLinkGlyph}
-                              </span>
-                            )}
-                          </>
-                        );
-                        return (
-                          <li key={`${item.label}-${idx}`} className="pp-handoff-highlight-item">
-                            {item.href ? (
-                              <button
-                                type="button"
-                                className="pp-handoff-highlight-row pp-handoff-highlight-row--link"
-                                onClick={() => onOpenLink(item.href!)}
-                              >
-                                {content}
-                              </button>
-                            ) : (
-                              <div className="pp-handoff-highlight-row">{content}</div>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                  {cardDeliverables.length > 0 && (
-                    <div className="pp-handoff-deliverables" aria-label="本轮产出与文档">
-                      {cardDeliverables.map((entry) => (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          className="pp-handoff-deliverable-chip"
-                          onClick={() => {
-                            if (entry.kind === "doc") openMatterDoc(entry.doc);
-                            else openArtifactPreview(entry.artifact);
-                          }}
-                        >
-                          <span className="pp-handoff-deliverable-glyph" aria-hidden="true">
-                            {entry.kind === "doc" ? "📄" : "📎"}
-                          </span>
-                          <span className="pp-handoff-deliverable-name">{entry.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   {card.riskFlags.length > 0 && (
                     <ul className="pp-handoff-risks">
                       {card.riskFlags.map((flag, idx) => (
@@ -3151,6 +3135,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {isReadyToClose && onSetDisposition && (
                           <StreamCardAction
                             tone="ready"
+                            size="sm"
                             data-recommended="true"
                             className="pp-handoff-action-primary"
                             disabled={Boolean(handoffBusyKey)}
@@ -3172,6 +3157,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             <StreamCardAction
                               key={act.id}
                               tone={isPrimaryBtn ? "primary" : "secondary"}
+                              size="sm"
                               className={isPrimaryBtn ? "pp-handoff-action-primary" : undefined}
                               disabled={Boolean(handoffBusyKey)}
                               title={act.description || act.href || act.prompt}
@@ -3192,10 +3178,37 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </StreamCardAction>
                           );
                         })}
+                        {ledgerActions.map((act) => {
+                          const key = `ledger:${act.id}`;
+                          const isBusy = handoffBusyKey === key;
+                          const isPrimaryBtn = !isReadyToClose && act.tone === "primary";
+                          return (
+                            <StreamCardAction
+                              key={act.id}
+                              tone={isPrimaryBtn ? "primary" : "secondary"}
+                              size="sm"
+                              className={isPrimaryBtn ? "pp-handoff-action-primary" : undefined}
+                              disabled={Boolean(handoffBusyKey) || instructing}
+                              title={act.prompt}
+                              onClick={() => {
+                                void runHandoffAction(key, async () => {
+                                  if (act.focusItemId) {
+                                    await handlePatchLedger({ activeFocusItemId: act.focusItemId }).catch(() => {});
+                                  }
+                                  await handleSendLedgerPrompt(act.prompt);
+                                });
+                              }}
+                            >
+                              {isPrimaryBtn && playGlyph}
+                              <span>{isBusy ? "派发中…" : act.label}</span>
+                            </StreamCardAction>
+                          );
+                        })}
                       </div>
                     )}
                     {utilityActionsNode}
                   </StreamCardFooter>
+                  {closeConfirmDrawerNode}
                   {engineDrawerNode}
                 </StreamCard>
               );
@@ -3393,6 +3406,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         />
       </div>
     </div>
+    </MatterReplyInteractionProvider>
   );
 
   const previewModalNode = (

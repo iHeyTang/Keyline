@@ -8,7 +8,13 @@ import {
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { buildHeuristicHandoffBrief, clipHandoffText, enrichHandoffBriefFromReply, extractInlineHandoffBrief } from "./handoff-brief.ts";
+import {
+  buildHeuristicHandoffBrief,
+  clipHandoffText,
+  enrichHandoffBriefFromReply,
+  extractInlineHandoffBrief,
+  guardHandoffBriefReadiness,
+} from "./handoff-brief.ts";
 import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
@@ -1108,26 +1114,6 @@ export class TeamOrchestrator {
       && (a.slug.toLowerCase().includes("review") || /审校|复核|qa|review/i.test(`${a.name} ${a.roleTitle ?? ""}`)),
     );
 
-    const existingBrief = matter.handoffBrief;
-    const hasFreshToolBrief = Boolean(
-      existingBrief
-      && existingBrief.source === "agent_tool"
-      && existingBrief.generatedAt >= (opts.runStartedAt ?? 0),
-    );
-    const inlineParsed = opts.resultText ? extractInlineHandoffBrief(opts.resultText, now).brief : null;
-    const baseBrief: MatterHandoffBrief = hasFreshToolBrief
-      ? existingBrief!
-      : (inlineParsed ?? buildHeuristicHandoffBrief({
-          resultText: opts.resultText,
-          bossSummary: opts.summaryFallback ?? matter.bossSummary,
-          matterPhase: opts.matterPhase,
-          hasArtifacts: Boolean(matter.result?.artifacts?.length),
-          reviewerAgentId: reviewer?.id,
-          reviewerName: reviewer?.name,
-          now,
-        }));
-    const brief = enrichHandoffBriefFromReply(baseBrief, opts.resultText);
-
     const turnTaskId = opts.sourceTaskId ?? rootTaskId;
     const persistedLedger = matter.workingLedger;
     const baseLedger = persistedLedger ?? this.store.getEffectiveMatterWorkingLedger(rootTaskId);
@@ -1150,6 +1136,32 @@ export class TeamOrchestrator {
           return clean;
         })()
       : undefined;
+    const effectiveLedger = nextWorkingLedger ?? baseLedger;
+
+    const existingBrief = matter.handoffBrief;
+    const hasFreshToolBrief = Boolean(
+      existingBrief
+      && existingBrief.source === "agent_tool"
+      && existingBrief.generatedAt >= (opts.runStartedAt ?? 0),
+    );
+    const inlineParsed = opts.resultText ? extractInlineHandoffBrief(opts.resultText, now).brief : null;
+    const baseBrief: MatterHandoffBrief = hasFreshToolBrief
+      ? existingBrief!
+      : (inlineParsed ?? buildHeuristicHandoffBrief({
+          resultText: opts.resultText,
+          bossSummary: opts.summaryFallback ?? matter.bossSummary,
+          matterPhase: opts.matterPhase,
+          hasArtifacts: Boolean(matter.result?.artifacts?.length),
+          reviewerAgentId: reviewer?.id,
+          reviewerName: reviewer?.name,
+          now,
+        }));
+    const enrichedBrief = enrichHandoffBriefFromReply(baseBrief, opts.resultText);
+    const brief = guardHandoffBriefReadiness(enrichedBrief, {
+      workingLedger: effectiveLedger,
+      matterPhase: opts.matterPhase,
+      resultText: opts.resultText,
+    });
 
     this.store.updateMatterMeta(rootTaskId, {
       matterPhase: opts.matterPhase,

@@ -21,7 +21,33 @@ Keyline 会将以下标准 Markdown 语法渲染为可点击的原生交互卡�
 
 ## 2. 原生交互卡片块（`keyline-card`）
 
-使用 ```` ```keyline-card ```` 代码块输出单条 JSON 对象或数组，支持四种类型：`partner`、`task`、`action`、`connector_qr`。
+使用 ```` ```keyline-card ```` 代码块输出单条 JSON 对象或数组，支持两类原生卡片：
+- **入口与动作类**：`partner`、`task`、`action`、`connector_qr`、`playbook`、`micro_tool`、`schedule`
+- **结构化交付视图类**（面对 ≥4 条对象的排查/复核/清理决策、多维度对比或进度汇报时优先使用，避免纯文本墙）：`summary`、`triage`、`table`
+
+### 结论指标条（`summary`）
+
+用于顶部一行高扫读率呈现分组计数与关键结论：
+
+```keyline-card
+{"type":"summary","title":"12 月前 14 个打开 MR 复核结果","subtitle":"本轮仅做只读复核，远端 14 个 MR 仍打开","metrics":[{"label":"建议关闭","value":"3","tone":"danger","note":"已有主线或目标分支失效"},{"label":"建议保留","value":"8","tone":"ready","note":"含 2 个优先项"},{"label":"仍需确认","value":"3","tone":"warn","note":"待确认范围"}]}
+```
+
+### 交互式分桶处置清单（`triage`）
+
+用于“建议关闭 / 建议保留 / 仍需确认”或“优先修复 / 次要优化 / 暂缓”这类需要用户拍板微调并一键执行的多对象交付。用户可在卡片内按分组筛选、直接改分组或勾选条目，同步到「任务活账本」并一键按所选方案执行：
+
+```keyline-card
+{"type":"triage","title":"14 个 MR 处置建议","subtitle":"可直接切换每项分组或勾选后一键执行","groups":[{"id":"close","label":"建议关闭","tone":"danger","defaultSelected":true,"ledgerStatus":"todo"},{"id":"keep","label":"建议保留","tone":"ready","ledgerStatus":"in_progress"},{"id":"hold","label":"仍需确认","tone":"warn","ledgerStatus":"blocked"}],"items":[{"id":"glow-2374","group":"close","title":"Glow !2374 · 咨询弹窗提前创建空会话","reason":"pre 已有等效修复，打开弹窗只查已有会话","badge":"已有修复","badgeTone":"muted","href":"https://gitlab.example.com/glow/-/merge_requests/2374","linkLabel":"MR !2374"}],"actionLabel":"按已选方案执行","actionPrompt":"请按以下已确认的分类与勾选项执行对应操作："}
+```
+
+### 结构化可筛选表格（`table`）
+
+用于多列对照表或清单（超过 6 行自动折叠，支持关键词快速筛选、状态徽章与链接）：
+
+```keyline-card
+{"type":"table","title":"保留项优先级清单","columns":[{"key":"mr","label":"MR"},{"key":"priority","label":"优先级","kind":"badge"},{"key":"reason","label":"保留理由"}],"rows":[{"mr":{"text":"Center !65649","href":"https://gitlab.example.com/center/-/merge_requests/65649"},"priority":{"text":"优先","tone":"warn"},"reason":"欠费恢复后仍缺最近成功构建快照重建 Debug 逻辑"}]}
+```
 
 ### 推荐或刚创建的伙伴卡片
 

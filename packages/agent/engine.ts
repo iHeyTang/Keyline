@@ -7244,10 +7244,10 @@ export class AgentEngine {
           "   - 调用 team_handoff 向指定伙伴移交中间产物与上下文（传 autoWake=true 立即唤醒对方）；",
           "   - 调用 team_send_mail 向其他伙伴提问、征求专业意见或同步进展（传 autoWake=true 唤醒对方）；",
           "   - 调用 team_list_agents 随时查看当前所有可用伙伴的最新状态与负载。",
-          "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
+          "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏，避免同时在工作区额外复制一份同内容 .md 产物造成重复卡片；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
           "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
-          "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句完整结论（currentState，≤80 字）、闭环判断（readiness: ready_to_close / needs_next_step / blocked）、2~4 条关键核对要点（highlights：短标题 label + 硬事实/结果/卡点 value + status）及真正有价值的下一步按钮（nextActions：如需引导跳转其他伙伴会话/微工具/产物/网页请直接用 kind='open_link' + href，不要凑无意义按钮）；若未调用该工具，可在回复最末尾附一个 ```keyline-handoff JSON 尾块（系统会自动剥离解析，不会污染正文）。",
-          "6. 当本任务包含多个工作项（如多条整改项/多模块改动）、多轮推进、或产生 MR/PR/分支/文档等外部活产出与用户暂缓决策时，请主动调用 matter_ledger_update（或在 matter_report_handoff 的 ledgerPatch 参数中）增量维护「任务活账本」（upsertItems / upsertDeliverables / addDecisions / activeFocusItemId），帮用户随时看清全局与各子项现状，避免做 B/C 时忘了 A。",
+          "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句任务列表摘要（currentState，≤80 字）、严格的整件任务级闭环判断（readiness：仅当整件事已落地闭环且无待执行/待确认项时才能报 ready_to_close；只读复核、建议关闭未执行或仍有待办时必须报 needs_next_step 并填 readinessReason）及真正推进执行的按钮（nextActions，如「关闭建议的 3 个 MR」或跳转链接 kind='open_link' + href）；不要在 highlights 里复述正文。面对 ≥4 条对象的分类处置/排查结论，优先在正文输出 ```keyline-card 的 summary / triage / table 视图降低阅读负担。",
+          "6. 当本任务包含多个工作项（如多条整改项/多模块改动）、多轮推进、或产生 MR/PR/分支/文档等外部活产出与用户暂缓决策时，请主动调用 matter_ledger_update（或在 matter_report_handoff 的 ledgerPatch 参数中）增量维护「任务活账本」（upsertItems / upsertDeliverables / addDecisions / activeFocusItemId），让账本成为唯一的全局进度真相并自动驱动底部收口状态。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -7260,10 +7260,10 @@ export class AgentEngine {
           "请基于该任务的原始目标、上一轮进展、工作区文件与关联文档，直接响应用户的最新要求并输出清晰的跟进回复：",
           "1. 若凭你自身能力即可直接完成，请执行并直接输出更新后的结论或交付结果；",
           "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask / team_skip_subtask；",
-          "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
+          "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏，避免再额外生成同内容 .md 附件；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
-          "5. 本轮交付前请调用 matter_report_handoff（或在回复最末尾附 ```keyline-handoff JSON 尾块）上报 1 句完整结论（currentState）、2~4 条关键核对要点（highlights）、闭环判断与真正一步到位的下一步按钮（nextActions，跳转类用 kind='open_link' + href）。",
-          "6. 推进多工作项、创建/更新 MR/PR/分支或记录用户暂缓/拍板决定时，请通过 matter_ledger_update（或 matter_report_handoff 的 ledgerPatch）增量更新「任务活账本」，回答局部问题时也要避免让用户误以为全局只有本轮改动。",
+          "5. 本轮交付前请调用 matter_report_handoff（或末尾 ```keyline-handoff JSON）上报 1 句摘要（currentState）、严格的整件任务级闭环判断（readiness：仅当整件事全部落地无未闭环项才报 ready_to_close；只读复核/待执行/待确认一律报 needs_next_step + readinessReason）及可一步推进执行的按钮（nextActions），无需在 highlights 复述正文。面对 ≥4 条对象评估/分类处置，优先在正文输出 ```keyline-card 的 summary / triage / table 结构化视图。",
+          "6. 推进多工作项、创建/更新 MR/PR/分支或记录用户暂缓/拍板决定时，请通过 matter_ledger_update（或 matter_report_handoff 的 ledgerPatch）增量更新「任务活账本」，由账本统一驱动全局态势与结案闸门。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }

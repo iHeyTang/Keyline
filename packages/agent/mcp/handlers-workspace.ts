@@ -11,7 +11,7 @@ import {
   isDecisionReversibility,
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
-import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
+import { guardHandoffBriefReadiness, normalizeHandoffBriefInput } from "../handoff-brief.ts";
 import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
 import {
   auditMemoryHealth,
@@ -309,11 +309,6 @@ export async function handleWorkspaceMcpTool(
         const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
         const brief = normalizeHandoffBriefInput(args, "agent_tool", Date.now());
         if (!brief) throw new Error("交付尾卡缺少有效的 currentState。");
-        ctx.store.updateMatterMeta(rootId, {
-          handoffBrief: brief,
-          bossSummary: brief.currentState,
-          touchUpdatedAt: false,
-        });
         let updatedLedger;
         if (args.ledgerPatch) {
           const patch = normalizeMatterLedgerPatch(args.ledgerPatch);
@@ -325,11 +320,20 @@ export async function handleWorkspaceMcpTool(
             }).ledger;
           }
         }
+        const effectiveLedger = updatedLedger ?? ctx.store.getEffectiveMatterWorkingLedger(rootId);
+        const guardedBrief = guardHandoffBriefReadiness(brief, {
+          workingLedger: effectiveLedger,
+        });
+        ctx.store.updateMatterMeta(rootId, {
+          handoffBrief: guardedBrief,
+          bossSummary: guardedBrief.currentState,
+          touchUpdatedAt: false,
+        });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return {
           ok: true,
           rootTaskId: rootId,
-          handoffBrief: brief,
+          handoffBrief: guardedBrief,
           ...(updatedLedger ? { workingLedger: updatedLedger } : {}),
         };
       }

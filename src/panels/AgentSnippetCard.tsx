@@ -1,8 +1,17 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
-import type { AgentProfile, MatterSummary, QuickAction } from "../../packages/agent/protocol.ts";
+import type {
+  AgentProfile,
+  MatterLedgerPatchInput,
+  MatterSummary,
+  MatterWorkingLedger,
+  QuickAction,
+} from "../../packages/agent/protocol.ts";
 import {
+  buildTriageExecutionPrompt,
+  buildTriageLedgerPatch,
+  isWideSnippetCard,
   resolveAgentRef,
   type ActionSnippetCard,
   type AgentSnippetCardData,
@@ -11,7 +20,10 @@ import {
   type PartnerSnippetCard,
   type PlaybookSnippetCard,
   type ScheduleSnippetCard,
+  type SummarySnippetCard,
+  type TableSnippetCard,
   type TaskSnippetCard,
+  type TriageSnippetCard,
 } from "./agent-snippets";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { SCHEDULE_CADENCE_LABELS, WEEKDAY_LABELS } from "../shared/schedule-helpers";
@@ -63,6 +75,51 @@ export function KeylineMarkdownWorkspaceProvider({
 
 export function useKeylineMarkdownWorkspace() {
   return useContext(KeylineMarkdownWorkspaceContext);
+}
+
+export interface MatterReplyInteractionState {
+  matterId?: string;
+  workingLedger?: MatterWorkingLedger;
+  busy?: boolean;
+  onPatchLedger?: (patch: MatterLedgerPatchInput) => Promise<void>;
+  onSendPrompt?: (prompt: string) => Promise<void> | void;
+  onPrefillPrompt?: (prompt: string) => void;
+  onOpenLedger?: () => void;
+}
+
+const MatterReplyInteractionContext = createContext<MatterReplyInteractionState>({});
+
+export function MatterReplyInteractionProvider({
+  matterId,
+  workingLedger,
+  busy,
+  onPatchLedger,
+  onSendPrompt,
+  onPrefillPrompt,
+  onOpenLedger,
+  children,
+}: MatterReplyInteractionState & { children: ReactNode }) {
+  const value = useMemo(
+    () => ({
+      matterId,
+      workingLedger,
+      busy,
+      onPatchLedger,
+      onSendPrompt,
+      onPrefillPrompt,
+      onOpenLedger,
+    }),
+    [matterId, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onOpenLedger],
+  );
+  return (
+    <MatterReplyInteractionContext.Provider value={value}>
+      {children}
+    </MatterReplyInteractionContext.Provider>
+  );
+}
+
+export function useMatterReplyInteraction() {
+  return useContext(MatterReplyInteractionContext);
 }
 
 const TONES = ["coordinator", "coder", "reviewer", "video", "ppt", "research"] as const;
@@ -967,6 +1024,539 @@ function ConnectorQrCardView({
   );
 }
 
+function SummaryCardView({ card }: { card: SummarySnippetCard }) {
+  return (
+    <StreamCard category="entity" tone="neutral" size="fill" className="agent-rich-card agent-summary-card">
+      {(card.title || card.subtitle) && (
+        <div className="agent-rich-head">
+          <div className="agent-rich-head-copy">
+            {card.title && <h4 className="agent-rich-title">{card.title}</h4>}
+            {card.subtitle && <p className="agent-rich-subtitle">{card.subtitle}</p>}
+          </div>
+        </div>
+      )}
+      <div className="agent-summary-grid" style={{ ["--metric-cols" as string]: Math.min(card.metrics.length, 4) }}>
+        {card.metrics.map((metric, idx) => {
+          const tone = metric.tone ?? "neutral";
+          return (
+            <div key={`${metric.label}-${idx}`} className="agent-summary-tile" data-tone={tone}>
+              <div className="agent-summary-tile-label">
+                <span className="agent-rich-dot" data-tone={tone} aria-hidden="true" />
+                <span>{metric.label}</span>
+              </div>
+              <div className="agent-summary-tile-value">{metric.value}</div>
+              {metric.note && <div className="agent-summary-tile-note">{metric.note}</div>}
+            </div>
+          );
+        })}
+      </div>
+    </StreamCard>
+  );
+}
+
+function TriageCardView({
+  card,
+  onOpenLink,
+}: {
+  card: TriageSnippetCard;
+  onOpenLink(href: string): void;
+}) {
+  const interaction = useMatterReplyInteraction();
+  const groupById = useMemo(
+    () => new Map(card.groups.map((g) => [g.id, g])),
+    [card.groups],
+  );
+
+  const [itemGroups, setItemGroups] = useState<Map<string, string>>(() => {
+    const map = new Map<string, string>();
+    for (const item of card.items) map.set(item.id, item.group);
+    return map;
+  });
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
+    const set = new Set<string>();
+    const defaultSelectedGroups = new Set(
+      card.groups.filter((g) => g.defaultSelected).map((g) => g.id),
+    );
+    for (const item of card.items) {
+      if (item.selected === true || (item.selected !== false && defaultSelectedGroups.has(item.group))) {
+        set.add(item.id);
+      }
+    }
+    return set;
+  });
+
+  const [activeGroupId, setActiveGroupId] = useState<string>("all");
+  const [expanded, setExpanded] = useState(false);
+  const [syncState, setSyncState] = useState<"idle" | "syncing" | "synced" | "error">("idle");
+  const [execBusy, setExecBusy] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  const hasUserGroupEdits = useMemo(
+    () => card.items.some((it) => (itemGroups.get(it.id) ?? it.group) !== it.group),
+    [card.items, itemGroups],
+  );
+
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const g of card.groups) counts.set(g.id, 0);
+    for (const it of card.items) {
+      const gid = itemGroups.get(it.id) ?? it.group;
+      counts.set(gid, (counts.get(gid) ?? 0) + 1);
+    }
+    return counts;
+  }, [card.groups, card.items, itemGroups]);
+
+  const filteredItems = useMemo(() => {
+    if (activeGroupId === "all") return card.items;
+    return card.items.filter((it) => (itemGroups.get(it.id) ?? it.group) === activeGroupId);
+  }, [activeGroupId, card.items, itemGroups]);
+
+  const collapseLimit = activeGroupId === "all" ? 6 : 8;
+  const visibleItems = expanded || filteredItems.length <= collapseLimit
+    ? filteredItems
+    : filteredItems.slice(0, collapseLimit);
+  const hiddenCount = Math.max(0, filteredItems.length - visibleItems.length);
+
+  const selectable = card.selectable !== false;
+  const allVisibleSelected = selectable
+    && filteredItems.length > 0
+    && filteredItems.every((it) => selectedIds.has(it.id));
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const it of filteredItems) next.delete(it.id);
+      } else {
+        for (const it of filteredItems) next.add(it.id);
+      }
+      return next;
+    });
+  };
+
+  const handleChangeItemGroup = (itemId: string, nextGroupId: string) => {
+    setItemGroups((prev) => {
+      const next = new Map(prev);
+      next.set(itemId, nextGroupId);
+      return next;
+    });
+    if (syncState === "synced") setSyncState("idle");
+  };
+
+  const effectiveSelectedSet = useMemo(() => {
+    if (selectedIds.size > 0) return selectedIds;
+    if (activeGroupId !== "all") {
+      return new Set(filteredItems.map((it) => it.id));
+    }
+    return new Set<string>();
+  }, [activeGroupId, filteredItems, selectedIds]);
+
+  const effectiveTargetCount = effectiveSelectedSet.size > 0
+    ? effectiveSelectedSet.size
+    : card.items.length;
+
+  const activeGroupMeta = activeGroupId !== "all" ? groupById.get(activeGroupId) : undefined;
+  const primaryActionText = selectedIds.size > 0
+    ? `${card.actionLabel || "按已选执行"}（${selectedIds.size} 项）`
+    : activeGroupMeta
+      ? `执行「${activeGroupMeta.label}」（${filteredItems.length} 项）`
+      : `${card.actionLabel || "按当前分类执行"}（${card.items.length} 项）`;
+
+  const handleSyncToLedger = async () => {
+    if (!interaction.onPatchLedger || syncState === "syncing") return;
+    setSyncState("syncing");
+    try {
+      const patch = buildTriageLedgerPatch(card, itemGroups, selectedIds);
+      await interaction.onPatchLedger(patch);
+      setSyncState("synced");
+    } catch {
+      setSyncState("error");
+    }
+  };
+
+  const handleExecute = async () => {
+    const prompt = buildTriageExecutionPrompt(card, itemGroups, effectiveSelectedSet);
+    if (interaction.onSendPrompt) {
+      if (execBusy || interaction.busy) return;
+      setExecBusy(true);
+      try {
+        if (interaction.onPatchLedger && (hasUserGroupEdits || syncState !== "synced")) {
+          const patch = buildTriageLedgerPatch(card, itemGroups, selectedIds);
+          await interaction.onPatchLedger(patch).catch(() => {});
+          setSyncState("synced");
+        }
+        await interaction.onSendPrompt(prompt);
+      } finally {
+        setExecBusy(false);
+      }
+      return;
+    }
+    if (interaction.onPrefillPrompt) {
+      interaction.onPrefillPrompt(prompt);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1600);
+    } catch { /* ignore */ }
+  };
+
+  const handlePrefill = () => {
+    if (!interaction.onPrefillPrompt) return;
+    const prompt = buildTriageExecutionPrompt(card, itemGroups, effectiveSelectedSet);
+    interaction.onPrefillPrompt(prompt);
+  };
+
+  return (
+    <StreamCard category="entity" tone="neutral" size="fill" className="agent-rich-card agent-triage-card">
+      <div className="agent-rich-head">
+        <div className="agent-rich-head-copy">
+          <div className="agent-rich-title-row">
+            <h4 className="agent-rich-title">{card.title}</h4>
+            <StreamCardPill tone="muted">{card.items.length} 项</StreamCardPill>
+            {hasUserGroupEdits && (
+              <StreamCardPill tone="accent">已调整分类</StreamCardPill>
+            )}
+          </div>
+          {card.subtitle && <p className="agent-rich-subtitle">{card.subtitle}</p>}
+        </div>
+      </div>
+
+      {card.groups.length > 1 && (
+        <div className="agent-triage-tabs" role="tablist" aria-label="按处置分组筛选">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeGroupId === "all"}
+            className="agent-triage-tab"
+            data-active={activeGroupId === "all" || undefined}
+            onClick={() => setActiveGroupId("all")}
+          >
+            <span>全部</span>
+            <span className="agent-triage-tab-count">{card.items.length}</span>
+          </button>
+          {card.groups.map((g) => {
+            const count = groupCounts.get(g.id) ?? 0;
+            const isActive = activeGroupId === g.id;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className="agent-triage-tab"
+                data-active={isActive || undefined}
+                data-tone={g.tone ?? "neutral"}
+                onClick={() => setActiveGroupId(g.id)}
+              >
+                <span className="agent-rich-dot" data-tone={g.tone ?? "neutral"} aria-hidden="true" />
+                <span>{g.label}</span>
+                <span className="agent-triage-tab-count">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="agent-triage-list" role="list">
+        {visibleItems.map((item) => {
+          const curGroupId = itemGroups.get(item.id) ?? item.group;
+          const groupMeta = groupById.get(curGroupId);
+          const groupTone = groupMeta?.tone ?? "neutral";
+          const isChecked = selectedIds.has(item.id);
+          return (
+            <div
+              key={item.id}
+              role="listitem"
+              className="agent-triage-row"
+              data-selected={isChecked || undefined}
+              data-tone={groupTone}
+            >
+              {selectable && (
+                <label className="agent-triage-check-wrap">
+                  <input
+                    type="checkbox"
+                    className="agent-triage-checkbox"
+                    checked={isChecked}
+                    aria-label={`选择 ${item.title}`}
+                    onChange={() => toggleSelectItem(item.id)}
+                  />
+                </label>
+              )}
+              <div className="agent-triage-row-main">
+                <div className="agent-triage-row-head">
+                  {!selectable && (
+                    <span className="agent-rich-dot" data-tone={groupTone} aria-hidden="true" />
+                  )}
+                  <span className="agent-triage-row-title">{item.title}</span>
+                  {item.scope && <span className="agent-rich-tag">{item.scope}</span>}
+                  {item.badge && (
+                    <span className="agent-rich-badge" data-tone={item.badgeTone ?? "muted"}>
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
+                {item.reason && (
+                  <p className="agent-triage-row-reason">{item.reason}</p>
+                )}
+              </div>
+              <div className="agent-triage-row-controls">
+                {item.href && (
+                  <button
+                    type="button"
+                    className="agent-rich-link-pill"
+                    title={item.href}
+                    onClick={() => onOpenLink(item.href!)}
+                  >
+                    <span>{item.linkLabel || "查看"}</span>
+                    <span aria-hidden="true">↗</span>
+                  </button>
+                )}
+                {card.groups.length > 1 && (
+                  <select
+                    className="agent-triage-group-select"
+                    data-tone={groupTone}
+                    aria-label={`调整「${item.title}」的分类`}
+                    value={curGroupId}
+                    onChange={(e) => handleChangeItemGroup(item.id, e.target.value)}
+                  >
+                    {card.groups.map((g) => (
+                      <option key={g.id} value={g.id}>{g.label}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {hiddenCount > 0 ? (
+        <button
+          type="button"
+          className="agent-rich-expand-btn"
+          onClick={() => setExpanded(true)}
+        >
+          展开其余 {hiddenCount} 项
+        </button>
+      ) : (expanded && filteredItems.length > collapseLimit) ? (
+        <button
+          type="button"
+          className="agent-rich-expand-btn"
+          onClick={() => setExpanded(false)}
+        >
+          收起列表
+        </button>
+      ) : null}
+
+      <StreamCardFooter className="agent-triage-footer">
+        <div className="agent-triage-footer-left">
+          {selectable && filteredItems.length > 1 && (
+            <StreamCardAction
+              tone="ghost"
+              size="sm"
+              onClick={toggleSelectVisible}
+            >
+              {allVisibleSelected ? "取消全选" : `全选当前 (${filteredItems.length})`}
+            </StreamCardAction>
+          )}
+          <StreamCardAction
+            tone="primary"
+            size="sm"
+            disabled={execBusy || Boolean(interaction.busy) || effectiveTargetCount === 0}
+            onClick={() => { void handleExecute(); }}
+          >
+            <span>
+              {execBusy
+                ? "派发中…"
+                : copiedPrompt
+                  ? "已复制执行指令"
+                  : primaryActionText}
+            </span>
+          </StreamCardAction>
+          {interaction.onPrefillPrompt && (
+            <StreamCardAction
+              tone="secondary"
+              size="sm"
+              disabled={execBusy || Boolean(interaction.busy)}
+              onClick={handlePrefill}
+            >
+              填入输入框
+            </StreamCardAction>
+          )}
+        </div>
+        {interaction.onPatchLedger && (
+          <div className="agent-triage-footer-right">
+            {syncState === "synced" ? (
+              <button
+                type="button"
+                className="agent-triage-synced-pill"
+                onClick={() => interaction.onOpenLedger?.()}
+              >
+                ✓ 已同步账本
+              </button>
+            ) : (
+              <StreamCardAction
+                tone="ghost"
+                size="sm"
+                disabled={syncState === "syncing" || Boolean(interaction.busy)}
+                onClick={() => { void handleSyncToLedger(); }}
+              >
+                {syncState === "syncing" ? "同步中…" : syncState === "error" ? "重试同步账本" : "同步到账本"}
+              </StreamCardAction>
+            )}
+          </div>
+        )}
+      </StreamCardFooter>
+    </StreamCard>
+  );
+}
+
+function TableCardView({
+  card,
+  onOpenLink,
+}: {
+  card: TableSnippetCard;
+  onOpenLink(href: string): void;
+}) {
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const limit = card.defaultVisibleRows ?? 6;
+
+  const filteredRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return card.rows;
+    return card.rows.filter((row) =>
+      card.columns.some((col) => (row[col.key]?.text ?? "").toLowerCase().includes(q)),
+    );
+  }, [card.columns, card.rows, query]);
+
+  const visibleRows = query.trim() || expanded || filteredRows.length <= limit
+    ? filteredRows
+    : filteredRows.slice(0, limit);
+  const hiddenCount = Math.max(0, filteredRows.length - visibleRows.length);
+
+  return (
+    <StreamCard category="entity" tone="neutral" size="fill" className="agent-rich-card agent-table-card">
+      {(card.title || card.subtitle || card.searchable) && (
+        <div className="agent-rich-head agent-rich-head--table">
+          <div className="agent-rich-head-copy">
+            {(card.title || card.rows.length > 0) && (
+              <div className="agent-rich-title-row">
+                {card.title && <h4 className="agent-rich-title">{card.title}</h4>}
+                <StreamCardPill tone="muted">
+                  {query.trim() ? `${filteredRows.length}/${card.rows.length}` : `${card.rows.length} 行`}
+                </StreamCardPill>
+              </div>
+            )}
+            {card.subtitle && <p className="agent-rich-subtitle">{card.subtitle}</p>}
+          </div>
+          {card.searchable && (
+            <input
+              type="search"
+              className="agent-table-search"
+              placeholder="筛选关键词…"
+              aria-label="筛选表格内容"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
+        </div>
+      )}
+      <div className="agent-rich-table-wrap" role="region" aria-label={card.title || "结构化表格"} tabIndex={0}>
+        <table className="agent-rich-table">
+          <thead>
+            <tr>
+              {card.columns.map((col) => (
+                <th key={col.key} style={col.align && col.align !== "left" ? { textAlign: col.align } : undefined}>
+                  {col.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.length === 0 ? (
+              <tr>
+                <td colSpan={card.columns.length} className="agent-rich-table-empty">
+                  没有匹配「{query.trim()}」的条目
+                </td>
+              </tr>
+            ) : (
+              visibleRows.map((row, rowIdx) => (
+                <tr key={rowIdx}>
+                  {card.columns.map((col) => {
+                    const cell = row[col.key] ?? { text: "" };
+                    const alignStyle = col.align && col.align !== "left" ? { textAlign: col.align } : undefined;
+                    if (cell.href) {
+                      return (
+                        <td key={col.key} style={alignStyle}>
+                          <button
+                            type="button"
+                            className="agent-rich-link-pill"
+                            title={cell.href}
+                            onClick={() => onOpenLink(cell.href!)}
+                          >
+                            <span>{cell.text || "查看"}</span>
+                            <span aria-hidden="true">↗</span>
+                          </button>
+                        </td>
+                      );
+                    }
+                    if (col.kind === "badge" || cell.tone) {
+                      return (
+                        <td key={col.key} style={alignStyle}>
+                          {cell.text ? (
+                            <span className="agent-rich-badge" data-tone={cell.tone ?? "neutral"}>
+                              {cell.text}
+                            </span>
+                          ) : "—"}
+                        </td>
+                      );
+                    }
+                    return (
+                      <td key={col.key} className={col.kind === "mono" ? "agent-rich-mono" : undefined} style={alignStyle}>
+                        {cell.text || "—"}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      {hiddenCount > 0 ? (
+        <button
+          type="button"
+          className="agent-rich-expand-btn"
+          onClick={() => setExpanded(true)}
+        >
+          展开全部 {filteredRows.length} 行（还有 {hiddenCount} 行）
+        </button>
+      ) : (!query.trim() && expanded && filteredRows.length > limit) ? (
+        <button
+          type="button"
+          className="agent-rich-expand-btn"
+          onClick={() => setExpanded(false)}
+        >
+          收起表格
+        </button>
+      ) : null}
+    </StreamCard>
+  );
+}
+
 export const AgentSnippetBlock = memo(function AgentSnippetBlock({
   cards,
   onOpenLink,
@@ -974,9 +1564,19 @@ export const AgentSnippetBlock = memo(function AgentSnippetBlock({
   cards: AgentSnippetCardData[];
   onOpenLink(href: string): void;
 }) {
+  const hasWideCard = cards.some(isWideSnippetCard);
   return (
-    <div className="agent-snippet-stack">
+    <div className="agent-snippet-stack" data-wide={hasWideCard || undefined}>
       {cards.map((card, idx) => {
+        if (card.type === "summary") {
+          return <SummaryCardView key={`summary-${card.title ?? idx}-${idx}`} card={card} />;
+        }
+        if (card.type === "triage") {
+          return <TriageCardView key={`triage-${card.title}-${idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
+        if (card.type === "table") {
+          return <TableCardView key={`table-${card.title ?? idx}-${idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
         if (card.type === "partner") {
           return <PartnerCardView key={`partner-${card.agentId ?? card.slug ?? card.name ?? idx}`} card={card} onOpenLink={onOpenLink} />;
         }

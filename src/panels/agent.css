@@ -173,9 +173,9 @@
 .agent-markdown .task-list-item { list-style: none; }
 .agent-markdown input[type="checkbox"] { margin-inline: -1.25em .38em; accent-color: var(--system-accent); }
 .agent-markdown strong { font-weight: 620; }
-.agent-markdown :where(h1, h2, h3, h4, h5, h6) { margin: 16px 0 7px; font-size: var(--keyline-font-size-reading); font-weight: var(--keyline-font-weight-semibold); line-height: 1.35; }
+.agent-markdown :where(h1, h2, h3, h4, h5, h6) { margin: 18px 0 8px; font-size: var(--keyline-font-size-reading); font-weight: var(--keyline-font-weight-semibold); line-height: 1.38; }
 .agent-markdown h1 { font-size: var(--keyline-font-size-heading); }
-.agent-markdown h2 { font-size: 17px; }
+.agent-markdown h2 { font-size: 16.5px; }
 .agent-markdown h3 { font-size: var(--keyline-font-size-subtitle); }
 .agent-markdown blockquote {
   color: var(--glass-secondary);
@@ -296,12 +296,13 @@
   overflow-x: auto;
   max-width: 100%;
   border: 1px solid var(--glass-separator);
-  border-radius: var(--keyline-radius-control);
+  border-radius: 9px;
 }
-.agent-markdown-table table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: var(--keyline-font-size-body); }
-.agent-markdown-table :is(th, td) { padding: 6px 10px; max-width: 26ch; vertical-align: top; }
-.agent-markdown-table th { background: var(--agent-answer-fill); font-weight: var(--keyline-font-weight-semibold); text-align: start; }
+.agent-markdown-table table { border-collapse: collapse; width: 100%; font-size: var(--keyline-font-size-body); line-height: 1.55; }
+.agent-markdown-table :is(th, td) { padding: 8px 12px; max-width: 48ch; vertical-align: top; }
+.agent-markdown-table th { background: var(--agent-answer-fill); font-size: 12px; font-weight: var(--keyline-font-weight-semibold); color: var(--keyline-text-secondary, var(--glass-secondary)); text-align: start; white-space: nowrap; }
 .agent-markdown-table td { border-top: 1px solid var(--glass-separator); }
+.agent-markdown-table tbody tr:hover td { background: color-mix(in srgb, var(--agent-answer-fill) 45%, transparent); }
 .agent-markdown :is(pre, .agent-markdown-table) { scrollbar-width: thin; scrollbar-color: var(--agent-scroll-thumb) transparent; }
 .agent-markdown :is(pre, .agent-markdown-table)::-webkit-scrollbar { height: 7px; }
 .agent-markdown :is(pre, .agent-markdown-table)::-webkit-scrollbar-thumb {

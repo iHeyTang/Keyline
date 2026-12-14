@@ -17,6 +17,7 @@ import type {
 } from "./protocol.ts";
 
 const LEDGER_FENCE_RE = /```[ \t]*keyline-ledger[ \t]*\r?\n([\s\S]*?)```/gi;
+const CARD_FENCE_RE = /```[ \t]*(?:keyline-card|keyline-snippet|keyline)[ \t]*\r?\n([\s\S]*?)```/gi;
 const SAFE_HREF_RE = /^(?:keyline:\/\/|https?:\/\/)/i;
 
 const VALID_ITEM_STATUS = new Set<MatterLedgerItemStatus>([
@@ -1092,6 +1093,99 @@ export function extractLedgerSignalsFromText(
       }
     }
     i = j - 1;
+  }
+
+  // 1b. Parse structured keyline-card triage blocks when present
+  CARD_FENCE_RE.lastIndex = 0;
+  let cardMatch: RegExpExecArray | null;
+  while ((cardMatch = CARD_FENCE_RE.exec(cleanText)) !== null) {
+    const rawJson = cardMatch[1]?.trim();
+    if (!rawJson) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson.replace(/,\s*([}\]])/g, "$1"));
+    } catch {
+      continue;
+    }
+    const cards = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).items) && !("type" in (parsed as Record<string, unknown>)))
+        ? ((parsed as Record<string, unknown>).items as unknown[])
+        : [parsed];
+    for (const card of cards) {
+      if (!card || typeof card !== "object" || Array.isArray(card)) continue;
+      const rec = card as Record<string, unknown>;
+      const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+      if (!["triage", "verdict_list", "review_list", "decision_list", "checklist"].includes(rawType)) continue;
+      const rawGroups = Array.isArray(rec.groups) ? rec.groups : [];
+      const groupById = new Map<string, { label: string; ledgerStatus?: MatterLedgerItemStatus; deliverableStatus?: MatterLedgerDeliverableStatus }>();
+      for (const g of rawGroups) {
+        if (!g || typeof g !== "object" || Array.isArray(g)) continue;
+        const gRec = g as Record<string, unknown>;
+        const gid = typeof gRec.id === "string" ? gRec.id.trim() : "";
+        const glabel = typeof gRec.label === "string" ? gRec.label.trim() : gid;
+        if (!gid) continue;
+        const ls = typeof gRec.ledgerStatus === "string" && VALID_ITEM_STATUS.has(gRec.ledgerStatus as MatterLedgerItemStatus)
+          ? (gRec.ledgerStatus as MatterLedgerItemStatus)
+          : undefined;
+        const ds = typeof gRec.deliverableStatus === "string" && VALID_DELIVERABLE_STATUS.has(gRec.deliverableStatus as MatterLedgerDeliverableStatus)
+          ? (gRec.deliverableStatus as MatterLedgerDeliverableStatus)
+          : undefined;
+        groupById.set(gid, { label: glabel, ledgerStatus: ls, deliverableStatus: ds });
+      }
+      const rawItems = Array.isArray(rec.items) ? rec.items : [];
+      for (const entry of rawItems.slice(0, MAX_ITEMS)) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const itemRec = entry as Record<string, unknown>;
+        const title = typeof itemRec.title === "string" ? clipLedgerText(itemRec.title, 90) : "";
+        if (!title) continue;
+        const groupId = typeof itemRec.group === "string" ? itemRec.group.trim() : "";
+        const groupMeta = groupId ? groupById.get(groupId) : undefined;
+        const reason = typeof itemRec.reason === "string"
+          ? clipLedgerText(itemRec.reason, 200)
+          : (typeof itemRec.detail === "string" ? clipLedgerText(itemRec.detail, 200) : undefined);
+        const href = sanitizeHref(itemRec.href);
+        const linkLabel = typeof itemRec.linkLabel === "string" ? clipLedgerText(itemRec.linkLabel, 60) : undefined;
+        const snippet = [title, linkLabel ?? "", href ?? ""].join(" ");
+        const itemDeliverables = extractDeliverablesFromSnippet(snippet);
+        if (href && itemDeliverables.length === 0 && /\/(?:-\/merge_requests|pull)\/\d+/i.test(href)) {
+          const kind = inferDeliverableKind(linkLabel || title, href);
+          const scope = inferDeliverableScope(linkLabel || title, href);
+          const key = deliverableCanonicalKey({ kind, label: linkLabel || title, scope, href }) ?? href;
+          itemDeliverables.push({
+            id: makeStableId("del", key),
+            kind,
+            label: linkLabel || title,
+            scope,
+            status: groupMeta?.deliverableStatus ?? inferDeliverableStatus(linkLabel || title, reason, kind),
+            href,
+          });
+        }
+        const itemId = typeof itemRec.ledgerItemId === "string" && itemRec.ledgerItemId.trim()
+          ? itemRec.ledgerItemId.trim().slice(0, 80)
+          : makeStableId("item", normalizeMatchTitle(title) || title);
+        for (const del of itemDeliverables) {
+          pushDeliverable(del, itemId);
+        }
+        const inferredStatus: MatterLedgerItemStatus = groupMeta?.ledgerStatus
+          ?? (groupMeta && /确认|待定|阻塞|卡/.test(groupMeta.label)
+            ? "blocked"
+            : groupMeta && /暂缓|延后|跳过/.test(groupMeta.label)
+              ? "deferred"
+              : groupMeta && /已完成|已关闭|已合入/.test(groupMeta.label)
+                ? "done"
+                : "todo");
+        const scopes = extractScopesFromText(`${title} ${reason ?? ""} ${itemDeliverables.map((d) => d.scope ?? "").join(" ")}`);
+        upsertItems.push({
+          id: itemId,
+          title,
+          status: inferredStatus,
+          ...(reason ? { summary: groupMeta?.label ? `[${groupMeta.label}] ${reason}` : reason } : {}),
+          ...(scopes ? { scopes } : {}),
+          ...(itemDeliverables.length > 0 ? { deliverableIds: itemDeliverables.map((d) => d.id) } : {}),
+        });
+      }
+    }
   }
 
   // 2. Capture any MR/PR deliverables mentioned outside tables

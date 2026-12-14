@@ -180,6 +180,79 @@ test("resolveHandoffCardPresentation synthesizes resume action and non-duplicate
   const repoRoot = path.resolve(here, "../..");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   assert.equal(xraySrc.includes("已代做默认决定"), false, "obsolete assumptions box is removed from Handoff card");
+  assert.equal(xraySrc.includes("pp-handoff-highlights"), false, "duplicate prose highlights block is removed from in-thread Handoff bar");
+  assert.equal(xraySrc.includes("pp-handoff-deliverables"), false, "duplicate deliverable chip wall is removed from in-thread Handoff bar");
+  assert.equal(xraySrc.includes("pp-handoff-close-confirm"), true, "inline close-confirmation guard is present for open-loop matters");
+  assert.equal(xraySrc.includes("MatterReplyInteractionProvider"), true, "thread wraps replies in MatterReplyInteractionProvider for ledger sync");
+});
+
+test("resolveHandoffCardPresentation enforces live ledger open-loop gate and synthesizes ledger actions", () => {
+  const falseGreenMatter = makeMatter("mr-review-1", {
+    matterPhase: "completed",
+    disposition: "needs_action",
+    handoffBrief: {
+      currentState: "已逐条复核 14 个个人 MR，建议关 3 个、留 8 个、暂留 3 个。",
+      readiness: "ready_to_close",
+      highlights: [
+        { label: "仍需确认", value: "Apple 回调切换、VIP 内购范围", status: "pending" },
+      ],
+      nextActions: [
+        { id: "open-doc", label: "查看逐条复核依据", kind: "open_link", href: "keyline://artifact/art-1" },
+      ],
+      source: "agent_tool",
+      generatedAt: 3000,
+    },
+    workingLedger: {
+      version: 1,
+      items: [
+        { id: "it-1", title: "关闭 3 个过期 MR", status: "todo", updatedAt: 3000, source: "agent" },
+      ],
+      deliverables: [
+        { id: "del-1", kind: "mr", label: "Glow !2374", status: "open", updatedAt: 3000, source: "auto" },
+      ],
+      decisions: [],
+      turnDeltas: [],
+      updatedAt: 3000,
+    },
+  });
+
+  const gated = resolveHandoffCardPresentation(falseGreenMatter);
+  assert.equal(gated.variant, "needs_next_step");
+  assert.equal(gated.pillLabel, "未闭环");
+  assert.equal(gated.confirmBeforeClose, true);
+  assert.equal(gated.ledgerChipLabel, "账本 0/1");
+  assert.match(gated.gateHeadline, /未闭环/);
+  assert.equal(gated.ledgerSuggestedActions.length, 2);
+  assert.match(gated.ledgerSuggestedActions[0].label, /继续「关闭 3 个过期 MR」/);
+
+  // Once the user marks everything closed in the live ledger (and no pending highlights), gate flips to green ready_to_close
+  const closedMatter = makeMatter("mr-review-2", {
+    matterPhase: "completed",
+    disposition: "needs_action",
+    handoffBrief: {
+      currentState: "已全部完成",
+      readiness: "ready_to_close",
+      nextActions: [],
+      source: "agent_tool",
+      generatedAt: 4000,
+    },
+    workingLedger: {
+      version: 2,
+      items: [
+        { id: "it-1", title: "关闭 3 个过期 MR", status: "done", updatedAt: 4000, source: "user" },
+      ],
+      deliverables: [
+        { id: "del-1", kind: "mr", label: "Glow !2374", status: "closed", updatedAt: 4000, source: "user" },
+      ],
+      decisions: [],
+      turnDeltas: [],
+      updatedAt: 4000,
+    },
+  });
+  const ready = resolveHandoffCardPresentation(closedMatter);
+  assert.equal(ready.variant, "ready_to_close");
+  assert.equal(ready.confirmBeforeClose, false);
+  assert.match(ready.gateHeadline, /已全部闭环（1\/1 项完成）/);
 });
 
 test("computeProjectNavActivityMap distinguishes running, pending confirmation, priority, and idle projects", () => {

@@ -3417,6 +3417,80 @@
   gap: 8px;
 }
 
+.kl-sc.pp-handoff-stream-card--gate {
+  padding: 10px 13px;
+  gap: 8px;
+}
+
+.pp-handoff-top--compact {
+  align-items: center;
+  gap: 9px;
+}
+
+.pp-handoff-title--gate {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-medium, 520);
+  line-height: 1.4;
+}
+
+.pp-handoff-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.pp-handoff-ledger-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium, 520);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.pp-handoff-ledger-pill:hover {
+  background: var(--pp-row-hover, var(--pp-surface-control));
+  color: var(--keyline-text-primary);
+  border-color: var(--keyline-text-secondary);
+}
+
+.pp-handoff-close-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #d97706) 28%, var(--pp-hairline));
+  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 7%, var(--pp-paper-bg));
+}
+
+.pp-handoff-close-confirm-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-primary);
+  flex: 1 1 220px;
+}
+
+.pp-handoff-close-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 .pp-handoff-compact-row {
   display: flex;
   align-items: center;
