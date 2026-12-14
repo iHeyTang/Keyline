@@ -5,10 +5,12 @@ import type {
   RuntimeAuthStateInfo,
   RuntimeKind,
   RuntimeLoginJob,
+  RuntimeModelCatalog,
   RuntimePreset,
   RuntimeProviderRecord,
   RuntimeQuotaSnapshot,
   RuntimeUpdateInfo,
+  SystemAssistantState,
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import {
@@ -18,7 +20,7 @@ import {
 } from "../../packages/agent/runtime-catalog.ts";
 import { providerDisplayLabel, sortRuntimeProvidersByReadiness } from "../panels/runtime-provider-picker";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
-import { SettingsGroup } from "./controls";
+import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
 import {
   findFailedResultForPreset,
@@ -182,6 +184,14 @@ export default function AgentRuntimeSettings({
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
 
+  // Software-level System Assistant (Overview Curator & auxiliary lightweight tasks)
+  const [systemAssistant, setSystemAssistant] = useState<SystemAssistantState | null>(null);
+  const [systemAssistantSaving, setSystemAssistantSaving] = useState(false);
+  const [systemAuxCatalog, setSystemAuxCatalog] = useState<RuntimeModelCatalog | null>(null);
+  const [systemAuxCatalogLoading, setSystemAuxCatalogLoading] = useState(false);
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [customModelInput, setCustomModelInput] = useState("");
+
   // Overflow popover menu key: `installed:<id>` | `catalog:<id>`
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
 
@@ -292,8 +302,12 @@ export default function AgentRuntimeSettings({
 
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
     try {
-      const list = await workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list");
+      const [list, auxState] = await Promise.all([
+        workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
+        workspaceRpc<SystemAssistantState>("system_assistant_settings_get").catch(() => null),
+      ]);
       setProviders(list);
+      if (auxState) setSystemAssistant(auxState);
       setError("");
       if (refreshMeta) {
         void refreshMetadata(forceMeta);
@@ -302,6 +316,63 @@ export default function AgentRuntimeSettings({
       setError(errorMessage(failure));
     }
   }, [refreshMetadata]);
+
+  const selectedAuxProviderId = systemAssistant?.settings.providerId ?? "";
+  const selectedAuxModel = systemAssistant?.settings.model ?? "";
+  const selectedAuxProvider = useMemo(
+    () => (selectedAuxProviderId ? providers.find((p) => p.id === selectedAuxProviderId) : undefined),
+    [providers, selectedAuxProviderId],
+  );
+
+  useEffect(() => {
+    if (!selectedAuxProvider || !selectedAuxProvider.available) {
+      setSystemAuxCatalog(null);
+      setSystemAuxCatalogLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSystemAuxCatalogLoading(true);
+    void workspaceRpc<RuntimeModelCatalog>("runtime_models", {
+      providerId: selectedAuxProvider.id,
+      refresh: false,
+    })
+      .then((catalog) => {
+        if (!cancelled) setSystemAuxCatalog(catalog);
+      })
+      .catch(() => {
+        if (!cancelled) setSystemAuxCatalog(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSystemAuxCatalogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAuxProvider?.id, selectedAuxProvider?.available, selectedAuxProvider?.command, selectedAuxProvider?.detectedVersion]);
+
+  useEffect(() => {
+    const models = systemAuxCatalog?.models ?? [];
+    const hasCustomValue = Boolean(
+      selectedAuxModel && (models.length === 0 || !models.some((m) => m.id === selectedAuxModel)),
+    );
+    setCustomModelMode(hasCustomValue);
+    setCustomModelInput(selectedAuxModel);
+  }, [selectedAuxProviderId, selectedAuxModel, systemAuxCatalog]);
+
+  const saveSystemAssistantPatch = useCallback(async (patch: Record<string, unknown>) => {
+    setSystemAssistantSaving(true);
+    setError("");
+    try {
+      const updated = await workspaceRpc<SystemAssistantState>("system_assistant_settings_update", {
+        settings: patch,
+      });
+      setSystemAssistant(updated);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSystemAssistantSaving(false);
+    }
+  }, []);
 
   useEffect(() => {
     void load(true, false);
@@ -737,8 +808,169 @@ export default function AgentRuntimeSettings({
     ? formatElapsedClock(Math.max(0, installClockNow - installState.activeJob.startedAt))
     : "00:00";
 
+  const availableAuxiliaryProviders = useMemo(
+    () => sortedProviders.filter((p) => p.available),
+    [sortedProviders],
+  );
+  const auxResolvedSummary = useMemo(() => {
+    const resolved = systemAssistant?.resolved;
+    if (!resolved || resolved.source === "none" || !resolved.providerName) {
+      return "当前暂无可用引擎，请先在下方接入至少一个本地引擎。";
+    }
+    const modelPart = resolved.model ? ` · ${resolved.model}` : "（默认模型）";
+    const sourceTag = resolved.source === "configured"
+      ? "已手动指定"
+      : resolved.source === "economy_policy"
+        ? "复用经济档"
+        : "自动选择";
+    return `当前生效：${resolved.providerName}${modelPart}（${sourceTag}）`;
+  }, [systemAssistant]);
+  const auxModelOptions = systemAuxCatalog?.models ?? [];
+
   return (
     <div className="settings-form">
+      {systemAssistant && (
+        <SettingsGroup title="系统辅助模型" className="rt-group-card">
+          <SettingsRow
+            label="辅助执行引擎"
+            description={`统一负责任务「概览」自动整理、智能派单与草稿生成。${auxResolvedSummary}`}
+          >
+            <SettingsSelect
+              aria-label="系统辅助执行引擎"
+              disabled={systemAssistantSaving}
+              value={selectedAuxProviderId}
+              selectedLabel={
+                !selectedAuxProviderId
+                  ? "自动选择（优先轻量档）"
+                  : selectedAuxProvider
+                    ? `${providerDisplayLabel(selectedAuxProvider)}${selectedAuxProvider.available ? "" : "（不可用）"}`
+                    : `${selectedAuxProviderId}（不可用）`
+              }
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setCustomModelMode(false);
+                setCustomModelInput("");
+                void saveSystemAssistantPatch({ providerId: nextId || null });
+              }}
+            >
+              <option value="">自动选择（优先轻量档）</option>
+              {availableAuxiliaryProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {providerDisplayLabel(p)}
+                </option>
+              ))}
+              {selectedAuxProviderId && !availableAuxiliaryProviders.some((p) => p.id === selectedAuxProviderId) && (
+                <option value={selectedAuxProviderId}>
+                  {selectedAuxProvider ? `${providerDisplayLabel(selectedAuxProvider)}（不可用）` : `${selectedAuxProviderId}（不可用）`}
+                </option>
+              )}
+            </SettingsSelect>
+          </SettingsRow>
+
+          {selectedAuxProvider && selectedAuxProvider.available && (
+            <SettingsRow
+              label="指定轻量模型"
+              description={
+                systemAuxCatalogLoading && auxModelOptions.length === 0
+                  ? "正在读取该引擎支持的模型列表…"
+                  : "留空则沿用该引擎默认模型；推荐选用快且省的模型（如 Flash / Haiku / Mini）。"
+              }
+            >
+              <div className="rt-aux-model-controls">
+                {auxModelOptions.length > 0 && !customModelMode ? (
+                  <SettingsSelect
+                    aria-label="系统辅助模型"
+                    disabled={systemAssistantSaving}
+                    value={selectedAuxModel}
+                    selectedLabel={
+                      !selectedAuxModel
+                        ? (systemAuxCatalog?.configuredDefault
+                            ? `沿用默认 · ${systemAuxCatalog.configuredDefault}`
+                            : "沿用引擎默认模型")
+                        : (auxModelOptions.find((m) => m.id === selectedAuxModel)?.displayName || selectedAuxModel)
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "__custom__") {
+                        setCustomModelMode(true);
+                        setCustomModelInput(selectedAuxModel);
+                        return;
+                      }
+                      void saveSystemAssistantPatch({ model: val || null });
+                    }}
+                  >
+                    <option value="">
+                      {systemAuxCatalog?.configuredDefault
+                        ? `沿用默认 · ${systemAuxCatalog.configuredDefault}`
+                        : "沿用引擎默认模型"}
+                    </option>
+                    {auxModelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}
+                      </option>
+                    ))}
+                    <option value="__custom__">手动输入模型 ID…</option>
+                  </SettingsSelect>
+                ) : (
+                  <div className="rt-aux-custom-model-row">
+                    <SettingsInput
+                      aria-label="自定义系统辅助模型 ID"
+                      placeholder="留空沿用默认，如 haiku / gemini-2.5-flash"
+                      disabled={systemAssistantSaving}
+                      value={customModelInput}
+                      onChange={(e) => setCustomModelInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
+                        }
+                      }}
+                    />
+                    <Button
+                      variant="glass"
+                      size="small"
+                      disabled={systemAssistantSaving || customModelInput.trim() === selectedAuxModel}
+                      onClick={() => {
+                        void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
+                      }}
+                    >
+                      保存
+                    </Button>
+                    {auxModelOptions.length > 0 && (
+                      <Button
+                        variant="text"
+                        size="small"
+                        disabled={systemAssistantSaving}
+                        onClick={() => {
+                          setCustomModelMode(false);
+                          setCustomModelInput(selectedAuxModel);
+                        }}
+                      >
+                        列表
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </SettingsRow>
+          )}
+
+          <SettingsRow
+            label="自动整理任务概览"
+            description="每轮任务交付后在后台由系统辅助模型异步收敛事项与产出、自动去重，不再正则盲扒正文表格。"
+          >
+            <SettingsSwitch
+              aria-label="自动整理任务概览"
+              checked={systemAssistant.settings.autoCurateOverview}
+              disabled={systemAssistantSaving}
+              onChange={(checked) => {
+                void saveSystemAssistantPatch({ autoCurateOverview: checked });
+              }}
+            />
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+
       <section className="settings-section">
         <div className="settings-section-heading">
           <h2>已接入（{providers.length}）</h2>

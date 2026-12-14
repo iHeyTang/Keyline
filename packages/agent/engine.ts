@@ -16,7 +16,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
-  type MatterDocumentStatus, type PartnerCapabilityKey, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
+  type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import {
@@ -97,6 +97,17 @@ import {
 } from "./mofli-appearance.ts";
 import { resolveOrgPromptVariables } from "./org-prompt.ts";
 import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch } from "./matter-ledger.ts";
+import {
+  curateMatterOverviewWithCompleter,
+  shouldAutoCurateMatterOverview,
+  type OverviewCuratorTurnInput,
+} from "./matter-overview-curator.ts";
+import {
+  SYSTEM_ASSISTANT_SETTING_KEY,
+  mergeSystemAssistantSettingsPatch,
+  normalizeSystemAssistantSettings,
+  resolveSystemAssistantRuntime,
+} from "./system-assistant.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
@@ -369,6 +380,9 @@ export class AgentEngine {
   private readonly runningZeroTokenTaskIds = new Set<string>();
   private readonly prioritizedFollowupIds = new Set<string>();
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
+  private readonly curatingOverviewMatterIds = new Set<string>();
+  private readonly overviewCurationControllers = new Map<string, AbortController>();
+  private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean }>();
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -463,6 +477,7 @@ export class AgentEngine {
       },
       onMatterDelivered: (matter) => {
         void this.connectors.notifyMatterHandoffReady(matter);
+        this.scheduleMatterOverviewCuration(matter.task.id);
       },
     });
     this.connectors = new ConnectorManager({
@@ -2365,7 +2380,9 @@ export class AgentEngine {
           quickActions: this.store.workspace.listQuickActions(),
           quickActionRouting: this.store.workspace.getQuickActionRouting(orgScope),
           launcherPins: this.store.workspace.getLauncherPins(),
-          matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }),
+          matters: this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 }).map((m) => (
+            this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
+          )),
           projects: orgScope
             ? this.store.workspace.listProjects(true, orgScope).map((p) => {
                 const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
@@ -3219,6 +3236,13 @@ export class AgentEngine {
         }
         for (const idToDelete of subtreeIds) {
           this.prioritizedFollowupIds.delete(idToDelete);
+          this.pendingOverviewRecurate.delete(idToDelete);
+          this.curatingOverviewMatterIds.delete(idToDelete);
+          const curationCtrl = this.overviewCurationControllers.get(idToDelete);
+          if (curationCtrl) {
+            curationCtrl.abort();
+            this.overviewCurationControllers.delete(idToDelete);
+          }
         }
         this.orchestrator.cancelPendingApprovalsForMatter(id);
         const result = this.store.deleteBackgroundTask(id);
@@ -3251,10 +3275,7 @@ export class AgentEngine {
       }
       case "matter_ledger_reconcile": {
         const id = validation(args.taskId, "任务标识", 64);
-        const reconciled = this.store.reconcileMatterWorkingLedgerFromHistory(id);
-        const rootTask = this.store.background.findTask(reconciled.rootTaskId);
-        this.publish(this.snapshot(undefined, rootTask?.channelId));
-        return this.getMatterXrayWithLiveState(reconciled.rootTaskId);
+        return this.curateMatterOverviewNow(id);
       }
       case "matter_set_disposition": {
         const id = validation(args.taskId, "任务标识", 64);
@@ -4212,6 +4233,30 @@ export class AgentEngine {
           isAutomation: args.isAutomation === true,
         });
       }
+      case "system_assistant_settings_get": {
+        return this.getSystemAssistantState();
+      }
+      case "system_assistant_settings_update": {
+        const rawPatch = (args.settings && typeof args.settings === "object" && !Array.isArray(args.settings)
+          ? args.settings
+          : args) as Record<string, unknown>;
+        const current = this.readSystemAssistantSettings();
+        const next = mergeSystemAssistantSettingsPatch(current, rawPatch);
+        this.store.workspace.setWorkspaceSettingJson(SYSTEM_ASSISTANT_SETTING_KEY, next);
+        this.store.audit.record({
+          category: "budget_guardrail",
+          action: "system_assistant_settings_update",
+          actorType: "user",
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: {
+            providerId: next.providerId ?? null,
+            model: next.model ?? null,
+            autoCurateOverview: next.autoCurateOverview,
+          },
+        });
+        return this.getSystemAssistantState();
+      }
       case "matter_start_cross_review": {
         const rootTaskId = validation(args.rootTaskId ?? args.taskId, "事项标识", 64);
         const targetTaskId = typeof args.targetTaskId === "string" && args.targetTaskId.trim()
@@ -4806,46 +4851,60 @@ export class AgentEngine {
     return this.resolveExternalProviderChain(agent).chain[0]!;
   }
 
-  private pickQuickExternalRuntime(preferredAgentId?: string): { agent: AgentProfile; provider: RuntimeProviderRecord } | null {
+  private readSystemAssistantSettings(): SystemAssistantSettings {
+    const saved = this.store.workspace.getWorkspaceSettingJson<Partial<SystemAssistantSettings>>(
+      SYSTEM_ASSISTANT_SETTING_KEY,
+    );
+    return normalizeSystemAssistantSettings(saved);
+  }
+
+  private resolveSystemAssistantRuntimeForEngine(preferredAgentId?: string) {
+    const settings = this.readSystemAssistantSettings();
+    const budgetPolicy = normalizeBudgetRoutingPolicy(
+      this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
+    );
     const activeOrgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
-    const providers = this.store.workspace.listProviders().filter((p) => p.available);
-    if (providers.length === 0) return null;
-    const providerById = new Map(providers.map((p) => [p.id, p]));
-    if (preferredAgentId) {
-      try {
-        const preferred = this.store.workspace.getAgent(preferredAgentId);
-        const bound = providerById.get(preferred.runtimeProviderId);
-        if (bound) return { agent: preferred, provider: bound };
-      } catch {
-        // fall through to active org roster
-      }
-    }
+    const providers = this.store.workspace.listProviders();
     const agents = this.store.workspace.listAgents(false, activeOrgId);
-    for (const agent of agents) {
-      const bound = providerById.get(agent.runtimeProviderId);
-      if (bound) return { agent, provider: bound };
-    }
-    const fallbackProvider = providers[0]!;
-    const fallbackAgent: AgentProfile = agents[0] ?? {
-      id: DEFAULT_AGENT_ID,
-      slug: "quick-helper",
-      name: "快速辅助",
-      description: "",
-      avatar: { icon: "sparkles" },
-      runtimeProviderId: fallbackProvider.id,
-      systemPrompt: "",
-      workspacePolicy: "isolated_dir",
-      skillIds: [],
-      extensionIds: [],
-      mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
-      memoryMode: "private_only",
-      maxConcurrency: 1,
-      isBuiltin: false,
-      archived: false,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+    const preferredAgent = preferredAgentId
+      ? (() => {
+          try {
+            return this.store.workspace.getAgent(preferredAgentId);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
+    const allAgents = preferredAgent && !agents.some((a) => a.id === preferredAgent.id)
+      ? [preferredAgent, ...agents]
+      : agents;
+    return resolveSystemAssistantRuntime({
+      settings,
+      providers,
+      agents: allAgents,
+      budgetPolicy,
+      preferredAgentId,
+    });
+  }
+
+  private getSystemAssistantState(): SystemAssistantState {
+    const settings = this.readSystemAssistantSettings();
+    const resolved = this.resolveSystemAssistantRuntimeForEngine().summary;
+    return { settings, resolved };
+  }
+
+  private pickQuickExternalRuntime(preferredAgentId?: string): {
+    agent: AgentProfile;
+    provider: RuntimeProviderRecord;
+    model?: string;
+  } | null {
+    const resolved = this.resolveSystemAssistantRuntimeForEngine(preferredAgentId);
+    if (!resolved.provider || !resolved.agent) return null;
+    return {
+      agent: resolved.agent,
+      provider: resolved.provider,
+      ...(resolved.model ? { model: resolved.model } : {}),
     };
-    return { agent: fallbackAgent, provider: fallbackProvider };
   }
 
   private async completeQuickExternalText(
@@ -4853,10 +4912,12 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
+    opts?: { timeoutMs?: number },
   ): Promise<string | null> {
     const picked = this.pickQuickExternalRuntime(preferredAgentId);
     if (!picked) return null;
     const { agent, provider } = picked;
+    const timeoutMs = opts?.timeoutMs ?? 25_000;
     const tempDir = join(this.store.dataDir, "quick-runs", randomUUID().slice(0, 12));
     mkdirSync(tempDir, { recursive: true, mode: 0o700 });
     try {
@@ -4874,8 +4935,8 @@ export class AgentEngine {
         attachments: [],
         quickMode: true,
         taskDir: tempDir,
-        timeoutMs: 25_000,
-        signal: signal ?? AbortSignal.timeout(25_000),
+        timeoutMs,
+        signal: signal ?? AbortSignal.timeout(timeoutMs),
       }, (event) => {
         if (event.type === "text_delta" && event.text) output += event.text;
         else if (event.type === "completed" && event.finalText) finalText = event.finalText;
@@ -4885,6 +4946,191 @@ export class AgentEngine {
       return null;
     } finally {
       try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  private buildOverviewCuratorInputs(rootId: string, fullHistory: boolean) {
+    const xray = this.store.getMatterXray(rootId);
+    const rootTask = xray.matter.task;
+    const followups = this.store.listMatterFollowupsWithResults(rootId);
+
+    const turns: OverviewCuratorTurnInput[] = [];
+    if (rootTask.text.trim() || rootTask.result?.text?.trim()) {
+      turns.push({
+        taskId: rootTask.id,
+        kind: "matter",
+        at: rootTask.finishedAt ?? rootTask.updatedAt,
+        userPrompt: rootTask.text,
+        assistantText: rootTask.result?.text,
+      });
+    }
+    for (const f of followups) {
+      if (f.text.trim() || f.result?.text?.trim()) {
+        turns.push({
+          taskId: f.id,
+          kind: "followup",
+          at: f.finishedAt ?? f.updatedAt,
+          userPrompt: f.text,
+          assistantText: f.result?.text,
+        });
+      }
+    }
+
+    const latestTurnTaskId = turns.length > 0 ? turns[turns.length - 1]!.taskId : rootTask.id;
+    const latestAssistantText = turns.length > 0 ? turns[turns.length - 1]!.assistantText : rootTask.result?.text;
+
+    return {
+      xray,
+      rootTask,
+      followups,
+      latestTurnTaskId,
+      latestAssistantText,
+      context: {
+        matterTitle: rootTask.title,
+        matterBrief: rootTask.text,
+        matterPhase: xray.matter.matterPhase,
+        existingLedger: rootTask.workingLedger,
+        turns,
+        subtasks: xray.subtasks.map((s) => ({ title: s.title, status: s.status })),
+        documents: xray.documents ?? [],
+        artifacts: xray.artifacts ?? [],
+        fullHistory,
+      },
+    };
+  }
+
+  private scheduleMatterOverviewCuration(taskOrRootId: string, opts?: { sourceTaskId?: string; fullHistory?: boolean }) {
+    if (this.closed) return;
+    const settings = this.readSystemAssistantSettings();
+    if (!settings.autoCurateOverview) return;
+    const target = this.store.background.findTask(taskOrRootId);
+    if (!target) return;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) return;
+
+    if (this.curatingOverviewMatterIds.has(rootId)) {
+      const prevPending = this.pendingOverviewRecurate.get(rootId);
+      this.pendingOverviewRecurate.set(rootId, {
+        sourceTaskId: opts?.sourceTaskId ?? prevPending?.sourceTaskId,
+        fullHistory: Boolean(opts?.fullHistory || prevPending?.fullHistory),
+      });
+      return;
+    }
+
+    let inputs;
+    try {
+      inputs = this.buildOverviewCuratorInputs(rootId, Boolean(opts?.fullHistory));
+    } catch {
+      return;
+    }
+
+    if (!opts?.fullHistory && !shouldAutoCurateMatterOverview({
+      existingLedger: inputs.rootTask.workingLedger,
+      rootTask: inputs.rootTask,
+      followups: inputs.followups,
+      subtasks: inputs.xray.subtasks,
+      documents: inputs.xray.documents,
+      artifacts: inputs.xray.artifacts,
+      latestResultText: inputs.latestAssistantText,
+    })) {
+      return;
+    }
+
+    void this.runMatterOverviewCuration(rootId, {
+      sourceTaskId: opts?.sourceTaskId ?? inputs.latestTurnTaskId,
+      fullHistory: Boolean(opts?.fullHistory),
+      throwOnFailure: false,
+    }).catch(() => {
+      // Non-fatal background curation
+    });
+  }
+
+  private async curateMatterOverviewNow(taskOrRootId: string): Promise<MatterXray> {
+    const target = this.store.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) {
+      throw new Error("当前没有可用的系统辅助引擎，请先在「设置 → 执行引擎」中接入并配置可用引擎。");
+    }
+    // If a background curation is already in flight for this matter, abort it so manual full curation runs cleanly
+    const prevCtrl = this.overviewCurationControllers.get(rootId);
+    if (prevCtrl) {
+      prevCtrl.abort();
+      this.overviewCurationControllers.delete(rootId);
+    }
+    this.pendingOverviewRecurate.delete(rootId);
+    await this.runMatterOverviewCuration(rootId, {
+      fullHistory: true,
+      throwOnFailure: true,
+    });
+    return this.getMatterXrayWithLiveState(rootId);
+  }
+
+  private async runMatterOverviewCuration(
+    rootId: string,
+    opts: { sourceTaskId?: string; fullHistory: boolean; throwOnFailure: boolean },
+  ): Promise<void> {
+    if (this.closed) return;
+    const rootBefore = this.store.background.findTask(rootId);
+    if (!rootBefore) return;
+
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) {
+      if (opts.throwOnFailure) {
+        throw new Error("当前没有可用的系统辅助引擎，请先在「设置 → 执行引擎」中接入并配置可用引擎。");
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45_000);
+    timeout.unref?.();
+    this.curatingOverviewMatterIds.add(rootId);
+    this.overviewCurationControllers.set(rootId, controller);
+    this.publish(this.snapshot(undefined, rootBefore.channelId));
+
+    try {
+      const inputs = this.buildOverviewCuratorInputs(rootId, opts.fullHistory);
+      const result = await curateMatterOverviewWithCompleter(
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: 45_000 }),
+        inputs.context,
+        {
+          sourceTaskId: opts.sourceTaskId ?? inputs.latestTurnTaskId,
+          now: Date.now(),
+          signal: controller.signal,
+          curatorMeta: {
+            providerId: resolved.provider.id,
+            providerName: resolved.provider.name,
+            ...(resolved.summary.model ? { model: resolved.summary.model } : {}),
+          },
+        },
+      );
+      if (this.closed || controller.signal.aborted) return;
+      if (!result.ok) {
+        if (opts.throwOnFailure) {
+          throw new Error("概览整理未返回有效结果，请检查「设置 → 执行引擎」中的系统辅助模型配置后重试。");
+        }
+        return;
+      }
+      if (result.ledger && this.store.background.findTask(rootId)) {
+        this.store.saveCuratedMatterWorkingLedger(rootId, result.ledger, { touchUpdatedAt: false });
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (this.overviewCurationControllers.get(rootId) === controller) {
+        this.overviewCurationControllers.delete(rootId);
+        this.curatingOverviewMatterIds.delete(rootId);
+      }
+      const rootAfter = this.store.background.findTask(rootId);
+      if (!this.closed && rootAfter) {
+        this.publish(this.snapshot(undefined, rootAfter.channelId));
+      }
+      const pending = this.pendingOverviewRecurate.get(rootId);
+      if (pending && !this.closed && rootAfter) {
+        this.pendingOverviewRecurate.delete(rootId);
+        this.scheduleMatterOverviewCuration(rootId, pending);
+      }
     }
   }
 
@@ -5378,11 +5624,14 @@ export class AgentEngine {
       });
       if (!mutated) timeline = xray.timeline;
     }
+    const overviewCurating = this.curatingOverviewMatterIds.has(rootId);
     return {
       ...xray,
+      matter: overviewCurating ? { ...xray.matter, overviewCurating: true } : xray.matter,
       timeline,
       hasActiveLeadTurn,
       canSteerActiveTurn,
+      ...(overviewCurating ? { overviewCurating: true } : {}),
     };
   }
 
@@ -7427,7 +7676,6 @@ export class AgentEngine {
           "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏，避免同时在工作区额外复制一份同内容 .md 产物造成重复卡片；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
           "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
           "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句任务列表摘要（currentState，≤80 字）、严格的整件任务级闭环判断（readiness：仅当整件事已落地闭环且无待执行/待确认项时才能报 ready_to_close；只读复核、建议关闭未执行或仍有待办时必须报 needs_next_step 并填 readinessReason）及真正推进执行的按钮（nextActions，如「关闭建议的 3 个 MR」或跳转链接 kind='open_link' + href）；不要在 highlights 里复述正文。面对 ≥4 条对象的分类处置/排查结论，优先在正文输出 ```keyline-card 的 summary / triage / table 视图降低阅读负担。",
-          "6. 当本任务包含多个工作项（如多条整改项/多模块改动）、多轮推进、或产生 MR/PR/分支/文档等外部活产出与用户暂缓决策时，请主动调用 matter_ledger_update（或在 matter_report_handoff 的 ledgerPatch 参数中）增量维护「任务活账本」（upsertItems / upsertDeliverables / addDecisions / activeFocusItemId），让账本成为唯一的全局进度真相并自动驱动底部收口状态。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -7443,7 +7691,6 @@ export class AgentEngine {
           "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏，避免再额外生成同内容 .md 附件；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
           "5. 本轮交付前请调用 matter_report_handoff（或末尾 ```keyline-handoff JSON）上报 1 句摘要（currentState）、严格的整件任务级闭环判断（readiness：仅当整件事全部落地无未闭环项才报 ready_to_close；只读复核/待执行/待确认一律报 needs_next_step + readinessReason）及可一步推进执行的按钮（nextActions），无需在 highlights 复述正文。面对 ≥4 条对象评估/分类处置，优先在正文输出 ```keyline-card 的 summary / triage / table 结构化视图。",
-          "6. 推进多工作项、创建/更新 MR/PR/分支或记录用户暂缓/拍板决定时，请通过 matter_ledger_update（或 matter_report_handoff 的 ledgerPatch）增量更新「任务活账本」，由账本统一驱动全局态势与结案闸门。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -9202,6 +9449,12 @@ export class AgentEngine {
       controller.abort();
     }
     this.quickRunControllers.clear();
+    for (const controller of this.overviewCurationControllers.values()) {
+      controller.abort();
+    }
+    this.overviewCurationControllers.clear();
+    this.curatingOverviewMatterIds.clear();
+    this.pendingOverviewRecurate.clear();
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();

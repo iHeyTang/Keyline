@@ -2290,7 +2290,7 @@ export function AgentWorkspaceWindow({
     ? matters.find((m) => m.task.id === activeTasksMatterId)
     : undefined;
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}`
     : "";
 
   useEffect(() => {

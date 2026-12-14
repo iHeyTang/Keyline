@@ -774,6 +774,47 @@
 
 .pp-overview-derived-note {
   color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pp-overview-goal-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-primary);
+}
+
+.pp-overview-curating-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--keyline-status-info, #3b82f6);
+  font-size: 11.5px;
+}
+
+.pp-overview-curating-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: pp-overview-curating-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pp-overview-curating-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.pp-overview-curate-error {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--keyline-status-error, #ef4444);
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--keyline-status-error-bg, color-mix(in srgb, var(--keyline-status-error, #ef4444) 8%, transparent));
 }
 
 /* macOS-style Segmented Secondary Tabs */

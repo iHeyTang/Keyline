@@ -811,6 +811,7 @@ export function applyMatterLedgerPatch(
     decisions,
     turnDeltas,
     ...(ctx.preserveDerivedFlag && base.derived ? { derived: true } : {}),
+    ...(base.curatedBy ? { curatedBy: base.curatedBy } : {}),
     updatedAt: changed ? now : base.updatedAt,
   };
 
@@ -1266,10 +1267,12 @@ export function buildLedgerDecisionFromApproval(approval: ApprovalRequest): NonN
 }
 
 /**
- * Reconcile a Matter's working ledger at the end of a turn using:
+ * Reconcile a Matter's working ledger at the end of a turn using ONLY explicit, authoritative sources:
  * 1. Explicit inline ```keyline-ledger JSON patch (if emitted)
- * 2. Conservative deterministic signals (status tables, MR/PR references, verification notes)
- * 3. Newly published Matter plan/spec/review documents (if the ledger already tracks work or has deliverables)
+ * 2. Authoritative Matter plan/spec/review documents (if the ledger already exists)
+ *
+ * Blind regex scraping of Markdown tables / prose MR mentions is intentionally disabled;
+ * automatic semantic curation is performed asynchronously by Keyline's software-level Overview Curator.
  */
 export function reconcileLedgerAfterTurn(params: {
   existing?: MatterWorkingLedger;
@@ -1297,33 +1300,7 @@ export function reconcileLedgerAfterTurn(params: {
     }
   }
 
-  // 2. Deterministic signal extraction (always captures newly surfaced MR/PR links; captures tables if agent didn't explicitly patch)
-  if (params.resultText) {
-    const extracted = extractLedgerSignalsFromText(params.resultText, { sourceTaskId: params.sourceTaskId });
-    if (extracted) {
-      const filteredPatch: MatterLedgerPatchInput = params.agentPatchedInTurn
-        ? {
-            // Agent already explicitly updated work items this turn; only supplement missing deliverables/verification notes
-            ...(extracted.upsertDeliverables?.length ? { upsertDeliverables: extracted.upsertDeliverables } : {}),
-          }
-        : extracted;
-      if (
-        filteredPatch.upsertItems?.length
-        || filteredPatch.upsertDeliverables?.length
-        || filteredPatch.addDecisions?.length
-      ) {
-        const applied = applyMatterLedgerPatch(current, filteredPatch, {
-          source: "auto",
-          sourceTaskId: params.sourceTaskId,
-          now,
-        });
-        current = applied.ledger;
-        if (applied.changed) anyChanged = true;
-      }
-    }
-  }
-
-  // 3. Only attach Matter docs as deliverables if the ledger already exists with items or deliverables
+  // 2. Keep authoritative Matter docs synced if the ledger already exists with items or deliverables
   if (current && (current.items.length > 0 || current.deliverables.length > 0) && params.documents?.length) {
     const docDeliverables = params.documents
       .filter((doc) => doc.status !== "archived")
@@ -1540,7 +1517,7 @@ export function formatWorkingLedgerPromptBlock(
 
   const delById = new Map(ledger.deliverables.map((d) => [d.id, d]));
   const lines: string[] = [
-    `【当前任务活账本（人机共享工作记忆 · v${ledger.version}${matterTitle ? ` · ${clipLedgerText(matterTitle, 40)}` : ""}）】`,
+    `【当前任务概览（只读进度参考 · v${ledger.version}${matterTitle ? ` · ${clipLedgerText(matterTitle, 40)}` : ""}）】`,
   ];
   if (ledger.goalSummary) {
     lines.push(`总体目标：${ledger.goalSummary}`);
@@ -1558,7 +1535,7 @@ export function formatWorkingLedgerPromptBlock(
       stats.deferredCount ? `${stats.deferredCount} 暂缓` : "",
       stats.blockedCount ? `${stats.blockedCount} 阻塞` : "",
     ].filter(Boolean);
-    lines.push(`工作项全景（共 ${stats.totalItems} 项：${parts.join(" · ")}）：`);
+    lines.push(`事项进度（共 ${stats.totalItems} 项：${parts.join(" · ")}）：`);
     for (const item of ledger.items.slice(0, 16)) {
       const delLabels = (item.deliverableIds ?? [])
         .map((id) => delById.get(id)?.label)
@@ -1566,16 +1543,16 @@ export function formatWorkingLedgerPromptBlock(
       const scopeTag = item.scopes?.length ? ` (${item.scopes.join("/")})` : "";
       const delTag = delLabels.length > 0 ? ` [${delLabels.join(", ")}]` : "";
       const sumTag = item.summary ? ` — ${clipLedgerText(item.summary, 110)}` : "";
-      lines.push(`- [${PROMPT_ITEM_STATUS_TAG[item.status]}] ${item.title} (id: ${item.id})${scopeTag}${delTag}${sumTag}`);
+      lines.push(`- [${PROMPT_ITEM_STATUS_TAG[item.status]}] ${item.title}${scopeTag}${delTag}${sumTag}`);
     }
   }
 
   if (ledger.deliverables.length > 0) {
-    lines.push(`外部活产出（共 ${stats.totalDeliverables} 项${stats.openDeliverableCount > 0 ? `，其中 ${stats.openDeliverableCount} 个未合入` : ""}）：`);
+    lines.push(`关联产出（共 ${stats.totalDeliverables} 项${stats.openDeliverableCount > 0 ? `，其中 ${stats.openDeliverableCount} 个未合入` : ""}）：`);
     for (const del of ledger.deliverables.slice(0, 12)) {
       const scopeTag = del.scope ? ` (${del.scope})` : "";
       const noteTag = del.note ? ` — ${clipLedgerText(del.note, 72)}` : "";
-      lines.push(`- [${PROMPT_DEL_STATUS_TAG[del.status]}] ${del.label} (id: ${del.id})${scopeTag}${noteTag}`);
+      lines.push(`- [${PROMPT_DEL_STATUS_TAG[del.status]}] ${del.label}${scopeTag}${noteTag}`);
     }
   }
 
@@ -1589,7 +1566,7 @@ export function formatWorkingLedgerPromptBlock(
   }
 
   lines.push(
-    "【共享账本维护要求】回答局部问题时请区分「本轮改动」与「全局账本」；一旦本轮推进/新增/暂缓工作项、产出或更新 MR/PR/分支状态、或记录新决策，请及时调用 `matter_ledger_update`（或在 `matter_report_handoff` 的 `ledgerPatch` 中）增量同步，保持上方全局状态与事实一致。",
+    "（以上任务概览由系统在后台自动整理维护，你只需专注完成本轮工作并清晰汇报进展与产出，无需手动调用账本工具，除非用户明确要求核对或更新概览。）",
   );
 
   return lines.join("\n");

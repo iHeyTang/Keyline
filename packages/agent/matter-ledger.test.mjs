@@ -142,14 +142,37 @@ test("inline keyline-ledger block is parsed cleanly and stripped from visible ma
   assert.equal(stripAgentDirectives(raw), "已完成畅聊授权弹层。");
 });
 
-test("formatWorkingLedgerPromptBlock produces compact shared working memory summary", () => {
+test("reconcileLedgerAfterTurn does NOT blindly scrape Markdown tables or prose MR mentions", () => {
   const reconciled = reconcileLedgerAfterTurn({
     resultText: APP_STORE_REJECTION_TABLE,
     sourceTaskId: "turn-4",
     now: 5_000,
   });
-  assert.ok(reconciled.ledger);
-  const stats = summarizeMatterWorkingLedger(reconciled.ledger);
+  assert.equal(reconciled.changed, false);
+  assert.equal(reconciled.ledger, undefined, "plain Markdown tables must not be auto-scraped into the overview");
+});
+
+test("formatWorkingLedgerPromptBlock produces read-only overview summary without pushing execution agents to self-update", () => {
+  const applied = applyMatterLedgerPatch(
+    undefined,
+    {
+      goalSummary: "推进 App Store 拒审整改",
+      upsertItems: [
+        { id: "item-1", title: "1. 应用预览", status: "done", deliverableIds: ["d1"] },
+        { id: "item-2", title: "2. AI 隐私", status: "partial", deliverableIds: ["d2"] },
+        { id: "item-3", title: "3. 兑换码和礼品卡", status: "done", deliverableIds: ["d1", "d3"] },
+        { id: "item-4", title: "4. 被判为测试版", status: "deferred" },
+        { id: "item-5", title: "5. 审核员找不到内购", status: "deferred" },
+      ],
+      upsertDeliverables: [
+        { id: "d1", kind: "mr", label: "Glow !2613", status: "open" },
+        { id: "d2", kind: "mr", label: "iOS 草稿 !30", status: "draft" },
+        { id: "d3", kind: "mr", label: "iOS !28", status: "open" },
+      ],
+    },
+    { source: "auto", sourceTaskId: "turn-4", now: 5_000 },
+  );
+  const stats = summarizeMatterWorkingLedger(applied.ledger);
   assert.equal(stats.totalItems, 5);
   assert.equal(stats.doneCount, 2);
   assert.equal(stats.partialCount, 1);
@@ -157,15 +180,15 @@ test("formatWorkingLedgerPromptBlock produces compact shared working memory summ
   assert.equal(stats.openDeliverableCount, 3);
   assert.equal(stats.draftDeliverableCount, 1);
 
-  const promptBlock = formatWorkingLedgerPromptBlock(reconciled.ledger, "App Store 拒审整改");
+  const promptBlock = formatWorkingLedgerPromptBlock(applied.ledger, "App Store 拒审整改");
   assert.ok(promptBlock);
-  assert.match(promptBlock, /当前任务活账本/);
+  assert.match(promptBlock, /当前任务概览（只读进度参考/);
   assert.match(promptBlock, /Glow !2613/);
   assert.match(promptBlock, /iOS 草稿 !30/);
-  assert.match(promptBlock, /matter_ledger_update/);
+  assert.doesNotMatch(promptBlock, /共享账本维护要求/);
 });
 
-test("AgentStore persists workingLedger across reads and auto-hydrates legacy multi-turn matters", () => {
+test("AgentStore keeps legacy uncurated matters clean without regex scraping and persists curated ledgers", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-ledger-test-"));
   const store = new AgentStore(dir);
   try {
@@ -181,7 +204,7 @@ test("AgentStore persists workingLedger across reads and auto-hydrates legacy mu
       taskKind: "matter",
     });
 
-    // Simulate a legacy followup turn that produced the markdown status table before workingLedger existed
+    // Simulate a followup turn containing a Markdown table (must NOT be auto-scraped by regex)
     const followup = store.createBackgroundTask({
       requestId: "req-followup-1",
       title: "核对全部改动",
@@ -206,30 +229,42 @@ test("AgentStore persists workingLedger across reads and auto-hydrates legacy mu
     store.saveAssistant(run.id, run.assistantId, APP_STORE_REJECTION_TABLE);
     store.finish(run.id, "completed");
 
-    // 1. Legacy read in getMatterXray should auto-hydrate a derived preview ledger
+    // 1. Reading getMatterXray does NOT auto-hydrate regex-scraped ledgers
     const xray1 = store.getMatterXray(matter.id);
-    assert.ok(xray1.matter.workingLedger, "expected auto-hydrated working ledger");
-    assert.equal(xray1.matter.workingLedger?.derived, true);
-    assert.equal(xray1.matter.workingLedger?.items.length, 5);
-    assert.equal(xray1.matter.workingLedger?.deliverables.length, 3);
+    assert.equal(xray1.matter.workingLedger, undefined, "getMatterXray must not regex-scrape tables into derived ledgers");
 
-    // 2. Patching one item seeds from history and persists cleanly (derived cleared)
-    const targetItem = xray1.matter.workingLedger.items.find((it) => it.title.includes("AI 隐私"));
-    assert.ok(targetItem);
+    // 2. Saving a curated ledger persists cleanly to SQLite
+    const saved = store.saveCuratedMatterWorkingLedger(matter.id, {
+      version: 1,
+      goalSummary: "推进 App Store 拒审整改",
+      items: [
+        { id: "item-1", title: "1. 应用预览", status: "done", updatedAt: 100, source: "auto" },
+        { id: "item-2", title: "2. AI 隐私", status: "partial", updatedAt: 100, source: "auto" },
+      ],
+      deliverables: [
+        { id: "del-1", kind: "mr", label: "Glow !2613", status: "open", updatedAt: 100, source: "auto" },
+      ],
+      decisions: [],
+      turnDeltas: [],
+      curatedBy: { providerName: "Gemini CLI", model: "gemini-2.5-flash", curatedAt: 100 },
+      updatedAt: 100,
+    });
+    assert.equal(saved.ledger?.items.length, 2);
+
+    // 3. Patching one item updates status and preserves persisted state across reload
     const patched = store.patchMatterWorkingLedger(
       matter.id,
-      { upsertItems: [{ id: targetItem.id, title: targetItem.title, status: "done" }] },
+      { upsertItems: [{ id: "item-2", title: "2. AI 隐私", status: "done" }] },
       { source: "user" },
     );
     assert.equal(patched.changed, true);
     assert.equal(patched.ledger.derived, undefined);
-    assert.equal(patched.ledger.items.length, 5);
-    assert.equal(patched.ledger.items.find((it) => it.id === targetItem.id)?.status, "done");
+    assert.equal(patched.ledger.items.find((it) => it.id === "item-2")?.status, "done");
 
-    // 3. Reloading from SQLite preserves persisted state
     const xray2 = store.getMatterXray(matter.id);
     assert.equal(xray2.matter.workingLedger?.derived, undefined);
-    assert.equal(xray2.matter.workingLedger?.items.find((it) => it.id === targetItem.id)?.status, "done");
+    assert.equal(xray2.matter.workingLedger?.items.find((it) => it.id === "item-2")?.status, "done");
+    assert.equal(xray2.matter.workingLedger?.curatedBy?.model, "gemini-2.5-flash");
 
     // 4. Approval decisions map cleanly (and secret_input is excluded)
     const dec = buildLedgerDecisionFromApproval({

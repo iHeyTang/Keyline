@@ -672,7 +672,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       tools.push(
         {
           name: "matter_ledger_update",
-          description: "Incrementally update the Matter's shared Working Ledger (cumulative work items A/B/C, external deliverables like MRs/PRs/branches with live open/draft/merged status, deferred/decided items, and active focus). Call whenever a multi-item/multi-turn task progresses, creates/updates an external deliverable, or records a user deferral/decision so the Boss always sees the global picture without losing track of earlier items.",
+          description: "Explicitly patch the Matter Overview (work items or external deliverable statuses). Routine overview curation is handled automatically in the background by Keyline's System Assistant — only call this tool when the user explicitly asks to verify or update remote deliverable/item statuses.",
           inputSchema: {
             type: "object",
             properties: {
