@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -15,6 +16,22 @@ import { Tooltip } from "../../packages/ui/index.js";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+
+const SHOT_REMARK_PLUGINS = [remarkGfm];
+
+const ShotPeekMarkdown = memo(function ShotPeekMarkdown({
+  output,
+  streaming,
+}: {
+  output: string;
+  streaming: boolean;
+}) {
+  return (
+    <Markdown remarkPlugins={SHOT_REMARK_PLUGINS}>
+      {streaming ? remend(output) : output}
+    </Markdown>
+  );
+});
 import type { AgentProfile, QuickAction } from "../../packages/agent/protocol.ts";
 import { selectInlineContextActions } from "../shared/context-quick-actions";
 import {
@@ -780,27 +797,35 @@ export function ScreenshotOverlay() {
     });
   }, [busy, runQuickPeek, text]);
 
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+
   // Global mouse move/up while dragging, moving, resizing selection, or drawing annotations.
   useEffect(() => {
     if (!drag) return;
-    const onMove = (event: MouseEvent) => {
+    let rafId = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
+    const applyMove = () => {
+      rafId = 0;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const currentSelection = selectionRef.current;
       if (drag.kind === "create") {
-        setSelection(normalizeRect(drag.startX, drag.startY, event.clientX, event.clientY, vw, vh));
+        setSelection(normalizeRect(drag.startX, drag.startY, lastClientX, lastClientY, vw, vh));
       } else if (drag.kind === "move") {
-        const dx = event.clientX - drag.startX;
-        const dy = event.clientY - drag.startY;
+        const dx = lastClientX - drag.startX;
+        const dy = lastClientY - drag.startY;
         const nx = clamp(drag.origin.x + dx, 0, Math.max(0, vw - drag.origin.w));
         const ny = clamp(drag.origin.y + dy, 0, Math.max(0, vh - drag.origin.h));
         setSelection({ x: nx, y: ny, w: drag.origin.w, h: drag.origin.h });
       } else if (drag.kind === "resize") {
-        const dx = event.clientX - drag.startX;
-        const dy = event.clientY - drag.startY;
+        const dx = lastClientX - drag.startX;
+        const dy = lastClientY - drag.startY;
         setSelection(resizeRect(drag.origin, drag.dir, dx, dy, vw, vh));
-      } else if (drag.kind === "annotate" && selection && selection.w > 0 && selection.h > 0) {
-        const endX = clampUnit((event.clientX - selection.x) / selection.w);
-        const endY = clampUnit((event.clientY - selection.y) / selection.h);
+      } else if (drag.kind === "annotate" && currentSelection && currentSelection.w > 0 && currentSelection.h > 0) {
+        const endX = clampUnit((lastClientX - currentSelection.x) / currentSelection.w);
+        const endY = clampUnit((lastClientY - currentSelection.y) / currentSelection.h);
         if (drag.tool === "arrow") {
           setDraftAnnotation({
             id: "draft",
@@ -821,12 +846,24 @@ export function ScreenshotOverlay() {
         }
       }
     };
+    const onMove = (event: MouseEvent) => {
+      lastClientX = event.clientX;
+      lastClientY = event.clientY;
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(applyMove);
+      }
+    };
     const onUp = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        applyMove();
+      }
+      const currentSelection = selectionRef.current;
       if (drag.kind === "annotate") {
         const currentDraft = draftAnnotationRef.current;
         setDraftAnnotation(null);
         setDrag(null);
-        if (currentDraft && selection && isMeaningfulAnnotation(currentDraft, selection.w, selection.h)) {
+        if (currentDraft && currentSelection && isMeaningfulAnnotation(currentDraft, currentSelection.w, currentSelection.h)) {
           setAnnotations((prev) => [...prev, { ...currentDraft, id: crypto.randomUUID() }]);
         }
         return;
@@ -849,10 +886,11 @@ export function ScreenshotOverlay() {
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [drag, selection]);
+  }, [drag]);
 
   // Keyboard shortcuts (Feishu muscle memory + annotation/pin + Keyline AI shortcuts).
   useEffect(() => {
@@ -1600,9 +1638,10 @@ export function ScreenshotOverlay() {
                   ) : (
                     <>
                       <div className="shot-peek-md">
-                        <Markdown remarkPlugins={[remarkGfm]}>
-                          {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
-                        </Markdown>
+                        <ShotPeekMarkdown
+                          output={quickPeek.output}
+                          streaming={quickPeek.status === "streaming"}
+                        />
                         {quickPeek.status === "streaming" && <span className="shot-peek-cursor" aria-hidden="true" />}
                       </div>
                       {quickPeek.status === "done" && (

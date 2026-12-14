@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { PetConfig } from "@mofli/core";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { mountMofliPet, type MountedMofliPet } from "./mofli-live";
@@ -47,7 +47,7 @@ export interface PartnerAvatarProps {
   title?: string;
 }
 
-export function PartnerAvatar({
+export const PartnerAvatar = memo(function PartnerAvatar({
   agent,
   mofliConfig,
   size = "sm",
@@ -100,7 +100,7 @@ export function PartnerAvatar({
     const host = hostRef.current;
     if (!host) return;
     host.textContent = "";
-    const surfaceMode = size === "xs" ? "none" : "canvas";
+    const surfaceMode = size === "xs" || size === "sm" ? "none" : "canvas";
     const renderer = createMofliRenderer(host, { surfaceMode });
     renderer.svg.setAttribute("aria-hidden", "true");
     renderer.svg.style.width = "100%";
@@ -137,7 +137,7 @@ export function PartnerAvatar({
     const gazeTarget = windowGaze
       ? window
       : (gazeContainerRef?.current ?? null);
-    const surfaceMode = size === "xs" ? "none" : "canvas";
+    const surfaceMode = size === "xs" || size === "sm" ? "none" : "canvas";
     const labelName = agentNameRef.current?.trim() || cfg.skin.name || "伙伴";
 
     let pet: MountedMofliPet;
@@ -150,6 +150,7 @@ export function PartnerAvatar({
         surfaceMode,
         ariaLabel: `${labelName}，可点击互动`,
         gazeTarget,
+        alwaysOnTopWindow: windowGaze,
         gazeRadius: size === "pet" ? 180 : 300,
         onTap: () => onTapRef.current?.(),
         onDoubleClick: hasDoubleClick ? () => onDblClickRef.current?.() : undefined,
@@ -219,4 +220,4 @@ export function PartnerAvatar({
       )}
     </span>
   );
-}
+});

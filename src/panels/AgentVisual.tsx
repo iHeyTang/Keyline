@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import { AgentChartTooltip, type ChartHover } from "./AgentChartTooltip";
 import { VisualFormatError, type AgentVisualSpec } from "./agent-visual-source";
@@ -11,9 +11,10 @@ export type { AgentVisualSpec } from "./agent-visual-source";
 interface Props { visual: AgentVisualSpec; onOpenVisual?(visual: AgentVisualSpec): void }
 type Result = { url?: string; label: string; caption?: string } | { error: string };
 
-export function AgentVisual({ visual, onOpenVisual }: Props) {
+export const AgentVisual = memo(function AgentVisual({ visual, onOpenVisual }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const chart = useRef<HTMLDivElement>(null);
+  const lastPaletteSigRef = useRef("");
   const [hover, setHover] = useState<ChartHover>();
   const [width, setWidth] = useState(0);
   const [theme, setTheme] = useState(0);
@@ -28,6 +29,12 @@ export function AgentVisual({ visual, onOpenVisual }: Props) {
       const next = Math.floor(target.clientWidth);
       setWidth(next > 0 ? (kind === "mermaid" ? 1 : next) : 0);
     };
+    const readPaletteSig = () => {
+      const style = getComputedStyle(target);
+      const token = (name: string) => style.getPropertyValue(name).trim();
+      return `${token("--keyline-text-primary")}|${token("--keyline-text-secondary")}|${token("--keyline-accent")}|${token("--keyline-surface-canvas")}|${style.fontFamily}`;
+    };
+    lastPaletteSigRef.current = readPaletteSig();
     measure();
     const observer = new ResizeObserver(() => {
       clearTimeout(timer);
@@ -35,7 +42,12 @@ export function AgentVisual({ visual, onOpenVisual }: Props) {
     });
     observer.observe(target);
     const mode = matchMedia("(prefers-color-scheme: dark)");
-    const refresh = () => setTheme((n) => n + 1);
+    const refresh = () => {
+      const nextSig = readPaletteSig();
+      if (nextSig === lastPaletteSigRef.current) return;
+      lastPaletteSigRef.current = nextSig;
+      setTheme((n) => n + 1);
+    };
     mode.addEventListener("change", refresh);
     const appearance = new MutationObserver(refresh);
     appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["data-keyline-appearance", "style"] });
@@ -128,4 +140,4 @@ export function AgentVisual({ visual, onOpenVisual }: Props) {
         </svg>
       </Button>} />}
   </figure>;
-}
+});

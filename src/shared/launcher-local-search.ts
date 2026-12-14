@@ -419,23 +419,85 @@ export function shouldQueryLocalDesktop(
   return true;
 }
 
-function scoreApp(
-  app: LauncherAppItem,
-  q: string,
-  qCompact: string,
-  isCjk: boolean,
-): { score: number; strong: boolean } | null {
+interface IndexedLauncherApp {
+  nameNorm: string;
+  engNorm: string;
+  aliasNorm: string;
+  nameCompact: string;
+  engCompact: string;
+  aliasCompact: string;
+  extraAliasesNorm: string[];
+  extraAliasesCompact: string[];
+  pinyin: ReturnType<typeof agentNamePinyinKeys>;
+  engAcronym: string;
+  nameAcronym: string;
+  allWords: string[];
+  prefixCandidates: string[];
+  compactCandidates: string[];
+}
+
+const APP_INDEX_CACHE = new WeakMap<LauncherAppItem, IndexedLauncherApp>();
+
+function getIndexedApp(app: LauncherAppItem): IndexedLauncherApp {
+  const cached = APP_INDEX_CACHE.get(app);
+  if (cached) return cached;
   const nameNorm = normalize(app.name);
   const engNorm = normalize(app.englishName ?? app.alias ?? "");
   const aliasNorm = normalize(app.alias ?? "");
   const nameCompact = normalizeCompact(nameNorm);
   const engCompact = normalizeCompact(engNorm);
   const aliasCompact = normalizeCompact(aliasNorm);
-
   const extraAliases = resolveExtraAppAliases(app);
+  const extraAliasesNorm = extraAliases.map((a) => normalize(a));
+  const extraAliasesCompact = extraAliases.map((a) => normalizeCompact(a));
   const pinyin = agentNamePinyinKeys(app.name);
   const engAcronym = wordAcronym(engNorm || nameNorm);
   const nameAcronym = wordAcronym(nameNorm);
+  const allWords = [...splitWords(nameNorm), ...splitWords(engNorm), ...splitWords(aliasNorm)];
+  const prefixCandidates = [nameNorm, engNorm, aliasNorm].filter(Boolean);
+  const compactCandidates = [nameCompact, engCompact, aliasCompact].filter(Boolean);
+  const indexed: IndexedLauncherApp = {
+    nameNorm,
+    engNorm,
+    aliasNorm,
+    nameCompact,
+    engCompact,
+    aliasCompact,
+    extraAliasesNorm,
+    extraAliasesCompact,
+    pinyin,
+    engAcronym,
+    nameAcronym,
+    allWords,
+    prefixCandidates,
+    compactCandidates,
+  };
+  APP_INDEX_CACHE.set(app, indexed);
+  return indexed;
+}
+
+function scoreApp(
+  app: LauncherAppItem,
+  q: string,
+  qCompact: string,
+  isCjk: boolean,
+): { score: number; strong: boolean } | null {
+  const {
+    nameNorm,
+    engNorm,
+    aliasNorm,
+    nameCompact,
+    engCompact,
+    aliasCompact,
+    extraAliasesNorm,
+    extraAliasesCompact,
+    pinyin,
+    engAcronym,
+    nameAcronym,
+    allWords,
+    prefixCandidates,
+    compactCandidates,
+  } = getIndexedApp(app);
 
   // Tier 0: Exact name / englishName / alias match
   if (
@@ -453,7 +515,8 @@ function scoreApp(
   // Tier 1: Exact well-known alias (e.g. vscode, wx, calc), exact full pinyin, or exact acronym/initials (>= 2)
   if (
     qCompact.length >= 2
-    && (extraAliases.some((a) => normalizeCompact(a) === qCompact || normalize(a) === q)
+    && (extraAliasesCompact.includes(qCompact)
+      || extraAliasesNorm.includes(q)
       || pinyin.full.includes(qCompact)
       || pinyin.initials.includes(qCompact)
       || (engAcronym.length >= 2 && engAcronym === qCompact)
@@ -463,13 +526,11 @@ function scoreApp(
   }
 
   // Tier 2: Exact whole-word match inside multi-word app name (e.g. "chrome" -> "Google Chrome", "safari" -> "Safari 浏览器")
-  const allWords = [...splitWords(nameNorm), ...splitWords(engNorm), ...splitWords(aliasNorm)];
   if ((isCjk ? q.length >= 2 : q.length >= 3) && allWords.includes(q)) {
     return { score: 8, strong: true };
   }
 
   // Tier 3: Prefix match on primary name / englishName / alias
-  const prefixCandidates = [nameNorm, engNorm, aliasNorm].filter(Boolean);
   let bestPrefixLen = Infinity;
   for (const candidate of prefixCandidates) {
     if (candidate.startsWith(q)) {
@@ -477,8 +538,8 @@ function scoreApp(
     }
   }
   if (bestPrefixLen === Infinity && qCompact.length >= 2) {
-    for (const compactCand of [nameCompact, engCompact, aliasCompact]) {
-      if (compactCand && compactCand.startsWith(qCompact)) {
+    for (const compactCand of compactCandidates) {
+      if (compactCand.startsWith(qCompact)) {
         bestPrefixLen = Math.min(bestPrefixLen, compactCand.length);
       }
     }
@@ -492,14 +553,14 @@ function scoreApp(
   // Tier 4: Prefix match on well-known alias, full pinyin, or acronym
   if (
     qCompact.length >= 2
-    && (extraAliases.some((a) => normalizeCompact(a).startsWith(qCompact))
+    && (extraAliasesCompact.some((a) => a.startsWith(qCompact))
       || pinyin.full.some((f) => f.startsWith(qCompact))
       || pinyin.initials.some((i) => i.startsWith(qCompact))
       || (engAcronym && engAcronym.startsWith(qCompact)))
   ) {
     const strong = qCompact.length >= 3
       && (pinyin.full.some((f) => f.startsWith(qCompact))
-        || extraAliases.some((a) => normalizeCompact(a).startsWith(qCompact)));
+        || extraAliasesCompact.some((a) => a.startsWith(qCompact)));
     return { score: 22, strong };
   }
 

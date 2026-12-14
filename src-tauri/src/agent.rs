@@ -778,54 +778,63 @@ impl Client {
         }
         if frame.get("event").and_then(Value::as_str) == Some("agent-event") {
             let payload = frame["payload"].take();
-            let _ = self
-                .app
-                .emit_to("launcher", "agent-event", payload.clone());
-            let _ = self.app.emit_to(
-                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                "agent-event",
-                payload.clone(),
-            );
-            let _ = self.app.emit_to(
-                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
-                "agent-event",
-                payload,
-            );
+            let has_running = payload
+                .get("runs")
+                .and_then(Value::as_array)
+                .is_some_and(|runs| {
+                    runs.iter()
+                        .any(|run| run.get("status").and_then(Value::as_str) == Some("running"))
+                });
+            let is_visible = |label: &str| {
+                self.app
+                    .get_webview_window(label)
+                    .is_some_and(|win| win.is_visible().unwrap_or(false))
+            };
+            if is_visible("launcher") {
+                let _ = self.app.emit_to("launcher", "agent-event", payload.clone());
+            }
+            if is_visible(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL) || !has_running {
+                let _ = self.app.emit_to(
+                    crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                    "agent-event",
+                    payload.clone(),
+                );
+            }
+            if is_visible(crate::launcher::DESKTOP_PET_WINDOW_LABEL) || !has_running {
+                let _ = self.app.emit_to(
+                    crate::launcher::DESKTOP_PET_WINDOW_LABEL,
+                    "agent-event",
+                    payload,
+                );
+            }
             return true;
         }
         if frame.get("event").and_then(Value::as_str) == Some("quick-stream") {
             let payload = frame["payload"].take();
-            let _ = self
-                .app
-                .emit_to("context", "quick-stream", payload.clone());
-            let _ = self
-                .app
-                .emit_to("launcher", "quick-stream", payload.clone());
-            let _ = self.app.emit_to(
-                crate::launcher::SCREENSHOT_WINDOW_LABEL,
-                "quick-stream",
-                payload.clone(),
-            );
-            let _ = self.app.emit_to(
-                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
-                "quick-stream",
-                payload.clone(),
-            );
-            let _ = self.app.emit_to(
-                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                "quick-stream",
-                payload,
-            );
+            for label in ["context", "launcher", crate::launcher::SCREENSHOT_WINDOW_LABEL] {
+                if self
+                    .app
+                    .get_webview_window(label)
+                    .is_some_and(|win| win.is_visible().unwrap_or(false))
+                {
+                    let _ = self.app.emit_to(label, "quick-stream", payload.clone());
+                }
+            }
             return true;
         }
         if frame.get("event").and_then(Value::as_str) == Some("browser-state") {
             let payload = frame["payload"].take();
-            let _ = self.app.emit_to(
-                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                "browser-state",
-                payload.clone(),
-            );
-            let _ = self.app.emit_to("launcher", "browser-state", payload);
+            if self
+                .app
+                .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
+                .is_some_and(|win| win.is_visible().unwrap_or(false))
+            {
+                let _ = self.app.emit_to(
+                    crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                    "browser-state",
+                    payload,
+                );
+            }
             return true;
         }
         if frame.get("event").and_then(Value::as_str) == Some("a2ui-session-update") {

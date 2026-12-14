@@ -46,7 +46,10 @@ import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import { agentInternalLink } from "./agent-links";
 import type { ToolImageTarget } from "./agent-image";
 import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
-import { AgentComposer } from "./AgentComposer";
+import {
+  IsolatedAgentComposer,
+  useIsolatedAgentDraft,
+} from "./AgentComposer";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
@@ -85,13 +88,54 @@ import {
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 
+const RUN_SUMMARY_CACHE = new WeakMap<
+  MatterRunSummary,
+  {
+    whole?: Run;
+    bySegment: WeakMap<MatterRunTraceSegment, { normal?: Run; intermediate?: Run }>;
+  }
+>();
+
 function matterRunSummaryToRun(
   summary: MatterRunSummary,
   segment?: MatterRunTraceSegment,
   isIntermediateSegment = false,
 ): Run {
-  if (segment && isIntermediateSegment) {
-    return {
+  let entry = RUN_SUMMARY_CACHE.get(summary);
+  if (!entry) {
+    entry = { bySegment: new WeakMap() };
+    RUN_SUMMARY_CACHE.set(summary, entry);
+  }
+  if (!segment) {
+    if (entry.whole) return entry.whole;
+    const built: Run = {
+      id: summary.runId,
+      status: summary.status,
+      error: summary.error,
+      createdAt: summary.startedAt,
+      updatedAt: summary.finishedAt ?? summary.updatedAt,
+      taskId: summary.taskId,
+      agentId: summary.agentId,
+      runtimeKind: summary.runtimeKind,
+      runtimeModel: summary.runtimeModel,
+      usage: summary.usage,
+      cliLogCount: summary.cliLogCount,
+      ...(summary.thinking?.length ? { thinking: summary.thinking } : {}),
+      tools: summary.tools,
+      artifacts: [],
+    };
+    entry.whole = built;
+    return built;
+  }
+
+  let segCache = entry.bySegment.get(segment);
+  if (!segCache) {
+    segCache = {};
+    entry.bySegment.set(segment, segCache);
+  }
+  if (isIntermediateSegment) {
+    if (segCache.intermediate) return segCache.intermediate;
+    const built: Run = {
       id: summary.runId,
       status: segment.hasRunningStep ? "running" : "completed",
       createdAt: segment.startedAt,
@@ -105,9 +149,12 @@ function matterRunSummaryToRun(
       tools: segment.tools,
       artifacts: [],
     };
+    segCache.intermediate = built;
+    return built;
   }
-  const thinking = segment ? segment.thinking : summary.thinking;
-  return {
+  if (segCache.normal) return segCache.normal;
+  const thinking = segment.thinking;
+  const built: Run = {
     id: summary.runId,
     status: summary.status,
     error: summary.error,
@@ -120,9 +167,11 @@ function matterRunSummaryToRun(
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
     ...(thinking?.length ? { thinking } : {}),
-    tools: segment ? segment.tools : summary.tools,
+    tools: segment.tools,
     artifacts: [],
   };
+  segCache.normal = built;
+  return built;
 }
 
 type ActiveDeliveryChoice = "steer" | "interrupt" | "queue";
@@ -617,7 +666,12 @@ export function MatterXrayView({
   onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
 }) {
-  const [instructionDraft, setInstructionDraft] = useState<AgentDraft>(() => emptyAgentDraft());
+  const {
+    store: instructionDraftStore,
+    updateDraft: setInstructionDraft,
+    hasText: instructionHasText,
+    hasAttachments: instructionHasAttachments,
+  } = useIsolatedAgentDraft();
   const [handoffBusyKey, setHandoffBusyKey] = useState<string | null>(null);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -933,21 +987,34 @@ export function MatterXrayView({
     setPreviewArtifact(art);
   }, [embedded, taskSidebar.openExtension]);
 
+  const artifactsByIdRef = useRef(artifactsById);
+  artifactsByIdRef.current = artifactsById;
+  const inputArtifactsByIdRef = useRef(inputArtifactsById);
+  inputArtifactsByIdRef.current = inputArtifactsById;
+  const onExternalOpenLinkRef = useRef(onExternalOpenLink);
+  onExternalOpenLinkRef.current = onExternalOpenLink;
+  const openArtifactPreviewRef = useRef(openArtifactPreview);
+  openArtifactPreviewRef.current = openArtifactPreview;
+
   const onOpenLink = useCallback((url: string) => {
     const internal = agentInternalLink(url);
     if (internal?.kind === "artifact") {
-      const localArt = artifactsById.get(internal.id) ?? inputArtifactsById.get(internal.id);
+      const localArt = artifactsByIdRef.current.get(internal.id) ?? inputArtifactsByIdRef.current.get(internal.id);
       if (localArt) {
-        openArtifactPreview(localArt);
+        openArtifactPreviewRef.current(localArt);
         return;
       }
       void invoke<Artifact>("agent_artifact_get", { id: internal.id })
-        .then((file) => openArtifactPreview(file))
-        .catch(() => onExternalOpenLink(url));
+        .then((file) => openArtifactPreviewRef.current(file))
+        .catch(() => onExternalOpenLinkRef.current(url));
       return;
     }
-    onExternalOpenLink(url);
-  }, [artifactsById, inputArtifactsById, onExternalOpenLink, openArtifactPreview]);
+    onExternalOpenLinkRef.current(url);
+  }, []);
+
+  const onOpenAgent = useCallback((agentId: string) => {
+    onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`);
+  }, [onOpenLink]);
 
   useEffect(() => {
     if (!initialDocumentId || !matterId) return;
@@ -1258,6 +1325,24 @@ export function MatterXrayView({
     setHeaderProjectPickerOpen(false);
   }, [matterId]);
 
+  const dagLayout = useMemo(
+    () => computeMatterDagLayout(subtasks, xray?.edges ?? []),
+    [subtasks, xray?.edges],
+  );
+
+  const matterUsageTotals = useMemo(() => {
+    let input = 0;
+    let output = 0;
+    let cost = 0;
+    for (const runSum of Object.values(runsByTask)) {
+      if (!runSum.usage) continue;
+      input += runSum.usage.inputTokens ?? 0;
+      output += runSum.usage.outputTokens ?? 0;
+      cost += runSum.usage.costUsd ?? 0;
+    }
+    return { totalTokens: input + output, costUsd: cost };
+  }, [runsByTask]);
+
   if (!matter || !threadModel) {
     if (embedded) {
       return (
@@ -1509,21 +1594,6 @@ export function MatterXrayView({
     || isRootInterrupted
   );
   const viewerRole = viewerAgentId ? resolveAgentMatterRole(matter, viewerAgentId) : null;
-
-  const dagLayout = computeMatterDagLayout(subtasks, xray?.edges ?? []);
-
-  const matterUsageTotals = (() => {
-    let input = 0;
-    let output = 0;
-    let cost = 0;
-    for (const runSum of Object.values(runsByTask)) {
-      if (!runSum.usage) continue;
-      input += runSum.usage.inputTokens ?? 0;
-      output += runSum.usage.outputTokens ?? 0;
-      cost += runSum.usage.costUsd ?? 0;
-    }
-    return { totalTokens: input + output, costUsd: cost };
-  })();
 
   const handleReassignSubtask = async (taskId: string, assigneeAgentId: string) => {
     if (!assigneeAgentId || subtaskActionBusy) return;
@@ -1926,7 +1996,7 @@ export function MatterXrayView({
                       commands={matterSlashCommands}
                       playbooks={playbooks}
                       skills={availableSkills}
-                      onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                      onOpenAgent={onOpenAgent}
                       onOpenLink={onOpenLink}
                     />
                   </div>
@@ -2217,7 +2287,7 @@ export function MatterXrayView({
                         commands={matterSlashCommands}
                         playbooks={playbooks}
                         skills={availableSkills}
-                        onOpenAgent={(agentId) => onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`)}
+                        onOpenAgent={onOpenAgent}
                         onOpenLink={onOpenLink}
                       />
                     </div>
@@ -3037,11 +3107,10 @@ export function MatterXrayView({
             showAgentBadge
           />
         )}
-        <AgentComposer
+        <IsolatedAgentComposer
           className="pp-matter-composer"
           composer={composerRef}
-          draft={instructionDraft}
-          onDraftChange={setInstructionDraft}
+          draftStore={instructionDraftStore}
           leadingAction={(onSelectSafetyMode || hasActiveLeadTurn) ? (
             <div className="pp-composer-leading-group">
               {onSelectSafetyMode && (
@@ -3108,8 +3177,8 @@ export function MatterXrayView({
               : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
           pending={instructing}
           available={!instructing}
-          showStop={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0}
-          runActions={isActiveMatter && !instructionDraft.text.trim() && instructionDraft.attachments.length === 0 ? (
+          showStop={isActiveMatter && !instructionHasText && !instructionHasAttachments}
+          runActions={isActiveMatter && !instructionHasText && !instructionHasAttachments ? (
             <Tooltip
               content={isStoppingRoot ? "正在停止任务" : "停止任务"}
               placement="up"

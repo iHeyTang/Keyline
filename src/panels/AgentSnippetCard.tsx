@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
 import type { AgentProfile, MatterSummary, QuickAction } from "../../packages/agent/protocol.ts";
@@ -50,8 +50,12 @@ export function KeylineMarkdownWorkspaceProvider({
   busyByAgent,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
+  const value = useMemo(
+    () => ({ agents, matters, busyByAgent }),
+    [agents, matters, busyByAgent],
+  );
   return (
-    <KeylineMarkdownWorkspaceContext.Provider value={{ agents, matters, busyByAgent }}>
+    <KeylineMarkdownWorkspaceContext.Provider value={value}>
       {children}
     </KeylineMarkdownWorkspaceContext.Provider>
   );
@@ -963,7 +967,7 @@ function ConnectorQrCardView({
   );
 }
 
-export function AgentSnippetBlock({
+export const AgentSnippetBlock = memo(function AgentSnippetBlock({
   cards,
   onOpenLink,
 }: {
@@ -995,4 +999,4 @@ export function AgentSnippetBlock({
       })}
     </div>
   );
-}
+});

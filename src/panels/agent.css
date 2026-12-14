@@ -61,7 +61,7 @@
 .agent-empty > svg { color: var(--glass-secondary); margin-bottom: 7px; }
 .agent-empty h2 { margin: 0 0 3px; color: var(--glass-label); font-size: var(--keyline-font-size-title); font-weight: 570; }
 .agent-empty p { margin: 0; }
-.agent-turn { display: flex; flex-direction: column; min-width: 0; }
+.agent-turn { display: flex; flex-direction: column; min-width: 0; contain: style; }
 .agent-restart-divider {
   display: flex;
   align-items: center;
@@ -271,8 +271,7 @@
   padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--glass-separator, rgba(128, 128, 128, 0.22));
-  background: color-mix(in srgb, var(--keyline-bg-canvas, #ffffff) 90%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--keyline-bg-canvas, #ffffff) 96%, transparent);
   color: var(--keyline-fg-secondary, #52525b);
   font-size: 11px;
   font-weight: 500;

@@ -9,6 +9,7 @@ import { isSnippetFenceLanguage, parseAgentSnippetBlock } from "./agent-snippets
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
+import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import { looksLikeJsonText, parseDiffFenceToSides } from "../shared/tool-triggers";
@@ -225,20 +226,60 @@ const MARKDOWN_COMPONENTS: Components = {
   table: MarkdownTable,
 };
 
-export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
-  const displayText = useMemo(() => stripAgentDirectives(text), [text]);
-  const footnotePrefix = `agent-footnote-${useId()}-`;
-  const footnoteLabelId = `${footnotePrefix}label`;
+const MarkdownBlock = memo(function MarkdownBlock({
+  text,
+  incomplete,
+  footnotePrefix,
+  footnoteLabelId,
+  remarkRehypeOptions,
+  urlTransform,
+  onOpenLink,
+  onOpenVisual,
+}: {
+  text: string;
+  incomplete: boolean;
+  footnotePrefix: string;
+  footnoteLabelId: string;
+  remarkRehypeOptions: {
+    clobberPrefix: string;
+    footnoteLabel: string;
+    footnoteLabelProperties: Record<string, never>;
+    footnoteBackLabel: string;
+  };
+  urlTransform: (url: string, key: string) => string | undefined;
+  onOpenLink: (href: string) => void;
+  onOpenVisual?: AgentMarkdownProps["onOpenVisual"];
+}) {
   const visuals = useMemo(
     () => ({
-      lines: incomplete ? displayText.split("\n") : undefined,
+      lines: incomplete ? text.split("\n") : undefined,
       footnotePrefix,
       footnoteLabelId,
       onOpenLink,
       onOpenVisual,
     }),
-    [incomplete, displayText, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
+    [incomplete, text, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
   );
+
+  return (
+    <VisualContext.Provider value={visuals}>
+      <Markdown
+        skipHtml
+        remarkPlugins={REMARK_PLUGINS}
+        remarkRehypeOptions={remarkRehypeOptions}
+        urlTransform={urlTransform}
+        components={MARKDOWN_COMPONENTS}
+      >
+        {incomplete ? remend(text, { katex: false, linkMode: "text-only", singleTilde: false }) : text}
+      </Markdown>
+    </VisualContext.Provider>
+  );
+});
+
+export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
+  const displayText = useMemo(() => stripAgentDirectives(text), [text]);
+  const footnotePrefix = `agent-footnote-${useId()}-`;
+  const footnoteLabelId = `${footnotePrefix}label`;
   const remarkRehypeOptions = useMemo(() => ({
     clobberPrefix: footnotePrefix,
     footnoteLabel: "脚注",
@@ -251,15 +292,39 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
     return agentExternalUrl(url)?.href;
   }, [footnotePrefix]);
 
-  return <div className="agent-answer agent-markdown">
-    <VisualContext.Provider value={visuals}><Markdown
-      skipHtml
-      remarkPlugins={REMARK_PLUGINS}
-      remarkRehypeOptions={remarkRehypeOptions}
-      urlTransform={urlTransform}
-      components={MARKDOWN_COMPONENTS}
-    >
-      {incomplete ? remend(displayText, { katex: false, linkMode: "text-only", singleTilde: false }) : displayText}
-    </Markdown></VisualContext.Provider>
-  </div>;
+  const streamingBlocks = useMemo(
+    () => (incomplete ? splitStreamingMarkdownBlocks(displayText) : null),
+    [incomplete, displayText],
+  );
+
+  return (
+    <div className="agent-answer agent-markdown">
+      {streamingBlocks ? (
+        streamingBlocks.map((block, index) => (
+          <MarkdownBlock
+            key={index}
+            text={block}
+            incomplete={index === streamingBlocks.length - 1}
+            footnotePrefix={footnotePrefix}
+            footnoteLabelId={footnoteLabelId}
+            remarkRehypeOptions={remarkRehypeOptions}
+            urlTransform={urlTransform}
+            onOpenLink={onOpenLink}
+            onOpenVisual={onOpenVisual}
+          />
+        ))
+      ) : (
+        <MarkdownBlock
+          text={displayText}
+          incomplete={incomplete}
+          footnotePrefix={footnotePrefix}
+          footnoteLabelId={footnoteLabelId}
+          remarkRehypeOptions={remarkRehypeOptions}
+          urlTransform={urlTransform}
+          onOpenLink={onOpenLink}
+          onOpenVisual={onOpenVisual}
+        />
+      )}
+    </div>
+  );
 });

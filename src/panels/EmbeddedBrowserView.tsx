@@ -249,11 +249,25 @@ export function EmbeddedBrowserView({
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const update = () => setStageWidth(Math.round(el.getBoundingClientRect().width));
-    update();
-    const ro = new ResizeObserver(update);
+    let rafId = 0;
+    let pendingWidth = Math.round(el.getBoundingClientRect().width);
+    setStageWidth((curr) => (curr === pendingWidth ? curr : pendingWidth));
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const next = rect ? Math.round(rect.width) : Math.round(el.getBoundingClientRect().width);
+      if (next === pendingWidth) return;
+      pendingWidth = next;
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setStageWidth((curr) => (curr === pendingWidth ? curr : pendingWidth));
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   const isWideStage = fullscreen || stageWidth >= 600;
@@ -381,13 +395,83 @@ export function EmbeddedBrowserView({
     };
   }, []);
 
-  // Watch DOM for any modal/dialog overlays so native WKWebView automatically steps behind them
+  // Watch DOM for any modal/dialog overlays so native WKWebView automatically steps behind them.
+  // Filter out high-frequency SVG/Mofli/text-streaming mutations and coalesce checks to 1x per rAF.
   useEffect(() => {
-    const check = () => setDomModalOpen(hasVisibleModalOverlay());
-    check();
-    const observer = new MutationObserver(check);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "open", "aria-hidden"] });
-    return () => observer.disconnect();
+    let rafId = 0;
+    const runCheck = () => {
+      rafId = 0;
+      const next = hasVisibleModalOverlay();
+      setDomModalOpen((prev) => (prev === next ? prev : next));
+    };
+    const scheduleCheck = () => {
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(runCheck);
+      }
+    };
+    const isRelevantTarget = (node: Node | null): boolean => {
+      if (!node || !(node instanceof Element)) return false;
+      // Ignore SVG/Mofli animation frames and textarea auto-resize ticks completely
+      if (node instanceof SVGElement || node.tagName === "TEXTAREA" || node.tagName === "CANVAS") {
+        return false;
+      }
+      if (node.closest(".pp-mofli-avatar, .pp-mofli-canvas")) {
+        return false;
+      }
+      return true;
+    };
+    const isModalLikeNode = (node: Node): boolean => {
+      if (!(node instanceof Element)) return false;
+      if (node instanceof SVGElement) return false;
+      if (node.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+        return true;
+      }
+      return Boolean(node.querySelector('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]'));
+    };
+
+    runCheck();
+    const observer = new MutationObserver((records) => {
+      for (let i = 0; i < records.length; i += 1) {
+        const rec = records[i]!;
+        if (rec.type === "attributes") {
+          const target = rec.target;
+          if (!isRelevantTarget(target)) continue;
+          const el = target as Element;
+          if (
+            rec.attributeName === "open"
+            || rec.attributeName === "aria-hidden"
+            || el.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+          ) {
+            scheduleCheck();
+            return;
+          }
+        } else if (rec.type === "childList") {
+          if (!isRelevantTarget(rec.target)) continue;
+          for (let j = 0; j < rec.addedNodes.length; j += 1) {
+            if (isModalLikeNode(rec.addedNodes[j]!)) {
+              scheduleCheck();
+              return;
+            }
+          }
+          for (let j = 0; j < rec.removedNodes.length; j += 1) {
+            if (isModalLikeNode(rec.removedNodes[j]!)) {
+              scheduleCheck();
+              return;
+            }
+          }
+        }
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open", "aria-hidden", "style", "class"],
+    });
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, []);
 
   const allTabs = useMemo(() => localSnapshot?.tabs ?? [], [localSnapshot?.tabs]);
@@ -536,19 +620,28 @@ export function EmbeddedBrowserView({
     };
 
     pushBounds(true);
-    const rafId = requestAnimationFrame(() => pushBounds(false));
+    let rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      pushBounds(false);
+    });
+    const scheduleBounds = () => {
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        pushBounds(false);
+      });
+    };
 
-    const ro = new ResizeObserver(() => pushBounds(false));
+    const ro = new ResizeObserver(scheduleBounds);
     if (viewportRef.current) {
       ro.observe(viewportRef.current);
     }
-    const onWindowResize = () => pushBounds(false);
-    window.addEventListener("resize", onWindowResize);
+    window.addEventListener("resize", scheduleBounds, { passive: true });
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
       ro.disconnect();
-      window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("resize", scheduleBounds);
     };
   }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
 

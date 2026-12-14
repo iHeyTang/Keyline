@@ -6185,6 +6185,8 @@ export class AgentEngine {
     let failure: string | undefined;
     let answer = "";
     let partial = "";
+    let partialDirty = false;
+    let partialFtsPending = false;
     let lastPublish = 0;
     let publishTimer: NodeJS.Timeout | undefined;
     let workspaceCleanup: () => Promise<void> = async () => {};
@@ -6194,9 +6196,17 @@ export class AgentEngine {
     let activeProvider: RuntimeProviderRecord = provider;
     const runStartedAt = Date.now();
 
+    const flushStreamingPartial = () => {
+      if (!partialDirty) return;
+      partialDirty = false;
+      this.store.saveAssistant(runId, submission.assistantId, partial, { skipFts: true });
+      partialFtsPending = Boolean(partial);
+    };
+
     const publish = () => {
       clearTimeout(publishTimer);
       publishTimer = undefined;
+      flushStreamingPartial();
       this.publish(this.snapshot(undefined, active.channelId));
       lastPublish = Date.now();
     };
@@ -6620,8 +6630,10 @@ export class AgentEngine {
           failure = undefined;
           answer = "";
           partial = "";
+          partialDirty = false;
+          partialFtsPending = false;
           active.phase = "thinking";
-          this.store.saveAssistant(runId, submission.assistantId, "");
+          this.store.saveAssistant(runId, submission.assistantId, "", { skipFts: true });
           thinkingOrdinal += 1;
           openThinkingOrdinal = thinkingOrdinal;
           this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
@@ -6711,7 +6723,7 @@ export class AgentEngine {
               closeOpenThinking();
               active.phase = "answer";
               partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
-              this.store.saveAssistant(runId, submission.assistantId, partial);
+              partialDirty = true;
               if (Date.now() - lastPublish >= 80) publish();
               else publishTimer ??= setTimeout(publish, 80);
               break;
@@ -6722,7 +6734,9 @@ export class AgentEngine {
               closeOpenThinking();
               if (partial.trim()) {
                 partial = "";
-                this.store.saveAssistant(runId, submission.assistantId, "");
+                partialDirty = false;
+                partialFtsPending = false;
+                this.store.saveAssistant(runId, submission.assistantId, "", { skipFts: true });
               }
               toolNamesById.set(event.id, event.name);
               active.phase = "tool";
@@ -6751,6 +6765,8 @@ export class AgentEngine {
               closeOpenThinking();
               answer = boundText(event.finalText, MAX_ANSWER_BYTES);
               active.phase = "answer";
+              partialDirty = false;
+              partialFtsPending = false;
               this.store.saveAssistant(runId, submission.assistantId, answer);
               status = "completed";
               failure = undefined;
@@ -6973,7 +6989,11 @@ export class AgentEngine {
         failure = undefined;
       }
       const finalText = answer || partial;
-      if (active.phase !== "answer" && finalText) this.store.saveAssistant(runId, submission.assistantId, finalText);
+      if ((active.phase !== "answer" || partialDirty || partialFtsPending) && finalText) {
+        partialDirty = false;
+        partialFtsPending = false;
+        this.store.saveAssistant(runId, submission.assistantId, finalText);
+      }
       this.store.checkpoint(runId, "run", makeCheckpoint(
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
@@ -7613,40 +7633,67 @@ export class AgentEngine {
       let runtimeFailure: string | undefined;
       let quickUsage: RunUsage | undefined;
       const quickStartedAt = Date.now();
-      await adapter.run({
-        runId: `quick:${streamId}`,
-        channelId: DEFAULT_CHANNEL_ID,
-        agent,
-        provider,
-        cwd,
-        prompt: promptParts.join("\n\n"),
-        systemContext: systemPrompt,
-        attachments: [],
-        ...(inlineImages.length > 0 ? { inlineImages } : {}),
-        quickMode: true,
-        taskDir: quickTempDir,
-        timeoutMs,
-        signal: controller.signal,
-      }, (event) => {
-        if (controller.signal.aborted) return;
-        if (event.type === "text_delta" && event.text) {
-          output += event.text;
-          this.emitCustomEvent?.("quick-stream", {
-            ...streamMeta,
-            type: "delta",
-            delta: event.text,
-            text: output,
-          });
-        } else if (event.type === "usage") {
-          quickUsage = mergeUsage(quickUsage, event.usage);
-        } else if (event.type === "rate_limit") {
-          this.runtimeQuota.recordStreamQuota(provider.id, event);
-        } else if (event.type === "completed") {
-          finalText = event.finalText;
-        } else if (event.type === "failed") {
-          runtimeFailure = event.error;
+      let pendingQuickDelta = "";
+      let lastQuickEmitAt = 0;
+      let quickEmitTimer: NodeJS.Timeout | undefined;
+      const flushQuickDelta = () => {
+        if (quickEmitTimer) {
+          clearTimeout(quickEmitTimer);
+          quickEmitTimer = undefined;
         }
-      });
+        if (!pendingQuickDelta || controller.signal.aborted) {
+          pendingQuickDelta = "";
+          return;
+        }
+        const delta = pendingQuickDelta;
+        pendingQuickDelta = "";
+        lastQuickEmitAt = Date.now();
+        this.emitCustomEvent?.("quick-stream", {
+          ...streamMeta,
+          type: "delta",
+          delta,
+          text: output,
+        });
+      };
+      try {
+        await adapter.run({
+          runId: `quick:${streamId}`,
+          channelId: DEFAULT_CHANNEL_ID,
+          agent,
+          provider,
+          cwd,
+          prompt: promptParts.join("\n\n"),
+          systemContext: systemPrompt,
+          attachments: [],
+          ...(inlineImages.length > 0 ? { inlineImages } : {}),
+          quickMode: true,
+          taskDir: quickTempDir,
+          timeoutMs,
+          signal: controller.signal,
+        }, (event) => {
+          if (controller.signal.aborted) return;
+          if (event.type === "text_delta" && event.text) {
+            output += event.text;
+            pendingQuickDelta += event.text;
+            const elapsed = Date.now() - lastQuickEmitAt;
+            if (elapsed >= 32) {
+              flushQuickDelta();
+            } else if (!quickEmitTimer) {
+              quickEmitTimer = setTimeout(flushQuickDelta, Math.max(8, 32 - elapsed));
+            }
+          } else if (event.type === "usage") {
+            quickUsage = mergeUsage(quickUsage, event.usage);
+          } else if (event.type === "rate_limit") {
+            this.runtimeQuota.recordStreamQuota(provider.id, event);
+          } else if (event.type === "completed") {
+            finalText = event.finalText;
+          } else if (event.type === "failed") {
+            runtimeFailure = event.error;
+          }
+        });
+      } finally {
+        flushQuickDelta();
+      }
 
       if (timedOut) {
         throw new Error("请求超时，请重试。");

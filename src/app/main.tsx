@@ -7,16 +7,31 @@ import "../shared/panel.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
 import "../../packages/ui/tooltip.css";
-import { ContextPanel } from "../panels/ContextPanel";
-import { Launcher } from "../panels/Launcher";
-import { ScreenshotOverlay } from "../panels/ScreenshotOverlay";
-import { Settings } from "../settings/Settings";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
-import { PINNED_TOOL_PREFIX, PinnedToolWindow } from "../a2ui/PinnedToolWindow";
-import { PINNED_SHOT_PREFIX, PinnedScreenshotWindow } from "../panels/PinnedScreenshotWindow";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 
+const PINNED_TOOL_PREFIX = "pinned-tool-";
+const PINNED_SHOT_PREFIX = "pinned-shot-";
+
+const ContextPanel = lazy(() =>
+  import("../panels/ContextPanel").then(({ ContextPanel }) => ({ default: ContextPanel })),
+);
+const Launcher = lazy(() =>
+  import("../panels/Launcher").then(({ Launcher }) => ({ default: Launcher })),
+);
+const ScreenshotOverlay = lazy(() =>
+  import("../panels/ScreenshotOverlay").then(({ ScreenshotOverlay }) => ({ default: ScreenshotOverlay })),
+);
+const Settings = lazy(() =>
+  import("../settings/Settings").then(({ Settings }) => ({ default: Settings })),
+);
+const PinnedToolWindow = lazy(() =>
+  import("../a2ui/PinnedToolWindow").then(({ PinnedToolWindow }) => ({ default: PinnedToolWindow })),
+);
+const PinnedScreenshotWindow = lazy(() =>
+  import("../panels/PinnedScreenshotWindow").then(({ PinnedScreenshotWindow }) => ({ default: PinnedScreenshotWindow })),
+);
 const AgentWorkspaceWindow = lazy(() =>
   import("../panels/AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
 );
@@ -42,6 +57,7 @@ function luminance(hex: string) {
 
 function watchSystemColors(root: HTMLElement) {
   let latest = 0;
+  let lastSig = "";
   const refresh = () => {
     const request = ++latest;
     void invoke<SystemColors | null>("system_colors").then((colors) => {
@@ -52,6 +68,9 @@ function watchSystemColors(root: HTMLElement) {
       const fallbackText = fill > 0.179 ? "#000000" : "#ffffff";
       const selectionText = contrast >= 4.5 ? colors.selectionText : fallbackText;
       const selectionShade = luminance(selectionText) > fill ? "#000000" : "#ffffff";
+      const sig = `${colors.accent}|${colors.selection}|${selectionText}|${selectionShade}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
 
       root.style.setProperty("--desktop-accent", colors.accent);
       root.style.setProperty("--desktop-selection", colors.selection);
@@ -125,9 +144,11 @@ if (isTauri()) {
 }
 createRoot(root).render(
   <WindowErrorBoundary windowLabel={pinned ? "pinned-tool" : pinnedShot ? "pinned-shot" : label}>
-    {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
-      label === "agent-workspace" ? <Suspense fallback={null}><AgentWorkspaceWindow /></Suspense> :
-      label === "desktop-pet" ? <Suspense fallback={null}><DesktopPetWindow /></Suspense> :
-      isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
+    <Suspense fallback={null}>
+      {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
+        label === "agent-workspace" ? <AgentWorkspaceWindow /> :
+        label === "desktop-pet" ? <DesktopPetWindow /> :
+        isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
+    </Suspense>
   </WindowErrorBoundary>,
 );

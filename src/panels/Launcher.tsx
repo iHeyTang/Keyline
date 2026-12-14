@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,6 +19,22 @@ import { Tooltip } from "../../packages/ui/index.js";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+
+const LAUNCHER_REMARK_PLUGINS = [remarkGfm];
+
+const QuickPeekMarkdown = memo(function QuickPeekMarkdown({
+  output,
+  streaming,
+}: {
+  output: string;
+  streaming: boolean;
+}) {
+  return (
+    <Markdown remarkPlugins={LAUNCHER_REMARK_PLUGINS}>
+      {streaming ? remend(output) : output}
+    </Markdown>
+  );
+});
 import type {
   AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -1220,30 +1237,43 @@ export function Launcher() {
     && !manualPickerOpen
     && !selectedTarget.label,
   );
-  // Measure live Quick Peek reading content height so the window hugs short & long answers seamlessly
+  // Measure live Quick Peek reading content height so the window hugs short & long answers seamlessly.
+  // Keep ResizeObserver alive across streaming chunks instead of tearing down on every token.
+  const peekOpen = Boolean(quickPeek);
   useLayoutEffect(() => {
-    if (!quickPeek) {
+    if (!peekOpen) {
       setPeekContentHeight(0);
       return;
     }
     const el = peekInnerRef.current;
     if (!el) return;
+    let rafId = 0;
     const measure = () => {
-      setPeekContentHeight(Math.ceil(el.getBoundingClientRect().height));
+      rafId = 0;
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      setPeekContentHeight((prev) => (prev === next ? prev : next));
     };
     measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => {
+      if (rafId === 0) rafId = requestAnimationFrame(measure);
+    });
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [quickPeek?.streamId, quickPeek?.status, quickPeek?.output.length]);
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [peekOpen, quickPeek?.streamId]);
 
+  const lastResumeSyncNonceRef = useRef(resumeSyncNonce);
   useEffect(() => {
     if (!isTauri()) return;
+    const forceSync = resumeSyncNonce !== lastResumeSyncNonceRef.current;
+    lastResumeSyncNonceRef.current = resumeSyncNonce;
     const attachExtra = attachments.length === 0 || isCleanScreenshotMode
       ? 0
       : singleImageAttachment
-        ? (quickPeek ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
-        : (quickPeek ? 40 : MULTI_FILES_EXTRA_HEIGHT);
+        ? (peekOpen ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
+        : (peekOpen ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
     const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra;
@@ -1253,7 +1283,7 @@ export function Launcher() {
         MAX_EXPANDED_HEIGHT,
         baseHeight + Math.max(PLAYBOOK_VARS_EXTRA_HEIGHT, 96 + pendingPlaybookVars.vars.length * 58),
       );
-    } else if (quickPeek) {
+    } else if (peekOpen) {
       const desiredPeek = Math.max(76, Math.min(340, peekContentHeight > 0 ? peekContentHeight + 28 : 84));
       targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + desiredPeek);
     } else if (pickerOpen) {
@@ -1264,13 +1294,17 @@ export function Launcher() {
       const fallbackGap = hasDesktopHits ? 8 : 0;
       targetHeight = Math.min(MAX_EXPANDED_HEIGHT, baseHeight + 36 + localDrawerEntries.length * 46 + fallbackGap);
     }
-    const peekToggled = Boolean(quickPeek) !== prevPeekOpenRef.current;
-    prevPeekOpenRef.current = Boolean(quickPeek);
+    const peekToggled = peekOpen !== prevPeekOpenRef.current;
+    prevPeekOpenRef.current = peekOpen;
     const shouldAnimate = animateResizeReadyRef.current
       && lastTargetHeightRef.current !== null
       && lastTargetHeightRef.current !== targetHeight
-      && (!quickPeek || peekToggled);
+      && (!peekOpen || peekToggled);
     const applyHeight = (nextHeight: number, animate: boolean) => {
+      if (!forceSync && lastTargetHeightRef.current === nextHeight) {
+        animateResizeReadyRef.current = true;
+        return;
+      }
       lastTargetHeightRef.current = nextHeight;
       animateResizeReadyRef.current = true;
       const width = Math.max(540, Math.min(820, window.innerWidth || 640));
@@ -1278,7 +1312,7 @@ export function Launcher() {
     };
     const frame = requestAnimationFrame(() => {
       let resolvedHeight = targetHeight;
-      const isCompactLayout = !quickPeek && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !localDrawerOpen;
+      const isCompactLayout = !peekOpen && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !localDrawerOpen;
       if (isCompactLayout && mainRef.current) {
         let naturalHeight = 0;
         for (const child of Array.from(mainRef.current.children)) {
@@ -1304,11 +1338,11 @@ export function Launcher() {
     matchedProjectQuickStrip,
     mentionOptions.length,
     peekContentHeight,
+    peekOpen,
     pendingPlaybookVars,
     pickerOpen,
     playbookMatches.length,
     playbooksDrawerOpen,
-    quickPeek,
     resumeSyncNonce,
     singleImageAttachment,
   ]);
@@ -1342,12 +1376,23 @@ export function Launcher() {
     prevHighlightDrawerKindRef.current = activeDrawerKind;
     const nextTop = el.offsetTop;
     const nextHeight = el.offsetHeight;
-    setHighlight((prev) => ({
-      top: nextTop,
-      height: nextHeight,
-      visible: true,
-      animate: sameDrawer && prev.visible,
-    }));
+    setHighlight((prev) => {
+      const nextAnimate = sameDrawer && prev.visible;
+      if (
+        prev.visible
+        && prev.top === nextTop
+        && prev.height === nextHeight
+        && prev.animate === nextAnimate
+      ) {
+        return prev;
+      }
+      return {
+        top: nextTop,
+        height: nextHeight,
+        visible: true,
+        animate: nextAnimate,
+      };
+    });
     if (keyboardNavRef.current) {
       el.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
@@ -2646,9 +2691,10 @@ export function Launcher() {
             ) : (
               <>
                 <div className="dispatch-peek-md" data-streaming={quickPeek.status === "streaming" || undefined}>
-                  <Markdown remarkPlugins={[remarkGfm]}>
-                    {quickPeek.status === "streaming" ? remend(quickPeek.output) : quickPeek.output}
-                  </Markdown>
+                  <QuickPeekMarkdown
+                    output={quickPeek.output}
+                    streaming={quickPeek.status === "streaming"}
+                  />
                   {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
                 </div>
                 {quickPeek.status === "done" && (

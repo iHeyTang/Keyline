@@ -205,14 +205,20 @@ export function DeskListSidebar({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const drawerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLElement>(null);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    currentWidth: number;
+    rafId: number;
+  } | null>(null);
 
   const handlePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const current = paneRef.current?.getBoundingClientRect().width ?? width;
-    dragRef.current = { startX: e.clientX, startWidth: current };
+    const current = Math.round(paneRef.current?.getBoundingClientRect().width ?? width);
+    dragRef.current = { startX: e.clientX, startWidth: current, currentWidth: current, rafId: 0 };
     onResizingChange(true);
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
@@ -223,22 +229,36 @@ export function DeskListSidebar({
     if (!drag) return;
     const ceiling = Math.max(minWidth, maxWidth);
     const next = Math.round(Math.max(minWidth, Math.min(ceiling, drag.startWidth + (e.clientX - drag.startX))));
-    onResizeWidth(next);
-  }, [maxWidth, minWidth, onResizeWidth]);
+    if (next === drag.currentWidth) return;
+    drag.currentWidth = next;
+    if (drag.rafId === 0) {
+      drag.rafId = requestAnimationFrame(() => {
+        if (!dragRef.current) return;
+        dragRef.current.rafId = 0;
+        drawerRef.current?.style.setProperty("--pp-list-rail-width", `${dragRef.current.currentWidth}px`);
+      });
+    }
+  }, [maxWidth, minWidth]);
 
   const finishResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    const finalWidth = drag.currentWidth;
     dragRef.current = null;
+    drawerRef.current?.style.setProperty("--pp-list-rail-width", `${finalWidth}px`);
+    onResizeWidth(finalWidth);
     onResizingChange(false);
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-  }, [onResizingChange]);
+  }, [onResizeWidth, onResizingChange]);
 
   useEffect(() => () => {
     if (dragRef.current) {
+      if (dragRef.current.rafId !== 0) cancelAnimationFrame(dragRef.current.rafId);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     }
@@ -246,6 +266,7 @@ export function DeskListSidebar({
 
   return (
     <div
+      ref={drawerRef}
       className="pp-list-rail-drawer"
       data-open={open || undefined}
       data-resizing={resizing || undefined}

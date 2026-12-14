@@ -2233,8 +2233,7 @@
   padding: 0 7px;
   border-radius: 6px;
   border: 1px solid rgb(255 255 255 / 22%);
-  background: rgb(15 23 42 / 72%);
-  backdrop-filter: blur(6px);
+  background: rgb(15 23 42 / 84%);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 500;
@@ -2514,11 +2513,21 @@
 }
 
 .pp-user-image-loading {
+  position: relative;
+  overflow: hidden;
   display: block;
   width: 120px;
   height: 84px;
-  background: linear-gradient(90deg, var(--pp-surface-subtle) 0%, var(--pp-line) 50%, var(--pp-surface-subtle) 100%);
-  background-size: 200% 100%;
+  background: var(--pp-surface-subtle);
+}
+
+.pp-user-image-loading::after,
+.pp-trace-image-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, var(--pp-line) 50%, transparent 100%);
+  transform: translate3d(-100%, 0, 0);
   animation: pp-img-shimmer 1.4s ease-in-out infinite;
 }
 
@@ -2598,8 +2607,8 @@
 }
 
 @keyframes pp-img-shimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+  0% { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(100%, 0, 0); }
 }
 
 .pp-msg-rel-time {
@@ -3289,12 +3298,12 @@
 }
 
 .pp-trace-image-loading {
+  position: relative;
+  overflow: hidden;
   display: block;
   width: 96px;
   height: 68px;
-  background: linear-gradient(90deg, var(--pp-surface-subtle) 0%, var(--pp-line) 50%, var(--pp-surface-subtle) 100%);
-  background-size: 200% 100%;
-  animation: pp-img-shimmer 1.4s ease-in-out infinite;
+  background: var(--pp-surface-subtle);
 }
 
 .pp-trace-image-missing {

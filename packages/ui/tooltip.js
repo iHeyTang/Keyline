@@ -57,7 +57,8 @@ export function attachTooltip(anchor) {
   const viewportInset = 8;
   const clippingParents = [];
   const ResizeObserverCtor = viewport?.ResizeObserver ?? globalThis.ResizeObserver;
-  const resize = ResizeObserverCtor ? new ResizeObserverCtor(position) : null;
+  let resize = null;
+  let activeListeners = null;
   const supportsPopover = typeof tooltip.showPopover === "function" && typeof tooltip.hidePopover === "function";
 
   if (supportsPopover && !tooltip.hasAttribute("popover")) {
@@ -104,6 +105,8 @@ export function attachTooltip(anchor) {
       }
     }
     resize?.disconnect();
+    activeListeners?.abort();
+    activeListeners = null;
     clippingParents.length = 0;
 
     if (docState.activeHide === hideFromPeer) {
@@ -218,6 +221,9 @@ export function attachTooltip(anchor) {
       }
     }
 
+    if (!resize && ResizeObserverCtor) {
+      resize = new ResizeObserverCtor(position);
+    }
     resize?.disconnect();
     clippingParents.length = 0;
     for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
@@ -228,6 +234,30 @@ export function attachTooltip(anchor) {
     }
     resize?.observe(anchor);
     resize?.observe(tooltip);
+
+    activeListeners?.abort();
+    activeListeners = new AbortController();
+    const activeSignal = activeListeners.signal;
+    document.addEventListener("keydown", (event) => {
+      if (
+        event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat
+        || anchor.hidden || !isVisible()
+      ) return;
+      const dialog = event.target?.closest?.("dialog[open]");
+      if (anchor.getClientRects().length === 0 || (dialog && !dialog.contains(anchor))) return;
+      dismissed = true;
+      hideNow({ recordWarmup: false });
+      event.preventDefault();
+      event.stopPropagation();
+    }, { signal: activeSignal });
+    viewport.addEventListener("resize", position, { signal: activeSignal, passive: true });
+    viewport.addEventListener("scroll", position, { signal: activeSignal, capture: true, passive: true });
+    viewport.addEventListener("blur", () => {
+      hovered = false;
+      focused = false;
+      hideNow({ recordWarmup: false });
+    }, { signal: activeSignal });
+
     position();
   }
 
@@ -296,31 +326,12 @@ export function attachTooltip(anchor) {
     }
   }, { signal });
 
-  document.addEventListener("keydown", (event) => {
-    const dialog = event.target?.closest?.("dialog[open]");
-    if (
-      event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat
-      || anchor.hidden || !isVisible()
-      || anchor.getClientRects().length === 0 || (dialog && !dialog.contains(anchor))
-    ) return;
-    dismissed = true;
-    hideNow({ recordWarmup: false });
-    event.preventDefault();
-    event.stopPropagation();
-  }, { signal });
-
-  viewport.addEventListener("resize", position, { signal });
-  viewport.addEventListener("scroll", position, { signal, capture: true });
-  viewport.addEventListener("blur", () => {
-    hovered = false;
-    focused = false;
-    hideNow({ recordWarmup: false });
-  }, { signal });
-
   if (focused) showNow();
 
   return () => {
     listeners.abort();
+    activeListeners?.abort();
+    activeListeners = null;
     hideNow({ recordWarmup: false });
     delete anchor.dataset.tooltipSide;
     tooltip.style.removeProperty("--keyline-tooltip-available-width");

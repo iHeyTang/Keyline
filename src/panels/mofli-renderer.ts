@@ -140,7 +140,56 @@ export function createMofliRenderer(
   let topSvg: SVGSVGElement | null = null;
   let topBody: SVGGElement | null = null;
   let topVisible = false;
+  let lastTopSig = "";
   let dead = false;
+
+  // Cache SVG layout dimensions via ResizeObserver to eliminate 3-4x forced synchronous
+  // getBoundingClientRect() layouts per animation frame inside @mofli/core and syncHoistedLayers.
+  let cachedWidth = 0;
+  let cachedHeight = 0;
+  let cachedDomRect: DOMRect | null = null;
+
+  const updateCachedSize = (width: number, height: number) => {
+    const nextW = Number.isFinite(width) && width > 0 ? width : 0;
+    const nextH = Number.isFinite(height) && height > 0 ? height : 0;
+    if (nextW === cachedWidth && nextH === cachedHeight) return;
+    cachedWidth = nextW;
+    cachedHeight = nextH;
+    if (nextW > 0 && nextH > 0) {
+      cachedDomRect = {
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: nextW,
+        bottom: nextH,
+        width: nextW,
+        height: nextH,
+        toJSON: () => ({ x: 0, y: 0, left: 0, top: 0, right: nextW, bottom: nextH, width: nextW, height: nextH }),
+      } as DOMRect;
+    } else {
+      cachedDomRect = null;
+    }
+  };
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (surfaceMode !== "none") {
+    const initialW = container.clientWidth || svg.clientWidth;
+    const initialH = container.clientHeight || svg.clientHeight;
+    if (initialW > 0 && initialH > 0) {
+      updateCachedSize(initialW, initialH);
+    }
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver((entries) => {
+        if (dead) return;
+        const rect = entries[0]?.contentRect;
+        if (rect) {
+          updateCachedSize(rect.width, rect.height);
+        }
+      });
+      resizeObserver.observe(container);
+    }
+  }
 
   const syncHoistedLayers = () => {
     if (surfaceMode === "none" || dead) return;
@@ -149,7 +198,13 @@ export function createMofliRenderer(
 
     const viewBoxAttr = svg.getAttribute("viewBox");
     const viewBox = parseViewBox(viewBoxAttr);
-    const rect = svg.getBoundingClientRect();
+    if (cachedWidth <= 0 || cachedHeight <= 0) {
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      if (cw > 0 && ch > 0) {
+        updateCachedSize(cw, ch);
+      }
+    }
 
     let overlayFo: SVGForeignObjectElement | null = null;
 
@@ -184,7 +239,7 @@ export function createMofliRenderer(
             width: Number(fo.getAttribute("width") ?? viewBox.width),
             height: Number(fo.getAttribute("height") ?? viewBox.height),
           };
-          const pct = mapViewBoxRectToPercent(target, viewBox, rect.width, rect.height);
+          const pct = mapViewBoxRectToPercent(target, viewBox, cachedWidth, cachedHeight);
           const left = formatPct(pct.left);
           const top = formatPct(pct.top);
           const width = formatPct(pct.width);
@@ -246,13 +301,26 @@ export function createMofliRenderer(
         topSvg.style.display = "block";
         topVisible = true;
       }
-      const frag = document.createDocumentFragment();
-      for (const node of postOverlayNodes) {
-        frag.append(node.cloneNode(true));
-        (node as SVGElement).style.visibility = "hidden";
+      let nextTopSig = "";
+      for (let i = 0; i < postOverlayNodes.length; i += 1) {
+        const node = postOverlayNodes[i] as SVGElement;
+        if (node.style.visibility !== "hidden") {
+          node.style.visibility = "hidden";
+        }
+        nextTopSig += node.outerHTML;
       }
-      topBody.replaceChildren(frag);
+      if (nextTopSig !== lastTopSig) {
+        lastTopSig = nextTopSig;
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < postOverlayNodes.length; i += 1) {
+          const clone = postOverlayNodes[i]!.cloneNode(true) as SVGElement;
+          clone.style.removeProperty("visibility");
+          frag.append(clone);
+        }
+        topBody.replaceChildren(frag);
+      }
     } else if (topSvg && topBody && topVisible) {
+      lastTopSig = "";
       topBody.replaceChildren();
       topSvg.style.display = "none";
       topVisible = false;
@@ -263,7 +331,18 @@ export function createMofliRenderer(
     svg,
     render(frame: Frame) {
       if (dead) return;
-      inner.render(frame);
+      if (surfaceMode !== "none" && cachedDomRect) {
+        const nativeRect = svg.getBoundingClientRect;
+        const frozenRect = cachedDomRect;
+        svg.getBoundingClientRect = () => frozenRect;
+        try {
+          inner.render(frame);
+        } finally {
+          svg.getBoundingClientRect = nativeRect;
+        }
+      } else {
+        inner.render(frame);
+      }
       syncHoistedLayers();
     },
     hitTest(clientX: number, clientY: number) {
@@ -275,6 +354,10 @@ export function createMofliRenderer(
     destroy() {
       if (dead) return;
       dead = true;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      cachedDomRect = null;
+      lastTopSig = "";
       for (const slot of slots) {
         slot.canvas?.remove();
         slot.canvas = null;

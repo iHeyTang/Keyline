@@ -168,15 +168,27 @@ export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(): [(e
       return () => window.removeEventListener("resize", measure);
     }
 
+    let rafId = 0;
+    let pendingWidth = 0;
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       const next = rect ? Math.round(rect.width) : Math.round(element.getBoundingClientRect().width);
-      if (next > 0) {
-        setWidth((curr) => (curr === next ? curr : next));
-      }
+      if (next <= 0 || next === pendingWidth) return;
+      pendingWidth = next;
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const committed = pendingWidth;
+        if (committed > 0) {
+          setWidth((curr) => (curr === committed ? curr : committed));
+        }
+      });
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [element]);
 
   return [ref, width];
