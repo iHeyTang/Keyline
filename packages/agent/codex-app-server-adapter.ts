@@ -284,6 +284,30 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
       status: "completed",
     };
   }
+  if (type === "collabAgentToolCall") {
+    const tool = typeof item.tool === "string" ? item.tool.trim() : "";
+    const lowerTool = tool.toLowerCase();
+    const statusRaw = String(item.status ?? "");
+    const failed = statusRaw === "failed" || statusRaw === "declined";
+    const prompt = typeof item.prompt === "string" && item.prompt.trim() ? item.prompt.trim() : undefined;
+    const label = lowerTool === "wait"
+      ? "子代理等待"
+      : (lowerTool === "spawn_agent" || lowerTool === "spawnagent" || lowerTool === "spawn")
+        ? "启动子代理"
+        : (lowerTool === "send_input" || lowerTool === "sendinput")
+          ? "向子代理发送指令"
+          : (lowerTool === "close_agent" || lowerTool === "closeagent")
+            ? "关闭子代理"
+            : (tool ? `子代理协作 · ${boundText(tool, 48)}` : "子代理协作");
+    return {
+      id,
+      name: tool ? `collab_agent_${lowerTool}` : "collab_agent",
+      label,
+      ...(prompt ? { input: boundText(prompt, 1_600) } : {}),
+      ...(failed ? { error: "子代理协作调用失败" } : {}),
+      status: failed ? "failed" : "completed",
+    };
+  }
   return undefined;
 }
 
@@ -335,6 +359,8 @@ export async function runCodexViaAppServer(
   let timedOut = false;
   let activeThreadId = "";
   let activeTurnId = "";
+  let activeAgentMessageId = "";
+  let activeAgentMessagePhase = "";
   let collectedText = "";
   let fallbackLastText = "";
   let bufferedThought = "";
@@ -414,7 +440,44 @@ export async function runCodexViaAppServer(
     if (!preText) return;
     fallbackLastText = preText;
     collectedText = "";
+    activeAgentMessageId = "";
+    activeAgentMessagePhase = "";
     emit({ type: "thinking", detail: boundText(preText, 1_600) });
+  };
+
+  const extractNotificationThreadId = (params: Record<string, unknown>): string => {
+    if (typeof params.threadId === "string" && params.threadId.trim()) return params.threadId.trim();
+    if (typeof params.thread_id === "string" && params.thread_id.trim()) return params.thread_id.trim();
+    const threadObj = asRecord(params.thread);
+    if (typeof threadObj?.id === "string" && threadObj.id.trim()) return threadObj.id.trim();
+    return "";
+  };
+
+  const extractNotificationTurnId = (params: Record<string, unknown>): string => {
+    if (typeof params.turnId === "string" && params.turnId.trim()) return params.turnId.trim();
+    if (typeof params.turn_id === "string" && params.turn_id.trim()) return params.turn_id.trim();
+    const turnObj = asRecord(params.turn);
+    if (typeof turnObj?.id === "string" && turnObj.id.trim()) return turnObj.id.trim();
+    return "";
+  };
+
+  const isForeignThread = (params: Record<string, unknown>): boolean => {
+    const threadId = extractNotificationThreadId(params);
+    return Boolean(activeThreadId && threadId && threadId !== activeThreadId);
+  };
+
+  const isSubAgentTurn = (params: Record<string, unknown>): boolean => {
+    if (isForeignThread(params)) return true;
+    const turnObj = asRecord(params.turn);
+    const turnId = extractNotificationTurnId(params);
+    const rootTurnId = typeof turnObj?.rootTurnId === "string" ? turnObj.rootTurnId.trim() : "";
+    return Boolean(rootTurnId && turnId && rootTurnId !== turnId);
+  };
+
+  const isForeignNotification = (params: Record<string, unknown>): boolean => {
+    if (isSubAgentTurn(params)) return true;
+    const turnId = extractNotificationTurnId(params);
+    return Boolean(activeTurnId && turnId && turnId !== activeTurnId);
   };
 
   const pauseableTimeout = new PauseableTimeout(request.timeoutMs, () => {
@@ -749,6 +812,14 @@ export async function runCodexViaAppServer(
     if (!method) return;
 
     if (method === "item/agentMessage/delta") {
+      if (isForeignNotification(params)) return;
+      const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
+      if (itemId && activeAgentMessageId && itemId !== activeAgentMessageId && collectedText.trim()) {
+        promotePreToolNarration();
+      }
+      if (itemId && !activeAgentMessageId) {
+        activeAgentMessageId = itemId;
+      }
       const delta = typeof params.delta === "string" ? params.delta : "";
       if (delta) {
         flushThought();
@@ -759,6 +830,7 @@ export async function runCodexViaAppServer(
     }
 
     if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+      if (isForeignNotification(params)) return;
       const delta = typeof params.delta === "string" ? params.delta : "";
       if (delta) {
         bufferedThought = boundText(bufferedThought + delta, 2_400);
@@ -768,8 +840,26 @@ export async function runCodexViaAppServer(
 
     if (method === "item/started") {
       emit({ type: "cli_log", stream: "stdout", line });
+      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
       if (!item) return;
+      const itemType = String(item.type ?? "");
+      const itemId = typeof item.id === "string" ? item.id.trim() : "";
+      if (itemType === "agentMessage") {
+        if (itemId && activeAgentMessageId && itemId !== activeAgentMessageId && collectedText.trim()) {
+          promotePreToolNarration();
+        }
+        activeAgentMessageId = itemId;
+        activeAgentMessagePhase = typeof item.phase === "string" ? item.phase.trim() : "";
+        return;
+      }
+      if (itemType === "subAgentActivity") {
+        if (item.kind === "started" && activeAgentMessagePhase !== "final_answer") {
+          flushThought();
+          promotePreToolNarration();
+        }
+        return;
+      }
       const tool = extractCodexItemToolInfo(item);
       if (tool) {
         flushThought();
@@ -787,9 +877,11 @@ export async function runCodexViaAppServer(
 
     if (method === "item/completed") {
       emit({ type: "cli_log", stream: "stdout", line });
+      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
       if (!item) return;
       const itemType = String(item.type ?? "");
+      const itemId = typeof item.id === "string" ? item.id.trim() : "";
       if (itemType === "agentMessage") {
         flushThought();
         const text = typeof item.text === "string" ? item.text : "";
@@ -798,6 +890,8 @@ export async function runCodexViaAppServer(
           if (!collectedText.trim()) {
             collectedText = fallbackLastText;
             emit({ type: "text_delta", text });
+          } else if (!activeAgentMessageId || !itemId || itemId === activeAgentMessageId) {
+            collectedText = fallbackLastText;
           }
         }
         return;
@@ -820,6 +914,9 @@ export async function runCodexViaAppServer(
         }
         return;
       }
+      if (itemType === "subAgentActivity") {
+        return;
+      }
       const tool = extractCodexItemToolInfo(item);
       if (tool) {
         flushThought();
@@ -839,6 +936,7 @@ export async function runCodexViaAppServer(
     }
 
     if (method === "thread/tokenUsage/updated") {
+      if (isForeignThread(params)) return;
       const tokenUsage = asRecord(params.tokenUsage);
       const total = asRecord(tokenUsage?.total) ?? asRecord(tokenUsage?.last);
       if (total) {
@@ -865,6 +963,7 @@ export async function runCodexViaAppServer(
 
     if (method === "error") {
       emit({ type: "cli_log", stream: "stdout", line });
+      if (isForeignNotification(params)) return;
       const errObj = asRecord(params.error);
       const msg = errObj && typeof errObj.message === "string" ? errObj.message : "";
       if (msg && params.willRetry !== true) {
@@ -875,6 +974,7 @@ export async function runCodexViaAppServer(
 
     if (method === "turn/started") {
       emit({ type: "cli_log", stream: "stdout", line });
+      if (isSubAgentTurn(params)) return;
       const turn = asRecord(params.turn);
       if (typeof turn?.id === "string" && turn.id.trim()) {
         activeTurnId = turn.id.trim();
@@ -885,9 +985,19 @@ export async function runCodexViaAppServer(
 
     if (method === "turn/completed") {
       emit({ type: "cli_log", stream: "stdout", line });
+      if (isSubAgentTurn(params)) return;
       const turn = asRecord(params.turn);
-      const turnId = turn && typeof turn.id === "string" ? turn.id : "";
+      const turnId = turn && typeof turn.id === "string" ? turn.id.trim() : "";
       if (activeTurnId && turnId && turnId !== activeTurnId) return;
+      if (!collectedText.trim() && !fallbackLastText.trim() && Array.isArray(turn?.items)) {
+        for (let i = turn.items.length - 1; i >= 0; i -= 1) {
+          const turnItem = asRecord(turn.items[i]);
+          if (turnItem?.type === "agentMessage" && typeof turnItem.text === "string" && turnItem.text.trim()) {
+            fallbackLastText = boundText(turnItem.text, MAX_OUTPUT_BYTES);
+            break;
+          }
+        }
+      }
       const status = String(turn?.status ?? "completed");
       const errObj = asRecord(turn?.error);
       const errMsg = errObj && typeof errObj.message === "string" ? errObj.message : lastTurnError;

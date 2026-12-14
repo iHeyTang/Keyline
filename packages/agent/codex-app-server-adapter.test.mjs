@@ -1,0 +1,475 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
+
+function makeBaseOptions(dir, executable, overrides = {}) {
+  const controller = new AbortController();
+  return {
+    controller,
+    options: {
+      executable,
+      cfg: {
+        command: executable,
+        args: [],
+        promptMode: "stdin",
+        mcpInjectMode: "none",
+      },
+      request: {
+        runId: "run-codex-subagent-test",
+        prompt: "排查移动端下载问题",
+        cwd: dir,
+        timeoutMs: 15_000,
+        signal: controller.signal,
+        ...overrides.request,
+      },
+      turnPrompt: "排查移动端下载问题",
+      fullPrompt: "排查移动端下载问题",
+      extraMcpServers: [],
+      extraWritableDirs: [],
+      env: process.env,
+      safetyMode: "workspace_write",
+      signalProcessTree: (child, sig) => {
+        try { child.kill(sig); } catch { /* ignore */ }
+      },
+      killGracefully: (child) => {
+        try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      },
+      appendCodexMcpServerFlags: () => {},
+      formatCliFailureMessage: (raw) => String(raw ?? "failed"),
+      ...overrides.options,
+    },
+  };
+}
+
+test("Codex App Server isolates sub-agent turns, text, tools, errors, usage, and preserves root steer & sub-agent approvals", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-subagent-iso-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCodex = join(dir, "mock-codex-subagents.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+const rootThreadId = "thr-root-1";
+const rootTurnId = "turn-root-1";
+const subHarmonyThreadId = "thr-sub-harmony";
+const subHarmonyTurnId = "turn-sub-harmony";
+const subCheckThreadId = "thr-sub-crosscheck";
+const subCheckTurnId = "turn-sub-crosscheck";
+
+let steerChecked = null;
+let subApprovalDecision = null;
+
+function finishRootIfReady() {
+  if (!steerChecked || !subApprovalDecision) return;
+
+  // Root finishes waiting on sub-agents
+  send({
+    jsonrpc: "2.0",
+    method: "item/completed",
+    params: {
+      threadId: rootThreadId,
+      turnId: rootTurnId,
+      item: { type: "collabAgentToolCall", id: "collab-wait-1", tool: "wait", status: "completed" },
+    },
+  });
+
+  // Root starts streaming final_answer; while mid-stream, a late subAgentActivity(completed) arrives on root thread
+  send({
+    jsonrpc: "2.0",
+    method: "item/started",
+    params: {
+      threadId: rootThreadId,
+      turnId: rootTurnId,
+      item: { type: "agentMessage", id: "msg-root-final", text: "", phase: "final_answer" },
+    },
+  });
+  const part1 = "主代理完整结论：已定位 SKILL.md 的 charset=utf-8 缺陷并完成全端验证。";
+  const part2 = JSON.stringify({ steerChecked, subApprovalDecision });
+  send({
+    jsonrpc: "2.0",
+    method: "item/agentMessage/delta",
+    params: { threadId: rootThreadId, turnId: rootTurnId, itemId: "msg-root-final", delta: part1 },
+  });
+  // Late sub-agent completion notification on root thread must NOT chop root final_answer
+  send({
+    jsonrpc: "2.0",
+    method: "item/started",
+    params: {
+      threadId: rootThreadId,
+      turnId: rootTurnId,
+      item: {
+        type: "subAgentActivity",
+        id: "sub-done-harmony",
+        kind: "completed",
+        agentThreadId: subHarmonyThreadId,
+        agentPath: "/root/harmony_result",
+      },
+    },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "item/agentMessage/delta",
+    params: { threadId: rootThreadId, turnId: rootTurnId, itemId: "msg-root-final", delta: part2 },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "item/completed",
+    params: {
+      threadId: rootThreadId,
+      turnId: rootTurnId,
+      item: { type: "agentMessage", id: "msg-root-final", text: part1 + part2, phase: "final_answer" },
+    },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "turn/completed",
+    params: {
+      threadId: rootThreadId,
+      turn: { id: rootTurnId, rootTurnId, status: "completed", items: [], error: null },
+    },
+  });
+}
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+    return;
+  }
+  if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: rootThreadId }, model: "gpt-6.2-astra" } });
+    return;
+  }
+  if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: rootTurnId, rootTurnId, status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: rootThreadId, turn: { id: rootTurnId, rootTurnId, status: "inProgress", items: [] } } });
+
+    // Root commentary before spawning sub-agents
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: { threadId: rootThreadId, turnId: rootTurnId, item: { type: "agentMessage", id: "msg-root-commentary", text: "", phase: "commentary" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: rootThreadId, turnId: rootTurnId, itemId: "msg-root-commentary", delta: "我会并发派发鸿蒙核验与四仓交叉检查。" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: { threadId: rootThreadId, turnId: rootTurnId, item: { type: "agentMessage", id: "msg-root-commentary", text: "我会并发派发鸿蒙核验与四仓交叉检查。", phase: "commentary" } },
+    });
+
+    // Root spawns sub-agents and waits
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: {
+        threadId: rootThreadId,
+        turnId: rootTurnId,
+        item: { type: "subAgentActivity", id: "sub-start-1", kind: "started", agentThreadId: subHarmonyThreadId, agentPath: "/root/harmony_result" },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: {
+        threadId: rootThreadId,
+        turnId: rootTurnId,
+        item: { type: "collabAgentToolCall", id: "collab-wait-1", tool: "wait", status: "inProgress" },
+      },
+    });
+
+    // Root reports cumulative token usage (55.2M)
+    send({
+      jsonrpc: "2.0",
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: rootThreadId,
+        turnId: rootTurnId,
+        tokenUsage: { total: { inputTokens: 55_209_051, outputTokens: 67_646, cachedInputTokens: 0, cacheWriteInputTokens: 0, totalTokens: 55_276_697 } },
+      },
+    });
+
+    // Both sub-agents emit turn/started (must NOT overwrite activeTurnId!)
+    send({
+      jsonrpc: "2.0",
+      method: "turn/started",
+      params: { threadId: subHarmonyThreadId, turn: { id: subHarmonyTurnId, rootTurnId, status: "inProgress", items: [] } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/started",
+      params: { threadId: subCheckThreadId, turn: { id: subCheckTurnId, rootTurnId, status: "inProgress", items: [] } },
+    });
+
+    // Exact reproduction of the split-sentence bug:
+    // crosscheck streams delta part 1, harmony fires commandExecution mid-sentence, crosscheck streams tail + completes!
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: { threadId: subCheckThreadId, turnId: subCheckTurnId, item: { type: "agentMessage", id: "msg-sub-check", text: "", phase: "final_answer" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: subCheckThreadId, turnId: subCheckTurnId, itemId: "msg-sub-check", delta: "四仓的工厂入口一致。纯字节文件另" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: {
+        threadId: subHarmonyThreadId,
+        turnId: subHarmonyTurnId,
+        item: { type: "commandExecution", id: "exec-sub-harmony-1", command: "hdc shell uitest dumpLayout", status: "inProgress" },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: subCheckThreadId, turnId: subCheckTurnId, itemId: "msg-sub-check", delta: "受 2,000,000 字节上限约束。" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: {
+        threadId: subCheckThreadId,
+        turnId: subCheckTurnId,
+        item: { type: "agentMessage", id: "msg-sub-check", text: "四仓的工厂入口一致。纯字节文件另受 2,000,000 字节上限约束。", phase: "final_answer" },
+      },
+    });
+    // Sub-agent reports smaller token usage (2.3M) + error + completes its turn
+    send({
+      jsonrpc: "2.0",
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: subCheckThreadId,
+        turnId: subCheckTurnId,
+        tokenUsage: { total: { inputTokens: 2_299_108, outputTokens: 1_337, cachedInputTokens: 0, cacheWriteInputTokens: 0, totalTokens: 2_300_445 } },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "error",
+      params: { threadId: subCheckThreadId, turnId: subCheckTurnId, error: { message: "sub-agent non-fatal warning" }, willRetry: false },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: {
+        threadId: subCheckThreadId,
+        turn: { id: subCheckTurnId, rootTurnId, status: "completed", items: [], error: null },
+      },
+    });
+
+    // Sub-agent harmony requests interactive approval (must still be answered!)
+    send({
+      jsonrpc: "2.0",
+      id: "req-sub-approval-1",
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: subHarmonyThreadId, turnId: subHarmonyTurnId, command: "hdc file recv /data/local/tmp/out.json /tmp/out.json", cwd: process.cwd() },
+    });
+    return;
+  }
+  if (msg.id === "req-sub-approval-1") {
+    subApprovalDecision = msg.result?.decision ?? "missing";
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: {
+        threadId: subHarmonyThreadId,
+        turnId: subHarmonyTurnId,
+        item: { type: "commandExecution", id: "exec-sub-harmony-1", command: "hdc shell uitest dumpLayout", status: "completed", exitCode: 0 },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: {
+        threadId: subHarmonyThreadId,
+        turn: { id: subHarmonyTurnId, rootTurnId, status: "completed", items: [], error: null },
+      },
+    });
+    finishRootIfReady();
+    return;
+  }
+  if (msg.method === "turn/steer") {
+    steerChecked = {
+      threadId: msg.params?.threadId,
+      expectedTurnId: msg.params?.expectedTurnId,
+    };
+    if (msg.params?.threadId !== rootThreadId || msg.params?.expectedTurnId !== rootTurnId) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "wrong turnId for steer" } });
+      return;
+    }
+    send({ jsonrpc: "2.0", id: msg.id, result: { turnId: rootTurnId } });
+    finishRootIfReady();
+  }
+});
+`, { mode: 0o755 });
+
+  let steerHandler = null;
+  let steerDispatched = false;
+  const events = [];
+
+  const { options } = makeBaseOptions(dir, mockCodex, {
+    request: {
+      onSteerReady: (handler) => {
+        steerHandler = handler;
+      },
+      onPermissionRequest: async () => {
+        // Trigger a steer AFTER sub-agents have already emitted turn/started & crosscheck completed!
+        if (!steerDispatched && steerHandler) {
+          steerDispatched = true;
+          const ok = await steerHandler({ text: "顺便补充验证日志" });
+          assert.equal(ok, true, "turn/steer must stay bound to root turnId even after sub-agent turns start/complete");
+        }
+        return { status: "approved", choice: "approve_once" };
+      },
+    },
+  });
+
+  await runCodexViaAppServer(options, (event) => {
+    events.push(event);
+  });
+
+  const completed = events.find((e) => e.type === "completed");
+  const failed = events.find((e) => e.type === "failed");
+  assert.equal(failed, undefined, `unexpected failure: ${failed?.error}`);
+  assert.ok(completed, "expected root run to complete");
+
+  // 1. Final answer must be the root thread's full final_answer, never the sub-agent's truncated fragment
+  assert.ok(
+    completed.finalText.startsWith("主代理完整结论：已定位 SKILL.md 的 charset=utf-8 缺陷并完成全端验证。"),
+    `unexpected finalText: ${completed.finalText}`,
+  );
+  assert.ok(!completed.finalText.includes("2,000,000"), "sub-agent message must not leak into finalText");
+  assert.ok(!completed.finalText.includes("我会并发派发"), "pre-tool root commentary must not leak into finalText");
+
+  const payloadJson = JSON.parse(completed.finalText.slice(completed.finalText.indexOf("{")));
+  assert.deepEqual(payloadJson, {
+    steerChecked: { threadId: "thr-root-1", expectedTurnId: "turn-root-1" },
+    subApprovalDecision: "accept",
+  });
+
+  // 2. Sub-agent text/tools must not appear in text_delta or tool_start/tool_end
+  const streamedText = events.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
+  assert.ok(!streamedText.includes("2,000,000"), "sub-agent deltas must not leak into text_delta");
+  assert.ok(!streamedText.includes("四仓的工厂入口"), "sub-agent deltas must not leak into text_delta");
+
+  const toolStarts = events.filter((e) => e.type === "tool_start");
+  assert.equal(toolStarts.some((e) => e.id === "exec-sub-harmony-1"), false, "sub-agent commandExecution must not leak into root tool_start");
+  assert.equal(toolStarts.some((e) => e.id === "collab-wait-1"), true, "root collabAgentToolCall should surface as root tool_start");
+
+  // 3. Root usage must not be overwritten by sub-agent's 2.3M token usage
+  const usageEvents = events.filter((e) => e.type === "usage" && typeof e.usage?.inputTokens === "number");
+  assert.equal(usageEvents.length, 1);
+  assert.equal(usageEvents[0].usage.inputTokens, 55_209_051);
+
+  // 4. Root commentary was promoted cleanly to thinking
+  const thinkingTexts = events.filter((e) => e.type === "thinking").map((e) => e.detail);
+  assert.ok(thinkingTexts.some((txt) => txt.includes("我会并发派发鸿蒙核验与四仓交叉检查")));
+  assert.equal(thinkingTexts.some((txt) => txt.includes("四仓的工厂入口")), false);
+});
+
+test("Codex App Server promotes prior root agentMessage when a new agentMessage starts and falls back to turn.items", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-msg-boundary-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCodex = join(dir, "mock-codex-msgs.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-msg-1" } } });
+  } else if (msg.method === "turn/start") {
+    const mode = msg.params?.input?.[0]?.text || "";
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-msg-1", status: "inProgress", items: [] } } });
+    if (mode.includes("TURN_ITEMS_ONLY")) {
+      send({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: {
+          threadId: "thr-msg-1",
+          turn: {
+            id: "turn-msg-1",
+            status: "completed",
+            items: [{ type: "agentMessage", id: "m-summary", text: "来自 turn.items 的兜底回复", phase: "final_answer" }],
+            error: null,
+          },
+        },
+      });
+      return;
+    }
+    // Two consecutive root agentMessages with no tool call in between
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: { threadId: "thr-msg-1", turnId: "turn-msg-1", item: { type: "agentMessage", id: "m-1", text: "", phase: "commentary" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-msg-1", turnId: "turn-msg-1", itemId: "m-1", delta: "先做一次快速核对。" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: { threadId: "thr-msg-1", turnId: "turn-msg-1", item: { type: "agentMessage", id: "m-1", text: "先做一次快速核对。", phase: "commentary" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: { threadId: "thr-msg-1", turnId: "turn-msg-1", item: { type: "agentMessage", id: "m-2", text: "", phase: "final_answer" } },
+    });
+    // Simulate a missed delta so item/completed holds authoritative text
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-msg-1", turnId: "turn-msg-1", itemId: "m-2", delta: "最终结论：" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: { threadId: "thr-msg-1", turnId: "turn-msg-1", item: { type: "agentMessage", id: "m-2", text: "最终结论：全部核验通过。", phase: "final_answer" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-msg-1", turn: { id: "turn-msg-1", status: "completed", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  // Case 1: consecutive root messages + authoritative item/completed text
+  const events1 = [];
+  const { options: opts1 } = makeBaseOptions(dir, mockCodex);
+  await runCodexViaAppServer(opts1, (e) => events1.push(e));
+  const comp1 = events1.find((e) => e.type === "completed");
+  assert.equal(comp1?.finalText, "最终结论：全部核验通过。");
+  assert.ok(events1.some((e) => e.type === "thinking" && e.detail.includes("先做一次快速核对")));
+
+  // Case 2: turn.items fallback when no deltas or item/completed were emitted
+  const events2 = [];
+  const { options: opts2 } = makeBaseOptions(dir, mockCodex, {
+    options: { turnPrompt: "TURN_ITEMS_ONLY", fullPrompt: "TURN_ITEMS_ONLY" },
+  });
+  await runCodexViaAppServer(opts2, (e) => events2.push(e));
+  const comp2 = events2.find((e) => e.type === "completed");
+  assert.equal(comp2?.finalText, "来自 turn.items 的兜底回复");
+});
