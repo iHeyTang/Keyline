@@ -6,7 +6,8 @@ import {
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
-  MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterRunSummary, MatterSummary, MatterXray,
+  MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
+  MatterLedgerPatchInput, MatterRunSummary, MatterSummary, MatterXray,
   QuickAction, Run, RuntimeProviderRecord, TaskProject, ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -87,6 +88,12 @@ import {
 } from "../shared/StreamCard";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
+import {
+  MatterLedgerContextStrip,
+  MatterLedgerOverviewBoard,
+  MatterTurnLedgerDeltaBadge,
+} from "./MatterLedgerPanel";
+import { summarizeLedgerPresentation } from "../shared/matter-ledger-presentation";
 
 const RUN_SUMMARY_CACHE = new WeakMap<
   MatterRunSummary,
@@ -759,6 +766,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
   const subtasksCardRef = useRef<HTMLDivElement>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
+  const [ledgerBusy, setLedgerBusy] = useState(false);
+  const [highlightedTurnTaskId, setHighlightedTurnTaskId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const threadStreamElRef = useRef<HTMLDivElement | null>(null);
   const [companionToolId, setCompanionToolId] = useState<string | null>(null);
   const [companionToolReloadSeq, setCompanionToolReloadSeq] = useState(0);
   const taskSidebar = useConversationSidebar({
@@ -791,6 +802,8 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
+  const workingLedger = matter?.workingLedger;
+  const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger]);
   const matterProjectId = matter?.task.projectId ?? null;
   const matterProject = useMemo(
     () => (matterProjectId ? projects.find((p) => p.id === matterProjectId) ?? null : null),
@@ -1324,7 +1337,87 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   useEffect(() => {
     setHeaderProjectPickerOpen(false);
+    setHighlightedTurnTaskId(null);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
   }, [matterId]);
+
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, []);
+
+  const handlePatchLedger = useCallback(async (patch: MatterLedgerPatchInput) => {
+    if (!matterId || ledgerBusy) return;
+    setLedgerBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "matter_ledger_patch",
+        args: { taskId: matterId, patch },
+      });
+      onRefresh(matterId);
+    } finally {
+      setLedgerBusy(false);
+    }
+  }, [matterId, ledgerBusy, onRefresh]);
+
+  const handleReconcileLedger = useCallback(async () => {
+    if (!matterId || ledgerBusy) return;
+    setLedgerBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "matter_ledger_reconcile",
+        args: { taskId: matterId },
+      });
+      onRefresh(matterId);
+    } finally {
+      setLedgerBusy(false);
+    }
+  }, [matterId, ledgerBusy, onRefresh]);
+
+  const setThreadStreamRef = useCallback((el: HTMLDivElement | null) => {
+    threadStreamElRef.current = el;
+    threadScroll.streamRef(el);
+  }, [threadScroll.streamRef]);
+
+  const handleJumpToTurn = useCallback((targetTaskId: string) => {
+    const container = threadStreamElRef.current;
+    if (!container || !targetTaskId) return;
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(targetTaskId)
+      : targetTaskId.replace(/["\\]/g, "\\$&");
+    const targetEl = container.querySelector<HTMLElement>(`[data-turn-task-id="${escaped}"]`);
+    if (!targetEl) return;
+    targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedTurnTaskId(targetTaskId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedTurnTaskId((curr) => (curr === targetTaskId ? null : curr));
+      highlightTimerRef.current = null;
+    }, 1_650);
+  }, []);
+
+  const handleContinueLedgerItem = useCallback((_item: MatterLedgerItem, promptText: string) => {
+    setInstructionDraft((prev) => ({
+      ...prev,
+      text: promptText,
+    }));
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus();
+      const end = promptText.length;
+      try {
+        el.setSelectionRange(end, end);
+      } catch { /* ignore unsupported selection range */ }
+    });
+  }, [setInstructionDraft]);
 
   const dagLayout = useMemo(
     () => computeMatterDagLayout(subtasks, xray?.edges ?? []),
@@ -1955,11 +2048,68 @@ export const MatterXrayView = memo(function MatterXrayView({
     );
   };
 
+  const handleSendLedgerPrompt = async (promptText: string) => {
+    if (!promptText.trim() || instructing) return;
+    setInstructing(true);
+    threadScroll.scrollToBottom("instant");
+    try {
+      const deliveryMode: MatterInstructionDeliveryMode = hasActiveLeadTurn
+        ? effectiveActiveDeliveryMode
+        : "queue";
+      await onInstructMatter(matter.task.id, promptText.trim(), [], deliveryMode);
+      requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
+    } finally {
+      setInstructing(false);
+    }
+  };
+
+  const handleOpenLedgerDeliverable = (del: MatterLedgerDeliverable) => {
+    if (del.href?.startsWith("keyline://doc/")) {
+      const docId = del.href.slice("keyline://doc/".length).trim();
+      const matchedDoc = matterDocs.find((d) => d.id === docId);
+      if (matchedDoc) {
+        openMatterDoc(matchedDoc);
+        return;
+      }
+    }
+    if (del.href) {
+      onOpenLink(del.href);
+      return;
+    }
+    if (!embedded) {
+      taskSidebar.openExtension("overview");
+    }
+  };
+
+  const handleOpenLedgerOverview = () => {
+    if (!embedded) {
+      taskSidebar.openExtension("overview");
+    }
+  };
+
+  const hasMultiTurnHistory = Boolean(
+    matter.task.result?.text?.trim()
+    || timeline.some((ev) => ev.kind === "followup" && ev.body.trim()),
+  );
+
   const threadColumnNode = (
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
+      <MatterLedgerContextStrip
+        ledger={workingLedger}
+        busy={ledgerBusy || instructing}
+        canSendPrompt={!instructing}
+        showSidebarAction={!embedded}
+        onPatchLedger={handlePatchLedger}
+        onPersistDerived={handleReconcileLedger}
+        onJumpToTurn={handleJumpToTurn}
+        onContinueItem={handleContinueLedgerItem}
+        onSendLedgerPrompt={handleSendLedgerPrompt}
+        onOpenDeliverable={handleOpenLedgerDeliverable}
+        onOpenOverviewSidebar={handleOpenLedgerOverview}
+      />
       <div className="pp-task-thread-viewport">
         <div
-          ref={threadScroll.streamRef}
+          ref={setThreadStreamRef}
           className="pp-task-thread-stream"
           role="region"
           aria-label="任务对话与进展记录"
@@ -2167,9 +2317,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
+              const rootTurnDelta = ledgerStats.deltaByTaskId.get(matter.task.id);
               return (
                 <article
                   key={entry.id}
+                  data-turn-task-id={matter.task.id}
+                  data-ledger-highlighted={highlightedTurnTaskId === matter.task.id || undefined}
                   className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
                   aria-label={`${owner?.name ?? "负责人"}回复`}
                 >
@@ -2229,6 +2382,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                         />
                       ))}
                     </div>
+                  )}
+                  {rootTurnDelta && (
+                    <MatterTurnLedgerDeltaBadge
+                      delta={rootTurnDelta}
+                      globalLabel={ledgerStats.compactGlobalLabel}
+                      onOpenLedger={handleOpenLedgerOverview}
+                    />
                   )}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
@@ -2414,8 +2574,15 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </>
               );
 
+              const followupTurnDelta = ev.taskId ? ledgerStats.deltaByTaskId.get(ev.taskId) : undefined;
               return (
-                <article key={ev.id} className="pp-assistant-msg" aria-label={`${followupAgent?.name ?? "负责人"}跟进回复`}>
+                <article
+                  key={ev.id}
+                  data-turn-task-id={ev.taskId}
+                  data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
+                  className="pp-assistant-msg"
+                  aria-label={`${followupAgent?.name ?? "负责人"}跟进回复`}
+                >
                   {followupRun ? (
                     <RunExecutionTrace
                       run={followupRun}
@@ -2511,6 +2678,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                         />
                       ))}
                     </div>
+                  )}
+                  {!isFollowupActive && followupTurnDelta && (
+                    <MatterTurnLedgerDeltaBadge
+                      delta={followupTurnDelta}
+                      globalLabel={ledgerStats.compactGlobalLabel}
+                      onOpenLedger={handleOpenLedgerOverview}
+                    />
                   )}
                   {!isFollowupActive && (
                     <div className="pp-assistant-foot">
@@ -3682,7 +3856,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
     label: "概览",
-    badge: subtaskProgress.overviewBadgeCount,
+    badge: subtaskProgress.overviewBadgeCount ?? (ledgerStats.unfinishedCount > 0 ? ledgerStats.unfinishedCount : undefined),
     renderHeaderActions: ({ usesExternalHeader }) => (
       <Tooltip content="刷新任务信息" placement="down" renderAnchor={(props) => (
         <button
@@ -3702,6 +3876,20 @@ export const MatterXrayView = memo(function MatterXrayView({
     renderContent: ({ isSplitView }) => (
       <div className="pp-ws-body pp-task-overview-body" data-split={isSplitView || undefined}>
         <div className="pp-task-overview-inner">
+          {ledgerStats.hasContent && (
+            <MatterLedgerOverviewBoard
+              ledger={workingLedger}
+              busy={ledgerBusy || instructing}
+              canSendPrompt={!instructing}
+              hasMultiTurnHistory={hasMultiTurnHistory}
+              onPatchLedger={handlePatchLedger}
+              onReconcileFromHistory={handleReconcileLedger}
+              onJumpToTurn={handleJumpToTurn}
+              onContinueItem={handleContinueLedgerItem}
+              onSendLedgerPrompt={handleSendLedgerPrompt}
+              onOpenDeliverable={handleOpenLedgerDeliverable}
+            />
+          )}
           <div className="pp-xray-card">
             <div className="pp-section-label">
               <span>任务信息</span>
@@ -3815,6 +4003,21 @@ export const MatterXrayView = memo(function MatterXrayView({
               {renderSubtaskAccordionList()}
             </div>
           )}
+
+          {!ledgerStats.hasContent && (
+            <MatterLedgerOverviewBoard
+              ledger={workingLedger}
+              busy={ledgerBusy || instructing}
+              canSendPrompt={!instructing}
+              hasMultiTurnHistory={hasMultiTurnHistory}
+              onPatchLedger={handlePatchLedger}
+              onReconcileFromHistory={handleReconcileLedger}
+              onJumpToTurn={handleJumpToTurn}
+              onContinueItem={handleContinueLedgerItem}
+              onSendLedgerPrompt={handleSendLedgerPrompt}
+              onOpenDeliverable={handleOpenLedgerDeliverable}
+            />
+          )}
         </div>
       </div>
     ),
@@ -3913,29 +4116,56 @@ export const MatterXrayView = memo(function MatterXrayView({
               </span>
             );
           })();
-          if (subtasks.length === 0) return statusPill;
           const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
+          if (subtasks.length === 0 && !ledgerStats.headerChipLabel) return statusPill;
           return (
             <>
               {statusPill}
-              <Tooltip
-                content={isOverviewOpen ? "收起右侧概览与子任务" : "查看子任务（展开右侧概览）"}
-                placement="down"
-                renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-header-subtasks-btn"
-                    data-active={isOverviewOpen || undefined}
-                    data-running={hasRunningSubtask || undefined}
-                    aria-expanded={isOverviewOpen}
-                    onClick={handleToggleSubtasksOverview}
-                  >
-                    <span>{subtaskProgress.headerChipLabel}</span>
-                    <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
-                  </button>
-                )}
-              />
+              {subtasks.length > 0 && (
+                <Tooltip
+                  content={isOverviewOpen ? "收起右侧概览与子任务" : "查看子任务（展开右侧概览）"}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-header-subtasks-btn"
+                      data-active={isOverviewOpen || undefined}
+                      data-running={hasRunningSubtask || undefined}
+                      aria-expanded={isOverviewOpen}
+                      onClick={handleToggleSubtasksOverview}
+                    >
+                      <span>{subtaskProgress.headerChipLabel}</span>
+                      <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
+                    </button>
+                  )}
+                />
+              )}
+              {ledgerStats.headerChipLabel && (
+                <Tooltip
+                  content={isOverviewOpen ? "收起右侧任务活账本" : "展开右侧任务活账本"}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-header-subtasks-btn"
+                      data-active={isOverviewOpen || undefined}
+                      aria-expanded={isOverviewOpen}
+                      onClick={() => {
+                        if (isOverviewOpen) {
+                          taskSidebar.setOpen(false);
+                        } else {
+                          taskSidebar.openExtension("overview");
+                        }
+                      }}
+                    >
+                      <span>{ledgerStats.headerChipLabel}</span>
+                      <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
+                    </button>
+                  )}
+                />
+              )}
             </>
           );
         })()}

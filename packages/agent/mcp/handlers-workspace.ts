@@ -12,6 +12,7 @@ import {
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
 import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
+import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
 import {
   auditMemoryHealth,
   buildMatterTraceForDistill,
@@ -279,6 +280,25 @@ export async function handleWorkspaceMcpTool(
         return saved;
       }
 
+      case "matter_ledger_update": {
+        const targetId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : grant.rootTaskId;
+        if (!targetId) throw new Error("当前不在顶层任务上下文中，无法更新任务活账本。");
+        const target = ctx.store.background.findTask(targetId);
+        if (!target) throw new Error("找不到对应的任务。");
+        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+        const patch = normalizeMatterLedgerPatch(args);
+        if (!patch) throw new Error("请至少提供一项账本增量更新（工作项、外部产出、决策或焦点）。");
+        const updated = ctx.store.patchMatterWorkingLedger(rootId, patch, {
+          source: "agent",
+          sourceTaskId: grant.taskId ?? rootId,
+          now: Date.now(),
+        });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return { ok: true, rootTaskId: rootId, workingLedger: updated.ledger };
+      }
+
       case "matter_report_handoff": {
         const targetId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
           ? args.rootTaskId.trim()
@@ -294,8 +314,24 @@ export async function handleWorkspaceMcpTool(
           bossSummary: brief.currentState,
           touchUpdatedAt: false,
         });
+        let updatedLedger;
+        if (args.ledgerPatch) {
+          const patch = normalizeMatterLedgerPatch(args.ledgerPatch);
+          if (patch) {
+            updatedLedger = ctx.store.patchMatterWorkingLedger(rootId, patch, {
+              source: "agent",
+              sourceTaskId: grant.taskId ?? rootId,
+              now: Date.now(),
+            }).ledger;
+          }
+        }
         ctx.callbacks.onMatterChanged?.(grant.channelId);
-        return { ok: true, rootTaskId: rootId, handoffBrief: brief };
+        return {
+          ok: true,
+          rootTaskId: rootId,
+          handoffBrief: brief,
+          ...(updatedLedger ? { workingLedger: updatedLedger } : {}),
+        };
       }
 
       case "memory_search": {

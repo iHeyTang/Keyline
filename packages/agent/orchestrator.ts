@@ -9,6 +9,7 @@ import {
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { buildHeuristicHandoffBrief, clipHandoffText, enrichHandoffBriefFromReply, extractInlineHandoffBrief } from "./handoff-brief.ts";
+import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export interface OrchestratorCallbacks {
@@ -181,6 +182,24 @@ export class TeamOrchestrator {
     }
 
     if (resolved.rootTaskId) {
+      if (status === "approved" || status === "rejected") {
+        const decEntry = buildLedgerDecisionFromApproval(resolved);
+        if (decEntry) {
+          try {
+            this.store.patchMatterWorkingLedger(
+              resolved.rootTaskId,
+              { addDecisions: [decEntry] },
+              {
+                source: "auto",
+                sourceTaskId: resolved.taskId ?? resolved.rootTaskId,
+                now: Date.now(),
+              },
+            );
+          } catch {
+            // Non-fatal: decision capture into working ledger should never block approval flow
+          }
+        }
+      }
       if (isLiveWaiter && resolved.actionKind !== "owner_escalation") {
         // Live runtime / tool permission / blind secret / browser takeover decision: resume the paused
         // turn without mutating or cancelling the parent Matter as if it were an owner escalation decision.
@@ -1076,6 +1095,7 @@ export class TeamOrchestrator {
       error?: string | null;
       finishedAt?: number;
       runStartedAt?: number;
+      sourceTaskId?: string;
     },
   ) {
     const now = Date.now();
@@ -1108,6 +1128,29 @@ export class TeamOrchestrator {
         }));
     const brief = enrichHandoffBriefFromReply(baseBrief, opts.resultText);
 
+    const turnTaskId = opts.sourceTaskId ?? rootTaskId;
+    const persistedLedger = matter.workingLedger;
+    const baseLedger = persistedLedger ?? this.store.getEffectiveMatterWorkingLedger(rootTaskId);
+    const agentPatchedInTurn = Boolean(
+      persistedLedger
+      && persistedLedger.turnDeltas.some((d) => d.taskId === turnTaskId && d.at >= (opts.runStartedAt ?? 0)),
+    );
+    const matterDocs = this.store.workspace.listDocuments({ rootTaskId });
+    const reconciledLedger = reconcileLedgerAfterTurn({
+      existing: baseLedger,
+      resultText: opts.resultText,
+      sourceTaskId: turnTaskId,
+      now,
+      agentPatchedInTurn,
+      documents: matterDocs,
+    });
+    const nextWorkingLedger = reconciledLedger.changed && reconciledLedger.ledger
+      ? (() => {
+          const { derived: _unused, ...clean } = reconciledLedger.ledger;
+          return clean;
+        })()
+      : undefined;
+
     this.store.updateMatterMeta(rootTaskId, {
       matterPhase: opts.matterPhase,
       disposition: "needs_action",
@@ -1115,6 +1158,7 @@ export class TeamOrchestrator {
       waitingMeta: null,
       closedAt: null,
       handoffBrief: brief,
+      ...(nextWorkingLedger ? { workingLedger: nextWorkingLedger } : {}),
       bossSummary: brief.currentState,
       ...(opts.status !== undefined ? { status: opts.status } : {}),
       ...(opts.error !== undefined ? { error: opts.error } : {}),
@@ -1589,6 +1633,7 @@ export class TeamOrchestrator {
           matterPhase: "completed",
           error: null,
           runStartedAt: task.createdAt,
+          sourceTaskId: task.id,
         });
       }
     } else if (isFollowup) {
@@ -1604,6 +1649,7 @@ export class TeamOrchestrator {
             matterPhase: "completed",
             ...(matter.status === "completed" ? { error: null } : {}),
             runStartedAt: task.createdAt,
+            sourceTaskId: task.id,
           });
         } else {
           this.store.updateMatterMeta(rootId, {
@@ -1652,6 +1698,7 @@ export class TeamOrchestrator {
               ...(matter.status === "queued" ? { status: "completed" as const, finishedAt: Date.now() } : {}),
               ...(matter.status === "completed" || matter.status === "queued" ? { error: null } : {}),
               runStartedAt: task.createdAt,
+              sourceTaskId: task.id,
             });
           }
         }

@@ -96,6 +96,7 @@ import {
   type PartnerPaletteUsage,
 } from "./mofli-appearance.ts";
 import { resolveOrgPromptVariables } from "./org-prompt.ts";
+import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch } from "./matter-ledger.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
@@ -3223,6 +3224,26 @@ export class AgentEngine {
           this.publish(this.snapshot(undefined, updated.task.channelId));
         }
         return updated ?? null;
+      }
+      case "matter_ledger_patch": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const rawPatch = args.patch && typeof args.patch === "object" ? args.patch : args;
+        const patch = normalizeMatterLedgerPatch(rawPatch);
+        if (!patch) throw new Error("请提供有效的任务账本更新内容。");
+        const updated = this.store.patchMatterWorkingLedger(id, patch, {
+          source: "user",
+          now: Date.now(),
+        });
+        const rootTask = this.store.background.findTask(updated.rootTaskId);
+        this.publish(this.snapshot(undefined, rootTask?.channelId));
+        return this.getMatterXrayWithLiveState(updated.rootTaskId);
+      }
+      case "matter_ledger_reconcile": {
+        const id = validation(args.taskId, "任务标识", 64);
+        const reconciled = this.store.reconcileMatterWorkingLedgerFromHistory(id);
+        const rootTask = this.store.background.findTask(reconciled.rootTaskId);
+        this.publish(this.snapshot(undefined, rootTask?.channelId));
+        return this.getMatterXrayWithLiveState(reconciled.rootTaskId);
       }
       case "matter_set_disposition": {
         const id = validation(args.taskId, "任务标识", 64);
@@ -6606,11 +6627,18 @@ export class AgentEngine {
       const secretTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider)
         ? buildSecretRequestTurnGuidance(request.text)
         : undefined;
+      const workingLedgerGuidance = rootTaskId
+        ? formatWorkingLedgerPromptBlock(
+            this.store.getEffectiveMatterWorkingLedger(rootTaskId),
+            rootTaskEarly?.title,
+          )
+        : undefined;
       const buildPerTurnContext = (targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord): string => {
         const capTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider)
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
           : undefined;
         return [
+          ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
           ...explicitSkillBlocks,
           ...connectorGuidance,
           ...(secretTurnGuidance ? [secretTurnGuidance] : []),
@@ -7219,6 +7247,7 @@ export class AgentEngine {
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
           "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
           "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句完整结论（currentState，≤80 字）、闭环判断（readiness: ready_to_close / needs_next_step / blocked）、2~4 条关键核对要点（highlights：短标题 label + 硬事实/结果/卡点 value + status）及真正有价值的下一步按钮（nextActions：如需引导跳转其他伙伴会话/微工具/产物/网页请直接用 kind='open_link' + href，不要凑无意义按钮）；若未调用该工具，可在回复最末尾附一个 ```keyline-handoff JSON 尾块（系统会自动剥离解析，不会污染正文）。",
+          "6. 当本任务包含多个工作项（如多条整改项/多模块改动）、多轮推进、或产生 MR/PR/分支/文档等外部活产出与用户暂缓决策时，请主动调用 matter_ledger_update（或在 matter_report_handoff 的 ledgerPatch 参数中）增量维护「任务活账本」（upsertItems / upsertDeliverables / addDecisions / activeFocusItemId），帮用户随时看清全局与各子项现状，避免做 B/C 时忘了 A。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
@@ -7234,6 +7263,7 @@ export class AgentEngine {
           "3. 重要计划或复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏；",
           "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
           "5. 本轮交付前请调用 matter_report_handoff（或在回复最末尾附 ```keyline-handoff JSON 尾块）上报 1 句完整结论（currentState）、2~4 条关键核对要点（highlights）、闭环判断与真正一步到位的下一步按钮（nextActions，跳转类用 kind='open_link' + href）。",
+          "6. 推进多工作项、创建/更新 MR/PR/分支或记录用户暂缓/拍板决定时，请通过 matter_ledger_update（或 matter_report_handoff 的 ledgerPatch）增量更新「任务活账本」，回答局部问题时也要避免让用户误以为全局只有本轮改动。",
           "当前可用伙伴列表：\n" + rosterLines.join("\n"),
         ];
       }
