@@ -531,7 +531,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "artifact_publish",
-          description: "Publish a file (up to 64 MB) created inside the task workspace, outputs directory, or shared Matter directory as a native Keyline artifact. Published files automatically render as clickable/playable cards below your reply (video/image/audio play inline and open in the Files sidebar). Do NOT duplicate the same file via both outputs/ and artifact_publish, do NOT re-list all published files as standalone keyline://artifact/ bullet links (only link inline when referencing a specific file in prose), and never write local filesystem paths or file:// URLs as Markdown links (Keyline strips them to plain text; use inline code for unpublishable local directories).",
+          description: "Publish a file created inside the task workspace, outputs directory, or shared Matter directory as a native Keyline artifact (disk-backed streaming, no 16/64 MB size cap). Published files automatically render as clickable/playable cards below your reply (video/image/audio stream inline and open in the Files sidebar). Do NOT duplicate the same file via both outputs/ and artifact_publish, do NOT re-list all published files as standalone keyline://artifact/ bullet links (only link inline when referencing a specific file in prose), and never write local filesystem paths or file:// URLs as Markdown links (Keyline strips them to plain text; use inline code for local directories).",
           inputSchema: {
             type: "object",
             properties: {

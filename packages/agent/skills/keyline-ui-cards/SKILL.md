@@ -16,7 +16,7 @@ Keyline 会将以下标准 Markdown 语法渲染为可点击的原生交互卡�
 - 跳转任务详情：`[任务名](keyline://task/<taskId>)`
 - 跳转指定微工具：`[工具名](keyline://tool/<toolId>)`
 - 跳转工具工作台：`[工具台](keyline://tools)`
-- 引用交付产物：`[文件名](keyline://artifact/<artifactId>)`（仅在正文句子里顺手引用某个文件、或回指历史轮次产物时使用；本轮通过 `artifact_publish` 或 `outputs/` 发布的产物会自动在回复下方渲染为原生卡片，**不要再把它们逐条罗列成一排胶囊链接**；也不要把本地绝对路径或 `file://` 写成 Markdown 链接，会被过滤成纯文本，提及本地目录或超 64 MB 原片路径请用反引号行内代码）
+- 引用交付产物：`[文件名](keyline://artifact/<artifactId>)`（仅在正文句子里顺手引用某个文件、或回指历史轮次产物时使用；本轮通过 `artifact_publish` 或 `outputs/` 发布的产物均走磁盘流式存储、无 16/64 MB 上限，且会自动在回复下方渲染为原生卡片，**不要再把它们逐条罗列成一排胶囊链接**；也不要把本地绝对路径或 `file://` 写成 Markdown 链接，会被过滤成纯文本，提及本地目录请用反引号行内代码）
 - 跳转收件箱：`[收件箱](keyline://inbox)`
 
 ## 2. 原生交互卡片块（`keyline-card`）

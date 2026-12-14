@@ -1908,7 +1908,7 @@ export function composeTurnPrompt(
     parts.push(options?.systemContextUpdateNotice ? `[系统上下文已更新]\n${systemInstructions}` : systemInstructions);
   }
   parts.push(
-    `Deliverable output directory (files <= 64 MB written here, or published via artifact_publish, automatically render as clickable/playable cards below your reply — files > 64 MB are skipped, so compress oversized media or mention local paths in inline code; do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
+    `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
   );
   if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);

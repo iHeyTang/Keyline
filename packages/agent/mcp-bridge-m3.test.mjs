@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
-import { DEFAULT_CHANNEL_ID, MAX_ARTIFACT_BYTES } from "./protocol.ts";
+import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { collectOutputArtifacts } from "./workspace-isolation.ts";
 
@@ -184,7 +184,7 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
   assert.equal((await mcpPost(issued.url, issued.token, { jsonrpc: "2.0", id: 10, method: "ping" })).status, 401);
 });
 
-test("artifact_publish and collectOutputArtifacts support files up to 64 MiB, dedupe outputs, and report skipped files", async (t) => {
+test("artifact_publish, artifact_materialize, and collectOutputArtifacts stream files beyond 64 MiB without cap and dedupe outputs", async (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   t.after(() => store.close());
@@ -228,19 +228,23 @@ test("artifact_publish and collectOutputArtifacts support files up to 64 MiB, de
     cwd: taskDir,
   });
 
-  // 18 MiB file (larger than legacy 16 MiB cap, within 64 MiB artifact limit)
-  const promoPath = join(outputsDir, "promo-1080p.mp4");
-  const promoBytes = Buffer.alloc(18 * 1024 * 1024, 0x2a);
-  writeFileSync(promoPath, promoBytes);
+  // 72 MiB sparse file (exceeds legacy 16 MiB and 64 MiB caps) — proves disk-backed streaming with zero cap
+  const largeSize = 72 * 1024 * 1024;
+  const promoPath = join(outputsDir, "promo-4k.mp4");
+  writeFileSync(promoPath, "ftypisom");
+  truncateSync(promoPath, largeSize);
 
-  // Empty file and oversized (> 64 MiB) sparse file in outputs/
+  // Empty file in outputs/ should still be skipped and reported
   const emptyPath = join(outputsDir, "empty.mp4");
   writeFileSync(emptyPath, "");
-  const hugePath = join(outputsDir, "huge-raw.mov");
-  writeFileSync(hugePath, "x");
-  truncateSync(hugePath, MAX_ARTIFACT_BYTES + 1024);
 
-  // Publish via MCP first, then run collectOutputArtifacts on the same outputsDir
+  // Second 68 MiB file left only in outputs/ (auto-collected at run end without artifact_publish)
+  const autoSize = 68 * 1024 * 1024;
+  const autoPath = join(outputsDir, "promo-9x16-4k.mp4");
+  writeFileSync(autoPath, "ftypmp42");
+  truncateSync(autoPath, autoSize);
+
+  // Publish 72 MiB file via MCP first
   const pubRes = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0",
     id: 1,
@@ -248,34 +252,53 @@ test("artifact_publish and collectOutputArtifacts support files up to 64 MiB, de
     params: { name: "artifact_publish", arguments: { path: promoPath, mimeType: "video/mp4" } },
   });
   const pubPayload = JSON.parse(pubRes.json.result.content[0].text);
-  assert.equal(pubPayload.artifact.name, "promo-1080p.mp4");
-  assert.equal(pubPayload.artifact.size, promoBytes.length);
+  assert.equal(pubPayload.artifact.name, "promo-4k.mp4");
+  assert.equal(pubPayload.artifact.size, largeSize);
 
-  // Oversized publish returns an actionable 64 MB error
-  const hugeRes = await mcpPost(issued.url, issued.token, {
+  // resolveArtifactBlobPath resolves directly to the stored blob inside dataDir
+  const resolved = store.resolveArtifactBlobPath(pubPayload.artifact.id);
+  assert.equal(resolved.artifact.size, largeSize);
+  assert.ok(resolved.path.startsWith(resolved.rootPath));
+
+  // artifact_materialize streams the 72 MiB blob directly to workspace without in-memory Buffer read
+  const matRes = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0",
     id: 2,
     method: "tools/call",
-    params: { name: "artifact_publish", arguments: { path: hugePath } },
+    params: { name: "artifact_materialize", arguments: { artifactId: pubPayload.artifact.id, destPath: "verify/promo-4k.mp4" } },
   });
-  assert.match(hugeRes.json.error.message, /64 MB/);
+  const matPayload = JSON.parse(matRes.json.result.content[0].text);
+  assert.equal(matPayload.size, largeSize);
+  assert.equal(matPayload.relativePath, "verify/promo-4k.mp4");
+  assert.match(matPayload.sha256, /^[a-f0-9]{64}$/);
+
+  // Publishing empty file is rejected cleanly
+  const emptyRes = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "artifact_publish", arguments: { path: emptyPath } },
+  });
+  assert.match(emptyRes.json.error.message, /为空/);
 
   const skips = [];
   const collected = collectOutputArtifacts(
     outputsDir,
-    (name, mimeType, bytes) => {
-      if (store.findMatchingRunOutputArtifact(run.id, name, bytes)) return null;
-      return store.putArtifact(run.id, name, mimeType, bytes);
+    (file) => {
+      if (store.findMatchingRunOutputArtifactByFile(run.id, file.name, file.filePath, file.size)) return null;
+      return store.putArtifactFromFile(run.id, file.name, file.mimeType, file.filePath);
     },
     16,
     { onSkip: (skip) => skips.push(skip) },
   );
 
-  // Already-published outputs/ file must NOT be inserted a second time
-  assert.equal(collected.length, 0);
-  assert.equal(store.runArtifacts(run.id).length, 1);
+  // Already-published 72 MiB file is deduped; un-published 68 MiB file is auto-collected; empty file is skipped
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].name, "promo-9x16-4k.mp4");
+  assert.equal(collected[0].size, autoSize);
+  assert.equal(store.runArtifacts(run.id).length, 2);
   assert.deepEqual(
     skips.map((s) => `${s.name}:${s.reason}`).sort(),
-    ["empty.mp4:empty", "huge-raw.mov:too_large", "promo-1080p.mp4:duplicate"],
+    ["empty.mp4:empty", "promo-4k.mp4:duplicate"],
   );
 });

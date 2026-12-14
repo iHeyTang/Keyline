@@ -48,25 +48,21 @@ const MAX_TOTAL_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_CALLS: usize = 4;
 const BACKGROUND_TICK_INTERVAL: Duration = Duration::from_secs(3);
 const BACKGROUND_RETRY_INTERVAL: Duration = Duration::from_secs(30);
-const ARTIFACT_CHUNK_SIZE: usize = 512 * 1024;
-const ARTIFACT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SKILL_BYTES: usize = 64 * 1024;
 const WORKER_ERROR: &str = "Agent 运行时已断开，请重新打开 Agent。";
 const START_ERROR: &str = "无法启动 Agent 运行时，请重新安装 Keyline。";
 const PROTOCOL_ERROR: &str = "Agent 运行时返回了无效数据。";
 
 pub(crate) const ARTIFACT_SCHEME: &str = "keyline-artifact";
-const ARTIFACT_CACHE_MAX_ENTRIES: usize = 12;
-const ARTIFACT_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
-const WORKSPACE_STREAM_MAX_BYTES: u64 = 256 * 1024 * 1024;
-const WORKSPACE_STREAM_MAX_RANGE_CHUNK: usize = 8 * 1024 * 1024;
-const WORKSPACE_STREAM_MAX_FULL_BYTES: usize = 64 * 1024 * 1024;
+const ARTIFACT_PATH_CACHE_MAX_ENTRIES: usize = 64;
+const STREAM_MAX_RANGE_CHUNK: u64 = 8 * 1024 * 1024;
+const STREAM_MAX_FULL_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone)]
-struct CachedArtifact {
+struct CachedArtifactPath {
     id: String,
     mime_type: String,
-    bytes: Arc<Vec<u8>>,
+    path: PathBuf,
 }
 
 #[derive(Default)]
@@ -74,7 +70,7 @@ pub(crate) struct AgentState {
     runtime: Mutex<Runtime>,
     scheduler: Mutex<Option<Sender<()>>>,
     contexts: Mutex<VecDeque<ContextGrant>>,
-    artifact_cache: Mutex<VecDeque<CachedArtifact>>,
+    artifact_path_cache: Mutex<VecDeque<CachedArtifactPath>>,
     submitting: Mutex<()>,
     next_id: AtomicU64,
 }
@@ -3303,17 +3299,18 @@ pub(crate) async fn agent_artifact_read(
 #[derive(Deserialize)]
 struct Artifact {
     name: String,
-    size: usize,
+    #[allow(dead_code)]
+    size: u64,
     #[serde(rename = "mimeType", default)]
     mime_type: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ArtifactChunk {
-    offset: usize,
-    next_offset: Option<usize>,
-    base64: String,
+struct ResolvedArtifact {
+    artifact: Artifact,
+    path: String,
+    root_path: String,
 }
 
 const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
@@ -3324,30 +3321,28 @@ const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
     "docx", "pptx", "xlsx", "rtf", "zip",
 ];
 
-fn read_artifact_bytes_blocking(app: &AppHandle, id: &str, expected_size: usize) -> Result<Vec<u8>, String> {
-    let agent = app.state::<AgentState>();
-    let mut bytes = Vec::with_capacity(expected_size);
-    while bytes.len() < expected_size {
-        let offset = bytes.len();
-        let chunk: ArtifactChunk = serde_json::from_value(agent.call(
-            app,
-            "artifact_read",
-            json!({ "id": id, "offset": offset, "length": ARTIFACT_CHUNK_SIZE }),
-        )?)
-        .map_err(|_| PROTOCOL_ERROR)?;
-        let data = STANDARD.decode(&chunk.base64).map_err(|_| PROTOCOL_ERROR)?;
-        let end = offset + data.len();
-        if chunk.offset != offset
-            || data.is_empty()
-            || data.len() > ARTIFACT_CHUNK_SIZE
-            || end > expected_size
-            || chunk.next_offset != (end < expected_size).then_some(end)
-        {
-            return Err(PROTOCOL_ERROR.into());
-        }
-        bytes.extend(data);
+fn resolve_artifact_target_blocking(app: &AppHandle, id: &str) -> Result<(Artifact, PathBuf), String> {
+    if !valid_id(id) {
+        return Err("产物标识无效。".into());
     }
-    Ok(bytes)
+    let raw = app
+        .state::<AgentState>()
+        .call(app, "artifact_resolve", json!({ "id": id }))?;
+    let resolved: ResolvedArtifact =
+        serde_json::from_value(raw).map_err(|_| PROTOCOL_ERROR.to_owned())?;
+    let expected_data_dir = std::fs::canonicalize(data_directory(app)?)
+        .map_err(|_| "找不到 Agent 数据目录。".to_owned())?;
+    let canonical_root = std::fs::canonicalize(&resolved.root_path)
+        .map_err(|_| "找不到产物存储根目录。".to_owned())?;
+    let canonical_target = std::fs::canonicalize(&resolved.path)
+        .map_err(|_| "找不到对应的产物文件。".to_owned())?;
+    if !canonical_target.is_file()
+        || !canonical_target.starts_with(&expected_data_dir)
+        || !canonical_target.starts_with(&canonical_root)
+    {
+        return Err("安全校验失败：产物路径超出数据目录范围。".into());
+    }
+    Ok((resolved.artifact, canonical_target))
 }
 
 #[tauri::command]
@@ -3357,12 +3352,13 @@ pub(crate) async fn agent_artifact_save(
     id: String,
 ) -> Result<bool, String> {
     let app = launcher_only(&window)?;
-    let artifact: Artifact =
-        serde_json::from_value(invoke(app.clone(), "artifact_get", json!({ "id": id })).await?)
-            .map_err(|_| PROTOCOL_ERROR)?;
-    if artifact.size > ARTIFACT_MAX_BYTES {
-        return Err("产物超出可保存的大小。".into());
-    }
+    let resolve_app = app.clone();
+    let resolve_id = id.clone();
+    let (artifact, blob_path) = tauri::async_runtime::spawn_blocking(move || {
+        resolve_artifact_target_blocking(&resolve_app, &resolve_id)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())??;
     let slot = files::window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
     let _dialog = state.begin(slot)?;
     let name = files::sanitize_name(&artifact.name);
@@ -3375,8 +3371,7 @@ pub(crate) async fn agent_artifact_save(
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = read_artifact_bytes_blocking(&app, &id, artifact.size)?;
-        files::write_export(&path, &bytes)?;
+        files::copy_export(&blob_path, &path)?;
         Ok(true)
     })
     .await
@@ -3389,27 +3384,21 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
     if !valid_id(&id) {
         return Err("附件标识无效。".into());
     }
-    let artifact: Artifact =
-        serde_json::from_value(invoke(app.clone(), "artifact_get", json!({ "id": id })).await?)
-            .map_err(|_| PROTOCOL_ERROR)?;
-    if artifact.size > ARTIFACT_MAX_BYTES {
-        return Err("文件超出可预览的大小。".into());
-    }
-    let name = files::sanitize_name(&artifact.name);
-    let ext = std::path::Path::new(&name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-        return Err("出于安全考虑，此类型文件请先保存后再手动处理。".into());
-    }
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = read_artifact_bytes_blocking(&app, &id, artifact.size)?;
+        let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
+        let name = files::sanitize_name(&artifact.name);
+        let ext = std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+            return Err("出于安全考虑，此类型文件请先保存后再手动处理。".into());
+        }
         let dir = std::env::temp_dir().join("keyline-artifact-preview").join(&id);
         std::fs::create_dir_all(&dir).map_err(|_| "无法创建临时预览目录。")?;
         let target = dir.join(&name);
-        std::fs::write(&target, &bytes).map_err(|_| "无法写入临时预览文件。")?;
+        std::fs::copy(&blob_path, &target).map_err(|_| "无法写入临时预览文件。")?;
         #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
             .arg(&target)
@@ -3487,7 +3476,7 @@ fn valid_artifact_uri(uri: &tauri::http::Uri) -> bool {
 
 /// Parses an RFC 9110 single byte-range header (e.g. `bytes=0-1`, `bytes=100-`, `bytes=-500`).
 /// Returns `Ok(Some((start, end_inclusive)))`, `Ok(None)` when absent, or `Err(())` for invalid/unsatisfiable ranges.
-fn parse_byte_range(raw: Option<&str>, total_len: usize) -> Result<Option<(usize, usize)>, ()> {
+fn parse_byte_range(raw: Option<&str>, total_len: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(header_val) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
@@ -3503,21 +3492,21 @@ fn parse_byte_range(raw: Option<&str>, total_len: usize) -> Result<Option<(usize
         return Err(());
     };
     if start_s.is_empty() {
-        let suffix: usize = end_s.parse().map_err(|_| ())?;
+        let suffix: u64 = end_s.parse().map_err(|_| ())?;
         if suffix == 0 {
             return Err(());
         }
         let start = total_len.saturating_sub(suffix);
         return Ok(Some((start, total_len - 1)));
     }
-    let start: usize = start_s.parse().map_err(|_| ())?;
+    let start: u64 = start_s.parse().map_err(|_| ())?;
     if start >= total_len {
         return Err(());
     }
     let end = if end_s.is_empty() {
         total_len - 1
     } else {
-        let parsed: usize = end_s.parse().map_err(|_| ())?;
+        let parsed: u64 = end_s.parse().map_err(|_| ())?;
         parsed.min(total_len - 1)
     };
     if end < start {
@@ -3526,44 +3515,125 @@ fn parse_byte_range(raw: Option<&str>, total_len: usize) -> Result<Option<(usize
     Ok(Some((start, end)))
 }
 
-fn load_cached_artifact(app: &AppHandle, id: &str) -> Result<CachedArtifact, StatusCode> {
+fn resolve_cached_artifact_path(app: &AppHandle, id: &str) -> Result<CachedArtifactPath, StatusCode> {
     let state = app.state::<AgentState>();
-    if let Ok(mut cache) = state.artifact_cache.lock() {
+    if let Ok(mut cache) = state.artifact_path_cache.lock() {
         if let Some(pos) = cache.iter().position(|item| item.id == id) {
             let entry = cache.remove(pos).unwrap();
-            cache.push_back(entry.clone());
-            return Ok(entry);
-        }
-    }
-
-    let meta_val = state
-        .call(app, "artifact_get", json!({ "id": id }))
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    let meta: Artifact = serde_json::from_value(meta_val).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if meta.size > ARTIFACT_MAX_BYTES {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let raw_bytes = read_artifact_bytes_blocking(app, id, meta.size)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let cached = CachedArtifact {
-        id: id.to_owned(),
-        mime_type: resolve_artifact_mime(&meta.name, &meta.mime_type),
-        bytes: Arc::new(raw_bytes),
-    };
-
-    if let Ok(mut cache) = state.artifact_cache.lock() {
-        cache.retain(|item| item.id != id);
-        cache.push_back(cached.clone());
-        let mut total: usize = cache.iter().map(|item| item.bytes.len()).sum();
-        while cache.len() > ARTIFACT_CACHE_MAX_ENTRIES || (total > ARTIFACT_CACHE_MAX_BYTES && cache.len() > 1) {
-            if let Some(evicted) = cache.pop_front() {
-                total = total.saturating_sub(evicted.bytes.len());
-            } else {
-                break;
+            if entry.path.is_file() {
+                cache.push_back(entry.clone());
+                return Ok(entry);
             }
         }
     }
-    Ok(cached)
+
+    let (meta, path) = resolve_artifact_target_blocking(app, id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let entry = CachedArtifactPath {
+        id: id.to_owned(),
+        mime_type: resolve_artifact_mime(&meta.name, &meta.mime_type),
+        path,
+    };
+
+    if let Ok(mut cache) = state.artifact_path_cache.lock() {
+        cache.retain(|item| item.id != id);
+        cache.push_back(entry.clone());
+        while cache.len() > ARTIFACT_PATH_CACHE_MAX_ENTRIES {
+            cache.pop_front();
+        }
+    }
+    Ok(entry)
+}
+
+fn serve_disk_file_response(
+    method: &Method,
+    target: &std::path::Path,
+    mime_type: &str,
+    range_header: Option<&str>,
+    cache_control: &str,
+) -> Response<Vec<u8>> {
+    let Ok(mut file) = fs::File::open(target) else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    let Ok(meta) = file.metadata() else {
+        return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let total_len = meta.len();
+    let svg_csp = (mime_type == "image/svg+xml")
+        .then_some("default-src 'none'; style-src 'unsafe-inline'");
+
+    match parse_byte_range(range_header, total_len) {
+        Ok(Some((start, raw_end))) => {
+            let end = raw_end.min(start.saturating_add(STREAM_MAX_RANGE_CHUNK - 1));
+            let chunk_len_u64 = end - start + 1;
+            let Ok(chunk_len) = usize::try_from(chunk_len_u64) else {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            };
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                if file.seek(SeekFrom::Start(start)).is_err() {
+                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                let mut buf = vec![0u8; chunk_len];
+                if file.read_exact(&mut buf).is_err() {
+                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                buf
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, cache_control)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Ok(None) => {
+            if total_len > STREAM_MAX_FULL_BYTES && *method != Method::HEAD {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                let Ok(cap) = usize::try_from(total_len) else {
+                    return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+                };
+                let mut buf = Vec::with_capacity(cap);
+                if file.read_to_end(&mut buf).is_err() {
+                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                buf
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, cache_control)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Err(()) => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
+    }
 }
 
 fn empty_protocol_response(status: StatusCode) -> Response<Vec<u8>> {
@@ -3821,10 +3891,6 @@ pub(crate) async fn agent_workspace_save_file(
     if resolved.is_dir || !target.is_file() {
         return Err("只能另存普通文件。".into());
     }
-    let meta = fs::metadata(&target).map_err(|_| "无法读取文件信息。".to_owned())?;
-    if meta.len() > WORKSPACE_STREAM_MAX_BYTES {
-        return Err("文件超出 256 MiB 另存限制，请在访达中直接复制。".into());
-    }
     let slot = files::window_slot(window.label()).ok_or("当前窗口无法保存文件。")?;
     let _dialog = state.begin(slot)?;
     let name = files::sanitize_name(&resolved.name);
@@ -3837,7 +3903,7 @@ pub(crate) async fn agent_workspace_save_file(
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        fs::copy(&target, &dest).map_err(|_| "保存文件失败，请检查目标位置权限。".to_owned())?;
+        files::copy_export(&target, &dest)?;
         Ok(true)
     })
     .await
@@ -3869,89 +3935,7 @@ fn serve_workspace_file_protocol(
     if !is_safe_protocol_mime(&mime_type) {
         return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    let Ok(mut file) = fs::File::open(&target) else {
-        return empty_protocol_response(StatusCode::NOT_FOUND);
-    };
-    let Ok(meta) = file.metadata() else {
-        return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-    };
-    let file_len = meta.len();
-    if file_len > WORKSPACE_STREAM_MAX_BYTES {
-        return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let Ok(total_len) = usize::try_from(file_len) else {
-        return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
-    };
-    let svg_csp = (mime_type == "image/svg+xml")
-        .then_some("default-src 'none'; style-src 'unsafe-inline'");
-
-    match parse_byte_range(range_header, total_len) {
-        Ok(Some((start, raw_end))) => {
-            let end = raw_end.min(start.saturating_add(WORKSPACE_STREAM_MAX_RANGE_CHUNK - 1));
-            let chunk_len = end - start + 1;
-            let body = if *method == Method::HEAD {
-                Vec::new()
-            } else {
-                if file.seek(SeekFrom::Start(start as u64)).is_err() {
-                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-                }
-                let mut buf = vec![0u8; chunk_len];
-                if file.read_exact(&mut buf).is_err() {
-                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-                }
-                buf
-            };
-            let mut builder = Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_TYPE, &mime_type)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
-                .header(header::CONTENT_LENGTH, chunk_len.to_string())
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(csp) = svg_csp {
-                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-            }
-            builder
-                .body(body)
-                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        Ok(None) => {
-            if total_len > WORKSPACE_STREAM_MAX_FULL_BYTES && *method != Method::HEAD {
-                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            let body = if *method == Method::HEAD {
-                Vec::new()
-            } else {
-                let mut buf = Vec::with_capacity(total_len);
-                if file.read_to_end(&mut buf).is_err() {
-                    return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-                }
-                buf
-            };
-            let mut builder = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, &mime_type)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_LENGTH, total_len.to_string())
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(csp) = svg_csp {
-                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-            }
-            builder
-                .body(body)
-                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        Err(()) => Response::builder()
-            .status(StatusCode::RANGE_NOT_SATISFIABLE)
-            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
-            .header(header::CONTENT_LENGTH, "0")
-            .body(Vec::new())
-            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
-    }
+    serve_disk_file_response(method, &target, &mime_type, range_header, "no-store")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -4010,69 +3994,6 @@ fn parse_tool_image_stream_query(uri: &tauri::http::Uri) -> Option<ToolImageStre
     })
 }
 
-fn serve_cached_artifact_response(
-    method: &Method,
-    cached: &CachedArtifact,
-    range_header: Option<&str>,
-) -> Response<Vec<u8>> {
-    let total_len = cached.bytes.len();
-    let svg_csp = (cached.mime_type == "image/svg+xml")
-        .then_some("default-src 'none'; style-src 'unsafe-inline'");
-
-    match parse_byte_range(range_header, total_len) {
-        Ok(Some((start, end))) => {
-            let chunk_len = end - start + 1;
-            let body = if *method == Method::HEAD {
-                Vec::new()
-            } else {
-                cached.bytes[start..=end].to_vec()
-            };
-            let mut builder = Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_TYPE, &cached.mime_type)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
-                .header(header::CONTENT_LENGTH, chunk_len.to_string())
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "private, max-age=3600")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(csp) = svg_csp {
-                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-            }
-            builder
-                .body(body)
-                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        Ok(None) => {
-            let body = if *method == Method::HEAD {
-                Vec::new()
-            } else {
-                cached.bytes.as_ref().clone()
-            };
-            let mut builder = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, &cached.mime_type)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_LENGTH, total_len.to_string())
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "private, max-age=3600")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(csp) = svg_csp {
-                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-            }
-            builder
-                .body(body)
-                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        Err(()) => Response::builder()
-            .status(StatusCode::RANGE_NOT_SATISFIABLE)
-            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
-            .header(header::CONTENT_LENGTH, "0")
-            .body(Vec::new())
-            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
-    }
-}
-
 fn serve_tool_image_protocol(
     app: &AppHandle,
     method: &Method,
@@ -4100,14 +4021,20 @@ fn serve_tool_image_protocol(
             if !valid_id(&artifact.id) {
                 return empty_protocol_response(StatusCode::BAD_REQUEST);
             }
-            let cached = match load_cached_artifact(app, &artifact.id) {
+            let cached = match resolve_cached_artifact_path(app, &artifact.id) {
                 Ok(item) => item,
                 Err(code) => return empty_protocol_response(code),
             };
             if !cached.mime_type.starts_with("image/") {
                 return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
-            serve_cached_artifact_response(method, &cached, range_header)
+            serve_disk_file_response(
+                method,
+                &cached.path,
+                &cached.mime_type,
+                range_header,
+                "private, max-age=3600",
+            )
         }
         ToolImageResolved::File {
             path,
@@ -4124,85 +4051,13 @@ fn serve_tool_image_protocol(
             if !resolved_mime.starts_with("image/") {
                 return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
-            let Ok(mut file) = fs::File::open(&target) else {
-                return empty_protocol_response(StatusCode::NOT_FOUND);
-            };
-            let Ok(meta) = file.metadata() else {
-                return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-            };
-            let file_len = meta.len();
-            if file_len == 0 || file_len > ARTIFACT_MAX_BYTES as u64 {
-                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            let Ok(total_len) = usize::try_from(file_len) else {
-                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
-            };
-            let svg_csp = (resolved_mime == "image/svg+xml")
-                .then_some("default-src 'none'; style-src 'unsafe-inline'");
-
-            match parse_byte_range(range_header, total_len) {
-                Ok(Some((start, end))) => {
-                    let chunk_len = end - start + 1;
-                    let body = if *method == Method::HEAD {
-                        Vec::new()
-                    } else {
-                        if file.seek(SeekFrom::Start(start as u64)).is_err() {
-                            return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-                        }
-                        let mut buf = vec![0u8; chunk_len];
-                        if file.read_exact(&mut buf).is_err() {
-                            return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-                        }
-                        buf
-                    };
-                    let mut builder = Response::builder()
-                        .status(StatusCode::PARTIAL_CONTENT)
-                        .header(header::CONTENT_TYPE, &resolved_mime)
-                        .header(header::ACCEPT_RANGES, "bytes")
-                        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
-                        .header(header::CONTENT_LENGTH, chunk_len.to_string())
-                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .header(header::CACHE_CONTROL, "private, max-age=300")
-                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-                    if let Some(csp) = svg_csp {
-                        builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-                    }
-                    builder
-                        .body(body)
-                        .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-                }
-                Ok(None) => {
-                    let body = if *method == Method::HEAD {
-                        Vec::new()
-                    } else {
-                        let mut buf = Vec::with_capacity(total_len);
-                        if file.read_to_end(&mut buf).is_err() {
-                            return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
-                        }
-                        buf
-                    };
-                    let mut builder = Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_TYPE, &resolved_mime)
-                        .header(header::ACCEPT_RANGES, "bytes")
-                        .header(header::CONTENT_LENGTH, total_len.to_string())
-                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .header(header::CACHE_CONTROL, "private, max-age=300")
-                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-                    if let Some(csp) = svg_csp {
-                        builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
-                    }
-                    builder
-                        .body(body)
-                        .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
-                }
-                Err(()) => Response::builder()
-                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                    .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
-                    .header(header::CONTENT_LENGTH, "0")
-                    .body(Vec::new())
-                    .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
-            }
+            serve_disk_file_response(
+                method,
+                &target,
+                &resolved_mime,
+                range_header,
+                "private, max-age=300",
+            )
         }
     }
 }
@@ -4265,11 +4120,20 @@ pub(crate) fn serve_artifact_protocol(
         return empty_protocol_response(StatusCode::BAD_REQUEST);
     }
 
-    let cached = match load_cached_artifact(app, id) {
+    let cached = match resolve_cached_artifact_path(app, id) {
         Ok(item) => item,
         Err(code) => return empty_protocol_response(code),
     };
-    serve_cached_artifact_response(&method, &cached, range_header)
+    if !is_safe_protocol_mime(&cached.mime_type) {
+        return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    serve_disk_file_response(
+        &method,
+        &cached.path,
+        &cached.mime_type,
+        range_header,
+        "private, max-age=3600",
+    )
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -4287,6 +4151,15 @@ mod tests {
         assert_eq!(parse_byte_range(Some("bytes=1000-"), 1000), Err(()));
         assert_eq!(parse_byte_range(Some("bytes=50-20"), 1000), Err(()));
         assert_eq!(parse_byte_range(Some("bytes=0-1"), 0), Err(()));
+        let five_gib: u64 = 5 * 1024 * 1024 * 1024;
+        assert_eq!(
+            parse_byte_range(Some("bytes=4294967296-4294968319"), five_gib),
+            Ok(Some((4_294_967_296, 4_294_968_319)))
+        );
+        assert_eq!(
+            parse_byte_range(Some("bytes=-1024"), five_gib),
+            Ok(Some((five_gib - 1024, five_gib - 1)))
+        );
         assert_eq!(resolve_artifact_mime("片头.mp4", "application/octet-stream"), "video/mp4");
         assert_eq!(resolve_artifact_mime("bgm.mp3", ""), "audio/mpeg");
         assert_eq!(resolve_artifact_mime("doc.pdf", "application/pdf; charset=binary"), "application/pdf");
@@ -4297,6 +4170,36 @@ mod tests {
         assert!(valid_artifact_uri(&"https://keyline-artifact.localhost/abc/file.mp4".parse().unwrap()));
         assert!(!valid_artifact_uri(&"keyline-artifact://evil.com/abc/file.mp4".parse().unwrap()));
         assert!(!valid_artifact_uri(&"keyline-artifact://localhost:9999/abc/file.mp4".parse().unwrap()));
+    }
+
+    #[test]
+    fn serve_disk_file_response_streams_ranges_and_head_without_loading_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("sample.mp4");
+        let payload: Vec<u8> = (0..1024u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&file_path, &payload).unwrap();
+
+        let head = serve_disk_file_response(&Method::HEAD, &file_path, "video/mp4", None, "private, max-age=3600");
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers().get(header::CONTENT_LENGTH).unwrap(), "1024");
+        assert_eq!(head.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert!(head.body().is_empty());
+
+        let partial = serve_disk_file_response(
+            &Method::GET,
+            &file_path,
+            "video/mp4",
+            Some("bytes=100-199"),
+            "private, max-age=3600",
+        );
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(partial.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 100-199/1024");
+        assert_eq!(partial.headers().get(header::CONTENT_LENGTH).unwrap(), "100");
+        assert_eq!(partial.body().as_slice(), &payload[100..200]);
+
+        let full = serve_disk_file_response(&Method::GET, &file_path, "video/mp4", None, "no-store");
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(full.body().as_slice(), payload.as_slice());
     }
 
     #[test]

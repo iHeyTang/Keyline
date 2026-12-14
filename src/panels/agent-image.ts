@@ -79,7 +79,7 @@ export async function readWorkspaceFileSliceRpc(
   });
 }
 
-const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+export const MAX_IN_MEMORY_PREVIEW_BYTES = 64 * 1024 * 1024;
 const CHUNK_BYTES = 512 * 1024;
 const CACHE_MAX_ENTRIES = 20;
 const CACHE_MAX_BYTES = 128 * 1024 * 1024;
@@ -113,8 +113,8 @@ export async function readAgentArtifactBytes(
   artifact: { id: string; name: string; mimeType: string; size: number },
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
-  if (!artifact.size || artifact.size > MAX_ARTIFACT_BYTES) {
-    throw new Error("文件超出 64 MiB 在线预览限制，请保存到本地查看。");
+  if (!artifact.size || artifact.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
+    throw new Error("文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」或「保存」查看。");
   }
   const hit = artifactBytesCache.get(artifact.id);
   if (hit && hit.size === artifact.size) {
@@ -168,8 +168,8 @@ export async function readWorkspaceFileBytes(
   target: WorkspaceFileTarget,
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
-  if (!target.size || target.size > MAX_ARTIFACT_BYTES) {
-    throw new Error("文件超出 64 MiB 在线预览限制，请用系统应用打开或在访达中查看。");
+  if (!target.size || target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
+    throw new Error("文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在访达中查看。");
   }
   const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
   const hit = artifactBytesCache.get(cacheKey);
@@ -265,8 +265,8 @@ export async function readToolImageBytes(
     totalSize = res.size;
     if (res.name) resolvedName = res.name;
     if (res.mimeType) resolvedMime = res.mimeType;
-    if (!totalSize || totalSize > MAX_ARTIFACT_BYTES) {
-      throw new Error("图片超出 64 MiB 在线预览限制。");
+    if (!totalSize || totalSize > MAX_IN_MEMORY_PREVIEW_BYTES) {
+      throw new Error("图片超出 64 MiB 浏览器内存展开上限。");
     }
     const binary = atob(res.base64);
     const chunk = new Uint8Array(binary.length);
