@@ -1090,13 +1090,14 @@ export class BackgroundStore {
     let progressTotal = 1;
     let progressDone = matter.status === "completed" ? 1 : 0;
 
-    if (subtasks.length > 0) {
-      progressTotal = subtasks.length;
-      progressDone = subtasks.filter((s) => s.status === "completed").length;
-      for (const s of subtasks) {
-        if (s.assigneeAgentId && s.assigneeAgentId !== matter.ownerAgentId) collaboratorSet.add(s.assigneeAgentId);
-        if (s.reviewerAgentId && s.reviewerAgentId !== matter.ownerAgentId) collaboratorSet.add(s.reviewerAgentId);
-      }
+    const effectiveSubtasks = subtasks.filter((s) => s.status !== "stopped");
+    if (effectiveSubtasks.length > 0) {
+      progressTotal = effectiveSubtasks.length;
+      progressDone = effectiveSubtasks.filter((s) => s.status === "completed").length;
+    }
+    for (const s of subtasks) {
+      if (s.assigneeAgentId && s.assigneeAgentId !== matter.ownerAgentId) collaboratorSet.add(s.assigneeAgentId);
+      if (s.reviewerAgentId && s.reviewerAgentId !== matter.ownerAgentId) collaboratorSet.add(s.reviewerAgentId);
     }
 
     this.db.prepare(`UPDATE background_tasks

@@ -48,6 +48,57 @@
   color: var(--keyline-status-success);
 }
 
+.pp-header-subtasks-btn {
+  flex: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+.pp-header-subtasks-btn:hover {
+  border-color: var(--pp-hairline-strong);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+}
+
+.pp-header-subtasks-btn[data-active="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  color: var(--keyline-accent);
+}
+
+.pp-header-subtasks-btn[data-running="true"]:not([data-active="true"]) {
+  border-color: color-mix(in srgb, var(--keyline-accent) 22%, transparent);
+  color: var(--keyline-accent);
+}
+
+.pp-header-subtasks-chev {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.72;
+  transition: transform 140ms ease;
+}
+
+.pp-header-subtasks-chev[data-open="true"] {
+  transform: rotate(90deg);
+}
+
 .pp-rail-matter-foot {
   flex: none;
   padding: 8px 10px 10px;
