@@ -4681,6 +4681,10 @@
   font-weight: var(--keyline-font-weight-semibold);
 }
 
+.pp-task-rail-item[data-closed="true"]:not(:hover):not([data-selected="true"]) .pp-task-rail-title {
+  color: var(--keyline-text-secondary);
+}
+
 .pp-task-rail-glyph {
   flex: none;
   display: inline-flex;
@@ -4754,6 +4758,16 @@
   line-height: 1.45;
   background: var(--pp-surface-control);
   color: var(--keyline-text-secondary);
+}
+
+.pp-task-rail-tag[data-tone="busy"] {
+  background: var(--keyline-status-info-bg, color-mix(in srgb, var(--keyline-status-info, #2563eb) 11%, transparent));
+  color: var(--keyline-status-info, #2563eb);
+}
+
+.pp-task-rail-tag[data-tone="ready"] {
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 12%, transparent));
+  color: var(--keyline-status-success);
 }
 
 .pp-task-rail-tag[data-tone="warn"] {

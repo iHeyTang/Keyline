@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  LEDGER_DELIVERABLE_STATUS_META,
+  LEDGER_ITEM_STATUS_META,
   buildContinueItemPrompt,
   buildSyncLedgerPrompt,
   buildVerifyDeliverablesPrompt,
@@ -110,4 +112,12 @@ test("resolveDefaultOverviewTab lands on the most actionable secondary tab", () 
   });
   assert.equal(decisionsOnly.hasContent, false);
   assert.equal(decisionsOnly.headerChipLabel, "");
+});
+
+test("ledger status tones separate active blue from neutral gray completed states", () => {
+  assert.equal(LEDGER_ITEM_STATUS_META.in_progress.tone, "busy");
+  assert.equal(LEDGER_ITEM_STATUS_META.done.tone, "done");
+  assert.equal(LEDGER_DELIVERABLE_STATUS_META.open.tone, "busy");
+  assert.equal(LEDGER_DELIVERABLE_STATUS_META.merged.tone, "done");
+  assert.equal(LEDGER_DELIVERABLE_STATUS_META.ready.tone, "done");
 });

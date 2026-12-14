@@ -15,6 +15,7 @@ import {
   partitionMyTurnMatters,
   resolveHandoffCardPresentation,
   resolveMatterDisposition,
+  resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
 } from "./matter-disposition.ts";
 
@@ -385,4 +386,107 @@ test("resolveMatterStatusIconKind maps each task rail state to one unambiguous i
     disposition: "closed",
     matterPhase: "cancelled",
   })), "cancelled");
+});
+
+test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), unseen_reply (green), and closed (neutral gray) across all task sidebars", () => {
+  const running = resolveMatterSidebarStatus(
+    makeMatter("running", { disposition: "in_progress", matterPhase: "running", task: { status: "running" } }),
+    "推进中",
+  );
+  assert.deepEqual(running, {
+    iconKind: "in_progress",
+    iconTone: "busy",
+    railTag: { label: "推进中", tone: "busy" },
+    statusLabel: "推进中",
+    statusTone: "busy",
+  });
+
+  const unseen = resolveMatterSidebarStatus(
+    makeMatter("unseen", { disposition: "needs_action", matterPhase: "completed", lastDeliveredAt: 2000, lastViewedAt: undefined }),
+    "已完成",
+  );
+  assert.deepEqual(unseen, {
+    iconKind: "unseen_reply",
+    iconTone: "ready",
+    railTag: { label: "新回复", tone: "ready" },
+    statusLabel: "新回复",
+    statusTone: "ready",
+  });
+
+  const closed = resolveMatterSidebarStatus(
+    makeMatter("closed", { disposition: "closed", matterPhase: "completed" }),
+    "已完成",
+  );
+  assert.deepEqual(closed, {
+    iconKind: "closed",
+    iconTone: "done",
+    railTag: null,
+    statusLabel: "已完成",
+    statusTone: "done",
+  });
+
+  const seen = resolveMatterSidebarStatus(
+    makeMatter("seen", { disposition: "needs_action", matterPhase: "completed", lastDeliveredAt: 2000, lastViewedAt: 2500 }),
+    "已完成",
+  );
+  assert.equal(seen.iconTone, "muted");
+  assert.deepEqual(seen.railTag, { label: "已看未处理", tone: "muted" });
+
+  const decision = resolveMatterSidebarStatus(
+    makeMatter("decision", { disposition: "needs_action", matterPhase: "needs_boss", pendingDecisionCount: 1 }),
+    "待确认",
+  );
+  assert.equal(decision.iconTone, "warn");
+  assert.deepEqual(decision.railTag, { label: "待拍板", tone: "warn" });
+
+  const interrupted = resolveMatterSidebarStatus(
+    makeMatter("interrupted", { disposition: "needs_action", matterPhase: "interrupted" }),
+    "已中断",
+  );
+  assert.equal(interrupted.iconTone, "warn");
+  assert.deepEqual(interrupted.railTag, { label: "已中断", tone: "warn" });
+
+  const waiting = resolveMatterSidebarStatus(
+    makeMatter("waiting", { disposition: "waiting", matterPhase: "completed" }),
+    "已完成",
+  );
+  assert.equal(waiting.iconTone, "muted");
+  assert.deepEqual(waiting.railTag, { label: "等待中", tone: "muted" });
+
+  const cancelled = resolveMatterSidebarStatus(
+    makeMatter("cancelled", { disposition: "closed", matterPhase: "cancelled" }),
+    "已终止",
+  );
+  assert.equal(cancelled.iconTone, "muted");
+  assert.equal(cancelled.railTag, null);
+  assert.equal(cancelled.statusLabel, "已终止");
+
+  // Verify fixed semantic blue status tokens and neutral completed styling across all sidebars
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const tokensCss = fs.readFileSync(path.join(repoRoot, "packages/ui/tokens.css"), "utf8");
+  const deskCss = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
+  const ledgerCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/matter-ledger.css"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const partnerTasksSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PartnerTasksExtension.tsx"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const ledgerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterLedgerPanel.tsx"), "utf8");
+
+  assert.match(tokensCss, /--keyline-status-info:\s*#2563eb;/);
+  assert.match(tokensCss, /--keyline-dark-status-info:\s*#60a5fa;/);
+  assert.match(deskCss, /\.pp-subtask-status-icon\[data-tone="busy"\]\s*\{\s*color:\s*var\(--keyline-status-info/);
+  assert.match(deskCss, /\.pp-subtask-status-icon\[data-tone="done"\]\s*\{[^}]*--keyline-text-secondary/);
+  assert.match(deskCss, /\.pp-task-rail-tag\[data-tone="busy"\][\s\S]*?--keyline-status-info/);
+  assert.match(deskCss, /\.pp-task-rail-tag\[data-tone="ready"\][\s\S]*?--keyline-status-success/);
+  assert.match(deskCss, /\.pp-dot\[data-state="busy"\][\s\S]*?--keyline-status-info-dot/);
+  assert.match(deskCss, /\.pp-project-nav-dot\[data-status="running"\][\s\S]*?--keyline-status-info-dot/);
+  assert.match(ledgerCss, /\.pp-ledger-dot\[data-tone="busy"\][\s\S]*?--keyline-status-info-dot/);
+  assert.match(ledgerCss, /\.pp-ledger-done-icon\s*\{[^}]*--keyline-text-secondary/);
+
+  assert.match(viewsSrc, /if \(kind === "closed"\)[\s\S]*?data-tone="done"/);
+  assert.match(viewsSrc, /if \(kind === "unseen_reply"\)[\s\S]*?data-tone="ready"/);
+  assert.match(partnerTasksSrc, /resolveMatterSidebarStatus/);
+  assert.match(partnerTasksSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
+  assert.match(xraySrc, /<SubtaskStatusGlyph status=/);
+  assert.match(ledgerSrc, /function LedgerStatusIndicator/);
 });

@@ -5,8 +5,8 @@ import { selectAgentMatters } from "../shared/agent-matters";
 import {
   formatWaitingSummary,
   getMatterCurrentStateLine,
-  isMatterUnseen,
   resolveMatterDisposition,
+  resolveMatterSidebarStatus,
 } from "../shared/matter-disposition";
 import {
   SidebarChevronRightGlyph,
@@ -14,7 +14,7 @@ import {
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
 import { formatRelativeDay } from "./DocumentSidebar";
-import { MATTER_PHASE_META } from "./PaperclipViews";
+import { MATTER_PHASE_META, MatterStatusGlyph } from "./PaperclipViews";
 
 export interface UsePartnerTasksExtensionOptions {
   agentId?: string;
@@ -133,23 +133,11 @@ export function usePartnerTasksExtension({
     const matter = entry?.matter ?? mattersById.get(taskId);
     if (!matter) return null;
     const disp = resolveMatterDisposition(matter);
-    const unseen = isMatterUnseen(matter);
     const owner = agentsById.get(matter.ownerAgentId);
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-    const dispLabel = disp === "needs_action"
-      ? (unseen ? "新回复 · 待处理" : "已看未处理")
-      : disp === "waiting"
-        ? "等待中"
-        : disp === "closed"
-          ? "已完成"
-          : phaseMeta.label;
-    const dispTone = disp === "needs_action"
-      ? (unseen ? "warn" : "ready")
-      : disp === "waiting"
-        ? "muted"
-        : disp === "closed"
-          ? "ready"
-          : phaseMeta.tone;
+    const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+    const dispLabel = sidebarStatus.statusLabel === "新回复" ? "新回复 · 待处理" : sidebarStatus.statusLabel;
+    const dispTone = sidebarStatus.statusTone;
     const stateLine = disp === "waiting"
       ? formatWaitingSummary(matter.waitingMeta, mattersById)
       : getMatterCurrentStateLine(matter);
@@ -170,7 +158,13 @@ export function usePartnerTasksExtension({
         <div className="pp-partner-task-preview-card">
           <div className="pp-partner-task-preview-head">
             <span className="pp-phase-pill" data-tone={dispTone}>
-              <span className="pp-dot" data-state={dispTone === "muted" ? "offline" : dispTone} />
+              {dispTone === "done" ? (
+                <svg className="pp-phase-pill-check" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.4 8.3 6.5 11.4 12.6 4.8" />
+                </svg>
+              ) : (
+                <span className="pp-dot" data-state={dispTone === "muted" ? "offline" : dispTone} />
+              )}
               <span>{dispLabel}</span>
             </span>
             <span className="pp-partner-task-preview-time">
@@ -256,26 +250,15 @@ export function usePartnerTasksExtension({
           <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label="参与的任务列表">
             {filteredAgentMatters.map(({ matter, role }) => {
               const disp = resolveMatterDisposition(matter);
-              const unseen = isMatterUnseen(matter);
               const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+              const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
               const owner = agentsById.get(matter.ownerAgentId);
               const isSelected = isSplitView && effectiveTaskId === matter.task.id;
-              const statusLabel = disp === "needs_action"
-                ? (unseen ? "新回复" : "已看未处理")
-                : disp === "waiting"
-                  ? "等待中"
-                  : disp === "closed"
-                    ? "已完成"
-                    : phaseMeta.label;
-              const dotState = disp === "needs_action"
-                ? (unseen ? "warn" : "ready")
-                : disp === "waiting"
-                  ? "offline"
-                  : disp === "closed"
-                    ? "ready"
-                    : (phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone);
               const stateLine = getMatterCurrentStateLine(matter);
-              const metaParts: string[] = [statusLabel];
+              const metaParts: string[] = [];
+              if (!sidebarStatus.railTag) {
+                metaParts.push(sidebarStatus.statusLabel);
+              }
               if (matter.progressTotal > 1) {
                 metaParts.push(`${matter.progressDone}/${matter.progressTotal}`);
               }
@@ -288,6 +271,7 @@ export function usePartnerTasksExtension({
                   key={matter.task.id}
                   className="pp-ws-file-row pp-ws-task-row"
                   data-selected={isSelected || undefined}
+                  data-closed={disp === "closed" || undefined}
                 >
                   <button
                     type="button"
@@ -295,11 +279,9 @@ export function usePartnerTasksExtension({
                     onClick={() => handleTaskClick(matter.task.id, isSplitView)}
                     title={`${matter.task.title} — ${stateLine}`}
                   >
-                    <span
-                      className="pp-dot pp-ws-task-dot"
-                      data-state={dotState}
-                      aria-hidden="true"
-                    />
+                    <span className="pp-ws-task-glyph" aria-hidden="true">
+                      <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+                    </span>
                     <span className="pp-ws-file-copy pp-ws-task-copy">
                       <span className="pp-ws-task-top">
                         <span className="pp-ws-task-title">{matter.task.title}</span>
@@ -308,7 +290,12 @@ export function usePartnerTasksExtension({
                         </span>
                       </span>
                       <span className="pp-ws-file-meta pp-ws-task-meta">
-                        {metaParts.join(" · ")}
+                        {sidebarStatus.railTag && (
+                          <span className="pp-task-rail-tag" data-tone={sidebarStatus.railTag.tone}>
+                            {sidebarStatus.railTag.label}
+                          </span>
+                        )}
+                        <span className="pp-ws-task-meta-text">{metaParts.join(" · ")}</span>
                       </span>
                       <span className="pp-ws-task-state-excerpt">{stateLine}</span>
                     </span>
