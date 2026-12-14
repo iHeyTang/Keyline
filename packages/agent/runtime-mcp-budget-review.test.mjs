@@ -58,7 +58,8 @@ test("Mainstream CLI runtimes (gemini, qwen, agy, cursor, droid, amp) expose MCP
     assert.ok(qwenEnv.QWEN_CLI_SYSTEM_SETTINGS_PATH);
     assert.equal(existsSync(qwenEnv.QWEN_CLI_SYSTEM_SETTINGS_PATH), true);
 
-    // Agy, Cursor, Droid, Amp pass --mcp-config (and Cursor passes --approve-mcps in write mode)
+    // Agy print mode uses attached `-p=<prompt>` and never passes unsupported `--mcp-config` (MCP routes through `agy acp --stdio`).
+    // Cursor, Droid, Amp pass --mcp-config (and Cursor passes --approve-mcps in write mode).
     const vars = { cwd: tempDir, taskDir: tempDir, briefFile: join(tempDir, "brief.md"), prompt: "hello", model: "", sessionId: "", runId: "r1", channelId: "c1", agentId: "a1" };
     const agyArgs = buildCliProcessArgs({
       executable: "/usr/local/bin/agy",
@@ -68,8 +69,8 @@ test("Mainstream CLI runtimes (gemini, qwen, agy, cursor, droid, amp) expose MCP
       useResume: false,
       mcpEndpoint: endpoint,
     });
-    assert.ok(agyArgs.includes("--mcp-config"));
-    assert.ok(agyArgs.includes(mcpFile));
+    assert.equal(agyArgs.includes("--mcp-config"), false);
+    assert.ok(agyArgs.includes("-p=hello"));
 
     const cursorWriteArgs = buildCliProcessArgs({
       executable: "/usr/local/bin/cursor-agent",

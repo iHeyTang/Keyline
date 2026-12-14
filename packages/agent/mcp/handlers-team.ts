@@ -86,6 +86,8 @@ import type {
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
+import { discoverRuntimeModels } from "../runtime-adapter.ts";
+import { GEMINI_CLI_FALLBACK_MODELS } from "../runtime-catalog.ts";
 import type { PartnerCapabilityProfile } from "../partner-capabilities.ts";
 import {
   resolveForgettableMemoryScopes,
@@ -118,6 +120,100 @@ export async function handleTeamMcpTool(
 ): Promise<unknown> {
   const ws = ctx.store.workspace;
   switch (name) {
+      case "runtime_list_providers": {
+        const queryRaw = typeof args.providerId === "string" ? args.providerId.trim() : "";
+        const queryLower = queryRaw.toLowerCase();
+        const includeModels = args.includeModels !== false;
+        const refreshModels = args.refreshModels === true;
+        const includeUnavailable = args.includeUnavailable === true;
+
+        const allProviders = ws.listProviders();
+        let matched = allProviders;
+        if (queryRaw) {
+          const exact = allProviders.filter((p) => (
+            p.id === queryRaw
+            || p.id.toLowerCase() === queryLower
+            || p.preset?.toLowerCase() === queryLower
+          ));
+          matched = exact.length > 0
+            ? exact
+            : allProviders.filter((p) => (
+              p.name.toLowerCase().includes(queryLower)
+              || (p.command?.toLowerCase().includes(queryLower) ?? false)
+            ));
+        } else if (!includeUnavailable) {
+          const availableOnly = allProviders.filter((p) => p.available);
+          matched = availableOnly.length > 0 ? availableOnly : allProviders;
+        }
+
+        const sorted = [...matched].sort((a, b) => Number(b.available) - Number(a.available));
+        const providers = await Promise.all(sorted.map(async (provider) => {
+          const health = ctx.callbacks.getRuntimeQuickHealth
+            ? ctx.callbacks.getRuntimeQuickHealth(provider)
+            : {
+              providerId: provider.id,
+              providerName: provider.name,
+              preset: provider.preset,
+              status: provider.available ? "ok" : "unavailable",
+            };
+
+          let modelCatalog: {
+            source: string;
+            configuredDefault?: string;
+            models: { id: string; displayName: string; description?: string; isDefault?: boolean }[];
+            note?: string;
+          } | undefined;
+          if (includeModels && (provider.available || Boolean(queryRaw))) {
+            try {
+              const catalog = ctx.callbacks.listRuntimeModels
+                ? await ctx.callbacks.listRuntimeModels(provider.id, refreshModels)
+                : await discoverRuntimeModels(provider, [...GEMINI_CLI_FALLBACK_MODELS]);
+              modelCatalog = {
+                source: catalog.source,
+                ...(catalog.configuredDefault ? { configuredDefault: catalog.configuredDefault } : {}),
+                models: catalog.models.map((m) => ({
+                  id: m.id,
+                  displayName: m.displayName,
+                  ...(m.description ? { description: m.description } : {}),
+                  ...(m.isDefault ? { isDefault: true } : {}),
+                })),
+                ...(catalog.note ? { note: catalog.note } : {}),
+              };
+            } catch (err) {
+              modelCatalog = {
+                source: "error",
+                models: [],
+                note: errorMessage(err),
+              };
+            }
+          }
+
+          return {
+            id: provider.id,
+            name: provider.name,
+            ...(provider.preset ? { preset: provider.preset } : {}),
+            kind: provider.kind,
+            ...(provider.command ? { command: provider.command } : {}),
+            available: provider.available,
+            ...(provider.detectedVersion ? { detectedVersion: provider.detectedVersion } : {}),
+            health,
+            ...(modelCatalog ? {
+              modelSource: modelCatalog.source,
+              ...(modelCatalog.configuredDefault ? { configuredDefaultModel: modelCatalog.configuredDefault } : {}),
+              models: modelCatalog.models,
+              ...(modelCatalog.note ? { modelNote: modelCatalog.note } : {}),
+            } : {}),
+          };
+        }));
+
+        return {
+          providers,
+          totalConfigured: allProviders.length,
+          availableCount: allProviders.filter((p) => p.available).length,
+          usageHint: "Use provider.id as runtimeProviderId and models[].id as model in team_upsert_agent (pass model: '' to use the CLI default).",
+        };
+      }
+
       case "team_list_agents": {
         const channel = ws.getChannel(grant.channelId);
         const loads = ctx.callbacks.listRunningAgentCounts();
@@ -146,6 +242,13 @@ export async function handleTeamMcpTool(
             ...(cap?.connectors.length ? { connectors: cap.connectors } : {}),
             ...(cap?.defaultCwd ? { defaultCwd: cap.defaultCwd } : {}),
             workspacePolicy: profile.workspacePolicy,
+            runtimeProviderId: profile.runtimeProviderId,
+            ...(typeof profile.runtimeOverride?.model === "string" && profile.runtimeOverride.model.trim()
+              ? { model: profile.runtimeOverride.model.trim() }
+              : {}),
+            ...(profile.fallbackRuntimeProviderIds?.length
+              ? { fallbackRuntimeProviderIds: profile.fallbackRuntimeProviderIds }
+              : {}),
             ...(cap?.runtimeHealth ? { runtime: cap.runtimeHealth } : {}),
             ...(appearance ? { appearance: appearance.summary, color: appearance.colorId ?? appearance.colorHex, material: appearance.material } : {}),
             activeRuns: loads[profile.id] ?? 0, maxConcurrency: profile.maxConcurrency,
@@ -1150,11 +1253,11 @@ export async function handleTeamMcpTool(
           ? [...new Set(args.extensionIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
           : undefined;
 
+        const allProviders = ws.listProviders();
         let runtimeProviderId: string = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
           ? args.runtimeProviderId.trim()
           : (existing?.runtimeProviderId ?? "");
         if (!runtimeProviderId) {
-          const allProviders = ws.listProviders();
           const callerProvider = allProviders.find((p) => p.id === grant.agent.runtimeProviderId);
           if (callerProvider && callerProvider.available) {
             runtimeProviderId = callerProvider.id;
@@ -1163,10 +1266,33 @@ export async function handleTeamMcpTool(
             runtimeProviderId = readyExternal?.id ?? grant.agent.runtimeProviderId;
           }
         }
-        if (runtimeProviderId) {
-          ws.getProvider(runtimeProviderId);
+        if (runtimeProviderId && !ws.findProvider(runtimeProviderId)) {
+          const availableIds = allProviders.filter((p) => p.available).map((p) => p.id);
+          const hint = availableIds.length > 0 ? `（当前可用：${availableIds.join(", ")}）` : "";
+          throw new Error(`执行引擎「${runtimeProviderId}」不存在，请先调用 runtime_list_providers 查询有效引擎 ID${hint}。`);
         }
 
+        const fallbackRuntimeProviderIds = Array.isArray(args.fallbackRuntimeProviderIds)
+          ? [...new Set(
+              args.fallbackRuntimeProviderIds
+                .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                .map((v) => v.trim()),
+            )].filter((pid) => pid !== runtimeProviderId)
+          : undefined;
+        if (fallbackRuntimeProviderIds) {
+          for (const pid of fallbackRuntimeProviderIds) {
+            if (!ws.findProvider(pid)) {
+              throw new Error(`备选执行引擎「${pid}」不存在，请先调用 runtime_list_providers 查询有效引擎 ID。`);
+            }
+          }
+        }
+
+        const providerChanged = Boolean(
+          existing
+          && runtimeProviderId
+          && existing.runtimeProviderId
+          && runtimeProviderId !== existing.runtimeProviderId,
+        );
         const modelOverride = typeof args.model === "string" ? args.model.trim() : undefined;
         let runtimeOverride: Record<string, unknown> | undefined = existing?.runtimeOverride;
         if (modelOverride !== undefined) {
@@ -1179,6 +1305,10 @@ export async function handleTeamMcpTool(
           } else {
             runtimeOverride = undefined;
           }
+        } else if (providerChanged && existing?.runtimeOverride && "model" in existing.runtimeOverride) {
+          const rest = { ...existing.runtimeOverride };
+          delete rest.model;
+          runtimeOverride = Object.keys(rest).length > 0 ? rest : undefined;
         }
 
         const basePolicy: AgentMcpPolicy = existing?.mcpPolicy ?? {
@@ -1288,6 +1418,7 @@ export async function handleTeamMcpTool(
           description,
           systemPrompt,
           runtimeProviderId,
+          ...(fallbackRuntimeProviderIds !== undefined ? { fallbackRuntimeProviderIds } : {}),
           ...(runtimeOverride !== undefined ? { runtimeOverride } : {}),
           ...(resolvedDefaultCwd ? { defaultCwd: resolvedDefaultCwd } : {}),
           ...(resolvedWorkspacePolicy ? { workspacePolicy: resolvedWorkspacePolicy } : {}),
@@ -1347,8 +1478,14 @@ export async function handleTeamMcpTool(
           }),
           "```",
         ].join("\n");
+        const savedModel = typeof saved.runtimeOverride?.model === "string" && saved.runtimeOverride.model.trim()
+          ? saved.runtimeOverride.model.trim()
+          : undefined;
         return {
           agent: saved,
+          runtimeProviderId: saved.runtimeProviderId,
+          ...(savedModel ? { model: savedModel } : {}),
+          ...(saved.fallbackRuntimeProviderIds?.length ? { fallbackRuntimeProviderIds: saved.fallbackRuntimeProviderIds } : {}),
           appearance: describePartnerAppearance(saved.avatar?.mofli),
           workspaceDir: targetDir,
           syncedSkills: syncedSkills.map((s) => ({ id: s.id, name: s.name, path: s.path })),

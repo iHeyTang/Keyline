@@ -749,13 +749,13 @@ function extractUsageObject(raw: unknown, model?: string, costUsd?: number): Run
   if (!obj && costUsd === undefined) return undefined;
   const inputTokens = asNumber(obj?.input_tokens ?? obj?.input ?? obj?.prompt_tokens ?? obj?.inputTokens);
   const cachedInputTokens = asNumber(
-    obj?.cached_input_tokens ?? obj?.cache_read_input_tokens ?? obj?.cacheReadTokens ?? obj?.cacheRead ?? obj?.cached ?? obj?.cachedInputTokens,
+    obj?.cached_input_tokens ?? obj?.cache_read_input_tokens ?? obj?.cache_read_tokens ?? obj?.cacheReadTokens ?? obj?.cacheRead ?? obj?.cached ?? obj?.cachedInputTokens,
   );
   const cacheWriteTokens = asNumber(
     obj?.cache_write_input_tokens ?? obj?.cache_creation_input_tokens ?? obj?.cacheWrite ?? obj?.cacheWriteTokens,
   );
   const outputTokens = asNumber(obj?.output_tokens ?? obj?.output ?? obj?.completion_tokens ?? obj?.outputTokens);
-  const reasoningTokens = asNumber(obj?.reasoning_output_tokens ?? obj?.reasoning_tokens ?? obj?.reasoningTokens);
+  const reasoningTokens = asNumber(obj?.reasoning_output_tokens ?? obj?.reasoning_tokens ?? obj?.thinking_tokens ?? obj?.reasoningTokens);
   const totalCost = costUsd ?? asNumber(asRecord(obj?.cost)?.total ?? obj?.total_cost_usd ?? obj?.costUsd);
   const usage: RunUsage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
@@ -951,11 +951,44 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
     }
   }
 
-  // Session / init frames across Codex, Claude Code, Gemini CLI
+  // Session / init frames across Codex, Claude Code, Gemini CLI, Antigravity CLI
   const topSessionId = typeof obj.thread_id === "string" ? obj.thread_id
     : typeof obj.session_id === "string" ? obj.session_id
-      : typeof obj.sessionId === "string" ? obj.sessionId : undefined;
+      : typeof obj.sessionId === "string" ? obj.sessionId
+        : typeof obj.conversation_id === "string" ? obj.conversation_id : undefined;
   const topModel = typeof obj.model === "string" ? obj.model : undefined;
+
+  // Antigravity CLI (`agy --output-format stream-json`) event-envelope frames
+  if (!type && typeof obj.event === "string" && obj.event) {
+    const agyEvent = obj.event;
+    if (agyEvent === "result") {
+      const resObj = asRecord(obj.result);
+      const convId = typeof resObj?.conversation_id === "string" && resObj.conversation_id.trim()
+        ? resObj.conversation_id.trim()
+        : topSessionId;
+      if (convId) actions.push({ type: "session", sessionId: convId, model: topModel });
+      const usage = extractUsageObject(resObj?.usage ?? obj.usage, topModel);
+      if (usage) actions.push({ type: "usage", usage });
+      const status = typeof resObj?.status === "string" ? resObj.status.toUpperCase() : "";
+      const errText = typeof resObj?.error === "string" && resObj.error.trim()
+        ? resObj.error.trim()
+        : undefined;
+      if (status === "ERROR" || resObj?.finished_reason === "error" || errText) {
+        const msg = errText || unwrapStructuredError(resObj ?? obj);
+        if (msg) actions.push({ type: "error", message: msg, raw: trimmed });
+      } else if (typeof resObj?.response === "string" && resObj.response.trim()) {
+        actions.push({ type: "final_result", text: resObj.response.trim() });
+      }
+      return actions;
+    }
+    if (topSessionId) actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    const text = typeof obj.text === "string" ? obj.text
+      : typeof obj.delta === "string" ? obj.delta : "";
+    if (text) {
+      actions.push({ type: "text_delta", text, isAgentMessage: true });
+    }
+    return actions;
+  }
 
   if (type === "thread.started") {
     actions.push({ type: "session", sessionId: topSessionId, model: topModel });

@@ -10,9 +10,11 @@ import {
   buildCliProcessArgs,
   buildDshRuntimePatchYaml,
   classifyAcpPermissionRequest,
+  clearCliInteractiveProtocolCache,
   clearDeliveredSystemContextCache,
   composeSystemInstructions,
   composeTurnPrompt,
+  detectCliInteractiveProtocol,
   discoverRuntimeModels,
   extractCliErrorMessage,
   formatCliFailureMessage,
@@ -513,7 +515,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.deepEqual(BUILTIN_CLI_PRESETS.openclaw.config, { args: ["acp"] });
   assert.equal(findRuntimeCatalogEntry({ name: "OpenClaw CLI" })?.preset, "openclaw");
 
-  // Legacy persisted agy (`agy run --cwd ...`) normalizes onto `-p --output-format stream-json --dangerously-skip-permissions`
+  // Legacy persisted agy (`agy run --cwd ...` and bare `-p --output-format ...`) normalizes onto attached `-p=<prompt>` with no `--mcp-config`
   const agyNormalized = buildCliProcessArgs({
     executable: "/Users/me/.local/bin/agy",
     provider: { preset: "agy", command: "/Users/me/.local/bin/agy" },
@@ -523,12 +525,77 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
     extraWritableDirs: ["/tmp/keyline-outputs"],
   });
   assert.deepEqual(agyNormalized, [
-    "-p", "--resume", SAMPLE_VARS.sessionId,
+    "--resume", SAMPLE_VARS.sessionId,
     "--output-format", "stream-json",
     "--dangerously-skip-permissions",
+    `-p=${SAMPLE_VARS.prompt}`,
     "--add-dir", "/tmp/keyline-outputs",
     "--model", "gemini-3-pro",
   ]);
+
+  const agyBarePrintNormalized = buildCliProcessArgs({
+    executable: "/Users/me/.local/bin/agy",
+    provider: { preset: "agy", command: "/Users/me/.local/bin/agy" },
+    cfg: {
+      argsTemplate: ["-p", "--output-format", "stream-json", "--dangerously-skip-permissions"],
+      promptMode: "stdin",
+      model: "gemini-4-neon-xhigh",
+    },
+    vars: SAMPLE_VARS,
+    useResume: false,
+    safetyMode: "readonly",
+  });
+  assert.deepEqual(agyBarePrintNormalized, [
+    "--output-format", "stream-json",
+    `-p=${SAMPLE_VARS.prompt}`,
+    "--sandbox",
+    "--model", "gemini-4-neon-xhigh",
+  ]);
+  assert.equal(agyBarePrintNormalized.includes("--mcp-config"), false);
+
+  // detectCliInteractiveProtocol must detect `acp` even when `--help` writes to stderr with exit code 0 (Go flag package / agy)
+  const agyHelpDir = mkdtempSync(join(tmpdir(), "keyline-agy-help-"));
+  try {
+    const mockAgyStderrHelp = join(agyHelpDir, "agy");
+    writeFileSync(
+      mockAgyStderrHelp,
+      `#!/usr/bin/env node\nprocess.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");\nprocess.exit(0);\n`,
+      { mode: 0o755 },
+    );
+    clearCliInteractiveProtocolCache();
+    assert.deepEqual(detectCliInteractiveProtocol(mockAgyStderrHelp, "agy"), {
+      kind: "acp",
+      baseArgs: ["acp", "--stdio"],
+    });
+  } finally {
+    clearCliInteractiveProtocolCache();
+    rmSync(agyHelpDir, { recursive: true, force: true });
+  }
+
+  // Antigravity CLI print-mode event-envelope JSONL parsing
+  const agyOkActions = parseStructuredCliLine(JSON.stringify({
+    event: "result",
+    result: {
+      conversation_id: "conv-agy-1",
+      status: "OK",
+      response: "已完成检查",
+      usage: { input_tokens: 120, output_tokens: 45, thinking_tokens: 30, cache_read_tokens: 80 },
+    },
+  }));
+  assert.ok(agyOkActions);
+  assert.deepEqual(agyOkActions.find((a) => a.type === "session"), { type: "session", sessionId: "conv-agy-1", model: undefined });
+  assert.deepEqual(agyOkActions.find((a) => a.type === "final_result"), { type: "final_result", text: "已完成检查" });
+  assert.deepEqual(agyOkActions.find((a) => a.type === "usage")?.usage, {
+    inputTokens: 120,
+    cachedInputTokens: 80,
+    outputTokens: 45,
+    reasoningTokens: 30,
+  });
+  const agyErrActions = parseStructuredCliLine(JSON.stringify({
+    event: "result",
+    result: { conversation_id: "", status: "ERROR", error: "invalid model selection", finished_reason: "error" },
+  }));
+  assert.ok(agyErrActions?.some((a) => a.type === "error" && a.message.includes("invalid model selection")));
 
   // Cursor Agent CLI: stream-json + resume + model
   const cursorResume = buildCliProcessArgs({

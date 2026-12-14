@@ -43,6 +43,9 @@ const GENERIC_EN_WORDS = new Set([
 const PARTNER_ADMIN_PATTERNS: readonly RegExp[] = [
   // Chinese partner lifecycle: 创建/新建/招募/配置/修改/移除 伙伴/智能体/agent
   /(?:创建|新建|添加|增加|招募|招聘|组建|搭建|装配|配置|修改|更新|调整|删除|移除|归档|管理)[^。！？!\n]{0,14}(?:新的?)?(?:伙伴|智能体|新助手|专职助手|agent|bot)/iu,
+  // Switching partner runtime engines / models (e.g. "把伙伴的底层引擎替换成...")
+  /(?:伙伴|智能体|agent|bot)[^。！？!\n]{0,20}(?:底层引擎|执行引擎|引擎|模型|备选引擎)[^。！？!\n]{0,16}(?:替换|切换|更换|改|换|更新|修改|调整|设置)/iu,
+  /(?:替换|切换|更换|改|换|更新|修改|调整|设置)[^。！？!\n]{0,16}(?:伙伴|智能体|agent|bot)[^。！？!\n]{0,16}(?:底层引擎|执行引擎|引擎|模型|备选引擎)/iu,
   // Conversational Chinese: 需要一个/建一个/来一个/配一个 ... 伙伴/智能体
   /(?:需要|想要|来|建|加|配|造|弄)(?:一?[个位名])[^。！？!\n]{0,16}(?:伙伴|智能体|agent|bot)/iu,
   // Shared skills or external MCP catalog administration
