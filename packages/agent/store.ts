@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, openSync, closeSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
@@ -16,7 +16,7 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  MAX_ARTIFACT_BYTES, MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterHandoffBrief, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
@@ -28,6 +28,52 @@ import { mergeUsage } from "./execution-trace.ts";
 import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
+
+const FILE_COMPARE_CHUNK_BYTES = 256 * 1024;
+const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
+
+function filesEqualStreaming(pathA: string, pathB: string): boolean {
+  const fdA = openSync(pathA, "r");
+  const fdB = openSync(pathB, "r");
+  try {
+    const bufA = Buffer.allocUnsafe(FILE_COMPARE_CHUNK_BYTES);
+    const bufB = Buffer.allocUnsafe(FILE_COMPARE_CHUNK_BYTES);
+    let offset = 0;
+    for (;;) {
+      const readA = readSync(fdA, bufA, 0, FILE_COMPARE_CHUNK_BYTES, offset);
+      const readB = readSync(fdB, bufB, 0, FILE_COMPARE_CHUNK_BYTES, offset);
+      if (readA !== readB) return false;
+      if (readA === 0) return true;
+      if (Buffer.compare(bufA.subarray(0, readA), bufB.subarray(0, readB)) !== 0) {
+        return false;
+      }
+      offset += readA;
+    }
+  } finally {
+    closeSync(fdA);
+    closeSync(fdB);
+  }
+}
+
+function fileEqualsBufferStreaming(pathA: string, binary: Buffer): boolean {
+  const fd = openSync(pathA, "r");
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(FILE_COMPARE_CHUNK_BYTES, Math.max(1, binary.length)));
+    let offset = 0;
+    while (offset < binary.length) {
+      const want = Math.min(buf.length, binary.length - offset);
+      const read = readSync(fd, buf, 0, want, offset);
+      if (read !== want) return false;
+      if (Buffer.compare(buf.subarray(0, read), binary.subarray(offset, offset + read)) !== 0) {
+        return false;
+      }
+      offset += read;
+    }
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function makeCheckpoint(
   ids: { userId: string; assistantId: string },
@@ -2049,9 +2095,33 @@ export class AgentStore {
     });
   }
 
-  readArtifactBytes(id: string): Buffer {
+  readArtifactBytes(id: string, maxBytes = MAX_IN_MEMORY_ARTIFACT_READ_BYTES): Buffer {
     const artifact = this.artifact(id);
-    return this.readArtifact(id, 0, artifact.size, MAX_ARTIFACT_BYTES).buffer;
+    return this.readArtifact(id, 0, artifact.size, maxBytes).buffer;
+  }
+
+  resolveArtifactBlobPath(id: string): { artifact: Artifact; path: string; rootPath: string } {
+    const row = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt, org_id AS orgId FROM artifacts WHERE id = ?")
+      .get(id) as (Artifact & { orgId?: string | null }) | undefined;
+    if (!row) throw new Error("未找到附件。");
+    const artifact: Artifact = {
+      id: row.id,
+      name: row.name,
+      mimeType: row.mimeType,
+      size: row.size,
+      createdAt: row.createdAt,
+    };
+    const primaryPath = this.artifactBlobPath(artifact.id, row.orgId ?? null);
+    const orgForLegacy = row.orgId ? this.workspace.findOrganization(row.orgId) : undefined;
+    const legacyOrgPath = orgForLegacy ? this.workspace.legacyOrgArtifactPath(orgForLegacy, artifact.id) : undefined;
+    const fallbackPath = join(this.blobs, artifact.id);
+    const resolvedPath = existsSync(primaryPath)
+      ? primaryPath
+      : (legacyOrgPath && existsSync(legacyOrgPath) ? legacyOrgPath : fallbackPath);
+    if (!existsSync(resolvedPath)) {
+      throw new Error("未找到附件文件。");
+    }
+    return { artifact, path: resolvedPath, rootPath: this.dataDir };
   }
 
   stopQueuedBackgroundTask(id: string, reason?: string) {
@@ -2484,26 +2554,35 @@ export class AgentStore {
     return name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").trim().slice(0, 160) || "attachment";
   }
 
-  /**
-   * Finds an already-published output artifact in the same run whose sanitized name,
-   * byte size, and content match `binary`, excluding the run's user input attachments.
-   */
-  findMatchingRunOutputArtifact(runId: string | null, name: string, binary: Buffer): Artifact | undefined {
-    if (!runId) return undefined;
+  private runOutputArtifactCandidates(runId: string, name: string, size: number): Artifact[] {
     const normalizedName = this.sanitizeArtifactName(name).toLowerCase();
     const row = this.db.prepare(`SELECT u.attachments
       FROM runs r JOIN messages u ON u.id = r.user_id
       WHERE r.id = ?`).get(runId) as { attachments?: string } | undefined;
     const inputIds = new Set(row?.attachments ? unpack<Artifact[]>(row.attachments).map(({ id }) => id) : []);
-    const candidates = this.runArtifacts(runId).filter(
+    return this.runArtifacts(runId).filter(
       (art) => !inputIds.has(art.id)
-        && art.size === binary.length
+        && art.size === size
         && art.name.trim().toLowerCase() === normalizedName,
     );
-    for (const candidate of candidates) {
+  }
+
+  /**
+   * Finds an already-published output artifact in the same run whose sanitized name,
+   * byte size, and content match `sourcePath` using constant-memory streaming comparison,
+   * excluding the run's user input attachments.
+   */
+  findMatchingRunOutputArtifactByFile(
+    runId: string | null,
+    name: string,
+    sourcePath: string,
+    size: number,
+  ): Artifact | undefined {
+    if (!runId) return undefined;
+    for (const candidate of this.runOutputArtifactCandidates(runId, name, size)) {
       try {
-        const existingBytes = this.readArtifactBytes(candidate.id);
-        if (Buffer.compare(existingBytes, binary) === 0) {
+        const { path: existingPath } = this.resolveArtifactBlobPath(candidate.id);
+        if (filesEqualStreaming(existingPath, sourcePath)) {
           return candidate;
         }
       } catch {
@@ -2511,6 +2590,62 @@ export class AgentStore {
       }
     }
     return undefined;
+  }
+
+  /**
+   * Finds an already-published output artifact in the same run whose sanitized name,
+   * byte size, and content match `binary`, excluding the run's user input attachments.
+   */
+  findMatchingRunOutputArtifact(runId: string | null, name: string, binary: Buffer): Artifact | undefined {
+    if (!runId) return undefined;
+    for (const candidate of this.runOutputArtifactCandidates(runId, name, binary.length)) {
+      try {
+        const { path: existingPath } = this.resolveArtifactBlobPath(candidate.id);
+        if (fileEqualsBufferStreaming(existingPath, binary)) {
+          return candidate;
+        }
+      } catch {
+        // Ignore unreadable blobs and continue checking remaining candidates
+      }
+    }
+    return undefined;
+  }
+
+  putArtifactFromFile(
+    runId: string | null,
+    name: string,
+    mimeType: string,
+    sourcePath: string,
+    pending?: string[],
+    explicitOrgId?: string | null,
+  ): Artifact {
+    const stat = statSync(sourcePath);
+    if (!stat.isFile() || stat.size <= 0) {
+      throw new Error("文件为空或不是普通文件。");
+    }
+    const artifact: Artifact = {
+      id: randomUUID(),
+      name: this.sanitizeArtifactName(name),
+      mimeType: /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeType) && mimeType.length < 128
+        ? mimeType.toLowerCase() : "application/octet-stream",
+      size: stat.size,
+      createdAt: Date.now(),
+    };
+    const orgId = explicitOrgId !== undefined ? (explicitOrgId || null) : this.resolveOrgIdForRun(runId);
+    const filename = this.artifactBlobPath(artifact.id, orgId);
+    try {
+      mkdirSync(join(filename, ".."), { recursive: true, mode: 0o700 });
+      copyFileSync(sourcePath, filename, fsConstants.COPYFILE_EXCL);
+      try { chmodSync(filename, 0o600); } catch { /* ignore on platforms without POSIX chmod */ }
+      this.db.prepare("INSERT INTO artifacts (id, run_id, name, mime_type, size, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(artifact.id, runId, artifact.name, artifact.mimeType, artifact.size, artifact.createdAt, orgId);
+      if (runId) this.invalidateRunCache(runId);
+      pending?.push(filename);
+    } catch (error) {
+      rmSync(filename, { force: true });
+      throw error;
+    }
+    return artifact;
   }
 
   putArtifact(
@@ -2521,7 +2656,6 @@ export class AgentStore {
     pending?: string[],
     explicitOrgId?: string | null,
   ): Artifact {
-    if (binary.length > MAX_ARTIFACT_BYTES) throw new Error("文件大小不能超过 64 MB。");
     const artifact: Artifact = {
       id: randomUUID(),
       name: this.sanitizeArtifactName(name),
@@ -2635,27 +2769,11 @@ export class AgentStore {
   }
 
   readArtifact(id: string, offset: number, length: number, maximum = MAX_ARTIFACT_READ_BYTES) {
-    const row = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt, org_id AS orgId FROM artifacts WHERE id = ?")
-      .get(id) as (Artifact & { orgId?: string | null }) | undefined;
-    if (!row) throw new Error("未找到附件。");
-    const artifact: Artifact = {
-      id: row.id,
-      name: row.name,
-      mimeType: row.mimeType,
-      size: row.size,
-      createdAt: row.createdAt,
-    };
+    const { artifact, path: resolvedPath } = this.resolveArtifactBlobPath(id);
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > artifact.size ||
         !Number.isSafeInteger(length) || length < 1 || length > maximum) {
       throw new Error("读取范围无效。");
     }
-    const primaryPath = this.artifactBlobPath(artifact.id, row.orgId ?? null);
-    const orgForLegacy = row.orgId ? this.workspace.findOrganization(row.orgId) : undefined;
-    const legacyOrgPath = orgForLegacy ? this.workspace.legacyOrgArtifactPath(orgForLegacy, artifact.id) : undefined;
-    const fallbackPath = join(this.blobs, artifact.id);
-    const resolvedPath = existsSync(primaryPath)
-      ? primaryPath
-      : (legacyOrgPath && existsSync(legacyOrgPath) ? legacyOrgPath : fallbackPath);
     const buffer = Buffer.alloc(Math.min(artifact.size - offset, length));
     const descriptor = openSync(resolvedPath, "r");
     try {

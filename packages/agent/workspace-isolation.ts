@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-import { MAX_ARTIFACT_BYTES, type AgentMcpServerConfig, type Artifact, type WorkspacePolicy } from "./protocol.ts";
+import type { AgentMcpServerConfig, Artifact, WorkspacePolicy } from "./protocol.ts";
 import type { RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import { formatSkillAsMarkdown, renderSkillTemplateVars, scanSkillPackageDirectory, type AgentSkill } from "./skills.ts";
 
@@ -129,10 +129,26 @@ export interface MaterializedArtifactResult {
  * Safely write raw binary bytes of an authorized artifact into a workspace root
  * (cwd / inputsDir / sharedDir), rejecting absolute paths, path traversal, and symlinks.
  */
+function sha256FileStreaming(filePath: string): string {
+  const hash = createHash("sha256");
+  const fd = openSync(filePath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(256 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      hash.update(buf.subarray(0, n));
+    }
+    return hash.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function materializeArtifactToDir(
   rootDir: string,
   artifact: Pick<Artifact, "name" | "mimeType">,
-  bytes: Buffer,
+  content: Buffer | { sourcePath: string },
   destRelativePath?: string,
 ): MaterializedArtifactResult {
   if (!existsSync(rootDir)) {
@@ -168,14 +184,24 @@ export function materializeArtifactToDir(
   }
 
   mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
-  writeFileSync(targetPath, bytes, { mode: 0o600 });
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  let size: number;
+  let sha256: string;
+  if (Buffer.isBuffer(content)) {
+    writeFileSync(targetPath, content, { mode: 0o600 });
+    size = content.length;
+    sha256 = createHash("sha256").update(content).digest("hex");
+  } else {
+    copyFileSync(content.sourcePath, targetPath);
+    try { chmodSync(targetPath, 0o600); } catch { /* ignore */ }
+    size = statSync(targetPath).size;
+    sha256 = sha256FileStreaming(targetPath);
+  }
   return {
     path: targetPath,
     relativePath: relative(resolvedRoot, targetPath).replaceAll("\\", "/"),
     name: artifact.name,
     mimeType: artifact.mimeType,
-    size: bytes.length,
+    size,
     sha256,
   };
 }
@@ -618,7 +644,7 @@ export async function prepareExecutionWorkspace(options: {
   baseCwd?: string;
   rootTaskId?: string;
   briefMarkdown: string;
-  attachments: { artifact: Artifact; readBytes: () => Buffer }[];
+  attachments: { artifact: Artifact; sourcePath?: string; readBytes?: () => Buffer }[];
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
 }): Promise<PreparedWorkspace> {
   const effectiveStateDir = options.stateDir ?? options.dataDir;
@@ -645,9 +671,15 @@ export async function prepareExecutionWorkspace(options: {
   mkdirSync(inputsDir, { recursive: true, mode: 0o700 });
   mkdirSync(outputsDir, { recursive: true, mode: 0o700 });
 
-  for (const { artifact, readBytes } of options.attachments) {
+  for (const { artifact, sourcePath, readBytes } of options.attachments) {
     const safeName = artifact.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 120) || artifact.id;
-    writeFileSync(join(inputsDir, `${artifact.id.slice(0, 8)}-${safeName}`), readBytes(), { mode: 0o600 });
+    const dest = join(inputsDir, `${artifact.id.slice(0, 8)}-${safeName}`);
+    if (sourcePath) {
+      copyFileSync(sourcePath, dest);
+      try { chmodSync(dest, 0o600); } catch { /* ignore */ }
+    } else if (readBytes) {
+      writeFileSync(dest, readBytes(), { mode: 0o600 });
+    }
   }
 
   writeFileSync(join(taskDir, "brief.md"), options.briefMarkdown, { encoding: "utf8", mode: 0o600 });
@@ -769,10 +801,17 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
   };
 }
 
+export interface OutputArtifactFile {
+  name: string;
+  mimeType: string;
+  filePath: string;
+  size: number;
+}
+
 export interface OutputArtifactSkip {
   name: string;
   size: number;
-  reason: "empty" | "too_large" | "duplicate" | "limit_reached";
+  reason: "empty" | "duplicate" | "limit_reached";
 }
 
 export interface CollectOutputArtifactsOptions {
@@ -781,7 +820,7 @@ export interface CollectOutputArtifactsOptions {
 
 export function collectOutputArtifacts(
   outputsDir: string,
-  register: (name: string, mimeType: string, bytes: Buffer) => Artifact | null | undefined,
+  register: (file: OutputArtifactFile) => Artifact | null | undefined,
   maxFiles = 16,
   options?: CollectOutputArtifactsOptions,
 ): Artifact[] {
@@ -805,12 +844,12 @@ export function collectOutputArtifacts(
       options?.onSkip?.({ name: entry, size: 0, reason: "empty" });
       continue;
     }
-    if (stat.size > MAX_ARTIFACT_BYTES) {
-      options?.onSkip?.({ name: entry, size: stat.size, reason: "too_large" });
-      continue;
-    }
-    const bytes = readFileSync(full);
-    const registered = register(entry, inferMimeType(entry), bytes);
+    const registered = register({
+      name: entry,
+      mimeType: inferMimeType(entry),
+      filePath: full,
+      size: stat.size,
+    });
     if (!registered) {
       options?.onSkip?.({ name: entry, size: stat.size, reason: "duplicate" });
       continue;

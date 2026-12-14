@@ -208,6 +208,16 @@ pub(crate) fn write_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn copy_export(source: &Path, destination: &Path) -> Result<(), String> {
+    let parent = destination.parent().ok_or(WRITE_ERROR)?;
+    let mut src_file = fs::File::open(source).map_err(|_| "无法读取源文件。".to_owned())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| WRITE_ERROR)?;
+    std::io::copy(&mut src_file, &mut temporary).map_err(|_| WRITE_ERROR)?;
+    temporary.as_file().sync_all().map_err(|_| WRITE_ERROR)?;
+    temporary.persist(destination).map_err(|_| WRITE_ERROR)?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickedImagePayload {

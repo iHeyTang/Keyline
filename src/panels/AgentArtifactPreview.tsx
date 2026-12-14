@@ -7,6 +7,7 @@ import { AgentFileGlyph } from "./AgentGlyph";
 import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
 import {
+  MAX_IN_MEMORY_PREVIEW_BYTES,
   artifactStreamUrl,
   readAgentArtifactBlob,
   readAgentArtifactBytes,
@@ -401,8 +402,9 @@ export function useMediaStreamSource(options: {
   streamUrl: string;
   loadBlob: (signal: AbortSignal) => Promise<Blob>;
   enabled: boolean;
+  allowBlobFallback?: boolean;
 }) {
-  const { sourceKey, streamUrl, loadBlob, enabled } = options;
+  const { sourceKey, streamUrl, loadBlob, enabled, allowBlobFallback = true } = options;
   const loadBlobRef = useRef(loadBlob);
   loadBlobRef.current = loadBlob;
   const [stage, setStage] = useState<"stream" | "blob" | "failed">("stream");
@@ -440,7 +442,7 @@ export function useMediaStreamSource(options: {
   }, [enabled, stage, sourceKey]);
 
   const handleMediaError = () => {
-    setStage((current) => (current === "stream" ? "blob" : "failed"));
+    setStage((current) => (current === "stream" && allowBlobFallback ? "blob" : "failed"));
   };
 
   const url = stage === "stream" ? streamUrl : stage === "blob" ? blobUrl : null;
@@ -454,6 +456,7 @@ export function useArtifactMediaSource(artifact: AgentArtifactFile, enabled: boo
     sourceKey: `artifact:${id}:${name}`,
     streamUrl,
     enabled,
+    allowBlobFallback: size > 0 && size <= MAX_IN_MEMORY_PREVIEW_BYTES,
     loadBlob: (signal) => readAgentArtifactBlob({ id, name, mimeType, size }, signal),
   });
 }
@@ -1716,6 +1719,7 @@ function FilePreviewCore({
     streamUrl,
     loadBlob,
     enabled: isStreamMediaKind,
+    allowBlobFallback: size === 0 || size <= MAX_IN_MEMORY_PREVIEW_BYTES,
   });
   const previewBytes = kind === "vega-lite" || kind === "mermaid"
     ? visualSourceLimit[kind] * 4

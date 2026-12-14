@@ -10,7 +10,7 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
@@ -4799,6 +4799,8 @@ export class AgentEngine {
         );
       case "artifact_get":
         return this.store.artifact(validation(args.id, "附件标识", 64));
+      case "artifact_resolve":
+        return this.store.resolveArtifactBlobPath(validation(args.id, "附件标识", 64));
       case "artifact_read": {
         const { buffer, ...range } = this.store.readArtifact(
           validation(args.id, "附件标识", 64),
@@ -6809,7 +6811,7 @@ export class AgentEngine {
         briefMarkdown: "",
         attachments: submission.artifacts.map((artifact) => ({
           artifact,
-          readBytes: () => this.store.readArtifactBytes(artifact.id),
+          sourcePath: this.store.resolveArtifactBlobPath(artifact.id).path,
         })),
       });
       workspaceCleanup = async () => {
@@ -7136,6 +7138,7 @@ export class AgentEngine {
       for (const artifact of submission.artifacts) {
         if (inlineImages.length >= 4) break;
         if (!/^image\//i.test(artifact.mimeType)) continue;
+        if (!artifact.size || artifact.size > 16 * 1024 * 1024) continue;
         try {
           const bytes = this.store.readArtifactBytes(artifact.id);
           if (!bytes.length || bytes.length > 16 * 1024 * 1024) continue;
@@ -7578,11 +7581,11 @@ export class AgentEngine {
       // Auto-collect any deliverable files placed in taskDir/outputs/
       collectOutputArtifacts(
         executionWorkspace.outputsDir,
-        (name, mimeType, bytes) => {
-          if (this.store.findMatchingRunOutputArtifact(runId, name, bytes)) {
+        (file) => {
+          if (this.store.findMatchingRunOutputArtifactByFile(runId, file.name, file.filePath, file.size)) {
             return null;
           }
-          return this.store.putArtifact(runId, name, mimeType, bytes);
+          return this.store.putArtifactFromFile(runId, file.name, file.mimeType, file.filePath);
         },
         16,
         {
@@ -7591,7 +7594,6 @@ export class AgentEngine {
             this.store.event(runId, "artifact_skipped", {
               name: skip.name,
               size: skip.size,
-              maxBytes: MAX_ARTIFACT_BYTES,
               reason: skip.reason,
             });
           },
