@@ -1468,7 +1468,7 @@
 
 .a2ui-secret-error {
   font-size: 11.5px;
-  color: var(--keyline-danger, #d93025);
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .a2ui-secret-actions {
@@ -1640,9 +1640,9 @@
   transition: width 180ms ease;
 }
 
-.a2ui-progress-fill[data-tone="ok"] { background: #16a34a; }
-.a2ui-progress-fill[data-tone="warn"] { background: #d97706; }
-.a2ui-progress-fill[data-tone="danger"] { background: #dc2626; }
+.a2ui-progress-fill[data-tone="ok"] { background: var(--keyline-status-success, #22c55e); }
+.a2ui-progress-fill[data-tone="warn"] { background: var(--keyline-status-warning, #f59e0b); }
+.a2ui-progress-fill[data-tone="danger"] { background: var(--keyline-status-error, #ef4444); }
 .a2ui-progress-fill[data-tone="neutral"] { background: var(--keyline-text-secondary); }
 
 .a2ui-timeline {
@@ -1671,9 +1671,9 @@
   border: 2px solid var(--a2ui-surface-input);
 }
 
-.a2ui-timeline-item[data-status="ok"] .a2ui-timeline-dot { background: #16a34a; }
-.a2ui-timeline-item[data-status="warn"] .a2ui-timeline-dot { background: #d97706; }
-.a2ui-timeline-item[data-status="danger"] .a2ui-timeline-dot { background: #dc2626; }
+.a2ui-timeline-item[data-status="ok"] .a2ui-timeline-dot { background: var(--keyline-status-success-dot, var(--keyline-status-success, #22c55e)); }
+.a2ui-timeline-item[data-status="warn"] .a2ui-timeline-dot { background: var(--keyline-status-warning-dot, var(--keyline-status-warning, #f59e0b)); }
+.a2ui-timeline-item[data-status="danger"] .a2ui-timeline-dot { background: var(--keyline-status-error-dot, var(--keyline-status-error, #ef4444)); }
 .a2ui-timeline-item[data-status="pending"] .a2ui-timeline-dot { background: var(--keyline-text-secondary); }
 
 .a2ui-timeline-head {

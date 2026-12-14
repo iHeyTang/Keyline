@@ -22,13 +22,13 @@
 .agent-snippet-done-note {
   font-size: 12px;
   line-height: 1.45;
-  color: var(--keyline-status-success, #168049);
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .agent-snippet-done-note code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #168049) 12%, transparent));
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent));
   font-size: 11.5px;
 }
 
@@ -36,7 +36,7 @@
   margin: 0;
   font-size: 11.5px;
   line-height: 1.4;
-  color: var(--keyline-status-warning, #cf6800);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 /* Inline Partner Deep-Link Pill inside prose ([动效导演](keyline://agent/...)) */
@@ -170,25 +170,25 @@
 }
 
 .agent-snippet-qr-status[data-phase="scanned"] {
-  color: #059669;
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .agent-snippet-qr-status[data-phase="expired"],
 .agent-snippet-qr-status[data-phase="denied"],
 .agent-snippet-qr-status[data-phase="failed"] {
-  color: var(--keyline-status-warning);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .agent-snippet-qr-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: #2563eb;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
   animation: agent-snippet-qr-pulse 1.6s ease-in-out infinite;
 }
 
 .agent-snippet-qr-status[data-phase="scanned"] .agent-snippet-qr-dot {
-  background: #07c160;
+  background: var(--keyline-status-success-dot, var(--keyline-status-success, #22c55e));
 }
 
 @keyframes agent-snippet-qr-pulse {
@@ -225,7 +225,7 @@
   width: 26px;
   height: 26px;
   border-radius: 999px;
-  background: #16a34a;
+  background: var(--keyline-status-success, #22c55e);
   color: #ffffff;
   font-size: 14px;
   font-weight: 700;
@@ -242,7 +242,7 @@
 .agent-snippet-qr-done-text strong {
   font-size: 13px;
   font-weight: 620;
-  color: #15803d;
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .agent-snippet-qr-done-text span {
@@ -325,10 +325,10 @@
   flex: none;
   background: var(--keyline-text-secondary, #71717a);
 }
-.agent-rich-dot[data-tone="ready"] { background: var(--keyline-status-success, #16a34a); }
-.agent-rich-dot[data-tone="accent"] { background: var(--system-accent, #2563eb); }
-.agent-rich-dot[data-tone="warn"] { background: var(--keyline-status-warning, #d97706); }
-.agent-rich-dot[data-tone="danger"] { background: var(--keyline-status-error, #dc2626); }
+.agent-rich-dot[data-tone="ready"] { background: var(--keyline-status-success-dot, var(--keyline-status-success, #22c55e)); }
+.agent-rich-dot[data-tone="accent"] { background: var(--system-accent, #3b82f6); }
+.agent-rich-dot[data-tone="warn"] { background: var(--keyline-status-warning-dot, var(--keyline-status-warning, #f59e0b)); }
+.agent-rich-dot[data-tone="danger"] { background: var(--keyline-status-error-dot, var(--keyline-status-error, #ef4444)); }
 .agent-rich-dot[data-tone="muted"] { background: var(--keyline-text-tertiary, #a1a1aa); }
 
 .agent-rich-tag {
@@ -357,20 +357,20 @@
   color: var(--keyline-text-secondary, var(--glass-secondary));
 }
 .agent-rich-badge[data-tone="ready"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 12%, transparent);
-  color: var(--keyline-status-success, #15803d);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent));
+  color: var(--keyline-status-success, #22c55e);
 }
 .agent-rich-badge[data-tone="accent"] {
-  background: color-mix(in srgb, var(--system-accent, #2563eb) 12%, transparent);
-  color: var(--system-accent, #2563eb);
+  background: color-mix(in srgb, var(--system-accent, #3b82f6) 12%, transparent);
+  color: var(--system-accent, #3b82f6);
 }
 .agent-rich-badge[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 13%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 13%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 .agent-rich-badge[data-tone="danger"] {
-  background: color-mix(in srgb, var(--keyline-status-error, #dc2626) 12%, transparent);
-  color: var(--keyline-status-error, #b91c1c);
+  background: var(--keyline-status-error-bg, color-mix(in srgb, var(--keyline-status-error, #ef4444) 12%, transparent));
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .agent-rich-link-pill {
@@ -416,16 +416,16 @@
 }
 
 .agent-summary-tile[data-tone="danger"] {
-  border-color: color-mix(in srgb, var(--keyline-status-error, #dc2626) 24%, var(--glass-separator, rgb(0 0 0 / 8%)));
-  background: color-mix(in srgb, var(--keyline-status-error, #dc2626) 5%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 5%, transparent);
 }
 .agent-summary-tile[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--keyline-status-warning, #d97706) 24%, var(--glass-separator, rgb(0 0 0 / 8%)));
-  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 5%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 5%, transparent);
 }
 .agent-summary-tile[data-tone="ready"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success, #16a34a) 22%, var(--glass-separator, rgb(0 0 0 / 8%)));
-  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 5%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 26%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 5%, transparent);
 }
 
 .agent-summary-tile-label {
@@ -586,16 +586,16 @@
   cursor: pointer;
 }
 .agent-triage-group-select[data-tone="danger"] {
-  border-color: color-mix(in srgb, var(--keyline-status-error, #dc2626) 30%, transparent);
-  color: var(--keyline-status-error, #b91c1c);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 30%, transparent);
+  color: var(--keyline-status-error, #ef4444);
 }
 .agent-triage-group-select[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--keyline-status-warning, #d97706) 32%, transparent);
-  color: var(--keyline-status-warning, #b45309);
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 32%, transparent);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 .agent-triage-group-select[data-tone="ready"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success, #16a34a) 28%, transparent);
-  color: var(--keyline-status-success, #15803d);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 28%, transparent);
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .agent-rich-expand-btn {
@@ -643,9 +643,9 @@
   height: 26px;
   padding: 0 9px;
   border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-success, #16a34a) 28%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 10%, transparent);
-  color: var(--keyline-status-success, #15803d);
+  border: 1px solid color-mix(in srgb, var(--keyline-status-success, #22c55e) 30%, transparent);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 10%, transparent));
+  color: var(--keyline-status-success, #22c55e);
   font: inherit;
   font-size: 11.5px;
   font-weight: 560;

@@ -168,13 +168,13 @@
 }
 
 .rt-badge[data-tone="update"] {
-  color: #1d4ed8;
-  background: rgb(37 99 235 / 11%);
+  color: var(--keyline-status-info, #3b82f6);
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 12%));
 }
 
 .rt-badge[data-tone="warn"] {
-  color: var(--keyline-status-warning);
-  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 14%));
+  color: var(--keyline-status-warning, #f59e0b);
+  background: var(--keyline-status-warning-bg, rgb(245 158 11 / 14%));
 }
 
 .rt-badge[data-tone="plan"] {
@@ -184,8 +184,8 @@
 }
 
 .rt-badge[data-tone="danger"] {
-  color: #dc2626;
-  background: rgb(239 68 68 / 12%);
+  color: var(--keyline-status-error, #ef4444);
+  background: var(--keyline-status-error-bg, rgb(239 68 68 / 12%));
 }
 
 .rt-badge[data-tone="muted"] {
@@ -389,7 +389,7 @@
 }
 
 .rt-quota-row-pct[data-tone="danger"] {
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .rt-quota-row-reset {
@@ -574,9 +574,9 @@
 }
 
 .rt-pill-btn[data-tone="danger"] {
-  border-color: rgb(239 68 68 / 36%);
-  color: #dc2626;
-  background: rgb(239 68 68 / 9%);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 36%, transparent);
+  color: var(--keyline-status-error, #ef4444);
+  background: var(--keyline-status-error-bg, rgb(239 68 68 / 9%));
 }
 
 .rt-pill-btn[data-tone="danger"]:hover:not(:disabled) {
@@ -673,7 +673,7 @@
 }
 
 .rt-menu-item[data-tone="danger"] {
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .rt-menu-item[data-tone="danger"]:hover {
@@ -952,13 +952,13 @@
 }
 
 .rt-install-hero-icon[data-status="succeeded"] {
-  background: color-mix(in srgb, #16a34a 9%, transparent);
-  border-color: color-mix(in srgb, #16a34a 24%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 10%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 26%, transparent);
 }
 
 .rt-install-hero-icon[data-status="failed"] {
-  background: color-mix(in srgb, #dc2626 8%, transparent);
-  border-color: color-mix(in srgb, #dc2626 24%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 26%, transparent);
 }
 
 .rt-install-orbit {
@@ -1005,11 +1005,11 @@
 }
 
 .rt-install-hero-badge[data-tone="ok"] {
-  background: #16a34a;
+  background: var(--keyline-status-success, #22c55e);
 }
 
 .rt-install-hero-badge[data-tone="error"] {
-  background: #dc2626;
+  background: var(--keyline-status-error, #ef4444);
 }
 
 .rt-install-hero-badge[data-tone="muted"] {
@@ -1074,18 +1074,18 @@
 }
 
 .rt-install-chip[data-tone="ok"] {
-  color: #15803d;
-  background: rgb(34 197 94 / 12%);
+  color: var(--keyline-status-success, #22c55e);
+  background: var(--keyline-status-success-bg, rgb(34 197 94 / 12%));
 }
 
 .rt-install-chip[data-tone="accent"] {
-  color: #1d4ed8;
-  background: rgb(37 99 235 / 11%);
+  color: var(--keyline-status-info, #3b82f6);
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 12%));
 }
 
 .rt-install-chip[data-tone="error"] {
-  color: #dc2626;
-  background: rgb(239 68 68 / 11%);
+  color: var(--keyline-status-error, #ef4444);
+  background: var(--keyline-status-error-bg, rgb(239 68 68 / 11%));
 }
 
 .rt-install-body {
@@ -1179,7 +1179,7 @@
 }
 
 .rt-install-batch-row[data-status="failed"] .rt-install-batch-meta {
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
   font-family: inherit;
   font-weight: 520;
 }
@@ -1415,9 +1415,9 @@
 }
 
 .rt-install-callout[data-tone="error"] {
-  color: #dc2626;
-  background: rgb(239 68 68 / 8%);
-  border: 0.5px solid rgb(239 68 68 / 20%);
+  color: var(--keyline-status-error, #ef4444);
+  background: var(--keyline-status-error-bg, rgb(239 68 68 / 8%));
+  border: 0.5px solid color-mix(in srgb, var(--keyline-status-error, #ef4444) 24%, transparent);
 }
 
 .rt-install-callout[data-tone="muted"] {
@@ -1597,11 +1597,11 @@
 }
 
 .rt-bg-card-icon[data-state="succeeded"] {
-  color: #16a34a;
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .rt-bg-card-icon[data-state="failed"] {
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .rt-bg-spinner {
@@ -1763,8 +1763,8 @@
   border-radius: 8px;
   font-size: 12px;
   line-height: 1.45;
-  color: #dc2626;
-  background: rgb(239 68 68 / 8%);
+  color: var(--keyline-status-error, #ef4444);
+  background: var(--keyline-status-error-bg, rgb(239 68 68 / 8%));
 }
 
 .rt-path-modal-spacer {
@@ -1780,8 +1780,8 @@
 }
 
 .rt-job-banner[data-tone="ok"] {
-  color: #15803d;
-  background: rgb(34 197 94 / 11%);
+  color: var(--keyline-status-success, #22c55e);
+  background: var(--keyline-status-success-bg, rgb(34 197 94 / 11%));
 }
 
 .rt-job-logs {
@@ -1822,7 +1822,7 @@
 }
 
 .rt-login-dot[data-state="failed"] {
-  background: #dc2626;
+  background: var(--keyline-status-error-dot, var(--keyline-status-error, #ef4444));
   animation: none;
 }
 

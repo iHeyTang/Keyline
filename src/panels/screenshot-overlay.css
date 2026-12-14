@@ -28,8 +28,8 @@
   --shot-hairline-strong: rgba(15, 23, 42, 0.14);
   --shot-primary-bg: #141518;
   --shot-primary-ink: #ffffff;
-  --shot-ok: #16a34a;
-  --shot-err: #dc2626;
+  --shot-ok: var(--keyline-status-success, #22c55e);
+  --shot-err: var(--keyline-status-error, #ef4444);
   --shot-shadow:
     0 20px 46px -10px rgba(0, 0, 0, 0.34),
     0 6px 16px -4px rgba(0, 0, 0, 0.18),

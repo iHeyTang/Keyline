@@ -210,8 +210,8 @@
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
-  color: #b45309;
-  background: rgb(245 158 11 / 15%);
+  color: var(--keyline-status-warning, #f59e0b);
+  background: var(--keyline-status-warning-bg, rgb(245 158 11 / 14%));
   white-space: nowrap;
 }
 
@@ -241,8 +241,8 @@
   display: flex;
   flex-direction: column;
   border-radius: 13px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning) 30%, var(--pp-hairline-strong));
-  background: color-mix(in srgb, var(--keyline-status-warning) 5%, var(--pp-paper-bg));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 34%, transparent);
+  background: var(--pp-paper-bg);
   box-shadow: 0 4px 16px rgb(15 23 42 / 6%);
   overflow: hidden;
 }
@@ -253,8 +253,8 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px 6px 8px;
-  background: color-mix(in srgb, var(--keyline-status-warning) 9%, var(--pp-surface-subtle));
-  border-bottom: 1px solid color-mix(in srgb, var(--keyline-status-warning) 18%, var(--pp-hairline));
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 8%, var(--pp-paper-bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 18%, transparent);
 }
 
 .pp-composer-approval-dock[data-collapsed="true"] .pp-approval-dock-bar {
@@ -304,7 +304,7 @@
   background: var(--pp-paper-bg);
   color: var(--keyline-text-primary);
   font-weight: 600;
-  border-color: color-mix(in srgb, var(--keyline-status-warning) 26%, var(--pp-hairline));
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 28%, transparent);
   box-shadow: 0 1px 2px rgb(15 23 42 / 6%);
 }
 
@@ -429,7 +429,7 @@
   gap: 10px;
   padding: 8px 13px 10px;
   border-top: 1px solid var(--pp-hairline);
-  background: color-mix(in srgb, var(--pp-paper-bg) 82%, transparent);
+  background: var(--pp-paper-bg);
   flex-wrap: wrap;
 }
 
@@ -604,24 +604,24 @@
 }
 
 .pp-delivery-tag[data-tone="accent"] {
-  color: #1d4ed8;
-  background: rgb(59 130 246 / 10%);
+  color: var(--keyline-status-info, #3b82f6);
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 10%));
 }
 
 .pp-delivery-tag[data-tone="warn"] {
-  color: var(--keyline-status-warning);
-  background: var(--keyline-status-warning-bg, rgb(255 149 0 / 12%));
+  color: var(--keyline-status-warning, #f59e0b);
+  background: var(--keyline-status-warning-bg, rgb(245 158 11 / 14%));
 }
 
 @media (prefers-color-scheme: dark) {
   .pp-delivery-tag[data-tone="accent"] {
-    color: #93c5fd;
-    background: rgb(59 130 246 / 18%);
+    color: var(--keyline-status-info, #60a5fa);
+    background: var(--keyline-status-info-bg, rgb(59 130 246 / 18%));
   }
 
   .pp-delivery-tag[data-tone="warn"] {
-    color: #fcd34d;
-    background: rgb(245 158 11 / 18%);
+    color: var(--keyline-status-warning, #fbbf24);
+    background: var(--keyline-status-warning-bg, rgb(245 158 11 / 18%));
   }
 }
 
@@ -681,14 +681,14 @@
 }
 
 .pp-safety-trigger[data-tone="auto"] {
-  color: #1d4ed8;
-  background: rgb(59 130 246 / 9%);
+  color: var(--keyline-status-info, #3b82f6);
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 10%));
 }
 
 .pp-safety-trigger[data-tone="auto"]:hover:not(:disabled),
 .pp-safety-trigger[data-tone="auto"][data-open="true"] {
-  background: rgb(59 130 246 / 15%);
-  color: #1d4ed8;
+  background: color-mix(in srgb, var(--keyline-status-info, #3b82f6) 16%, transparent);
+  color: var(--keyline-status-info, #3b82f6);
 }
 
 .pp-safety-trigger[data-tone="danger"] {
@@ -865,8 +865,8 @@
 }
 
 .pp-safety-option-icon[data-tone="auto"] {
-  background: rgb(59 130 246 / 12%);
-  color: #1d4ed8;
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 12%));
+  color: var(--keyline-status-info, #3b82f6);
 }
 
 .pp-safety-option-icon[data-tone="danger"] {
@@ -1582,11 +1582,11 @@
 }
 
 .pp-project-confirm-notes-danger {
-  background: rgb(220 38 38 / 5%);
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 6%, transparent);
 }
 
 .pp-project-confirm-notes-danger li::marker {
-  color: rgb(220 38 38 / 65%);
+  color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 70%, transparent);
 }
 
 .pp-project-confirm-dir-tag {
@@ -1831,8 +1831,8 @@
   align-items: center;
   padding: 2px 9px;
   border-radius: 999px;
-  background: color-mix(in srgb, #f59e0b 14%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
   font-size: 11.5px;
   font-weight: var(--keyline-font-weight-medium);
   line-height: 1.45;
@@ -1997,8 +1997,8 @@
 .pp-nl-auto-error {
   padding: 7px 10px;
   border-radius: var(--pp-radius-row, 8px);
-  background: color-mix(in srgb, #ef4444 10%, transparent);
-  color: #b91c1c;
+  background: var(--keyline-status-error-bg, color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, transparent));
+  color: var(--keyline-status-error, #ef4444);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -2010,8 +2010,8 @@
   align-self: flex-start;
   padding: 4px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, #10b981 14%, transparent);
-  color: #047857;
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 14%, transparent));
+  color: var(--keyline-status-success, #22c55e);
   font-size: 12px;
   font-weight: var(--keyline-font-weight-medium, 500);
   line-height: 1.4;
@@ -2055,8 +2055,8 @@
 }
 
 .pp-nl-auto-kind-badge[data-kind="watcher"] {
-  background: color-mix(in srgb, #10b981 14%, transparent);
-  color: #047857;
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 14%, transparent));
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .pp-nl-auto-title-input {
@@ -2222,8 +2222,8 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--pp-radius-row, 8px);
-  background: color-mix(in srgb, #f59e0b 12%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 12%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -2290,9 +2290,9 @@
   max-width: min(420px, calc(100vw - 40px));
   padding: 9px 12px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--system-destructive, #dc2626) 26%, var(--pp-hairline-strong));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-destructive, #ef4444) 28%, transparent);
   background: var(--pp-paper-bg);
-  color: var(--system-destructive, #dc2626);
+  color: var(--keyline-status-destructive, #ef4444);
   box-shadow: 0 10px 28px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
   font-size: 12.5px;
   line-height: 1.45;
@@ -2848,15 +2848,15 @@
 }
 
 .pp-handoff-icon[data-tone="warn"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #b76e00) 13%, transparent));
-  border-color: color-mix(in srgb, var(--keyline-status-warning, #b76e00) 14%, transparent);
-  color: var(--keyline-status-warning, #b76e00);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 13%, transparent));
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 20%, transparent);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .pp-handoff-icon[data-tone="ready"] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #15803d) 12%, transparent));
-  border-color: color-mix(in srgb, var(--keyline-status-success, #15803d) 14%, transparent);
-  color: var(--keyline-status-success, #15803d);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent));
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 20%, transparent);
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .pp-handoff-icon[data-tone="accent"] {
@@ -2927,8 +2927,8 @@
   padding: 7px 10px;
   list-style: none;
   border-radius: 8px;
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #cf6800) 8%, transparent));
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #cf6800) 20%, transparent);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 8%, transparent));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 24%, transparent);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -3473,8 +3473,8 @@
   gap: 8px 12px;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #d97706) 28%, var(--pp-hairline));
-  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 7%, var(--pp-paper-bg));
+  border: 1px solid color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 30%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 6%, var(--pp-paper-bg));
 }
 
 .pp-handoff-close-confirm-text {
@@ -3581,12 +3581,12 @@
 }
 
 .pp-handoff-highlight-icon[data-status="done"] {
-  color: var(--keyline-status-success, #15803d);
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .pp-handoff-highlight-icon[data-status="pending"],
 .pp-handoff-highlight-icon[data-status="warn"] {
-  color: var(--keyline-status-warning, #b76e00);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .pp-handoff-highlight-label {
@@ -4761,18 +4761,23 @@
 }
 
 .pp-task-rail-tag[data-tone="busy"] {
-  background: var(--keyline-status-info-bg, color-mix(in srgb, var(--keyline-status-info, #2563eb) 11%, transparent));
-  color: var(--keyline-status-info, #2563eb);
+  background: var(--keyline-status-info-bg, color-mix(in srgb, var(--keyline-status-info, #3b82f6) 11%, transparent));
+  color: var(--keyline-status-info, #3b82f6);
 }
 
 .pp-task-rail-tag[data-tone="ready"] {
-  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success) 12%, transparent));
-  color: var(--keyline-status-success);
+  background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent));
+  color: var(--keyline-status-success, #22c55e);
 }
 
 .pp-task-rail-tag[data-tone="warn"] {
-  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 14%, transparent));
-  color: var(--keyline-status-warning);
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
+}
+
+.pp-task-rail-tag[data-tone="purple"] {
+  background: var(--keyline-status-purple-bg, color-mix(in srgb, var(--keyline-status-purple, #8b5cf6) 12%, transparent));
+  color: var(--keyline-status-purple, #8b5cf6);
 }
 
 .pp-task-rail-tag[data-tone="accent"] {
@@ -5082,8 +5087,8 @@
 }
 
 .pp-auto-rule-icon[data-kind="shortcut-image"] {
-  background: color-mix(in srgb, #8b5cf6 10%, transparent);
-  color: #7c3aed;
+  background: var(--keyline-status-purple-bg, color-mix(in srgb, var(--keyline-status-purple, #8b5cf6) 12%, transparent));
+  color: var(--keyline-status-purple, #8b5cf6);
 }
 
 .pp-auto-rule-icon[data-kind="shortcut-file"] {
@@ -5092,8 +5097,8 @@
 }
 
 .pp-auto-rule-icon[data-kind="shortcut-folder"] {
-  background: color-mix(in srgb, #d97706 10%, transparent);
-  color: #b45309;
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 12%, transparent));
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 [data-theme="dark"] .pp-auto-rule-icon[data-kind="shortcut-image"] {
@@ -5558,7 +5563,7 @@
 
 .pp-secret-required {
   margin-left: 3px;
-  color: var(--keyline-danger, #d93025);
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .pp-secret-field-key {
@@ -5606,8 +5611,8 @@
 .pp-secret-error {
   padding: 6px 9px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--keyline-danger, #d93025) 10%, transparent);
-  color: var(--keyline-danger, #d93025);
+  background: var(--keyline-status-error-bg, color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, transparent));
+  color: var(--keyline-status-error, #ef4444);
   font-size: 11.5px;
   line-height: 1.4;
 }

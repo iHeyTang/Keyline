@@ -317,10 +317,11 @@
   flex: none;
 }
 
-.pp-subtask-status-icon[data-tone="ready"] { color: var(--keyline-status-success); }
-.pp-subtask-status-icon[data-tone="busy"] { color: var(--keyline-status-info, #2563eb); }
-.pp-subtask-status-icon[data-tone="warn"] { color: var(--keyline-status-warning); }
-.pp-subtask-status-icon[data-tone="error"] { color: var(--keyline-status-error); }
+.pp-subtask-status-icon[data-tone="ready"] { color: var(--keyline-status-success, #22c55e); }
+.pp-subtask-status-icon[data-tone="busy"] { color: var(--keyline-status-info, #3b82f6); }
+.pp-subtask-status-icon[data-tone="warn"] { color: var(--keyline-status-warning, #f59e0b); }
+.pp-subtask-status-icon[data-tone="purple"] { color: var(--keyline-status-purple, #8b5cf6); }
+.pp-subtask-status-icon[data-tone="error"] { color: var(--keyline-status-error, #ef4444); }
 .pp-subtask-status-icon[data-tone="done"] { color: color-mix(in srgb, var(--keyline-text-secondary) 64%, transparent); }
 .pp-subtask-status-icon[data-tone="muted"] { color: var(--pp-ink-faint); }
 
@@ -922,15 +923,15 @@
 }
 
 .pp-org-dir-bar-danger {
-  background: rgb(220 38 38 / 5.5%);
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 6%, transparent);
 }
 
 .pp-org-dir-bar-danger .pp-org-dir-open:hover {
-  background: rgb(220 38 38 / 8%);
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, transparent);
 }
 
 .pp-org-danger-em {
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
 }
 
 .pp-org-dir-icon {
@@ -1008,9 +1009,9 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 7.5px;
-  border: 1px solid rgb(220 38 38 / 28%);
+  border: 1px solid color-mix(in srgb, var(--keyline-status-error, #ef4444) 30%, transparent);
   background: transparent;
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1018,8 +1019,8 @@
 }
 
 .pp-org-danger-outline-btn:hover:not(:disabled) {
-  background: rgb(220 38 38 / 8%);
-  border-color: rgb(220 38 38 / 45%);
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 9%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 48%, transparent);
 }
 
 .pp-org-danger-outline-btn:disabled {
@@ -1049,7 +1050,7 @@
 }
 
 .pp-org-confirm-input:focus {
-  border-color: rgb(220 38 38 / 45%);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 48%, transparent);
 }
 
 .pp-org-danger-btn {
@@ -1058,7 +1059,7 @@
   padding: 0 12px;
   border: 0;
   border-radius: 7.5px;
-  background: #dc2626;
+  background: var(--keyline-destructive-fill, #ef4444);
   color: #ffffff;
   font-size: 12px;
   font-weight: 500;
@@ -1079,7 +1080,7 @@
 }
 
 .pp-org-danger-btn:hover:not(:disabled) {
-  background: #b91c1c;
+  background: color-mix(in srgb, var(--keyline-destructive-fill, #ef4444) 88%, #000);
 }
 
 .pp-org-danger-btn:disabled {
@@ -2277,9 +2278,9 @@
 .pp-onboard-error {
   padding: 9px 12px;
   border-radius: 9px;
-  background: rgb(220 38 38 / 7%);
+  background: var(--keyline-status-error-bg, color-mix(in srgb, var(--keyline-status-error, #ef4444) 9%, transparent));
   border: 0;
-  color: #dc2626;
+  color: var(--keyline-status-error, #ef4444);
   font-size: 12.5px;
 }
 

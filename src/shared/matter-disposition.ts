@@ -569,7 +569,7 @@ export function resolveMatterStatusIconKind(matter: MatterSummary): MatterStatus
   return isMatterUnseen(matter) ? "unseen_reply" : "seen_pending";
 }
 
-export type MatterSidebarStatusTone = "busy" | "ready" | "warn" | "done" | "muted";
+export type MatterSidebarStatusTone = "busy" | "ready" | "warn" | "purple" | "done" | "muted";
 
 export interface MatterSidebarStatusPresentation {
   iconKind: MatterStatusIconKind;
@@ -586,10 +586,11 @@ export interface MatterSidebarStatusPresentation {
  * Resolves the canonical sidebar status presentation (icon, tone, tag, label) shared across
  * the Tasks left rail, Partner right Tasks sidebar, and Task header badge:
  * - in_progress -> fixed semantic blue ("busy"), immune to macOS system accent color
- * - unseen_reply -> green ("ready"), clearly distinct from running and completed
- * - decision / interrupted -> amber ("warn")
+ * - unseen_reply -> bright green ("ready"), clearly distinct from running and completed
+ * - decision / interrupted -> bright amber ("warn")
+ * - seen_pending -> bright purple ("purple"), clearly distinguished from inactive/waiting gray
  * - closed -> calm neutral gray checkmark ("done"), never competing with active highlights
- * - seen_pending / waiting / cancelled -> faint neutral gray ("muted")
+ * - waiting / cancelled -> faint neutral gray ("muted")
  */
 export function resolveMatterSidebarStatus(
   matter: MatterSummary,
@@ -663,9 +664,9 @@ export function resolveMatterSidebarStatus(
   }
   return {
     iconKind,
-    iconTone: "muted",
-    railTag: { label: "已看未处理", tone: "muted" },
+    iconTone: "purple",
+    railTag: { label: "已看未处理", tone: "purple" },
     statusLabel: "已看未处理",
-    statusTone: "muted",
+    statusTone: "purple",
   };
 }
