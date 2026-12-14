@@ -221,6 +221,184 @@ export function isHighRiskDestructiveCommand(haystack: string): boolean {
   );
 }
 
+export const MAX_APPROVAL_TITLE_BYTES = 320;
+export const MAX_APPROVAL_SUMMARY_BYTES = 4_096;
+export const MAX_APPROVAL_DETAIL_BYTES = 28_000;
+
+export function extractShellCommandFromInput(rawInput: unknown): string | undefined {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  const obj = rawInput as Record<string, unknown>;
+  for (const key of ["command", "cmd", "CommandLine", "commandLine", "command_line"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+    if (Array.isArray(val) && val.length > 0) {
+      const joined = val.map(String).join(" ").trim();
+      if (joined) return joined;
+    }
+  }
+  return undefined;
+}
+
+const EXTERNAL_SEND_ACTION_RE =
+  /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|wechat|wecom|slack|mail|email|publish)\b/;
+
+const EXTENSION_WRITE_ACTION_RE =
+  /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/;
+
+const CROSS_CHANNEL_ACTION_RE =
+  /\b(cross_channel|channel_history|other_channel)\b/;
+
+export function isExternalSendShellCommand(command: string): boolean {
+  const lower = command.toLowerCase();
+  return (
+    // Package / release / registry publishing commands
+    /(?:^|[;&|\n]\s*)(?:npm|pnpm|yarn|bun|cargo|poetry|gem|helm|vsce|ovsx)\s+publish\b/.test(lower)
+    || /(?:^|[;&|\n]\s*)(?:twine\s+upload|docker\s+push|podman\s+push|gh\s+release\s+create|gh\s+(?:issue|pr)\s+comment)\b/.test(lower)
+    // CLI email / messaging senders
+    || /(?:^|[;&|\n]\s*)(?:sendmail|mailx|mutt|msmtp|s-nail)\b/.test(lower)
+    || /(?:^|[;&|\n]\s*)mail\s+-[a-z]*s\b/.test(lower)
+    || /(?:^|[;&|\n]\s*)(?:lark-cli|feishu-cli|slack-cli|wecom-cli|dingtalk-cli)\b[^\n;&|]*\b(?:send|post|reply|notify|message)\b/.test(lower)
+    // Direct HTTP requests to webhook or IM messaging APIs
+    || /\b(?:curl|wget|http)\b[^\n]*?(?:webhook|open\.feishu\.cn|open\.larksuite\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com|hooks\.slack\.com|discord\.com\/api\/webhooks|api\.telegram\.org)/.test(lower)
+  );
+}
+
+export function isExtensionWriteShellCommand(command: string): boolean {
+  const lower = command.toLowerCase();
+  return (
+    /(?:^|[;&|\n]\s*)(?:code|cursor|agy|claude|codex|gemini)\s+(?:plugin|extension|mcp)\s+(?:install|add|remove|uninstall|enable|disable)\b/.test(lower)
+    || /\b(install_package|settings_write|config_write)\b/.test(lower)
+  );
+}
+
+function looksLikeShellCommandTitle(title: string): boolean {
+  const trimmed = title.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes("\n")) return true;
+  return /^(?:[a-z_][a-z0-9_]*=\S*\s+|(?:cd|git|npm|pnpm|yarn|bun|node|python3?|bash|sh|zsh|rg|grep|find|ls|cat|echo|for|while|if|set|export|env|xcodebuild|swift|cargo|go|docker|make|cmake|pytest|jest|vitest)\b)/i.test(trimmed);
+}
+
+export function formatRuntimePermissionTitle(
+  rawTitle: string,
+  opts?: { engineLabel?: string; command?: string; fallback?: string },
+): string {
+  const fallback = opts?.fallback?.trim() || "工具权限请求";
+  const trimmed = rawTitle.trim();
+  const hasNewline = /[\r\n]/.test(trimmed);
+  if (trimmed && !hasNewline && Buffer.byteLength(trimmed, "utf8") <= 240) {
+    return trimmed;
+  }
+  const command = opts?.command?.trim();
+  if (command) {
+    const collapsed = command.replace(/\s+/g, " ").trim();
+    const prefix = opts?.engineLabel?.trim()
+      ? `允许 ${opts.engineLabel.trim()} 执行命令：`
+      : "允许执行命令：";
+    const maxCmdBytes = Math.max(48, 220 - Buffer.byteLength(prefix, "utf8"));
+    return boundText(`${prefix}${boundText(collapsed, maxCmdBytes)}`, MAX_APPROVAL_TITLE_BYTES);
+  }
+  if (trimmed) {
+    const collapsed = trimmed.replace(/\s+/g, " ").trim();
+    return boundText(collapsed, 240);
+  }
+  return boundText(fallback, MAX_APPROVAL_TITLE_BYTES);
+}
+
+function sanitizeDetailValue(value: unknown, maxStringBytes: number, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") return boundText(value, maxStringBytes);
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (depth >= 3) {
+    try {
+      return boundText(JSON.stringify(value), Math.min(maxStringBytes, 1_024));
+    } catch {
+      return undefined;
+    }
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 24)
+      .map((item) => sanitizeDetailValue(item, Math.min(maxStringBytes, 512), depth + 1))
+      .filter((item) => item !== undefined);
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (count >= 32) break;
+      const sanitized = sanitizeDetailValue(v, Math.min(maxStringBytes, 1_024), depth + 1);
+      if (sanitized !== undefined) {
+        out[k] = sanitized;
+        count += 1;
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
+export function sanitizeRuntimePermissionDetail(
+  detail: Record<string, unknown>,
+  maxBytes = MAX_APPROVAL_DETAIL_BYTES,
+): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(detail)) {
+    if (value === undefined) continue;
+    if (key === "command" && typeof value === "string") {
+      safe[key] = boundText(value, 4_000);
+    } else if ((key === "toolInput" || key === "reason") && typeof value === "string") {
+      safe[key] = boundText(value, 1_600);
+    } else if (key === "cwd" && typeof value === "string") {
+      safe[key] = boundText(value, 1_024);
+    } else if (key === "paths" && Array.isArray(value)) {
+      safe[key] = value
+        .filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
+        .slice(0, 24)
+        .map((p) => boundText(p, 512));
+    } else {
+      const sanitized = sanitizeDetailValue(value, 2_048, 0);
+      if (sanitized !== undefined) safe[key] = sanitized;
+    }
+  }
+  try {
+    if (Buffer.byteLength(JSON.stringify(safe), "utf8") <= maxBytes) {
+      return safe;
+    }
+  } catch {
+    // Fall through to compact fallback
+  }
+  const compact: Record<string, unknown> = { detailTruncated: true };
+  for (const key of [
+    "source",
+    "runtimeProviderId",
+    "runtimeName",
+    "runtimePreset",
+    "engine",
+    "requestType",
+    "toolName",
+    "toolCallId",
+    "cwd",
+    "networkHost",
+    "command",
+    "reason",
+    "mcpServerName",
+    "mcpToolName",
+    "mcpApprovalKind",
+    "mcpElicitationMode",
+    "mcpElicitationExactKey",
+    "mcpElicitationServerKey",
+  ]) {
+    const val = safe[key];
+    if (typeof val === "string") {
+      compact[key] = boundText(val, key === "command" ? 2_000 : 512);
+    }
+  }
+  if (typeof safe.mcpElicitationCanPersist === "boolean") {
+    compact.mcpElicitationCanPersist = safe.mcpElicitationCanPersist;
+  }
+  return compact;
+}
+
 const KEYLINE_MCP_READ_TOOLS_RE =
   /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|matter_get_trace_for_distill|team_list_agents|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates)(?:$|[^a-z0-9_])/;
 
@@ -288,6 +466,7 @@ export function classifyRuntimePermissionAction(
   kindRaw = "",
   rawInput?: unknown,
   safetyMode: ExecutionSafetyMode = "workspace_write",
+  opts?: { editActionKind?: ApprovalActionKind },
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
@@ -299,16 +478,51 @@ export function classifyRuntimePermissionAction(
   const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode);
   if (nativeMcpDecision) return nativeMcpDecision;
 
-  const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|slack|mail|email|publish)\b/.test(haystack);
-  const isExtensionWrite = /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/.test(haystack);
-  const isCrossChannel = /\b(cross_channel|channel_history|other_channel)\b/.test(haystack);
-  const isReadOnlyOp = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind)
-    || /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
-      && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack);
-  const isEditOp = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind)
-    || /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
-      && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack);
+  const explicitShellCommand = extractShellCommandFromInput(rawInput);
+  const effectiveShellCommand = explicitShellCommand
+    ?? ((kind === "execute" || !kind) && looksLikeShellCommandTitle(title) ? title.trim() : undefined);
+  const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
+  const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
 
+  let isExternalSend = false;
+  let isExtensionWrite = false;
+  let isCrossChannel = false;
+
+  if (isFileReadKind) {
+    isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
+  } else if (isFileEditKind) {
+    isExtensionWrite = EXTENSION_WRITE_ACTION_RE.test(titleLower);
+    isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
+  } else if (effectiveShellCommand) {
+    const normalizedTitle = title.replace(/\s+/g, " ").trim().toLowerCase();
+    const normalizedCmd = effectiveShellCommand.replace(/\s+/g, " ").trim().toLowerCase();
+    const titleIsCommandOrGeneric = !normalizedTitle
+      || normalizedCmd.startsWith(normalizedTitle.replace(/…$/, ""))
+      || normalizedTitle.startsWith(normalizedCmd.slice(0, 48))
+      || /^(?:run\b|bash\b|shell\b|terminal\b|exec\b|command\b|允许\s+)/i.test(normalizedTitle);
+    const cmdLower = effectiveShellCommand.toLowerCase();
+    isExternalSend = isExternalSendShellCommand(effectiveShellCommand)
+      || (!titleIsCommandOrGeneric && EXTERNAL_SEND_ACTION_RE.test(titleLower));
+    isExtensionWrite = isExtensionWriteShellCommand(effectiveShellCommand)
+      || (!titleIsCommandOrGeneric && EXTENSION_WRITE_ACTION_RE.test(titleLower));
+    isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(cmdLower) || CROSS_CHANNEL_ACTION_RE.test(titleLower);
+  } else {
+    isExternalSend = EXTERNAL_SEND_ACTION_RE.test(haystack);
+    isExtensionWrite = EXTENSION_WRITE_ACTION_RE.test(haystack);
+    isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(haystack);
+  }
+
+  const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+  const isReadOnlyOp = isFileReadKind
+    || (!effectiveShellCommand && !isExecKind
+      && /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
+      && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack));
+  const isEditOp = isFileEditKind
+    || (!effectiveShellCommand && !isExecKind
+      && /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
+      && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
+
+  const editActionKind = opts?.editActionKind ?? "outside_cwd_write";
   const actionKind: ApprovalActionKind = isExternalSend
     ? "external_send"
     : isExtensionWrite
@@ -316,7 +530,7 @@ export function classifyRuntimePermissionAction(
       : isCrossChannel
         ? "cross_channel_history"
         : isEditOp
-          ? "outside_cwd_write"
+          ? editActionKind
           : "destructive_command";
 
   if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
@@ -324,7 +538,8 @@ export function classifyRuntimePermissionAction(
   if (safetyMode === "readonly") return { decision: "reject", actionKind };
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
   if (safetyMode === "auto_approve") {
-    if (isExtensionWrite || isCrossChannel || isHighRiskDestructiveCommand(haystack)) {
+    const destructiveTarget = effectiveShellCommand ? effectiveShellCommand.toLowerCase() : haystack;
+    if (isExtensionWrite || isCrossChannel || isHighRiskDestructiveCommand(destructiveTarget)) {
       return { decision: "ask", actionKind };
     }
     return { decision: "allow", actionKind };

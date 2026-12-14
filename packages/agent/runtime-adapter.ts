@@ -16,11 +16,13 @@ import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catal
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   buildRuntimePermissionOptions,
-  classifyKeylineNativeMcpPermission,
-  isHighRiskDestructiveCommand,
+  classifyRuntimePermissionAction,
+  extractShellCommandFromInput,
+  formatRuntimePermissionTitle,
   isSessionApprovalChoice,
   normalizePermissionDecision,
   PauseableTimeout,
+  sanitizeRuntimePermissionDetail,
   summarizeToolInputPreview,
   type RuntimePermissionCallback,
   type RuntimePermissionRequest,
@@ -2766,45 +2768,11 @@ export function classifyAcpPermissionRequest(
   safetyMode: ExecutionSafetyMode = "workspace_write",
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
-  const kindRaw = String(toolCall.kind ?? params.kind ?? "").toLowerCase();
-  const titleLower = title.toLowerCase();
-  const haystack = `${titleLower} ${kindRaw} ${JSON.stringify(toolCall.rawInput ?? params.input ?? "")}`.toLowerCase();
-
-  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode);
-  if (nativeMcpDecision) return nativeMcpDecision;
-
-  const isExternalSend = /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|wechat|wecom|slack|mail|email|publish)\b/.test(haystack);
-  const isExtensionWrite = /\b(extension|plugin|hosts|install_package|settings_write|config_write)\b/.test(haystack);
-  const isCrossChannel = /\b(cross_channel|channel_history|other_channel)\b/.test(haystack);
-  const isReadOnlyOp = /^(read|search|list|fetch|glob|grep|inspect|think)/.test(kindRaw)
-    || /\b(read_file|view_file|list_dir|grep|glob|search|read)\b/.test(haystack)
-      && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack);
-  const isEditOp = /^(edit|write|create)/.test(kindRaw)
-    || /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
-      && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack);
-
-  const actionKind: ApprovalActionKind = isExternalSend
-    ? "external_send"
-    : isExtensionWrite
-      ? "extension_write"
-      : isCrossChannel
-        ? "cross_channel_history"
-        : "destructive_command";
-
-  if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
-  if (isReadOnlyOp) return { decision: "allow", actionKind };
-  if (safetyMode === "readonly") return { decision: "reject", actionKind };
-  if (safetyMode === "full_auto") return { decision: "allow", actionKind };
-  if (safetyMode === "auto_approve") {
-    if (isExtensionWrite || isCrossChannel || isHighRiskDestructiveCommand(haystack)) {
-      return { decision: "ask", actionKind };
-    }
-    return { decision: "allow", actionKind };
-  }
-  if (safetyMode === "workspace_write" && isEditOp && !isExtensionWrite) {
-    return { decision: "allow", actionKind };
-  }
-  return { decision: "ask", actionKind };
+  const kindRaw = String(toolCall.kind ?? params.kind ?? "");
+  const rawInput = toolCall.rawInput ?? toolCall.args ?? params.input;
+  return classifyRuntimePermissionAction(title, kindRaw, rawInput, safetyMode, {
+    editActionKind: "destructive_command",
+  });
 }
 
 interface AcpActiveTurn {
@@ -3035,94 +3003,116 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       // Incoming ACP permission request: classify accurately and enforce partner safety profile
       if (frame.method === "session/request_permission" && frame.id !== undefined) {
+        turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const rpcId = frame.id;
         const params = (frame.params && typeof frame.params === "object" ? frame.params : {}) as Record<string, unknown>;
         const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
-        const title = String(toolCall.title ?? params.title ?? "ACP 工具权限请求");
+        const rawTitle = String(toolCall.title ?? params.title ?? "ACP 工具权限请求");
         const kindRaw = String(toolCall.kind ?? params.kind ?? "");
-        const rawInput = toolCall.rawInput ?? params.input;
+        const toolCallId = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : undefined;
+        const rawInput = toolCall.rawInput ?? toolCall.args ?? params.input;
         const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
           ? rawInput as Record<string, unknown>
           : undefined;
-        const command = typeof rawInputObj?.command === "string"
-          ? rawInputObj.command.trim()
-          : (typeof rawInputObj?.cmd === "string" ? rawInputObj.cmd.trim() : undefined);
-        const cwd = typeof rawInputObj?.cwd === "string"
+        const command = extractShellCommandFromInput(rawInput);
+        const cwd = typeof rawInputObj?.cwd === "string" && rawInputObj.cwd.trim()
           ? rawInputObj.cwd.trim()
-          : turn.request.cwd;
+          : (typeof rawInputObj?.Cwd === "string" && rawInputObj.Cwd.trim()
+            ? rawInputObj.Cwd.trim()
+            : turn.request.cwd);
         const locationPaths = Array.isArray(toolCall.locations)
           ? toolCall.locations
               .map((loc) => (loc && typeof loc === "object" ? String((loc as Record<string, unknown>).path ?? "") : ""))
               .filter(Boolean)
           : [];
-        const inputPath = typeof rawInputObj?.file_path === "string"
+        const inputPath = typeof rawInputObj?.file_path === "string" && rawInputObj.file_path.trim()
           ? rawInputObj.file_path.trim()
-          : (typeof rawInputObj?.path === "string" ? rawInputObj.path.trim() : undefined);
+          : (typeof rawInputObj?.path === "string" && rawInputObj.path.trim()
+            ? rawInputObj.path.trim()
+            : (typeof rawInputObj?.Path === "string" && rawInputObj.Path.trim()
+              ? rawInputObj.Path.trim()
+              : (typeof rawInputObj?.TargetFile === "string" && rawInputObj.TargetFile.trim()
+                ? rawInputObj.TargetFile.trim()
+                : undefined)));
         const paths = [...new Set([...locationPaths, ...(inputPath ? [inputPath] : [])])];
         const options = Array.isArray(params.options)
           ? params.options as { optionId?: string; kind?: string; name?: string }[]
           : [];
         const classified = classifyAcpPermissionRequest(
-          title,
+          rawTitle,
           params,
           turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write",
         );
         const sessionKey = turn.sessionId() || "__default__";
-        const permGroupKey = `${classified.actionKind}:${(kindRaw || title).toLowerCase().slice(0, 64)}`;
+        const permGroupKey = `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`;
         const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);
+        const engineLabel = turn.request.provider.name || "ACP";
+        const approvalTitle = formatRuntimePermissionTitle(rawTitle, {
+          engineLabel,
+          command,
+          fallback: "ACP 工具权限请求",
+        });
 
         void (async () => {
           let approved = false;
           let sessionAllow = false;
 
-          if (classified.decision === "allow") {
-            approved = true;
-          } else if (classified.decision === "reject") {
-            approved = false;
-          } else if (sessionAllowSet?.has(permGroupKey) && classified.actionKind !== "external_send") {
-            approved = true;
-            sessionAllow = true;
-          } else if (turn.request.onPermissionRequest) {
-            turn.pauseTimeout();
-            try {
-              const engineLabel = turn.request.provider.name || "ACP";
-              const decision = normalizePermissionDecision(
-                await turn.request.onPermissionRequest({
-                  actionKind: classified.actionKind,
-                  title,
-                  summary: `${engineLabel} 请求执行受限操作，请确认是否放行。`,
-                  options: buildRuntimePermissionOptions({
-                    allowSession: classified.actionKind !== "external_send",
+          try {
+            if (classified.decision === "allow") {
+              approved = true;
+            } else if (classified.decision === "reject") {
+              approved = false;
+            } else if (sessionAllowSet?.has(permGroupKey) && classified.actionKind !== "external_send") {
+              approved = true;
+              sessionAllow = true;
+            } else if (turn.request.onPermissionRequest) {
+              turn.pauseTimeout();
+              try {
+                const decision = normalizePermissionDecision(
+                  await turn.request.onPermissionRequest({
+                    actionKind: classified.actionKind,
+                    title: approvalTitle,
+                    summary: `${engineLabel} 请求执行受限操作，请确认是否放行。`,
+                    options: buildRuntimePermissionOptions({
+                      allowSession: classified.actionKind !== "external_send",
+                    }),
+                    detail: sanitizeRuntimePermissionDetail({
+                      engine: engineLabel,
+                      requestType: kindRaw.toLowerCase().startsWith("edit") || kindRaw.toLowerCase().startsWith("write")
+                        ? "file_change"
+                        : "command_execution",
+                      ...(toolCallId ? { toolCallId } : {}),
+                      ...(kindRaw ? { toolName: boundText(kindRaw, 160) } : {}),
+                      ...(command ? { command } : {}),
+                      ...(cwd ? { cwd } : {}),
+                      ...(paths.length > 0 ? { paths } : {}),
+                      ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 1_200) } : {}),
+                    }),
                   }),
-                  detail: {
-                    engine: engineLabel,
-                    requestType: kindRaw.toLowerCase().startsWith("edit") || kindRaw.toLowerCase().startsWith("write")
-                      ? "file_change"
-                      : "command_execution",
-                    ...(kindRaw ? { toolName: kindRaw } : {}),
-                    ...(command ? { command } : {}),
-                    ...(cwd ? { cwd } : {}),
-                    ...(paths.length > 0 ? { paths } : {}),
-                    ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 600) } : {}),
-                    ...params,
-                  },
-                }),
-              );
-              approved = decision.status === "approved";
-              sessionAllow = isSessionApprovalChoice(decision);
-              if (approved && sessionAllow) {
-                let set = entry.sessionAllowedKeys.get(sessionKey);
-                if (!set) {
-                  set = new Set();
-                  entry.sessionAllowedKeys.set(sessionKey, set);
+                );
+                approved = decision.status === "approved";
+                sessionAllow = isSessionApprovalChoice(decision);
+                if (approved && sessionAllow) {
+                  let set = entry.sessionAllowedKeys.get(sessionKey);
+                  if (!set) {
+                    set = new Set();
+                    entry.sessionAllowedKeys.set(sessionKey, set);
+                  }
+                  set.add(permGroupKey);
                 }
-                set.add(permGroupKey);
+              } finally {
+                turn.resumeTimeout();
               }
-            } finally {
-              turn.resumeTimeout();
+            } else {
+              approved = true;
             }
-          } else {
-            approved = true;
+          } catch (err) {
+            approved = false;
+            turn.emit({
+              type: "cli_log",
+              stream: "stderr",
+              line: boundText(`[acp-permission] 审批回调异常，已自动拒绝本次请求：${errorMessage(err)}`, MAX_LOG_LINE_BYTES),
+            });
           }
 
           const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;

@@ -76,3 +76,8 @@ stdin.on("close", () => {
   inFlight.clear();
 });
 process.stdout.on("error", () => stdin.close());
+process.on("unhandledRejection", (reason) => {
+  try {
+    process.stderr.write(`[keyline-agent] unhandledRejection: ${errorMessage(reason)}\n`);
+  } catch { /* ignore */ }
+});
