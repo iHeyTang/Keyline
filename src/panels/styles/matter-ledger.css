@@ -197,14 +197,26 @@
   cursor: default;
 }
 
-.pp-ledger-strip-chev {
+.pp-ledger-strip-arrow {
   display: inline-block;
-  font-size: 10px;
-  transition: transform 150ms ease;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--keyline-text-secondary);
+  opacity: 0.72;
+  transition: transform 120ms ease, opacity 120ms ease;
 }
 
-.pp-ledger-strip-chev[data-open="true"] {
-  transform: rotate(180deg);
+.pp-ledger-strip-toggle:hover:not(:disabled) .pp-ledger-strip-arrow {
+  opacity: 1;
+  transform: translateX(1.5px);
+}
+
+.pp-ledger-strip-toggle:disabled {
+  cursor: default;
+}
+
+.pp-ledger-strip-toggle:disabled:hover {
+  background: transparent;
 }
 
 /* Status Dot Tokens */
