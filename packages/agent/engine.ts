@@ -1590,6 +1590,12 @@ export class AgentEngine {
           kind: "handoff",
           subject: `步骤已改派给 ${assignee.name}：${detail.title}`,
           body: `用户已将子步骤「${detail.title}」改派由 ${assignee.name} 接手继续推进。`,
+          metadata: {
+            systemNotice: "subtask_reassigned",
+            assigneeAgentId: assignee.id,
+            assigneeName: assignee.name,
+            subtaskTitle: detail.title,
+          },
         });
         this.publish(this.snapshot(undefined, detail.channelId));
         this.tickBackground();
@@ -2420,7 +2426,16 @@ export class AgentEngine {
             ? `老板已批准文档「${updated.title}」(v${updated.currentRevision})${note ? `，补充说明：${note}` : "，请按此计划推进执行。"}`
             : `老板退回修改文档「${updated.title}」(v${updated.currentRevision})${note ? `，修改意见：${note}` : "，请修订后重新提交审阅。"}`;
           try {
-            this.orchestrator.instructMatter(updated.rootTaskId, instruction, [], { deferTick: true });
+            this.orchestrator.instructMatter(updated.rootTaskId, instruction, [], {
+              deferTick: true,
+              triggerMeta: {
+                triggerKind: status === "approved" ? "plan_approved" : "plan_changes_requested",
+                documentId: updated.id,
+                documentTitle: updated.title,
+                documentRevision: updated.currentRevision,
+                ...(note ? { note } : {}),
+              },
+            });
             this.tickBackground();
           } catch { /* non-fatal if matter already finished */ }
         }
@@ -3299,7 +3314,20 @@ export class AgentEngine {
         if (!resolvedPrompt) {
           throw new Error("未找到可执行的下一步指令。");
         }
-        const xray = this.handleMatterInstruct(rootId, resolvedPrompt, [], "queue");
+        const triggerMeta: Record<string, unknown> | undefined = !customPrompt && action
+          ? {
+              triggerKind: action.id === RESUME_INTERRUPTED_ACTION_ID ? "resume_interrupted" : "suggested_action",
+              actionId: action.id,
+              actionLabel: action.label,
+            }
+          : (!customPrompt && actionId === RESUME_INTERRUPTED_ACTION_ID
+            ? {
+                triggerKind: "resume_interrupted",
+                actionId: RESUME_INTERRUPTED_ACTION_ID,
+                actionLabel: "继续运行",
+              }
+            : undefined);
+        const xray = this.handleMatterInstruct(rootId, resolvedPrompt, [], "queue", triggerMeta);
         return { kind: "followup", xray };
       }
       case "matter_retry_with_runtime": {
@@ -5289,6 +5317,7 @@ export class AgentEngine {
     rawInstruction: string,
     attachments: Send["attachments"] = [],
     deliveryMode: MatterInstructionDeliveryMode = "queue",
+    triggerMeta?: Record<string, unknown>,
   ): MatterXray | Promise<MatterXray> {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
@@ -5299,6 +5328,7 @@ export class AgentEngine {
       this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
         deliveryMode: "queue",
         deferTick: true,
+        ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.tickBackground();
       const xray = this.getMatterXrayWithLiveState(rootId);
@@ -5311,6 +5341,7 @@ export class AgentEngine {
         deliveryMode: "interrupt",
         deferTick: true,
         priorityBoost: 10,
+        ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.interruptActiveMatterLeadTurns(rootId);
       this.tickBackground();
@@ -6274,7 +6305,10 @@ export class AgentEngine {
             metadata: {
               failoverStage: "preflight",
               fromProviderId: preflightSwitch.fromProvider.id,
+              fromProviderName: preflightSwitch.fromProvider.name,
               toProviderId: preflightSwitch.toProvider.id,
+              toProviderName: preflightSwitch.toProvider.name,
+              reason: preflightSwitch.reason,
             },
           });
         }
@@ -6741,6 +6775,7 @@ export class AgentEngine {
               metadata: {
                 capabilityGrantRefresh: true,
                 capabilities: drainedCapabilities.map((g) => g.capability),
+                grantedLabels,
               },
             });
           }
@@ -6803,7 +6838,10 @@ export class AgentEngine {
                 metadata: {
                   failoverStage: "mid_run",
                   fromProviderId: currentProvider.id,
+                  fromProviderName: currentProvider.name,
                   toProviderId: nextProvider.id,
+                  toProviderName: nextProvider.name,
+                  reason: failoverReason,
                 },
               });
             }

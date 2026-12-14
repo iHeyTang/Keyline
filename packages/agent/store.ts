@@ -1576,10 +1576,17 @@ export class AgentStore {
         title: d.title,
         body: [d.summary, d.decisionNote ? `老板批注：${d.decisionNote}` : ""].filter(Boolean).join("\n"),
         metadata: {
+          approvalId: d.id,
+          ...(d.runId ? { runId: d.runId } : {}),
           actionKind: d.actionKind,
+          status: d.status,
+          ...(d.summary ? { summary: d.summary } : {}),
+          ...(d.decisionNote ? { decisionNote: d.decisionNote } : {}),
           chosenOptionId: d.chosenOptionId,
           options: d.options,
           attempted: d.attempted,
+          createdAt: d.createdAt,
+          ...(d.resolvedAt !== undefined ? { resolvedAt: d.resolvedAt } : {}),
         },
       });
     }

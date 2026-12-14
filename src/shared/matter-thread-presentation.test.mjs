@@ -1,0 +1,620 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  classifyMatterTimelineItem,
+  collectFoldedRunApprovals,
+  isQuietInTurnSystemTimelineItem,
+  isSyntheticBossInstructionItem,
+} from "./matter-thread-presentation.ts";
+import {
+  buildRunExecutionTrace,
+  formatApprovalDecisionOutcome,
+  summarizeExecutionTrace,
+} from "../../packages/agent/execution-trace.ts";
+
+const AGENTS = new Map([
+  ["agent:secretary", { name: "总管" }],
+  ["agent:dev", { name: "Mofli 开发工程师" }],
+  ["agent:reviewer", { name: "代码审校官" }],
+]);
+
+function makeMatter(overrides = {}) {
+  return {
+    task: {
+      id: "matter-1",
+      title: "示例任务",
+      text: "实现示例功能",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      finishedAt: 5_000,
+      result: { text: "已完成。", artifacts: [] },
+      ...(overrides.task ?? {}),
+    },
+    ownerAgentId: "agent:dev",
+    collaboratorIds: [],
+    matterPhase: "completed",
+    progressDone: 1,
+    progressTotal: 1,
+    pendingDecisionCount: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+    ...overrides,
+  };
+}
+
+function makeApproval(overrides = {}) {
+  return {
+    id: "ap-1",
+    channelId: "channel:general",
+    taskId: "matter-1",
+    rootTaskId: "matter-1",
+    runId: "run-1",
+    agentId: "agent:dev",
+    actionKind: "destructive_command",
+    title: '允许 Codex 执行命令：/bin/zsh -lc "rg -n foo"',
+    summary: "Codex 请求在沙箱外或以更高权限执行此命令。",
+    status: "approved",
+    createdAt: 2_000,
+    resolvedAt: 2_200,
+    ...overrides,
+  };
+}
+
+test("classifies system-synthesized boss_instruction items (new metadata and legacy text) as system_notice instead of user bubbles", () => {
+  const ctx = { rootTaskId: "matter-1", agentsById: AGENTS };
+
+  // A1: Resume interrupted (new metadata + legacy text)
+  const resumeNew = {
+    id: "mail:resume-new",
+    kind: "mail",
+    at: 3_000,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "请承接上次中断前的上下文与工作区现状，直接继续完成剩余未完成步骤并输出完整交付。",
+    metadata: { triggerKind: "resume_interrupted", actionId: "resume-interrupted", actionLabel: "继续运行" },
+  };
+  const resumeLegacy = {
+    id: "mail:resume-legacy",
+    kind: "mail",
+    at: 3_100,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "请承接上次中断前的上下文与工作区现状，直接继续完成剩余未完成步骤并输出完整交付。",
+  };
+  for (const item of [resumeNew, resumeLegacy]) {
+    assert.equal(isSyntheticBossInstructionItem(item), true);
+    const pres = classifyMatterTimelineItem(item, ctx);
+    assert.equal(pres.kind, "system_notice");
+    assert.equal(pres.label, "已从中断处继续运行");
+  }
+
+  // A2: Suggested next action button
+  const suggested = {
+    id: "mail:suggested",
+    kind: "mail",
+    at: 3_200,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "请邀请「代码审校官」对照原始任务要求对当前交付成果做一次独立复核。",
+    metadata: { triggerKind: "suggested_action", actionId: "auto-qa-review", actionLabel: "让 代码审校官 复核" },
+  };
+  const suggestedPres = classifyMatterTimelineItem(suggested, ctx);
+  assert.equal(suggestedPres.kind, "system_notice");
+  assert.equal(suggestedPres.label, "已触发「让 代码审校官 复核」");
+
+  // A3: Waiting auto-resume (dependency + schedule, legacy without metadata)
+  const depWake = {
+    id: "mail:dep-wake",
+    kind: "mail",
+    at: 3_300,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "前置等待的任务「后端接口」已完成，请结合最新结论自动继续推进本任务。\n\n前置任务最新结论：\n- 「后端接口」：已发布",
+  };
+  const depPres = classifyMatterTimelineItem(depWake, ctx);
+  assert.equal(depPres.kind, "system_notice");
+  assert.match(depPres.label, /前置任务「后端接口」已完成/);
+
+  const schedWake = {
+    id: "mail:sched-wake",
+    kind: "mail",
+    at: 3_400,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "已到约定时间（备注：检查构建结果），请继续推进本任务。",
+  };
+  const schedPres = classifyMatterTimelineItem(schedWake, ctx);
+  assert.equal(schedPres.kind, "system_notice");
+  assert.equal(schedPres.label, "提醒到期（检查构建结果），已自动续跑");
+
+  // A5: Plan document approval / changes requested (legacy + new)
+  const planLegacy = {
+    id: "mail:plan-legacy",
+    kind: "mail",
+    at: 3_500,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "老板已批准文档「导出模块重构计划」(v2)，补充说明：优先保证流式内存可控",
+  };
+  const planPres = classifyMatterTimelineItem(planLegacy, ctx);
+  assert.equal(planPres.kind, "system_notice");
+  assert.equal(planPres.label, "已批准计划「导出模块重构计划」(v2)");
+  assert.equal(planPres.note, "优先保证流式内存可控");
+
+  // A6: Retry with another runtime provider
+  const retryRuntime = {
+    id: "mail:retry-rt",
+    kind: "mail",
+    at: 3_600,
+    subKind: "boss_instruction",
+    title: "换引擎重做（Claude Code）",
+    body: "换用「Claude Code」基于同一上下文重新推进",
+    metadata: { followupTaskId: "f2", retryRuntimeProviderId: "claude", retryRuntimeName: "Claude Code" },
+  };
+  const retryPres = classifyMatterTimelineItem(retryRuntime, ctx);
+  assert.equal(retryPres.kind, "system_notice");
+  assert.equal(retryPres.label, "已切换至「Claude Code」重新推进");
+
+  // Real user follow-up and live steer stay user_bubble
+  const realUser = {
+    id: "mail:real-user",
+    kind: "mail",
+    at: 3_700,
+    subKind: "boss_instruction",
+    title: "补充指示：示例任务",
+    body: "顺便帮我把单元测试也补上",
+    metadata: { deliveryMode: "steer" },
+  };
+  assert.equal(isSyntheticBossInstructionItem(realUser), false);
+  assert.equal(classifyMatterTimelineItem(realUser, ctx).kind, "user_bubble");
+});
+
+test("folds resolved in-run runtime permissions into RunExecutionTrace with accurate labels and hides pending/folded decisions from chat bubbles", () => {
+  const matter = makeMatter();
+  const cmdApproval = makeApproval({
+    id: "ap-cmd",
+    actionKind: "destructive_command",
+    status: "approved",
+    chosenOptionId: "accept",
+    createdAt: 1_500,
+    resolvedAt: 1_600,
+  });
+  const pendingApproval = makeApproval({
+    id: "ap-pending",
+    status: "pending",
+    createdAt: 2_000,
+    resolvedAt: undefined,
+  });
+  const capApproval = makeApproval({
+    id: "ap-cap",
+    actionKind: "capability_grant",
+    title: "开通微工具管理权限",
+    status: "approved",
+    createdAt: 1_800,
+    resolvedAt: 1_900,
+  });
+  const runsByTask = {
+    "matter-1": {
+      runId: "run-1",
+      taskId: "matter-1",
+      agentId: "agent:dev",
+      status: "completed",
+      startedAt: 1_000,
+      updatedAt: 5_000,
+      finishedAt: 5_000,
+      durationMs: 4_000,
+      tools: [
+        { id: "t1", name: "command_execution", label: "rg -n foo", status: "completed", startedAt: 1_650, finishedAt: 1_700, order: 1 },
+      ],
+      cliLogCount: 0,
+    },
+  };
+
+  const folded = collectFoldedRunApprovals({
+    matter,
+    decisions: [cmdApproval, pendingApproval, capApproval],
+    runsByTask,
+    timeline: [],
+    hasRenderedRootTurn: true,
+  });
+
+  assert.equal(folded.foldedDecisionIds.has("ap-cmd"), true);
+  assert.equal(folded.foldedDecisionIds.has("ap-cap"), true);
+  assert.equal(folded.foldedDecisionIds.has("ap-pending"), false);
+  assert.deepEqual(
+    folded.approvalsByRunId.get("run-1")?.map((a) => a.id),
+    ["ap-cmd", "ap-cap"],
+  );
+
+  // Pending decision and folded decisions are hidden from the standalone thread stream
+  const ctx = {
+    rootTaskId: "matter-1",
+    decisions: [cmdApproval, pendingApproval, capApproval],
+    foldedDecisionIds: folded.foldedDecisionIds,
+    agentsById: AGENTS,
+  };
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "decision:ap-pending",
+      kind: "decision",
+      at: 2_000,
+      subKind: "pending",
+      title: pendingApproval.title,
+      body: pendingApproval.summary,
+      metadata: { approvalId: "ap-pending", actionKind: "destructive_command" },
+    }, ctx).kind,
+    "hidden",
+  );
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "decision:ap-cmd",
+      kind: "decision",
+      at: 1_600,
+      subKind: "approved",
+      title: cmdApproval.title,
+      body: cmdApproval.summary,
+      metadata: { approvalId: "ap-cmd", actionKind: "destructive_command" },
+    }, ctx).kind,
+    "hidden",
+  );
+  // Duplicate capability_grant refresh mail is hidden when the approval exists
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:cap-refresh",
+      kind: "mail",
+      at: 1_910,
+      subKind: "status",
+      title: "权限已开通：「微工具」",
+      body: "主人已一键开通权限",
+      metadata: { capabilityGrantRefresh: true },
+    }, ctx).kind,
+    "hidden",
+  );
+
+  // Trace folds approvals chronologically BEFORE the tool it authorized and uses accurate labels (never "审校通过")
+  const trace = buildRunExecutionTrace(
+    {
+      id: "run-1",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      tools: runsByTask["matter-1"].tools,
+      artifacts: [],
+    },
+    undefined,
+    "完成",
+    { approvals: folded.approvalsByRunId.get("run-1") },
+  );
+  assert.deepEqual(trace.steps.map((s) => s.id), ["approval-ap-cmd", "tool-t1", "approval-ap-cap"]);
+  assert.equal(trace.steps[0]?.kind, "approval");
+  assert.equal(trace.steps[0]?.approvalOutcome, "已批准");
+  assert.notEqual(trace.steps[0]?.approvalOutcome, "审校通过");
+  assert.equal(trace.steps[2]?.approvalOutcome, "已开通权限");
+
+  const summary = summarizeExecutionTrace(
+    { status: "completed", createdAt: 1_000, updatedAt: 5_000 },
+    trace,
+    5_000,
+    { includeDuration: false },
+  );
+  assert.equal(summary, "运行 1 条命令 · 含 2 次授权");
+
+  // When the root turn is NOT rendered, approvals are NOT dropped: they fall back to system_notice
+  const fallbackFolded = collectFoldedRunApprovals({
+    matter,
+    decisions: [cmdApproval],
+    runsByTask,
+    timeline: [],
+    hasRenderedRootTurn: false,
+  });
+  assert.equal(fallbackFolded.foldedDecisionIds.has("ap-cmd"), false);
+  const fallbackPres = classifyMatterTimelineItem({
+    id: "decision:ap-cmd",
+    kind: "decision",
+    at: 1_600,
+    subKind: "approved",
+    title: cmdApproval.title,
+    body: cmdApproval.summary,
+    metadata: { approvalId: "ap-cmd", actionKind: "destructive_command" },
+  }, {
+    rootTaskId: "matter-1",
+    decisions: [cmdApproval],
+    foldedDecisionIds: fallbackFolded.foldedDecisionIds,
+    agentsById: AGENTS,
+  });
+  assert.equal(fallbackPres.kind, "system_notice");
+  assert.equal(fallbackPres.badge?.label, "已批准");
+});
+
+test("deduplicates owner_escalation (escalation mail + decision + boss_instruction echo) into a single system_notice", () => {
+  const escApproval = makeApproval({
+    id: "ap-esc",
+    actionKind: "owner_escalation",
+    title: "步骤受阻，待你拍板",
+    summary: "已尝试 3 次仍失败",
+    status: "approved",
+    chosenOptionId: "skip",
+    decisionNote: "先跳过继续",
+    options: [
+      { id: "retry", label: "补充要求后重试" },
+      { id: "skip", label: "跳过此步骤继续" },
+    ],
+  });
+  const ctx = {
+    rootTaskId: "matter-1",
+    decisions: [escApproval],
+    foldedDecisionIds: new Set(),
+    agentsById: AGENTS,
+  };
+
+  // 1. Escalation mail -> hidden
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:esc-1",
+      kind: "mail",
+      at: 2_000,
+      fromAgentId: "agent:dev",
+      subKind: "escalation",
+      title: "呈报老板拍板：步骤受阻，待你拍板",
+      body: "已尝试 3 次仍失败",
+      metadata: { approvalId: "ap-esc" },
+    }, ctx).kind,
+    "hidden",
+  );
+
+  // 2. Boss instruction echo -> hidden
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:boss-echo",
+      kind: "mail",
+      at: 2_200,
+      toAgentId: "agent:dev",
+      subKind: "boss_instruction",
+      title: "老板已拍板：跳过此步骤继续",
+      body: "针对决策卡「步骤受阻，待你拍板」，老板选择了「跳过此步骤继续」(skip)。",
+      metadata: { approvalId: "ap-esc", status: "approved", chosenOptionId: "skip" },
+    }, ctx).kind,
+    "hidden",
+  );
+
+  // 3. Decision record -> single compact system_notice with chosen label + boss note
+  const decisionPres = classifyMatterTimelineItem({
+    id: "decision:ap-esc",
+    kind: "decision",
+    at: 2_200,
+    fromAgentId: "agent:dev",
+    subKind: "approved",
+    title: escApproval.title,
+    body: "已尝试 3 次仍失败\n老板批注：先跳过继续",
+    metadata: { approvalId: "ap-esc", actionKind: "owner_escalation", chosenOptionId: "skip" },
+  }, ctx);
+  assert.equal(decisionPres.kind, "system_notice");
+  assert.equal(decisionPres.badge?.label, "已拍板：跳过此步骤继续");
+  assert.equal(decisionPres.note, "先跳过继续");
+});
+
+test("downgrades internal workflow mails to system_notice, deduplicates reviews, and preserves real peer collaboration messages", () => {
+  const decidedReview = {
+    id: "review:rev-1",
+    kind: "review",
+    at: 4_000,
+    taskId: "sub-1",
+    fromAgentId: "agent:reviewer",
+    subKind: "approved",
+    title: "第 1 轮质量审校",
+    body: "代码逻辑清晰，验证通过。",
+  };
+  const ctx = {
+    rootTaskId: "matter-1",
+    timeline: [decidedReview],
+    agentsById: AGENTS,
+  };
+
+  // B4: Failover status -> system_notice
+  const failoverPres = classifyMatterTimelineItem({
+    id: "mail:failover",
+    kind: "mail",
+    at: 1_500,
+    fromAgentId: "agent:dev",
+    subKind: "status",
+    title: "引擎自动接力：已切换至 Claude Code",
+    body: "主引擎限流，已自动切换。",
+    metadata: { failoverStage: "mid_run", toProviderName: "Claude Code" },
+  }, ctx);
+  assert.equal(failoverPres.kind, "system_notice");
+  assert.equal(failoverPres.label, "引擎已自动切换至「Claude Code」");
+
+  // B6: Finalizing status -> system_notice
+  const finPres = classifyMatterTimelineItem({
+    id: "mail:fin",
+    kind: "mail",
+    at: 4_500,
+    toAgentId: "agent:dev",
+    subKind: "status",
+    title: "进入最终汇总：示例任务",
+    body: "全部子步骤已完成。",
+  }, ctx);
+  assert.equal(finPres.kind, "system_notice");
+  assert.equal(finPres.label, "全部子步骤已完成，进入最终汇总");
+
+  // B7: User subtask reassignment -> system_notice; peer handoff -> agent_message
+  const reassignPres = classifyMatterTimelineItem({
+    id: "mail:reassign",
+    kind: "mail",
+    at: 2_100,
+    toAgentId: "agent:dev",
+    subKind: "handoff",
+    title: "步骤已改派给 Mofli 开发工程师：修复样式",
+    body: "用户已将子步骤改派。",
+  }, ctx);
+  assert.equal(reassignPres.kind, "system_notice");
+
+  const peerHandoffPres = classifyMatterTimelineItem({
+    id: "mail:peer-handoff",
+    kind: "mail",
+    at: 2_200,
+    fromAgentId: "agent:dev",
+    toAgentId: "agent:reviewer",
+    subKind: "handoff",
+    title: "接口已完成，请接手联调",
+    body: "已完成 API 调整并通过单测。",
+  }, ctx);
+  assert.equal(peerHandoffPres.kind, "agent_message");
+  assert.equal(peerHandoffPres.badge.label, "任务交接");
+
+  // B8: Failure report & recovery action -> system_notice
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:fail",
+      kind: "mail",
+      at: 2_300,
+      fromAgentId: "agent:dev",
+      subKind: "failure_report",
+      title: "子步骤受阻（第 1/3 次自救）：编译测试",
+      body: "tsc 报错",
+    }, ctx).kind,
+    "system_notice",
+  );
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:rec",
+      kind: "mail",
+      at: 2_400,
+      fromAgentId: "agent:dev",
+      subKind: "recovery_action",
+      title: "负责人跳过/关闭子步骤：旧步骤",
+      body: "已被新方案替代",
+    }, ctx).kind,
+    "system_notice",
+  );
+
+  // B9: Root delegate with fromAgentId === toAgentId -> hidden; secretary -> dev -> concise system_notice
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:root-self",
+      kind: "mail",
+      at: 1_000,
+      taskId: "matter-1",
+      fromAgentId: "agent:dev",
+      toAgentId: "agent:dev",
+      subKind: "delegate",
+      title: "开启任务：示例任务",
+      body: "实现示例功能",
+    }, ctx).kind,
+    "hidden",
+  );
+  const rootDelegated = classifyMatterTimelineItem({
+    id: "mail:root-del",
+    kind: "mail",
+    at: 1_000,
+    taskId: "matter-1",
+    fromAgentId: "agent:secretary",
+    toAgentId: "agent:dev",
+    subKind: "delegate",
+    title: "任务指派：示例任务",
+    body: "实现示例功能",
+  }, ctx);
+  assert.equal(rootDelegated.kind, "system_notice");
+  assert.equal(rootDelegated.label, "总管 已将此任务指派给 Mofli 开发工程师");
+
+  // B10: Auto system review_request prompt -> system_notice; short peer review_request -> agent_message
+  const sysReviewReq = classifyMatterTimelineItem({
+    id: "mail:sys-rev-req",
+    kind: "mail",
+    at: 3_800,
+    fromAgentId: "agent:dev",
+    toAgentId: "agent:reviewer",
+    subKind: "review_request",
+    title: "双引擎交叉评审（第 1 轮）：Codex → Claude",
+    body: "你正在以独立审校身份执行「双引擎交叉评审」...",
+    metadata: { crossEngine: true },
+  }, ctx);
+  assert.equal(sysReviewReq.kind, "system_notice");
+
+  const peerReviewReq = classifyMatterTimelineItem({
+    id: "mail:peer-rev-req",
+    kind: "mail",
+    at: 3_850,
+    fromAgentId: "agent:dev",
+    toAgentId: "agent:reviewer",
+    subKind: "review_request",
+    title: "请帮忙复核 UI 细节",
+    body: "重点看深色模式对比度。",
+  }, ctx);
+  assert.equal(peerReviewReq.kind, "agent_message");
+
+  // B11: Duplicate review_verdict mail hidden when decided review exists; pending review hidden
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "mail:rev-verdict",
+      kind: "mail",
+      at: 4_000,
+      taskId: "sub-1",
+      fromAgentId: "agent:reviewer",
+      subKind: "review_verdict",
+      title: "审校通过：子任务",
+      body: "代码逻辑清晰，验证通过。",
+    }, ctx).kind,
+    "hidden",
+  );
+  assert.equal(
+    classifyMatterTimelineItem({
+      id: "review:rev-pending",
+      kind: "review",
+      at: 3_900,
+      taskId: "sub-2",
+      fromAgentId: "agent:reviewer",
+      subKind: "pending",
+      title: "第 1 轮质量审校",
+      body: "等待审校结果",
+    }, ctx).kind,
+    "hidden",
+  );
+  const decidedReviewPres = classifyMatterTimelineItem(decidedReview, ctx);
+  assert.equal(decidedReviewPres.kind, "agent_message");
+  assert.equal(decidedReviewPres.badge.label, "审校通过");
+
+  // B12: Subtask delegate -> system_notice
+  const subDelegate = classifyMatterTimelineItem({
+    id: "mail:sub-del",
+    kind: "mail",
+    at: 1_200,
+    taskId: "sub-1",
+    fromAgentId: "agent:dev",
+    toAgentId: "agent:reviewer",
+    subKind: "delegate",
+    title: "分工子任务：核对接口",
+    body: "请核对接口契约。",
+    metadata: { stepKey: "s1" },
+  }, ctx);
+  assert.equal(subDelegate.kind, "system_notice");
+  assert.equal(subDelegate.label, "指派子步骤「核对接口」→ 代码审校官");
+
+  // Quiet in-turn runtime events never slice run segments
+  assert.equal(isQuietInTurnSystemTimelineItem({
+    id: "decision:ap-1",
+    kind: "decision",
+    at: 1_500,
+    subKind: "approved",
+    title: "允许 Codex 执行命令",
+    body: "",
+    metadata: { actionKind: "destructive_command" },
+  }, "matter-1"), true);
+  assert.equal(isQuietInTurnSystemTimelineItem({
+    id: "mail:failover",
+    kind: "mail",
+    at: 1_500,
+    subKind: "status",
+    title: "引擎自动接力：已切换至 Claude",
+    body: "",
+    metadata: { failoverStage: "mid_run" },
+  }, "matter-1"), true);
+
+  // formatApprovalDecisionOutcome covers all action kinds cleanly
+  assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "approved", chosenOptionId: "accept_session" }).label, "本会话已批准");
+  assert.equal(formatApprovalDecisionOutcome({ actionKind: "secret_input", status: "approved" }).label, "已安全配置");
+  assert.equal(formatApprovalDecisionOutcome({ actionKind: "browser_takeover", status: "approved" }).label, "已完成接管");
+  assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "rejected" }).label, "已拒绝");
+  assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "expired" }).label, "授权已失效");
+});
