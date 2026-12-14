@@ -18,6 +18,7 @@ import {
   resolveMatterDisposition,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
+  resolveMatterThreadFooterCardMode,
 } from "./matter-disposition.ts";
 
 function makeMatter(id, overrides = {}) {
@@ -589,5 +590,79 @@ test("partitionTaskRailMatters orders needs_action -> waiting -> in_progress so 
   assert.deepEqual(
     partitioned.closed.map((m) => m.task.id),
     ["c-new", "c-old"],
+  );
+});
+
+test("resolveMatterThreadFooterCardMode suppresses handoff card while approval dock or active turn is live", () => {
+  const midRunPermission = makeMatter("perm-mid-run", {
+    disposition: "in_progress",
+    matterPhase: "running",
+    pendingDecisionCount: 1,
+    task: { id: "perm-mid-run", status: "running" },
+  });
+  // Sidebar still treats pending approvals as needs_action, but in-thread footer must stay hidden
+  // because ComposerApprovalDock is already the single active action box.
+  assert.equal(resolveMatterDisposition(midRunPermission), "needs_action");
+  assert.equal(
+    resolveMatterThreadFooterCardMode(midRunPermission, { pendingApprovalCount: 1, hasActiveLeadTurn: true }),
+    "none",
+  );
+
+  const postTurnApproval = makeMatter("approval-paused", {
+    disposition: "needs_action",
+    matterPhase: "needs_boss",
+    pendingDecisionCount: 1,
+  });
+  assert.equal(
+    resolveMatterThreadFooterCardMode(postTurnApproval, { pendingApprovalCount: 1, hasActiveLeadTurn: false }),
+    "none",
+  );
+
+  const activeTurnBeforePhaseSync = makeMatter("active-turn", {
+    disposition: "needs_action",
+    matterPhase: "completed",
+    pendingDecisionCount: 0,
+  });
+  assert.equal(
+    resolveMatterThreadFooterCardMode(activeTurnBeforePhaseSync, { pendingApprovalCount: 0, hasActiveLeadTurn: true }),
+    "none",
+  );
+
+  const settledNeedsAction = makeMatter("settled", {
+    disposition: "needs_action",
+    matterPhase: "completed",
+    pendingDecisionCount: 0,
+  });
+  assert.equal(
+    resolveMatterThreadFooterCardMode(settledNeedsAction, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
+    "handoff",
+  );
+
+  const settledWaiting = makeMatter("waiting", {
+    disposition: "waiting",
+    matterPhase: "completed",
+    pendingDecisionCount: 0,
+  });
+  assert.equal(
+    resolveMatterThreadFooterCardMode(settledWaiting, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
+    "waiting",
+  );
+
+  const closedMatter = makeMatter("closed", {
+    disposition: "closed",
+    matterPhase: "completed",
+    pendingDecisionCount: 0,
+  });
+  assert.equal(
+    resolveMatterThreadFooterCardMode(closedMatter, { pendingApprovalCount: 0, hasActiveLeadTurn: false }),
+    "none",
+  );
+
+  // Wiring guard: MatterXrayView uses resolveMatterThreadFooterCardMode with pendingDecisions.length & hasActiveLeadTurn
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const xraySrc = fs.readFileSync(path.resolve(here, "../panels/MatterXrayView.tsx"), "utf8");
+  assert.match(
+    xraySrc,
+    /resolveMatterThreadFooterCardMode\(matter,\s*\{\s*pendingApprovalCount:\s*pendingDecisions\.length,\s*hasActiveLeadTurn,\s*\}\)/,
   );
 });

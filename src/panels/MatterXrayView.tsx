@@ -17,6 +17,7 @@ import {
   resolveHandoffCardPresentation,
   resolveMatterDisposition,
   resolveMatterSidebarStatus,
+  resolveMatterThreadFooterCardMode,
   type HandoffCardVariant,
 } from "../shared/matter-disposition";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
@@ -2765,7 +2766,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {isFollowupIncompleteTerminal && ev.taskId && !hasSubsequentConversation && !hasActiveLeadTurn && (
+                        {isFollowupIncompleteTerminal && ev.taskId && !hasSubsequentConversation && !hasActiveLeadTurn && pendingDecisions.length === 0 && (
                           <button
                             type="button"
                             className="pp-xray-mini-btn"
@@ -2876,7 +2877,11 @@ export const MatterXrayView = memo(function MatterXrayView({
 
           {/* Handoff Closing Card / Waiting / Closed Footer — sits naturally right below the latest reply */}
           {(() => {
-            const disp = resolveMatterDisposition(matter);
+            const footerCardMode = resolveMatterThreadFooterCardMode(matter, {
+              pendingApprovalCount: pendingDecisions.length,
+              hasActiveLeadTurn,
+            });
+            if (footerCardMode === "none") return null;
             const runHandoffAction = async (key: string, fn: () => Promise<void> | void) => {
               if (handoffBusyKey) return;
               setHandoffBusyKey(key);
@@ -2941,7 +2946,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
               </svg>
             );
-            if (disp === "needs_action") {
+            if (footerCardMode === "handoff") {
               const card = resolveHandoffCardPresentation(matter, workingLedger);
               const isReadyToClose = card.variant === "ready_to_close";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
@@ -3248,7 +3253,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </StreamCard>
               );
             }
-            if (disp === "waiting") {
+            if (footerCardMode === "waiting") {
               return (
                 <StreamCard as="section" category="handoff" tone="neutral" size="fill" className="pp-handoff-stream-card" aria-label="等待中状态">
                   <div className="pp-handoff-top">
