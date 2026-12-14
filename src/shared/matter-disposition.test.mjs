@@ -13,6 +13,7 @@ import {
   isMatterUnseen,
   isMatterViewedPending,
   partitionMyTurnMatters,
+  partitionTaskRailMatters,
   resolveHandoffCardPresentation,
   resolveMatterDisposition,
   resolveMatterSidebarStatus,
@@ -489,4 +490,91 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   assert.match(partnerTasksSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
   assert.match(xraySrc, /<SubtaskStatusGlyph status=/);
   assert.match(ledgerSrc, /function LedgerStatusIndicator/);
+});
+
+test("partitionTaskRailMatters orders needs_action -> waiting -> in_progress so autonomous running tasks sit at the bottom of open tasks", () => {
+  const unseenUrgent = makeMatter("u-urgent", {
+    disposition: "needs_action",
+    matterPhase: "needs_boss",
+    pendingDecisionCount: 1,
+    lastDeliveredAt: 1000,
+    lastViewedAt: undefined,
+  });
+  const unseenReply = makeMatter("u-reply", {
+    disposition: "needs_action",
+    matterPhase: "completed",
+    lastDeliveredAt: 3000,
+    lastViewedAt: undefined,
+  });
+  const seenPending = makeMatter("s-pending", {
+    disposition: "needs_action",
+    matterPhase: "completed",
+    lastDeliveredAt: 2500,
+    lastViewedAt: 2600,
+  });
+  const waitingSoon = makeMatter("w-soon", {
+    disposition: "waiting",
+    matterPhase: "completed",
+    waitingMeta: { wakeAt: 10_000, onWakeAction: "notify", setAt: 1000 },
+  });
+  const waitingLater = makeMatter("w-later", {
+    disposition: "waiting",
+    matterPhase: "completed",
+    waitingMeta: { wakeAt: 20_000, onWakeAction: "notify", setAt: 1000 },
+  });
+  const waitingNoWake = makeMatter("w-none", {
+    disposition: "waiting",
+    matterPhase: "completed",
+  });
+  const runningOlder = makeMatter("r-old", {
+    disposition: "in_progress",
+    matterPhase: "running",
+    task: { id: "r-old", status: "running", updatedAt: 4000 },
+  });
+  const runningNewer = makeMatter("r-new", {
+    disposition: "in_progress",
+    matterPhase: "running",
+    task: { id: "r-new", status: "running", updatedAt: 9000 },
+  });
+  const closedOlder = makeMatter("c-old", {
+    disposition: "closed",
+    matterPhase: "completed",
+    closedAt: 1500,
+  });
+  const closedNewer = makeMatter("c-new", {
+    disposition: "closed",
+    matterPhase: "completed",
+    closedAt: 8500,
+  });
+
+  const partitioned = partitionTaskRailMatters([
+    runningOlder,
+    closedOlder,
+    waitingNoWake,
+    seenPending,
+    runningNewer,
+    waitingLater,
+    unseenReply,
+    closedNewer,
+    waitingSoon,
+    unseenUrgent,
+  ]);
+
+  assert.deepEqual(
+    partitioned.openOrdered.map((m) => m.task.id),
+    [
+      "u-urgent",
+      "u-reply",
+      "s-pending",
+      "w-soon",
+      "w-later",
+      "w-none",
+      "r-new",
+      "r-old",
+    ],
+  );
+  assert.deepEqual(
+    partitioned.closed.map((m) => m.task.id),
+    ["c-new", "c-old"],
+  );
 });

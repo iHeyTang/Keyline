@@ -148,4 +148,8 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<MatterStatusGlyph kind=\{resolveMatterStatusIconKind\(matter\)\} \/>/);
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
+
+  // Open rail tasks render and pick default selection from unified attention-ordered partition (waiting before in_progress)
+  assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
+  assert.match(viewsSrc, /railPartition\.openOrdered\.map\(renderSidebarMatterItem\)/);
 });
