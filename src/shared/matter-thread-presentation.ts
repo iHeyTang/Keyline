@@ -222,8 +222,15 @@ export function collectFoldedRunApprovals(params: {
     }
 
     if (targetRun) {
-      appendTo(approvalsByRunId, targetRun.runId, d);
-      foldedDecisionIds.add(d.id);
+      const targetRunEnd = targetRun.finishedAt ?? targetRun.updatedAt;
+      const isCrossTurnTakeover = d.actionKind === "browser_takeover"
+        && targetRun.finishedAt !== undefined
+        && d.resolvedAt !== undefined
+        && d.resolvedAt > targetRunEnd + 2_000;
+      if (!isCrossTurnTakeover) {
+        appendTo(approvalsByRunId, targetRun.runId, d);
+        foldedDecisionIds.add(d.id);
+      }
     }
   }
 

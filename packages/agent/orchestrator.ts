@@ -14,10 +14,18 @@ import { extractReadableSummary } from "./text-sanitize.ts";
 export interface OrchestratorCallbacks {
   onStateChange: (channelId: string) => void;
   scheduleTick: () => void;
+  isRunActive?: (runId: string) => boolean;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
-  onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile" }) => void;
+  onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
   onMatterDelivered?: (matter: MatterSummary) => void;
 }
+
+const CROSS_TURN_RESUMABLE_APPROVAL_KINDS = new Set<ApprovalRequest["actionKind"]>([
+  "owner_escalation",
+  "browser_takeover",
+  "secret_input",
+  "capability_grant",
+]);
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
   { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary", recommended: true },
@@ -31,6 +39,9 @@ export class TeamOrchestrator {
   private readonly callbacks: OrchestratorCallbacks;
   private closed = false;
   private readonly pendingApprovals = new Map<string, {
+    runId?: string;
+    actionKind: ApprovalRequest["actionKind"];
+    detached?: boolean;
     resolve: (decision: ApprovalDecisionResult) => void;
   }>();
 
@@ -56,7 +67,9 @@ export class TeamOrchestrator {
           ? `待安全配置：${boundText(approval.title, 120)}`
           : approval.actionKind === "capability_grant"
             ? `待授权开通：${boundText(approval.title, 120)}`
-            : `待你拍板：${boundText(approval.title, 120)}`,
+            : approval.actionKind === "browser_takeover"
+              ? `等待网页接管：${boundText(approval.title.replace(/^网页需要你接管[:：]\s*/, ""), 120)}`
+              : `待你拍板：${boundText(approval.title, 120)}`,
       });
     }
     this.callbacks.onStateChange(input.channelId);
@@ -81,12 +94,57 @@ export class TeamOrchestrator {
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pendingApprovals.set(approval.id, {
+        runId: approval.runId,
+        actionKind: approval.actionKind,
+        detached: false,
         resolve: (decision) => {
           cleanup();
           resolve(decision);
         },
       });
     });
+  }
+
+  hasWaiter(approvalId: string): boolean {
+    return this.pendingApprovals.has(approvalId);
+  }
+
+  hasLiveWaiter(approvalId: string): boolean {
+    const waiter = this.pendingApprovals.get(approvalId);
+    if (!waiter || waiter.detached) return false;
+    if (waiter.runId && this.callbacks.isRunActive && !this.callbacks.isRunActive(waiter.runId)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Called when a runtime run finishes so pending approval waiters tied to that run never
+   * masquerade as a live blocked run after the child process has already exited.
+   */
+  onRunEnded(runId: string, status: "completed" | "failed" | "stopped" | "interrupted") {
+    if (!runId) return;
+    const matched: Array<[string, { runId?: string; actionKind: ApprovalRequest["actionKind"]; detached?: boolean; resolve: (decision: ApprovalDecisionResult) => void }]> = [];
+    for (const entry of this.pendingApprovals.entries()) {
+      if (entry[1].runId === runId) matched.push(entry);
+    }
+    if (matched.length === 0) return;
+
+    const at = Date.now();
+    for (const [approvalId, waiter] of matched) {
+      if (status !== "stopped" && CROSS_TURN_RESUMABLE_APPROVAL_KINDS.has(waiter.actionKind)) {
+        // Keep the approval pending so the user can finish logging in / entering secrets / granting capabilities;
+        // resolving it later will see `detached = true` and trigger a fresh continuation turn.
+        waiter.detached = true;
+        continue;
+      }
+      const note = status === "stopped" ? "运行已停止。" : "原运行已结束。";
+      try {
+        const expired = this.store.workspace.resolveApproval(approvalId, "expired", note, at);
+        this.callbacks.onApprovalResolved?.(expired, { source: "desktop", resumedLiveRun: false });
+      } catch { /* already resolved */ }
+      waiter.resolve({ status: "rejected", detached: true, note });
+    }
   }
 
   requestApproval(input: ApprovalRequestInput, signal?: AbortSignal): Promise<"approved" | "rejected"> {
@@ -106,20 +164,26 @@ export class TeamOrchestrator {
   ): ApprovalRequest {
     const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
     const waiter = this.pendingApprovals.get(resolved.id);
+    const isLiveWaiter = Boolean(
+      waiter
+      && !waiter.detached
+      && (!resolved.runId || !this.callbacks.isRunActive || this.callbacks.isRunActive(resolved.runId)),
+    );
     if (waiter) {
       waiter.resolve({
         status: status === "approved" ? "approved" : "rejected",
         ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
         ...(resolved.decisionNote ? { note: resolved.decisionNote } : {}),
+        ...(!isLiveWaiter ? { detached: true } : {}),
         ...(extra?.rememberedPreference ? { rememberedPreference: extra.rememberedPreference } : {}),
         ...(extra?.secretFulfilled ? { secretFulfilled: extra.secretFulfilled } : {}),
       });
     }
 
     if (resolved.rootTaskId) {
-      if (waiter && resolved.actionKind !== "owner_escalation") {
-        // Live runtime / tool permission / blind secret decision: resume the paused turn without
-        // mutating or cancelling the parent Matter as if it were an owner escalation decision.
+      if (isLiveWaiter && resolved.actionKind !== "owner_escalation") {
+        // Live runtime / tool permission / blind secret / browser takeover decision: resume the paused
+        // turn without mutating or cancelling the parent Matter as if it were an owner escalation decision.
         const remaining = this.store.workspace.listApprovals({
           rootTaskId: resolved.rootTaskId,
           status: "pending",
@@ -128,6 +192,7 @@ export class TeamOrchestrator {
         if (remaining.length === 0) {
           const isSecret = resolved.actionKind === "secret_input";
           const isCapability = resolved.actionKind === "capability_grant";
+          const isBrowserTakeover = resolved.actionKind === "browser_takeover";
           this.store.updateMatterMeta(resolved.rootTaskId, {
             matterPhase: "running",
             disposition: "in_progress",
@@ -137,12 +202,16 @@ export class TeamOrchestrator {
                 ? `已安全保存「${boundText(resolved.title, 90)}」，继续执行中`
                 : isCapability
                   ? `已开通「${boundText(resolved.title, 90)}」，正在加载能力并继续执行`
-                  : `已批准「${boundText(resolved.title, 90)}」，继续执行中`)
+                  : isBrowserTakeover
+                    ? "已完成网页接管，伙伴正在继续执行"
+                    : `已批准「${boundText(resolved.title, 90)}」，继续执行中`)
               : (isSecret
                 ? `已取消「${boundText(resolved.title, 90)}」配置，伙伴正在调整`
                 : isCapability
                   ? `暂未开通「${boundText(resolved.title, 90)}」，伙伴已停止操作`
-                  : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`),
+                  : isBrowserTakeover
+                    ? "已停止当前网页操作，伙伴正在调整"
+                    : `已拒绝「${boundText(resolved.title, 90)}」，伙伴正在调整执行方案`),
           });
         }
       } else {
@@ -151,7 +220,7 @@ export class TeamOrchestrator {
     }
 
     this.callbacks.onStateChange(resolved.channelId);
-    this.callbacks.onApprovalResolved?.(resolved, { source });
+    this.callbacks.onApprovalResolved?.(resolved, { source, resumedLiveRun: isLiveWaiter });
     return resolved;
   }
 
@@ -171,6 +240,47 @@ export class TeamOrchestrator {
     return true;
   }
 
+  private resolveContinuationAssignee(preferredAgentId: string | undefined, fallbackOwnerId: string): string {
+    if (preferredAgentId) {
+      const found = this.store.workspace.findAgent(preferredAgentId);
+      if (found && !found.archived) return found.id;
+    }
+    return fallbackOwnerId;
+  }
+
+  private buildMatterContinuationContext(rootId: string, matter: BackgroundTask) {
+    const existingFollowups = this.store.listFollowupsForMatter(rootId, false);
+    const latestCompletedFollowup = [...existingFollowups]
+      .reverse()
+      .find((f) => f.status === "completed" && f.result?.text?.trim());
+    const previousConclusion = latestCompletedFollowup?.result?.text?.trim() || matter.result?.text?.trim() || "";
+    const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+    return { previousConclusion, docs };
+  }
+
+  private finalizeDetachedApprovalPause(rootId: string, summary: string) {
+    const remaining = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+    if (remaining.length > 0 || this.store.hasActiveMatterWork(rootId)) return;
+    const now = Date.now();
+    this.store.updateMatterMeta(rootId, {
+      matterPhase: "completed",
+      disposition: "needs_action",
+      lastDeliveredAt: now,
+      waitingMeta: null,
+      closedAt: null,
+      bossSummary: summary,
+      handoffBrief: {
+        currentState: summary,
+        readiness: "needs_next_step",
+        highlights: [],
+        riskFlags: [],
+        nextActions: [],
+        generatedAt: now,
+        source: "heuristic",
+      },
+    });
+  }
+
   private handleMatterDecisionResolved(
     resolved: ApprovalRequest,
     status: Exclude<ApprovalStatus, "pending">,
@@ -182,6 +292,7 @@ export class TeamOrchestrator {
     const matter = this.store.background.findTask(rootId);
     if (!matter) return;
     const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
+    const targetAgentId = this.resolveContinuationAssignee(resolved.agentId, ownerAgentId);
     const choice = chosenOptionId?.trim()
       || (status === "rejected" && resolved.actionKind === "owner_escalation" ? "cancel" : "retry");
     const chosenLabel = resolved.options?.find((o) => o.id === choice)?.label ?? (status === "approved" ? "批准继续" : "驳回/终止");
@@ -190,7 +301,7 @@ export class TeamOrchestrator {
       channelId: resolved.channelId,
       taskId: resolved.taskId ?? rootId,
       rootTaskId: rootId,
-      toAgentId: ownerAgentId,
+      toAgentId: targetAgentId,
       kind: "boss_instruction",
       subject: `老板已拍板：${chosenLabel}`,
       body: [
@@ -206,6 +317,145 @@ export class TeamOrchestrator {
         ...(note?.trim() ? { decisionNote: note.trim() } : {}),
       },
     });
+
+    // Detached interactive approvals (`browser_takeover`, `secret_input`, `capability_grant`):
+    // When the originating run already exited before the user completed the step, approving must
+    // automatically kick off a continuation run, while cancelling must NOT cancel the entire Matter.
+    if (
+      resolved.actionKind === "browser_takeover"
+      || resolved.actionKind === "secret_input"
+      || resolved.actionKind === "capability_grant"
+    ) {
+      const approved = status === "approved" && choice !== "cancel";
+      if (!approved) {
+        const pausedSummary = resolved.actionKind === "browser_takeover"
+          ? (note?.trim() ? `已停止当前网页操作：${boundText(note.trim(), 100)}` : "已停止当前网页操作，可补充指示继续或结案")
+          : resolved.actionKind === "secret_input"
+            ? `已取消「${boundText(resolved.title, 90)}」配置，可补充指示继续或结案`
+            : `暂未开通「${boundText(resolved.title, 90)}」，可补充指示或调整方案`;
+        this.finalizeDetachedApprovalPause(rootId, pausedSummary);
+        return;
+      }
+
+      const detail = resolved.detail ?? {};
+      const tabId = typeof detail.tabId === "string" && detail.tabId.trim() ? detail.tabId.trim() : undefined;
+      const tabUrl = typeof detail.url === "string" && detail.url.trim() ? detail.url.trim() : undefined;
+      const tabTitle = typeof detail.title === "string" && detail.title.trim() ? detail.title.trim() : undefined;
+      const reasonLabel = typeof detail.reasonLabel === "string" && detail.reasonLabel.trim() ? detail.reasonLabel.trim() : undefined;
+
+      const bossSummary = resolved.actionKind === "browser_takeover"
+        ? (note?.trim()
+          ? `已完成网页接管（${boundText(note.trim(), 90)}），伙伴正在继续执行`
+          : "已完成网页接管，伙伴正在继续执行")
+        : resolved.actionKind === "secret_input"
+          ? `已安全保存「${boundText(resolved.title, 90)}」，伙伴正在继续执行`
+          : `已开通「${boundText(resolved.title, 90)}」，伙伴正在继续执行`;
+
+      if (resolved.taskId && resolved.taskId !== rootId) {
+        const target = this.store.background.findTask(resolved.taskId);
+        if (target && target.taskKind === "subtask" && (target.status === "failed" || target.status === "stopped" || target.status === "interrupted")) {
+          this.store.cancelQueuedRecoveries(rootId, bossSummary, target.id);
+          const feedback = resolved.actionKind === "browser_takeover"
+            ? [
+                `用户已在内置浏览器完成人工接管（「${resolved.title}」）并点击「已完成，交还伙伴继续」。`,
+                ...(tabId ? [`关联页签：${tabId}${tabUrl ? `（${tabUrl}）` : ""}`] : []),
+                ...(note?.trim() ? [`用户补充说明：${note.trim()}`] : []),
+                `第一步请先调用 browser_snapshot 确认最新登录态与页面内容，再直接继续完成剩余操作。`,
+              ].join("\n")
+            : [
+                `${bossSummary}。`,
+                ...(note?.trim() ? [`用户补充说明：${note.trim()}`] : []),
+                `请直接承接最新状态继续执行。`,
+              ].join("\n");
+          this.store.requeueTaskWithFeedback(target.id, feedback);
+          this.store.updateMatterMeta(rootId, {
+            recoveryAttempts: 0,
+            matterPhase: "running",
+            disposition: "in_progress",
+            waitingMeta: null,
+            closedAt: null,
+            handoffBrief: null,
+            bossSummary,
+          });
+          this.callbacks.scheduleTick();
+          return;
+        }
+      }
+
+      const { previousConclusion, docs } = this.buildMatterContinuationContext(rootId, matter);
+      const continuationPrompt = resolved.actionKind === "browser_takeover"
+        ? [
+            `用户已完成你在内置浏览器中发起的人工接管请求（「${resolved.title}」），并点击了「已完成，交还伙伴继续」。`,
+            ...(reasonLabel ? [`- 接管类型：${reasonLabel}`] : []),
+            ...(resolved.summary?.trim() ? [`- 原接管说明：${resolved.summary.trim()}`] : []),
+            ...(tabId ? [`- 浏览器页签 tabId：${tabId}`] : []),
+            ...(tabUrl ? [`- 发起接管时页面：${tabTitle ? `${tabTitle}（${tabUrl}）` : tabUrl}`] : []),
+            ...(note?.trim() ? [`- 用户补充说明：${note.trim()}`] : []),
+            `---`,
+            `原始任务要求：\n${boundText(matter.text, 2_000)}`,
+            ...(previousConclusion ? [`上一轮进展摘要：\n${boundText(previousConclusion, 2_400)}`] : []),
+            ...(docs.length > 0
+              ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+              : []),
+            `请立即继续执行任务：**第一步必须先调用 \`browser_snapshot\`（优先使用 ${tabId ? `tabId: "${tabId}"` : "当前任务页签"}；若该页签已关闭则调用 \`browser_list_tabs\` 或重新打开）确认最新登录态与页面内容**，然后直接承接后续步骤并完成交付；切勿重复发起已完成的登录/接管请求，也不要仅作口头说明就结束本轮。`,
+          ].join("\n\n")
+        : resolved.actionKind === "secret_input"
+          ? [
+              `用户已通过 Keyline 机密盲填卡完成「${resolved.title}」的安全配置，凭据已安全保存并按配置注入（切勿再次索要该凭据）。`,
+              ...(resolved.summary?.trim() ? [`- 原配置说明：${resolved.summary.trim()}`] : []),
+              `---`,
+              `原始任务要求：\n${boundText(matter.text, 2_000)}`,
+              ...(previousConclusion ? [`上一轮进展摘要：\n${boundText(previousConclusion, 2_400)}`] : []),
+              `请直接承接最新凭据配置继续完成剩余步骤并输出最终交付。`,
+            ].join("\n\n")
+          : [
+              `用户已批准开通「${resolved.title}」权限，新能力已在当前会话生效。`,
+              ...(resolved.summary?.trim() ? [`- 原申请说明：${resolved.summary.trim()}`] : []),
+              ...(note?.trim() ? [`- 用户补充说明：${note.trim()}`] : []),
+              `---`,
+              `原始任务要求：\n${boundText(matter.text, 2_000)}`,
+              ...(previousConclusion ? [`上一轮进展摘要：\n${boundText(previousConclusion, 2_400)}`] : []),
+              `请直接使用新开通的能力继续完成剩余步骤并输出最终交付。`,
+            ].join("\n\n");
+
+      const prefix = resolved.actionKind === "browser_takeover"
+        ? "takeover"
+        : resolved.actionKind === "secret_input"
+          ? "secret"
+          : "capability";
+      const titlePrefix = resolved.actionKind === "browser_takeover"
+        ? "承接网页接管"
+        : resolved.actionKind === "secret_input"
+          ? "承接安全配置"
+          : "承接权限开通";
+
+      this.store.createBackgroundTask({
+        ...(matter.orgId ? { orgId: matter.orgId } : {}),
+        requestId: `${prefix}:${resolved.id}`,
+        title: `${titlePrefix}：${resolved.title}`,
+        text: continuationPrompt,
+        channelId: resolved.channelId,
+        assigneeAgentId: targetAgentId,
+        parentTaskId: rootId,
+        rootTaskId: rootId,
+        taskKind: "followup",
+        workspaceMode: matter.workspaceMode ?? "isolated_dir",
+        ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+        priority: (matter.priority ?? 0) + 6,
+      });
+
+      this.store.updateMatterMeta(rootId, {
+        recoveryAttempts: 0,
+        matterPhase: "running",
+        disposition: "in_progress",
+        waitingMeta: null,
+        closedAt: null,
+        handoffBrief: null,
+        bossSummary,
+      });
+      this.callbacks.scheduleTick();
+      return;
+    }
 
     if (choice === "cancel") {
       const closedAt = Date.now();
@@ -1164,15 +1414,23 @@ export class TeamOrchestrator {
               resultText || task.result?.text,
             );
           } else {
-            this.escalateMatterToBoss({
-              rootTaskId: rootId,
-              taskId: task.id,
-              ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: `「${matter.title}」跟进执行受阻，待你拍板`,
-              summary: task.error || `跟进响应未能顺利完成（${status}）`,
-            });
-            this.callbacks.scheduleTick();
-            return;
+            const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+            if (pendingDecisions.length > 0) {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "needs_boss",
+                disposition: "needs_action",
+              });
+            } else {
+              this.escalateMatterToBoss({
+                rootTaskId: rootId,
+                taskId: task.id,
+                ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+                title: `「${matter.title}」跟进执行受阻，待你拍板`,
+                summary: task.error || `跟进响应未能顺利完成（${status}）`,
+              });
+              this.callbacks.scheduleTick();
+              return;
+            }
           }
         }
         this.callbacks.onStateChange(channelId);
@@ -1236,14 +1494,22 @@ export class TeamOrchestrator {
             resultText || task.result?.text,
           );
         } else {
-          this.escalateMatterToBoss({
-            rootTaskId: task.id,
-            taskId: task.id,
-            ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-            title: `「${task.title}」执行受阻，待你拍板`,
-            summary: task.error || `执行未能顺利完成（${status}）`,
-          });
-          return;
+          const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: task.id, status: "pending", limit: 1 });
+          if (pendingDecisions.length > 0) {
+            this.store.updateMatterMeta(task.id, {
+              matterPhase: "needs_boss",
+              disposition: "needs_action",
+            });
+          } else {
+            this.escalateMatterToBoss({
+              rootTaskId: task.id,
+              taskId: task.id,
+              ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+              title: `「${task.title}」执行受阻，待你拍板`,
+              summary: task.error || `执行未能顺利完成（${status}）`,
+            });
+            return;
+          }
         }
         this.callbacks.onStateChange(channelId);
         return;

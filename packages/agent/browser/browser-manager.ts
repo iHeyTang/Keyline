@@ -1167,7 +1167,7 @@ export class ControlledBrowserManager {
 
     const approved = decision.status === "approved" && decision.chosenOptionId !== "cancel" && stillExists;
     if (stillExists) {
-      tab.controlState = approved ? "agent" : "idle";
+      tab.controlState = approved ? (decision.detached ? "idle" : "agent") : "idle";
       if (approved) {
         try {
           const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: 120 });
@@ -1195,6 +1195,42 @@ export class ControlledBrowserManager {
       currentTitle: tab.title,
       ...(decision.note ? { note: decision.note } : {}),
     };
+  }
+
+  /**
+   * Fallback cleanup when a `browser_takeover` approval is resolved without an in-memory waiter
+   * (e.g. after app restart or detached state) so the tab never stays stuck in `awaiting_human`.
+   */
+  async completeApprovalIfPending(approvalId: string, approved: boolean, note?: string): Promise<boolean> {
+    let matched: InternalBrowserTab | undefined;
+    for (const tab of this.tabs.values()) {
+      if (tab.pendingApprovalId === approvalId) {
+        matched = tab;
+        break;
+      }
+    }
+    if (!matched) return false;
+    matched.pendingApprovalId = undefined;
+    matched.takeoverReason = undefined;
+    matched.takeoverSummary = undefined;
+    matched.controlState = "idle";
+    if (approved) {
+      try {
+        const snap = await this.driver.snapshot(matched.tabId, { maxElements: 1, maxTextChars: 120 });
+        if (snap.url) matched.url = snap.url;
+        if (snap.title) matched.title = snap.title;
+      } catch { /* best-effort refresh */ }
+    }
+    this.logAction(matched, {
+      kind: approved ? "takeover_resumed" : "takeover_cancelled",
+      summary: approved
+        ? `已完成接管，交还伙伴继续${note?.trim() ? `（${note.trim()}）` : ""}`
+        : `已终止当前网页操作${note?.trim() ? `（${note.trim()}）` : ""}`,
+      url: matched.url,
+      ok: approved,
+      actor: "human",
+    });
+    return true;
   }
 
   markRunCompleted(runId: string) {
