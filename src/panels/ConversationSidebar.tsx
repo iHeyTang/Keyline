@@ -391,7 +391,13 @@ export function ConversationSidebar({
   }, [onActiveExtensionChange]);
 
   const asideRef = useRef<HTMLElement>(null);
-  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const dragStateRef = useRef<{
+    startX: number;
+    startWidth: number;
+    currentWidth: number;
+    drawerEl: HTMLElement | null;
+    rafId: number;
+  } | null>(null);
   const [draggingResize, setDraggingResize] = useState(false);
 
   const isSplitView = Boolean(fullscreen);
@@ -430,8 +436,15 @@ export function ConversationSidebar({
     if (!onWidthChange || fullscreen) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const currentWidth = asideRef.current?.getBoundingClientRect().width ?? width ?? 360;
-    dragStateRef.current = { startX: e.clientX, startWidth: currentWidth };
+    const currentWidth = Math.round(asideRef.current?.getBoundingClientRect().width ?? width ?? 360);
+    const drawerEl = asideRef.current?.closest<HTMLElement>(".pp-ws-drawer") ?? null;
+    dragStateRef.current = {
+      startX: e.clientX,
+      startWidth: currentWidth,
+      currentWidth,
+      drawerEl,
+      rafId: 0,
+    };
     setDraggingResize(true);
     onResizingChange?.(true);
     document.body.style.cursor = "col-resize";
@@ -447,12 +460,31 @@ export function ConversationSidebar({
       ? Math.max(minWidth, Math.round(maxWidth))
       : fallbackMax;
     const next = Math.round(Math.max(minWidth, Math.min(ceiling, drag.startWidth + delta)));
-    onWidthChange(next);
+    if (next === drag.currentWidth) return;
+    drag.currentWidth = next;
+    if (drag.drawerEl) {
+      if (drag.rafId === 0) {
+        drag.rafId = requestAnimationFrame(() => {
+          const active = dragStateRef.current;
+          if (!active) return;
+          active.rafId = 0;
+          active.drawerEl?.style.setProperty("--pp-ws-sidebar-width", `${active.currentWidth}px`);
+        });
+      }
+    } else {
+      onWidthChange(next);
+    }
   }, [maxWidth, minWidth, onWidthChange]);
 
   const finishResizeDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragStateRef.current) return;
+    const drag = dragStateRef.current;
+    if (!drag) return;
+    if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    const finalWidth = drag.currentWidth;
+    const drawerEl = drag.drawerEl;
     dragStateRef.current = null;
+    drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
+    onWidthChange?.(finalWidth);
     setDraggingResize(false);
     onResizingChange?.(false);
     document.body.style.cursor = "";
@@ -460,10 +492,13 @@ export function ConversationSidebar({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-  }, [onResizingChange]);
+  }, [onResizingChange, onWidthChange]);
 
   useEffect(() => () => {
-    if (dragStateRef.current) {
+    const drag = dragStateRef.current;
+    if (drag) {
+      if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+      drag.drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
       onResizingChange?.(false);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";

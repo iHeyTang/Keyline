@@ -272,6 +272,8 @@ export function usePartnerListDragReorder({
       return true;
     };
 
+    let moveRafId = 0;
+
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const active = sessionRef.current;
       if (!active || moveEvent.pointerId !== active.pointerId) return;
@@ -285,13 +287,25 @@ export function usePartnerListDragReorder({
         }
       }
       moveEvent.preventDefault();
-      updateDragFromPointer(active);
-      ensureAutoScrollLoop(active);
+      if (moveRafId === 0) {
+        moveRafId = requestAnimationFrame(() => {
+          moveRafId = 0;
+          const live = sessionRef.current;
+          if (!live || !live.activated) return;
+          updateDragFromPointer(live);
+          ensureAutoScrollLoop(live);
+        });
+      }
     };
 
     const handlePointerUp = (upEvent: PointerEvent) => {
       const active = sessionRef.current;
       if (!active || upEvent.pointerId !== active.pointerId) return;
+      if (moveRafId !== 0) {
+        cancelAnimationFrame(moveRafId);
+        moveRafId = 0;
+        if (active.activated) updateDragFromPointer(active);
+      }
       const wasActivated = active.activated;
       const fromIndex = active.dragIndex;
       const toIndex = active.targetIndex;
@@ -305,6 +319,10 @@ export function usePartnerListDragReorder({
     const handlePointerCancel = (cancelEvent: PointerEvent) => {
       const active = sessionRef.current;
       if (!active || cancelEvent.pointerId !== active.pointerId) return;
+      if (moveRafId !== 0) {
+        cancelAnimationFrame(moveRafId);
+        moveRafId = 0;
+      }
       teardownSession(active.activated);
     };
 

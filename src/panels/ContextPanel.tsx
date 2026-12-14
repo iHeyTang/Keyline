@@ -1,9 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+
+const CONTEXT_REMARK_PLUGINS = [remarkGfm];
+
+const ContextInlineMarkdown = memo(function ContextInlineMarkdown({
+  output,
+  streaming,
+}: {
+  output: string;
+  streaming: boolean;
+}) {
+  return (
+    <Markdown remarkPlugins={CONTEXT_REMARK_PLUGINS}>
+      {streaming ? remend(output) : output}
+    </Markdown>
+  );
+});
 import type { AgentProfile, QuickAction, TaskProject, ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
 import {
   effectiveToolScopeMode,
@@ -725,9 +741,16 @@ export function ContextPanel() {
   const active = choices.indexOf(activeId ?? "");
   const enterTarget = Math.max(0, active);
 
+  const lastHeightSyncSigRef = useRef("");
+  const pointerRafRef = useRef(0);
+
   useLayoutEffect(() => {
     if (!snapshot) return;
+    lastHeightSyncSigRef.current = "";
     const resize = (height: number | null, actionBounds: number[] | null) => {
+      const sig = `${snapshot.contextId}|${height ?? ""}|${actionBounds ? actionBounds.map((n) => Math.round(n)).join(",") : ""}`;
+      if (sig === lastHeightSyncSigRef.current) return;
+      lastHeightSyncSigRef.current = sig;
       void invoke("set_context_panel_height", { contextId: snapshot.contextId, height, actionBounds }).catch(() => {});
     };
     const menu = panel.current;
@@ -754,8 +777,11 @@ export function ContextPanel() {
     fit();
     let frame = 0;
     const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(fit);
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        fit();
+      });
     });
     observer.observe(menu);
     if (panelHeader.current) observer.observe(panelHeader.current);
@@ -763,7 +789,7 @@ export function ContextPanel() {
     if (actionItems.current) observer.observe(actionItems.current);
     return () => {
       observer.disconnect();
-      cancelAnimationFrame(frame);
+      if (frame !== 0) cancelAnimationFrame(frame);
     };
   }, [
     snapshot,
@@ -773,8 +799,6 @@ export function ContextPanel() {
     loading,
     inDetailView,
     inlineRun?.status,
-    inlineRun?.output.length,
-    bgTaskComposer?.instruction.length,
     bgTaskComposer?.error,
     bgTaskComposer?.submitting,
   ]);
@@ -818,8 +842,20 @@ export function ContextPanel() {
 
   function trackPointer(event: MenuPointer) {
     pointer.current = event;
-    syncPointerChoice();
+    if (pointerRafRef.current === 0) {
+      pointerRafRef.current = requestAnimationFrame(() => {
+        pointerRafRef.current = 0;
+        refreshPointerChoice();
+      });
+    }
   }
+
+  useEffect(() => () => {
+    if (pointerRafRef.current !== 0) {
+      cancelAnimationFrame(pointerRafRef.current);
+      pointerRafRef.current = 0;
+    }
+  }, []);
 
   const refreshPointerChoice = useEffectEvent(syncPointerChoice);
   useLayoutEffect(() => {
@@ -1542,9 +1578,10 @@ export function ContextPanel() {
               <div className="context-inline-error">{inlineRun.output}</div>
             ) : (
               <div className="context-inline-output">
-                <Markdown remarkPlugins={[remarkGfm]}>
-                  {inlineRun.status === "streaming" ? remend(inlineRun.output) : inlineRun.output}
-                </Markdown>
+                <ContextInlineMarkdown
+                  output={inlineRun.output}
+                  streaming={inlineRun.status === "streaming"}
+                />
                 {inlineRun.status === "streaming" && <span className="context-inline-cursor" aria-hidden="true" />}
               </div>
             )}

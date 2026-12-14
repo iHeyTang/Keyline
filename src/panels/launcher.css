@@ -473,12 +473,12 @@
   background: var(--dl-row-selected);
   opacity: 0;
   pointer-events: none;
-  will-change: transform, height;
   transition: opacity 120ms ease;
 }
 
 .dispatch-list-highlight[data-visible] {
   opacity: 1;
+  will-change: transform;
 }
 
 .dispatch-list-highlight[data-animate] {

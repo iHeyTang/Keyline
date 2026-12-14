@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { memo, type MouseEvent, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/button.css";
 import "../../packages/ui/tooltip.css";
@@ -42,11 +42,59 @@ function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
   </svg>;
 }
 
-export function AgentReferenceLink({ href, onOpenLink, children, className }: {
+const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
+  parsed,
+  linkProps,
+  className,
+  children,
+}: {
+  parsed: Extract<AgentInternalLink, { kind: "agent" }>;
+  linkProps: {
+    href: string;
+    tabIndex: number;
+    className: string;
+    "data-reference-kind": string;
+    onClick: (event: MouseEvent<HTMLAnchorElement>) => void;
+    onAuxClick: (event: MouseEvent<HTMLAnchorElement>) => void;
+  };
+  className?: string;
+  children: ReactNode;
+}) {
+  const { agents } = useKeylineMarkdownWorkspace();
+  const resolved = resolveAgentRef(agents, parsed.id);
+  const labelText = resolved?.name || parsed.id;
+  const tip = parsed.view === "config"
+    ? `打开「${labelText}」伙伴配置`
+    : parsed.prefill
+      ? `跳转到「${labelText}」对话并预填消息`
+      : `跳转到「${labelText}」对话`;
+  return (
+    <Tooltip
+      className="agent-reference-anchor"
+      placement="up"
+      delay="slow"
+      content={tip}
+      renderAnchor={(hint) => (
+        <a
+          {...linkProps}
+          {...hint}
+          className={["agent-partner-pill", className].filter(Boolean).join(" ")}
+        >
+          <span className="agent-partner-pill-avatar" aria-hidden="true">
+            {partnerMonogram(labelText)}
+          </span>
+          <span className="agent-reference-label">{children}</span>
+          <span className="agent-partner-pill-arrow" aria-hidden="true">↗</span>
+        </a>
+      )}
+    />
+  );
+});
+
+export const AgentReferenceLink = memo(function AgentReferenceLink({ href, onOpenLink, children, className }: {
   href: string; onOpenLink(href: string): void; children: ReactNode; className?: string;
 }) {
   const parsed = agentInternalLink(href);
-  const { agents } = useKeylineMarkdownWorkspace();
   const kind = parsed?.kind;
   const linkProps = {
     href, tabIndex: 0, className: ["agent-markdown-link", className].filter(Boolean).join(" "),
@@ -57,33 +105,10 @@ export function AgentReferenceLink({ href, onOpenLink, children, className }: {
   if (!kind) return <a {...linkProps} title={href}>{children}</a>;
 
   if (parsed?.kind === "agent") {
-    const resolved = resolveAgentRef(agents, parsed.id);
-    const labelText = resolved?.name || parsed.id;
-    const tip = parsed.view === "config"
-      ? `打开「${labelText}」伙伴配置`
-      : parsed.prefill
-        ? `跳转到「${labelText}」对话并预填消息`
-        : `跳转到「${labelText}」对话`;
     return (
-      <Tooltip
-        className="agent-reference-anchor"
-        placement="up"
-        delay="slow"
-        content={tip}
-        renderAnchor={(hint) => (
-          <a
-            {...linkProps}
-            {...hint}
-            className={["agent-partner-pill", className].filter(Boolean).join(" ")}
-          >
-            <span className="agent-partner-pill-avatar" aria-hidden="true">
-              {partnerMonogram(labelText)}
-            </span>
-            <span className="agent-reference-label">{children}</span>
-            <span className="agent-partner-pill-arrow" aria-hidden="true">↗</span>
-          </a>
-        )}
-      />
+      <AgentPartnerReferenceLink parsed={parsed} linkProps={linkProps} className={className}>
+        {children}
+      </AgentPartnerReferenceLink>
     );
   }
 
@@ -95,4 +120,4 @@ export function AgentReferenceLink({ href, onOpenLink, children, className }: {
     <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" ? "capsule" : "filled"}>
       <ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span>
     </Button>} />;
-}
+});

@@ -63,7 +63,13 @@ import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentAr
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import type { ToolImageTarget } from "./agent-image";
 import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
-import { AgentComposer, MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
+import {
+  AgentComposer,
+  IsolatedAgentComposer,
+  MAX_ATTACHMENT_BYTES,
+  useIsolatedAgentDraft,
+  type DraftUpdate,
+} from "./AgentComposer";
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
@@ -256,12 +262,11 @@ export function AgentWorkspaceWindow({
   const openTasksNavRef = useRef<() => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
-  const [localDraft, setLocalDraft] = useState<AgentDraft>(emptyAgentDraft);
-  const activeDraft = controlledDraft ?? localDraft;
-  const updateDraft: DraftUpdate = useCallback((next) => {
-    if (onDraftChange) onDraftChange(next);
-    else setLocalDraft(next);
-  }, [onDraftChange]);
+  const {
+    store: chatDraftStore,
+    updateDraft,
+    hasText: composerHasText,
+  } = useIsolatedAgentDraft(controlledDraft, onDraftChange);
 
   const setSection = useCallback((next: DeskSection) => {
     setSectionState(next);
@@ -759,10 +764,28 @@ export function AgentWorkspaceWindow({
     const unlisteners: (() => void)[] = [];
     let eventBundleTimer: number | null = null;
     let lastEventBundleSyncAt = 0;
-    const scheduleEventBundleSync = () => {
+    let pendingSnapshot: Snapshot | null = null;
+    let snapshotRafId = 0;
+    let needsRefreshOnVisible = false;
+    let lastRunStructureSig = "";
+
+    const flushPendingSnapshot = () => {
+      snapshotRafId = 0;
+      const incoming = pendingSnapshot;
+      pendingSnapshot = null;
+      if (!mounted || !incoming) return;
+      setBundle((current) => {
+        if (!current) return current;
+        if (incoming.channelId && incoming.channelId !== channelId) return current;
+        return { ...current, snapshot: incoming };
+      });
+    };
+
+    const scheduleEventBundleSync = (urgent: boolean) => {
+      const intervalMs = urgent ? 320 : 1600;
       const now = Date.now();
       const elapsed = now - lastEventBundleSyncAt;
-      if (elapsed >= 320 && eventBundleTimer === null) {
+      if (elapsed >= intervalMs && eventBundleTimer === null) {
         lastEventBundleSyncAt = now;
         void loadBundle(channelId);
         return;
@@ -770,22 +793,63 @@ export function AgentWorkspaceWindow({
       if (eventBundleTimer === null) {
         eventBundleTimer = window.setTimeout(() => {
           eventBundleTimer = null;
-          if (!mounted) return;
+          if (!mounted || document.hidden) {
+            if (mounted && document.hidden) needsRefreshOnVisible = true;
+            return;
+          }
+          lastEventBundleSyncAt = Date.now();
+          void loadBundle(channelId);
+        }, Math.max(120, intervalMs - elapsed));
+      } else if (urgent) {
+        window.clearTimeout(eventBundleTimer);
+        eventBundleTimer = window.setTimeout(() => {
+          eventBundleTimer = null;
+          if (!mounted || document.hidden) {
+            if (mounted && document.hidden) needsRefreshOnVisible = true;
+            return;
+          }
           lastEventBundleSyncAt = Date.now();
           void loadBundle(channelId);
         }, Math.max(120, 320 - elapsed));
       }
     };
+
+    let wasHidden = document.hidden;
+    const onVisibilityOrFocus = () => {
+      if (!mounted) return;
+      if (document.hidden) {
+        wasHidden = true;
+        return;
+      }
+      const returnedFromHidden = wasHidden;
+      wasHidden = false;
+      if (!needsRefreshOnVisible && !returnedFromHidden) return;
+      needsRefreshOnVisible = false;
+      lastEventBundleSyncAt = Date.now();
+      void loadBundle(channelId);
+    };
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+
     void Promise.all([
       listen<Snapshot>("agent-event", (event) => {
         if (!mounted) return;
+        if (document.hidden) {
+          needsRefreshOnVisible = true;
+          return;
+        }
         const incoming = event.payload;
-        setBundle((current) => {
-          if (!current) return current;
-          if (incoming.channelId && incoming.channelId !== channelId) return current;
-          return { ...current, snapshot: incoming };
-        });
-        scheduleEventBundleSync();
+        const isCurrentChannel = !incoming.channelId || incoming.channelId === channelId;
+        if (isCurrentChannel) {
+          pendingSnapshot = incoming;
+          if (snapshotRafId === 0) {
+            snapshotRafId = requestAnimationFrame(flushPendingSnapshot);
+          }
+        }
+        const structureSig = `${incoming.channelId ?? ""}|${incoming.runs.map((r) => `${r.id}:${r.status}:${r.tools.length}:${r.artifacts.length}`).join(",")}`;
+        const structureChanged = structureSig !== lastRunStructureSig;
+        lastRunStructureSig = structureSig;
+        scheduleEventBundleSync(!isCurrentChannel || structureChanged);
       }),
       listen<WorkspaceOpenTarget>("agent-workspace-open", (event) => receive(event.payload)),
       listen<string>("agent-runtime-error", (event) => {
@@ -797,6 +861,12 @@ export function AgentWorkspaceWindow({
     });
     return () => {
       mounted = false;
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      if (snapshotRafId !== 0) {
+        cancelAnimationFrame(snapshotRafId);
+        snapshotRafId = 0;
+      }
       if (eventBundleTimer !== null) {
         window.clearTimeout(eventBundleTimer);
         eventBundleTimer = null;
@@ -807,7 +877,7 @@ export function AgentWorkspaceWindow({
 
   const currentChannel = useMemo(
     () => resolveActiveDirectChannel(bundle?.channels ?? [], channelId, bundle?.agents ?? []),
-    [bundle, channelId],
+    [bundle?.channels, bundle?.agents, channelId],
   );
 
   useEffect(() => {
@@ -817,11 +887,13 @@ export function AgentWorkspaceWindow({
   }, [bundle, currentChannel, channelId, setChannelId]);
   const agentsById = useMemo(
     () => new Map((bundle?.agents ?? []).map((a) => [a.id, a])),
-    [bundle],
+    [bundle?.agents],
   );
+  const agentsByIdRef = useRef(agentsById);
+  agentsByIdRef.current = agentsById;
   const providersById = useMemo(
     () => new Map((bundle?.providers ?? []).map((p) => [p.id, p])),
-    [bundle],
+    [bundle?.providers],
   );
   const primaryAgent = currentChannel?.primaryAgentId ? agentsById.get(currentChannel.primaryAgentId) : undefined;
   const primaryProvider = primaryAgent ? providersById.get(primaryAgent.runtimeProviderId) : undefined;
@@ -829,8 +901,20 @@ export function AgentWorkspaceWindow({
     () => (bundle?.secretaryAgentId ? agentsById.get(bundle.secretaryAgentId) : undefined)
       ?? bundle?.agents.find((a) => a.isSecretary)
       ?? bundle?.agents[0],
-    [bundle, agentsById],
+    [bundle?.secretaryAgentId, bundle?.agents, agentsById],
   );
+  const messagesByRun = useMemo(() => {
+    const grouped = new Map<string, Snapshot["messages"]>();
+    const list = bundle?.snapshot.messages;
+    if (!list) return grouped;
+    for (let i = 0; i < list.length; i += 1) {
+      const msg = list[i]!;
+      const bucket = grouped.get(msg.runId);
+      if (bucket) bucket.push(msg);
+      else grouped.set(msg.runId, [msg]);
+    }
+    return grouped;
+  }, [bundle?.snapshot.messages]);
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
   const hasRuns = Boolean(bundle?.snapshot.runs.length);
   const canRestart = Boolean(currentChannel && hasRuns && !sending && !restarting && !runningRun);
@@ -2055,11 +2139,25 @@ export function AgentWorkspaceWindow({
     }
   }, [primaryAgent?.id]);
 
+  const activeTasksMatterId = section === "tasks"
+    ? (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id ?? null)
+    : null;
+  const activeTasksMatter = activeTasksMatterId
+    ? matters.find((m) => m.task.id === activeTasksMatterId)
+    : undefined;
+  const activeTasksMatterSig = activeTasksMatterId
+    ? `${activeTasksMatterId}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}`
+    : "";
+
   useEffect(() => {
-    if (section !== "tasks") return;
-    const targetId = xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id;
-    if (targetId) void loadMatterXray(targetId);
-  }, [section, xrayMatterId, selectedTaskId, matters, loadMatterXray]);
+    if (section !== "tasks" || !activeTasksMatterId) return;
+    void loadMatterXray(activeTasksMatterId);
+  }, [section, activeTasksMatterId, activeTasksMatterSig, loadMatterXray]);
+
+  const handleOpenAgentById = useCallback((agentId: string) => {
+    const target = agentsByIdRef.current.get(agentId);
+    if (target) void ensureDirectChannel(target);
+  }, [ensureDirectChannel]);
 
   const openExternalLinkImplRef = useRef<(url: string) => void>(() => {});
   openExternalLinkImplRef.current = (url: string) => {
@@ -5008,7 +5106,7 @@ export function AgentWorkspaceWindow({
             hasVisibleReply: activeChannelReplies.length > 0,
             pendingApprovalCount: currentChannelApprovals.length,
             sending,
-            composerHasText: Boolean(activeDraft.text.trim()),
+            composerHasText,
             justCompleted: Boolean(celebratingRunId && activeChannelRun?.id === celebratingRunId),
           });
           const snapshotChannel = bundle.snapshot.channelId
@@ -5808,7 +5906,7 @@ export function AgentWorkspaceWindow({
                           </div>
                         ) : (
                       bundle!.snapshot.runs.map((run: Run) => {
-                        const runMessages = bundle!.snapshot.messages.filter((m) => m.runId === run.id);
+                        const runMessages = messagesByRun.get(run.id) ?? [];
                         const prompts = runMessages.filter((m) => m.role === "user");
                         const replies = runMessages.filter((m) => m.role === "assistant");
                         const visibleReplies = replies.filter((m) => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0);
@@ -5893,10 +5991,7 @@ export function AgentWorkspaceWindow({
                                             commands={BUILTIN_SLASH_COMMANDS}
                                             playbooks={agentPlaybooks}
                                             skills={availableComposerSkills}
-                                            onOpenAgent={(agentId) => {
-                                              const target = agentsById.get(agentId);
-                                              if (target) void ensureDirectChannel(target);
-                                            }}
+                                            onOpenAgent={handleOpenAgentById}
                                             onOpenLink={openExternalLink}
                                           />
                                         )}
@@ -6260,10 +6355,9 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
-              <AgentComposer
+              <IsolatedAgentComposer
                 composer={composerRef}
-                draft={activeDraft}
-                onDraftChange={updateDraft}
+                draftStore={chatDraftStore}
                 leadingAction={currentChannel && primaryAgent ? (
                   <ExecutionSafetyModePicker
                     partnerName={primaryAgent.name}
@@ -7819,6 +7913,7 @@ export function AgentWorkspaceWindow({
         const isAlreadyInProject = Boolean(hoverProject && isSameTaskProject(currentProjectId, hoverProject.id));
         return createPortal(
           <div
+            ref={taskProjectDrag.ghostRef}
             className="pp-task-drag-ghost"
             data-has-target={Boolean(hoverProject && !isAlreadyInProject) || undefined}
             style={{

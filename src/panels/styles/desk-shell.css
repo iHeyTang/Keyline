@@ -2859,7 +2859,6 @@ button.pp-list-row[aria-selected="true"],
   margin: 0;
   padding: 0;
   transform-origin: center 45%;
-  will-change: transform, opacity;
   animation: pp-quick-task-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 

@@ -37,7 +37,7 @@ interface FloatingGhost extends PendingCrossGhost {
   rect: RelativeBox;
 }
 
-type EnterPhase = "initial" | "swap" | "cross" | "flip";
+type EnterPhase = "initial" | "swap" | "cross" | "flip" | "idle";
 
 interface TransitionMachineState {
   partnerId: string;
@@ -57,6 +57,7 @@ interface TransitionMachineState {
 }
 
 const GHOST_CLEANUP_MS = 260;
+const ENTER_PHASE_CLEANUP_MS = 460;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -404,6 +405,20 @@ export function ChatConversationStage({
     }, GHOST_CLEANUP_MS);
     return () => window.clearTimeout(timer);
   }, [floatingGhost?.id]);
+
+  // Release entrance animation classes (and will-change compositor layer) once animation finishes.
+  useEffect(() => {
+    if (machine.enterPhase === "idle" || machine.enterPhase === "flip") return;
+    const key = machine.enterKey;
+    const timer = window.setTimeout(() => {
+      setMachine((prev) =>
+        prev.enterKey === key && prev.enterPhase !== "idle"
+          ? { ...prev, enterPhase: "idle" }
+          : prev,
+      );
+    }, ENTER_PHASE_CLEANUP_MS);
+    return () => window.clearTimeout(timer);
+  }, [machine.enterKey, machine.enterPhase]);
 
   // Ensure any running WAAPI animation cancels cleanly on unmount.
   useEffect(() => () => {

@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   Fragment,
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentProps,
   type Dispatch,
   type ReactNode,
   type RefObject,
@@ -35,7 +39,7 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { PartnerIdentityLike } from "./mofli-partner";
-import { addAgentDraftInput, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -259,7 +263,7 @@ function parentDirOf(relativePath: string): string {
   return idx > 0 ? relativePath.slice(0, idx) : "工作区根目录";
 }
 
-export function AgentComposer({
+export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
   composer,
@@ -1083,43 +1087,63 @@ export function AgentComposer({
     [syntaxSegments],
   );
 
-  const syncBackdropLayout = () => {
+  const lastBackdropWidthRef = useRef(0);
+
+  const syncBackdropScroll = useCallback(() => {
     const input = composer.current;
     const backdrop = backdropRef.current;
     if (!input || !backdrop) return;
-    if (input.clientWidth > 0) {
-      backdrop.style.width = `${input.clientWidth}px`;
+    backdrop.scrollTop = input.scrollTop;
+    backdrop.scrollLeft = input.scrollLeft;
+  }, [composer]);
+
+  const syncBackdropWidth = useCallback((explicitWidth?: number) => {
+    const input = composer.current;
+    const backdrop = backdropRef.current;
+    if (!input || !backdrop) return;
+    const width = explicitWidth ?? input.clientWidth;
+    if (width > 0 && width !== lastBackdropWidthRef.current) {
+      lastBackdropWidthRef.current = width;
+      backdrop.style.width = `${width}px`;
     }
     backdrop.scrollTop = input.scrollTop;
     backdrop.scrollLeft = input.scrollLeft;
-  };
+  }, [composer]);
 
-  useLayoutEffect(() => {
+  const fitHeight = useCallback((explicitWidth?: number) => {
     const input = composer.current;
     if (!input) return;
-    function fit() {
-      if (!input || !input.clientWidth) return;
-      input.style.height = "auto";
-      input.style.height = `${input.scrollHeight}px`;
-      syncBackdropLayout();
-    }
-    fit();
+    const width = explicitWidth ?? input.clientWidth;
+    if (!width) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+    syncBackdropWidth(width);
+  }, [composer, syncBackdropWidth]);
+
+  useLayoutEffect(() => {
+    fitHeight();
+  }, [fitHeight, draft.text, hasSyntaxHighlights]);
+
+  useEffect(() => {
+    const input = composer.current;
+    if (!input || typeof ResizeObserver === "undefined") return;
     let width = input.clientWidth;
     let frame = 0;
-    const resize = new ResizeObserver(() => {
-      if (input.clientWidth === width || frame) return;
+    const resize = new ResizeObserver((entries) => {
+      const nextWidth = Math.round(entries[0]?.contentRect.width ?? input.clientWidth);
+      if (!nextWidth || nextWidth === width || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         width = input.clientWidth;
-        fit();
+        fitHeight(width);
       });
     });
     resize.observe(input);
     return () => {
       resize.disconnect();
-      cancelAnimationFrame(frame);
+      if (frame) cancelAnimationFrame(frame);
     };
-  }, [composer, draft.text, hasSyntaxHighlights]);
+  }, [composer, fitHeight]);
 
   function send() {
     if (!canSend) return;
@@ -1829,7 +1853,7 @@ export function AgentComposer({
             value={draft.text}
             disabled={pending}
             placeholder={effectivePlaceholder}
-            onScroll={syncBackdropLayout}
+            onScroll={syncBackdropScroll}
             onChange={(event) => {
               const text = event.target.value;
               setCaret(event.target.selectionStart ?? text.length);
@@ -2053,8 +2077,95 @@ export function AgentComposer({
       </div>
     </form>
   );
-}
+});
 
 function displayError(error: unknown) {
   return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试。";
 }
+
+export interface IsolatedAgentDraftStore {
+  getSnapshot: () => AgentDraft;
+  subscribe: (listener: () => void) => () => void;
+  update: DraftUpdate;
+}
+
+/**
+ * Isolates high-frequency keystroke draft state from monolithic parent components
+ * (AgentWorkspaceWindow / MatterXrayView). Only flips lightweight boolean flags in
+ * the parent when empty <-> non-empty state changes; full draft updates re-render
+ * only IsolatedAgentComposer.
+ */
+export function useIsolatedAgentDraft(
+  controlledDraft?: AgentDraft,
+  onControlledChange?: DraftUpdate,
+): {
+  store: IsolatedAgentDraftStore;
+  updateDraft: DraftUpdate;
+  hasText: boolean;
+  hasAttachments: boolean;
+} {
+  const draftRef = useRef<AgentDraft>(controlledDraft ?? emptyAgentDraft());
+  const listenersRef = useRef(new Set<() => void>());
+  const controlledRef = useRef(controlledDraft);
+  const onControlledChangeRef = useRef(onControlledChange);
+  controlledRef.current = controlledDraft;
+  onControlledChangeRef.current = onControlledChange;
+
+  const [hasText, setHasText] = useState(() => Boolean(draftRef.current.text.trim()));
+  const [hasAttachments, setHasAttachments] = useState(() => draftRef.current.attachments.length > 0);
+
+  useEffect(() => {
+    if (controlledDraft === undefined) return;
+    if (draftRef.current !== controlledDraft) {
+      draftRef.current = controlledDraft;
+      const nextHasText = Boolean(controlledDraft.text.trim());
+      const nextHasAttachments = controlledDraft.attachments.length > 0;
+      setHasText((prev) => (prev === nextHasText ? prev : nextHasText));
+      setHasAttachments((prev) => (prev === nextHasAttachments ? prev : nextHasAttachments));
+      listenersRef.current.forEach((listener) => listener());
+    }
+  }, [controlledDraft]);
+
+  const updateDraft: DraftUpdate = useCallback((next) => {
+    if (onControlledChangeRef.current) {
+      onControlledChangeRef.current(next);
+      return;
+    }
+    const prev = draftRef.current;
+    const resolved = typeof next === "function" ? next(prev) : next;
+    if (resolved === prev) return;
+    draftRef.current = resolved;
+    const nextHasText = Boolean(resolved.text.trim());
+    const nextHasAttachments = resolved.attachments.length > 0;
+    setHasText((curr) => (curr === nextHasText ? curr : nextHasText));
+    setHasAttachments((curr) => (curr === nextHasAttachments ? curr : nextHasAttachments));
+    listenersRef.current.forEach((listener) => listener());
+  }, []);
+
+  const store = useMemo<IsolatedAgentDraftStore>(() => ({
+    getSnapshot: () => controlledRef.current ?? draftRef.current,
+    subscribe: (listener) => {
+      listenersRef.current.add(listener);
+      return () => {
+        listenersRef.current.delete(listener);
+      };
+    },
+    update: updateDraft,
+  }), [updateDraft]);
+
+  return { store, updateDraft, hasText, hasAttachments };
+}
+
+export const IsolatedAgentComposer = memo(function IsolatedAgentComposer({
+  draftStore,
+  ...rest
+}: Omit<ComponentProps<typeof AgentComposer>, "draft" | "onDraftChange"> & {
+  draftStore: IsolatedAgentDraftStore;
+}) {
+  const draft = useSyncExternalStore(
+    draftStore.subscribe,
+    draftStore.getSnapshot,
+    draftStore.getSnapshot,
+  );
+  return <AgentComposer {...rest} draft={draft} onDraftChange={draftStore.update} />;
+});

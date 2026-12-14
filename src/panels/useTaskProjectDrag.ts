@@ -37,8 +37,12 @@ interface ActiveTaskDragSession {
   pointerId: number;
   startX: number;
   startY: number;
+  clientX: number;
+  clientY: number;
   activated: boolean;
   hoverProjectId: string | null;
+  dropTargets: Array<{ projectId: string; rect: DOMRect }>;
+  rafId: number;
 }
 
 function collectProjectDropRects(): Array<{ projectId: string; rect: DOMRect }> {
@@ -68,6 +72,7 @@ export function useTaskProjectDrag({
   onDropTaskOnProject: (matterId: string, projectId: string) => void;
 }) {
   const sessionRef = useRef<ActiveTaskDragSession | null>(null);
+  const ghostElRef = useRef<HTMLDivElement | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
@@ -75,6 +80,14 @@ export function useTaskProjectDrag({
   onDropRef.current = onDropTaskOnProject;
 
   const [dragState, setDragState] = useState<TaskDragRenderState | null>(null);
+
+  const ghostRef = useCallback((el: HTMLDivElement | null) => {
+    ghostElRef.current = el;
+    const session = sessionRef.current;
+    if (el && session && session.activated) {
+      el.style.transform = `translate3d(${Math.round(session.clientX + 14)}px, ${Math.round(session.clientY + 12)}px, 0)`;
+    }
+  }, []);
 
   const restoreBodyStyles = useCallback(() => {
     document.body.style.cursor = "";
@@ -93,6 +106,11 @@ export function useTaskProjectDrag({
   }, []);
 
   const teardownSession = useCallback((wasActivated: boolean) => {
+    const active = sessionRef.current;
+    if (active && active.rafId !== 0) {
+      cancelAnimationFrame(active.rafId);
+      active.rafId = 0;
+    }
     cleanupListenersRef.current?.();
     cleanupListenersRef.current = null;
     sessionRef.current = null;
@@ -153,26 +171,41 @@ export function useTaskProjectDrag({
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      clientX: event.clientX,
+      clientY: event.clientY,
       activated: false,
       hoverProjectId: null,
+      dropTargets: [],
+      rafId: 0,
     };
     sessionRef.current = session;
 
-    const updateHoverAndRender = (clientX: number, clientY: number) => {
-      const hoverProjectId = hitTestProjectDropTarget({ x: clientX, y: clientY }, collectProjectDropRects());
-      session.hoverProjectId = hoverProjectId;
-      setDragState({
-        matterId: session.matterId,
-        title: session.title,
-        currentProjectId: session.currentProjectId,
-        clientX,
-        clientY,
-        hoverProjectId,
-      });
+    const flushFrame = (forceCommit = false) => {
+      session.rafId = 0;
+      if (sessionRef.current !== session || !session.activated) return;
+      const { clientX, clientY } = session;
+      if (ghostElRef.current) {
+        ghostElRef.current.style.transform = `translate3d(${Math.round(clientX + 14)}px, ${Math.round(clientY + 12)}px, 0)`;
+      }
+      const nextHoverProjectId = hitTestProjectDropTarget({ x: clientX, y: clientY }, session.dropTargets);
+      if (forceCommit || nextHoverProjectId !== session.hoverProjectId) {
+        session.hoverProjectId = nextHoverProjectId;
+        setDragState({
+          matterId: session.matterId,
+          title: session.title,
+          currentProjectId: session.currentProjectId,
+          clientX,
+          clientY,
+          hoverProjectId: nextHoverProjectId,
+        });
+      }
     };
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       if (sessionRef.current !== session || moveEvent.pointerId !== session.pointerId) return;
+      session.clientX = moveEvent.clientX;
+      session.clientY = moveEvent.clientY;
+      let justActivated = false;
       if (!session.activated) {
         if (!shouldActivateTaskDrag(
           { x: session.startX, y: session.startY },
@@ -182,12 +215,20 @@ export function useTaskProjectDrag({
           return;
         }
         session.activated = true;
+        justActivated = true;
+        session.dropTargets = collectProjectDropRects();
         document.body.style.cursor = "grabbing";
         document.body.style.userSelect = "none";
         window.getSelection()?.removeAllRanges();
       }
       moveEvent.preventDefault();
-      updateHoverAndRender(moveEvent.clientX, moveEvent.clientY);
+      if (justActivated) {
+        flushFrame(true);
+        return;
+      }
+      if (session.rafId === 0) {
+        session.rafId = requestAnimationFrame(() => flushFrame(false));
+      }
     };
 
     const finishDrag = (commit: boolean) => {
@@ -250,6 +291,7 @@ export function useTaskProjectDrag({
 
   return {
     dragState,
+    ghostRef,
     draggingMatterId: dragState?.matterId ?? null,
     hoverProjectId: dragState?.hoverProjectId ?? null,
     handleTaskPointerDown,

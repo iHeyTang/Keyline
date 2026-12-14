@@ -17,9 +17,9 @@ import type {
 import {
   resolveDesktopPetMofli,
   type DesktopPetSettingsRecord,
-} from "../settings/DesktopPetSettings";
-import type { PartnerCompanionScene } from "./mofli-partner";
-import { MATTER_PHASE_META } from "./PaperclipViews";
+  type PartnerCompanionScene,
+} from "./mofli-partner";
+import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
@@ -310,7 +310,10 @@ export function DesktopPetWindow() {
     }
   }, []);
 
+  const petVisibleRef = useRef(true);
+
   const scheduleBundleSync = useCallback((immediate = false) => {
+    if (!petVisibleRef.current || document.hidden) return;
     if (immediate) {
       if (bundleThrottleRef.current !== null) {
         window.clearTimeout(bundleThrottleRef.current);
@@ -320,15 +323,16 @@ export function DesktopPetWindow() {
       return;
     }
     const elapsed = Date.now() - lastBundleFetchRef.current;
-    if (elapsed >= 320 && bundleThrottleRef.current === null) {
+    if (elapsed >= 1800 && bundleThrottleRef.current === null) {
       void loadBundle();
       return;
     }
     if (bundleThrottleRef.current === null) {
       bundleThrottleRef.current = window.setTimeout(() => {
         bundleThrottleRef.current = null;
+        if (!petVisibleRef.current || document.hidden) return;
         void loadBundle();
-      }, Math.max(120, 320 - elapsed));
+      }, Math.max(250, 1800 - elapsed));
     }
   }, [loadBundle]);
 
@@ -521,9 +525,15 @@ export function DesktopPetWindow() {
       }),
       listen<{ visible: boolean }>("desktop-pet-state", (event) => {
         if (mounted && event.payload?.visible) {
+          petVisibleRef.current = true;
           void loadPetSettings();
           void loadBundle();
         } else if (mounted && event.payload && !event.payload.visible) {
+          petVisibleRef.current = false;
+          if (bundleThrottleRef.current !== null) {
+            window.clearTimeout(bundleThrottleRef.current);
+            bundleThrottleRef.current = null;
+          }
           setBubbleQueue([]);
         }
       }),
@@ -532,9 +542,12 @@ export function DesktopPetWindow() {
       else list.forEach((fn) => fn());
     });
 
+    // Only do a calm 15s safety sync while the mini hub is expanded; idle collapsed pet relies on push events.
     const timer = window.setInterval(() => {
-      if (!document.hidden) void loadBundle();
-    }, 5000);
+      if (petVisibleRef.current && !document.hidden && expandedRef.current) {
+        void loadBundle();
+      }
+    }, 15000);
 
     return () => {
       mounted = false;

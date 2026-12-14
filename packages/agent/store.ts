@@ -301,7 +301,7 @@ export class AgentStore {
     this.webWatchers = new WebWatcherStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 3000;
     `);
     // Node.js `node:sqlite` enables `PRAGMA foreign_keys = 1` by default.
@@ -2813,16 +2813,25 @@ export class AgentStore {
     };
   }
 
-  saveAssistant(runId: string, assistantId: string, text: string) {
+  saveAssistant(
+    runId: string,
+    assistantId: string,
+    text: string,
+    options?: { skipFts?: boolean },
+  ) {
     if (!text) {
       this.db.prepare("DELETE FROM messages WHERE id = ? AND run_id = ? AND role = 'assistant'").run(assistantId, runId);
       return;
     }
     const owner = this.db.prepare("SELECT channel_id AS channelId, agent_id AS agentId FROM runs WHERE id = ?")
       .get(runId) as { channelId: string | null; agentId: string | null } | undefined;
-    this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
-      VALUES (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
-      .run(assistantId, runId, text, Date.now(), owner?.channelId ?? DEFAULT_CHANNEL_ID, owner?.agentId ?? DEFAULT_AGENT_ID);
+    const now = Date.now();
+    if (options?.skipFts) {
+      this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
+        VALUES (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
+        .run(assistantId, runId, text, now, owner?.channelId ?? DEFAULT_CHANNEL_ID, owner?.agentId ?? DEFAULT_AGENT_ID);
+      return;
+    }
     let ch: { orgId?: string; title?: string } | undefined;
     if (owner?.channelId) {
       try {
@@ -2831,13 +2840,18 @@ export class AgentStore {
         ch = undefined;
       }
     }
-    this.fts.upsert({
-      kind: "message",
-      entityId: assistantId,
-      orgId: ch?.orgId ?? null,
-      title: ch?.title ?? "",
-      body: text,
-      updatedAt: Date.now(),
+    this.transaction(() => {
+      this.db.prepare(`INSERT INTO messages (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
+        VALUES (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`)
+        .run(assistantId, runId, text, now, owner?.channelId ?? DEFAULT_CHANNEL_ID, owner?.agentId ?? DEFAULT_AGENT_ID);
+      this.fts.upsert({
+        kind: "message",
+        entityId: assistantId,
+        orgId: ch?.orgId ?? null,
+        title: ch?.title ?? "",
+        body: text,
+        updatedAt: now,
+      });
     });
   }
 

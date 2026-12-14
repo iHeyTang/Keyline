@@ -152,22 +152,26 @@
   padding: 2px 4px;
   border-radius: 999px;
   border: 1px solid rgba(20, 20, 19, 0.09);
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.11), 0 1px 2px rgba(15, 23, 42, 0.06);
   opacity: 0;
+  visibility: hidden;
   transform: translateY(2px);
   pointer-events: none;
-  transition: opacity 150ms ease, transform 150ms ease;
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 150ms;
 }
 
 .dp-pet-anchor:hover .dp-hover-dock,
 .dp-pet-anchor:focus-within .dp-hover-dock,
 .dp-root[data-expanded="true"] .dp-hover-dock {
   opacity: 1;
+  visibility: visible;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   transform: translateY(0);
   pointer-events: auto;
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 0s;
 }
 
 .dp-dock-btn {

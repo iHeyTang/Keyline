@@ -62,13 +62,31 @@ export function getMofliRegistry(): PetRegistry {
 
 const STATIC_FRAME_CACHE_LIMIT = 128;
 const staticFrameCache = new Map<string, Frame>();
+const CONFIG_KEY_WEAK_CACHE = new WeakMap<object, string>();
+const RESOLVED_CONFIG_WEAK_CACHE = new WeakMap<object, PetConfig>();
+const RESOLVED_CONFIG_KEY_CACHE_LIMIT = 128;
+const resolvedConfigKeyCache = new Map<string, PetConfig>();
+const FALLBACK_PARTNER_CONFIG_CACHE_LIMIT = 128;
+const fallbackPartnerConfigCache = new Map<string, PetConfig>();
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V, limit: number) {
+  cache.set(key, value);
+  if (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
 
 export function mofliConfigKey(config: PetConfig | AgentMofliConfig): string {
-  return JSON.stringify({
+  const cached = CONFIG_KEY_WEAK_CACHE.get(config as object);
+  if (cached !== undefined) return cached;
+  const key = JSON.stringify({
     skin: config.skin,
     rigConfig: config.rigConfig,
     attachments: config.attachments,
   });
+  CONFIG_KEY_WEAK_CACHE.set(config as object, key);
+  return key;
 }
 
 export function normalizeStaticMofliConfig(config: PetConfig | AgentMofliConfig): PetConfig {
@@ -344,20 +362,43 @@ export function defaultMofliConfigForPartner(
   }).mofli as unknown as PetConfig;
 }
 
+function resolveCachedMofliCandidate(candidate: AgentMofliConfig | PetConfig): PetConfig | null {
+  const byRef = RESOLVED_CONFIG_WEAK_CACHE.get(candidate as object);
+  if (byRef) return byRef;
+  const sig = mofliConfigKey(candidate);
+  const byKey = resolvedConfigKeyCache.get(sig);
+  if (byKey) {
+    RESOLVED_CONFIG_WEAK_CACHE.set(candidate as object, byKey);
+    return byKey;
+  }
+  try {
+    const resolved = getMofliRegistry().resolve(candidate).config;
+    RESOLVED_CONFIG_WEAK_CACHE.set(candidate as object, resolved);
+    RESOLVED_CONFIG_WEAK_CACHE.set(resolved as object, resolved);
+    setBoundedCache(resolvedConfigKeyCache, sig, resolved, RESOLVED_CONFIG_KEY_CACHE_LIMIT);
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
 export function resolvePartnerMofliConfig(
   agent?: Partial<PartnerIdentityLike> | null,
   override?: AgentMofliConfig | PetConfig | null,
 ): PetConfig {
   const candidate = override ?? agent?.avatar?.mofli;
   if (candidate) {
-    try {
-      const resolved = getMofliRegistry().resolve(candidate);
-      return resolved.config;
-    } catch {
-      // Fall back safely if stored config references an uninstalled custom rig/attachment
-    }
+    const resolved = resolveCachedMofliCandidate(candidate);
+    if (resolved) return resolved;
   }
-  return defaultMofliConfigForPartner(agent);
+  const fallbackKey = agent
+    ? `${agent.id ?? ""}\0${agent.name ?? ""}\0${agent.roleTitle ?? ""}\0${agent.description ?? ""}\0${agent.isSecretary ? "1" : "0"}`
+    : "__default_secretary__";
+  const cachedFallback = fallbackPartnerConfigCache.get(fallbackKey);
+  if (cachedFallback) return cachedFallback;
+  const designed = defaultMofliConfigForPartner(agent);
+  setBoundedCache(fallbackPartnerConfigCache, fallbackKey, designed, FALLBACK_PARTNER_CONFIG_CACHE_LIMIT);
+  return designed;
 }
 
 export interface DesktopPetSettingsRecord {
@@ -373,15 +414,17 @@ export function defaultDesktopPetMofli(): PetConfig {
   return structuredClone(sprout.config);
 }
 
+let cachedDefaultDesktopPetMofli: PetConfig | null = null;
+
 export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): PetConfig {
   if (mofli) {
-    try {
-      return getMofliRegistry().resolve(mofli).config;
-    } catch {
-      // Fall back safely to default Keyline pet
-    }
+    const resolved = resolveCachedMofliCandidate(mofli);
+    if (resolved) return resolved;
   }
-  return defaultDesktopPetMofli();
+  if (!cachedDefaultDesktopPetMofli) {
+    cachedDefaultDesktopPetMofli = defaultDesktopPetMofli();
+  }
+  return cachedDefaultDesktopPetMofli;
 }
 
 /* --------------------------------------------------------------------------

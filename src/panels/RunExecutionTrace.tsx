@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type { ApprovalRequest, Artifact, Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
@@ -614,7 +614,7 @@ function TraceStepItem({
   );
 }
 
-export function RunExecutionTrace({
+export const RunExecutionTrace = memo(function RunExecutionTrace({
   run,
   cliLogs,
   finalReplyText,
@@ -918,4 +918,4 @@ export function RunExecutionTrace({
       {localPreviewModalNode}
     </div>
   );
-}
+});

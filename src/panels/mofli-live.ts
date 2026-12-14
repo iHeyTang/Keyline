@@ -22,6 +22,8 @@ export interface MountMofliPetOptions {
   ariaLabel?: string;
   /** Optional wider container (or window) to track cursor gaze from outside the SVG bounds. */
   gazeTarget?: HTMLElement | Window | null;
+  /** True when mounted in the always-on-top standalone Desktop Pet window (stays alive when unfocused). */
+  alwaysOnTopWindow?: boolean;
   gazeRadius?: number;
   /** Invoked when user taps/pokes the pet without dragging. */
   onTap?: () => void;
@@ -58,6 +60,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     surfaceMode = "canvas",
     ariaLabel,
     gazeTarget,
+    alwaysOnTopWindow = false,
     gazeRadius = 280,
     onTap,
     onDoubleClick,
@@ -70,8 +73,14 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   const renderer = createMofliRenderer(container, { surfaceMode });
   const svg = renderer.svg;
   const tactile = surfaceMode !== "none" && hasTactileMaterial(config);
-  // Cap tactile WebGL2->Canvas2D frames at ~60fps (keeps 120Hz ProMotion Macs cool with zero stutter).
-  const minFrameMs = tactile ? 16 : 0;
+  // Adaptive frame pacing:
+  // - Active interaction / busy scene: ~45fps tactile (WebGL2) / ~60fps vector (never uncapped 120Hz)
+  // - Calm ambient breathing: ~24fps tactile / ~30fps vector (indistinguishable for slow breathing, 2.5-4x lighter)
+  // - Unfocused in-window interactive companion: ~10fps
+  const activeFrameMs = tactile ? 22 : 16;
+  const idleFrameMs = tactile ? 42 : 33;
+  const unfocusedFrameMs = 100;
+  const INTERACTION_BOOST_MS = 1600;
 
   if (interactive) {
     svg.setAttribute("role", "button");
@@ -98,6 +107,8 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   let time = 0;
   let lastTickMs = 0;
   let lastDrawMs = -Infinity;
+  let lastInteractionMs = 0;
+  let currentActivity: Activity = "idle";
   let raf = 0;
   let pointer: number | null = null;
   let start = { x: 0, y: 0 };
@@ -106,46 +117,36 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   let dragTarget = { x: 0, y: 0 };
   let dragCurrent = { x: 0, y: 0 };
 
+  let isDocVisible = typeof document === "undefined" ? true : !document.hidden;
+  let isIntersecting = true;
+  let isWindowFocused = typeof document === "undefined" || typeof document.hasFocus !== "function"
+    ? true
+    : document.hasFocus();
+
   const media = matchMedia("(prefers-reduced-motion: reduce)");
 
-  const drawNow = (nowMs = performance.now()) => {
-    if (dead) return;
-    lastDrawMs = nowMs;
-    const reduced = media.matches;
-    renderer.render(
-      composeAttachments(
-        engine.sample(time, reduced),
-        instances,
-        reduced ? 0 : time,
-      ),
-    );
+  // Cached SVG screen rect for gaze calculations (avoids forced getBoundingClientRect on every pointermove)
+  let cachedGazeRect: DOMRect | null = null;
+  let cachedGazeRectAt = 0;
+  let pendingGaze: { clientX: number; clientY: number; radius: number | null } | null = null;
+
+  const invalidateGazeRect = () => {
+    cachedGazeRect = null;
+    cachedGazeRectAt = 0;
   };
 
-  const tick = (ms: number) => {
-    if (dead) return;
-    const dt = lastTickMs ? Math.min((ms - lastTickMs) / 1000, 0.05) : 0;
-    lastTickMs = ms;
-    if (!document.hidden) {
-      time += dt;
-      const reduced = media.matches;
-      const k = reduced ? 1 : 1 - Math.exp(-18 * dt);
-      dragCurrent = {
-        x: dragCurrent.x + (dragTarget.x - dragCurrent.x) * k,
-        y: dragCurrent.y + (dragTarget.y - dragCurrent.y) * k,
-      };
-      engine.handle({ type: "drag", value: dragCurrent }, time);
-      if (minFrameMs === 0 || ms - lastDrawMs >= minFrameMs) {
-        drawNow(ms);
-      }
+  const readGazeRect = (nowMs: number): DOMRect => {
+    if (cachedGazeRect && nowMs - cachedGazeRectAt < 250) {
+      return cachedGazeRect;
     }
-    raf = requestAnimationFrame(tick);
+    const next = svg.getBoundingClientRect();
+    cachedGazeRect = next;
+    cachedGazeRectAt = nowMs;
+    return next;
   };
 
-  const abort = new AbortController();
-  const signal = abort.signal;
-
-  const updateLookFromClient = (clientX: number, clientY: number, radius: number | null) => {
-    const box = svg.getBoundingClientRect();
+  const applyLook = (clientX: number, clientY: number, radius: number | null, nowMs: number) => {
+    const box = readGazeRect(nowMs);
     if (!box.width || !box.height) return;
     let lx: number;
     let ly: number;
@@ -161,6 +162,147 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     engine.handle({ type: "look", value: { x: lx, y: ly } }, time);
   };
 
+  const drawNow = (nowMs = performance.now()) => {
+    if (dead) return;
+    lastDrawMs = nowMs;
+    const reduced = media.matches;
+    renderer.render(
+      composeAttachments(
+        engine.sample(time, reduced),
+        instances,
+        reduced ? 0 : time,
+      ),
+    );
+  };
+
+  const shouldAnimate = (): boolean => {
+    if (dead || media.matches || !isDocVisible || !isIntersecting) return false;
+    if (!alwaysOnTopWindow && !interactive && !isWindowFocused) return false;
+    return true;
+  };
+
+  const resolveMinFrameMs = (nowMs: number): number => {
+    if (!alwaysOnTopWindow && !isWindowFocused) return unfocusedFrameMs;
+    const interacting = pointer !== null || nowMs - lastInteractionMs < INTERACTION_BOOST_MS;
+    if (interacting || currentActivity !== "idle") return activeFrameMs;
+    return idleFrameMs;
+  };
+
+  const stopLoop = () => {
+    if (raf !== 0) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    lastTickMs = 0;
+  };
+
+  const ensureLoop = () => {
+    if (dead || raf !== 0 || !shouldAnimate()) return;
+    lastTickMs = 0;
+    raf = requestAnimationFrame(tick);
+  };
+
+  const syncLoopState = (drawOnPause = false) => {
+    if (shouldAnimate()) {
+      ensureLoop();
+    } else {
+      stopLoop();
+      if (drawOnPause && !dead && isDocVisible && isIntersecting) {
+        drawNow();
+      }
+    }
+  };
+
+  const tick = (ms: number) => {
+    raf = 0;
+    if (!shouldAnimate()) {
+      lastTickMs = 0;
+      return;
+    }
+    const dt = lastTickMs ? Math.min((ms - lastTickMs) / 1000, 0.05) : 0;
+    lastTickMs = ms;
+    time += dt;
+    if (pendingGaze) {
+      const gaze = pendingGaze;
+      pendingGaze = null;
+      applyLook(gaze.clientX, gaze.clientY, gaze.radius, ms);
+    }
+    const k = 1 - Math.exp(-18 * dt);
+    dragCurrent = {
+      x: dragCurrent.x + (dragTarget.x - dragCurrent.x) * k,
+      y: dragCurrent.y + (dragTarget.y - dragCurrent.y) * k,
+    };
+    engine.handle({ type: "drag", value: dragCurrent }, time);
+    if (ms - lastDrawMs >= resolveMinFrameMs(ms)) {
+      drawNow(ms);
+    }
+    raf = requestAnimationFrame(tick);
+  };
+
+  const abort = new AbortController();
+  const signal = abort.signal;
+
+  if (typeof document !== "undefined") {
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        isDocVisible = !document.hidden;
+        if (isDocVisible) invalidateGazeRect();
+        syncLoopState(false);
+      },
+      { signal },
+    );
+  }
+  window.addEventListener(
+    "focus",
+    () => {
+      isWindowFocused = true;
+      invalidateGazeRect();
+      syncLoopState(false);
+    },
+    { signal },
+  );
+  window.addEventListener(
+    "blur",
+    () => {
+      isWindowFocused = false;
+      syncLoopState(false);
+    },
+    { signal },
+  );
+  window.addEventListener("resize", invalidateGazeRect, { signal, passive: true });
+  media.addEventListener?.("change", () => syncLoopState(true), { signal });
+
+  let intersectionObserver: IntersectionObserver | null = null;
+  if (typeof IntersectionObserver !== "undefined") {
+    intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const nextVisible = entry.isIntersecting;
+        if (nextVisible === isIntersecting) return;
+        isIntersecting = nextVisible;
+        if (nextVisible) invalidateGazeRect();
+        syncLoopState(false);
+      },
+      { rootMargin: "48px" },
+    );
+    intersectionObserver.observe(container);
+  }
+
+  const scheduleGazeFromClient = (clientX: number, clientY: number, radius: number | null) => {
+    const nowMs = performance.now();
+    lastInteractionMs = nowMs;
+    pendingGaze = { clientX, clientY, radius };
+    if (media.matches) {
+      applyLook(clientX, clientY, radius, nowMs);
+      pendingGaze = null;
+      drawNow(nowMs);
+    } else {
+      ensureLoop();
+    }
+  };
+
   let activeGazeTarget: HTMLElement | Window | null = null;
   let gazeAbort: AbortController | null = null;
 
@@ -174,12 +316,13 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     const gazeSignal = gazeAbort.signal;
     const onGlobalMove = (e: Event) => {
       const pe = e as PointerEvent;
-      if (pointer !== null) return;
+      if (pointer !== null || !isIntersecting || !isDocVisible) return;
       if (pe.target instanceof Node && svg.contains(pe.target)) return;
-      updateLookFromClient(pe.clientX, pe.clientY, gazeRadius);
+      scheduleGazeFromClient(pe.clientX, pe.clientY, gazeRadius);
     };
     const onGlobalLeave = () => {
       if (pointer === null) {
+        pendingGaze = null;
         engine.handle({ type: "hover", value: false }, time);
       }
     };
@@ -191,8 +334,10 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     svg.addEventListener(
       "pointermove",
       (e) => {
-        updateLookFromClient(e.clientX, e.clientY, null);
+        const nowMs = performance.now();
+        lastInteractionMs = nowMs;
         if (pointer === e.pointerId) {
+          applyLook(e.clientX, e.clientY, null, nowMs);
           const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
           if (dist > 6) moved = true;
           if (onWindowDragStart && moved && !handedOffDrag) {
@@ -211,7 +356,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
             return;
           }
           if (!onWindowDragStart) {
-            const box = svg.getBoundingClientRect();
+            const box = readGazeRect(nowMs);
             if (box.width > 0 && box.height > 0) {
               dragTarget = {
                 x: clamp(((e.clientX - start.x) / box.width) * 3),
@@ -219,6 +364,8 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
               };
             }
           }
+        } else {
+          scheduleGazeFromClient(e.clientX, e.clientY, null);
         }
       },
       { signal },
@@ -229,6 +376,8 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
       (e) => {
         if (pointer !== null || e.button !== 0) return;
         pointer = e.pointerId;
+        lastInteractionMs = performance.now();
+        invalidateGazeRect();
         start = { x: e.clientX, y: e.clientY };
         moved = false;
         handedOffDrag = false;
@@ -239,6 +388,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
         }
         engine.handle({ type: "press", value: true }, time);
         drawNow();
+        ensureLoop();
       },
       { signal },
     );
@@ -246,6 +396,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
     const release = (e: PointerEvent) => {
       if (pointer !== e.pointerId) return;
       pointer = null;
+      lastInteractionMs = performance.now();
       engine.handle({ type: "press", value: false }, time);
       dragTarget = { x: 0, y: 0 };
       if (e.type === "pointerup" && !moved && !handedOffDrag) {
@@ -282,6 +433,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
       "pointerleave",
       () => {
         if (pointer === null && !activeGazeTarget) {
+          pendingGaze = null;
           engine.handle({ type: "hover", value: false }, time);
         }
       },
@@ -293,6 +445,7 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
       (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          lastInteractionMs = performance.now();
           engine.handle(
             { type: "tap", at: performance.now() / 1000, choice: Math.random() },
             time,
@@ -311,45 +464,57 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   bindGazeTarget(gazeTarget ?? null);
 
   drawNow();
-  raf = requestAnimationFrame(tick);
+  ensureLoop();
 
   return {
     setActivity(value: Activity) {
+      currentActivity = value;
       engine.handle({ type: "activity", value }, time);
+      if (media.matches) drawNow();
     },
     setMood(value: Mood) {
       engine.handle({ type: "mood", value }, time);
+      if (media.matches) drawNow();
     },
     setPose(pose: Record<string, number>) {
       if (typeof pose.state === "number") lastStateIndex = pose.state;
       engine.setPose(pose, time);
+      if (media.matches) drawNow();
     },
     setChoreography(activity: Activity, mood: Mood, stateIndex: number) {
+      currentActivity = activity;
       engine.handle({ type: "activity", value: activity }, time);
       engine.handle({ type: "mood", value: mood }, time);
       if (stateIndex !== lastStateIndex) {
         lastStateIndex = stateIndex;
         engine.setPose({ state: stateIndex, expression: -1 }, time);
       }
+      if (media.matches) drawNow();
     },
     setGazeTarget(target: HTMLElement | Window | null) {
       bindGazeTarget(target);
     },
     nudgeTap() {
+      lastInteractionMs = performance.now();
       engine.handle(
         { type: "tap", at: performance.now() / 1000, choice: Math.random() },
         time,
       );
       drawNow();
+      ensureLoop();
     },
     destroy() {
       if (dead) return;
       dead = true;
+      intersectionObserver?.disconnect();
+      intersectionObserver = null;
       gazeAbort?.abort();
       gazeAbort = null;
       activeGazeTarget = null;
+      pendingGaze = null;
+      cachedGazeRect = null;
       abort.abort();
-      cancelAnimationFrame(raf);
+      stopLoop();
       renderer.destroy();
     },
   };
