@@ -670,3 +670,26 @@ export function resolveMatterSidebarStatus(
     statusTone: "purple",
   };
 }
+
+export type MatterThreadFooterCardMode = "handoff" | "waiting" | "none";
+
+/**
+ * Determines which in-thread footer action card (if any) renders below the latest
+ * reply in `MatterXrayView`:
+ * - Whenever `ComposerApprovalDock` is active (`pendingApprovalCount > 0`), suppress
+ *   the handoff/closing card so the user only sees the single permission/decision box.
+ * - Whenever a lead turn is still actively running (`hasActiveLeadTurn === true`),
+ *   suppress the handoff/closing card so mid-run turns never show stale closing actions.
+ */
+export function resolveMatterThreadFooterCardMode(
+  matter: MatterSummary,
+  opts: { pendingApprovalCount: number; hasActiveLeadTurn: boolean },
+): MatterThreadFooterCardMode {
+  if (opts.pendingApprovalCount > 0 || opts.hasActiveLeadTurn) {
+    return "none";
+  }
+  const disp = resolveMatterDisposition(matter);
+  if (disp === "needs_action") return "handoff";
+  if (disp === "waiting") return "waiting";
+  return "none";
+}
