@@ -2789,6 +2789,7 @@ interface AcpActiveTurn {
   request: RuntimeLaunchRequest;
   collectedText: string;
   thoughtBuffer: string;
+  acceptingPromptUpdates: boolean;
   flushThought: () => void;
   pauseTimeout: () => void;
   resumeTimeout: () => void;
@@ -2803,6 +2804,7 @@ interface AcpPooledProcess {
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>;
   nextRpcId: number;
   initialized: boolean;
+  supportsSessionResume: boolean;
   knownSessions: Set<string>;
   sessionAllowedKeys: Map<string, Set<string>>;
   busy: boolean;
@@ -2910,6 +2912,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       pending: new Map(),
       nextRpcId: 1,
       initialized: false,
+      supportsSessionResume: false,
       knownSessions: new Set(),
       sessionAllowedKeys: new Map(),
       busy: true,
@@ -2945,8 +2948,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       if (!turn) return;
       // Incoming ACP notification: session/update
       if (frame.method === "session/update" && frame.params && typeof frame.params === "object") {
-        turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
+        // ACP `session/load` replays prior conversation history via `session/update` before resolving.
+        // Drop notifications outside the active `session/prompt` window (or from unrelated sessions)
+        // so replayed history never leaks into the current turn's reply, tool trace, or usage.
+        if (!turn.acceptingPromptUpdates) return;
         const paramsObj = frame.params as Record<string, unknown>;
+        const boundSid = turn.sessionId();
+        if (typeof paramsObj.sessionId === "string" && paramsObj.sessionId && boundSid && paramsObj.sessionId !== boundSid) {
+          return;
+        }
+        turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const updateObj = (paramsObj.update && typeof paramsObj.update === "object" ? paramsObj.update : paramsObj) as Record<string, unknown>;
         const usage = extractAcpUsage(updateObj) ?? extractAcpUsage(paramsObj);
         if (usage) turn.emit({ type: "usage", usage });
@@ -3205,6 +3216,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       request,
       collectedText: "",
       thoughtBuffer: "",
+      acceptingPromptUpdates: false,
       flushThought: () => {
         const clean = turn.thoughtBuffer.trim();
         turn.thoughtBuffer = "";
@@ -3224,11 +3236,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
     try {
       if (!entry.initialized) {
-        await this.rpc(entry, "initialize", {
+        const initResult = await this.rpc(entry, "initialize", {
           protocolVersion: 1,
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
           clientInfo: { name: "keyline", version: "0.4.0" },
-        });
+        }) as Record<string, unknown> | undefined;
+        const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
+        const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
+        entry.supportsSessionResume = Boolean(sessionCaps && typeof sessionCaps === "object" && "resume" in sessionCaps);
         entry.initialized = true;
       }
 
@@ -3268,13 +3283,28 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         activeSessionId = request.resumeSessionId;
         resumedSession = true;
       } else if (request.resumeSessionId) {
-        try {
-          await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
-          activeSessionId = request.resumeSessionId;
-          resumedSession = true;
-        } catch {
-          const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
-          activeSessionId = String(created?.sessionId ?? "");
+        if (entry.supportsSessionResume) {
+          try {
+            const resumed = await this.rpc(entry, "session/resume", {
+              sessionId: request.resumeSessionId,
+              cwd: request.cwd,
+              mcpServers,
+            }) as { sessionId?: string } | undefined;
+            activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
+            resumedSession = true;
+          } catch {
+            // Fall through to `session/load` below.
+          }
+        }
+        if (!resumedSession) {
+          try {
+            await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
+            activeSessionId = request.resumeSessionId;
+            resumedSession = true;
+          } catch {
+            const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+            activeSessionId = String(created?.sessionId ?? "");
+          }
         }
       } else {
         const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
@@ -3318,10 +3348,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           });
         }
       }
-      const result = await this.rpc(entry, "session/prompt", {
-        sessionId: activeSessionId,
-        prompt: promptBlocks,
-      }) as Record<string, unknown> | undefined;
+      turn.acceptingPromptUpdates = true;
+      let result: Record<string, unknown> | undefined;
+      try {
+        result = await this.rpc(entry, "session/prompt", {
+          sessionId: activeSessionId,
+          prompt: promptBlocks,
+        }) as Record<string, unknown> | undefined;
+      } finally {
+        turn.acceptingPromptUpdates = false;
+      }
       turn.flushThought();
 
       const resultUsage = extractAcpUsage(result);
