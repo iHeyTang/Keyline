@@ -4,7 +4,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CODEX_EXECUTION_EFFICIENCY_GUIDANCE,
+  buildCodexAppServerSpawnArgs,
   buildCodexMcpElicitationResponse,
+  clearCodexThreadUsageBaselineCache,
+  composeCodexDeveloperInstructions,
+  computeCodexTurnUsageDelta,
+  mapSafetyModeToCodexAppServerPolicy,
   parseCodexMcpElicitationParams,
   runCodexViaAppServer,
 } from "./codex-app-server-adapter.ts";
@@ -663,4 +669,237 @@ rl.on("line", (line) => {
   const res2 = JSON.parse(events2.find((e) => e.type === "completed").finalText);
   assert.deepEqual(res2.first, { action: "accept", content: {}, _meta: { persist: "session" } });
   assert.deepEqual(res2.second, { action: "accept", content: {}, _meta: { persist: "session" } });
+});
+
+test("computeCodexTurnUsageDelta reports per-turn deltas on resumed threads and preserves cachedInputTokens/reasoningTokens", () => {
+  clearCodexThreadUsageBaselineCache();
+
+  // 1. Fresh thread reports full cumulative usage with proper RunUsage keys
+  const freshState = { resumedExistingThread: false };
+  const freshUsage = computeCodexTurnUsageDelta(
+    {
+      total: {
+        inputTokens: 35_000,
+        cachedInputTokens: 15_232,
+        cacheWriteInputTokens: 0,
+        outputTokens: 600,
+        reasoningOutputTokens: 180,
+        totalTokens: 35_600,
+      },
+      last: {
+        inputTokens: 35_000,
+        cachedInputTokens: 15_232,
+        outputTokens: 600,
+        reasoningOutputTokens: 180,
+      },
+    },
+    freshState,
+    { threadId: "thr-usage-1" },
+  );
+  assert.deepEqual(freshUsage, {
+    inputTokens: 35_000,
+    cachedInputTokens: 15_232,
+    cacheWriteTokens: 0,
+    outputTokens: 600,
+    reasoningTokens: 180,
+  });
+
+  // 2. Resumed thread after Keyline restart (empty baseline cache): derives baseline from total - last
+  clearCodexThreadUsageBaselineCache();
+  const resumedState = { resumedExistingThread: true };
+  const step1 = computeCodexTurnUsageDelta(
+    {
+      total: {
+        inputTokens: 386_493_013,
+        cachedInputTokens: 380_290_000,
+        outputTokens: 406_200,
+        reasoningOutputTokens: 118_060,
+      },
+      last: {
+        inputTokens: 300_000,
+        cachedInputTokens: 290_000,
+        outputTokens: 203,
+        reasoningOutputTokens: 60,
+      },
+    },
+    resumedState,
+    { threadId: "thr-usage-resumed" },
+  );
+  assert.deepEqual(step1, {
+    inputTokens: 300_000,
+    cachedInputTokens: 290_000,
+    outputTokens: 203,
+    reasoningTokens: 60,
+  });
+
+  // Subsequent model call in same resumed turn accumulates delta cleanly (never emits 387M)
+  const step2 = computeCodexTurnUsageDelta(
+    {
+      total: {
+        inputTokens: 387_120_216,
+        cachedInputTokens: 380_900_000,
+        outputTokens: 406_857,
+        reasoningOutputTokens: 118_250,
+      },
+      last: {
+        inputTokens: 627_203,
+        cachedInputTokens: 610_000,
+        outputTokens: 657,
+        reasoningOutputTokens: 190,
+      },
+    },
+    resumedState,
+    { threadId: "thr-usage-resumed" },
+  );
+  assert.deepEqual(step2, {
+    inputTokens: 927_203,
+    cachedInputTokens: 900_000,
+    outputTokens: 860,
+    reasoningTokens: 250,
+  });
+
+  // 3. Resumed thread where Codex emits a pre-turn snapshot before turn/start, then total-only updates
+  const preTurnState = { resumedExistingThread: true };
+  const preSnap = computeCodexTurnUsageDelta(
+    { total: { inputTokens: 100_000, cachedInputTokens: 90_000, outputTokens: 2_000 } },
+    preTurnState,
+    { threadId: "thr-pre-snap", beforeTurnStart: true },
+  );
+  assert.equal(preSnap, undefined);
+  const afterStart = computeCodexTurnUsageDelta(
+    { total: { inputTokens: 145_000, cachedInputTokens: 130_000, outputTokens: 2_450 } },
+    preTurnState,
+    { threadId: "thr-pre-snap", beforeTurnStart: false },
+  );
+  assert.deepEqual(afterStart, {
+    inputTokens: 45_000,
+    cachedInputTokens: 40_000,
+    outputTokens: 450,
+  });
+
+  // 4. Total-only resumed thread in same process reuses cached thread total automatically
+  const nextTurnState = { resumedExistingThread: true };
+  const nextTurnDelta = computeCodexTurnUsageDelta(
+    { total: { inputTokens: 165_000, cachedInputTokens: 149_000, outputTokens: 2_600 } },
+    nextTurnState,
+    { threadId: "thr-pre-snap", beforeTurnStart: false },
+  );
+  assert.deepEqual(nextTurnDelta, {
+    inputTokens: 20_000,
+    cachedInputTokens: 19_000,
+    outputTokens: 150,
+  });
+});
+
+test("Codex App Server applies low effort in quickMode (with fallback), appends efficiency guidance in normal mode, and sorts writableRoots", async (t) => {
+  clearCodexThreadUsageBaselineCache();
+
+  // Helper checks
+  const quickArgs = buildCodexAppServerSpawnArgs({
+    quickMode: true,
+    appendCodexMcpServerFlags: () => {},
+  });
+  assert.ok(quickArgs.includes('model_reasoning_effort="low"'));
+  const normalArgs = buildCodexAppServerSpawnArgs({
+    quickMode: false,
+    appendCodexMcpServerFlags: () => {},
+  });
+  assert.equal(normalArgs.includes('model_reasoning_effort="low"'), false);
+
+  const policy = mapSafetyModeToCodexAppServerPolicy("workspace_write", ["/b", "/a", "/b"], true);
+  assert.deepEqual(policy.sandboxPolicy.writableRoots, ["/a", "/b"]);
+
+  const normalDev = composeCodexDeveloperInstructions("BASE_ROLE", false);
+  assert.ok(normalDev.includes("BASE_ROLE"));
+  assert.ok(normalDev.includes(CODEX_EXECUTION_EFFICIENCY_GUIDANCE));
+  assert.equal(composeCodexDeveloperInstructions(normalDev, false), normalDev, "efficiency guidance must be idempotent");
+  assert.equal(composeCodexDeveloperInstructions("BASE_ROLE", true), "BASE_ROLE", "quickMode must skip efficiency block");
+
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-quick-effort-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCodex = join(dir, "mock-codex-effort.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+const seen = { threadConfig: null, devInstr: null, turnEfforts: [] };
+let rejectedOnce = false;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    seen.threadConfig = msg.params?.config ?? null;
+    seen.devInstr = msg.params?.developerInstructions ?? null;
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-quick-1" }, model: "gpt-6.2-sol" } });
+  } else if (msg.method === "turn/start") {
+    seen.turnEfforts.push(msg.params?.effort ?? null);
+    if (msg.params?.effort && process.env.MOCK_REJECT_EFFORT === "1" && !rejectedOnce) {
+      rejectedOnce = true;
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "unknown field \`effort\`" } });
+      return;
+    }
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-q-1", status: "inProgress", items: [] } } });
+    // Simulate resumed thread lifetime usage (50M prior + 120k this turn)
+    send({
+      jsonrpc: "2.0",
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: "thr-quick-1",
+        turnId: "turn-q-1",
+        tokenUsage: {
+          total: { inputTokens: 50_120_000, cachedInputTokens: 50_100_000, outputTokens: 80_450, reasoningOutputTokens: 12_050 },
+          last: { inputTokens: 120_000, cachedInputTokens: 100_000, outputTokens: 450, reasoningOutputTokens: 50 },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-quick-1", turnId: "turn-q-1", itemId: "m-1", delta: JSON.stringify(seen) },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-quick-1", turn: { id: "turn-q-1", status: "completed", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  // Case 1: quickMode sends effort="low" & model_reasoning_effort="low" without efficiency wall
+  const events1 = [];
+  const { options: opts1 } = makeBaseOptions(dir, mockCodex, {
+    request: { quickMode: true },
+    options: { systemInstructions: "QUICK_CURATOR" },
+  });
+  await runCodexViaAppServer(opts1, (e) => events1.push(e));
+  const payload1 = JSON.parse(events1.find((e) => e.type === "completed").finalText);
+  assert.equal(payload1.threadConfig?.model_reasoning_effort, "low");
+  assert.deepEqual(payload1.turnEfforts, ["low"]);
+  assert.equal(payload1.devInstr, "QUICK_CURATOR");
+
+  // Case 2: legacy binary rejecting `effort` on turn/start falls back cleanly + resumed thread emits incremental delta
+  const events2 = [];
+  const { options: opts2 } = makeBaseOptions(dir, mockCodex, {
+    request: { quickMode: true, resumeSessionId: "thr-quick-1" },
+    options: {
+      systemInstructions: "QUICK_CURATOR",
+      env: { ...process.env, MOCK_REJECT_EFFORT: "1" },
+    },
+  });
+  await runCodexViaAppServer(opts2, (e) => events2.push(e));
+  const payload2 = JSON.parse(events2.find((e) => e.type === "completed").finalText);
+  assert.deepEqual(payload2.turnEfforts, ["low", null]);
+  const usage2 = events2.find((e) => e.type === "usage" && typeof e.usage?.inputTokens === "number")?.usage;
+  assert.deepEqual(usage2, {
+    inputTokens: 120_000,
+    cachedInputTokens: 100_000,
+    outputTokens: 450,
+    reasoningTokens: 50,
+  });
 });

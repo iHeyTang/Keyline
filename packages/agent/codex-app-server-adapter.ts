@@ -31,6 +31,201 @@ import type {
 
 const MAX_LOG_LINE_BYTES = 4_096;
 const MAX_OUTPUT_BYTES = 128 * 1024;
+const MAX_THREAD_USAGE_CACHE_ENTRIES = 500;
+
+/**
+ * Compact, session-stable execution discipline appended to non-quickMode Codex threads:
+ * - Eliminates 1-second empty `wait` polling storms (especially around blocking Keyline MCP tools
+ *   and long-running build/test/deploy scripts).
+ * - Prevents sub-agents from blindly forking hundreds of thousands of parent context tokens.
+ */
+export const CODEX_EXECUTION_EFFICIENCY_GUIDANCE = [
+  "【Codex 执行与上下文效率约束】",
+  "1. 严禁 1 秒高频空轮询：执行构建、测试、部署、扫描或调用阻塞/耗时 Keyline MCP 工具（如 `boss_request_secret`、`boss_ask_decision`、`boss_request_capability`、`browser_request_takeover`、`keyline_import_tool_package`、`keyline_test_micro_tool`、`keyline_run_tool`、`matter_overview_curate`）时，优先在脚本内等待完成或直接 await，不要设置 `yield_time_ms: 1000` 反复调用 `wait` 确认“仍在运行”；确需分阶段等待长任务时，使用 ≥15000~30000ms 等待窗口并逐步退避。",
+  "2. 子代理默认轻量派生：仅在确有独立并行子任务时派生子代理；调用 `spawn_agent` 时默认传 `fork_turns=\"none\"` 并附上精炼的任务简报与目标路径，避免无故复制数十万 token 的父会话历史。",
+].join("\n");
+
+export interface CodexTokenTotals {
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+}
+
+const lastKnownThreadTotals = new Map<string, CodexTokenTotals>();
+
+export function clearCodexThreadUsageBaselineCache(): void {
+  lastKnownThreadTotals.clear();
+}
+
+function recordThreadCumulativeTotal(threadId: string, totals: CodexTokenTotals): void {
+  if (!threadId) return;
+  if (lastKnownThreadTotals.has(threadId)) {
+    lastKnownThreadTotals.delete(threadId);
+  }
+  lastKnownThreadTotals.set(threadId, totals);
+  if (lastKnownThreadTotals.size > MAX_THREAD_USAGE_CACHE_ENTRIES) {
+    const oldest = lastKnownThreadTotals.keys().next().value;
+    if (oldest) lastKnownThreadTotals.delete(oldest);
+  }
+}
+
+function readTokenTotals(raw: Record<string, unknown> | undefined): CodexTokenTotals | undefined {
+  if (!raw) return undefined;
+  const num = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+  const inputTokens = num(raw.inputTokens ?? raw.input_tokens);
+  const cachedInputTokens = num(raw.cachedInputTokens ?? raw.cached_input_tokens ?? raw.cacheReadTokens);
+  const cacheWriteTokens = num(raw.cacheWriteInputTokens ?? raw.cache_write_input_tokens ?? raw.cacheWriteTokens);
+  const outputTokens = num(raw.outputTokens ?? raw.output_tokens);
+  const reasoningTokens = num(raw.reasoningOutputTokens ?? raw.reasoning_output_tokens ?? raw.reasoningTokens);
+  const out: CodexTokenTotals = {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function subtractTokenTotals(
+  current: CodexTokenTotals,
+  baseline: CodexTokenTotals | undefined,
+): CodexTokenTotals {
+  if (!baseline) return { ...current };
+  const sub = (cur?: number, base?: number): number | undefined => {
+    if (cur === undefined) return undefined;
+    if (base === undefined) return cur;
+    return Math.max(0, cur - base);
+  };
+  return {
+    ...(sub(current.inputTokens, baseline.inputTokens) !== undefined
+      ? { inputTokens: sub(current.inputTokens, baseline.inputTokens) }
+      : {}),
+    ...(sub(current.cachedInputTokens, baseline.cachedInputTokens) !== undefined
+      ? { cachedInputTokens: sub(current.cachedInputTokens, baseline.cachedInputTokens) }
+      : {}),
+    ...(sub(current.cacheWriteTokens, baseline.cacheWriteTokens) !== undefined
+      ? { cacheWriteTokens: sub(current.cacheWriteTokens, baseline.cacheWriteTokens) }
+      : {}),
+    ...(sub(current.outputTokens, baseline.outputTokens) !== undefined
+      ? { outputTokens: sub(current.outputTokens, baseline.outputTokens) }
+      : {}),
+    ...(sub(current.reasoningTokens, baseline.reasoningTokens) !== undefined
+      ? { reasoningTokens: sub(current.reasoningTokens, baseline.reasoningTokens) }
+      : {}),
+  };
+}
+
+function addTokenTotals(
+  acc: CodexTokenTotals | undefined,
+  delta: CodexTokenTotals,
+): CodexTokenTotals {
+  const add = (a?: number, b?: number): number | undefined =>
+    a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+  return {
+    ...(add(acc?.inputTokens, delta.inputTokens) !== undefined
+      ? { inputTokens: add(acc?.inputTokens, delta.inputTokens) }
+      : {}),
+    ...(add(acc?.cachedInputTokens, delta.cachedInputTokens) !== undefined
+      ? { cachedInputTokens: add(acc?.cachedInputTokens, delta.cachedInputTokens) }
+      : {}),
+    ...(add(acc?.cacheWriteTokens, delta.cacheWriteTokens) !== undefined
+      ? { cacheWriteTokens: add(acc?.cacheWriteTokens, delta.cacheWriteTokens) }
+      : {}),
+    ...(add(acc?.outputTokens, delta.outputTokens) !== undefined
+      ? { outputTokens: add(acc?.outputTokens, delta.outputTokens) }
+      : {}),
+    ...(add(acc?.reasoningTokens, delta.reasoningTokens) !== undefined
+      ? { reasoningTokens: add(acc?.reasoningTokens, delta.reasoningTokens) }
+      : {}),
+  };
+}
+
+export interface CodexTurnUsageTrackerState {
+  resumedExistingThread: boolean;
+  baseline?: CodexTokenTotals;
+  /** True once baseline is locked from either a pre-turn snapshot or the first in-turn notification. */
+  baselineLocked?: boolean;
+  lastOnlyAccumulated?: CodexTokenTotals;
+}
+
+/**
+ * Computes per-turn `RunUsage` from Codex App Server `thread/tokenUsage/updated` payloads.
+ * Because Codex reports lifetime thread-cumulative `tokenUsage.total` across `thread/resume`,
+ * this derives the pre-turn baseline (`total - last` on the first turn notification, pre-turn
+ * resume snapshot, or cached previous thread total) so `usage_ledger` records only this turn's
+ * incremental usage instead of summing lifetime totals quadratically across follow-ups.
+ */
+export function computeCodexTurnUsageDelta(
+  tokenUsagePayload: Record<string, unknown> | undefined,
+  state: CodexTurnUsageTrackerState,
+  opts: {
+    threadId?: string;
+    beforeTurnStart?: boolean;
+  } = {},
+): RunUsage | undefined {
+  if (!tokenUsagePayload) return undefined;
+  const total = readTokenTotals(asRecord(tokenUsagePayload.total));
+  const last = readTokenTotals(asRecord(tokenUsagePayload.last));
+
+  if (total) {
+    const prevCached = opts.threadId ? lastKnownThreadTotals.get(opts.threadId) : undefined;
+    if (opts.threadId) {
+      recordThreadCumulativeTotal(opts.threadId, total);
+    }
+    if (opts.beforeTurnStart) {
+      state.baseline = { ...total };
+      state.baselineLocked = true;
+      return undefined;
+    }
+    if (!state.baselineLocked) {
+      if (state.resumedExistingThread) {
+        if (last) {
+          state.baseline = subtractTokenTotals(total, last);
+        } else if (state.baseline) {
+          // Keep pre-seeded cached baseline from before thread/resume
+        } else if (prevCached) {
+          state.baseline = { ...prevCached };
+        } else {
+          state.baseline = {};
+        }
+      } else {
+        state.baseline = {};
+      }
+      state.baselineLocked = true;
+    } else if (
+      state.baseline?.inputTokens !== undefined
+      && total.inputTokens !== undefined
+      && total.inputTokens < state.baseline.inputTokens
+    ) {
+      // Defensive reset if server ever restarted counters on this thread
+      state.baseline = last && state.resumedExistingThread ? subtractTokenTotals(total, last) : {};
+    }
+    const delta = subtractTokenTotals(total, state.baseline);
+    return Object.keys(delta).length > 0 ? delta : undefined;
+  }
+
+  if (last && !opts.beforeTurnStart) {
+    state.lastOnlyAccumulated = addTokenTotals(state.lastOnlyAccumulated, last);
+    return Object.keys(state.lastOnlyAccumulated).length > 0
+      ? { ...state.lastOnlyAccumulated }
+      : undefined;
+  }
+  return undefined;
+}
+
+export function composeCodexDeveloperInstructions(
+  systemInstructions?: string,
+  quickMode?: boolean,
+): string {
+  const trimmed = systemInstructions?.trim() || "";
+  if (!trimmed || quickMode) return trimmed;
+  if (trimmed.includes("【Codex 执行与上下文效率约束】")) return trimmed;
+  return `${trimmed}\n\n${CODEX_EXECUTION_EFFICIENCY_GUIDANCE}`;
+}
 
 export interface CodexAppServerLaunchOptions {
   executable: string;
@@ -56,6 +251,7 @@ export function buildCodexAppServerSpawnArgs(params: {
   mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
   mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
   extraMcpServers?: readonly AgentMcpServerConfig[];
+  quickMode?: boolean;
   appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
 }): string[] {
   const args = [
@@ -65,6 +261,9 @@ export function buildCodexAppServerSpawnArgs(params: {
     "-c",
     "sandbox_workspace_write.network_access=true",
   ];
+  if (params.quickMode) {
+    args.push("-c", 'model_reasoning_effort="low"');
+  }
   if (params.mcpEndpoint && params.mcpInjectMode === "codex_config") {
     args.push(
       "-c",
@@ -93,6 +292,7 @@ export function mapSafetyModeToCodexAppServerPolicy(
   approvalsReviewer?: "user" | "auto_review";
   sandboxPolicy: Record<string, unknown>;
 } {
+  const stableWritableRoots = [...new Set(extraWritableDirs.map((d) => d.trim()).filter(Boolean))].sort();
   if (safetyMode === "readonly") {
     return {
       sandbox: "read-only",
@@ -119,7 +319,7 @@ export function mapSafetyModeToCodexAppServerPolicy(
       approvalsReviewer: "auto_review",
       sandboxPolicy: {
         type: "workspaceWrite",
-        writableRoots: [...extraWritableDirs],
+        writableRoots: stableWritableRoots,
         networkAccess: true,
         excludeTmpdirEnvVar: false,
         excludeSlashTmp: false,
@@ -137,7 +337,7 @@ export function mapSafetyModeToCodexAppServerPolicy(
     ...(approvalPolicy !== "never" ? { approvalsReviewer: "user" as const } : {}),
     sandboxPolicy: {
       type: "workspaceWrite",
-      writableRoots: [...extraWritableDirs],
+      writableRoots: stableWritableRoots,
       networkAccess: true,
       excludeTmpdirEnvVar: false,
       excludeSlashTmp: false,
@@ -512,6 +712,7 @@ export async function runCodexViaAppServer(
     mcpEndpoint: request.mcpEndpoint,
     mcpInjectMode: cfg.mcpInjectMode,
     extraMcpServers,
+    quickMode: request.quickMode,
     appendCodexMcpServerFlags,
   });
 
@@ -539,6 +740,10 @@ export async function runCodexViaAppServer(
   let stderrTail = "";
   let lastTurnError = "";
   let turnFinished = false;
+  let turnStartedForUsage = false;
+  const turnUsageState: CodexTurnUsageTrackerState = {
+    resumedExistingThread: false,
+  };
   let steerPublished = false;
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
@@ -1199,18 +1404,12 @@ export async function runCodexViaAppServer(
     if (method === "thread/tokenUsage/updated") {
       if (isForeignThread(params)) return;
       const tokenUsage = asRecord(params.tokenUsage);
-      const total = asRecord(tokenUsage?.total) ?? asRecord(tokenUsage?.last);
-      if (total) {
-        const usage: RunUsage = {
-          ...(typeof total.inputTokens === "number" ? { inputTokens: total.inputTokens } : {}),
-          ...(typeof total.outputTokens === "number" ? { outputTokens: total.outputTokens } : {}),
-          ...(typeof total.cachedInputTokens === "number" ? { cacheReadTokens: total.cachedInputTokens } : {}),
-          ...(typeof total.cacheWriteInputTokens === "number" ? { cacheWriteTokens: total.cacheWriteInputTokens } : {}),
-          ...(typeof total.totalTokens === "number" ? { totalTokens: total.totalTokens } : {}),
-        };
-        if (Object.keys(usage).length > 0) {
-          emit({ type: "usage", usage });
-        }
+      const usage = computeCodexTurnUsageDelta(tokenUsage, turnUsageState, {
+        threadId: activeThreadId || request.resumeSessionId,
+        beforeTurnStart: !turnStartedForUsage,
+      });
+      if (usage && Object.keys(usage).length > 0) {
+        emit({ type: "usage", usage });
       }
       return;
     }
@@ -1306,11 +1505,13 @@ export async function runCodexViaAppServer(
     );
     const threadConfig: Record<string, unknown> = {
       "sandbox_workspace_write.network_access": true,
+      ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
     };
 
     let activeApprovalsReviewer = policy.approvalsReviewer;
-    const trimmedSystemInstructions = systemInstructions?.trim() || "";
+    const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
     let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
+    let useQuickEffort = Boolean(request.quickMode);
     const isReviewerRejection = (err: unknown): boolean => {
       const msg = errorMessage(err).toLowerCase();
       return msg.includes("approvalsreviewer")
@@ -1324,12 +1525,21 @@ export async function runCodexViaAppServer(
         || msg.includes("developer_instructions")
         || (msg.includes("unknown field") && msg.includes("instructions"));
     };
+    const isEffortRejection = (err: unknown): boolean => {
+      const msg = errorMessage(err).toLowerCase();
+      return msg.includes("effort")
+        && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
+    };
     const rpcWithReviewerFallback = async (
       method: "thread/resume" | "thread/start" | "turn/start",
-      paramsBuilder: (reviewer: "user" | "auto_review" | undefined, withDevInstructions: boolean) => Record<string, unknown>,
+      paramsBuilder: (
+        reviewer: "user" | "auto_review" | undefined,
+        withDevInstructions: boolean,
+        withQuickEffort: boolean,
+      ) => Record<string, unknown>,
     ): Promise<Record<string, unknown> | undefined> => {
       try {
-        return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions)));
+        return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useQuickEffort)));
       } catch (err) {
         if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
           activeApprovalsReviewer = "user";
@@ -1339,6 +1549,10 @@ export async function runCodexViaAppServer(
           useDeveloperInstructions = false;
           return rpcWithReviewerFallback(method, paramsBuilder);
         }
+        if (useQuickEffort && method === "turn/start" && isEffortRejection(err)) {
+          useQuickEffort = false;
+          return rpcWithReviewerFallback(method, paramsBuilder);
+        }
         throw err;
       }
     };
@@ -1346,6 +1560,10 @@ export async function runCodexViaAppServer(
     let threadResult: Record<string, unknown> | undefined;
     let resumedExistingThread = false;
     if (request.resumeSessionId) {
+      const priorCachedTotal = lastKnownThreadTotals.get(request.resumeSessionId);
+      if (priorCachedTotal) {
+        turnUsageState.baseline = { ...priorCachedTotal };
+      }
       try {
         threadResult = await rpcWithReviewerFallback("thread/resume", (reviewer, withDevInstructions) => ({
           threadId: request.resumeSessionId,
@@ -1362,9 +1580,11 @@ export async function runCodexViaAppServer(
       } catch {
         // Fallback to starting a fresh thread if the saved session cannot be resumed.
         threadResult = undefined;
+        turnUsageState.baseline = undefined;
       }
     }
     if (!threadResult) {
+      turnUsageState.baseline = undefined;
       threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
@@ -1375,6 +1595,7 @@ export async function runCodexViaAppServer(
         config: threadConfig,
       }));
     }
+    turnUsageState.resumedExistingThread = resumedExistingThread;
 
     const threadObj = asRecord(threadResult?.thread);
     activeThreadId = typeof threadObj?.id === "string" ? threadObj.id.trim() : "";
@@ -1413,11 +1634,13 @@ export async function runCodexViaAppServer(
       rejectTurn = reject;
     });
 
-    const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer) => ({
+    turnStartedForUsage = true;
+    const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
       threadId: activeThreadId,
       input: turnInputs,
       cwd: request.cwd,
       ...(modelOverride ? { model: modelOverride } : {}),
+      ...(withQuickEffort ? { effort: "low" } : {}),
       approvalPolicy: policy.approvalPolicy,
       ...(reviewer ? { approvalsReviewer: reviewer } : {}),
       sandboxPolicy: policy.sandboxPolicy,

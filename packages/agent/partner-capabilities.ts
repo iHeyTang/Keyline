@@ -171,6 +171,14 @@ export function formatPartnerRosterLine(
   capability: PartnerCapabilityProfile | undefined,
   activeRuns: number,
   selfAgentId?: string,
+  options?: {
+    /**
+     * When true, omits volatile per-second active load and live quota percentage tags so
+     * session-level system/developer instructions stay cache-stable across turns.
+     * Live load & runtime health remain queryable via `team_list_agents`.
+     */
+    stableForSystemPrompt?: boolean;
+  },
 ): string {
   const selfTag = agent.id === selfAgentId ? " [你]" : "";
   const metaParts: string[] = [
@@ -179,9 +187,14 @@ export function formatPartnerRosterLine(
   ];
   const roleTitle = capability?.roleTitle || agent.roleTitle?.trim();
   if (roleTitle) metaParts.push(`职衔: ${roleTitle}`);
-  const rtTag = formatRuntimeHealthTag(capability?.runtimeHealth);
-  if (rtTag) metaParts.push(`引擎: ${rtTag}`);
-  metaParts.push(`负载: ${activeRuns}/${agent.maxConcurrency}`);
+  if (!options?.stableForSystemPrompt) {
+    const rtTag = formatRuntimeHealthTag(capability?.runtimeHealth);
+    if (rtTag) metaParts.push(`引擎: ${rtTag}`);
+    metaParts.push(`负载: ${activeRuns}/${agent.maxConcurrency}`);
+  } else {
+    const providerName = capability?.runtimeHealth?.providerName?.trim() || capability?.runtimeHealth?.preset || "";
+    if (providerName) metaParts.push(`引擎: ${providerName}`);
+  }
 
   const summary = agent.description.trim() || roleTitle || "通用伙伴";
   const extras: string[] = [];

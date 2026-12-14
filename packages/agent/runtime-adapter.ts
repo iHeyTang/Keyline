@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn, spawnSync, type ChildProcessWithoutNullS
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import {
   boundText, errorMessage,
@@ -81,6 +81,12 @@ export interface RuntimeLaunchRequest {
   mcpEndpoint?: RuntimeMcpEndpoint;
   mcpServers?: AgentMcpServerConfig[];
   taskDir: string;
+  /** Per-run inputs directory (defaults to `join(taskDir, "inputs")`). */
+  inputsDir?: string;
+  /** Per-run outputs directory (defaults to `join(taskDir, "outputs")`). */
+  outputsDir?: string;
+  /** Session-stable writable parent directory for sandbox policies (avoids mutating writableRoots per run). */
+  stableWritableDir?: string;
   timeoutMs: number;
   signal: AbortSignal;
   executionSafetyMode?: ExecutionSafetyMode;
@@ -1462,10 +1468,11 @@ export function buildCliProcessArgs(params: {
   appendSystemPrompt?: string;
   inlineImages?: readonly RuntimeInlineImage[];
   safetyMode?: ExecutionSafetyMode;
+  quickMode?: boolean;
 }): string[] {
   const {
     executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers,
-    dshPatchPath, extraWritableDirs, extraReadableDirs, appendSystemPrompt, inlineImages, safetyMode,
+    dshPatchPath, extraWritableDirs, extraReadableDirs, appendSystemPrompt, inlineImages, safetyMode, quickMode,
   } = params;
   const template = useResume ? (cfg.resumeArgsTemplate ?? []) : (cfg.argsTemplate ?? []);
   const templateUsesModel = template.some((arg) => arg.includes("{{model}}"));
@@ -1539,6 +1546,9 @@ export function buildCliProcessArgs(params: {
     const codexOptions: string[] = [];
     if (!args.includes("--skip-git-repo-check")) {
       codexOptions.push("--skip-git-repo-check");
+    }
+    if (quickMode && !args.some((a) => a.includes("model_reasoning_effort"))) {
+      codexOptions.push("-c", 'model_reasoning_effort="low"');
     }
     if (safetyMode) {
       const hasSandbox = args.includes("-s") || args.includes("--sandbox") || args.includes("--full-auto");
@@ -1895,7 +1905,7 @@ export function composeTurnPrompt(
   if (systemInstructions) {
     parts.push(options?.systemContextUpdateNotice ? `[系统上下文已更新]\n${systemInstructions}` : systemInstructions);
   }
-  parts.push(`Deliverable output directory (files written here are automatically published to Keyline): ${join(request.taskDir, "outputs")}`);
+  parts.push(`Deliverable output directory (files written here are automatically published to Keyline): ${request.outputsDir ?? join(request.taskDir, "outputs")}`);
   if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
@@ -2085,7 +2095,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       || exeName === "cbc"
       || exeName === "codebuddy-code";
     const extraMcpServers = (request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []).filter((s) => s.enabled !== false);
-    const outputDir = join(request.taskDir, "outputs");
+    const outputDir = request.outputsDir ?? join(request.taskDir, "outputs");
+    const inputsDir = request.inputsDir ?? join(request.taskDir, "inputs");
+    const stableWritableDir = request.stableWritableDir && isAbsolute(request.stableWritableDir)
+      ? request.stableWritableDir
+      : undefined;
     let dshPatchPath: string | undefined;
     const extraWritableDirs: string[] = [];
     if (isDsh) {
@@ -2108,23 +2122,29 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         ),
         { mode: 0o600 },
       );
-      if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
+      const writableRoot = stableWritableDir ?? outputDir;
+      if (isAbsolute(writableRoot) && writableRoot !== request.cwd) extraWritableDirs.push(writableRoot);
       if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
         extraWritableDirs.push(request.orgSharedDir);
       }
     } else if (isAgy || isCodex || isClaude || isCodeBuddy) {
       mkdirSync(outputDir, { recursive: true, mode: 0o700 });
-      if (isAbsolute(outputDir) && outputDir !== request.cwd) extraWritableDirs.push(outputDir);
+      const writableRoot = stableWritableDir ?? outputDir;
+      if (isAbsolute(writableRoot) && writableRoot !== request.cwd) extraWritableDirs.push(writableRoot);
       if (request.orgSharedDir && isAbsolute(request.orgSharedDir) && request.orgSharedDir !== request.cwd) {
         extraWritableDirs.push(request.orgSharedDir);
       }
     }
     if (request.inlineImages?.length) {
-      const inputsDir = join(request.taskDir, "inputs");
-      if (isAbsolute(inputsDir) && !extraWritableDirs.includes(inputsDir)) {
+      const coveredByStable = Boolean(
+        stableWritableDir
+        && (inputsDir === stableWritableDir || inputsDir.startsWith(`${stableWritableDir}${sep}`)),
+      );
+      if (!coveredByStable && isAbsolute(inputsDir) && !extraWritableDirs.includes(inputsDir)) {
         extraWritableDirs.push(inputsDir);
       }
     }
+    extraWritableDirs.sort();
 
     const extraReadableDirs: string[] = [];
     if (request.skillsDir && isAbsolute(request.skillsDir) && request.skillsDir !== request.cwd) {
@@ -2148,7 +2168,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       KEYLINE_CHANNEL_ID: request.channelId,
       KEYLINE_AGENT_ID: request.agent.id,
       KEYLINE_TASK_DIR: request.taskDir,
-      KEYLINE_OUTPUT_DIR: join(request.taskDir, "outputs"),
+      KEYLINE_OUTPUT_DIR: outputDir,
       ...(request.taskId ? { KEYLINE_TASK_ID: request.taskId } : {}),
       ...(request.mcpEndpoint ? {
         KEYLINE_MCP_URL: request.mcpEndpoint.url,
@@ -2235,6 +2255,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(useClaudeSystemFlag ? { appendSystemPrompt: systemInstructions } : {}),
       ...(request.inlineImages?.length ? { inlineImages: request.inlineImages } : {}),
       safetyMode,
+      ...(request.quickMode ? { quickMode: true } : {}),
     });
 
     // 2. Claude Code CLI: route through bidirectional stream-json control protocol (`--permission-prompt-tool stdio`)

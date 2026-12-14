@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1612,4 +1612,125 @@ rl.on("line", (line) => {
 
   const completedResume = resumeEvents.find((e) => e.type === "completed");
   assert.deepEqual(JSON.parse(completedResume.finalText), ["initialize", "session/resume", "session/prompt"]);
+});
+
+test("Codex App Server keeps sandboxPolicy.writableRoots stable across turns when stableWritableDir is provided", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-stable-roots-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mockCodex = join(dir, "codex");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let lastDev = null;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex/2.0" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    lastDev = msg.params?.developerInstructions ?? null;
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-stable-roots" } } });
+  } else if (msg.method === "turn/start") {
+    const out = {
+      writableRoots: msg.params?.sandboxPolicy?.writableRoots ?? [],
+      outputDirEnv: process.env.KEYLINE_OUTPUT_DIR,
+      devInstr: lastDev,
+    };
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "t-1", status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-stable-roots", turnId: "t-1", delta: JSON.stringify(out) },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-stable-roots", turn: { id: "t-1", status: "completed" } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const stableDir = join(dir, "session-io", "matter-abc");
+  const imgPath = join(stableDir, "run-2", "inputs", "shot.png");
+  mkdirSync(join(stableDir, "run-2", "inputs"), { recursive: true });
+  writeFileSync(imgPath, Buffer.from([137, 80, 78, 71]));
+
+  const adapter = new CliProcessAdapter();
+  const provider = {
+    id: "rt:codex-stable",
+    name: "Codex",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:codex-stable",
+    slug: "codex-stable",
+    name: "Codex Stable",
+    description: "test",
+    systemPrompt: "",
+    mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+    memoryMode: "private_only",
+    skillIds: [],
+    extensionIds: [],
+    maxConcurrency: 1,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const runOnce = async (runId, resumeSessionId, inlineImages) => {
+    const ev = [];
+    await adapter.run({
+      runId,
+      channelId: "ch-stable",
+      agent,
+      provider,
+      cwd: dir,
+      prompt: `turn ${runId}`,
+      systemContext: "STABLE_SYS_CONTEXT",
+      attachments: [],
+      ...(inlineImages ? { inlineImages } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      taskDir: join(dir, "runs", runId),
+      inputsDir: join(stableDir, runId, "inputs"),
+      outputsDir: join(stableDir, runId, "outputs"),
+      stableWritableDir: stableDir,
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+    }, (e) => ev.push(e));
+    return JSON.parse(ev.find((e) => e.type === "completed").finalText);
+  };
+
+  const t1 = await runOnce("run-1");
+  const t2 = await runOnce("run-2", "thr-stable-roots", [
+    { name: "shot.png", mimeType: "image/png", base64: "", filePath: imgPath },
+  ]);
+
+  assert.deepEqual(t1.writableRoots, [stableDir]);
+  assert.deepEqual(t2.writableRoots, [stableDir], "writableRoots must stay identical even across different runIds and mid-session inline images");
+  assert.equal(t1.devInstr, t2.devInstr, "developerInstructions must stay byte-for-byte identical across resume");
+  assert.equal(t1.outputDirEnv, join(stableDir, "run-1", "outputs"));
+  assert.equal(t2.outputDirEnv, join(stableDir, "run-2", "outputs"));
+
+  // Codex exec fallback quickMode adds low reasoning effort
+  const fallbackArgs = buildCliProcessArgs({
+    executable: "codex",
+    provider: { preset: "codex", command: "codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: { cwd: dir, prompt: "translate" },
+    useResume: false,
+    safetyMode: "readonly",
+    quickMode: true,
+  });
+  assert.ok(fallbackArgs.includes('model_reasoning_effort="low"'));
 });

@@ -148,8 +148,14 @@ export function buildUnifiedMemoryPrompt(options: {
   memories: readonly Memory[];
   memoryUpdatesPath: string;
   query?: string;
+  /**
+   * When true, renders memories in deterministic scope/timestamp/key order independent of per-turn
+   * `query` so session-level developer/system instructions stay byte-for-byte cache-stable.
+   * Overflow query-matched memories can be injected into per-turn context via `buildTurnRelevantMemoryHint`.
+   */
+  stableOrder?: boolean;
 }): string[] {
-  const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath, query = "" } = options;
+  const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath, query = "", stableOrder = false } = options;
   const canRead = agent.mcpPolicy?.memoryRead !== false;
   const canWrite = Boolean(agent.mcpPolicy?.memoryWrite) && trustScope === "owner";
   if (!canRead && !canWrite) return [];
@@ -163,11 +169,12 @@ export function buildUnifiedMemoryPrompt(options: {
       scope === "global" ? 0 : scope === `agent:${agent.id}` ? 1 : 2;
     const filtered = memories
       .filter((item) => allowedScopes.has(item.scope) && item.key.trim() && item.value.trim())
-      .map((item) => ({ item, score: query ? queryRelevanceScore(item, query) : 0 }))
+      .map((item) => ({ item, score: (!stableOrder && query) ? queryRelevanceScore(item, query) : 0 }))
       .sort((a, b) => (
         (b.score - a.score)
         || (scopeRank(a.item.scope) - scopeRank(b.item.scope))
         || (b.item.updatedAt - a.item.updatedAt)
+        || a.item.key.localeCompare(b.item.key)
       ))
       .map(({ item }) => item);
 
@@ -222,6 +229,55 @@ export function buildUnifiedMemoryPrompt(options: {
   }
 
   return lines;
+}
+
+/**
+ * Surfaces query-relevant memories that overflowed the stable system-level memory cap so
+ * per-turn relevance is preserved inside `turnContext` without mutating `developerInstructions`.
+ */
+export function buildTurnRelevantMemoryHint(options: {
+  agent: AgentProfile;
+  channelId: string;
+  trustScope: ConnectorTrustScope;
+  memories: readonly Memory[];
+  query?: string;
+  maxExtra?: number;
+}): string | undefined {
+  const { agent, channelId, trustScope, memories, query = "", maxExtra = 6 } = options;
+  if (agent.mcpPolicy?.memoryRead === false || !query.trim()) return undefined;
+  const allowedScopes = resolveReadableMemoryScopes(agent, channelId, trustScope);
+  const scopeRank = (scope: string) =>
+    scope === "global" ? 0 : scope === `agent:${agent.id}` ? 1 : 2;
+  const baseSorted = memories
+    .filter((item) => allowedScopes.has(item.scope) && item.key.trim() && item.value.trim())
+    .sort((a, b) => (
+      (scopeRank(a.scope) - scopeRank(b.scope))
+      || (b.updatedAt - a.updatedAt)
+      || a.key.localeCompare(b.key)
+    ));
+  const includedIds = new Set<string>();
+  let usedChars = 0;
+  for (const item of baseSorted) {
+    if (includedIds.size >= MAX_INJECTED_MEMORIES) break;
+    const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
+    const entry = `- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`;
+    if (usedChars + entry.length > MAX_INJECTED_MEMORY_CHARS) break;
+    includedIds.add(`${item.scope}\0${item.key}`);
+    usedChars += entry.length + 1;
+  }
+  const overflowHits = baseSorted
+    .filter((item) => !includedIds.has(`${item.scope}\0${item.key}`))
+    .map((item) => ({ item, score: queryRelevanceScore(item, query) }))
+    .filter(({ score }) => score >= 2)
+    .sort((a, b) => (b.score - a.score) || (b.item.updatedAt - a.item.updatedAt))
+    .slice(0, maxExtra);
+  if (overflowHits.length === 0) return undefined;
+  const lines = ["【本轮相关补充记忆】"];
+  for (const { item } of overflowHits) {
+    const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
+    lines.push(`- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`);
+  }
+  return lines.join("\n");
 }
 
 export interface MemoryUpdatesStore {
