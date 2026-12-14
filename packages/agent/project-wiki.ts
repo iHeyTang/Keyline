@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -198,6 +199,22 @@ export function buildInitialAgentsMarkdown(project: Pick<TaskProject, "name" | "
   return lines.join("\n");
 }
 
+const PROJECT_SUMMARY_CACHE_MAX = 128;
+
+interface CachedAgentsSummary {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+  summary: string;
+}
+
+const projectAgentsSummaryCache = new Map<string, CachedAgentsSummary>();
+
+function invalidateProjectAgentsSummaryCache(agentsPath: string): void {
+  projectAgentsSummaryCache.delete(agentsPath);
+}
+
 /**
  * Extracts a concise single-line summary for L1 routing & UI subtitles from the
  * project's `AGENTS.md` (single source of truth), falling back to legacy `description`.
@@ -208,44 +225,77 @@ export function extractProjectSummaryFromAgentsFile(
 ): string {
   const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
   const agentsPath = join(wikiRootPath, PROJECT_AGENTS_FILENAME);
-  if (existsSync(agentsPath)) {
+  let fileStat: BigIntStats | undefined;
+  try {
+    fileStat = statSync(agentsPath, { bigint: true });
+  } catch {
+    projectAgentsSummaryCache.delete(agentsPath);
+  }
+  if (fileStat) {
+    const cached = projectAgentsSummaryCache.get(agentsPath);
+    if (
+      cached
+      && cached.mtimeNs === fileStat.mtimeNs
+      && cached.ctimeNs === fileStat.ctimeNs
+      && cached.size === fileStat.size
+      && cached.ino === fileStat.ino
+    ) {
+      if (cached.summary) return cached.summary;
+      return project.description.trim() ? boundText(project.description.trim().replace(/\s+/g, " "), 140) : "";
+    }
     try {
       const raw = readFileSync(agentsPath, "utf8").slice(0, 3_000);
+      let extracted = "";
       const fmDesc = parseFrontmatterField(raw, "description");
       if (fmDesc && fmDesc.trim() && fmDesc.trim() !== DEFAULT_BACKGROUND_PLACEHOLDER) {
-        return boundText(fmDesc.trim().replace(/\s+/g, " "), 140);
-      }
-      const body = stripYamlFrontmatter(raw);
-      let inFence = false;
-      for (const rawLine of body.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (/^(`{3,}|~{3,})/.test(line)) {
-          inFence = !inFence;
-          continue;
+        extracted = boundText(fmDesc.trim().replace(/\s+/g, " "), 140);
+      } else {
+        const body = stripYamlFrontmatter(raw);
+        let inFence = false;
+        for (const rawLine of body.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (/^(`{3,}|~{3,})/.test(line)) {
+            inFence = !inFence;
+            continue;
+          }
+          if (inFence || !line) continue;
+          if (line.startsWith("#") || line.startsWith("<!--") || /^[-*_]{3,}$/.test(line)) continue;
+          const cleaned = line
+            .replace(/^[-*+]\s+/, "")
+            .replace(/^\d+\.\s+/, "")
+            .replace(/[*_`]/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (!cleaned) continue;
+          // Skip untouched scaffold placeholders
+          if (
+            cleaned === DEFAULT_BACKGROUND_PLACEHOLDER
+            || cleaned.startsWith("默认目录：")
+            || cleaned.startsWith("在这里写下")
+            || cleaned.startsWith("长篇架构")
+            || cleaned.startsWith("待补充")
+            || cleaned.startsWith("wiki/：存放本项目")
+          ) {
+            continue;
+          }
+          extracted = boundText(cleaned, 140);
+          break;
         }
-        if (inFence || !line) continue;
-        if (line.startsWith("#") || line.startsWith("<!--") || /^[-*_]{3,}$/.test(line)) continue;
-        const cleaned = line
-          .replace(/^[-*+]\s+/, "")
-          .replace(/^\d+\.\s+/, "")
-          .replace(/[*_`]/g, "")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!cleaned) continue;
-        // Skip untouched scaffold placeholders
-        if (
-          cleaned === DEFAULT_BACKGROUND_PLACEHOLDER
-          || cleaned.startsWith("默认目录：")
-          || cleaned.startsWith("在这里写下")
-          || cleaned.startsWith("长篇架构")
-          || cleaned.startsWith("待补充")
-          || cleaned.startsWith("wiki/：存放本项目")
-        ) {
-          continue;
-        }
-        return boundText(cleaned, 140);
       }
+      if (projectAgentsSummaryCache.size >= PROJECT_SUMMARY_CACHE_MAX) {
+        const oldestKey = projectAgentsSummaryCache.keys().next().value;
+        if (oldestKey) projectAgentsSummaryCache.delete(oldestKey);
+      }
+      projectAgentsSummaryCache.set(agentsPath, {
+        mtimeNs: fileStat.mtimeNs,
+        ctimeNs: fileStat.ctimeNs,
+        size: fileStat.size,
+        ino: fileStat.ino,
+        summary: extracted,
+      });
+      if (extracted) return extracted;
     } catch {
+      projectAgentsSummaryCache.delete(agentsPath);
       // Fall through to legacy description
     }
   }
@@ -761,6 +811,9 @@ export function writeProjectWikiFile(
     mkdirSync(parentDir, { recursive: true });
   }
   writeFileSync(target.absolutePath, content, "utf8");
+  if (target.normalized === PROJECT_AGENTS_FILENAME) {
+    invalidateProjectAgentsSummaryCache(target.absolutePath);
+  }
   const stat = statSync(target.absolutePath);
   return {
     projectId: project.id,
@@ -843,6 +896,7 @@ function appendWikiLinkToAgentsFile(agentsPath: string, relativePath: string, ti
   try {
     const raw = readFileSync(agentsPath, "utf8");
     if (raw.includes(relativePath)) return;
+    invalidateProjectAgentsSummaryCache(agentsPath);
     const bullet = `- [[${relativePath}|${title}]]`;
     const headingMatch = raw.match(/(^##\s+Wiki\s*目录[^\n]*\n)/m);
     if (headingMatch && headingMatch.index !== undefined) {

@@ -1725,32 +1725,34 @@ export class AgentEngine {
       }
       case "github_gh_cli_import": {
         const hostname = typeof args.hostname === "string" && args.hostname.trim() ? args.hostname.trim() : "github.com";
-        const { token, login } = readGhCliToken(hostname);
-        const isEnterprise = hostname.toLowerCase() !== "github.com";
-        const apiBaseUrl = isEnterprise ? `https://${hostname}/api/v3` : "https://api.github.com";
-        const webBaseUrl = isEnterprise ? `https://${hostname}` : "https://github.com";
-        const label = typeof args.label === "string" && args.label.trim()
+        const requestedLabel = typeof args.label === "string" && args.label.trim()
           ? args.label.trim().slice(0, 80)
-          : (login ? `GitHub · @${login}` : "GitHub（gh CLI）");
+          : undefined;
         const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        return this.connectors.upsertEndpoint({
-          ...(endpointId ? { endpointId } : {}),
-          platform: "github",
-          identityKind: "user_oauth",
-          label,
-          enabled: true,
-          config: {
-            githubApiBaseUrl: apiBaseUrl,
-            githubWebBaseUrl: webBaseUrl,
-            ...(login ? { githubLogin: login } : {}),
-            githubAuthKind: "gh_cli",
-          },
-          secrets: { githubToken: token },
-        }).then((saved) => {
+        return (async () => {
+          const { token, login } = await readGhCliToken(hostname);
+          const isEnterprise = hostname.toLowerCase() !== "github.com";
+          const apiBaseUrl = isEnterprise ? `https://${hostname}/api/v3` : "https://api.github.com";
+          const webBaseUrl = isEnterprise ? `https://${hostname}` : "https://github.com";
+          const label = requestedLabel ?? (login ? `GitHub · @${login}` : "GitHub（gh CLI）");
+          const saved = await this.connectors.upsertEndpoint({
+            ...(endpointId ? { endpointId } : {}),
+            platform: "github",
+            identityKind: "user_oauth",
+            label,
+            enabled: true,
+            config: {
+              githubApiBaseUrl: apiBaseUrl,
+              githubWebBaseUrl: webBaseUrl,
+              ...(login ? { githubLogin: login } : {}),
+              githubAuthKind: "gh_cli",
+            },
+            secrets: { githubToken: token },
+          });
           this.githubWatchers.sync();
           this.publish(this.snapshot());
           return saved;
-        });
+        })();
       }
       case "connectors_list": {
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
@@ -4575,42 +4577,53 @@ export class AgentEngine {
       }
       case "matter_workspace_diff": {
         const taskId = validation(args.taskId, "任务标识", 64);
-        const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
-        return inspectWorkspaceDiff(workspaceDir, targetDir);
+        return (async () => {
+          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          return inspectWorkspaceDiff(workspaceDir, targetDir);
+        })();
       }
       case "matter_workspace_apply": {
         const taskId = validation(args.taskId, "任务标识", 64);
-        const { workspaceDir, targetDir: resolvedTarget } = this.resolveMatterDiffDirs(taskId);
-        const targetDir = typeof args.targetDir === "string" && args.targetDir.trim()
+        const rawTargetDir = typeof args.targetDir === "string" && args.targetDir.trim()
           ? args.targetDir.trim()
-          : resolvedTarget;
-        if (!targetDir) throw new Error("未找到可应用改动的目标目录。");
+          : undefined;
         const selectedPaths = Array.isArray(args.paths)
           ? args.paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
           : undefined;
-        const result = applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths, {
-          force: args.force === true,
-          ...(typeof args.branchName === "string" && args.branchName.trim() ? { branchName: args.branchName.trim() } : {}),
-          ...(typeof args.commitMessage === "string" && args.commitMessage.trim() ? { commitMessage: args.commitMessage.trim() } : {}),
-        });
-        // Only auto-clean detached worktree when applied directly without conflicts and without creating a branch
-        if (
-          !result.conflicts?.length
-          && !result.branchName
-          && args.cleanupWorktree !== false
-          && (!selectedPaths || selectedPaths.length === 0)
-        ) {
-          const remaining = inspectWorkspaceDiff(workspaceDir, targetDir);
-          if (remaining.isGitWorktree) {
-            discardWorkspaceChanges(workspaceDir, targetDir);
+        const force = args.force === true;
+        const branchName = typeof args.branchName === "string" && args.branchName.trim() ? args.branchName.trim() : undefined;
+        const commitMessage = typeof args.commitMessage === "string" && args.commitMessage.trim() ? args.commitMessage.trim() : undefined;
+        const cleanupWorktree = args.cleanupWorktree !== false;
+        return (async () => {
+          const { workspaceDir, targetDir: resolvedTarget } = await this.resolveMatterDiffDirs(taskId);
+          const targetDir = rawTargetDir ?? resolvedTarget;
+          if (!targetDir) throw new Error("未找到可应用改动的目标目录。");
+          const result = await applyWorkspaceChanges(workspaceDir, targetDir, selectedPaths, {
+            force,
+            ...(branchName ? { branchName } : {}),
+            ...(commitMessage ? { commitMessage } : {}),
+          });
+          // Only auto-clean detached worktree when applied directly without conflicts and without creating a branch
+          if (
+            !result.conflicts?.length
+            && !result.branchName
+            && cleanupWorktree
+            && (!selectedPaths || selectedPaths.length === 0)
+          ) {
+            const remaining = await inspectWorkspaceDiff(workspaceDir, targetDir);
+            if (remaining.isGitWorktree) {
+              await discardWorkspaceChanges(workspaceDir, targetDir);
+            }
           }
-        }
-        return result;
+          return result;
+        })();
       }
       case "matter_workspace_discard": {
         const taskId = validation(args.taskId, "任务标识", 64);
-        const { workspaceDir, targetDir } = this.resolveMatterDiffDirs(taskId);
-        return discardWorkspaceChanges(workspaceDir, targetDir);
+        return (async () => {
+          const { workspaceDir, targetDir } = await this.resolveMatterDiffDirs(taskId);
+          return discardWorkspaceChanges(workspaceDir, targetDir);
+        })();
       }
       case "restart": {
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
@@ -6174,7 +6187,7 @@ export class AgentEngine {
     let partial = "";
     let lastPublish = 0;
     let publishTimer: NodeJS.Timeout | undefined;
-    let workspaceCleanup = () => {};
+    let workspaceCleanup: () => Promise<void> = async () => {};
     let mcpToken: string | undefined;
     let externalUsage: RunUsage | undefined;
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
@@ -6209,7 +6222,7 @@ export class AgentEngine {
       // Prepare separated execution directories:
       // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json, inputs, outputs)
       // - workspaceDir holds clean agent-operable folders (agents/<slug>, shared/, matters/<id>/shared)
-      const executionWorkspace = prepareExecutionWorkspace({
+      const executionWorkspace = await prepareExecutionWorkspace({
         stateDir: orgStateDir,
         workspaceDir: orgWorkspaceDir,
         runId,
@@ -6222,12 +6235,12 @@ export class AgentEngine {
           readBytes: () => this.store.readArtifactBytes(artifact.id),
         })),
       });
-      workspaceCleanup = () => {
-        if (executionWorkspace.usedWorktree && hasMeaningfulWorkspaceChanges(executionWorkspace.cwd)) {
+      workspaceCleanup = async () => {
+        if (executionWorkspace.usedWorktree && await hasMeaningfulWorkspaceChanges(executionWorkspace.cwd)) {
           // Keep dirty isolated git worktree alive so the user can review Diff & apply/discard cleanly
           return;
         }
-        executionWorkspace.cleanup();
+        await executionWorkspace.cleanup();
       };
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
@@ -6947,7 +6960,11 @@ export class AgentEngine {
       clearTimeout(publishTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       this.browser.markRunCompleted(runId);
-      workspaceCleanup();
+      try {
+        await workspaceCleanup();
+      } catch {
+        // Best-effort isolated worktree cleanup must not mask run completion
+      }
       if ((active.interruptedByShutdown || (this.closed && !active.stopRequested)) && status !== "completed") {
         status = "interrupted";
         failure = SHUTDOWN_INTERRUPTED_MESSAGE;
@@ -7312,7 +7329,7 @@ export class AgentEngine {
     throw new Error(`工具「${tool.title}」的来源类型（${tool.sourceKind}）暂未配置运行器。`);
   }
 
-  private resolveMatterDiffDirs(taskId: string): { workspaceDir: string; targetDir?: string } {
+  private async resolveMatterDiffDirs(taskId: string): Promise<{ workspaceDir: string; targetDir?: string }> {
     const target = this.store.background.task(taskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const rootTask = this.store.background.task(rootId);
@@ -7338,14 +7355,14 @@ export class AgentEngine {
       if (
         rw.workspacePath
         && existsSync(rw.workspacePath)
-        && isGitWorktreeOfTarget(rw.workspacePath, targetDir)
-        && hasMeaningfulWorkspaceChanges(rw.workspacePath)
+        && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)
+        && await hasMeaningfulWorkspaceChanges(rw.workspacePath)
       ) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
     }
     for (const rw of runWorkspaces) {
-      if (rw.workspacePath && existsSync(rw.workspacePath) && isGitWorktreeOfTarget(rw.workspacePath, targetDir)) {
+      if (rw.workspacePath && existsSync(rw.workspacePath) && await isGitWorktreeOfTarget(rw.workspacePath, targetDir)) {
         return { workspaceDir: rw.workspacePath, targetDir };
       }
     }

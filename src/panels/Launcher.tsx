@@ -423,15 +423,35 @@ export function Launcher() {
     }
   }, [voice.error, voice.permissionKind]);
 
+  const overviewInFlightRef = useRef<Promise<void> | null>(null);
+  const overviewPendingRef = useRef(false);
+
   const refreshOverview = useCallback(async () => {
     if (!isTauri()) return;
-    try {
-      const next = await invoke<DispatchOverview>("agent_workspace_rpc", {
-        method: "channel_workspace_bundle",
-        args: {},
-      });
-      setOverview(next);
-    } catch { /* non-fatal */ }
+    if (overviewInFlightRef.current) {
+      overviewPendingRef.current = true;
+      return overviewInFlightRef.current;
+    }
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        const next = await invoke<DispatchOverview>("agent_workspace_rpc", {
+          method: "channel_workspace_bundle",
+          args: {},
+        });
+        setOverview(next);
+      } catch { /* non-fatal */ } finally {
+        if (overviewInFlightRef.current === task) {
+          overviewInFlightRef.current = null;
+          if (overviewPendingRef.current) {
+            overviewPendingRef.current = false;
+            void refreshOverview();
+          }
+        }
+      }
+    })();
+    overviewInFlightRef.current = task;
+    return task;
   }, []);
 
   const refreshAppCatalog = useCallback(async (allowRetry = true) => {

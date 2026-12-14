@@ -201,7 +201,7 @@ test("auto project matching, cross-org isolation, and prompt/cwd inheritance", a
   assert.match(joinedBg, /apollo-web-app/);
 
   // Workspace roots & diff targetDir inherit project defaultCwd
-  const diffDirs = engine.resolveMatterDiffDirs(autoMatchedByName.task.id);
+  const diffDirs = await engine.resolveMatterDiffDirs(autoMatchedByName.task.id);
   assert.equal(diffDirs.targetDir, projectRepo);
 
   // Cross-org isolation: projects from Org 1 cannot be attached to Org 2 matters

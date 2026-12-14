@@ -212,7 +212,7 @@ test("auto-selects git worktree or isolated dir under isolated_dir policy and ru
   execFileSync("git", ["-C", repo, "commit", "-m", "init"], { stdio: "ignore" });
 
   // 1) isolated_dir on a Git repository automatically uses a lightweight detached worktree
-  const autoGit = prepareExecutionWorkspace({
+  const autoGit = await prepareExecutionWorkspace({
     dataDir: join(dir, "data"),
     runId: "auto-git-1",
     policy: "isolated_dir",
@@ -222,14 +222,14 @@ test("auto-selects git worktree or isolated dir under isolated_dir policy and ru
   });
   assert.equal(autoGit.usedWorktree, true);
   assert.ok(existsSync(join(autoGit.cwd, "README.md")));
-  autoGit.cleanup();
+  await autoGit.cleanup();
   assert.equal(existsSync(autoGit.cwd), false);
 
   // 2) isolated_dir on a plain non-Git folder uses a clean isolated work directory
   const plainDir = join(dir, "plain-docs");
   mkdirSync(plainDir, { recursive: true });
   writeFileSync(join(plainDir, "notes.md"), "plain doc\n");
-  const autoPlain = prepareExecutionWorkspace({
+  const autoPlain = await prepareExecutionWorkspace({
     dataDir: join(dir, "data"),
     runId: "auto-plain-1",
     policy: "isolated_dir",
@@ -242,7 +242,7 @@ test("auto-selects git worktree or isolated dir under isolated_dir policy and ru
   assert.notEqual(autoPlain.cwd, plainDir);
 
   // 3) legacy git_worktree alias continues to work identically for backward compatibility
-  const legacyWt = prepareExecutionWorkspace({
+  const legacyWt = await prepareExecutionWorkspace({
     dataDir: join(dir, "data"),
     runId: "wt-run-1",
     policy: "git_worktree",
@@ -252,11 +252,11 @@ test("auto-selects git worktree or isolated dir under isolated_dir policy and ru
   });
   assert.equal(legacyWt.usedWorktree, true);
   assert.ok(existsSync(join(legacyWt.cwd, "README.md")));
-  legacyWt.cleanup();
+  await legacyWt.cleanup();
   assert.equal(existsSync(legacyWt.cwd), false);
 
   // 4) shared policy operates directly on the target directory
-  const sharedWs = prepareExecutionWorkspace({
+  const sharedWs = await prepareExecutionWorkspace({
     dataDir: join(dir, "data"),
     runId: "shared-run-1",
     policy: "shared",
