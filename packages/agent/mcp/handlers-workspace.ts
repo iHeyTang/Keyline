@@ -171,7 +171,7 @@ export async function handleWorkspaceMcpTool(
         const scope = args.scope === "inputs" || args.scope === "shared" ? args.scope : "cwd";
         const orgWorkspaceDir = ctx.store.orgWorkspaceRoot(grant.agent.orgId);
         const targetRoot = scope === "inputs"
-          ? join(grant.taskDir, "inputs")
+          ? (grant.inputsDir ?? join(grant.taskDir, "inputs"))
           : scope === "shared"
             ? (grant.sharedDir ?? (grant.rootTaskId ? ensureMatterSharedDir(orgWorkspaceDir, grant.rootTaskId) : grant.cwd))
             : grant.cwd;
@@ -205,8 +205,10 @@ export async function handleWorkspaceMcpTool(
         const inOrgShared = Boolean(orgSharedDir && existsSync(orgSharedDir) && isPathInside(orgSharedDir, candidate));
         const isOwnerScope = (grant.externalTrustScope ?? "owner") === "owner";
         const toolSourcesRoot = isOwnerScope ? ensureToolSourcesRoot(ctx.store.dataDir) : undefined;
+        const inOutputs = Boolean(grant.outputsDir && isPathInside(grant.outputsDir, candidate));
+        const inInputs = Boolean(grant.inputsDir && isPathInside(grant.inputsDir, candidate));
         const inToolSources = Boolean(toolSourcesRoot && isPathInside(toolSourcesRoot, candidate));
-        if (!isPathInside(grant.taskDir, candidate) && !isPathInside(grant.cwd, candidate) && !inShared && !inOrgShared && !inToolSources) {
+        if (!isPathInside(grant.taskDir, candidate) && !inOutputs && !inInputs && !isPathInside(grant.cwd, candidate) && !inShared && !inOrgShared && !inToolSources) {
           throw new Error("只能发布当前任务目录、工作目录、事项共享目录或小工具源码目录内的文件。");
         }
         const stat = statSync(candidate);

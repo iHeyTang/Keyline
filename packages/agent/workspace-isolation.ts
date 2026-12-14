@@ -89,11 +89,23 @@ export interface PreparedWorkspace {
   cwd: string;
   inputsDir: string;
   outputsDir: string;
+  /** Session-stable writable parent directory covering per-run inputs/outputs without mutating writableRoots per turn. */
+  stableWritableDir?: string;
   sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
   isolationWarning?: string;
   cleanup(): Promise<void>;
+}
+
+function buildSafeSessionIoKey(sessionExchangeKey: string): string {
+  const clean = sessionExchangeKey
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48);
+  const digest = createHash("sha256").update(sessionExchangeKey.trim()).digest("hex").slice(0, 12);
+  return clean ? `${clean}-${digest}` : `session-${digest}`;
 }
 
 export function ensureMatterSharedDir(dataDir: string, rootTaskId: string): string {
@@ -600,6 +612,8 @@ export async function prepareExecutionWorkspace(options: {
   /** Legacy single-root fallback when stateDir / workspaceDir are not provided separately. */
   dataDir?: string;
   runId: string;
+  /** Stable session/matter key used to host per-run inputs/outputs under a stable writable root. */
+  sessionExchangeKey?: string;
   policy: WorkspacePolicy;
   baseCwd?: string;
   rootTaskId?: string;
@@ -614,11 +628,20 @@ export async function prepareExecutionWorkspace(options: {
   }
 
   const taskDir = join(effectiveStateDir, "runs", options.runId);
-  const inputsDir = join(taskDir, "inputs");
-  const outputsDir = join(taskDir, "outputs");
+  let stableWritableDir: string | undefined;
+  let inputsDir = join(taskDir, "inputs");
+  let outputsDir = join(taskDir, "outputs");
+  if (options.sessionExchangeKey?.trim()) {
+    stableWritableDir = join(effectiveStateDir, "session-io", buildSafeSessionIoKey(options.sessionExchangeKey));
+    mkdirSync(stableWritableDir, { recursive: true, mode: 0o700 });
+    const runExchangeDir = join(stableWritableDir, options.runId);
+    inputsDir = join(runExchangeDir, "inputs");
+    outputsDir = join(runExchangeDir, "outputs");
+  }
   const sharedDir = options.rootTaskId ? ensureMatterSharedDir(effectiveWorkspaceDir, options.rootTaskId) : undefined;
   const mcpConfigPath = join(taskDir, "mcp.json");
 
+  mkdirSync(taskDir, { recursive: true, mode: 0o700 });
   mkdirSync(inputsDir, { recursive: true, mode: 0o700 });
   mkdirSync(outputsDir, { recursive: true, mode: 0o700 });
 
@@ -737,6 +760,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     cwd,
     inputsDir,
     outputsDir,
+    ...(stableWritableDir ? { stableWritableDir } : {}),
     ...(sharedDir ? { sharedDir } : {}),
     mcpConfigPath,
     usedWorktree,

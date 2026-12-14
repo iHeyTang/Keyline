@@ -899,3 +899,143 @@ export default async function run(input, ctx) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Blocking MCP tools carry anti-1s-polling guidance, readonly hides write tools, and Matter v2PromptLines stay cache-stable across follow-ups", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cache-stability-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+
+  try {
+    const org = store.workspace.listOrganizations()[0];
+    const coderAgent = store.workspace.upsertAgent({
+      orgId: org?.id,
+      name: "研发伙伴",
+      description: "专注工程开发",
+      systemPrompt: "你是研发伙伴。",
+      extensionIds: ["*"],
+      mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: false },
+    });
+    const reviewerAgent = store.workspace.upsertAgent({
+      orgId: org?.id,
+      name: "只读审查伙伴",
+      description: "只读代码审查",
+      systemPrompt: "你是只读审查伙伴。",
+      executionSafetyMode: "readonly",
+      extensionIds: [],
+      mcpPolicy: { team: false, artifacts: true, memoryRead: true, memoryWrite: false, extensions: false, partnerAdmin: false },
+    });
+
+    // 1. Blocking MCP tools include await / anti-yield-polling guidance
+    const matterGrant = await bridge.issueToken({
+      runId: "run-block-check",
+      channelId: "channel:general",
+      agentId: coderAgent.id,
+      taskId: "task-1",
+      rootTaskId: "task-1",
+      role: "leader",
+      agent: coderAgent,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+    });
+    const toolsList = (await mcpRpc(matterGrant.url, matterGrant.token, "tools/list")).result.tools;
+    const byName = new Map(toolsList.map((t) => [t.name, t.description]));
+    for (const toolName of [
+      "boss_request_secret",
+      "boss_request_capability",
+      "keyline_run_tool",
+      "keyline_test_micro_tool",
+      "keyline_import_tool_package",
+      "matter_overview_curate",
+    ]) {
+      assert.match(byName.get(toolName) ?? "", /yield_time_ms|polling/i, `${toolName} should instruct model to await without 1s polling`);
+    }
+
+    // 2. Readonly agent hides write-only host tools from tools/list
+    const readonlyGrant = await bridge.issueToken({
+      runId: "run-ro-check",
+      channelId: "channel:general",
+      agentId: reviewerAgent.id,
+      role: "worker",
+      agent: reviewerAgent,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+    });
+    const roToolNames = new Set((await mcpRpc(readonlyGrant.url, readonlyGrant.token, "tools/list")).result.tools.map((t) => t.name));
+    assert.equal(roToolNames.has("schedule_upsert"), false);
+    assert.equal(roToolNames.has("watcher_upsert"), false);
+    assert.equal(roToolNames.has("skill_install"), false);
+    assert.equal(roToolNames.has("project_wiki_write"), false);
+    assert.equal(roToolNames.has("skill_read"), true);
+    assert.equal(roToolNames.has("project_wiki_read"), true);
+
+    // 3. Matter initial turn and followup turn produce byte-identical v2PromptLines (cache-stable)
+    const now = Date.now();
+    const rootMatter = store.background.createTask({
+      requestId: "req-matter-cache-1",
+      channelId: "channel:general",
+      title: "排查 superun 分支问题",
+      text: "帮我检查分支状态",
+      taskKind: "matter",
+      ownerAgentId: coderAgent.id,
+      assigneeAgentId: coderAgent.id,
+    }, now);
+    const followup = store.background.createTask({
+      requestId: "req-followup-cache-1",
+      channelId: "channel:general",
+      title: "继续清理旧分支",
+      text: "把这几个分支清掉",
+      taskKind: "followup",
+      rootTaskId: rootMatter.id,
+      ownerAgentId: coderAgent.id,
+      assigneeAgentId: coderAgent.id,
+    }, now + 1);
+    const matterV2 = engine.v2PromptLines(coderAgent, true, rootMatter.id, "channel:general").join("\n");
+    const followupV2 = engine.v2PromptLines(coderAgent, true, followup.id, "channel:general").join("\n");
+    assert.equal(matterV2, followupV2, "matter and followup system v2PromptLines must stay byte-identical for prompt cache hits");
+    assert.doesNotMatch(matterV2, /负载:/, "system v2PromptLines must not embed volatile partner loads");
+
+    // 4. Non-team agent omits team roster and team_plan_subtasks instructions
+    const nonTeamV2 = engine.v2PromptLines(reviewerAgent, true, rootMatter.id, "channel:general").join("\n");
+    assert.doesNotMatch(nonTeamV2, /当前可用伙伴列表/);
+    assert.doesNotMatch(nonTeamV2, /team_plan_subtasks/);
+
+    // 5. Non-Feishu coding agent gets compact 1-line Feishu pointer instead of verbose 800-char OAuth guide
+    const feishuPartner = store.workspace.upsertAgent({
+      orgId: org?.id,
+      name: "飞书专员",
+      description: "飞书事务",
+      systemPrompt: "你是飞书专员。",
+      skillIds: ["feishu-liaison"],
+      mcpPolicy: { team: false, artifacts: true, memoryRead: true, memoryWrite: true, extensions: false, partnerAdmin: false },
+    });
+    store.connectors.upsertPartnerConnector({
+      agentId: feishuPartner.id,
+      platform: "feishu",
+      label: "飞书测试机器人",
+      enabled: true,
+      config: { domain: "https://open.feishu.cn" },
+      modes: ["owner_dm"],
+    });
+    const coderCapPrompt = engine.buildBoundCapabilitiesPrompt(coderAgent, [], [], undefined, "owner").join("\n");
+    assert.match(coderCapPrompt, /【飞书原生联动】/);
+    assert.doesNotMatch(coderCapPrompt, /app_scope_missing/, "non-Feishu partner should not carry verbose Feishu OAuth troubleshooting wall in system prompt");
+    const feishuCapPrompt = engine.buildBoundCapabilitiesPrompt(feishuPartner, [], [], undefined, "owner").join("\n");
+    assert.match(feishuCapPrompt, /【飞书原生联动与文档能力】/);
+    assert.match(feishuCapPrompt, /app_scope_missing/);
+  } finally {
+    await bridge.close();
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

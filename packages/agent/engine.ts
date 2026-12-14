@@ -265,6 +265,7 @@ import {
 import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
+  buildTurnRelevantMemoryHint,
   buildUnifiedMemoryPrompt,
   providerSupportsKeylineMcp,
 } from "./unified-memory.ts";
@@ -1226,27 +1227,24 @@ export class AgentEngine {
         const allowAll = agent.extensionIds.includes("*");
         toolLines.push(
           allowAll
-            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（完整开发、自测、安装与管理规范见内置技能 `keyline-micro-tools`）。"
-            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建或导入工具请先阅读内置技能 \`keyline-micro-tools\`；若需调用白名单外的微工具，可调用 \`boss_request_capability\` 请主人授权）。`,
+            ? "- Keyline 0-Token 微工具与插件包：已授权全部可用微工具（开发与安装规范见内置技能 `keyline-micro-tools`）。"
+            : `- Keyline 工具与扩展白名单：${agent.extensionIds.join("、")}（通过 Keyline MCP 调用；构建/导入请先读 \`keyline-micro-tools\`；需白名单外工具时调用 \`boss_request_capability\` 申请）。`,
         );
       } else if (trustScope === "owner") {
         toolLines.push(
-          "- Keyline 微工具与扩展能力：**当前未开通**（属于本伙伴自身的权限开关，与桌面端或飞书单聊无关）。若用户要求制作、安装、修改、查看或运行 Keyline 小工具/微工具，**严禁擅自降级做独立 HTML 网页、外部脚本或源码压缩包**，也严禁归咎于“飞书/当前会话缺少接口”；必须第一时间调用 `boss_request_capability({ capability: \"extensions\", reason: \"...\", nextStep: \"...\" })` 弹出原生一键开通卡，主人点按开通后宿主会自动刷新工具并继续执行。",
+          "- Keyline 微工具与扩展能力：当前未开通（遇相关需求先调用 `boss_request_capability({ capability: \"extensions\" })`，勿擅自降级替代）。",
         );
       }
       if (trustScope === "owner") {
         const disabledHostCaps: string[] = [];
-        if (!agent.mcpPolicy.partnerAdmin) disabledHostCaps.push("伙伴与工作台管理（`partner_admin`）");
-        if (agent.mcpPolicy.team === false) disabledHostCaps.push("团队协作（`team`）");
-        if (!agent.mcpPolicy.memoryWrite) disabledHostCaps.push("长期记忆写入（`memory_write`）");
+        if (!agent.mcpPolicy.partnerAdmin) disabledHostCaps.push("`partner_admin`");
+        if (agent.mcpPolicy.team === false) disabledHostCaps.push("`team`");
+        if (!agent.mcpPolicy.memoryWrite) disabledHostCaps.push("`memory_write`");
         if (disabledHostCaps.length > 0) {
           toolLines.push(
-            `- 当前未开通的其他 Keyline 宿主权限：${disabledHostCaps.join("、")}。仅当用户的明确需求涉及对应能力时，第一时间调用 \`boss_request_capability\` 向主人弹卡申请一键开通，不要擅自降级或绕道。`,
+            `- 未开通的其他宿主权限：${disabledHostCaps.join("、")}（确需时用 \`boss_request_capability\` 申请）。`,
           );
         }
-        toolLines.push(
-          "- Keyline 内置机密盲填卡（`boss_request_secret`）：需要用户录入令牌/API Key/密码/钥匙串项时直接调用此 MCP 工具在输入框上方弹出安全密码框，由 Rust 直写本机系统钥匙串且明文不进上下文（严禁打开 Terminal、写 `.command`/`osascript` 脚本或让用户手开「钥匙串访问」）。",
-        );
       }
       if (enabledMcpServers.length > 0) {
         toolLines.push("- 已挂载外部 MCP 服务：");
@@ -1260,20 +1258,27 @@ export class AgentEngine {
       sections.push(toolLines.join("\n"));
     }
 
-    // Surface existing Feishu connector + native doc/OAuth/CLI bridge capabilities in ALL chats (desktop & external)
+    // Surface Feishu guidance concisely for non-Feishu partners (full guidance is injected when the
+    // partner owns a Feishu connector / `feishu-liaison` skill, or on-demand in `turnContext`).
     const feishuConnectors = this.store.connectors
       .listPartnerConnectors(trustScope === "owner" ? undefined : agent.id)
       .filter((r) => r.endpoint.platform === "feishu");
     if (feishuConnectors.length > 0) {
       const ownFeishu = feishuConnectors.filter((r) => r.binding.agentId === agent.id);
+      const hasFeishuSkill = (agent.skillIds ?? []).includes("feishu-liaison");
       const primary = ownFeishu.find((r) => r.binding.enabled)
         ?? feishuConnectors.find((r) => r.binding.enabled)
         ?? feishuConnectors[0]!;
       const ep = primary.endpoint;
-      const oauthState = parseStoredUserOAuthState(ep, {});
-      const feishuLines: string[] = ["【飞书原生联动与文档能力】"];
-      if (trustScope === "owner") {
-        feishuLines.push(
+      if (trustScope !== "owner") {
+        sections.push([
+          "【飞书原生联动与文档能力】",
+          "- 当前为外部会话，可使用 `feishu_doc_read` 读取已明确分享给本机器人的飞书文档（严格以机器人身份访问，不会触碰主人的个人文档与授权）。",
+        ].join("\n"));
+      } else if (ownFeishu.length > 0 || hasFeishuSkill) {
+        const oauthState = parseStoredUserOAuthState(ep, {});
+        sections.push([
+          "【飞书原生联动与文档能力】",
           `- 已复用现有飞书机器人：${ep.label}${ep.externalAppId ? `（App ID: \`${ep.externalAppId}\`）` : ""}${ep.externalActorName ? ` · @${ep.externalActorName}` : ""} · 个人身份授权（User OAuth）：${oauthState.authorizedAt ? `已授权（${oauthState.scopes.join("、") || "文档只读"}）` : "尚未授权（当前仅机器人身份）"}。`,
           "- 读取或搜索飞书 / Lark 云文档、知识库、电子表格、多维表格或云盘时，**必须优先调用 Keyline 原生工具 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list`**，严禁未尝试飞书工具就直接用 `browser_open` 打开飞书文档。",
           "- 遇到权限不足时严格走分级引导（**绝对禁止让用户新建机器人或重复调用 `connector_qr_begin`**）：\n"
@@ -1281,13 +1286,12 @@ export class AgentEngine {
             + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth_begin` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
             + "  3. 仅当飞书资源类型不受 API 支持、或用户本人无权查看且用户明确同意时，才以内置浏览器作为兜底。",
           "- 当用户要求使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，调用 `feishu_bridge_sync` 直接复用现有机器人凭证同步配置，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
-        );
+        ].join("\n"));
       } else {
-        feishuLines.push(
-          "- 当前为外部会话，可使用 `feishu_doc_read` 读取已明确分享给本机器人的飞书文档（严格以机器人身份访问，不会触碰主人的个人文档与授权）。",
+        sections.push(
+          `【飞书原生联动】已接入飞书连接器（${ep.label}），涉及飞书/Lark 文档、多维表格或 lark-cli/MCP 时优先使用原生工具 \`feishu_doc_read\` / \`feishu_doc_search\` / \`feishu_bridge_sync\`（勿直接 \`browser_open\` 或新建机器人）。`,
         );
       }
-      sections.push(feishuLines.join("\n"));
     }
 
     sections.push(
@@ -4951,6 +4955,7 @@ export class AgentEngine {
         systemContext: systemPrompt,
         attachments: [],
         quickMode: true,
+        executionSafetyMode: "readonly",
         taskDir: tempDir,
         timeoutMs,
         signal: signal ?? AbortSignal.timeout(timeoutMs),
@@ -6783,12 +6788,18 @@ export class AgentEngine {
       const extraMcpServers = await this.resolveAgentMcpServersWithSecrets(currentAgent);
 
       // Prepare separated execution directories:
-      // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json, inputs, outputs)
+      // - stateDir/runs/<runId> holds Keyline internal runtime files (brief.md, mcp.json)
+      // - stateDir/session-io/<sessionKey>/<runId> holds inputs & outputs under a session-stable writable root
+      //   so Codex/CLI `sandboxPolicy.writableRoots` never mutates across follow-up turns
       // - workspaceDir holds clean agent-operable folders (agents/<slug>, shared/, matters/<id>/shared)
+      const sessionExchangeKey = rootTaskId
+        ? `matter:${rootTaskId}`
+        : `chat:${channel.id}:${agent.id}`;
       const executionWorkspace = await prepareExecutionWorkspace({
         stateDir: orgStateDir,
         workspaceDir: orgWorkspaceDir,
         runId,
+        sessionExchangeKey,
         policy,
         baseCwd,
         rootTaskId,
@@ -6827,13 +6838,21 @@ export class AgentEngine {
       const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text);
       const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: effectiveTrustScope, externalLink } : undefined));
       const memoryUpdatesPath = join(executionWorkspace.taskDir, MEMORY_UPDATES_FILENAME);
+      const allMemories = this.store.listMemory();
       let unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
         agent: currentAgent,
         provider,
         channelId: channel.id,
         trustScope: effectiveTrustScope,
-        memories: this.store.listMemory(),
+        memories: allMemories,
         memoryUpdatesPath,
+        stableOrder: true,
+      });
+      let turnRelevantMemoryHint = buildTurnRelevantMemoryHint({
+        agent: currentAgent,
+        channelId: channel.id,
+        trustScope: effectiveTrustScope,
+        memories: allMemories,
         query: request.text,
       });
       const autonomyMode: AutonomyPromptMode = !backgroundTaskId
@@ -6887,6 +6906,8 @@ export class AgentEngine {
         role,
         agent,
         taskDir: executionWorkspace.taskDir,
+        inputsDir: executionWorkspace.inputsDir,
+        outputsDir: executionWorkspace.outputsDir,
         cwd: executionWorkspace.cwd,
         sharedDir: executionWorkspace.sharedDir,
         externalTrustScope: extMeta?.trustScope ?? "owner",
@@ -7140,6 +7161,23 @@ export class AgentEngine {
       const secretTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider)
         ? buildSecretRequestTurnGuidance(request.text)
         : undefined;
+      const feishuTurnGuidance = effectiveTrustScope === "owner"
+        && providerSupportsKeylineMcp(provider)
+        && /(?:feishu|lark|飞书|多维表格|bitable)/i.test(request.text)
+        && !(agent.skillIds ?? []).includes("feishu-liaison")
+        && !this.store.connectors.listPartnerConnectors(agent.id).some((r) => r.endpoint.platform === "feishu")
+        && this.store.connectors.listPartnerConnectors().some((r) => r.endpoint.platform === "feishu")
+        ? [
+          "【飞书权限分级指引】",
+          "调用 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list` 遇权限不足时禁止让用户新建机器人：",
+          "1) `app_scope_missing`（99991672）：原样输出 `cardSnippet` 引导在现有应用开通权限；",
+          "2) `user_oauth_required` / `user_scope_missing` / `doc_permission_denied` 且 `canStartUserOAuth: true`：调 `feishu_oauth_begin` 生成扫码授权卡；",
+          "3) 需 `lark-cli` 或官方飞书 MCP 时调 `feishu_bridge_sync` 复用现有凭证。",
+        ].join(" ")
+        : undefined;
+      const followupTurnCue = task?.taskKind === "followup"
+        ? "【本轮为任务跟进】用户在该任务下发来新的跟进消息，请基于已有进展、工作区与文档直接推进并清晰汇报。"
+        : undefined;
       const workingLedgerGuidance = rootTaskId
         ? formatWorkingLedgerPromptBlock(
             this.store.getEffectiveMatterWorkingLedger(rootTaskId),
@@ -7151,9 +7189,12 @@ export class AgentEngine {
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
           : undefined;
         return [
+          ...(followupTurnCue ? [followupTurnCue] : []),
           ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
+          ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
           ...explicitSkillBlocks,
           ...connectorGuidance,
+          ...(feishuTurnGuidance ? [feishuTurnGuidance] : []),
           ...(secretTurnGuidance ? [secretTurnGuidance] : []),
           ...(capTurnGuidance ? [capTurnGuidance] : []),
         ].filter(Boolean).join("\n\n");
@@ -7226,6 +7267,9 @@ export class AgentEngine {
           mcpEndpoint,
           ...(extraMcpServers.length > 0 ? { mcpServers: extraMcpServers } : {}),
           taskDir: executionWorkspace.taskDir,
+          inputsDir: executionWorkspace.inputsDir,
+          outputsDir: executionWorkspace.outputsDir,
+          ...(executionWorkspace.stableWritableDir ? { stableWritableDir: executionWorkspace.stableWritableDir } : {}),
           timeoutMs: channel.guardrails.taskTimeoutMs,
           signal: active.externalAbort!.signal,
           ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
@@ -7389,13 +7433,21 @@ export class AgentEngine {
             runtimeSkillsDir,
             effectiveTrustScope,
           );
+          const refreshedMemories = this.store.listMemory();
           unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
             agent: currentAgent,
             provider: currentProvider,
             channelId: channel.id,
             trustScope: effectiveTrustScope,
-            memories: this.store.listMemory(),
+            memories: refreshedMemories,
             memoryUpdatesPath,
+            stableOrder: true,
+          });
+          turnRelevantMemoryHint = buildTurnRelevantMemoryHint({
+            agent: currentAgent,
+            channelId: channel.id,
+            trustScope: effectiveTrustScope,
+            memories: refreshedMemories,
             query: request.text,
           });
           autonomyGuidance = buildAutonomyProtocolLines({
@@ -7739,15 +7791,19 @@ export class AgentEngine {
       const cwd = p.defaultCwd?.trim() ? `（目录：${p.defaultCwd.trim()}）` : "";
       return `- ${p.name} (projectId: ${p.id})${cwd}${desc}`;
     });
-    const specialists = this.store.workspace.listAgents(false, agentProfile.orgId).filter((a) => !a.archived);
-    const loads = this.activeCounts().byAgent;
-    const capabilities = this.getPartnerCapabilities(specialists);
-    const rosterLines = specialists.map((a) =>
-      formatPartnerRosterLine(a, capabilities[a.id], loads[a.id] ?? 0, agentProfile.id),
-    );
+    const specialists = this.store.workspace
+      .listAgents(false, agentProfile.orgId)
+      .filter((a) => !a.archived)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const canTeam = agentProfile.mcpPolicy.team !== false;
+    const capabilities = canTeam ? this.getPartnerCapabilities(specialists) : {};
+    const rosterLines = canTeam
+      ? specialists.map((a) =>
+        formatPartnerRosterLine(a, capabilities[a.id], 0, agentProfile.id, { stableForSystemPrompt: true }),
+      )
+      : [];
 
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
-      const canTeam = agentProfile.mcpPolicy.team !== false;
       return [
         ...orgPrefix,
         "【对话中主动识别并立项协议】你可以在当前对话中直接解答轻量问题；当用户提出的是需要后台执行、多步骤生产、渲染/编译/运行脚本或产出正式交付物的工作时，必须主动调用 matter_create 创建 1 个顶层任务在后台推进，不要在当前聊天里长时间阻塞执行。",
@@ -7769,38 +7825,25 @@ export class AgentEngine {
 
     if (startedInBackground && backgroundTaskId) {
       const task = this.store.background.findTask(backgroundTaskId);
-      if (task?.taskKind === "matter") {
+      if (task?.taskKind === "matter" || task?.taskKind === "followup") {
+        const rootTask = task.taskKind === "followup" && task.rootTaskId
+          ? this.store.background.findTask(task.rootTaskId)
+          : task;
+        const matterId = rootTask?.id ?? task.rootTaskId ?? task.id;
+        const matterTitle = rootTask?.title ?? task.title;
         return [
           ...orgPrefix,
           ...projectPrefix,
-          `【任务负责人协议】你是任务「${task.title}」（rootTaskId: ${task.id}）的负责人，对最终交付结果负全责。`,
-          "请根据任务目标与你自身专长，自主判断执行策略与协作时机：",
-          "1. 若凭你自身能力即可高质量独立完成，直接执行并输出最终结果，无需强行拆分；",
-          "2. 若任务涉及其他专长、适合并行推进、或交付前需要独立复核，请自主判断在合适时机调用协作工具，从下方可用伙伴列表中邀请最匹配的人介入：",
-          "   - 调用 team_plan_subtasks 拆解有序或并行子步骤（用 dependsOnKeys 声明先后依赖，指定各步骤执行者与可选审校者）；",
-          "   - 调用 team_handoff 向指定伙伴移交中间产物与上下文（传 autoWake=true 立即唤醒对方）；",
-          "   - 调用 team_send_mail 向其他伙伴提问、征求专业意见或同步进展（传 autoWake=true 唤醒对方）；",
-          "   - 调用 team_list_agents 随时查看当前所有可用伙伴的最新状态与负载。",
-          "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）存入文档侧栏，避免同时在工作区额外复制一份同内容 .md 产物造成重复卡片；需要读取附件压缩包或二进制文件时直接调用 artifact_materialize 落盘到工作区或共享目录。",
-          "4. 若内部步骤失败，优先通过 team_retry_subtask 调整思路或更换更合适的伙伴，或对已被新步骤取代的旧子任务调用 team_skip_subtask 关闭；仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报 1 张带选项的决策卡。",
-          "5. 准备交付本轮成果前，请调用 matter_report_handoff 上报 1 句任务列表摘要（currentState，≤80 字）、严格的整件任务级闭环判断（readiness：仅当整件事已落地闭环且无待执行/待确认项时才能报 ready_to_close；只读复核、建议关闭未执行或仍有待办时必须报 needs_next_step 并填 readinessReason）及真正推进执行的按钮（nextActions，如「关闭建议的 3 个 MR」或跳转链接 kind='open_link' + href）；不要在 highlights 里复述正文。面对 ≥4 条对象的分类处置/排查结论，优先在正文输出 ```keyline-card 的 summary / triage / table 视图降低阅读负担。",
-          "当前可用伙伴列表：\n" + rosterLines.join("\n"),
-        ];
-      }
-      if (task?.taskKind === "followup") {
-        const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
-        return [
-          ...orgPrefix,
-          ...projectPrefix,
-          `【任务跟进协议】你是任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）的负责人，用户刚刚在该任务下发来新的跟进消息或补充要求。`,
-          "请基于该任务的原始目标、上一轮进展、工作区文件与关联文档，直接响应用户的最新要求并输出清晰的跟进回复：",
-          "1. 若凭你自身能力即可直接完成，请执行并直接输出更新后的结论或交付结果；",
-          "2. 若需要拆分子任务、邀请其他伙伴协作或调整既有步骤，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask / team_skip_subtask；",
-          "3. 重要计划或长篇逐项复核报告请调用 matter_doc_write（如 docKey='plan' 或 'review.md'）更新到文档侧栏，避免再额外生成同内容 .md 附件；",
-          "4. 仅在确需用户做业务决策或授权时，才调用 team_escalate_to_boss 呈报决策卡。",
-          "5. 本轮交付前请调用 matter_report_handoff（或末尾 ```keyline-handoff JSON）上报 1 句摘要（currentState）、严格的整件任务级闭环判断（readiness：仅当整件事全部落地无未闭环项才报 ready_to_close；只读复核/待执行/待确认一律报 needs_next_step + readinessReason）及可一步推进执行的按钮（nextActions），无需在 highlights 复述正文。面对 ≥4 条对象评估/分类处置，优先在正文输出 ```keyline-card 的 summary / triage / table 结构化视图。",
-          "6. 若用户在对话中明确要求整理、清理、合并或重整右侧任务概览，可先按需核实外部状态（如 MR/PR/分支），再调用 matter_overview_curate 委托系统概览整理器做全量收敛（日常轮次无需手动调用，系统会在后台自动整理）。",
-          "当前可用伙伴列表：\n" + rosterLines.join("\n"),
+          `【任务负责人协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对最终交付结果负全责。`,
+          "1. 凭自身能力可高质量完成时直接推进并交付，无需强行拆分子任务；",
+          ...(canTeam
+            ? [
+              "2. 需跨专长并行或独立复核时，可用 `team_plan_subtasks` / `team_handoff` / `team_send_mail` 协作，用 `team_retry_subtask` / `team_skip_subtask` 处理失败或过时子步骤，用 `team_list_agents` 查询伙伴实时状态与负载；",
+            ]
+            : []),
+          "3. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
+          "4. 交付前按上方汇报准则调用 `matter_report_handoff` 上报摘要、整件任务级闭环判断与可执行下一步；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
       if (task?.taskKind === "recovery") {
@@ -7809,7 +7852,7 @@ export class AgentEngine {
           ...projectPrefix,
           `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
           "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的伙伴）、team_skip_subtask（关闭已无需执行或已被取代的失败步骤）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
-          "当前可用伙伴列表：\n" + rosterLines.join("\n"),
+          ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
     }

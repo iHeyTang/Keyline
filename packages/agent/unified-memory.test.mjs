@@ -8,6 +8,7 @@ import { AgentStore } from "./store.ts";
 import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
+  buildTurnRelevantMemoryHint,
   buildUnifiedMemoryPrompt,
   providerSupportsKeylineMcp,
 } from "./unified-memory.ts";
@@ -279,4 +280,53 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
   assert.ok(extTools.includes("memory_search"));
   assert.equal(extTools.includes("memory_propose"), false);
   assert.equal(extTools.includes("memory_forget"), false);
+});
+
+test("buildUnifiedMemoryPrompt stableOrder keeps prefix byte-identical across queries while buildTurnRelevantMemoryHint catches overflow matches", () => {
+  const now = Date.now();
+  const memories = [];
+  for (let i = 0; i < 30; i += 1) {
+    memories.push({
+      scope: "global",
+      key: `pref_item_${String(i).padStart(2, "0")}`,
+      value: i === 28 ? "superun iOS 苹果拒审排查需要检查麦克风权限文案" : `常规工作偏好记录编号 ${i}`,
+      source: "user",
+      updatedAt: now - i * 1_000,
+    });
+  }
+  const agent = makeAgent({ memoryMode: "shared_global" });
+  const codexProvider = { id: "rt:codex", preset: "codex", kind: "cli_process", name: "Codex CLI", command: "codex" };
+
+  const turn1Sys = buildUnifiedMemoryPrompt({
+    agent,
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "owner",
+    memories,
+    memoryUpdatesPath: "/tmp/m.json",
+    query: "排查 superun 分支清理问题",
+    stableOrder: true,
+  }).join("\n");
+  const turn2Sys = buildUnifiedMemoryPrompt({
+    agent,
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "owner",
+    memories,
+    memoryUpdatesPath: "/tmp/m.json",
+    query: "superun iOS 苹果拒审 麦克风权限文案",
+    stableOrder: true,
+  }).join("\n");
+
+  assert.equal(turn1Sys, turn2Sys, "stableOrder system memory block must not reorder on different per-turn queries");
+
+  const overflowHint = buildTurnRelevantMemoryHint({
+    agent,
+    channelId: "ch-1",
+    trustScope: "owner",
+    memories,
+    query: "superun iOS 苹果拒审 麦克风权限文案",
+  });
+  assert.ok(overflowHint, "expected overflow query-matched memory to surface in per-turn hint");
+  assert.match(overflowHint, /pref_item_28/);
 });

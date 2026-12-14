@@ -111,6 +111,8 @@ export interface McpRunGrant {
   role: ChannelRole;
   agent: AgentProfile;
   taskDir: string;
+  inputsDir?: string;
+  outputsDir?: string;
   cwd: string;
   sharedDir?: string;
   externalTrustScope?: ConnectorTrustScope;

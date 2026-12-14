@@ -147,6 +147,15 @@ describe("partner capability roster & routing", () => {
 
     const coderLine = formatPartnerRosterLine(codeAgent, caps["agent:coder"], 1);
     assert.match(coderLine, /Codex \[已限流\]/);
+    assert.match(coderLine, /负载: 1\//);
+
+    // stableForSystemPrompt omits volatile load and live quota/health tags so prompt caches stay warm
+    const stableLineA = formatPartnerRosterLine(codeAgent, caps["agent:coder"], 0, undefined, { stableForSystemPrompt: true });
+    const stableLineB = formatPartnerRosterLine(codeAgent, caps["agent:coder"], 2, undefined, { stableForSystemPrompt: true });
+    assert.equal(stableLineA, stableLineB);
+    assert.doesNotMatch(stableLineA, /负载:/);
+    assert.doesNotMatch(stableLineA, /已限流|额度紧张/);
+    assert.match(stableLineA, /引擎: Codex/);
   });
 
   it("routes tasks using bound skill capabilities and deprioritizes rate-limited/unavailable peers", () => {

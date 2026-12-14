@@ -329,7 +329,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
     if (!grant.rootTaskId && (grant.externalTrustScope ?? "owner") === "owner") {
       tools.push({
         name: "boss_ask_decision",
-        description: "Pop 1 lightweight structured Decision Card (prefer Judgment Yes/No, then Choice with 1 recommended option) directly above the user's chat composer when you truly encounter an irreversible action or real trade-off that cannot be resolved from files/memory. Blocks until the user clicks an option and returns their choice immediately in this turn. Do NOT use for trivial Q&A or reversible small defaults (just proceed with sensible defaults and state your assumption in 1 sentence).",
+        description: "Pop 1 lightweight structured Decision Card (prefer Judgment Yes/No, then Choice with 1 recommended option) directly above the user's chat composer when you truly encounter an irreversible action or real trade-off that cannot be resolved from files/memory. Blocks until the user clicks an option and returns their choice immediately in this turn—await it directly without a short yield_time_ms or 1s polling loop. Do NOT use for trivial Q&A or reversible small defaults (just proceed with sensible defaults and state your assumption in 1 sentence).",
         inputSchema: {
           type: "object",
           properties: {
@@ -383,6 +383,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
           "Keyline's Rust desktop host writes the submitted secret directly to OS Keychain and returns ONLY `{ status: 'saved', configured: true, savedFieldIds }` (zero secret bytes ever enter the model context, SQLite, or logs).",
           "ALWAYS call this tool whenever the user needs to enter a secret. NEVER open Terminal.app, NEVER create .command/shell/osascript/swift prompt scripts, NEVER run interactive `security add-generic-password`, NEVER tell the user to manually open Keychain Access, and NEVER ask them to paste secrets in chat.",
           "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account, e.g. service='Mofli Deskpet Stats', account='deskpet-stats'), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
+          "This call blocks until the user finishes typing and submits the card—await it directly without a short yield_time_ms or 1s polling loop.",
         ].join(" "),
         inputSchema: {
           type: "object",
@@ -428,7 +429,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         description: [
           "Request the owner's one-click approval to enable a missing Keyline host capability on this partner (`extensions`, `partner_admin`, `team`, or `memory_write`) whenever the owner's request requires tools not currently enabled for this partner.",
           "Pops a native Keyline approval card (approvable in BOTH Keyline Desktop and Feishu/IM owner chats). Once approved, Keyline persists the permission immediately and automatically refreshes the session with the newly unlocked tools to finish the owner's request.",
-          "ALWAYS call this FIRST when you lack `extensions` (Keyline micro-tool dev/install/run) or other required host capabilities. NEVER silently downgrade a requested Keyline micro-tool into a standalone HTML page, external script, or ZIP archive, and NEVER blame Feishu/channel type for a disabled partner permission.",
+          "ALWAYS call this FIRST when you lack `extensions` (Keyline micro-tool dev/install/run) or other required host capabilities. NEVER silently downgrade a requested Keyline micro-tool into a standalone HTML page, external script, or ZIP archive, and NEVER blame Feishu/channel type for a disabled partner permission. This call blocks until the owner clicks approve or decline—await it directly without a short yield_time_ms or 1s polling loop.",
         ].join(" "),
         inputSchema: {
           type: "object",
@@ -672,7 +673,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       tools.push(
         {
           name: "matter_overview_curate",
-          description: "Delegate full-history, deduplicated curation of this Matter's Overview (items & deliverables) to Keyline's software-level Overview Curator. Call this whenever the user explicitly asks in chat to organize, clean up, merge, reset, or rebuild the Matter Overview. If external verification is also needed (e.g. checking git/MR/PR remote status), verify those facts first and pass them in `instruction` so the Overview Curator converges everything cleanly without leaving stale duplicates.",
+          description: "Delegate full-history, deduplicated curation of this Matter's Overview (items & deliverables) to Keyline's software-level Overview Curator. Call this whenever the user explicitly asks in chat to organize, clean up, merge, reset, or rebuild the Matter Overview. If external verification is also needed (e.g. checking git/MR/PR remote status), verify those facts first and pass them in `instruction` so the Overview Curator converges everything cleanly without leaving stale duplicates. This call may take 10-45s—await it directly without a short yield_time_ms or 1s polling loop.",
           inputSchema: {
             type: "object",
             properties: {
@@ -960,7 +961,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "keyline_run_tool",
-          description: "Execute a registered Keyline 0-Token Micro-Tool (builtin JSON/Diff/QR or sandboxed user/agent micro-tool) by toolId or slug with structured JSON input.",
+          description: "Execute a registered Keyline 0-Token Micro-Tool (builtin JSON/Diff/QR or sandboxed user/agent micro-tool) by toolId or slug with structured JSON input. Await directly without a short yield_time_ms or 1s polling loop.",
           inputSchema: {
             type: "object",
             properties: {
@@ -990,7 +991,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         tools.push(
           {
             name: "keyline_test_micro_tool",
-            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Enforces that A2UI `init`/`render` is strictly synchronous (never async / never returns a Promise). Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`.",
+            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Enforces that A2UI `init`/`render` is strictly synchronous (never async / never returns a Promise). Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`. Await directly without a short yield_time_ms or 1s polling loop.",
             inputSchema: {
               type: "object",
               properties: {
@@ -1056,7 +1057,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
           },
           {
             name: "keyline_import_tool_package",
-            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace or a specific Project's Toolbox. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs.",
+            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace or a specific Project's Toolbox. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs. This call may block for package validation or owner approval—await it directly without a short yield_time_ms or 1s polling loop.",
             inputSchema: {
               type: "object",
               properties: {
@@ -1743,7 +1744,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "connector_qr_poll",
-          description: "Poll an active QR onboarding session (WeChat / Feishu / DingTalk) and automatically save & start the partner connector binding once the user finishes scanning on mobile.",
+          description: "Poll an active QR onboarding session (WeChat / Feishu / DingTalk) and automatically save & start the partner connector binding once the user finishes scanning on mobile. Space retries by >=5-10s rather than 1s loops.",
           inputSchema: {
             type: "object",
             properties: {
@@ -2062,7 +2063,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "feishu_oauth_poll",
-          description: "Poll an active Feishu User OAuth device session initiated by feishu_oauth_begin and persist the authorized user token + refresh token into Keyline's keychain.",
+          description: "Poll an active Feishu User OAuth device session initiated by feishu_oauth_begin and persist the authorized user token + refresh token into Keyline's keychain. Space retries by >=5-10s rather than 1s loops.",
           inputSchema: {
             type: "object",
             properties: {
@@ -2530,9 +2531,39 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       }
     }
 
+    const isReadonlyMode = grant.agent.executionSafetyMode === "readonly";
+    const readonlyHiddenTools = isReadonlyMode
+      ? new Set([
+        "skill_install",
+        "skill_bind",
+        "skill_sync",
+        "skill_upsert",
+        "skill_manage",
+        "schedule_upsert",
+        "schedule_manage",
+        "watcher_upsert",
+        "watcher_manage",
+        "quick_action_upsert",
+        "quick_action_delete",
+        "project_upsert",
+        "project_wiki_write",
+        "web_watcher_upsert",
+        "web_watcher_manage",
+        "apple_calendar_create",
+        "apple_reminders_create",
+        "mcp_server_upsert",
+        "mcp_server_delete",
+        "team_upsert_agent",
+        "connector_upsert",
+        "connector_delete",
+        "connector_update_binding",
+      ])
+      : undefined;
+
     const seenNames = new Set<string>();
     const deduped: McpToolDescriptor[] = [];
     for (const tool of tools) {
+      if (readonlyHiddenTools?.has(tool.name)) continue;
       if (seenNames.has(tool.name)) continue;
       seenNames.add(tool.name);
       deduped.push(annotateKeylineMcpTool(tool));
