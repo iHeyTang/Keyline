@@ -25,6 +25,19 @@
   pointer-events: none;
 }
 
+.pp-mofli-static-img {
+  position: absolute;
+  left: -16%;
+  top: -16%;
+  width: 132%;
+  height: 132%;
+  max-width: none;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 .pp-mofli-avatar[data-interactive="true"] .pp-mofli-canvas {
   pointer-events: auto;
 }

@@ -20,6 +20,7 @@ import {
   type PartnerCompanionScene,
 } from "./mofli-partner";
 import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
+import { reconcileValue } from "../shared/structural-share";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
@@ -281,7 +282,7 @@ export function DesktopPetWindow() {
         channelId: "default",
       });
       if (!petMountedRef.current) return null;
-      setBundle(next);
+      setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
       // Reconcile authoritative liveRuns from AgentEngine (covers ALL foreground chats + background tasks)
       if (Array.isArray(next.liveRuns)) {
         const authoritative = next.liveRuns;

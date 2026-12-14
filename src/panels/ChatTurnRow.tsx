@@ -1,0 +1,512 @@
+import { memo, useMemo } from "react";
+import { Tooltip } from "../../packages/ui/index.js";
+import type {
+  AgentProfile,
+  MatterDocument,
+  MatterSummary,
+  QuickAction,
+  Run,
+  RuntimeProviderRecord,
+  Snapshot,
+} from "../../packages/agent/protocol.ts";
+import type { ExternalChannelLink } from "../../packages/agent/connectors/types.ts";
+import {
+  formatExternalChannelBadge,
+  resolveExternalMessageDisplay,
+} from "../shared/external-message-origin";
+import {
+  BUILTIN_SLASH_COMMANDS,
+  type ComposerSkillItem,
+} from "../../packages/agent/composer-commands.ts";
+import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
+import {
+  AgentArtifactCard,
+  type AgentArtifactFile,
+} from "./AgentArtifactPreview";
+import type { ToolImageTarget } from "./agent-image";
+import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
+import { AgentMarkdown } from "./AgentMarkdown";
+import { AgentRunError } from "./AgentRunError";
+import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
+import { PartnerAvatar } from "./PartnerAvatar";
+import { UserMessageText } from "./UserMessageText";
+import {
+  StreamCard,
+  StreamCardBody,
+  StreamCardHeader,
+  StreamCardPill,
+} from "../shared/StreamCard";
+import {
+  formatRelativeDay,
+  InlineDocAttachmentCard,
+  InlinePlanSidebarButton,
+} from "./DocumentSidebar";
+import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { clockFormatter, ExternalOriginGlyph } from "./workspace-window-helpers";
+
+export interface ExternalSendRequestPayload {
+  messageId: string;
+  channelId: string;
+  platformLabel: string;
+  chatTitle: string;
+  botLabel: string;
+  text: string;
+}
+
+export interface ChatTurnRowProps {
+  run: Run;
+  runMessages: Snapshot["messages"];
+  runAgent?: AgentProfile;
+  runProvider?: RuntimeProviderRecord;
+  runMatters: readonly MatterSummary[];
+  runDocs: readonly MatterDocument[];
+  logs?: CliLogEntry[];
+  agents?: AgentProfile[];
+  agentsById: Map<string, AgentProfile>;
+  playbooks: QuickAction[];
+  skills: ComposerSkillItem[];
+  copiedMsgId: string | null;
+  activeDocId: string | null;
+  activeSidebarArtifactId: string | null;
+  activeSidebarTaskId: string | null;
+  currentExternalLink?: ExternalChannelLink;
+  currentExternalHeaderBadge: ReturnType<typeof formatExternalChannelBadge> | null;
+  canManualSendToExternal: boolean;
+  currentExternalBotLabel: string;
+  sentExternalMsgIds: Record<string, boolean>;
+  isHistorical: boolean;
+  onOpenAgentById: (agentId: string) => void;
+  onOpenLink: (url: string) => void;
+  onCopyMessage: (msgId: string, text: string) => void;
+  onLoadLogs: (runId: string) => void;
+  onPreviewArtifact: (artifact: AgentArtifactFile) => void;
+  onPreviewToolImage: (target: ToolImageTarget) => void;
+  onOpenDocumentInSidebar: (doc: MatterDocument) => void;
+  onOpenMatterInSidebar: (rootTaskId: string) => void;
+  onRequestExternalSend: (payload: ExternalSendRequestPayload) => void;
+}
+
+export const ChatTurnRow = memo(function ChatTurnRow({
+  run,
+  runMessages,
+  runAgent,
+  runProvider,
+  runMatters,
+  runDocs,
+  logs,
+  agents,
+  agentsById,
+  playbooks,
+  skills,
+  copiedMsgId,
+  activeDocId,
+  activeSidebarArtifactId,
+  activeSidebarTaskId,
+  currentExternalLink,
+  currentExternalHeaderBadge,
+  canManualSendToExternal,
+  currentExternalBotLabel,
+  sentExternalMsgIds,
+  isHistorical,
+  onOpenAgentById,
+  onOpenLink,
+  onCopyMessage,
+  onLoadLogs,
+  onPreviewArtifact,
+  onPreviewToolImage,
+  onOpenDocumentInSidebar,
+  onOpenMatterInSidebar,
+  onRequestExternalSend,
+}: ChatTurnRowProps) {
+  const { prompts, visibleReplies, combinedReplyText } = useMemo(() => {
+    const nextPrompts: Snapshot["messages"] = [];
+    const nextVisibleReplies: Snapshot["messages"] = [];
+    for (let i = 0; i < runMessages.length; i += 1) {
+      const m = runMessages[i]!;
+      if (m.role === "user") {
+        nextPrompts.push(m);
+      } else if (m.role === "assistant" && (m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0)) {
+        nextVisibleReplies.push(m);
+      }
+    }
+    const combined = logs && logs.length > 0
+      ? nextVisibleReplies.map((m) => m.text).filter(Boolean).join("\n\n")
+      : undefined;
+    return {
+      prompts: nextPrompts,
+      visibleReplies: nextVisibleReplies,
+      combinedReplyText: combined,
+    };
+  }, [runMessages, logs]);
+
+  const runAgentName = runAgent?.name ?? "伙伴";
+  const headerLeading = useMemo(
+    () => <strong className="pp-assistant-name">{runAgentName}</strong>,
+    [runAgentName],
+  );
+
+  const runDurationLabel = formatRunElapsedDuration(run);
+  const hasAssistantTurn = run.status === "running"
+    || visibleReplies.length > 0
+    || (run.thinking?.length ?? 0) > 0
+    || run.tools.length > 0
+    || runMatters.length > 0
+    || runDocs.length > 0
+    || run.status === "failed"
+    || run.status === "stopped"
+    || run.status === "interrupted"
+    || run.artifacts.length > 0
+    || Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api")
+    || (run.cliLogCount ?? 0) > 0;
+
+  return (
+    <div
+      className="agent-turn pp-paperclip-turn"
+      data-historical={isHistorical ? "true" : undefined}
+    >
+      {prompts.map((msg) => {
+        const display = resolveExternalMessageDisplay(msg, currentExternalLink);
+        const originBadge = display.badge;
+        const cleanBody = display.bodyText;
+        return (
+          <article
+            key={msg.id}
+            data-message-id={msg.id}
+            className="pp-user-msg-wrap"
+            aria-label={originBadge ? `${originBadge.scopeLabel}${originBadge.senderLabel ? ` · ${originBadge.senderLabel}` : ""}` : "你"}
+          >
+            {originBadge && (
+              <div className="pp-user-origin-row" title={originBadge.tooltip}>
+                <span
+                  className="pp-origin-pill"
+                  data-platform={originBadge.platformKey}
+                  data-scope={originBadge.scopeKind}
+                >
+                  <ExternalOriginGlyph scopeKind={originBadge.scopeKind} />
+                  <span>{originBadge.scopeLabel}</span>
+                  {originBadge.chatName && (
+                    <>
+                      <span className="pp-origin-sep" aria-hidden="true">·</span>
+                      <span className="pp-origin-chat">{originBadge.chatName}</span>
+                    </>
+                  )}
+                </span>
+                {originBadge.senderLabel && (
+                  <span className="pp-origin-sender">{originBadge.senderLabel}</span>
+                )}
+              </div>
+            )}
+            {originBadge?.handoffSummary && (
+              <div className="pp-origin-handoff">
+                交接摘要：{originBadge.handoffSummary}
+              </div>
+            )}
+            {Boolean(msg.attachments?.length) && (
+              <UserMessageAttachments
+                attachments={msg.attachments}
+                onOpenPreview={onPreviewArtifact}
+              />
+            )}
+            {(() => {
+              const displayBody = stripLegacyAttachmentDisplayText(
+                cleanBody,
+                Boolean(msg.attachments?.length),
+              );
+              if (!displayBody.trim() && msg.attachments?.length) return null;
+              return (
+                <div className="pp-chat-user-bubble">
+                  {displayBody && (
+                    <UserMessageText
+                      text={displayBody}
+                      agents={agents}
+                      commands={BUILTIN_SLASH_COMMANDS}
+                      playbooks={playbooks}
+                      skills={skills}
+                      onOpenAgent={onOpenAgentById}
+                      onOpenLink={onOpenLink}
+                    />
+                  )}
+                </div>
+              );
+            })()}
+            <div className="pp-user-foot">
+              {cleanBody.trim() && (
+                <div className="pp-user-actions">
+                  <Tooltip
+                    content={copiedMsgId === msg.id ? "已复制" : "复制"}
+                    placement="up"
+                    renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-msg-action-btn pp-msg-icon-btn"
+                        data-copied={copiedMsgId === msg.id || undefined}
+                        aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                        onClick={() => { void onCopyMessage(msg.id, cleanBody); }}
+                      >
+                        <CopyActionIcon copied={copiedMsgId === msg.id} />
+                      </button>
+                    )}
+                  />
+                </div>
+              )}
+              <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+            </div>
+          </article>
+        );
+      })}
+
+      {hasAssistantTurn && (
+        <div className="agent-reply pp-assistant-turn" aria-label={runAgentName}>
+          <RunExecutionTrace
+            run={run}
+            provider={runProvider}
+            cliLogs={logs}
+            finalReplyText={combinedReplyText}
+            hasVisibleReply={visibleReplies.length > 0}
+            onLoadLogs={onLoadLogs}
+            onOpenLink={onOpenLink}
+            onPreviewArtifact={onPreviewArtifact}
+            onPreviewToolImage={onPreviewToolImage}
+            headerLeading={headerLeading}
+          />
+
+          {visibleReplies.map((msg, replyIdx) => (
+            <article
+              key={msg.id}
+              data-message-id={msg.id}
+              className="pp-assistant-msg"
+              aria-label={runAgentName}
+            >
+              <div className="pp-assistant-body">
+                <AgentMarkdown
+                  text={msg.text}
+                  incomplete={run.status === "running"}
+                  onOpenLink={onOpenLink}
+                />
+                {replyIdx === visibleReplies.length - 1
+                  && (run.status === "stopped" || run.status === "interrupted") && (
+                  <p className="pp-assistant-terminal-note" role="status">
+                    {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                  </p>
+                )}
+              </div>
+              {run.status !== "running" && (
+                <div className="pp-assistant-foot">
+                  <div className="pp-assistant-actions">
+                    <Tooltip
+                      content={copiedMsgId === msg.id ? "已复制" : "复制"}
+                      placement="up"
+                      renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          data-copied={copiedMsgId === msg.id || undefined}
+                          aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                          onClick={() => { void onCopyMessage(msg.id, msg.text); }}
+                        >
+                          <CopyActionIcon copied={copiedMsgId === msg.id} />
+                        </button>
+                      )}
+                    />
+                    {canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
+                      <Tooltip
+                        content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
+                        placement="up"
+                        delay="slow"
+                        renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-ext-send-btn"
+                            data-copied={sentExternalMsgIds[msg.id] || undefined}
+                            onClick={() => {
+                              onRequestExternalSend({
+                                messageId: msg.id,
+                                channelId: currentExternalLink.channelId,
+                                platformLabel: currentExternalHeaderBadge.platformLabel,
+                                chatTitle: currentExternalHeaderBadge.cleanTitle,
+                                botLabel: currentExternalBotLabel || runAgent?.name || "机器人",
+                                text: msg.text,
+                              });
+                            }}
+                          >
+                            {sentExternalMsgIds[msg.id] ? (
+                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M3.2 8.4 6.4 11.6 12.8 4.8" />
+                              </svg>
+                            ) : (
+                              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M14.2 2.2 7.3 9.1" />
+                                <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
+                              </svg>
+                            )}
+                            <span>
+                              {sentExternalMsgIds[msg.id]
+                                ? `已发到${currentExternalHeaderBadge.platformLabel}`
+                                : `发到${currentExternalHeaderBadge.platformLabel}`}
+                            </span>
+                          </button>
+                        )}
+                      />
+                    )}
+                  </div>
+                  <div className="pp-msg-meta">
+                    <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
+                    {replyIdx === visibleReplies.length - 1 && runDurationLabel && (
+                      <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </article>
+          ))}
+
+          {/* Inline Paperclip-style Plan Pill & DOC Attachment Cards */}
+          {runDocs.length > 0 && (
+            <div className="pp-inline-doc-stack">
+              {runDocs.map((doc) => (
+                doc.kind === "plan" ? (
+                  <InlinePlanSidebarButton
+                    key={doc.id}
+                    doc={doc}
+                    active={activeDocId === doc.id}
+                    onOpen={onOpenDocumentInSidebar}
+                  />
+                ) : (
+                  <InlineDocAttachmentCard
+                    key={doc.id}
+                    doc={doc}
+                    active={activeDocId === doc.id}
+                    onOpen={onOpenDocumentInSidebar}
+                  />
+                )
+              ))}
+            </div>
+          )}
+
+          {/* Inline Top-Level Matter Progress Cards Spawned by Secretary Triage */}
+          {runMatters.map((matter) => {
+            const owner = agentsById.get(matter.ownerAgentId);
+            const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+            const pct = matter.progressTotal > 0
+              ? Math.round((matter.progressDone / matter.progressTotal) * 100)
+              : (matter.matterPhase === "completed" ? 100 : 0);
+            return (
+              <StreamCard
+                key={matter.task.id}
+                as="button"
+                category="entity"
+                tone={
+                  matter.matterPhase === "needs_boss"
+                    ? "attention"
+                    : matter.matterPhase === "completed"
+                      ? "success"
+                      : "progress"
+                }
+                size="wide"
+                interactive
+                active={activeSidebarTaskId === matter.task.id}
+                className="pp-inline-matter-stream-card"
+                onClick={() => onOpenMatterInSidebar(matter.task.id)}
+              >
+                <StreamCardHeader
+                  leading={(
+                    <PartnerAvatar
+                      agent={owner}
+                      size="sm"
+                      animated={
+                        matter.matterPhase === "running"
+                        || matter.matterPhase === "planning"
+                        || matter.matterPhase === "recovering"
+                        || matter.matterPhase === "finalizing"
+                        || matter.matterPhase === "needs_boss"
+                      }
+                      scene={
+                        matter.matterPhase === "needs_boss"
+                          ? "waiting"
+                          : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
+                            ? "thinking"
+                            : matter.matterPhase === "finalizing"
+                              ? "responding"
+                              : matter.matterPhase === "running" || matter.matterPhase === "recovering"
+                                ? "tooling"
+                                : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
+                                  ? "interrupted"
+                                  : "idle"
+                      }
+                      fallbackLabel="AI"
+                    />
+                  )}
+                  title={matter.task.title}
+                  titleAttr={matter.task.title}
+                  subtitle={`牵头负责人：${owner?.name ?? "伙伴"}${matter.collaboratorIds.length > 0 ? ` · +${matter.collaboratorIds.length} 位协助` : ""}`}
+                  trailing={(
+                    <StreamCardPill tone={phaseMeta.tone}>
+                      <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                      <span>{phaseMeta.label}</span>
+                    </StreamCardPill>
+                  )}
+                />
+                {matter.bossSummary && (
+                  <StreamCardBody>
+                    <p>{matter.bossSummary}</p>
+                  </StreamCardBody>
+                )}
+                <div className="pp-matter-progress-line">
+                  <div className="pp-progress-bar">
+                    <div className="pp-progress-fill" data-tone={phaseMeta.tone} style={{ width: `${pct}%` }} />
+                  </div>
+                  <span className="pp-mono">{matter.progressDone}/{matter.progressTotal}</span>
+                  <span className="kl-sc-nav-hint">查看进度 →</span>
+                </div>
+              </StreamCard>
+            );
+          })}
+
+          {run.artifacts.length > 0 && (
+            <div className="agent-artifacts">
+              {run.artifacts.map((art) => (
+                <AgentArtifactCard
+                  key={art.id}
+                  artifact={art}
+                  active={activeSidebarArtifactId === art.id}
+                  onOpenPreview={onPreviewArtifact}
+                />
+              ))}
+            </div>
+          )}
+
+          {run.status === "failed" && (
+            <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
+          )}
+          {(run.status === "stopped" || run.status === "interrupted")
+            && visibleReplies.length === 0 && (
+            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+              {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+            </div>
+          )}
+          {visibleReplies.length === 0 && run.status !== "running" && (
+            <div className="pp-assistant-foot">
+              <div className="pp-msg-meta">
+                <time className="pp-msg-rel-time">
+                  {formatRelativeDay(run.updatedAt || run.createdAt)}
+                </time>
+                {runDurationLabel && (
+                  <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {run.restartAfter !== undefined && (
+        <div className="agent-restart-divider" role="separator">
+          <span>重新开始 · <time>{clockFormatter.format(run.restartAfter)}</time></span>
+        </div>
+      )}
+    </div>
+  );
+});

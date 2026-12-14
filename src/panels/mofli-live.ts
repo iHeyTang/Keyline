@@ -72,14 +72,13 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   const instances = resolved.instances;
   const renderer = createMofliRenderer(container, { surfaceMode });
   const svg = renderer.svg;
-  const tactile = surfaceMode !== "none" && hasTactileMaterial(config);
-  // Adaptive frame pacing:
-  // - Active interaction / busy scene: ~45fps tactile (WebGL2) / ~60fps vector (never uncapped 120Hz)
-  // - Calm ambient breathing: ~24fps tactile / ~30fps vector (indistinguishable for slow breathing, 2.5-4x lighter)
-  // - Unfocused in-window interactive companion: ~10fps
-  const activeFrameMs = tactile ? 22 : 16;
-  const idleFrameMs = tactile ? 42 : 33;
-  const unfocusedFrameMs = 100;
+  // Adaptive frame pacing (100% silky active motion, cool ambient idle, never uncapped 120Hz):
+  // - Active interaction / busy scene: ~60fps (16ms)
+  // - Calm ambient breathing: ~30fps (33ms)
+  // - Unfocused in-window interactive companion: ~12fps (84ms)
+  const activeFrameMs = 16;
+  const idleFrameMs = 33;
+  const unfocusedFrameMs = 84;
   const INTERACTION_BOOST_MS = 1600;
 
   if (interactive) {

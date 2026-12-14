@@ -38,6 +38,7 @@ const QuickPeekMarkdown = memo(function QuickPeekMarkdown({
 import type {
   AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import { reconcileValue } from "../shared/structural-share";
 import {
   effectiveToolScopeMode,
   filterPlaybooksForProject,
@@ -456,7 +457,7 @@ export function Launcher() {
           method: "channel_workspace_bundle",
           args: {},
         });
-        setOverview(next);
+        setOverview((prev) => (prev ? reconcileValue(prev, next) : next));
       } catch { /* non-fatal */ } finally {
         if (overviewInFlightRef.current === task) {
           overviewInFlightRef.current = null;
@@ -620,6 +621,7 @@ export function Launcher() {
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
     let overviewTimer: number | null = null;
+    let hiddenWarmupTimer: number | null = null;
     let lastOverviewSyncAt = 0;
     const scheduleOverviewRefresh = () => {
       if (document.hidden) return;
@@ -640,10 +642,20 @@ export function Launcher() {
       }
     };
     const keep = (fn: UnlistenFn) => (mounted ? listeners.push(fn) : fn());
+    const cancelHiddenWarmup = () => {
+      if (hiddenWarmupTimer !== null) {
+        window.clearTimeout(hiddenWarmupTimer);
+        hiddenWarmupTimer = null;
+      }
+    };
     void Promise.all([
-      listen("panel-opened", resetBar).then(keep),
+      listen("panel-opened", () => {
+        cancelHiddenWarmup();
+        resetBar();
+      }).then(keep),
       listen("panel-resumed", () => {
         if (!mounted) return;
+        cancelHiddenWarmup();
         animateResizeReadyRef.current = false;
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
@@ -717,7 +729,8 @@ export function Launcher() {
         }
       }).then(keep),
     ]).then(() => {
-      if (mounted) {
+      if (!mounted) return;
+      if (!document.hidden) {
         void refreshOverview();
         void refreshAppCatalog(true);
         void invoke<{
@@ -735,10 +748,20 @@ export function Launcher() {
           });
         consumePendingScreenshot();
         inputRef.current?.focus({ preventScroll: true });
+      } else {
+        // Hidden at cold boot: defer warm-up past first paint so workspace startup stays silky,
+        // while still pre-warming the app catalog & overview before first Cmd+Space open.
+        hiddenWarmupTimer = window.setTimeout(() => {
+          hiddenWarmupTimer = null;
+          if (!mounted) return;
+          if (!catalogLoadedRef.current) void refreshAppCatalog(true);
+          void refreshOverview();
+        }, 2_500);
       }
     }).catch(() => {});
     return () => {
       mounted = false;
+      cancelHiddenWarmup();
       if (overviewTimer !== null) {
         window.clearTimeout(overviewTimer);
         overviewTimer = null;

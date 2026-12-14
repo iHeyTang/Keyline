@@ -6187,8 +6187,10 @@ export class AgentEngine {
     let partial = "";
     let partialDirty = false;
     let partialFtsPending = false;
+    let streamAssistantAnnounced = false;
     let lastPublish = 0;
     let publishTimer: NodeJS.Timeout | undefined;
+    let deltaTimer: NodeJS.Timeout | undefined;
     let workspaceCleanup: () => Promise<void> = async () => {};
     let mcpToken: string | undefined;
     let externalUsage: RunUsage | undefined;
@@ -6206,9 +6208,30 @@ export class AgentEngine {
     const publish = () => {
       clearTimeout(publishTimer);
       publishTimer = undefined;
+      clearTimeout(deltaTimer);
+      deltaTimer = undefined;
       flushStreamingPartial();
       this.publish(this.snapshot(undefined, active.channelId));
       lastPublish = Date.now();
+    };
+
+    const publishTextDelta = () => {
+      clearTimeout(deltaTimer);
+      deltaTimer = undefined;
+      if (!partialDirty) return;
+      flushStreamingPartial();
+      if (this.emitCustomEvent) {
+        this.emitCustomEvent("agent-delta", {
+          channelId: active.channelId,
+          runId,
+          assistantId: submission.assistantId,
+          text: partial,
+        });
+        lastPublish = Date.now();
+      } else {
+        this.publish(this.snapshot(undefined, active.channelId));
+        lastPublish = Date.now();
+      }
     };
 
     try {
@@ -6632,6 +6655,7 @@ export class AgentEngine {
           partial = "";
           partialDirty = false;
           partialFtsPending = false;
+          streamAssistantAnnounced = false;
           active.phase = "thinking";
           this.store.saveAssistant(runId, submission.assistantId, "", { skipFts: true });
           thinkingOrdinal += 1;
@@ -6724,8 +6748,14 @@ export class AgentEngine {
               active.phase = "answer";
               partial = boundText(partial + event.text, MAX_ANSWER_BYTES);
               partialDirty = true;
-              if (Date.now() - lastPublish >= 80) publish();
-              else publishTimer ??= setTimeout(publish, 80);
+              if (!streamAssistantAnnounced) {
+                streamAssistantAnnounced = true;
+                publish();
+              } else if (Date.now() - lastPublish >= 60) {
+                publishTextDelta();
+              } else {
+                deltaTimer ??= setTimeout(publishTextDelta, 60);
+              }
               break;
             case "cli_log":
               this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
@@ -6736,6 +6766,7 @@ export class AgentEngine {
                 partial = "";
                 partialDirty = false;
                 partialFtsPending = false;
+                streamAssistantAnnounced = false;
                 this.store.saveAssistant(runId, submission.assistantId, "", { skipFts: true });
               }
               toolNamesById.set(event.id, event.name);
@@ -6974,6 +7005,7 @@ export class AgentEngine {
     } finally {
       active.steer = undefined;
       clearTimeout(publishTimer);
+      clearTimeout(deltaTimer);
       if (mcpToken) this.mcp.revokeToken(mcpToken);
       this.browser.markRunCompleted(runId);
       try {

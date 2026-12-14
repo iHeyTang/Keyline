@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -112,7 +113,7 @@ export interface ChatConversationStageProps {
  *   the new partner springs gracefully into its destination slot.
  * - Same partner switching channels in the same layout: light tactile micro-hop without remounting WebGL2.
  */
-export function ChatConversationStage({
+export const ChatConversationStage = memo(function ChatConversationStage({
   partner,
   channelId,
   hasRuns,
@@ -542,4 +543,4 @@ export function ChatConversationStage({
       {children({ renderHeroCompanion })}
     </div>
   );
-}
+});

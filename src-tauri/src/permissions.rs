@@ -302,10 +302,14 @@ pub(crate) async fn system_permission_request(
 }
 
 #[tauri::command]
-pub(crate) fn system_permission_open_settings(kind: SystemPermissionKind) -> Result<(), String> {
+pub(crate) async fn system_permission_open_settings(
+    kind: SystemPermissionKind,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        native::open_pane(kind)
+        tauri::async_runtime::spawn_blocking(move || native::open_pane(kind))
+            .await
+            .map_err(|_| "打开系统设置失败。".to_owned())?
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -360,7 +361,7 @@ export function useConversationSidebar({
   };
 }
 
-export function ConversationSidebar({
+export const ConversationSidebar = memo(function ConversationSidebar({
   contextLabel,
   extensions,
   activeExtensionId: controlledExtensionId,
@@ -608,4 +609,4 @@ export function ConversationSidebar({
       {activeExtension?.renderContent(extensionCtx)}
     </aside>
   );
-}
+});

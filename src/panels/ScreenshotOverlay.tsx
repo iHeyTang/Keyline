@@ -319,7 +319,9 @@ export function ScreenshotOverlay() {
   useEffect(() => {
     if (!isTauri()) return;
     let mounted = true;
-    refreshDefaultAgent();
+    if (!document.hidden) {
+      refreshDefaultAgent();
+    }
 
     const cleanups: Array<() => void> = [];
     void Promise.all([

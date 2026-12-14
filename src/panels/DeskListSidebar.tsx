@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  memo, useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
@@ -176,7 +176,7 @@ export function DeskListSidebarToggle({
   );
 }
 
-export function DeskListSidebar({
+export const DeskListSidebar = memo(function DeskListSidebar({
   open,
   width,
   minWidth = MIN_RAIL_WIDTH,
@@ -297,4 +297,4 @@ export function DeskListSidebar({
       </aside>
     </div>
   );
-}
+});

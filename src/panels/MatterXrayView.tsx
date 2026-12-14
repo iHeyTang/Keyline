@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  memo, useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
@@ -523,7 +523,7 @@ function ThreadSystemEventRow({ notice }: { notice: SystemNoticePresentation }) 
   );
 }
 
-export function MatterXrayView({
+export const MatterXrayView = memo(function MatterXrayView({
   xray,
   fallbackMatter,
   allMatters = [],
@@ -4323,4 +4323,4 @@ export function MatterXrayView({
       )}
     </div>
   );
-}
+});

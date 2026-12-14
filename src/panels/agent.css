@@ -62,6 +62,7 @@
 .agent-empty h2 { margin: 0 0 3px; color: var(--glass-label); font-size: var(--keyline-font-size-title); font-weight: 570; }
 .agent-empty p { margin: 0; }
 .agent-turn { display: flex; flex-direction: column; min-width: 0; contain: style; }
+.agent-turn[data-historical="true"] { content-visibility: auto; contain-intrinsic-size: auto 220px; }
 .agent-restart-divider {
   display: flex;
   align-items: center;

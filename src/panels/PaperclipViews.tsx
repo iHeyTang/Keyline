@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
@@ -480,7 +480,7 @@ function shortFolderTail(rawPath: string): string {
   return normalized || rawPath;
 }
 
-export function TasksView({
+export const TasksView = memo(function TasksView({
   matters,
   projects = [],
   tools = [],
@@ -2432,7 +2432,7 @@ export function TasksView({
       })()}
     </div>
   );
-}
+});
 
 /* ============================================================================
    2. Experts View — Serene Flat User-Owned Agents List + On-Demand Hairline Drawer
