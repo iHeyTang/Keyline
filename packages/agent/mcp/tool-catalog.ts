@@ -595,64 +595,158 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
     }
 
     if (grant.rootTaskId) {
-      tools.push({
-        name: "matter_report_handoff",
-        description: "Report a self-contained closing/handoff brief right before finishing your Matter turn so the Boss can verify key outcomes and act in 1 click without scrolling up.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
-            currentState: { type: "string", description: "One crisp, complete conclusion sentence stating what succeeded or what is blocked (<= 80 chars)." },
-            readiness: {
-              type: "string",
-              enum: ["ready_to_close", "needs_next_step", "blocked"],
-              description: "Whether the Boss can safely close this task now, or should trigger a follow-up step.",
-            },
-            readinessReason: { type: "string", description: "Optional short action/blocker note ONLY when blocked or needing specific input (do NOT repeat currentState)." },
-            highlights: {
-              type: "array",
-              description: "2-4 crisp structured facts, verification results, deliverables, or blockers (versions, commits, test outcomes, remaining items) so the Boss can verify everything at a glance.",
-              items: {
-                type: "object",
-                properties: {
-                  label: { type: "string", description: "Short 2-8 char label (e.g. '源码核对', '单测结果', '待完成')." },
-                  value: { type: "string", description: "Concrete key fact, result, or blocker (<= 80 chars)." },
-                  status: { type: "string", enum: ["done", "pending", "warn", "info"] },
-                  href: { type: "string", description: "Optional clickable keyline:// or https:// link for this item." },
-                },
-                required: ["label", "value"],
-                additionalProperties: false,
-              },
-            },
-            nextActions: {
-              type: "array",
-              description: "0-3 genuinely useful one-click actions (do NOT invent filler buttons; use kind='open_link' + href whenever the next step is opening a Keyline partner session, tool, artifact, or URL).",
-              items: {
-                type: "object",
-                properties: {
-                  id: { type: "string" },
-                  label: { type: "string", description: "Short action button label (<= 20 chars)." },
-                  description: { type: "string" },
-                  kind: { type: "string", enum: ["followup", "review", "open_link", "close", "wait"] },
-                  prompt: { type: "string", description: "Self-contained follow-up instruction sent when clicked (for followup/review)." },
-                  href: { type: "string", description: "Target keyline:// deeplink or https:// URL when kind='open_link'." },
-                  targetAgentId: { type: "string" },
-                  tone: { type: "string", enum: ["primary", "default"] },
-                },
-                required: ["label", "kind"],
-                additionalProperties: false,
-              },
-            },
-            riskFlags: {
-              type: "array",
-              items: { type: "string" },
-              description: "Optional short risk/uncertainty warnings the Boss truly needs to verify before closing.",
-            },
-          },
-          required: ["currentState", "readiness"],
-          additionalProperties: false,
+      const ledgerPatchProperties = {
+        activeFocusItemId: {
+          type: ["string", "null"],
+          description: "ID or title of the work item currently being focused on in this turn (null to clear).",
         },
-      });
+        goalSummary: {
+          type: ["string", "null"],
+          description: "Optional crisp 1-line overall scope/goal summary (<= 160 chars).",
+        },
+        upsertItems: {
+          type: "array",
+          description: "Incremental upserts of work items/checklist tracks (e.g. A, B, C) in this Matter. Matches existing items by id or normalized title.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Optional stable id (e.g. 'item-1', 'ai-privacy')." },
+              title: { type: "string", description: "Concise item title (<= 90 chars)." },
+              status: {
+                type: "string",
+                enum: ["todo", "in_progress", "partial", "done", "deferred", "blocked"],
+              },
+              summary: { type: "string", description: "1-2 crisp sentences stating what changed and what remains." },
+              scopes: { type: "array", items: { type: "string" }, description: "Optional repos/modules touched (e.g. ['Glow', 'iOS'])." },
+              deliverableIds: { type: "array", items: { type: "string" }, description: "Optional deliverable IDs linked to this item." },
+            },
+            required: ["title"],
+            additionalProperties: false,
+          },
+        },
+        removeItemIds: { type: "array", items: { type: "string" } },
+        upsertDeliverables: {
+          type: "array",
+          description: "Incremental upserts of external deliverables/side-effects (MRs, PRs, branches, docs, URLs) accumulated across turns.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              kind: { type: "string", enum: ["mr", "pr", "branch", "commit", "doc", "artifact", "link"] },
+              label: { type: "string", description: "Short display label (e.g. 'Glow !2613', 'iOS 草稿 !30')." },
+              scope: { type: "string", description: "Optional repo or module name (e.g. 'Glow', 'superun-ios')." },
+              status: { type: "string", enum: ["draft", "open", "merged", "closed", "ready", "unknown"] },
+              href: { type: "string", description: "Optional clickable https:// or keyline:// link." },
+              note: { type: "string", description: "Optional short status note (e.g. '尚未合入目标分支')." },
+              itemIds: { type: "array", items: { type: "string" }, description: "Optional work item IDs this deliverable belongs to." },
+              verified: { type: "boolean", description: "True if you just verified the live remote status (e.g. via git/MR API)." },
+            },
+            required: ["label"],
+            additionalProperties: false,
+          },
+        },
+        removeDeliverableIds: { type: "array", items: { type: "string" } },
+        addDecisions: {
+          type: "array",
+          description: "Record durable in-task user decisions, deferrals ('先暂缓第 4/5 项'), or constraints so neither the user nor future turns forget them.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              detail: { type: "string" },
+              kind: { type: "string", enum: ["decided", "deferred", "constraint"] },
+              itemId: { type: "string" },
+            },
+            required: ["title"],
+            additionalProperties: false,
+          },
+        },
+        removeDecisionIds: { type: "array", items: { type: "string" } },
+        deltaSummary: {
+          type: "string",
+          description: "Optional 1-line summary of what this turn changed in the global ledger (e.g. '更新「2. AI 隐私」· 新增 iOS 草稿 !30').",
+        },
+      };
+
+      tools.push(
+        {
+          name: "matter_ledger_update",
+          description: "Incrementally update the Matter's shared Working Ledger (cumulative work items A/B/C, external deliverables like MRs/PRs/branches with live open/draft/merged status, deferred/decided items, and active focus). Call whenever a multi-item/multi-turn task progresses, creates/updates an external deliverable, or records a user deferral/decision so the Boss always sees the global picture without losing track of earlier items.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
+              ...ledgerPatchProperties,
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "matter_report_handoff",
+          description: "Report a self-contained closing/handoff brief right before finishing your Matter turn so the Boss can verify key outcomes and act in 1 click without scrolling up. Optionally include `ledgerPatch` to sync the cumulative Matter Working Ledger in the same call.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
+              currentState: { type: "string", description: "One crisp, complete conclusion sentence stating what succeeded or what is blocked (<= 80 chars)." },
+              readiness: {
+                type: "string",
+                enum: ["ready_to_close", "needs_next_step", "blocked"],
+                description: "Whether the Boss can safely close this task now, or should trigger a follow-up step.",
+              },
+              readinessReason: { type: "string", description: "Optional short action/blocker note ONLY when blocked or needing specific input (do NOT repeat currentState)." },
+              highlights: {
+                type: "array",
+                description: "2-4 crisp structured facts, verification results, deliverables, or blockers (versions, commits, test outcomes, remaining items) so the Boss can verify everything at a glance.",
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string", description: "Short 2-8 char label (e.g. '源码核对', '单测结果', '待完成')." },
+                    value: { type: "string", description: "Concrete key fact, result, or blocker (<= 80 chars)." },
+                    status: { type: "string", enum: ["done", "pending", "warn", "info"] },
+                    href: { type: "string", description: "Optional clickable keyline:// or https:// link for this item." },
+                  },
+                  required: ["label", "value"],
+                  additionalProperties: false,
+                },
+              },
+              nextActions: {
+                type: "array",
+                description: "0-3 genuinely useful one-click actions (do NOT invent filler buttons; use kind='open_link' + href whenever the next step is opening a Keyline partner session, tool, artifact, or URL).",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    label: { type: "string", description: "Short action button label (<= 20 chars)." },
+                    description: { type: "string" },
+                    kind: { type: "string", enum: ["followup", "review", "open_link", "close", "wait"] },
+                    prompt: { type: "string", description: "Self-contained follow-up instruction sent when clicked (for followup/review)." },
+                    href: { type: "string", description: "Target keyline:// deeplink or https:// URL when kind='open_link'." },
+                    targetAgentId: { type: "string" },
+                    tone: { type: "string", enum: ["primary", "default"] },
+                  },
+                  required: ["label", "kind"],
+                  additionalProperties: false,
+                },
+              },
+              riskFlags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional short risk/uncertainty warnings the Boss truly needs to verify before closing.",
+              },
+              ledgerPatch: {
+                type: "object",
+                description: "Optional incremental patch to the Matter's cumulative Working Ledger (items, deliverables/MRs, decisions, active focus).",
+                properties: ledgerPatchProperties,
+                additionalProperties: false,
+              },
+            },
+            required: ["currentState", "readiness"],
+            additionalProperties: false,
+          },
+        },
+      );
     }
 
     if (policy.memoryRead) {

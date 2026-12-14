@@ -19,13 +19,14 @@ import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
-  type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterXray,
+  type MatterDisposition, type MatterHandoffBrief, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
 import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
+import { applyMatterLedgerPatch, hydrateMatterWorkingLedgerFromHistory } from "./matter-ledger.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export function makeCheckpoint(
@@ -1388,6 +1389,7 @@ export class AgentStore {
       ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
       ...(enriched.waitingMeta ? { waitingMeta: enriched.waitingMeta } : {}),
       ...(effectiveHandoffBrief ? { handoffBrief: effectiveHandoffBrief } : {}),
+      ...(enriched.workingLedger ? { workingLedger: enriched.workingLedger } : {}),
       progressDone,
       progressTotal,
       bossSummary: cleanBossSummary || fallbackSummary,
@@ -1814,18 +1816,162 @@ export class AgentStore {
       }
     }
 
+    const documents = this.workspace.listDocuments({ rootTaskId: matter.task.id });
+    const artifacts = [...artifactMap.values()];
+    const effectiveWorkingLedger = matter.workingLedger ?? hydrateMatterWorkingLedgerFromHistory({
+      rootTask: matter.task,
+      followups,
+      decisions,
+      documents,
+      artifacts,
+      markDerived: true,
+    });
+    const matterWithLedger: MatterSummary = effectiveWorkingLedger
+      ? {
+          ...matter,
+          workingLedger: effectiveWorkingLedger,
+          task: matter.task.workingLedger ? matter.task : { ...matter.task, workingLedger: effectiveWorkingLedger },
+        }
+      : matter;
+
     return {
-      matter,
+      matter: matterWithLedger,
       subtasks,
       edges,
       timeline: matterTimeline,
       decisions,
-      artifacts: [...artifactMap.values()],
+      artifacts,
       inputArtifacts: [...inputArtifactMap.values()],
-      documents: this.workspace.listDocuments({ rootTaskId: matter.task.id }),
+      documents,
       runsByTask,
       reviewsByTask,
     };
+  }
+
+  getEffectiveMatterWorkingLedger(taskOrRootId: string): MatterWorkingLedger | undefined {
+    const target = this.background.findTask(taskOrRootId);
+    if (!target) return undefined;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.findTask(rootId);
+    if (!rootTask) return undefined;
+    if (rootTask.workingLedger) return rootTask.workingLedger;
+    const enrichedRoot = this.withTaskResults(rootTask, false);
+    const followups = this.background.listFollowupsForMatter(rootId).map((f) => this.withTaskResults(f, false));
+    const decisions = this.workspace.listApprovals({ rootTaskId: rootId, limit: 50 });
+    const documents = this.workspace.listDocuments({ rootTaskId: rootId });
+    return hydrateMatterWorkingLedgerFromHistory({
+      rootTask: enrichedRoot,
+      followups,
+      decisions,
+      documents,
+      markDerived: true,
+    });
+  }
+
+  patchMatterWorkingLedger(
+    taskOrRootId: string,
+    patch: MatterLedgerPatchInput,
+    ctx: { source: "agent" | "user" | "auto"; sourceTaskId?: string; now?: number; touchUpdatedAt?: boolean },
+  ): { rootTaskId: string; ledger: MatterWorkingLedger; changed: boolean } {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.task(rootId);
+    const baseLedger = rootTask.workingLedger ?? (() => {
+      const enrichedRoot = this.withTaskResults(rootTask, false);
+      const followups = this.background.listFollowupsForMatter(rootId).map((f) => this.withTaskResults(f, false));
+      const decisions = this.workspace.listApprovals({ rootTaskId: rootId, limit: 50 });
+      const documents = this.workspace.listDocuments({ rootTaskId: rootId });
+      return hydrateMatterWorkingLedgerFromHistory({
+        rootTask: enrichedRoot,
+        followups,
+        decisions,
+        documents,
+        markDerived: false,
+      });
+    })();
+    const applied = applyMatterLedgerPatch(baseLedger, patch, {
+      source: ctx.source,
+      sourceTaskId: ctx.sourceTaskId,
+      now: ctx.now,
+    });
+    const { derived: _unused, ...persisted } = applied.ledger;
+    if (applied.changed || !rootTask.workingLedger) {
+      this.updateMatterMeta(rootId, {
+        workingLedger: persisted,
+        touchUpdatedAt: ctx.touchUpdatedAt ?? false,
+      });
+    }
+    return { rootTaskId: rootId, ledger: persisted, changed: applied.changed || !rootTask.workingLedger };
+  }
+
+  reconcileMatterWorkingLedgerFromHistory(taskOrRootId: string): {
+    rootTaskId: string;
+    ledger: MatterWorkingLedger | undefined;
+  } {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.task(rootId);
+    const enrichedRoot = this.withTaskResults(rootTask, false);
+    const followups = this.background.listFollowupsForMatter(rootId).map((f) => this.withTaskResults(f, false));
+    const decisions = this.workspace.listApprovals({ rootTaskId: rootId, limit: 50 });
+    const documents = this.workspace.listDocuments({ rootTaskId: rootId });
+    const hydrated = hydrateMatterWorkingLedgerFromHistory({
+      rootTask: enrichedRoot,
+      followups,
+      decisions,
+      documents,
+      markDerived: false,
+    });
+    if (!hydrated && !rootTask.workingLedger) {
+      return { rootTaskId: rootId, ledger: undefined };
+    }
+    let merged = rootTask.workingLedger;
+    if (hydrated) {
+      const patch: MatterLedgerPatchInput = {
+        ...(hydrated.items.length ? {
+          upsertItems: hydrated.items.map((it) => ({
+            id: it.id,
+            title: it.title,
+            status: it.status,
+            ...(it.summary ? { summary: it.summary } : {}),
+            ...(it.scopes ? { scopes: it.scopes } : {}),
+            ...(it.deliverableIds ? { deliverableIds: it.deliverableIds } : {}),
+          })),
+        } : {}),
+        ...(hydrated.deliverables.length ? {
+          upsertDeliverables: hydrated.deliverables.map((d) => ({
+            id: d.id,
+            kind: d.kind,
+            label: d.label,
+            ...(d.scope ? { scope: d.scope } : {}),
+            status: d.status,
+            ...(d.href ? { href: d.href } : {}),
+            ...(d.note ? { note: d.note } : {}),
+            ...(d.itemIds ? { itemIds: d.itemIds } : {}),
+            ...(d.verifiedAt ? { verified: true } : {}),
+          })),
+        } : {}),
+        ...(hydrated.decisions.length ? {
+          addDecisions: hydrated.decisions.map((d) => ({
+            id: d.id,
+            title: d.title,
+            ...(d.detail ? { detail: d.detail } : {}),
+            kind: d.kind,
+            ...(d.itemId ? { itemId: d.itemId } : {}),
+            ...(d.approvalId ? { approvalId: d.approvalId } : {}),
+          })),
+        } : {}),
+      };
+      if (merged) {
+        merged = applyMatterLedgerPatch(merged, patch, { source: "auto" }).ledger;
+      } else {
+        merged = hydrated;
+      }
+      const { derived: _unused, ...persisted } = merged;
+      this.updateMatterMeta(rootId, { workingLedger: persisted, touchUpdatedAt: false });
+      return { rootTaskId: rootId, ledger: persisted };
+    }
+    return { rootTaskId: rootId, ledger: merged };
   }
 
   listMatterArtifacts(rootTaskId: string): Artifact[] {

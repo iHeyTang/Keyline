@@ -6,13 +6,18 @@
 
 const DIRECTIVE_TOKEN_RE = /^([ \t]*)::[a-z][a-z0-9_-]*\{[^{}\r\n]*\}[ \t]*/i;
 const HANDOFF_BLOCK_RE = /```[ \t]*keyline-handoff[ \t]*\r?\n[\s\S]*?```/gi;
+const LEDGER_BLOCK_RE = /```[ \t]*keyline-ledger[ \t]*\r?\n[\s\S]*?```/gi;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 
 export function stripAgentDirectives(raw: string): string {
   if (!raw) return raw;
   let source = raw;
-  if (source.toLowerCase().includes("keyline-handoff")) {
+  const lower = source.toLowerCase();
+  if (lower.includes("keyline-handoff")) {
     source = source.replace(HANDOFF_BLOCK_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+  }
+  if (lower.includes("keyline-ledger")) {
+    source = source.replace(LEDGER_BLOCK_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
   }
   if (!source.includes("::")) return source;
   const lines = source.split(/\r?\n/);

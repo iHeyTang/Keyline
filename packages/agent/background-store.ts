@@ -5,7 +5,7 @@ import {
   type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
-  type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterWaitingMeta,
+  type MatterDisposition, type MatterHandoffBrief, type MatterPhase, type MatterWaitingMeta, type MatterWorkingLedger,
   type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -34,7 +34,7 @@ type TaskRow = Omit<BackgroundTask,
   "orgId" | "projectId" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
-  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "handoffBrief" |
+  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "handoffBrief" | "workingLedger" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "finishedAt" | "error" | "attachmentIds"
@@ -63,6 +63,7 @@ type TaskRow = Omit<BackgroundTask,
   closedAt: number | null;
   waitingMetaJson: string | null;
   handoffBriefJson: string | null;
+  workingLedgerJson: string | null;
   progressDone: number | null;
   progressTotal: number | null;
   recoveryAttempts: number | null;
@@ -140,6 +141,7 @@ const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, text, 
   collaborator_ids_json AS collaboratorIdsJson, matter_phase AS matterPhase,
   disposition, last_delivered_at AS lastDeliveredAt, last_viewed_at AS lastViewedAt, closed_at AS closedAt,
   waiting_meta_json AS waitingMetaJson, handoff_brief_json AS handoffBriefJson,
+  working_ledger_json AS workingLedgerJson,
   progress_done AS progressDone, progress_total AS progressTotal,
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
@@ -199,7 +201,7 @@ function taskFromRow({
   orgId, projectId, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
-  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, handoffBriefJson,
+  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, handoffBriefJson, workingLedgerJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, executionSafetyMode, runtimeProviderId, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
@@ -208,6 +210,7 @@ function taskFromRow({
   const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const handoffBrief = parseJsonObject<MatterHandoffBrief>(handoffBriefJson);
+  const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
   return {
     ...task,
     ...(orgId ? { orgId } : {}),
@@ -234,6 +237,7 @@ function taskFromRow({
     ...(closedAt !== null ? { closedAt } : {}),
     ...(waitingMeta ? { waitingMeta } : {}),
     ...(handoffBrief ? { handoffBrief } : {}),
+    ...(workingLedger ? { workingLedger } : {}),
     ...(progressDone !== null ? { progressDone } : {}),
     ...(progressTotal !== null ? { progressTotal } : {}),
     ...(recoveryAttempts ? { recoveryAttempts } : {}),
@@ -468,6 +472,7 @@ export class BackgroundStore {
       ["closed_at", "INTEGER"],
       ["waiting_meta_json", "TEXT"],
       ["handoff_brief_json", "TEXT"],
+      ["working_ledger_json", "TEXT"],
       ["runtime_provider_id", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
@@ -982,6 +987,7 @@ export class BackgroundStore {
       closedAt?: number | null;
       waitingMeta?: MatterWaitingMeta | null;
       handoffBrief?: MatterHandoffBrief | null;
+      workingLedger?: MatterWorkingLedger | null;
       bossSummary?: string | null;
       recoveryAttempts?: number;
       maxRecoveryAttempts?: number;
@@ -1037,6 +1043,10 @@ export class BackgroundStore {
     if (patch.handoffBrief !== undefined) {
       sets.push("handoff_brief_json = ?");
       params.push(patch.handoffBrief ? JSON.stringify(patch.handoffBrief) : null);
+    }
+    if (patch.workingLedger !== undefined) {
+      sets.push("working_ledger_json = ?");
+      params.push(patch.workingLedger ? JSON.stringify(patch.workingLedger) : null);
     }
     if (patch.bossSummary !== undefined) {
       sets.push("boss_summary = ?");

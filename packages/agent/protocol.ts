@@ -114,6 +114,130 @@ export interface MatterHandoffBrief {
   source: "agent_tool" | "inline_block" | "heuristic";
   generatedAt: number;
 }
+
+export type MatterLedgerItemStatus =
+  | "todo"
+  | "in_progress"
+  | "partial"
+  | "done"
+  | "deferred"
+  | "blocked";
+
+export interface MatterLedgerItem {
+  id: string;
+  title: string;
+  status: MatterLedgerItemStatus;
+  summary?: string;
+  scopes?: string[];
+  deliverableIds?: string[];
+  sourceTaskId?: string;
+  updatedAt: number;
+  source: "agent" | "user" | "auto";
+}
+
+export type MatterLedgerDeliverableKind =
+  | "mr"
+  | "pr"
+  | "branch"
+  | "commit"
+  | "doc"
+  | "artifact"
+  | "link";
+
+export type MatterLedgerDeliverableStatus =
+  | "draft"
+  | "open"
+  | "merged"
+  | "closed"
+  | "ready"
+  | "unknown";
+
+export interface MatterLedgerDeliverable {
+  id: string;
+  kind: MatterLedgerDeliverableKind;
+  label: string;
+  scope?: string;
+  status: MatterLedgerDeliverableStatus;
+  href?: string;
+  note?: string;
+  itemIds?: string[];
+  sourceTaskId?: string;
+  verifiedAt?: number;
+  updatedAt: number;
+  source: "agent" | "user" | "auto";
+}
+
+export type MatterLedgerDecisionKind = "decided" | "deferred" | "constraint";
+
+export interface MatterLedgerDecision {
+  id: string;
+  title: string;
+  detail?: string;
+  kind: MatterLedgerDecisionKind;
+  itemId?: string;
+  approvalId?: string;
+  sourceTaskId?: string;
+  recordedAt: number;
+  source: "agent" | "user" | "auto";
+}
+
+export interface MatterLedgerTurnDelta {
+  taskId: string;
+  at: number;
+  summary: string;
+  touchedItemIds: string[];
+  touchedDeliverableIds: string[];
+  focusItemId?: string;
+}
+
+export interface MatterWorkingLedger {
+  version: number;
+  activeFocusItemId?: string;
+  goalSummary?: string;
+  items: MatterLedgerItem[];
+  deliverables: MatterLedgerDeliverable[];
+  decisions: MatterLedgerDecision[];
+  turnDeltas: MatterLedgerTurnDelta[];
+  /** True when ephemerally hydrated from historical turns before being explicitly persisted. */
+  derived?: boolean;
+  updatedAt: number;
+}
+
+export interface MatterLedgerPatchInput {
+  activeFocusItemId?: string | null;
+  goalSummary?: string | null;
+  upsertItems?: Array<{
+    id?: string;
+    title: string;
+    status?: MatterLedgerItemStatus;
+    summary?: string;
+    scopes?: string[];
+    deliverableIds?: string[];
+  }>;
+  removeItemIds?: string[];
+  upsertDeliverables?: Array<{
+    id?: string;
+    kind?: MatterLedgerDeliverableKind;
+    label: string;
+    scope?: string;
+    status?: MatterLedgerDeliverableStatus;
+    href?: string;
+    note?: string;
+    itemIds?: string[];
+    verified?: boolean;
+  }>;
+  removeDeliverableIds?: string[];
+  addDecisions?: Array<{
+    id?: string;
+    title: string;
+    detail?: string;
+    kind?: MatterLedgerDecisionKind;
+    itemId?: string;
+    approvalId?: string;
+  }>;
+  removeDecisionIds?: string[];
+  deltaSummary?: string;
+}
 export type MailboxKind =
   | "delegate"
   | "question"
@@ -1606,6 +1730,7 @@ export interface BackgroundTask {
   closedAt?: number;
   waitingMeta?: MatterWaitingMeta;
   handoffBrief?: MatterHandoffBrief;
+  workingLedger?: MatterWorkingLedger;
   progressDone?: number;
   progressTotal?: number;
   recoveryAttempts?: number;
@@ -1672,6 +1797,7 @@ export interface MatterSummary {
   closedAt?: number;
   waitingMeta?: MatterWaitingMeta;
   handoffBrief?: MatterHandoffBrief;
+  workingLedger?: MatterWorkingLedger;
   progressDone: number;
   progressTotal: number;
   bossSummary: string;

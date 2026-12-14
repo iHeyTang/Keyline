@@ -1281,6 +1281,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "subtask_reassign",
     "subtask_skip",
     "subtask_add",
+    "matter_ledger_patch",
+    "matter_ledger_reconcile",
     "endpoints_list",
     "endpoint_upsert",
     "endpoint_toggle",
