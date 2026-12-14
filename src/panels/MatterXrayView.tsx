@@ -66,7 +66,7 @@ import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { DeskHeader } from "./DeskHeader";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
-import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import {
   MATTER_PHASE_META, type CliLogEntry,
@@ -622,6 +622,9 @@ export function MatterXrayView({
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
   const closeHeaderProjectPicker = useCallback(() => setHeaderProjectPickerOpen(false), []);
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
+  const headerMoreRef = useRef<HTMLDivElement | null>(null);
+  const headerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
   const [crossReviewOpen, setCrossReviewOpen] = useState(false);
   const [crossReviewProviderId, setCrossReviewProviderId] = useState("");
@@ -645,7 +648,29 @@ export function MatterXrayView({
     setRetryEnginePickerOpen(false);
     setCrossReviewOpen(false);
     setCrossReviewError("");
+    setHeaderMoreOpen(false);
   }, [currentMatterIdForViewHook]);
+
+  useEffect(() => {
+    if (!headerMoreOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (headerMoreRef.current && !headerMoreRef.current.contains(event.target as Node)) {
+        setHeaderMoreOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setHeaderMoreOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [headerMoreOpen]);
 
   useEffect(() => {
     if (!onMarkViewed || !currentMatterIdForViewHook || !currentMatterUnseen) return;
@@ -685,24 +710,29 @@ export function MatterXrayView({
     widthStorageKey: "keyline.paperclip.taskRailWidth",
     defaultWidth: 360,
     minWidth: 280,
-    maxWidth: 960,
     defaultExtensionId: "overview",
   });
   const [threadLayoutRef, threadLayoutWidth] = useContainerWidth<HTMLDivElement>();
+  const [mainHeadRef, mainHeadWidth] = useContainerWidth<HTMLDivElement>();
 
   const taskPaneLayout = useMemo(
     () => solveSplitPaneWidths({
       containerWidth: threadLayoutWidth,
-      centerMin: 360,
+      centerMin: CONVERSATION_STREAM_MIN_WIDTH,
       right: {
         open: !embedded && taskSidebar.open && !taskSidebar.fullscreen,
         desired: taskSidebar.width,
         min: 280,
-        max: 960,
       },
     }),
     [threadLayoutWidth, embedded, taskSidebar.open, taskSidebar.fullscreen, taskSidebar.width],
   );
+  const isCompactThread = !embedded && threadLayoutWidth > 0 && taskPaneLayout.centerWidth <= 420;
+  const compactHeaderActions = !embedded && mainHeadWidth > 0 && mainHeadWidth < 500;
+
+  useEffect(() => {
+    if (!compactHeaderActions) setHeaderMoreOpen(false);
+  }, [compactHeaderActions]);
 
   const matter = xray?.matter ?? fallbackMatter;
   const matterId = matter?.task.id;
@@ -1841,7 +1871,7 @@ export function MatterXrayView({
   };
 
   const threadColumnNode = (
-    <div className="pp-task-thread-col">
+    <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
       <div className="pp-task-thread-viewport">
         <div
           ref={threadScroll.streamRef}
@@ -3716,6 +3746,8 @@ export function MatterXrayView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
+        mainHeadRef={mainHeadRef}
+        compact={compactHeaderActions}
         leading={headerLeading ?? (onBack ? (
           <div className="pp-xray-header-leading-group">
             <Tooltip content="返回任务列表 (Esc)" placement="down" delay="slow" renderAnchor={(props) => (
@@ -3805,6 +3837,133 @@ export function MatterXrayView({
           const showHeaderProjectBtn = Boolean(
             onChangeProject && (selectableHeaderProjects.length > 0 || currentHeaderProj || onCreateProject),
           );
+          const openCrossReviewModal = () => {
+            const available = runtimeProviders.filter((p) => p.available);
+            const cross = available.find(
+              (p) => p.id !== ownerProvider?.id && (!ownerProvider?.preset || p.preset !== ownerProvider.preset),
+            ) ?? available.find((p) => p.id !== ownerProvider?.id) ?? available[0];
+            setCrossReviewProviderId(cross?.id ?? "");
+            setCrossReviewFocus("");
+            setCrossReviewError("");
+            setCrossReviewOpen(true);
+          };
+          const hasOverflowTaskActions = showHeaderProjectBtn
+            || (disp === "waiting" && Boolean(onSetDisposition))
+            || ((disp === "needs_action" || disp === "waiting") && Boolean(onSetDisposition))
+            || matterDocs.length > 0
+            || runtimeProviders.some((p) => p.available);
+          if (compactHeaderActions) {
+            return (
+              <>
+                {hasOverflowTaskActions && (
+                  <div className="pp-header-more" ref={headerMoreRef}>
+                    <Tooltip content="更多任务操作" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        ref={headerMoreBtnRef}
+                        type="button"
+                        className="pp-topbar-icon-btn"
+                        data-active={headerMoreOpen || undefined}
+                        aria-label="更多任务操作"
+                        aria-haspopup="menu"
+                        aria-expanded={headerMoreOpen}
+                        onClick={() => setHeaderMoreOpen((open) => !open)}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                          <circle cx="8" cy="4.25" r="1.05" />
+                          <circle cx="8" cy="8" r="1.05" />
+                          <circle cx="8" cy="11.75" r="1.05" />
+                        </svg>
+                      </button>
+                    )} />
+                    {headerMoreOpen && (
+                      <div className="pp-header-menu" role="menu" aria-label="任务操作">
+                        {showHeaderProjectBtn && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              setHeaderProjectPickerOpen(true);
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">
+                                {currentHeaderProj ? `所属项目：${currentHeaderProj.name}` : "移入项目"}
+                              </span>
+                            </span>
+                          </button>
+                        )}
+                        {disp === "waiting" && onSetDisposition && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              void onSetDisposition(matter.task.id, "needs_action");
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">恢复任务</span>
+                            </span>
+                          </button>
+                        )}
+                        {(disp === "needs_action" || disp === "waiting") && onSetDisposition && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              void onSetDisposition(matter.task.id, "closed");
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">标记完成</span>
+                            </span>
+                          </button>
+                        )}
+                        {matterDocs.length > 0 && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              const target = matterDocs.find((d) => d.id === activeDocId) ?? matterDocs[0];
+                              if (target) openMatterDoc(target);
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">文档 ({matterDocs.length})</span>
+                            </span>
+                          </button>
+                        )}
+                        {runtimeProviders.some((p) => p.available) && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              openCrossReviewModal();
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">双引擎评审</span>
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {headerExtraActions}
+              </>
+            );
+          }
           return (
             <>
               {showHeaderProjectBtn && (
@@ -3897,16 +4056,7 @@ export function MatterXrayView({
                     {...props}
                     variant="glass"
                     size="small"
-                    onClick={() => {
-                      const available = runtimeProviders.filter((p) => p.available);
-                      const cross = available.find(
-                        (p) => p.id !== ownerProvider?.id && (!ownerProvider?.preset || p.preset !== ownerProvider.preset),
-                      ) ?? available.find((p) => p.id !== ownerProvider?.id) ?? available[0];
-                      setCrossReviewProviderId(cross?.id ?? "");
-                      setCrossReviewFocus("");
-                      setCrossReviewError("");
-                      setCrossReviewOpen(true);
-                    }}
+                    onClick={openCrossReviewModal}
                   >
                     双引擎评审
                   </Button>
@@ -4047,7 +4197,7 @@ export function MatterXrayView({
       {onChangeProject && (
         <TaskProjectPickerPopover
           open={headerProjectPickerOpen}
-          anchorEl={headerProjectBtnRef.current}
+          anchorEl={headerProjectBtnRef.current ?? headerMoreBtnRef.current}
           align="end"
           ariaLabel={`选择「${matter.task.title}」所属项目`}
           sectionTitle="移动到项目"

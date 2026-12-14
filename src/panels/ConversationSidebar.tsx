@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import { Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
+import { CONVERSATION_STREAM_MIN_WIDTH } from "./pane-layout";
 
 export interface ConversationSidebarExtensionContext {
   open: boolean;
@@ -293,7 +294,7 @@ export function useConversationSidebar({
   widthStorageKey,
   defaultWidth = 360,
   minWidth = 280,
-  maxWidth = 960,
+  maxWidth = Number.POSITIVE_INFINITY,
   defaultExtensionId,
 }: UseConversationSidebarOptions) {
   const [open, setOpenState] = useState(false);
@@ -304,7 +305,7 @@ export function useConversationSidebar({
   const [width, setWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(widthStorageKey));
-      if (Number.isFinite(saved) && saved >= minWidth && saved <= maxWidth) {
+      if (Number.isFinite(saved) && saved >= minWidth && (!Number.isFinite(maxWidth) || saved <= maxWidth)) {
         return Math.round(saved);
       }
     } catch { /* ignore */ }
@@ -322,7 +323,10 @@ export function useConversationSidebar({
   }, []);
 
   const persistWidth = useCallback((nextWidth: number, ceiling = maxWidth) => {
-    const clamped = Math.round(Math.max(minWidth, Math.min(ceiling, nextWidth)));
+    const upper = typeof ceiling === "number" && Number.isFinite(ceiling)
+      ? Math.max(minWidth, ceiling)
+      : Number.POSITIVE_INFINITY;
+    const clamped = Math.round(Math.max(minWidth, Math.min(upper, nextWidth)));
     setWidth(clamped);
     try {
       localStorage.setItem(widthStorageKey, String(clamped));
@@ -438,9 +442,9 @@ export function ConversationSidebar({
     const drag = dragStateRef.current;
     if (!drag || !onWidthChange) return;
     const delta = drag.startX - e.clientX;
-    const fallbackMax = Math.max(minWidth, Math.min(960, Math.round(window.innerWidth * 0.6)));
+    const fallbackMax = Math.max(minWidth, Math.round(window.innerWidth - CONVERSATION_STREAM_MIN_WIDTH));
     const ceiling = typeof maxWidth === "number" && Number.isFinite(maxWidth)
-      ? Math.max(minWidth, Math.min(960, Math.round(maxWidth)))
+      ? Math.max(minWidth, Math.round(maxWidth))
       : fallbackMax;
     const next = Math.round(Math.max(minWidth, Math.min(ceiling, drag.startWidth + delta)));
     onWidthChange(next);

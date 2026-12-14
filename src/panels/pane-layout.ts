@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 
+/**
+ * Tightest conversation stream width that keeps headers, traces, handoff cards,
+ * and the 5-control running composer toolbar single-line without wrapping.
+ */
+export const CONVERSATION_STREAM_MIN_WIDTH = 320;
+
 export interface SplitPaneSpec {
   open: boolean;
   desired: number;
   min: number;
-  max: number;
+  /** Optional upper bound. When omitted or non-finite, bounded only by live container budget. */
+  max?: number;
 }
 
 export interface SplitPaneLayoutInput {
@@ -23,6 +30,12 @@ export interface SplitPaneLayoutResult {
   canFitBoth: boolean;
 }
 
+function resolvePaneMax(spec?: SplitPaneSpec): number {
+  return typeof spec?.max === "number" && Number.isFinite(spec.max)
+    ? spec.max
+    : Number.POSITIVE_INFINITY;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min;
   return Math.max(min, Math.min(max, value));
@@ -34,15 +47,17 @@ function clamp(value: number, min: number, max: number): number {
  */
 export function solveSplitPaneWidths(input: SplitPaneLayoutInput): SplitPaneLayoutResult {
   const { containerWidth, centerMin, left, right } = input;
-  const baseLeft = left ? Math.round(clamp(left.desired, left.min, left.max)) : 0;
-  const baseRight = right ? Math.round(clamp(right.desired, right.min, right.max)) : 0;
+  const leftMax = resolvePaneMax(left);
+  const rightMax = resolvePaneMax(right);
+  const baseLeft = left ? Math.round(clamp(left.desired, left.min, leftMax)) : 0;
+  const baseRight = right ? Math.round(clamp(right.desired, right.min, rightMax)) : 0;
 
   if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
     return {
       leftWidth: baseLeft,
       rightWidth: baseRight,
-      maxLeft: left?.max ?? 0,
-      maxRight: right?.max ?? 0,
+      maxLeft: left ? (Number.isFinite(leftMax) ? leftMax : Math.max(left.min, baseLeft)) : 0,
+      maxRight: right ? (Number.isFinite(rightMax) ? rightMax : Math.max(right.min, baseRight)) : 0,
       centerWidth: centerMin,
       canFitBoth: true,
     };
@@ -57,8 +72,8 @@ export function solveSplitPaneWidths(input: SplitPaneLayoutInput): SplitPaneLayo
 
   let leftWidth = baseLeft;
   let rightWidth = baseRight;
-  let maxLeft = left ? Math.round(Math.min(left.max, Math.max(left.min, budget))) : 0;
-  let maxRight = right ? Math.round(Math.min(right.max, Math.max(right.min, budget))) : 0;
+  let maxLeft = left ? Math.round(Math.min(leftMax, Math.max(left.min, budget))) : 0;
+  let maxRight = right ? Math.round(Math.min(rightMax, Math.max(right.min, budget))) : 0;
 
   if (left && leftOpen && right && rightOpen) {
     const minSum = left.min + right.min;
@@ -72,8 +87,8 @@ export function solveSplitPaneWidths(input: SplitPaneLayoutInput): SplitPaneLayo
       const availableExtra = budget - minSum;
       if (totalExtra > 0) {
         leftWidth = Math.round(left.min + (leftExtra / totalExtra) * availableExtra);
-        leftWidth = Math.round(clamp(leftWidth, left.min, Math.min(left.max, budget - right.min)));
-        rightWidth = Math.round(clamp(budget - leftWidth, right.min, right.max));
+        leftWidth = Math.round(clamp(leftWidth, left.min, Math.min(leftMax, budget - right.min)));
+        rightWidth = Math.round(clamp(budget - leftWidth, right.min, rightMax));
       } else {
         leftWidth = left.min;
         rightWidth = right.min;
@@ -87,32 +102,32 @@ export function solveSplitPaneWidths(input: SplitPaneLayoutInput): SplitPaneLayo
     }
 
     maxLeft = budget >= minSum
-      ? Math.round(clamp(budget - rightWidth, left.min, left.max))
+      ? Math.round(clamp(budget - rightWidth, left.min, leftMax))
       : leftWidth;
     maxRight = budget >= minSum
-      ? Math.round(clamp(budget - leftWidth, right.min, right.max))
+      ? Math.round(clamp(budget - leftWidth, right.min, rightMax))
       : rightWidth;
   } else if (left && leftOpen) {
     if (budget >= left.min) {
-      maxLeft = Math.round(Math.min(left.max, budget));
+      maxLeft = Math.round(Math.min(leftMax, budget));
       leftWidth = Math.round(clamp(baseLeft, left.min, maxLeft));
     } else {
       maxLeft = budget;
       leftWidth = Math.min(baseLeft, budget);
     }
     if (right) {
-      maxRight = Math.round(Math.min(right.max, Math.max(right.min, budget - leftWidth)));
+      maxRight = Math.round(Math.min(rightMax, Math.max(right.min, budget - leftWidth)));
     }
   } else if (right && rightOpen) {
     if (budget >= right.min) {
-      maxRight = Math.round(Math.min(right.max, budget));
+      maxRight = Math.round(Math.min(rightMax, budget));
       rightWidth = Math.round(clamp(baseRight, right.min, maxRight));
     } else {
       maxRight = budget;
       rightWidth = Math.min(baseRight, budget);
     }
     if (left) {
-      maxLeft = Math.round(Math.min(left.max, Math.max(left.min, budget - rightWidth)));
+      maxLeft = Math.round(Math.min(leftMax, Math.max(left.min, budget - rightWidth)));
     }
   }
 

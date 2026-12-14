@@ -1,4 +1,4 @@
-import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, type CSSProperties, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 
 const DeskHeaderSlotContext = createContext<HTMLElement | null>(null);
@@ -40,6 +40,10 @@ export interface DeskHeaderProps {
   sidePane?: DeskHeaderSidePane;
   /** Group 2: Fixed at the far right of the topbar regardless of sidebar state. */
   pinnedActions?: ReactNode;
+  /** Optional ref for observing the main header width above the conversation stream. */
+  mainHeadRef?: Ref<HTMLDivElement>;
+  /** Marks the main header as compact when the conversation stream is narrowed. */
+  compact?: boolean;
 }
 
 /**
@@ -55,6 +59,8 @@ export function DeskHeader({
   actions,
   sidePane,
   pinnedActions,
+  mainHeadRef,
+  compact = false,
 }: DeskHeaderProps) {
   const slot = useContext(DeskHeaderSlotContext);
   if (!slot) return null;
@@ -69,11 +75,13 @@ export function DeskHeader({
   return createPortal(
     <>
       <div
+        ref={mainHeadRef}
         className="pp-shell-main-head"
         data-side-open={sideOpen || undefined}
         data-side-fullscreen={sideFullscreen || undefined}
         data-has-pinned={Boolean(pinnedActions) || undefined}
         data-resizing={sideResizing || undefined}
+        data-compact={compact || undefined}
         aria-hidden={sideFullscreen || undefined}
       >
         {leading && <div className="pp-shell-header-leading">{leading}</div>}

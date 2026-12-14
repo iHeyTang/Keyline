@@ -455,6 +455,14 @@
   padding: 0;
 }
 
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-stream {
+  padding: 18px 12px 22px;
+}
+
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-composer {
+  padding: 6px 12px 14px;
+}
+
 .pp-xray-embedded .pp-task-thread-composer .pp-matter-composer {
   max-width: 100%;
 }

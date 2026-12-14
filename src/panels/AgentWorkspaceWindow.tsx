@@ -144,7 +144,7 @@ import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
-import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import {
   FirstAgentOnboardingStage,
   OrgEditModal,
@@ -503,7 +503,7 @@ export function AgentWorkspaceWindow({
   const [workspaceSidebarWidth, setWorkspaceSidebarWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("keyline.paperclip.wsSidebarWidth"));
-      if (Number.isFinite(saved) && saved >= 280 && saved <= 960) return Math.round(saved);
+      if (Number.isFinite(saved) && saved >= 280) return Math.round(saved);
     } catch { /* ignore */ }
     return 360;
   });
@@ -546,7 +546,7 @@ export function AgentWorkspaceWindow({
   const chatPaneLayout = useMemo(
     () => solveSplitPaneWidths({
       containerWidth: chatLayoutWidth,
-      centerMin: 360,
+      centerMin: CONVERSATION_STREAM_MIN_WIDTH,
       left: {
         open: partnerListRail.open && !partnerConfigMode && !workspaceSidebarFullscreen,
         desired: partnerListRail.width,
@@ -557,7 +557,6 @@ export function AgentWorkspaceWindow({
         open: docSidebarOpen && !partnerConfigMode && !workspaceSidebarFullscreen,
         desired: workspaceSidebarWidth,
         min: 280,
-        max: 960,
       },
     }),
     [
@@ -570,6 +569,7 @@ export function AgentWorkspaceWindow({
       workspaceSidebarFullscreen,
     ],
   );
+  const isCompactChatStream = chatLayoutWidth > 0 && chatPaneLayout.centerWidth <= 420;
 
   const updateWorkspaceSidebarWidth = useCallback((nextWidth: number) => {
     const clamped = Math.round(Math.max(280, Math.min(chatPaneLayout.maxRight, nextWidth)));
@@ -5722,7 +5722,7 @@ export function AgentWorkspaceWindow({
                   )}
               </DeskListSidebar>
 
-              <div className="pp-chat-main agent-view" ref={chatMainRef}>
+              <div className="pp-chat-main agent-view" ref={chatMainRef} data-compact-stream={isCompactChatStream || undefined}>
 
               <ChatConversationStage
                 partner={stagePartner}

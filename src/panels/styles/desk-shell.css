@@ -365,6 +365,24 @@
   padding-right: 10px;
 }
 
+.pp-shell-main-head[data-side-open="true"] .pp-shell-drag-spacer {
+  min-width: 8px;
+}
+
+.pp-shell-main-head[data-compact="true"] {
+  gap: 6px;
+  padding-right: 8px;
+}
+
+.pp-shell-main-head[data-compact="true"] .pp-topbar-wiki-btn {
+  padding: 0;
+  gap: 0;
+}
+
+.pp-shell-main-head[data-compact="true"] .pp-topbar-wiki-label {
+  display: none;
+}
+
 .pp-shell-main-head[data-side-fullscreen="true"] {
   flex: 0 0 0;
   width: 0;
@@ -2430,6 +2448,10 @@ button.pp-list-row[aria-selected="true"],
   background: var(--pp-paper-bg);
   box-shadow: none;
   overflow: hidden;
+}
+
+.pp-chat-main[data-compact-stream="true"] {
+  --agent-inline: 12px;
 }
 
 .pp-chat-main .agent-history {
