@@ -57,6 +57,24 @@
   text-align: center;
 }
 
+.rt-aux-model-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rt-aux-custom-model-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rt-aux-custom-model-row .settings-control {
+  width: 210px;
+}
+
 /* Installed engine cards (one standalone card per engine) */
 .rt-installed-cards {
   display: flex;

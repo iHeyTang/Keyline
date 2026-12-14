@@ -206,6 +206,13 @@ export interface MatterLedgerTurnDelta {
   focusItemId?: string;
 }
 
+export interface MatterWorkingLedgerCuratorMeta {
+  providerId?: string;
+  providerName?: string;
+  model?: string;
+  curatedAt: number;
+}
+
 export interface MatterWorkingLedger {
   version: number;
   activeFocusItemId?: string;
@@ -216,6 +223,8 @@ export interface MatterWorkingLedger {
   turnDeltas: MatterLedgerTurnDelta[];
   /** True when ephemerally hydrated from historical turns before being explicitly persisted. */
   derived?: boolean;
+  /** Metadata about the last System Assistant curation pass that converged this overview. */
+  curatedBy?: MatterWorkingLedgerCuratorMeta;
   updatedAt: number;
 }
 
@@ -1815,6 +1824,7 @@ export interface MatterSummary {
   waitingMeta?: MatterWaitingMeta;
   handoffBrief?: MatterHandoffBrief;
   workingLedger?: MatterWorkingLedger;
+  overviewCurating?: boolean;
   progressDone: number;
   progressTotal: number;
   bossSummary: string;
@@ -1878,6 +1888,37 @@ export interface MatterXray {
   canSteerActiveTurn?: boolean;
   /** Live runtime hint: true when a lead turn (root matter / followup / recovery) is currently executing. */
   hasActiveLeadTurn?: boolean;
+  /** Live runtime hint: true while the software-level Overview Curator is curating this Matter's Overview. */
+  overviewCurating?: boolean;
+}
+
+export interface SystemAssistantSettings {
+  /** Explicit runtime provider ID for system auxiliary tasks (overview curation, routing, drafting). Omit for automatic selection. */
+  providerId?: string;
+  /** Explicit model ID override on the chosen provider. Omit to inherit the provider's default model. */
+  model?: string;
+  /** Automatically curate and converge Matter Overviews in the background after each turn. */
+  autoCurateOverview: boolean;
+}
+
+export type SystemAssistantResolutionSource =
+  | "configured"
+  | "economy_policy"
+  | "active_agent"
+  | "first_available"
+  | "none";
+
+export interface SystemAssistantResolvedRuntime {
+  providerId?: string;
+  providerName?: string;
+  preset?: RuntimePreset;
+  model?: string;
+  source: SystemAssistantResolutionSource;
+}
+
+export interface SystemAssistantState {
+  settings: SystemAssistantSettings;
+  resolved: SystemAssistantResolvedRuntime;
 }
 
 export type WorkspaceFileScope = "agent" | "matter" | "org" | "project";

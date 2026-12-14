@@ -790,6 +790,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [overviewTab, setOverviewTab] = useState<MatterOverviewTabId | null>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [ledgerBusy, setLedgerBusy] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [highlightedTurnTaskId, setHighlightedTurnTaskId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const threadStreamElRef = useRef<HTMLDivElement | null>(null);
@@ -1378,11 +1379,13 @@ export const MatterXrayView = memo(function MatterXrayView({
     setConfirmCloseOpen(false);
     setRetryEnginePickerOpen(false);
     setOverviewTab(null);
+    setLedgerError(null);
   }, [matterId, matter?.disposition, matter?.matterPhase]);
 
   const handlePatchLedger = useCallback(async (patch: MatterLedgerPatchInput) => {
     if (!matterId || ledgerBusy) return;
     setLedgerBusy(true);
+    setLedgerError(null);
     try {
       await invoke("agent_workspace_rpc", {
         method: "matter_ledger_patch",
@@ -1397,12 +1400,16 @@ export const MatterXrayView = memo(function MatterXrayView({
   const handleReconcileLedger = useCallback(async () => {
     if (!matterId || ledgerBusy) return;
     setLedgerBusy(true);
+    setLedgerError(null);
     try {
       await invoke("agent_workspace_rpc", {
         method: "matter_ledger_reconcile",
         args: { taskId: matterId },
       });
       onRefresh(matterId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "整理概览失败");
+      setLedgerError(msg || "整理概览失败");
     } finally {
       setLedgerBusy(false);
     }
@@ -3947,6 +3954,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             matterProgressPct={matter.progressTotal > 1 ? pct : undefined}
             matterProgressTone={phaseMeta.tone === "ready" ? "done" : phaseMeta.tone === "warn" || phaseMeta.tone === "muted" ? phaseMeta.tone : "busy"}
             busy={ledgerBusy || instructing}
+            curating={Boolean(xray?.overviewCurating || matter?.overviewCurating || ledgerBusy)}
+            curateError={ledgerError}
             canSendPrompt={!instructing}
             hasMultiTurnHistory={hasMultiTurnHistory}
             onPatchLedger={handlePatchLedger}

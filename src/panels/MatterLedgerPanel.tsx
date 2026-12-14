@@ -15,7 +15,6 @@ import {
   LEDGER_ITEM_STATUS_META,
   LEDGER_ITEM_STATUS_ORDER,
   buildContinueItemPrompt,
-  buildSyncLedgerPrompt,
   buildVerifyDeliverablesPrompt,
   summarizeLedgerPresentation,
   type LedgerTone,
@@ -205,6 +204,8 @@ export interface MatterLedgerOverviewBoardProps {
   renderSubtasks: () => ReactNode;
   renderTaskInfo: () => ReactNode;
   busy?: boolean;
+  curating?: boolean;
+  curateError?: string | null;
   canSendPrompt?: boolean;
   hasMultiTurnHistory?: boolean;
   onPatchLedger: (patch: MatterLedgerPatchInput) => Promise<void>;
@@ -233,8 +234,10 @@ export function MatterLedgerOverviewBoard({
   renderSubtasks,
   renderTaskInfo,
   busy = false,
+  curating = false,
+  curateError = null,
   canSendPrompt = false,
-  hasMultiTurnHistory = false,
+  hasMultiTurnHistory: _hasMultiTurnHistory = false,
   onPatchLedger,
   onReconcileFromHistory,
   onJumpToTurn,
@@ -303,8 +306,15 @@ export function MatterLedgerOverviewBoard({
 
   const showProgressHeader = stats.totalItems > 0
     || Boolean(stats.openLoopWarning)
-    || Boolean(ledger?.derived)
-    || Boolean(matterProgressLabel);
+    || Boolean(ledger?.goalSummary)
+    || Boolean(matterProgressLabel)
+    || curating
+    || Boolean(curateError);
+  const curatorLabel = ledger?.curatedBy
+    ? (ledger.curatedBy.model
+        ? `${ledger.curatedBy.providerName ? `${ledger.curatedBy.providerName} · ` : ""}${ledger.curatedBy.model}`
+        : (ledger.curatedBy.providerName || "系统辅助模型"))
+    : null;
   const barPct = stats.totalItems > 0 ? stats.progressPct : (matterProgressPct ?? 0);
   const barTone = stats.totalItems > 0
     ? (stats.blockedCount > 0 ? "warn" : (stats.doneCount === stats.totalItems ? "done" : "busy"))
@@ -397,6 +407,9 @@ export function MatterLedgerOverviewBoard({
     <div className="pp-overview-shell">
       {showProgressHeader && (
         <div className="pp-overview-progress-head">
+          {ledger?.goalSummary && (
+            <p className="pp-overview-goal-summary">{ledger.goalSummary}</p>
+          )}
           {(stats.totalItems > 0 || matterProgressLabel) && (
             <div className="pp-overview-progress-row">
               <div className="pp-progress-bar pp-overview-progress-bar">
@@ -411,24 +424,34 @@ export function MatterLedgerOverviewBoard({
               )}
             </div>
           )}
-          {(stats.openLoopWarning || ledger?.derived) && (
+          {(curating || stats.openLoopWarning || curatorLabel) && (
             <div className="pp-overview-progress-meta">
-              {stats.openLoopWarning ? (
+              {curating ? (
+                <span className="pp-overview-curating-note">
+                  <span className="pp-overview-curating-dot" aria-hidden="true" />
+                  <span>正在由系统辅助模型整理概览…</span>
+                </span>
+              ) : stats.openLoopWarning ? (
                 <span className="pp-ledger-open-loop-note">{stats.openLoopWarning}</span>
               ) : (
-                <span className="pp-overview-derived-note">已从历史对话自动梳理</span>
+                <span className="pp-overview-derived-note">
+                  系统辅助整理{curatorLabel ? ` · ${curatorLabel}` : ""}
+                </span>
               )}
-              {ledger?.derived && (
+              {!curating && (stats.hasContent || Boolean(ledger?.goalSummary)) && (
                 <button
                   type="button"
                   className="pp-ledger-strip-btn"
                   disabled={busy}
                   onClick={() => { void onReconcileFromHistory(); }}
                 >
-                  固化保存
+                  重新整理
                 </button>
               )}
             </div>
+          )}
+          {curateError && (
+            <div className="pp-overview-curate-error">{curateError}</div>
           )}
         </div>
       )}
@@ -464,25 +487,18 @@ export function MatterLedgerOverviewBoard({
           {!ledger || ledger.items.length === 0 ? (
             <div className="pp-xray-card pp-ledger-board">
               <p className="pp-ledger-empty-hint">
-                多轮推进多件事时，这里会自动汇总待办事项与关联产出，方便随时掌握进度。
+                每轮任务交付后，系统辅助模型会在后台自动提炼并去重核心事项与产出，你也可以随时手动整理或添加。
               </p>
               {addingItem ? addItemFormNode : (
                 <div className="pp-ledger-empty-actions">
-                  {hasMultiTurnHistory && (
-                    <Button variant="glass" size="small" disabled={busy} onClick={() => { void onReconcileFromHistory(); }}>
-                      从历史扫描
-                    </Button>
-                  )}
-                  {canSendPrompt && onSendLedgerPrompt && (
-                    <Button
-                      variant="glass"
-                      size="small"
-                      disabled={busy}
-                      onClick={() => { void onSendLedgerPrompt(buildSyncLedgerPrompt()); }}
-                    >
-                      梳理任务进度
-                    </Button>
-                  )}
+                  <Button
+                    variant="glass"
+                    size="small"
+                    disabled={busy || curating}
+                    onClick={() => { void onReconcileFromHistory(); }}
+                  >
+                    {curating ? "整理中…" : "整理概览"}
+                  </Button>
                   <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
                     + 添加事项
                   </Button>
@@ -635,16 +651,14 @@ export function MatterLedgerOverviewBoard({
                   <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
                     + 添加事项
                   </Button>
-                  {canSendPrompt && onSendLedgerPrompt && (
-                    <Button
-                      variant="text"
-                      size="small"
-                      disabled={busy}
-                      onClick={() => { void onSendLedgerPrompt(buildSyncLedgerPrompt()); }}
-                    >
-                      让伙伴全量核对
-                    </Button>
-                  )}
+                  <Button
+                    variant="text"
+                    size="small"
+                    disabled={busy || curating}
+                    onClick={() => { void onReconcileFromHistory(); }}
+                  >
+                    {curating ? "整理中…" : "重新整理"}
+                  </Button>
                 </div>
               )}
             </div>
@@ -658,24 +672,17 @@ export function MatterLedgerOverviewBoard({
           {!ledger || ledger.deliverables.length === 0 ? (
             <div className="pp-xray-card pp-ledger-board">
               <p className="pp-ledger-empty-hint">
-                任务关联的 MR / PR、分支与版本化文档会自动汇聚在这里，并追踪远端合入状态。
+                任务实际创建或直接推进的 MR / PR、分支与版本化文档，会由系统辅助模型自动汇聚并去重。
               </p>
               <div className="pp-ledger-empty-actions">
-                {hasMultiTurnHistory && (
-                  <Button variant="glass" size="small" disabled={busy} onClick={() => { void onReconcileFromHistory(); }}>
-                    从历史扫描
-                  </Button>
-                )}
-                {canSendPrompt && onSendLedgerPrompt && (
-                  <Button
-                    variant="glass"
-                    size="small"
-                    disabled={busy}
-                    onClick={() => { void onSendLedgerPrompt(buildSyncLedgerPrompt()); }}
-                  >
-                    梳理任务进度
-                  </Button>
-                )}
+                <Button
+                  variant="glass"
+                  size="small"
+                  disabled={busy || curating}
+                  onClick={() => { void onReconcileFromHistory(); }}
+                >
+                  {curating ? "整理中…" : "整理概览"}
+                </Button>
               </div>
             </div>
           ) : (

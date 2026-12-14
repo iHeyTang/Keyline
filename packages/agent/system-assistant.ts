@@ -1,0 +1,186 @@
+import type { BudgetRoutingPolicy } from "./budget-router.ts";
+import {
+  DEFAULT_AGENT_ID,
+  type AgentProfile,
+  type RuntimeProviderRecord,
+  type SystemAssistantResolvedRuntime,
+  type SystemAssistantSettings,
+} from "./protocol.ts";
+
+export const SYSTEM_ASSISTANT_SETTING_KEY = "system_assistant_settings";
+
+export const DEFAULT_SYSTEM_ASSISTANT_SETTINGS: SystemAssistantSettings = {
+  autoCurateOverview: true,
+};
+
+function cleanOptionalString(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+export function normalizeSystemAssistantSettings(
+  raw?: Partial<SystemAssistantSettings> | Record<string, unknown> | null,
+): SystemAssistantSettings {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_SYSTEM_ASSISTANT_SETTINGS };
+  }
+  const rec = raw as Record<string, unknown>;
+  const providerId = cleanOptionalString(rec.providerId, 96);
+  const model = providerId ? cleanOptionalString(rec.model, 160) : undefined;
+  const autoCurateOverview = rec.autoCurateOverview === false ? false : true;
+  return {
+    ...(providerId ? { providerId } : {}),
+    ...(model ? { model } : {}),
+    autoCurateOverview,
+  };
+}
+
+export function mergeSystemAssistantSettingsPatch(
+  current: SystemAssistantSettings,
+  patch: Record<string, unknown>,
+): SystemAssistantSettings {
+  const hasProviderPatch = Object.prototype.hasOwnProperty.call(patch, "providerId");
+  const hasModelPatch = Object.prototype.hasOwnProperty.call(patch, "model");
+  const nextProviderId = hasProviderPatch
+    ? cleanOptionalString(patch.providerId, 96)
+    : current.providerId;
+  const providerChanged = hasProviderPatch && nextProviderId !== current.providerId;
+  const nextModel = !nextProviderId
+    ? undefined
+    : hasModelPatch
+      ? cleanOptionalString(patch.model, 160)
+      : (providerChanged ? undefined : current.model);
+  const nextAutoCurate = typeof patch.autoCurateOverview === "boolean"
+    ? patch.autoCurateOverview
+    : current.autoCurateOverview;
+  return {
+    ...(nextProviderId ? { providerId: nextProviderId } : {}),
+    ...(nextModel ? { model: nextModel } : {}),
+    autoCurateOverview: nextAutoCurate,
+  };
+}
+
+export interface ResolvedSystemAssistantRuntimeResult {
+  provider: RuntimeProviderRecord | null;
+  agent: AgentProfile | null;
+  model?: string;
+  summary: SystemAssistantResolvedRuntime;
+}
+
+function providerConfiguredModel(provider: RuntimeProviderRecord): string | undefined {
+  const raw = provider.config && typeof provider.config === "object"
+    ? (provider.config as Record<string, unknown>).model
+    : undefined;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+export function buildSystemAssistantSyntheticAgent(
+  provider: RuntimeProviderRecord,
+  modelOverride?: string,
+): AgentProfile {
+  const cleanModel = modelOverride?.trim() || undefined;
+  return {
+    id: DEFAULT_AGENT_ID,
+    slug: "system-assistant",
+    name: "系统辅助",
+    description: "Keyline software-level auxiliary model runner",
+    avatar: { icon: "sparkles" },
+    runtimeProviderId: provider.id,
+    ...(cleanModel ? { runtimeOverride: { model: cleanModel } } : {}),
+    systemPrompt: "",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: [],
+    mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
+    memoryMode: "private_only",
+    maxConcurrency: 1,
+    isBuiltin: false,
+    archived: false,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
+
+export function resolveSystemAssistantRuntime(params: {
+  settings: SystemAssistantSettings;
+  providers: readonly RuntimeProviderRecord[];
+  agents?: readonly AgentProfile[];
+  budgetPolicy?: BudgetRoutingPolicy;
+  preferredAgentId?: string;
+}): ResolvedSystemAssistantRuntimeResult {
+  const availableProviders = params.providers.filter((p) => p.available);
+  if (availableProviders.length === 0) {
+    return {
+      provider: null,
+      agent: null,
+      summary: { source: "none" },
+    };
+  }
+  const byId = new Map(availableProviders.map((p) => [p.id, p]));
+
+  const finish = (
+    provider: RuntimeProviderRecord,
+    source: SystemAssistantResolvedRuntime["source"],
+    modelOverride?: string,
+  ): ResolvedSystemAssistantRuntimeResult => {
+    const cleanOverride = modelOverride?.trim() || undefined;
+    const effectiveModel = cleanOverride ?? providerConfiguredModel(provider);
+    return {
+      provider,
+      agent: buildSystemAssistantSyntheticAgent(provider, cleanOverride),
+      ...(cleanOverride ? { model: cleanOverride } : {}),
+      summary: {
+        providerId: provider.id,
+        providerName: provider.name,
+        ...(provider.preset ? { preset: provider.preset } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        source,
+      },
+    };
+  };
+
+  // 1. Explicit software-level configured provider (+ optional explicit model)
+  if (params.settings.providerId) {
+    const configured = byId.get(params.settings.providerId);
+    if (configured) {
+      return finish(configured, "configured", params.settings.model);
+    }
+  }
+
+  // 2. Economy provider from budget routing policy (if configured and available)
+  if (params.budgetPolicy?.economyProviderId) {
+    const economy = byId.get(params.budgetPolicy.economyProviderId);
+    if (economy) {
+      const presetKey = (economy.preset ?? "").toLowerCase();
+      const econModel = params.budgetPolicy.tieredRoutingEnabled && presetKey
+        ? params.budgetPolicy.economyModelByPreset[presetKey]
+        : undefined;
+      return finish(economy, "economy_policy", econModel);
+    }
+  }
+
+  // 3. Optional caller-preferred agent (only when user has not explicitly configured a global auxiliary provider)
+  const agents = params.agents ?? [];
+  if (params.preferredAgentId) {
+    const preferred = agents.find((a) => a.id === params.preferredAgentId);
+    if (preferred) {
+      const bound = byId.get(preferred.runtimeProviderId);
+      if (bound) {
+        return finish(bound, "active_agent");
+      }
+    }
+  }
+
+  // 4. First available provider bound to an active organization agent
+  for (const agent of agents) {
+    const bound = byId.get(agent.runtimeProviderId);
+    if (bound) {
+      return finish(bound, "active_agent");
+    }
+  }
+
+  // 5. Fallback to first available external provider
+  return finish(availableProviders[0]!, "first_available");
+}
