@@ -781,6 +781,8 @@ export class AgentEngine {
       },
       listRunningAgentCounts: () => this.activeCounts().byAgent,
       getPartnerCapabilities: (agents) => this.getPartnerCapabilities(agents),
+      listRuntimeModels: (providerId, refresh) => this.listRuntimeModels(providerId, refresh),
+      getRuntimeQuickHealth: (provider) => this.runtimeQuota.getQuickHealth(provider),
       onExecuteGroupRelay: async (params) => {
         const result = await this.connectors.executeGroupRelay(params);
         for (const [, meta] of this.externalRunMeta) {

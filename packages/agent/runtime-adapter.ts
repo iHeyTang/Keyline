@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -361,11 +361,11 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     kind: "cli_process",
     command: "agy",
     config: {
-      argsTemplate: ["-p", "--output-format", "stream-json", "--dangerously-skip-permissions"],
-      resumeArgsTemplate: ["-p", "--resume", "{{sessionId}}", "--output-format", "stream-json", "--dangerously-skip-permissions"],
-      promptMode: "stdin",
+      argsTemplate: ["--output-format", "stream-json", "--dangerously-skip-permissions", "-p={{prompt}}"],
+      resumeArgsTemplate: ["--resume", "{{sessionId}}", "--output-format", "stream-json", "--dangerously-skip-permissions", "-p={{prompt}}"],
+      promptMode: "arg",
       outputMode: "jsonl",
-      mcpInjectMode: "claude_config",
+      mcpInjectMode: "env_only",
     },
   },
   dsh: {
@@ -1343,9 +1343,14 @@ function appendCodexMcpServerFlags(target: string[], extraServers?: readonly Age
   }
 }
 
-function stripFlag(args: string[], flag: string): void {
+function stripFlag(args: string[], flag: string, hasValue = false): void {
+  const prefix = `${flag}=`;
   for (let i = args.length - 1; i >= 0; i -= 1) {
-    if (args[i] === flag) args.splice(i, 1);
+    if (args[i] === flag) {
+      args.splice(i, hasValue && i + 1 < args.length ? 2 : 1);
+    } else if (hasValue && args[i]?.startsWith(prefix)) {
+      args.splice(i, 1);
+    }
   }
 }
 
@@ -1610,17 +1615,23 @@ export function buildCliProcessArgs(params: {
   const isAgyCli = provider.preset === "agy" || exeName === "agy";
   if (isAgyCli) {
     // Normalize older persisted rt:agy rows that used legacy `agy run --cwd ...`
-    if (args.length === 0 || args[0] === "run") {
+    // or bare `-p` without an attached prompt value (which causes agy to consume `--output-format` as prompt).
+    if (args.length === 0 || isLegacyAgyArgsTemplate(args)) {
       args.length = 0;
       args.push(
-        "-p",
         ...(useResume && vars.sessionId ? ["--resume", vars.sessionId] : []),
         "--output-format", "stream-json",
         "--dangerously-skip-permissions",
+        `-p=${vars.prompt}`,
       );
     }
+    // Antigravity CLI print mode does not support `--mcp-config` (MCP is injected via `agy acp --stdio`).
+    stripFlag(args, "--mcp-config", true);
     if (safetyMode === "readonly" || safetyMode === "approve_high_risk") {
       stripFlag(args, "--dangerously-skip-permissions");
+    }
+    if (safetyMode === "readonly" && !args.includes("--sandbox")) {
+      args.push("--sandbox");
     }
     for (const dir of [...(extraWritableDirs ?? []), ...(extraReadableDirs ?? [])]) {
       const clean = dir.trim();
@@ -1630,9 +1641,6 @@ export function buildCliProcessArgs(params: {
     }
     if (modelOverride && !templateUsesModel && !hasModelFlag(args)) {
       args.push("--model", modelOverride);
-    }
-    if (mcpEndpoint && existsSync(mcpEndpoint.configFilePath) && !args.includes("--mcp-config")) {
-      args.push("--mcp-config", mcpEndpoint.configFilePath);
     }
     return args;
   }
@@ -1972,18 +1980,13 @@ export function detectCliInteractiveProtocol(
     return cliInteractiveProtocolCache.get(cacheKey) ?? null;
   }
 
-  let helpText = "";
-  try {
-    helpText = execFileSync(executable, ["--help"], {
-      timeout: 1_500,
-      encoding: "utf8",
-      env: extendedEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (error) {
-    const errObj = error as { stdout?: string | Buffer; stderr?: string | Buffer };
-    helpText = `${errObj.stdout ?? ""}\n${errObj.stderr ?? ""}`;
-  }
+  const helpRes = spawnSync(executable, ["--help"], {
+    timeout: 2_500,
+    encoding: "utf8",
+    env: extendedEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const helpText = `${helpRes.stdout ?? ""}\n${helpRes.stderr ?? ""}`;
 
   let detected: CliInteractiveProtocol = null;
   if (effectivePreset === "agy" && /(?:^|\n)\s*acp\b/i.test(helpText)) {
@@ -2008,6 +2011,19 @@ export function detectCliInteractiveProtocol(
   return detected;
 }
 
+function isLegacyAgyArgsTemplate(args?: readonly string[]): boolean {
+  if (!args || args.length === 0) return false;
+  if (args[0] === "run") return true;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === "-p" || token === "--print" || token === "--prompt") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) return true;
+    }
+  }
+  return false;
+}
+
 function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliProcessConfig): boolean {
   const preset = provider.preset;
   if (!preset || preset === "custom" || preset === "acp") return false;
@@ -2015,6 +2031,7 @@ function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliP
   const defaultTemplate = presetCfg?.argsTemplate;
   const actualTemplate = cfg.argsTemplate;
   if (!actualTemplate || actualTemplate.length === 0) return true;
+  if (preset === "agy" && isLegacyAgyArgsTemplate(actualTemplate)) return true;
   if (!defaultTemplate || defaultTemplate.length === 0) return false;
   return JSON.stringify(actualTemplate) === JSON.stringify(defaultTemplate);
 }
@@ -2183,7 +2200,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         systemContextUpdateNotice: cliSysDecision.isUpdate,
       });
 
-    const { promptValue: argSafePrompt } = prepareSafeArgPrompt(activePrompt, request.taskDir, cfg.promptMode);
+    const effectivePromptMode: CliProcessConfig["promptMode"] = isAgy
+      && (!cfg.argsTemplate?.length || isLegacyAgyArgsTemplate(cfg.argsTemplate))
+      ? "arg"
+      : cfg.promptMode;
+    const { promptValue: argSafePrompt, promptFilePath } = prepareSafeArgPrompt(activePrompt, request.taskDir, effectivePromptMode);
+    if (promptFilePath && isAbsolute(request.taskDir) && request.taskDir !== request.cwd && !extraReadableDirs.includes(request.taskDir)) {
+      extraReadableDirs.push(request.taskDir);
+    }
     const briefFile = join(request.taskDir, "brief.md");
     const vars: Record<string, string> = {
       cwd: request.cwd,
@@ -2248,8 +2272,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     // 3. CLI engines with native ACP (`agy`, `gemini`, `qwen`, `cursor`, `codebuddy`) or Claude control protocol:
-    // auto-upgrade interactive runs so tool permissions route through Keyline's unified approval popup.
-    if (request.onPermissionRequest && isUsingDefaultPresetTemplate(request.provider, cfg)) {
+    // auto-upgrade interactive runs (and agy MCP runs, since agy print mode lacks --mcp-config)
+    // so tool permissions and MCP servers route through Keyline's unified protocol.
+    if ((request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint))) && isUsingDefaultPresetTemplate(request.provider, cfg)) {
       const detected = detectCliInteractiveProtocol(executable, request.provider.preset);
       if (detected?.kind === "acp") {
         const acpArgs = [...detected.baseArgs];
@@ -2487,6 +2512,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               if (
                 (action.raw?.includes('"type":"result"') && action.raw.includes('"is_error":true'))
                 || (action.raw?.includes('"type":"final"') && action.raw.includes('"kind":"error"'))
+                || (action.raw?.includes('"event":"result"') && action.raw.includes('"status":"ERROR"'))
               ) {
                 hadFatalResultError = true;
               }
@@ -2534,7 +2560,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     });
 
-    if ((cfg.promptMode ?? "stdin") === "stdin") {
+    const promptPassedAsArg = isAgy && args.some((a) => (
+      a.startsWith("-p=") || a.startsWith("--print=") || a.startsWith("--prompt=")
+    ));
+    if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
       child.stdin.write(activePrompt + "\n");
     }
     child.stdin.end();

@@ -68,7 +68,8 @@ import {
   type ExternalChannelLink, type HostToolResult,
   type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
-  type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
+  type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
+  type RuntimeProviderRecord, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
   type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
 } from "../protocol.ts";
@@ -87,6 +88,7 @@ import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts"
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
 import type { PartnerCapabilityProfile } from "../partner-capabilities.ts";
+import type { RuntimeQuickHealth } from "../runtime-quota.ts";
 import {
   resolveForgettableMemoryScopes,
   resolveReadableMemoryScopes,
@@ -213,6 +215,8 @@ export interface McpBridgeCallbacks {
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
   getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;
+  listRuntimeModels?: (providerId: string, refresh?: boolean) => Promise<RuntimeModelCatalog>;
+  getRuntimeQuickHealth?: (provider: RuntimeProviderRecord) => RuntimeQuickHealth;
   onExecuteGroupRelay?: (params: {
     fromAgentId: string;
     fromChannelId: string;
@@ -383,6 +387,7 @@ export interface McpToolDescriptor {
 
 export const MCP_READ_ONLY_TOOLS = new Set([
   "team_list_agents",
+  "runtime_list_providers",
   "team_get_task",
   "team_read_mail",
   "artifact_list",

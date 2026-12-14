@@ -111,7 +111,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       tools.push(
         {
           name: "team_list_agents",
-          description: "List agents in the current channel/team with their roleTitle, specialties, bound skills, external MCP servers, IM connectors, runtime engine health/rate-limit status, and active load.",
+          description: "List agents in the current channel/team with their roleTitle, specialties, bound skills, external MCP servers, IM connectors, runtimeProviderId, model override, fallbackRuntimeProviderIds, runtime health/rate-limit status, and active load.",
           inputSchema: { type: "object", properties: {}, additionalProperties: false },
         },
         {
@@ -1502,6 +1502,35 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       }
     }
 
+    if (policy.team || policy.partnerAdmin) {
+      tools.push({
+        name: "runtime_list_providers",
+        description: "List installed/configured local CLI & ACP runtime engines (e.g. rt:codex, rt:claude, rt:gemini, rt:agy) along with readiness/health status, configured default model, and live/catalog available model IDs (models[].id & displayName). Always call this before changing a partner's runtimeProviderId or model via team_upsert_agent — never inspect Keyline's UI or SQLite.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            providerId: {
+              type: "string",
+              description: "Optional filter by provider ID, preset, or name substring (e.g. 'rt:agy', 'agy', 'rt:gemini', 'gemini').",
+            },
+            includeModels: {
+              type: "boolean",
+              description: "Include available model catalogs for matched available providers (default true).",
+            },
+            refreshModels: {
+              type: "boolean",
+              description: "Bypass the 60s model discovery cache and re-probe live CLI models (default false).",
+            },
+            includeUnavailable: {
+              type: "boolean",
+              description: "Also include uninstalled/unavailable configured providers (default false).",
+            },
+          },
+          additionalProperties: false,
+        },
+      });
+    }
+
     if (policy.partnerAdmin) {
       tools.push(
         {
@@ -1568,7 +1597,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         }] : []),
         {
           name: "team_upsert_agent",
-          description: "Create or update a partner in the current organization, designing or updating their Mofli visual appearance (color, tactile material, skin, accessories) and binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine, and optional workspace seedFiles. When updating an existing partner by id, omitted fields preserve their existing values.",
+          description: "Create or update a partner in the current organization, designing or updating their Mofli visual appearance (color, tactile material, skin, accessories) and binding shared skillIds, Keyline extensionIds, shared external mcpServerIds, capability flags, runtime engine/model/fallbacks, and optional workspace seedFiles. When updating an existing partner by id, omitted fields preserve their existing values. Always use runtime_list_providers + team_upsert_agent to inspect and switch partner engines or models — NEVER drive the Keyline desktop UI or touch SQLite.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1626,8 +1655,19 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
                 },
                 additionalProperties: false,
               },
-              runtimeProviderId: { type: "string", description: "Optional runtime provider ID; defaults to a ready local CLI." },
-              model: { type: "string", description: "Optional model override for the chosen runtime provider." },
+              runtimeProviderId: {
+                type: "string",
+                description: "Optional runtime provider ID from runtime_list_providers (e.g. 'rt:codex', 'rt:claude', 'rt:gemini', 'rt:agy'); defaults to a ready local CLI when creating. When changing an existing partner's runtimeProviderId without specifying model, the old engine's model override is automatically cleared.",
+              },
+              model: {
+                type: "string",
+                description: "Optional model ID override for the chosen runtime provider (use an exact models[].id from runtime_list_providers, e.g. 'gemini-4-neon-xhigh' for rt:agy); pass empty string '' to clear override and follow the CLI's default model.",
+              },
+              fallbackRuntimeProviderIds: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional ordered fallback runtime provider IDs (from runtime_list_providers) used for automatic failover when the primary engine is rate-limited or unavailable.",
+              },
               skillIds: { type: "array", items: { type: "string" }, description: "Shared skill IDs to bind and sync into the partner workspace." },
               extensionIds: { type: "array", items: { type: "string" }, description: "Allowed Keyline tool/extension IDs or ['*'] for all." },
               mcpServerIds: { type: "array", items: { type: "string" }, description: "Shared external MCP server IDs from mcp_server_list / mcp_server_upsert." },

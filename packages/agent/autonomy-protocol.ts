@@ -203,7 +203,7 @@ export function buildDecisionPreferenceMemoryEntry(params: {
  */
 const SECRET_REQUEST_INTENT_RE = /(?:token|secret|api[ _-]?key|access[ _-]?key|password|passphrase|credential|keychain|令牌|密钥|秘钥|密码|凭据|凭证|钥匙串|盲填|口令|私钥)/i;
 const MICRO_TOOL_INTENT_RE = /(?:小工具|微工具|台账工具|工具箱|工具面板|插件包|micro[ _-]?tool|kltool|keyline[ _-]?tool|a2ui)/i;
-const PARTNER_ADMIN_INTENT_RE = /(?:新建伙伴|创建伙伴|配置伙伴|修改伙伴|接入飞书|接入钉钉|接入企微|绑定机器人|安装技能|外部\s*mcp|配置\s*mcp|connector|partner)/i;
+const PARTNER_ADMIN_INTENT_RE = /(?:新建伙伴|创建伙伴|配置伙伴|修改伙伴|伙伴.{0,12}(?:底层引擎|执行引擎|引擎|模型)|(?:替换|切换|更换).{0,12}(?:底层引擎|执行引擎|引擎|模型)|接入飞书|接入钉钉|接入企微|绑定机器人|安装技能|外部\s*mcp|配置\s*mcp|connector|partner)/i;
 
 /**
  * Lightweight per-turn reminder injected ONLY when the owner's message mentions

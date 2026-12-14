@@ -424,6 +424,7 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.ok(workerTools.includes("skill_check_updates"));
   assert.ok(workerTools.includes("skill_sync"));
   assert.ok(workerTools.includes("mcp_server_list"));
+  assert.ok(workerTools.includes("runtime_list_providers"));
   assert.equal(workerTools.includes("skill_upsert"), false);
   assert.equal(workerTools.includes("mcp_server_upsert"), false);
   assert.equal(workerTools.includes("team_upsert_agent"), false);
@@ -682,6 +683,192 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   });
   assert.match(md, /^---\nname: "test-skill"\n/);
   assert.match(md, /display-name: "测试技能"/);
+});
+
+test("runtime_list_providers and team_upsert_agent support inspecting models, switching engines, and clearing stale model overrides", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const codexProvider = store.workspace.upsertProvider({
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: "/bin/echo",
+    available: true,
+    detectedVersion: "0.118.0",
+  });
+  const agyProvider = store.workspace.upsertProvider({
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: "/bin/echo",
+    available: true,
+    detectedVersion: "1.5.30",
+  });
+  store.workspace.upsertProvider({
+    id: "rt:gemini",
+    name: "Gemini CLI",
+    kind: "cli_process",
+    preset: "gemini",
+    command: "gemini",
+    available: false,
+  });
+
+  const adminAgent = store.workspace.upsertAgent({
+    name: "幕僚长",
+    description: "统筹组织",
+    systemPrompt: "你是幕僚长。",
+    runtimeProviderId: codexProvider.id,
+    runtimeOverride: { model: "gpt-5.4" },
+    mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: true },
+  });
+  const workerAgent = store.workspace.upsertAgent({
+    name: "后端研发",
+    description: "负责后端代码",
+    systemPrompt: "你是后端研发。",
+    runtimeProviderId: codexProvider.id,
+    runtimeOverride: { model: "gpt-5.4" },
+    mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: false },
+  });
+
+  const bridge = new LocalMcpBridge(store, {
+    listRunningAgentCounts: () => ({}),
+    listRuntimeModels: async (providerId) => {
+      if (providerId === "rt:agy") {
+        return {
+          providerId,
+          source: "live_cli",
+          configuredDefault: "gemini-4-neon-high",
+          models: [
+            { id: "gemini-4-neon-high", displayName: "Gemini 4 Neon (High)", isDefault: true },
+            { id: "gemini-4-neon-xhigh", displayName: "Gemini 4 Neon (XHigh)" },
+          ],
+        };
+      }
+      return {
+        providerId,
+        source: "live_cli",
+        configuredDefault: "gpt-5.4",
+        models: [{ id: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }],
+      };
+    },
+    getRuntimeQuickHealth: (provider) => ({
+      providerId: provider.id,
+      providerName: provider.name,
+      preset: provider.preset,
+      status: provider.available ? "ok" : "unavailable",
+    }),
+  });
+  t.after(() => bridge.close());
+
+  const run = store.begin({
+    requestId: "rt-mcp-switch-1",
+    text: "switch runtimes",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: adminAgent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "switch runtimes");
+  const grant = await bridge.issueToken({
+    runId: run.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: adminAgent.id,
+    role: "leader",
+    agent: adminAgent,
+    taskDir: join(dir, "task"),
+    cwd: join(dir, "cwd"),
+  });
+
+  // 1. runtime_list_providers lists available engines with live models by default
+  const listRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "runtime_list_providers", arguments: {} },
+  });
+  const listData = JSON.parse(listRes.json.result.content[0].text);
+  assert.equal(listData.availableCount, 2);
+  assert.equal(listData.providers.length, 2);
+  const agyInfo = listData.providers.find((p) => p.id === "rt:agy");
+  assert.ok(agyInfo);
+  assert.equal(agyInfo.configuredDefaultModel, "gemini-4-neon-high");
+  assert.ok(agyInfo.models.some((m) => m.id === "gemini-4-neon-xhigh" && m.displayName === "Gemini 4 Neon (XHigh)"));
+
+  // 2. Filter by preset / name substring works even for unavailable providers
+  const filterRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "runtime_list_providers", arguments: { providerId: "agy" } },
+  });
+  const filterData = JSON.parse(filterRes.json.result.content[0].text);
+  assert.deepEqual(filterData.providers.map((p) => p.id), ["rt:agy"]);
+
+  // 3. team_list_agents exposes current runtimeProviderId & model override
+  const beforeRoster = JSON.parse((await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 3, method: "tools/call",
+    params: { name: "team_list_agents", arguments: {} },
+  })).json.result.content[0].text);
+  const workerBefore = beforeRoster.find((a) => a.id === workerAgent.id);
+  assert.equal(workerBefore.runtimeProviderId, "rt:codex");
+  assert.equal(workerBefore.model, "gpt-5.4");
+
+  // 4. Switch worker to rt:agy + gemini-4-neon-xhigh + fallback rt:codex via partial team_upsert_agent
+  const switchRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 4, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        id: workerAgent.id,
+        runtimeProviderId: agyProvider.id,
+        model: "gemini-4-neon-xhigh",
+        fallbackRuntimeProviderIds: [codexProvider.id, agyProvider.id],
+      },
+    },
+  });
+  const switched = JSON.parse(switchRes.json.result.content[0].text);
+  assert.equal(switched.runtimeProviderId, "rt:agy");
+  assert.equal(switched.model, "gemini-4-neon-xhigh");
+  assert.deepEqual(switched.fallbackRuntimeProviderIds, ["rt:codex"]);
+  assert.equal(switched.agent.name, "后端研发");
+  assert.equal(switched.agent.systemPrompt, "你是后端研发。");
+
+  // 5. Read-back via team_list_agents confirms new engine, model, and fallback
+  const afterRoster = JSON.parse((await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 5, method: "tools/call",
+    params: { name: "team_list_agents", arguments: {} },
+  })).json.result.content[0].text);
+  const workerAfter = afterRoster.find((a) => a.id === workerAgent.id);
+  assert.equal(workerAfter.runtimeProviderId, "rt:agy");
+  assert.equal(workerAfter.model, "gemini-4-neon-xhigh");
+  assert.deepEqual(workerAfter.fallbackRuntimeProviderIds, ["rt:codex"]);
+
+  // 6. Switching runtimeProviderId without specifying model clears stale model override from previous engine
+  const clearModelRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 6, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        id: workerAgent.id,
+        runtimeProviderId: codexProvider.id,
+      },
+    },
+  });
+  const cleared = JSON.parse(clearModelRes.json.result.content[0].text);
+  assert.equal(cleared.runtimeProviderId, "rt:codex");
+  assert.equal(cleared.model, undefined);
+  assert.equal(cleared.agent.runtimeOverride, undefined);
+
+  // 7. Unknown runtimeProviderId fails clearly with guidance to call runtime_list_providers
+  const badProviderRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0", id: 7, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        id: workerAgent.id,
+        runtimeProviderId: "rt:nonexistent",
+      },
+    },
+  });
+  assert.match(badProviderRes.json.error.message, /runtime_list_providers/);
 });
 
 test("any specialist partner in foreground chat can launch a background Matter via matter_create", async (t) => {

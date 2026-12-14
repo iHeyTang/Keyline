@@ -459,7 +459,8 @@ test("CliProcessAdapter auto-upgrades ACP-capable CLIs (e.g. agy) for interactiv
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
-  console.log("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server");
+  // Real Antigravity CLI (Go flag package) prints --help to stderr and exits 0.
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
   process.exit(0);
 }
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -530,7 +531,12 @@ rl.on("line", (line) => {
     kind: "cli_process",
     preset: "agy",
     command: mockAgy,
-    config: BUILTIN_CLI_PRESETS.agy.config,
+    // Simulate a legacy persisted rt:agy row with the old bare `-p` argsTemplate; must still auto-upgrade to ACP
+    config: {
+      argsTemplate: ["-p", "--output-format", "stream-json", "--dangerously-skip-permissions"],
+      promptMode: "stdin",
+      outputMode: "jsonl",
+    },
     available: true,
   });
   const agent = engine.handle("agent_upsert", {

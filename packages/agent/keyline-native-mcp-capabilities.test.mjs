@@ -533,6 +533,7 @@ test("Runtime and ACP permission classifiers handle all native Keyline MCP tools
     "mcp__keyline__project_wiki_read",
     "mcp__keyline__project_wiki_search",
     "mcp__keyline__team_list_agents",
+    "mcp__keyline__runtime_list_providers",
     "mcp__keyline__mcp_server_test",
   ]) {
     assert.equal(classifyAcpPermissionRequest(readTool, {}, "readonly").decision, "allow");
@@ -550,6 +551,7 @@ test("Runtime and ACP permission classifiers handle all native Keyline MCP tools
     "mcp__keyline__project_wiki_write",
     "mcp__keyline__skill_manage",
     "mcp__keyline__mcp_server_delete",
+    "mcp__keyline__team_upsert_agent",
   ]) {
     assert.equal(classifyAcpPermissionRequest(writeTool, {}, "workspace_write").decision, "allow");
     assert.equal(classifyRuntimePermissionAction(writeTool, "execute", {}, "workspace_write").decision, "allow");
