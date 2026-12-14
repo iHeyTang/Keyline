@@ -1,0 +1,214 @@
+import type { LiveRunSummary, Run, RunPhase } from "../../packages/agent/protocol.ts";
+import type { PartnerCompanionScene } from "./mofli-partner";
+
+export function formatLiveChatPhaseLabel(phase?: RunPhase): string {
+  if (phase === "answer") return "输出中";
+  if (phase === "tool") return "调用中";
+  if (phase === "thinking") return "思考中";
+  return "回复中";
+}
+
+export function chatPhaseToAvatarScene(phase?: RunPhase): PartnerCompanionScene {
+  if (phase === "answer") return "speaking";
+  if (phase === "tool") return "tooling";
+  return "thinking";
+}
+
+/**
+ * Merge workspace-wide `bundle.liveRuns` with the currently viewed channel's zero-latency
+ * `snapshot.runs` so foreground chat starts, phase shifts, and completions appear immediately
+ * without waiting for the throttled bundle refresh (and never leave stale ghost badges).
+ */
+export function reconcileEffectiveLiveRuns(params: {
+  liveRuns?: readonly LiveRunSummary[];
+  snapshotChannelId?: string;
+  snapshotRuns?: readonly Run[];
+  fallbackAgentId?: string;
+}): LiveRunSummary[] {
+  const snapshotChannelId = params.snapshotChannelId;
+  const snapshotRuns = params.snapshotRuns ?? [];
+  const snapshotRunById = new Map(snapshotRuns.map((r) => [r.id, r]));
+
+  const out: LiveRunSummary[] = [];
+  const seen = new Set<string>();
+
+  for (const run of params.liveRuns ?? []) {
+    const snap = snapshotRunById.get(run.id);
+    if (snap && snap.status !== "running") {
+      // Snapshot already observed terminal status for this run; drop stale liveRuns entry immediately
+      continue;
+    }
+    if (seen.has(run.id)) continue;
+    seen.add(run.id);
+    out.push(
+      snap && snap.phase && snap.phase !== run.phase
+        ? { ...run, phase: snap.phase }
+        : run,
+    );
+  }
+
+  for (const snap of snapshotRuns) {
+    if (snap.status !== "running") continue;
+    if (seen.has(snap.id)) continue;
+    const chId = snap.channelId ?? snapshotChannelId;
+    const agId = snap.agentId ?? params.fallbackAgentId;
+    if (!chId || !agId) continue;
+    seen.add(snap.id);
+    out.push({
+      id: snap.id,
+      channelId: chId,
+      agentId: agId,
+      phase: snap.phase ?? "thinking",
+      kind: snap.backgroundTaskId ? "task" : "chat",
+      ...(snap.backgroundTaskId ? { backgroundTaskId: snap.backgroundTaskId } : {}),
+      startedAt: snap.createdAt,
+    });
+  }
+
+  return out;
+}
+
+export function resolveChannelLiveChatRun(
+  channelId: string | undefined,
+  liveRuns: readonly LiveRunSummary[],
+): LiveRunSummary | undefined {
+  if (!channelId) return undefined;
+  return liveRuns.find((r) => r.kind === "chat" && r.channelId === channelId);
+}
+
+export interface PartnerRowLiveStatus {
+  chatRun?: LiveRunSummary;
+  taskRunCount: number;
+  isBusy: boolean;
+  avatarScene: PartnerCompanionScene;
+  badgeKind: "approval" | "chat" | "task" | null;
+  badgeLabel: string;
+}
+
+export function resolvePartnerRowLiveStatus(params: {
+  agentId: string;
+  directChannelId?: string;
+  collapsedExternalChannelIds?: readonly string[];
+  liveRuns: readonly LiveRunSummary[];
+  fallbackActiveCount?: number;
+  pendingApprovalCount?: number;
+}): PartnerRowLiveStatus {
+  const {
+    agentId,
+    directChannelId,
+    collapsedExternalChannelIds = [],
+    liveRuns,
+    fallbackActiveCount = 0,
+    pendingApprovalCount = 0,
+  } = params;
+
+  const directChatRun = directChannelId
+    ? liveRuns.find((r) => r.kind === "chat" && r.channelId === directChannelId)
+    : undefined;
+  const collapsedSet = collapsedExternalChannelIds.length > 0 ? new Set(collapsedExternalChannelIds) : null;
+  const collapsedExtChatRun = !directChatRun && collapsedSet
+    ? liveRuns.find((r) => r.kind === "chat" && collapsedSet.has(r.channelId))
+    : undefined;
+  const anyAgentChatRun = directChatRun
+    ?? collapsedExtChatRun
+    ?? liveRuns.find((r) => r.kind === "chat" && r.agentId === agentId);
+
+  const taskRunCount = liveRuns.filter((r) => r.kind === "task" && r.agentId === agentId).length;
+  const activeRowChatRun = directChatRun ?? collapsedExtChatRun ?? (
+    // If direct channel hasn't been created yet or chat run is directly owned by this agent
+    !directChannelId ? anyAgentChatRun : undefined
+  );
+  const effectiveTaskCount = Math.max(
+    taskRunCount,
+    !anyAgentChatRun && fallbackActiveCount > 0 ? fallbackActiveCount : 0,
+  );
+  const isBusy = Boolean(anyAgentChatRun) || effectiveTaskCount > 0;
+
+  let avatarScene: PartnerCompanionScene = "idle";
+  if (pendingApprovalCount > 0) {
+    avatarScene = "waiting";
+  } else if (activeRowChatRun) {
+    avatarScene = chatPhaseToAvatarScene(activeRowChatRun.phase);
+  } else if (anyAgentChatRun) {
+    avatarScene = chatPhaseToAvatarScene(anyAgentChatRun.phase);
+  } else if (effectiveTaskCount > 0) {
+    avatarScene = "tooling";
+  }
+
+  if (pendingApprovalCount > 0) {
+    return {
+      ...(activeRowChatRun ? { chatRun: activeRowChatRun } : {}),
+      taskRunCount: effectiveTaskCount,
+      isBusy,
+      avatarScene,
+      badgeKind: "approval",
+      badgeLabel: `${pendingApprovalCount} 待批`,
+    };
+  }
+  if (activeRowChatRun) {
+    return {
+      chatRun: activeRowChatRun,
+      taskRunCount: effectiveTaskCount,
+      isBusy,
+      avatarScene,
+      badgeKind: "chat",
+      badgeLabel: formatLiveChatPhaseLabel(activeRowChatRun.phase),
+    };
+  }
+  if (effectiveTaskCount > 0) {
+    return {
+      taskRunCount: effectiveTaskCount,
+      isBusy,
+      avatarScene,
+      badgeKind: "task",
+      badgeLabel: effectiveTaskCount > 1 ? `${effectiveTaskCount} 任务中` : "任务中",
+    };
+  }
+  return {
+    taskRunCount: 0,
+    isBusy,
+    avatarScene,
+    badgeKind: null,
+    badgeLabel: "",
+  };
+}
+
+export interface PartnersNavActivitySummary {
+  pendingApprovals: number;
+  activeChatCount: number;
+  status: "pending" | "running" | "idle";
+  tooltipSuffix: string;
+}
+
+export function summarizePartnersNavActivity(params: {
+  liveRuns: readonly LiveRunSummary[];
+  pendingChatApprovalCount: number;
+}): PartnersNavActivitySummary {
+  const activeChatCount = params.liveRuns.filter((r) => r.kind === "chat").length;
+  const pendingApprovals = Math.max(0, params.pendingChatApprovalCount);
+
+  if (pendingApprovals > 0) {
+    return {
+      pendingApprovals,
+      activeChatCount,
+      status: "pending",
+      tooltipSuffix: activeChatCount > 0
+        ? `${pendingApprovals} 项待审批 · ${activeChatCount} 个对话输出中`
+        : `${pendingApprovals} 项待审批`,
+    };
+  }
+  if (activeChatCount > 0) {
+    return {
+      pendingApprovals: 0,
+      activeChatCount,
+      status: "running",
+      tooltipSuffix: `${activeChatCount} 个对话输出中`,
+    };
+  }
+  return {
+    pendingApprovals: 0,
+    activeChatCount: 0,
+    status: "idle",
+    tooltipSuffix: "",
+  };
+}

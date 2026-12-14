@@ -1277,6 +1277,35 @@
   color: #ffffff;
 }
 
+.pp-nav-live-dot {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 20%, transparent);
+}
+
+.pp-nav-live-dot[data-status="running"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  opacity: 0;
+  animation: pp-project-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-nav-live-dot[data-status="running"]::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+
 .pp-sidebar-foot {
   flex: none;
   margin-top: auto;
@@ -2385,7 +2414,26 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-conv-dot[data-state="busy"] {
-  background: var(--keyline-accent);
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  box-shadow: 0 0 0 1.5px var(--pp-paper-bg), 0 0 0 3px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 22%, transparent);
+}
+
+.pp-conv-dot[data-state="busy"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  opacity: 0;
+  animation: pp-project-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-conv-dot[data-state="busy"]::after {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 .pp-conv-dot[data-state="offline"] {
@@ -2402,9 +2450,57 @@ button.pp-list-row[aria-selected="true"],
 
 .pp-conv-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.pp-conv-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  line-height: 1;
+  color: var(--keyline-status-info, #2563eb);
+  background: var(--keyline-status-info-bg, rgb(59 130 246 / 12%));
+  white-space: nowrap;
+}
+
+.pp-conv-live-pill[data-kind="task"] {
+  font-weight: var(--keyline-font-weight-medium, 500);
+  background: color-mix(in srgb, var(--keyline-status-info, #3b82f6) 9%, transparent);
+}
+
+.pp-conv-live-dot {
+  position: relative;
+  flex: none;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+}
+
+.pp-conv-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  opacity: 0;
+  animation: pp-project-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-conv-live-dot::after {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 .pp-conv-name {

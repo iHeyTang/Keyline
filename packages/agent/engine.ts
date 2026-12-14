@@ -1339,10 +1339,13 @@ export class AgentEngine {
 
   private activeCounts(): { total: number; byAgent: Record<string, number> } {
     const byAgent: Record<string, number> = {};
-    for (const run of this.backgroundRuns.values()) {
+    const seenRunIds = new Set<string>();
+    for (const run of this.allActiveRuns()) {
+      if (seenRunIds.has(run.id)) continue;
+      seenRunIds.add(run.id);
       byAgent[run.agentId] = (byAgent[run.agentId] ?? 0) + 1;
     }
-    return { total: this.backgroundRuns.size, byAgent };
+    return { total: seenRunIds.size, byAgent };
   }
 
   private liveRunSummaries(): LiveRunSummary[] {
