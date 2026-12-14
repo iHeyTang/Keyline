@@ -692,3 +692,157 @@
     background: transparent;
   }
 }
+
+/* ============================================================================
+   Tabbed Overview Panel (Compact Progress Header + Secondary Segmented Tabs)
+   ============================================================================ */
+.pp-overview-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pp-overview-progress-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.pp-overview-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-overview-progress-bar {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.pp-overview-progress-metric {
+  flex: none;
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pp-overview-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.pp-overview-derived-note {
+  color: var(--keyline-text-secondary);
+}
+
+/* macOS-style Segmented Secondary Tabs */
+.pp-overview-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--pp-surface-subtle) 85%, transparent);
+  border: 1px solid var(--pp-hairline);
+}
+
+.pp-overview-tab {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 27px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6.5px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.pp-overview-tab:hover:not([data-active="true"]) {
+  color: var(--keyline-text-primary);
+  background: color-mix(in srgb, var(--pp-paper-bg) 45%, transparent);
+}
+
+.pp-overview-tab[data-active="true"] {
+  background: var(--pp-paper-bg);
+  border-color: var(--pp-hairline);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.pp-overview-tab-badge {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--keyline-text-secondary);
+  opacity: 0.85;
+}
+
+.pp-overview-tab[data-active="true"] .pp-overview-tab-badge {
+  color: var(--keyline-text-secondary);
+  opacity: 1;
+}
+
+.pp-overview-tab-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--keyline-accent);
+}
+.pp-overview-tab-dot[data-tone="warn"] {
+  background: var(--keyline-status-warning, #d97706);
+}
+.pp-overview-tab-dot[data-tone="busy"] {
+  background: var(--keyline-accent);
+}
+
+.pp-overview-pane {
+  min-width: 0;
+}
+
+.pp-overview-pane-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pp-overview-pane-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pp-overview-toolbar-count {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-overview-pane-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}

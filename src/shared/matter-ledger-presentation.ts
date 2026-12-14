@@ -153,7 +153,7 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     : (totalItems > 0 && doneCount > 0 ? 100 : 0);
 
   const headerChipLabel = totalItems > 0
-    ? `账本 ${doneCount}/${totalItems}`
+    ? `进度 ${doneCount}/${totalItems}`
     : totalDeliverables > 0
       ? `产出 ${totalDeliverables}`
       : decisionCount > 0
@@ -216,9 +216,31 @@ export function buildVerifyDeliverablesPrompt(deliverables: readonly MatterLedge
   const list = (targets.length > 0 ? targets : deliverables.slice(0, 10))
     .map((d) => d.label)
     .join("、");
-  return `请核对以下外部产出的最新远端状态（草稿 / 待合入 / 已合入 / 已关闭），并调用 matter_ledger_update 同步更新任务活账本：${list}。`;
+  return `请核对以下外部产出的最新远端状态（草稿 / 待合入 / 已合入 / 已关闭），并调用 matter_ledger_update 同步更新任务进度：${list}。`;
 }
 
 export function buildSyncLedgerPrompt(): string {
-  return "请基于本任务目前的全部对话与改动，梳理出完整的工作项清单（区分已完成 / 部分完成 / 进行中 / 暂缓 / 阻塞）、所有关联的外部产出（MR/PR/分支/文档及其状态）以及已拍板或暂缓的决策，调用 matter_ledger_update 写入任务活账本，并用一句简短确认回复即可。";
+  return "请基于本任务目前的全部对话与改动，梳理出完整的事项清单（区分已完成 / 部分完成 / 进行中 / 暂缓 / 阻塞）、所有关联的外部产出（MR/PR/分支/文档及其状态）以及已拍板或暂缓的决策，调用 matter_ledger_update 写入任务进度，并用一句简短确认回复即可。";
+}
+
+export type MatterOverviewTabId = "items" | "deliverables" | "subtasks" | "info";
+
+/**
+ * Pick the most helpful default secondary tab inside the Matter Overview sidebar
+ * so the user lands immediately on actionable content instead of an empty tab.
+ */
+export function resolveDefaultOverviewTab(params: {
+  itemCount: number;
+  unfinishedItemCount: number;
+  deliverableCount: number;
+  openDeliverableCount: number;
+  subtaskCount: number;
+  decisionCount: number;
+}): MatterOverviewTabId {
+  if (params.unfinishedItemCount > 0) return "items";
+  if (params.itemCount === 0 && params.openDeliverableCount > 0) return "deliverables";
+  if (params.itemCount > 0 || params.decisionCount > 0) return "items";
+  if (params.deliverableCount > 0) return "deliverables";
+  if (params.subtaskCount > 0) return "subtasks";
+  return "info";
 }

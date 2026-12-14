@@ -220,7 +220,7 @@ test("resolveHandoffCardPresentation enforces live ledger open-loop gate and syn
   assert.equal(gated.variant, "needs_next_step");
   assert.equal(gated.pillLabel, "未闭环");
   assert.equal(gated.confirmBeforeClose, true);
-  assert.equal(gated.ledgerChipLabel, "账本 0/1");
+  assert.equal(gated.ledgerChipLabel, "进度 0/1");
   assert.match(gated.gateHeadline, /未闭环/);
   assert.equal(gated.ledgerSuggestedActions.length, 2);
   assert.match(gated.ledgerSuggestedActions[0].label, /继续「关闭 3 个过期 MR」/);

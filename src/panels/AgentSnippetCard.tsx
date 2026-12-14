@@ -1404,7 +1404,7 @@ function TriageCardView({
                 className="agent-triage-synced-pill"
                 onClick={() => interaction.onOpenLedger?.()}
               >
-                ✓ 已同步账本
+                ✓ 已同步进度
               </button>
             ) : (
               <StreamCardAction
@@ -1413,7 +1413,7 @@ function TriageCardView({
                 disabled={syncState === "syncing" || Boolean(interaction.busy)}
                 onClick={() => { void handleSyncToLedger(); }}
               >
-                {syncState === "syncing" ? "同步中…" : syncState === "error" ? "重试同步账本" : "同步到账本"}
+                {syncState === "syncing" ? "同步中…" : syncState === "error" ? "重试同步进度" : "同步到进度"}
               </StreamCardAction>
             )}
           </div>

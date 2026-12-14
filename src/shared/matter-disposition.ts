@@ -227,7 +227,7 @@ export interface HandoffCardPresentation {
   subtitle?: string;
   /** Concise single-line closure gate message shown in the slim in-thread bar (never duplicates reply prose). */
   gateHeadline: string;
-  /** Live working ledger summary chip (e.g. "账本 2/5" or "产出 14") when ledger has content. */
+  /** Live task progress summary chip (e.g. "进度 2/5" or "产出 14") when ledger has content. */
   ledgerChipLabel?: string;
   /** Non-empty when closing now would leave unfinished ledger items, open deliverables, or pending blockers. */
   openLoopWarning?: string;

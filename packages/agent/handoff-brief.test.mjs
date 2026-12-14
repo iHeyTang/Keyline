@@ -53,7 +53,7 @@ test("guardHandoffBriefReadiness downgrades false ready_to_close when ledger, hi
     },
   );
   assert.equal(guardedByLedger.readiness, "needs_next_step");
-  assert.match(guardedByLedger.readinessReason ?? "", /账本未闭环.*1 个外部产出/);
+  assert.match(guardedByLedger.readinessReason ?? "", /未闭环.*1 个外部产出/);
 
   // 2. Blocked item in Working Ledger escalates to blocked
   const guardedBlocked = guardHandoffBriefReadiness(
