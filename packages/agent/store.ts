@@ -19,7 +19,7 @@ import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
-  type MatterDisposition, type MatterHandoffBrief, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MatterDisposition, type MatterHandoffBrief, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit,
@@ -1298,7 +1298,8 @@ export class AgentStore {
     }
 
     const fallbackSummary = (() => {
-      if (matterPhase === "needs_boss" || pendingDecisionCount > 0) return "负责人已整理决策方案，待你拍板确认";
+      if (pendingDecisionCount > 0) return "执行暂停，等待你的授权或确认后继续";
+      if (matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
       if (matterPhase === "recovering") return "负责人正在排查内部异常并重新调度";
       if (matterPhase === "completed") {
         const excerpt = extractReadableSummary(enriched.result?.text, 140);
@@ -1357,13 +1358,20 @@ export class AgentStore {
       || effectiveMatterPhase === "running"
       || effectiveMatterPhase === "recovering"
       || effectiveMatterPhase === "finalizing";
-    const resolvedDisposition: MatterDisposition = (pendingDecisionCount > 0 && effectiveMatterPhase !== "cancelled")
+    const interactionState: MatterInteractionState = effectiveMatterPhase === "cancelled"
+      ? "closed"
+      : pendingDecisionCount > 0
+        ? "awaiting_approval"
+        : isEffectiveActive
+          ? "in_progress"
+          : enriched.disposition === "closed"
+            ? "closed"
+            : enriched.disposition === "waiting"
+              ? "waiting"
+              : "needs_review";
+    const resolvedDisposition: MatterDisposition = interactionState === "awaiting_approval" || interactionState === "needs_review"
       ? "needs_action"
-      : isEffectiveActive
-        ? "in_progress"
-        : (enriched.disposition === "waiting" || enriched.disposition === "closed" || enriched.disposition === "needs_action")
-          ? enriched.disposition
-          : (effectiveMatterPhase === "cancelled" ? "closed" : "needs_action");
+      : interactionState;
 
     const effectiveHandoffBrief = effectiveMatterPhase === "interrupted"
       ? (
@@ -1384,6 +1392,7 @@ export class AgentStore {
       collaboratorIds: [...collaboratorSet],
       matterPhase: effectiveMatterPhase,
       disposition: resolvedDisposition,
+      interactionState,
       ...(enriched.lastDeliveredAt !== undefined ? { lastDeliveredAt: enriched.lastDeliveredAt } : {}),
       ...(enriched.lastViewedAt !== undefined ? { lastViewedAt: enriched.lastViewedAt } : {}),
       ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
@@ -2072,8 +2081,8 @@ export class AgentStore {
     for (const matter of completedMatters) {
       const updatedAt = matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
       const id = `inbox:matter:${matter.task.id}`;
-      const isPending = matter.disposition === "needs_action";
-      const isClosed = matter.disposition === "closed";
+      const isPending = (matter.interactionState ?? (matter.pendingDecisionCount > 0 ? "awaiting_approval" : matter.disposition === "needs_action" ? "needs_review" : matter.disposition)) === "needs_review";
+      const isClosed = (matter.interactionState ?? matter.disposition) === "closed";
       if (!includeResolved && !isPending) continue;
       if (includeResolved && !isPending && !isClosed) continue;
       items.push({

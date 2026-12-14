@@ -5,7 +5,7 @@ import { selectAgentMatters } from "../shared/agent-matters";
 import {
   formatWaitingSummary,
   getMatterCurrentStateLine,
-  resolveMatterDisposition,
+  resolveMatterInteractionState,
   resolveMatterSidebarStatus,
 } from "../shared/matter-disposition";
 import {
@@ -132,13 +132,13 @@ export function usePartnerTasksExtension({
     const entry = agentMatters.find((item) => item.matter.task.id === taskId);
     const matter = entry?.matter ?? mattersById.get(taskId);
     if (!matter) return null;
-    const disp = resolveMatterDisposition(matter);
+    const state = resolveMatterInteractionState(matter);
     const owner = agentsById.get(matter.ownerAgentId);
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
     const dispLabel = sidebarStatus.statusLabel === "新回复" ? "新回复 · 待处理" : sidebarStatus.statusLabel;
     const dispTone = sidebarStatus.statusTone;
-    const stateLine = disp === "waiting"
+    const stateLine = state === "waiting"
       ? formatWaitingSummary(matter.waitingMeta, mattersById)
       : getMatterCurrentStateLine(matter);
 
@@ -249,7 +249,7 @@ export function usePartnerTasksExtension({
         ) : (
           <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label="参与的任务列表">
             {filteredAgentMatters.map(({ matter, role }) => {
-              const disp = resolveMatterDisposition(matter);
+              const state = resolveMatterInteractionState(matter);
               const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
               const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
               const owner = agentsById.get(matter.ownerAgentId);
@@ -271,7 +271,7 @@ export function usePartnerTasksExtension({
                   key={matter.task.id}
                   className="pp-ws-file-row pp-ws-task-row"
                   data-selected={isSelected || undefined}
-                  data-closed={disp === "closed" || undefined}
+                  data-closed={state === "closed" || undefined}
                 >
                   <button
                     type="button"

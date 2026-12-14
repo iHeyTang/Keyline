@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type { MatterSummary, MatterWaitingMeta } from "../../packages/agent/protocol.ts";
-import { resolveMatterDisposition } from "../shared/matter-disposition";
+import { resolveMatterInteractionState } from "../shared/matter-disposition";
 
 type WaitPreset = "none" | "1h" | "evening" | "tomorrow" | "custom";
 
@@ -77,8 +77,8 @@ export function WaitMatterModal({
     if (!matter) return [];
     return allMatters.filter((m) => {
       if (m.task.id === matter.task.id) return false;
-      const disp = resolveMatterDisposition(m);
-      return disp === "in_progress" || disp === "needs_action" || disp === "waiting";
+      const state = resolveMatterInteractionState(m);
+      return state !== "closed";
     });
   }, [allMatters, matter]);
 
@@ -124,7 +124,7 @@ export function WaitMatterModal({
             <div className="pp-wait-dep-list">
               {candidateDeps.slice(0, 8).map((dep) => {
                 const checked = selectedDepIds.includes(dep.task.id);
-                const depDisp = resolveMatterDisposition(dep);
+                const depState = resolveMatterInteractionState(dep);
                 return (
                   <button
                     key={dep.task.id}
@@ -136,7 +136,7 @@ export function WaitMatterModal({
                     <span className="pp-wait-dep-check" aria-hidden="true">{checked ? "✓" : ""}</span>
                     <span className="pp-wait-dep-title">{dep.task.title}</span>
                     <span className="pp-wait-dep-state">
-                      {depDisp === "in_progress" ? "推进中" : depDisp === "waiting" ? "等待中" : "待处理"}
+                      {depState === "in_progress" ? "推进中" : depState === "waiting" ? "等待中" : depState === "awaiting_approval" ? "待拍板" : "待处理"}
                     </span>
                   </button>
                 );

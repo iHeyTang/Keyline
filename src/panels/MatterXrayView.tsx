@@ -12,12 +12,12 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import {
   RESUME_INTERRUPTED_ACTION_ID,
+  canMarkMatterComplete,
   formatWaitingSummary,
   isMatterUnseen,
   resolveHandoffCardPresentation,
-  resolveMatterDisposition,
+  resolveMatterInteractionState,
   resolveMatterSidebarStatus,
-  resolveMatterThreadFooterCardMode,
   type HandoffCardVariant,
 } from "../shared/matter-disposition";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
@@ -1530,6 +1530,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     || matter.task.status === "running"
     || hasRunningFollowup,
   );
+  const interactionCtx = {
+    pendingApprovalCount: pendingDecisions.length,
+    hasActiveLeadTurn,
+  };
+  const interactionState = resolveMatterInteractionState(matter, interactionCtx);
   const supportsLiveSteer = Boolean(xray?.canSteerActiveTurn || ownerProvider?.preset === "codex");
   const effectiveActiveDeliveryMode: ActiveDeliveryChoice = deliveryPref === "steer" && !supportsLiveSteer
     ? "interrupt"
@@ -2766,7 +2771,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {isFollowupIncompleteTerminal && ev.taskId && !hasSubsequentConversation && !hasActiveLeadTurn && pendingDecisions.length === 0 && (
+                        {isFollowupIncompleteTerminal && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review" && (
                           <button
                             type="button"
                             className="pp-xray-mini-btn"
@@ -2875,13 +2880,9 @@ export const MatterXrayView = memo(function MatterXrayView({
             );
           })}
 
-          {/* Handoff Closing Card / Waiting / Closed Footer — sits naturally right below the latest reply */}
+          {/* Post-turn Review / Waiting Footer — structurally mutually exclusive with ComposerApprovalDock */}
           {(() => {
-            const footerCardMode = resolveMatterThreadFooterCardMode(matter, {
-              pendingApprovalCount: pendingDecisions.length,
-              hasActiveLeadTurn,
-            });
-            if (footerCardMode === "none") return null;
+            if (interactionState !== "needs_review" && interactionState !== "waiting") return null;
             const runHandoffAction = async (key: string, fn: () => Promise<void> | void) => {
               if (handoffBusyKey) return;
               setHandoffBusyKey(key);
@@ -2946,7 +2947,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
               </svg>
             );
-            if (footerCardMode === "handoff") {
+            if (interactionState === "needs_review") {
               const card = resolveHandoffCardPresentation(matter, workingLedger);
               const isReadyToClose = card.variant === "ready_to_close";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
@@ -3253,7 +3254,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </StreamCard>
               );
             }
-            if (footerCardMode === "waiting") {
+            if (interactionState === "waiting") {
               return (
                 <StreamCard as="section" category="handoff" tone="neutral" size="fill" className="pp-handoff-stream-card" aria-label="等待中状态">
                   <div className="pp-handoff-top">
@@ -3337,7 +3338,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onRefresh(matter.task.id);
           }}
         />
-        {pendingDecisions.length > 0 && (
+        {interactionState === "awaiting_approval" && (
           <ComposerApprovalDock
             className="pp-matter-approval-dock"
             approvals={pendingDecisions}
@@ -3758,7 +3759,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         <div className="pp-xray-embedded-meta">
           <span className="pp-xray-embedded-meta-item">
             {(() => {
-              const embeddedStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+              const embeddedStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
               return (
                 <span className="pp-phase-pill" data-tone={embeddedStatus.statusTone}>
                   <span>{embeddedStatus.statusLabel}</span>
@@ -4105,7 +4106,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         ) : undefined)}
         title={matter.task.title}
         badge={(() => {
-          const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+          const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
           const statusPill = (
             <span className="pp-phase-pill" data-tone={sidebarStatus.statusTone}>
               {sidebarStatus.statusTone === "done" ? (
@@ -4172,7 +4173,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           );
         })()}
         actions={(() => {
-          const disp = resolveMatterDisposition(matter);
+          const showResumeWaitingAction = interactionState === "waiting" && Boolean(onSetDisposition);
+          const showMarkCompleteAction = canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
           const currentHeaderProj = matter.task.projectId
             ? projects.find((p) => p.id === matter.task.projectId)
             : undefined;
@@ -4191,8 +4193,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             setCrossReviewOpen(true);
           };
           const hasOverflowTaskActions = showHeaderProjectBtn
-            || (disp === "waiting" && Boolean(onSetDisposition))
-            || ((disp === "needs_action" || disp === "waiting") && Boolean(onSetDisposition))
+            || showResumeWaitingAction
+            || showMarkCompleteAction
             || matterDocs.length > 0
             || runtimeProviders.some((p) => p.available);
           if (compactHeaderActions) {
@@ -4238,7 +4240,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </span>
                           </button>
                         )}
-                        {disp === "waiting" && onSetDisposition && (
+                        {showResumeWaitingAction && onSetDisposition && (
                           <button
                             type="button"
                             role="menuitem"
@@ -4253,7 +4255,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </span>
                           </button>
                         )}
-                        {(disp === "needs_action" || disp === "waiting") && onSetDisposition && (
+                        {showMarkCompleteAction && onSetDisposition && (
                           <button
                             type="button"
                             role="menuitem"
@@ -4372,12 +4374,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                 />
               )}
-              {disp === "waiting" && onSetDisposition && (
+              {showResumeWaitingAction && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
                   恢复
                 </Button>
               )}
-              {(disp === "needs_action" || disp === "waiting") && onSetDisposition && (
+              {showMarkCompleteAction && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "closed"); }}>
                   标记完成
                 </Button>

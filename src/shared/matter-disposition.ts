@@ -2,6 +2,7 @@ import type {
   InboxItem,
   MatterDisposition,
   MatterHandoffHighlight,
+  MatterInteractionState,
   MatterSuggestedAction,
   MatterSummary,
   MatterWaitingMeta,
@@ -21,79 +22,134 @@ export type TasksWorkbenchView =
   | "closed"
   | "all";
 
-export function resolveMatterDisposition(matter: MatterSummary): MatterDisposition {
-  if (matter.pendingDecisionCount > 0 && matter.matterPhase !== "cancelled") {
-    return "needs_action";
+export type { MatterInteractionState };
+
+export interface MatterInteractionContext {
+  /** Live pending approval count rendered in the current view (e.g. `pendingDecisions.length`). Falls back to `matter.pendingDecisionCount`. */
+  pendingApprovalCount?: number;
+  /** Live in-flight turn flag from `MatterXray` or active followup detection. */
+  hasActiveLeadTurn?: boolean;
+}
+
+const ACTIVE_MATTER_PHASES = new Set([
+  "triaged",
+  "planning",
+  "running",
+  "recovering",
+  "finalizing",
+]);
+
+/**
+ * Resolves the single mutually exclusive user-facing interaction state for a Matter:
+ * - `awaiting_approval`: mid-run pause awaiting permission, secret input, browser takeover,
+ *   or an explicit decision card (only shows approval dock; never shows review/closing actions).
+ * - `needs_review`: turn ended with no pending approvals; ready for review, follow-up, or closing.
+ * - `waiting`: explicitly snoozed / waiting on a timer or dependency.
+ * - `in_progress`: actively running autonomously.
+ * - `closed`: completed and closed, or cancelled.
+ */
+export function resolveMatterInteractionState(
+  matter: MatterSummary,
+  ctx?: MatterInteractionContext,
+): MatterInteractionState {
+  if (matter.matterPhase === "cancelled") {
+    return "closed";
   }
-  if (
-    matter.matterPhase === "triaged"
-    || matter.matterPhase === "planning"
-    || matter.matterPhase === "running"
-    || matter.matterPhase === "recovering"
-    || matter.matterPhase === "finalizing"
-  ) {
+  const pendingApprovals = ctx?.pendingApprovalCount ?? matter.pendingDecisionCount;
+  if (pendingApprovals > 0) {
+    return "awaiting_approval";
+  }
+  if (ctx?.hasActiveLeadTurn || ACTIVE_MATTER_PHASES.has(matter.matterPhase)) {
     return "in_progress";
   }
-  if (
-    matter.disposition === "waiting"
-    || matter.disposition === "closed"
-    || matter.disposition === "needs_action"
-    || matter.disposition === "in_progress"
-  ) {
-    return matter.disposition;
+  if (matter.disposition === "closed") {
+    return "closed";
   }
-  return matter.matterPhase === "cancelled" ? "closed" : "needs_action";
+  if (matter.disposition === "waiting") {
+    return "waiting";
+  }
+  if (matter.disposition === "in_progress") {
+    return "in_progress";
+  }
+  return "needs_review";
+}
+
+/**
+ * Only finished/reviewable or snoozed matters can be marked complete;
+ * mid-run permission pauses (`awaiting_approval`) and active runs (`in_progress`) cannot.
+ */
+export function canMarkMatterComplete(state: MatterInteractionState): boolean {
+  return state === "needs_review" || state === "waiting";
+}
+
+export function resolveMatterDisposition(matter: MatterSummary): MatterDisposition {
+  const state = resolveMatterInteractionState(matter);
+  if (state === "awaiting_approval" || state === "needs_review") return "needs_action";
+  return state;
 }
 
 export function getMatterDeliveredTimestamp(matter: MatterSummary): number {
   return matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
 }
 
+/**
+ * True only for finished-turn `needs_review` matters whose latest delivery has not yet been viewed.
+ * Mid-run `awaiting_approval` matters are NOT review deliveries and must never mark/unmark as viewed.
+ */
 export function isMatterUnseen(matter: MatterSummary): boolean {
-  if (resolveMatterDisposition(matter) !== "needs_action") return false;
+  if (resolveMatterInteractionState(matter) !== "needs_review") return false;
   const viewedAt = matter.lastViewedAt ?? 0;
   const deliveredAt = getMatterDeliveredTimestamp(matter);
   return viewedAt < deliveredAt;
 }
 
 export function isMatterViewedPending(matter: MatterSummary): boolean {
-  if (resolveMatterDisposition(matter) !== "needs_action") return false;
+  if (resolveMatterInteractionState(matter) !== "needs_review") return false;
   return !isMatterUnseen(matter);
 }
 
 export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
+  awaitingApproval: MatterSummary[];
   unseen: MatterSummary[];
   viewedPending: MatterSummary[];
   allMyTurn: MatterSummary[];
 } {
+  const awaitingApproval: MatterSummary[] = [];
   const unseen: MatterSummary[] = [];
   const viewedPending: MatterSummary[] = [];
   for (const m of matters) {
-    if (resolveMatterDisposition(m) !== "needs_action") continue;
-    if (isMatterUnseen(m)) unseen.push(m);
-    else viewedPending.push(m);
+    const state = resolveMatterInteractionState(m);
+    if (state === "awaiting_approval") {
+      awaitingApproval.push(m);
+    } else if (state === "needs_review") {
+      if (isMatterUnseen(m)) unseen.push(m);
+      else viewedPending.push(m);
+    }
   }
-  const sortByUrgencyAndRecency = (a: MatterSummary, b: MatterSummary) => {
-    const aUrgent = (a.pendingDecisionCount > 0 || a.matterPhase === "needs_boss" || a.matterPhase === "interrupted") ? 0 : 1;
-    const bUrgent = (b.pendingDecisionCount > 0 || b.matterPhase === "needs_boss" || b.matterPhase === "interrupted") ? 0 : 1;
+  const sortByReviewUrgencyAndRecency = (a: MatterSummary, b: MatterSummary) => {
+    const aUrgent = (a.matterPhase === "needs_boss" || a.matterPhase === "interrupted") ? 0 : 1;
+    const bUrgent = (b.matterPhase === "needs_boss" || b.matterPhase === "interrupted") ? 0 : 1;
     if (aUrgent !== bUrgent) return aUrgent - bUrgent;
     return getMatterDeliveredTimestamp(b) - getMatterDeliveredTimestamp(a);
   };
-  unseen.sort(sortByUrgencyAndRecency);
-  viewedPending.sort(sortByUrgencyAndRecency);
+  awaitingApproval.sort((a, b) => getMatterDeliveredTimestamp(b) - getMatterDeliveredTimestamp(a));
+  unseen.sort(sortByReviewUrgencyAndRecency);
+  viewedPending.sort(sortByReviewUrgencyAndRecency);
   return {
+    awaitingApproval,
     unseen,
     viewedPending,
-    allMyTurn: [...unseen, ...viewedPending],
+    allMyTurn: [...awaitingApproval, ...unseen, ...viewedPending],
   };
 }
 
 /**
  * Partitions and sorts matters for the Tasks left rail by user-attention priority:
- * 1. `needs_action` (unseen urgent -> unseen normal -> seen urgent -> seen normal)
- * 2. `waiting` (soonest scheduled wakeAt first, unset last)
- * 3. `in_progress` (autonomous background work needing no immediate user attention sits at the bottom of open tasks, newest updatedAt first)
- * 4. `closed` (separate collapsible Completed drawer, newest closedAt/updatedAt first)
+ * 1. `awaiting_approval` (mid-run permission/input/decision pauses, always pinned first)
+ * 2. `needs_review` (unseen urgent -> unseen normal -> seen urgent -> seen normal)
+ * 3. `waiting` (soonest scheduled wakeAt first, unset last)
+ * 4. `in_progress` (autonomous background work needing no immediate user attention sits at the bottom of open tasks, newest updatedAt first)
+ * 5. `closed` (separate collapsible Completed drawer, newest closedAt/updatedAt first)
  */
 export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
   myTurn: ReturnType<typeof partitionMyTurnMatters>;
@@ -107,10 +163,10 @@ export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
   const inProgress: MatterSummary[] = [];
   const closed: MatterSummary[] = [];
   for (const m of matters) {
-    const disp = resolveMatterDisposition(m);
-    if (disp === "waiting") waiting.push(m);
-    else if (disp === "in_progress") inProgress.push(m);
-    else if (disp === "closed") closed.push(m);
+    const state = resolveMatterInteractionState(m);
+    if (state === "waiting") waiting.push(m);
+    else if (state === "in_progress") inProgress.push(m);
+    else if (state === "closed") closed.push(m);
   }
   waiting.sort(
     (a, b) => (a.waitingMeta?.wakeAt ?? Number.MAX_SAFE_INTEGER) - (b.waitingMeta?.wakeAt ?? Number.MAX_SAFE_INTEGER),
@@ -136,7 +192,10 @@ export function selectExternalPendingInboxItems(
 ): InboxItem[] {
   const myTurnMatterIds = new Set(
     matters
-      .filter((m) => resolveMatterDisposition(m) === "needs_action")
+      .filter((m) => {
+        const s = resolveMatterInteractionState(m);
+        return s === "awaiting_approval" || s === "needs_review";
+      })
       .map((m) => m.task.id),
   );
   return inboxItems.filter((item) => {
@@ -149,27 +208,30 @@ export function selectExternalPendingInboxItems(
 
 /**
  * Total badge count on the primary "任务" navigation item:
- * counts ALL `待我处理` matters (both `新动态` and `已看未处理`) plus any standalone non-matter
- * pending approvals/plan reviews so nothing slips through the cracks.
+ * counts ALL matters awaiting approval or review (both unseen and viewed-pending)
+ * plus any standalone non-matter pending approvals/plan reviews.
  */
 export function computeTasksNavBadgeSummary(
   matters: readonly MatterSummary[],
   inboxItems: readonly InboxItem[],
 ): {
   total: number;
+  awaitingApprovalCount: number;
   unseenCount: number;
   viewedPendingCount: number;
   externalPendingCount: number;
   hasUrgent: boolean;
 } {
-  const { unseen, viewedPending } = partitionMyTurnMatters(matters);
+  const { awaitingApproval, unseen, viewedPending } = partitionMyTurnMatters(matters);
   const externalPending = selectExternalPendingInboxItems(inboxItems, matters);
   const hasUrgent = externalPending.length > 0
-    || unseen.some((m) => m.pendingDecisionCount > 0 || m.matterPhase === "needs_boss" || m.matterPhase === "interrupted")
-    || viewedPending.some((m) => m.pendingDecisionCount > 0 || m.matterPhase === "needs_boss");
+    || awaitingApproval.length > 0
+    || unseen.some((m) => m.matterPhase === "needs_boss" || m.matterPhase === "interrupted")
+    || viewedPending.some((m) => m.matterPhase === "needs_boss");
   return {
-    total: unseen.length + viewedPending.length + externalPending.length,
-    unseenCount: unseen.length + externalPending.length,
+    total: awaitingApproval.length + unseen.length + viewedPending.length + externalPending.length,
+    awaitingApprovalCount: awaitingApproval.length,
+    unseenCount: awaitingApproval.length + unseen.length + externalPending.length,
     viewedPendingCount: viewedPending.length,
     externalPendingCount: externalPending.length,
     hasUrgent,
@@ -186,7 +248,7 @@ export interface ProjectNavActivitySummary {
 
 /**
  * Summarizes live task activity per project for the sidebar indicator dot:
- * - `"pending"`: at least one matter awaits user confirmation/action (`needs_action`)
+ * - `"pending"`: at least one matter awaits approval or review (`awaiting_approval` / `needs_review`)
  * - `"running"`: at least one matter is actively executing (`in_progress`) and none are pending
  * - `"idle"` (absent): no running or confirmation-waiting matters (only waiting/closed/empty)
  */
@@ -197,11 +259,11 @@ export function computeProjectNavActivityMap(
   for (const m of matters) {
     const pid = m.task.projectId;
     if (!pid) continue;
-    const disp = resolveMatterDisposition(m);
-    if (disp !== "needs_action" && disp !== "in_progress") continue;
+    const state = resolveMatterInteractionState(m);
+    if (state !== "awaiting_approval" && state !== "needs_review" && state !== "in_progress") continue;
     const prev = counts.get(pid) ?? { pendingCount: 0, runningCount: 0 };
-    if (disp === "needs_action") prev.pendingCount += 1;
-    else prev.runningCount += 1;
+    if (state === "in_progress") prev.runningCount += 1;
+    else prev.pendingCount += 1;
     counts.set(pid, prev);
   }
   const result = new Map<string, ProjectNavActivitySummary>();
@@ -227,12 +289,15 @@ export function formatProjectNavStatusSummary(
 }
 
 export function getMatterCurrentStateLine(matter: MatterSummary): string {
+  if (resolveMatterInteractionState(matter) === "awaiting_approval") {
+    return "执行暂停，等待你的授权或确认后继续";
+  }
   const fromBrief = matter.handoffBrief?.currentState?.trim();
   if (fromBrief) return fromBrief;
   const fromBoss = matter.bossSummary?.trim();
   if (fromBoss) return fromBoss;
   if (matter.matterPhase === "completed") return "本轮交付已完成，待你确认";
-  if (matter.matterPhase === "needs_boss") return "需要你确认决策卡或补充要求";
+  if (matter.matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
   if (matter.matterPhase === "interrupted") return "任务已中断，已有进展已保留";
   return "负责人正在推进执行";
 }
@@ -350,6 +415,11 @@ function buildFallbackResumeAction(): MatterSuggestedAction {
   };
 }
 
+/**
+ * Resolves the post-turn review/handoff closing card for a `needs_review` Matter.
+ * Callers must only invoke this when `resolveMatterInteractionState(...) === "needs_review"` —
+ * mid-run `awaiting_approval` matters use `ComposerApprovalDock` exclusively and never show a closing card.
+ */
 export function resolveHandoffCardPresentation(
   matter: MatterSummary,
   workingLedgerOverride?: MatterWorkingLedger | null,
@@ -549,22 +619,28 @@ export type MatterStatusIconKind =
  * combining disposition, phase, pending decisions, and unseen reply state so a
  * row never stacks a separate unread dot next to a contradictory status glyph.
  */
-export function resolveMatterStatusIconKind(matter: MatterSummary): MatterStatusIconKind {
-  const disp = resolveMatterDisposition(matter);
-  if (disp === "closed") {
+export function resolveMatterStatusIconKind(
+  matter: MatterSummary,
+  ctx?: MatterInteractionContext,
+): MatterStatusIconKind {
+  const state = resolveMatterInteractionState(matter, ctx);
+  if (state === "closed") {
     return matter.matterPhase === "cancelled" ? "cancelled" : "closed";
   }
-  if (disp === "waiting") {
+  if (state === "waiting") {
     return "waiting";
   }
-  if (disp === "in_progress") {
+  if (state === "in_progress") {
     return "in_progress";
   }
-  if (matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss") {
+  if (state === "awaiting_approval") {
     return "decision";
   }
   if (matter.matterPhase === "interrupted") {
     return "interrupted";
+  }
+  if (matter.matterPhase === "needs_boss") {
+    return "decision";
   }
   return isMatterUnseen(matter) ? "unseen_reply" : "seen_pending";
 }
@@ -584,22 +660,26 @@ export interface MatterSidebarStatusPresentation {
 
 /**
  * Resolves the canonical sidebar status presentation (icon, tone, tag, label) shared across
- * the Tasks left rail, Partner right Tasks sidebar, and Task header badge:
- * - in_progress -> fixed semantic blue ("busy"), immune to macOS system accent color
- * - unseen_reply -> bright green ("ready"), clearly distinct from running and completed
- * - decision / interrupted -> bright amber ("warn")
- * - seen_pending -> bright purple ("purple"), clearly distinguished from inactive/waiting gray
- * - closed -> calm neutral gray checkmark ("done"), never competing with active highlights
- * - waiting / cancelled -> faint neutral gray ("muted")
+ * the Tasks left rail, Partner right Tasks sidebar, and Task header badge from `MatterInteractionState`:
+ * - `awaiting_approval` -> bright amber ("warn", 「待拍板」) — mid-run permission/input/decision pause
+ * - `needs_review`:
+ *   - interrupted -> bright amber ("warn", 「已中断」)
+ *   - blocked (`needs_boss` with no live approval) -> bright amber ("warn", 「待确认」)
+ *   - unseen -> bright green ("ready", 「新回复」)
+ *   - seen -> bright purple ("purple", 「已看未处理」)
+ * - `waiting` -> faint neutral gray ("muted", 「等待中」)
+ * - `in_progress` -> fixed bright blue ("busy", 「推进中」/ phaseLabel)
+ * - `closed` -> calm neutral gray checkmark ("done", 「已完成」) or dash ("muted", 「已终止」)
  */
 export function resolveMatterSidebarStatus(
   matter: MatterSummary,
   phaseLabel: string,
+  ctx?: MatterInteractionContext,
 ): MatterSidebarStatusPresentation {
-  const disp = resolveMatterDisposition(matter);
-  const iconKind = resolveMatterStatusIconKind(matter);
+  const state = resolveMatterInteractionState(matter, ctx);
+  const iconKind = resolveMatterStatusIconKind(matter, ctx);
 
-  if (disp === "closed") {
+  if (state === "closed") {
     if (matter.matterPhase === "cancelled") {
       return {
         iconKind,
@@ -617,7 +697,7 @@ export function resolveMatterSidebarStatus(
       statusTone: "done",
     };
   }
-  if (disp === "waiting") {
+  if (state === "waiting") {
     return {
       iconKind,
       iconTone: "muted",
@@ -626,16 +706,17 @@ export function resolveMatterSidebarStatus(
       statusTone: "muted",
     };
   }
-  if (disp === "in_progress") {
+  if (state === "in_progress") {
+    const activeLabel = ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : "推进中";
     return {
       iconKind,
       iconTone: "busy",
-      railTag: { label: phaseLabel, tone: "busy" },
-      statusLabel: phaseLabel,
+      railTag: { label: activeLabel, tone: "busy" },
+      statusLabel: activeLabel,
       statusTone: "busy",
     };
   }
-  if (matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss") {
+  if (state === "awaiting_approval") {
     return {
       iconKind,
       iconTone: "warn",
@@ -650,6 +731,15 @@ export function resolveMatterSidebarStatus(
       iconTone: "warn",
       railTag: { label: "已中断", tone: "warn" },
       statusLabel: "已中断",
+      statusTone: "warn",
+    };
+  }
+  if (matter.matterPhase === "needs_boss") {
+    return {
+      iconKind,
+      iconTone: "warn",
+      railTag: { label: "待确认", tone: "warn" },
+      statusLabel: "待确认",
       statusTone: "warn",
     };
   }
@@ -669,27 +759,4 @@ export function resolveMatterSidebarStatus(
     statusLabel: "已看未处理",
     statusTone: "purple",
   };
-}
-
-export type MatterThreadFooterCardMode = "handoff" | "waiting" | "none";
-
-/**
- * Determines which in-thread footer action card (if any) renders below the latest
- * reply in `MatterXrayView`:
- * - Whenever `ComposerApprovalDock` is active (`pendingApprovalCount > 0`), suppress
- *   the handoff/closing card so the user only sees the single permission/decision box.
- * - Whenever a lead turn is still actively running (`hasActiveLeadTurn === true`),
- *   suppress the handoff/closing card so mid-run turns never show stale closing actions.
- */
-export function resolveMatterThreadFooterCardMode(
-  matter: MatterSummary,
-  opts: { pendingApprovalCount: number; hasActiveLeadTurn: boolean },
-): MatterThreadFooterCardMode {
-  if (opts.pendingApprovalCount > 0 || opts.hasActiveLeadTurn) {
-    return "none";
-  }
-  const disp = resolveMatterDisposition(matter);
-  if (disp === "needs_action") return "handoff";
-  if (disp === "waiting") return "waiting";
-  return "none";
 }

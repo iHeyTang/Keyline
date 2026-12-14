@@ -428,3 +428,62 @@ test("listMatters returns strictly top-level tasks with nested subtasksPreview (
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("buildMatterSummary and listInboxItems keep awaiting_approval and needs_review mutually exclusive", async () => {
+  const dataDir = makeTempDir("keyline-wave-a-interaction-");
+  const store = new AgentStore(dataDir);
+  seedTestTeam(store.workspace);
+  try {
+    const matter = store.createBackgroundTask({
+      requestId: "req:exclusive-interaction-state",
+      title: "执行自动化测试",
+      text: "运行完整回归",
+      channelId: "channel:secretary",
+      creatorAgentId: "agent:coordinator",
+      assigneeAgentId: "agent:coder",
+      ownerAgentId: "agent:coder",
+      taskKind: "matter",
+      matterPhase: "completed",
+      bossSummary: "本轮交付已完成",
+    });
+    store.updateMatterMeta(matter.id, { matterPhase: "completed", bossSummary: "本轮交付已完成" });
+
+    // No pending approvals -> needs_review, emitted in pending inbox as matter_completed
+    const before = store.getMatterXray(matter.id).matter;
+    assert.equal(before.interactionState, "needs_review");
+    const inboxBefore = store.listInboxItems({ includeResolved: false });
+    assert.deepEqual(
+      inboxBefore.filter((i) => i.rootTaskId === matter.id).map((i) => i.kind),
+      ["matter_completed"],
+    );
+
+    // Attach a mid-run permission approval -> flips to awaiting_approval; inbox emits ONLY the decision item
+    const approval = store.workspace.createApproval({
+      channelId: "channel:secretary",
+      agentId: "agent:coder",
+      taskId: matter.id,
+      rootTaskId: matter.id,
+      actionKind: "system_change",
+      title: "允许 Computer Use 继续操作",
+      summary: "Allow Computer Use?",
+      options: [{ id: "allow", label: "允许本次", tone: "primary" }],
+      detail: {},
+    });
+
+    const duringApproval = store.getMatterXray(matter.id).matter;
+    assert.equal(duringApproval.interactionState, "awaiting_approval");
+    const inboxDuring = store.listInboxItems({ includeResolved: false });
+    assert.deepEqual(
+      inboxDuring.filter((i) => i.rootTaskId === matter.id).map((i) => i.kind),
+      ["decision"],
+    );
+
+    // Resolve the approval -> returns cleanly to needs_review
+    store.workspace.resolveApproval(approval.id, "approved", "allow");
+    const afterResolve = store.getMatterXray(matter.id).matter;
+    assert.equal(afterResolve.interactionState, "needs_review");
+  } finally {
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
