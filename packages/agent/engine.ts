@@ -5488,10 +5488,6 @@ export class AgentEngine {
       }
       throw new Error("当前回复已结束。");
     }
-    const channel = this.store.workspace.getChannel(active.channelId);
-    if (this.backgroundRuns.size >= channel.guardrails.maxParallelTasks) {
-      throw new Error("同时运行的后台任务已达上限。");
-    }
     if (active.interactiveOperation) throw new Error("请先完成当前操作，再转到后台。");
     if (active.stopRequested || active.phase === "answer") throw new Error("当前回复即将结束。");
     const task = this.store.moveRunToBackground(runId, title);
@@ -5589,7 +5585,7 @@ export class AgentEngine {
     const woken = this.orchestrator.wakeDueWaitingMatters(now);
     if (changed || woken.length > 0) this.publish(this.snapshot());
 
-    const runnable = this.orchestrator.selectRunnableTasks(this.activeCounts(), 4);
+    const runnable = this.orchestrator.selectRunnableTasks(this.activeCounts());
     if (!runnable.length) return { needsConnection: false };
 
     for (const { task, attachments } of runnable) {
