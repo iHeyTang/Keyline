@@ -1520,6 +1520,10 @@ test("legacy interrupted matters without stored handoffBrief expose resume-inter
   assert.equal(resumed.xray.matter.matterPhase, "running");
   assert.equal(resumed.xray.matter.disposition, "in_progress");
   assert.equal(resumed.xray.matter.handoffBrief, undefined);
+  const resumeMail = resumed.xray.timeline.find((e) => e.kind === "mail" && e.subKind === "boss_instruction");
+  assert.ok(resumeMail);
+  assert.equal(resumeMail.metadata?.triggerKind, "resume_interrupted");
+  assert.equal(resumeMail.metadata?.actionId, "resume-interrupted");
 });
 
 

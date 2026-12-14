@@ -1,4 +1,7 @@
-import type { Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution } from "./protocol.ts";
+import type {
+  ApprovalActionKind, ApprovalRequest, ApprovalStatus, DecisionOption,
+  Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution,
+} from "./protocol.ts";
 
 export type ExecutionStepKind =
   | "thinking"
@@ -10,6 +13,7 @@ export type ExecutionStepKind =
   | "mcp"
   | "plan"
   | "tool"
+  | "approval"
   | "error"
   | "terminal";
 
@@ -50,6 +54,53 @@ export interface ExecutionStep {
   output?: string;
   error?: string;
   tool?: ToolExecution;
+  approvalStatus?: Exclude<ApprovalStatus, "pending">;
+  approvalOutcome?: string;
+  approvalTone?: "ready" | "error" | "muted" | "warn";
+}
+
+export function formatApprovalDecisionOutcome(approval: {
+  actionKind?: ApprovalActionKind | string;
+  status: ApprovalStatus | string;
+  chosenOptionId?: string;
+  options?: readonly DecisionOption[];
+}): { label: string; tone: "ready" | "error" | "muted" | "warn" } {
+  const chosenLabel = approval.chosenOptionId
+    ? approval.options?.find((o) => o.id === approval.chosenOptionId)?.label?.trim()
+    : undefined;
+  const kind = approval.actionKind;
+  if (approval.status === "expired") {
+    if (kind === "owner_escalation") return { label: "拍板已失效", tone: "muted" };
+    if (kind === "browser_takeover") return { label: "接管已超时", tone: "muted" };
+    if (kind === "secret_input") return { label: "配置已取消", tone: "muted" };
+    return { label: "授权已失效", tone: "muted" };
+  }
+  if (approval.status === "rejected") {
+    if (kind === "owner_escalation") {
+      return { label: chosenLabel ? `已拍板：${chosenLabel}` : "已驳回", tone: "error" };
+    }
+    if (kind === "secret_input") return { label: "已取消配置", tone: "error" };
+    if (kind === "capability_grant") return { label: "未开通权限", tone: "error" };
+    if (kind === "browser_takeover") return { label: "已取消接管", tone: "error" };
+    if (kind === "plan_approval") return { label: "已退回计划", tone: "warn" };
+    if (kind === "budget_override") return { label: "已拒绝超额", tone: "error" };
+    return { label: "已拒绝", tone: "error" };
+  }
+  if (approval.status === "approved") {
+    if (kind === "owner_escalation") {
+      return { label: chosenLabel ? `已拍板：${chosenLabel}` : "已确认", tone: "ready" };
+    }
+    if (kind === "secret_input") return { label: "已安全配置", tone: "ready" };
+    if (kind === "capability_grant") return { label: "已开通权限", tone: "ready" };
+    if (kind === "browser_takeover") return { label: "已完成接管", tone: "ready" };
+    if (kind === "plan_approval") return { label: "已批准计划", tone: "ready" };
+    if (kind === "budget_override") return { label: "已放行预算", tone: "ready" };
+    if (approval.chosenOptionId === "accept_session" || approval.chosenOptionId === "always") {
+      return { label: "本会话已批准", tone: "ready" };
+    }
+    return { label: "已批准", tone: "ready" };
+  }
+  return { label: "待处理", tone: "warn" };
 }
 
 export interface CliLogRecord {
@@ -1836,7 +1887,7 @@ export function buildRunExecutionTrace(
   run: Run,
   cliLogs?: readonly CliLogRecord[],
   finalReplyText?: string,
-  options?: { disableLogStepFallback?: boolean },
+  options?: { disableLogStepFallback?: boolean; approvals?: readonly ApprovalRequest[] },
 ): ParsedExecutionTrace {
   const running = run.status === "running";
   const recordedTools = run.tools ?? [];
@@ -1888,6 +1939,60 @@ export function buildRunExecutionTrace(
   let steps = runSteps.length > 0
     ? runSteps
     : (options?.disableLogStepFallback ? [] : (fromLogs?.steps ?? []));
+
+  const resolvedApprovals = (options?.approvals ?? []).filter(
+    (ap): ap is ApprovalRequest & { status: Exclude<ApprovalStatus, "pending"> } => ap.status !== "pending",
+  );
+  if (resolvedApprovals.length > 0) {
+    const approvalSteps: ExecutionStep[] = resolvedApprovals.map((ap, idx) => {
+      const outcome = formatApprovalDecisionOutcome(ap);
+      const chosenLabel = ap.chosenOptionId
+        ? ap.options?.find((o) => o.id === ap.chosenOptionId)?.label?.trim()
+        : undefined;
+      const detailParts = [
+        ap.summary?.trim(),
+        chosenLabel && !outcome.label.includes(chosenLabel) ? `选择：${chosenLabel}` : "",
+        ap.decisionNote?.trim() ? `备注：${ap.decisionNote.trim()}` : "",
+      ].filter(Boolean);
+      return {
+        id: `approval-${ap.id}`,
+        kind: "approval",
+        title: ap.title,
+        status: ap.status === "rejected" ? "failed" : "completed",
+        order: 20_000 + idx,
+        startedAt: ap.createdAt,
+        finishedAt: ap.resolvedAt ?? ap.createdAt,
+        ...(detailParts.length > 0 ? { detail: detailParts.join("\n") } : {}),
+        approvalStatus: ap.status,
+        approvalOutcome: outcome.label,
+        approvalTone: outcome.tone,
+      };
+    });
+    const combined = [
+      ...steps.map((step, idx) => ({
+        step,
+        idx,
+        ts: step.startedAt ?? step.finishedAt,
+        isApproval: false,
+      })),
+      ...approvalSteps.map((step, idx) => ({
+        step,
+        idx: steps.length + idx,
+        ts: step.startedAt ?? step.finishedAt,
+        isApproval: true,
+      })),
+    ];
+    const hasComparableTimestamps = steps.some((s) => (s.startedAt ?? s.finishedAt) !== undefined);
+    if (hasComparableTimestamps) {
+      combined.sort((a, b) => {
+        if (a.ts !== undefined && b.ts !== undefined && a.ts !== b.ts) {
+          return a.ts - b.ts;
+        }
+        return a.idx - b.idx;
+      });
+    }
+    steps = combined.map((item) => item.step);
+  }
 
   // Only surface a live thinking step when there is real streaming thought text.
   const liveDraft = run.draftText?.trim();
@@ -1995,6 +2100,7 @@ export function summarizeExecutionTrace(
   let imageViewCount = 0;
   let webSearchCount = 0;
   let otherToolCount = 0;
+  let approvalCount = 0;
 
   for (const step of trace.steps) {
     switch (step.kind) {
@@ -2004,6 +2110,7 @@ export function summarizeExecutionTrace(
       case "file_read": fileReadCount += 1; break;
       case "image_view": imageViewCount += 1; break;
       case "web_search": webSearchCount += 1; break;
+      case "approval": approvalCount += 1; break;
       case "mcp":
       case "tool":
       case "plan":
@@ -2022,6 +2129,7 @@ export function summarizeExecutionTrace(
   if (imageViewCount > 0) parts.push(`查看 ${imageViewCount} 张图片`);
   if (webSearchCount > 0) parts.push(`搜索 ${webSearchCount} 次网页`);
   if (otherToolCount > 0) parts.push(`调用 ${otherToolCount} 个工具`);
+  if (approvalCount > 0) parts.push(parts.length > 0 ? `含 ${approvalCount} 次授权` : `${approvalCount} 次权限确认`);
 
   if (parts.length === 0 && thoughtCount > 0) {
     if (!includeDuration) return "思考过程";

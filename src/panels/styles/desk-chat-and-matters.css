@@ -2891,8 +2891,183 @@
   color: var(--pp-ink-faint);
 }
 
-.pp-trace-state[data-tone="failed"] {
-  color: #dc2626;
+.pp-trace-state[data-tone="failed"],
+.pp-trace-state[data-tone="error"] {
+  color: var(--keyline-status-error, #dc2626);
+}
+
+.pp-trace-state[data-tone="ready"] {
+  color: var(--keyline-status-success, #16a34a);
+}
+
+.pp-trace-state[data-tone="warn"] {
+  color: var(--keyline-status-warning, #d97706);
+}
+
+.pp-trace-item[data-kind="approval"][data-approval-tone="ready"] > .pp-trace-glyph {
+  color: var(--keyline-status-success, #16a34a);
+  opacity: 0.88;
+}
+
+.pp-trace-item[data-kind="approval"][data-approval-tone="error"] > .pp-trace-glyph {
+  color: var(--keyline-status-error, #dc2626);
+  opacity: 0.88;
+}
+
+.pp-trace-item[data-kind="approval"][data-approval-tone="warn"] > .pp-trace-glyph {
+  color: var(--keyline-status-warning, #d97706);
+  opacity: 0.88;
+}
+
+.pp-trace-approval-detail {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--pp-ink-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ============================================================================
+   Quiet Hairline System Event Row (Resumes, Escalation Decisions, Failovers)
+   Replaces heavy user/agent chat bubbles for non-conversational flow events.
+   ============================================================================ */
+
+.pp-thread-system-event {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 2px 0;
+  min-width: 0;
+}
+
+.pp-thread-system-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.pp-thread-system-rule {
+  flex: 1 1 24px;
+  height: 1px;
+  background: var(--pp-hairline, rgba(127, 127, 127, 0.14));
+  min-width: 16px;
+}
+
+.pp-thread-system-trigger,
+.pp-thread-system-static {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(100%, 620px);
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--pp-ink-faint);
+  font-family: var(--keyline-font-sans);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.pp-thread-system-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-thread-system-trigger:hover,
+.pp-thread-system-event[data-expanded="true"] .pp-thread-system-trigger {
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  color: var(--keyline-text-secondary);
+}
+
+.pp-thread-system-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--pp-ink-faint);
+}
+
+.pp-thread-system-icon[data-tone="accent"] { color: var(--keyline-accent); opacity: 0.85; }
+.pp-thread-system-icon[data-tone="ready"] { color: var(--keyline-status-success, #16a34a); opacity: 0.85; }
+.pp-thread-system-icon[data-tone="warn"] { color: var(--keyline-status-warning, #d97706); opacity: 0.88; }
+.pp-thread-system-icon[data-tone="error"] { color: var(--keyline-status-error, #dc2626); opacity: 0.88; }
+.pp-thread-system-icon[data-tone="purple"] { color: #9333ea; opacity: 0.85; }
+
+.pp-thread-system-badge {
+  flex: none;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-thread-system-badge[data-tone="ready"] { color: var(--keyline-status-success, #16a34a); }
+.pp-thread-system-badge[data-tone="warn"] { color: var(--keyline-status-warning, #d97706); }
+.pp-thread-system-badge[data-tone="error"] { color: var(--keyline-status-error, #dc2626); }
+.pp-thread-system-badge[data-tone="accent"] { color: var(--keyline-accent); }
+.pp-thread-system-badge[data-tone="purple"] { color: #9333ea; }
+
+.pp-thread-system-actor {
+  flex: none;
+  color: var(--keyline-text-secondary);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-thread-system-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-thread-system-note {
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-thread-system-time {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-thread-system-detail {
+  width: min(100%, 580px);
+  padding: 6px 12px;
+  border-inline-start: 1.5px solid var(--pp-hairline-strong, rgba(127, 127, 127, 0.22));
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--pp-ink-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+@media (prefers-color-scheme: dark) {
+  .pp-thread-system-icon[data-tone="purple"],
+  .pp-thread-system-badge[data-tone="purple"] {
+    color: #d8b4fe;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .pp-thread-system-icon[data-tone="purple"],
+:root[data-keyline-appearance="dark"] .pp-thread-system-badge[data-tone="purple"] {
+  color: #d8b4fe;
 }
 
 .pp-trace-thought-wrap {

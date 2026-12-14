@@ -197,7 +197,14 @@ export class TeamOrchestrator {
         `针对决策卡「${resolved.title}」，老板选择了「${chosenLabel}」(${choice})。`,
         ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
       ].join("\n"),
-      metadata: { approvalId: resolved.id, status, chosenOptionId: choice },
+      metadata: {
+        approvalId: resolved.id,
+        status,
+        chosenOptionId: choice,
+        chosenLabel,
+        decisionTitle: resolved.title,
+        ...(note?.trim() ? { decisionNote: note.trim() } : {}),
+      },
     });
 
     if (choice === "cancel") {
@@ -329,6 +336,7 @@ export class TeamOrchestrator {
       deliveryMode?: MatterInstructionDeliveryMode;
       deferTick?: boolean;
       priorityBoost?: number;
+      triggerMeta?: Record<string, unknown>;
     },
   ) {
     const cleanText = instruction.trim();
@@ -398,6 +406,7 @@ export class TeamOrchestrator {
       body: mailBody,
       ...(followupArtifactIds.length > 0 ? { artifactIds: followupArtifactIds } : {}),
       metadata: {
+        ...(options?.triggerMeta ?? {}),
         followupTaskId: followup.id,
         ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
         ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
@@ -491,9 +500,11 @@ export class TeamOrchestrator {
       subject: `换引擎重做（${providerLabel}）`,
       body: summaryLine,
       metadata: {
+        triggerKind: "retry_with_runtime",
         followupTaskId: followup.id,
         retryRuntimeProviderId: targetProvider?.id,
         retryRuntimeName: providerLabel,
+        ...(userNote ? { customInstruction: userNote } : {}),
       },
     }, followup.createdAt);
 
@@ -729,6 +740,7 @@ export class TeamOrchestrator {
           kind: "status",
           subject: `进入最终汇总：${updated.title}`,
           body: `全部 ${subtasks.length} 项子步骤已完成（最近完成：${latestNote}），请汇总最终交付。`,
+          metadata: { systemNotice: "finalizing", subtaskCount: subtasks.length },
         });
         this.store.createBackgroundTask({
           requestId: finalizeRequestId,
@@ -917,7 +929,12 @@ export class TeamOrchestrator {
           meta.autoResumePrompt?.trim() || `前置等待的任务${depTitles}已完成，请结合最新结论自动继续推进本任务。`,
           ...(depContextLines.length > 0 ? [`前置任务最新结论：\n${depContextLines.join("\n")}`] : []),
         ].join("\n\n");
-        this.instructMatter(waitingMatter.id, instruction);
+        this.instructMatter(waitingMatter.id, instruction, [], {
+          triggerMeta: {
+            triggerKind: "auto_resume_dependency",
+            triggerLabel: `前置任务${depTitles}已完成，已自动续跑`,
+          },
+        });
       } else {
         const nextState = clipHandoffText(`你等待的任务${depTitles}已完成，可以继续推进`, 100);
         const prevBrief = waitingMatter.handoffBrief;
@@ -971,7 +988,14 @@ export class TeamOrchestrator {
           || (meta.reason?.trim()
             ? `已到约定时间（备注：${meta.reason.trim()}），请继续推进本任务。`
             : "已到约定时间，请继续推进本任务。");
-        this.instructMatter(waitingMatter.id, prompt);
+        this.instructMatter(waitingMatter.id, prompt, [], {
+          triggerMeta: {
+            triggerKind: "auto_resume_schedule",
+            triggerLabel: meta.reason?.trim()
+              ? `提醒到期（${meta.reason.trim()}），已自动续跑`
+              : "提醒到期，已自动续跑",
+          },
+        });
       } else {
         const nextState = meta.reason?.trim()
           ? clipHandoffText(`提醒到期（${meta.reason.trim()}），可继续处理本任务`, 100)
@@ -1259,6 +1283,7 @@ export class TeamOrchestrator {
           subject: `待审校（第 ${review.round} 轮）：${task.title}`,
           body: reviewPrompt,
           hopCount: review.round,
+          metadata: { systemReviewDispatch: true, round: review.round, reviewId: review.id },
         });
         this.store.createBackgroundTask({
           requestId: `review:${task.id}:round:${review.round}`,
@@ -1420,6 +1445,7 @@ export class TeamOrchestrator {
         subject: `审校通过：${task.title}`,
         body: decided.summary || "审校已通过。",
         hopCount: decided.round,
+        metadata: { reviewId: decided.id, round: decided.round, verdict: decided.verdict },
       });
       if (task.taskKind === "subtask" && rootId !== task.id) {
         this.syncMatterAfterSubtaskProgress(rootId, `审校通过「${task.title}」`);
@@ -1449,6 +1475,7 @@ export class TeamOrchestrator {
         subject: `需要修改（第 ${decided.round} 轮）：${task.title}`,
         body: feedback,
         hopCount: decided.round,
+        metadata: { reviewId: decided.id, round: decided.round, verdict: decided.verdict },
       });
       this.store.requeueTaskWithFeedback(task.id, feedback);
       this.callbacks.onStateChange(channelId);
@@ -1474,6 +1501,7 @@ export class TeamOrchestrator {
       subject: `已升级人工处理：${task.title}`,
       body: reason,
       hopCount: decided.round,
+      metadata: { reviewId: decided.id, round: decided.round, verdict: decided.verdict, systemNotice: "review_escalated" },
     });
     if (task.taskKind === "matter") {
       this.finalizeMatterDelivery(task.id, {
@@ -1593,6 +1621,9 @@ export class TeamOrchestrator {
       body: reviewPrompt,
       hopCount: review.round,
       metadata: {
+        systemReviewDispatch: true,
+        reviewId: review.id,
+        round: review.round,
         crossEngine,
         implementerProviderId: implementerProvider?.id,
         implementerProviderName: implementerLabel,

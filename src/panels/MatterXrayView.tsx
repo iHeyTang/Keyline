@@ -32,6 +32,12 @@ import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
   type MatterRunTraceSegment,
 } from "../shared/matter-thread-order";
+import {
+  classifyMatterTimelineItem,
+  collectFoldedRunApprovals,
+  type MatterTimelinePresentation,
+  type SystemNoticeIcon,
+} from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
@@ -318,25 +324,154 @@ const SUBTASK_STATUS_META: Record<BackgroundTask["status"], { label: string; ton
   stopped: { label: "已停止", tone: "muted" },
 };
 
-const TIMELINE_SUBKIND_META: Record<string, { label: string; tone: "accent" | "ready" | "warn" | "purple" | "error" | "muted" }> = {
-  handoff: { label: "任务交接", tone: "accent" },
-  delegate: { label: "任务委派", tone: "accent" },
-  question: { label: "内部求助", tone: "purple" },
-  answer: { label: "内部答复", tone: "purple" },
-  review_request: { label: "提交审校", tone: "purple" },
-  review_verdict: { label: "审校结论", tone: "purple" },
-  approved: { label: "审校通过", tone: "ready" },
-  changes_requested: { label: "打回修改", tone: "warn" },
-  escalated: { label: "升级处理", tone: "warn" },
-  pending: { label: "待处理", tone: "warn" },
-  rejected: { label: "已驳回", tone: "error" },
-  status: { label: "进度同步", tone: "muted" },
-  failure_report: { label: "异常回报", tone: "warn" },
-  recovery_action: { label: "自动重试", tone: "accent" },
-  escalation: { label: "需要确认", tone: "warn" },
-  boss_instruction: { label: "补充说明", tone: "warn" },
-  completed: { label: "阶段完成", tone: "ready" },
-};
+function SystemNoticeGlyph({ icon }: { icon: SystemNoticeIcon }) {
+  switch (icon) {
+    case "resume":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M5.2 3.8 12 8l-6.8 4.2V3.8Z" />
+        </svg>
+      );
+    case "action":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9.2 2.2 4.3 8.5h4l-1.5 5.3 4.9-6.3h-4l1.5-5.3Z" />
+        </svg>
+      );
+    case "clock":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 5v3.2l2.1 1.3" />
+        </svg>
+      );
+    case "switch":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.2 5.5h9.6m0 0-2.4-2.3M12.8 5.5l-2.4 2.3M12.8 10.5H3.2m0 0 2.4-2.3M3.2 10.5l2.4 2.3" />
+        </svg>
+      );
+    case "shield":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 13 4.3v3.4c0 3-2.1 5.3-5 6.1-2.9-.8-5-3.1-5-6.1V4.3L8 2.2Z" />
+          <path d="m5.8 8.1 1.5 1.5 3-3.1" />
+        </svg>
+      );
+    case "doc":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9.5 2.5H4.8A1.3 1.3 0 0 0 3.5 3.8v8.4a1.3 1.3 0 0 0 1.3 1.3h6.4a1.3 1.3 0 0 0 1.3-1.3V5.5L9.5 2.5Z" />
+          <path d="M9.5 2.5v3h3M6 8.6h4M6 10.9h2.6" />
+        </svg>
+      );
+    case "branch":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="4.5" cy="4" r="1.5" />
+          <circle cx="11.5" cy="4" r="1.5" />
+          <circle cx="4.5" cy="12" r="1.5" />
+          <path d="M4.5 5.5v5M11.5 5.5c0 2.5-2.2 3.2-7 3.2" />
+        </svg>
+      );
+    case "review":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="7.4" cy="7.4" r="4.2" />
+          <path d="m10.6 10.6 2.8 2.8" />
+        </svg>
+      );
+    case "retry":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.2 7.2a4.8 4.8 0 1 1 1.4 3.5" />
+          <path d="M3.2 3.8v3.4h3.4" />
+        </svg>
+      );
+    case "alert":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 5.1v3.3" />
+          <circle cx="8" cy="10.9" r="0.65" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "spark":
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.4 9.5 6.5 13.6 8 9.5 9.5 8 13.6 6.5 9.5 2.4 8 6.5 6.5 8 2.4Z" />
+        </svg>
+      );
+    default:
+      return (
+        <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M8 7.2v3.3" />
+          <circle cx="8" cy="5.2" r="0.65" fill="currentColor" stroke="none" />
+        </svg>
+      );
+  }
+}
+
+type SystemNoticePresentation = Extract<MatterTimelinePresentation, { kind: "system_notice" }>;
+
+function ThreadSystemEventRow({ notice }: { notice: SystemNoticePresentation }) {
+  const [expanded, setExpanded] = useState(false);
+  const detailText = notice.detail?.trim() ?? "";
+  const canExpand = Boolean(detailText);
+  const inlineContent = (
+    <>
+      <span className="pp-thread-system-icon" data-tone={notice.tone}>
+        <SystemNoticeGlyph icon={notice.icon} />
+      </span>
+      {notice.badge && (
+        <span className="pp-thread-system-badge" data-tone={notice.badge.tone}>
+          {notice.badge.label}
+        </span>
+      )}
+      {notice.actorText && (
+        <span className="pp-thread-system-actor">{notice.actorText}</span>
+      )}
+      <span className="pp-thread-system-label">{notice.label}</span>
+      {notice.note && (
+        <span className="pp-thread-system-note">· {notice.note}</span>
+      )}
+      <time className="pp-thread-system-time">{formatThreadTime(notice.displayAt)}</time>
+      {canExpand && (
+        <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+      )}
+    </>
+  );
+
+  return (
+    <div
+      className="pp-thread-system-event"
+      data-tone={notice.tone}
+      data-expanded={expanded || undefined}
+      role="status"
+    >
+      <div className="pp-thread-system-bar">
+        <span className="pp-thread-system-rule" aria-hidden="true" />
+        {canExpand ? (
+          <button
+            type="button"
+            className="pp-thread-system-trigger"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {inlineContent}
+          </button>
+        ) : (
+          <div className="pp-thread-system-static">{inlineContent}</div>
+        )}
+        <span className="pp-thread-system-rule" aria-hidden="true" />
+      </div>
+      {expanded && canExpand && (
+        <div className="pp-thread-system-detail">{detailText}</div>
+      )}
+    </div>
+  );
+}
 
 export function MatterXrayView({
   xray,
@@ -944,6 +1079,61 @@ export function MatterXrayView({
     [matter, timeline, rootRunSummary, runsByTask],
   );
 
+  const hasRenderedRootTurn = useMemo(
+    () => Boolean(threadModel?.entries.some(
+      (e) => e.kind === "root_report" || e.kind === "root_terminal" || e.kind === "root_interim",
+    )),
+    [threadModel],
+  );
+
+  const foldedApprovals = useMemo(
+    () => (matter
+      ? collectFoldedRunApprovals({
+          matter,
+          decisions: xray?.decisions,
+          runsByTask,
+          timeline,
+          subtasks,
+          hasRenderedRootTurn,
+        })
+      : {
+          approvalsByRunId: new Map<string, ApprovalRequest[]>(),
+          foldedDecisionIds: new Set<string>(),
+          sidebarApprovalsByRunId: new Map<string, ApprovalRequest[]>(),
+        }),
+    [matter, xray?.decisions, runsByTask, timeline, subtasks, hasRenderedRootTurn],
+  );
+
+  const entryApprovalsById = useMemo(() => {
+    const result = new Map<string, ApprovalRequest[]>();
+    if (!threadModel || !matter) return result;
+    const claimedByRun = new Map<string, Set<string>>();
+    for (const entry of threadModel.entries) {
+      if (entry.kind === "run_segment") {
+        const all = foldedApprovals.approvalsByRunId.get(entry.runId);
+        if (!all?.length) continue;
+        const claimed = claimedByRun.get(entry.runId) ?? new Set<string>();
+        const slice = all.filter((ap) => !claimed.has(ap.id) && (ap.createdAt ?? ap.resolvedAt ?? 0) <= entry.segment.endedAt);
+        for (const ap of slice) claimed.add(ap.id);
+        claimedByRun.set(entry.runId, claimed);
+        if (slice.length) result.set(entry.id, slice);
+        continue;
+      }
+      const runId = (entry.kind === "root_report" || entry.kind === "root_terminal" || entry.kind === "root_interim")
+        ? rootRunSummary?.runId
+        : (entry.kind === "timeline" && (entry.item.kind === "followup" || entry.item.kind === "subtask_event") && entry.item.taskId
+          ? runsByTask[entry.item.taskId]?.runId
+          : undefined);
+      if (!runId) continue;
+      const all = foldedApprovals.approvalsByRunId.get(runId);
+      if (!all?.length) continue;
+      const claimed = claimedByRun.get(runId);
+      const remaining = claimed ? all.filter((ap) => !claimed.has(ap.id)) : all;
+      if (remaining.length) result.set(entry.id, remaining);
+    }
+    return result;
+  }, [threadModel, matter, foldedApprovals.approvalsByRunId, rootRunSummary?.runId, runsByTask]);
+
   const threadEntryCount = threadModel?.entries.length ?? 0;
   const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(runsByTask)
@@ -1530,17 +1720,26 @@ export function MatterXrayView({
                     })}
                   </div>
                 )}
-                {subRun && (subRun.tools.length > 0 || (subRun.cliLogCount ?? 0) > 0) && (
-                  <RunExecutionTrace
-                    run={subRun}
-                    cliLogs={subLogs}
-                    showDiagnostics
-                    onLoadLogs={onLoadLogs}
-                    onOpenLink={onOpenLink}
-                    onPreviewArtifact={openArtifactPreview}
-                    onPreviewToolImage={setPreviewToolImage}
-                  />
-                )}
+                {(() => {
+                  const subRunApprovals = subRunSummary
+                    ? foldedApprovals.sidebarApprovalsByRunId.get(subRunSummary.runId)
+                    : undefined;
+                  if (!subRun || (subRun.tools.length === 0 && (subRun.cliLogCount ?? 0) === 0 && !(subRunApprovals?.length))) {
+                    return null;
+                  }
+                  return (
+                    <RunExecutionTrace
+                      run={subRun}
+                      cliLogs={subLogs}
+                      approvals={subRunApprovals}
+                      showDiagnostics
+                      onLoadLogs={onLoadLogs}
+                      onOpenLink={onOpenLink}
+                      onPreviewArtifact={openArtifactPreview}
+                      onPreviewToolImage={setPreviewToolImage}
+                    />
+                  );
+                })()}
                 {sub.status !== "completed" && (
                   <div className="pp-subtask-side-actions" style={{ flexWrap: "wrap", gap: 6 }}>
                     {sub.status === "running" && (
@@ -1729,6 +1928,7 @@ export function MatterXrayView({
             if (entry.kind === "run_segment") {
               const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
               const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
+              const segApprovals = entryApprovalsById.get(entry.id);
               const segHeader = (
                 <>
                   <PartnerAvatar agent={segAgent} size="xs" fallbackLabel="PM" />
@@ -1739,6 +1939,7 @@ export function MatterXrayView({
                 <article key={entry.id} className="pp-assistant-msg" aria-label={`${segAgent?.name ?? "负责人"}阶段执行过程`}>
                   <RunExecutionTrace
                     run={segRun}
+                    approvals={segApprovals}
                     hasVisibleReply
                     disableLogStepFallback
                     onOpenLink={onOpenLink}
@@ -1754,12 +1955,14 @@ export function MatterXrayView({
               const segmentedRootRun = rootRunSummary
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
+              const rootEntryApprovals = entryApprovalsById.get(entry.id);
               return (
                 <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
                       cliLogs={rootLogs}
+                      approvals={rootEntryApprovals}
                       hasVisibleReply={false}
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
@@ -1803,12 +2006,14 @@ export function MatterXrayView({
               const segmentedRootRun = rootRunSummary
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
+              const rootEntryApprovals = entryApprovalsById.get(entry.id);
               return (
                 <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
                       cliLogs={rootLogs}
+                      approvals={rootEntryApprovals}
                       hasVisibleReply={false}
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
@@ -1845,6 +2050,7 @@ export function MatterXrayView({
               const segmentedRootRun = rootRunSummary
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
+              const rootEntryApprovals = entryApprovalsById.get(entry.id);
               return (
                 <article
                   key={entry.id}
@@ -1855,6 +2061,7 @@ export function MatterXrayView({
                     <RunExecutionTrace
                       run={segmentedRootRun}
                       cliLogs={rootLogs}
+                      approvals={rootEntryApprovals}
                       finalReplyText={matter.task.result.text}
                       hasVisibleReply
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
@@ -1933,8 +2140,23 @@ export function MatterXrayView({
 
             if (entry.kind !== "timeline") return null;
             const ev = entry.item;
+            const presentation = classifyMatterTimelineItem(ev, {
+              rootTaskId: matter.task.id,
+              decisions: xray?.decisions,
+              timeline,
+              foldedDecisionIds: foldedApprovals.foldedDecisionIds,
+              agentsById,
+            });
 
-            if (isBossInstructionItem(ev)) {
+            if (presentation.kind === "hidden") {
+              return null;
+            }
+
+            if (presentation.kind === "system_notice") {
+              return <ThreadSystemEventRow key={ev.id} notice={presentation} />;
+            }
+
+            if (presentation.kind === "user_bubble") {
               const rawBossText = ev.body || ev.title;
               const bossAttachments = (ev.artifactIds ?? [])
                 .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
@@ -1996,8 +2218,9 @@ export function MatterXrayView({
               );
             }
 
-            if (ev.kind === "followup") {
+            if (presentation.kind === "followup") {
               const followupAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
+              const followupEntryApprovals = entryApprovalsById.get(entry.id);
               const followupStatus = (
                 typeof ev.metadata?.status === "string"
                   ? ev.metadata.status
@@ -2078,6 +2301,7 @@ export function MatterXrayView({
                     <RunExecutionTrace
                       run={followupRun}
                       cliLogs={followupLogs}
+                      approvals={followupEntryApprovals}
                       finalReplyText={followupBody || undefined}
                       hasVisibleReply={Boolean(followupBody)}
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
@@ -2208,7 +2432,7 @@ export function MatterXrayView({
 
             const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
             const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
-            const kindMeta = TIMELINE_SUBKIND_META[ev.subKind] ?? { label: ev.subKind, tone: "muted" as const };
+            const kindMeta = presentation.badge;
             const linkedArtifacts = (ev.artifactIds ?? [])
               .map((id) => artifactsById.get(id))
               .filter((a): a is Artifact => Boolean(a));
@@ -2217,6 +2441,7 @@ export function MatterXrayView({
               : undefined;
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
             const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
+            const linkedApprovals = entryApprovalsById.get(entry.id);
             const bodyText = ev.body || ev.title;
             const actorHeader = (
               <>
@@ -2232,10 +2457,11 @@ export function MatterXrayView({
             );
             return (
               <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "伙伴"}>
-                {linkedRun && (linkedRun.tools.length > 0 || (linkedRun.cliLogCount ?? 0) > 0) ? (
+                {linkedRun && (linkedRun.tools.length > 0 || (linkedRun.cliLogCount ?? 0) > 0 || (linkedApprovals?.length ?? 0) > 0) ? (
                   <RunExecutionTrace
                     run={linkedRun}
                     cliLogs={linkedLogs}
+                    approvals={linkedApprovals}
                     finalReplyText={bodyText}
                     hasVisibleReply={Boolean(bodyText.trim())}
                     onLoadLogs={onLoadLogs}

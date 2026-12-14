@@ -581,3 +581,67 @@ test("does not split root_report on collaboration events that occurred after the
   assert.deepEqual(model.entries.map((e) => e.id), ["root-report", "mail:post-review"]);
   assert.equal(model.entries[0]?.hasPriorSegments, undefined);
 });
+
+test("does not split a single run into multiple run_segments when mid-turn runtime approvals or engine failover occur", () => {
+  const matter = makeMatter({
+    matterPhase: "completed",
+    ownerAgentId: "agent:dev",
+    task: {
+      id: "matter-1",
+      title: "带权限确认的单轮执行",
+      text: "检查插件代码",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      finishedAt: 5_000,
+      result: { text: "已检查完毕。", artifacts: [] },
+    },
+  });
+  const rootRunSummary = {
+    runId: "run-perm",
+    taskId: "matter-1",
+    agentId: "agent:dev",
+    status: "completed",
+    startedAt: 1_000,
+    updatedAt: 5_000,
+    finishedAt: 5_000,
+    durationMs: 4_000,
+    cliLogCount: 0,
+    tools: [
+      { id: "t1", name: "command_execution", label: "ls", status: "completed", startedAt: 1_200, finishedAt: 1_300, order: 1 },
+      { id: "t2", name: "command_execution", label: "rg -n foo", status: "completed", startedAt: 2_500, finishedAt: 2_600, order: 2 },
+    ],
+  };
+  const timeline = [
+    {
+      id: "decision:ap-1",
+      kind: "decision",
+      at: 2_000,
+      taskId: "matter-1",
+      fromAgentId: "agent:dev",
+      subKind: "approved",
+      title: "允许 Codex 执行命令：rg -n foo",
+      body: "Codex 请求在沙箱外或以更高权限执行此命令。",
+      metadata: { approvalId: "ap-1", runId: "run-perm", actionKind: "destructive_command" },
+    },
+    {
+      id: "mail:failover-1",
+      kind: "mail",
+      at: 2_200,
+      taskId: "matter-1",
+      fromAgentId: "agent:dev",
+      subKind: "status",
+      title: "引擎自动接力：已切换至 Claude Code",
+      body: "限流切换",
+      metadata: { failoverStage: "mid_run" },
+    },
+  ];
+
+  const model = buildMatterThreadModel({ matter, timeline, rootRunSummary });
+  assert.equal(model.entries.some((e) => e.kind === "run_segment"), false);
+  const rootEntry = model.entries.find((e) => e.id === "root-report");
+  assert.ok(rootEntry);
+  assert.equal(rootEntry.hasPriorSegments, undefined);
+  assert.equal(model.hasCollabBeforeRoot, false);
+  assert.equal(model.prevBeforeRootIsCollab, false);
+});

@@ -1,6 +1,7 @@
 import type {
   MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, ThinkingStep, ToolExecution,
 } from "../../packages/agent/protocol.ts";
+import { isQuietInTurnSystemTimelineItem } from "./matter-thread-presentation.ts";
 
 const INTERNAL_OVERVIEW_TOOL = "capability_overview";
 
@@ -99,10 +100,11 @@ export interface MatterThreadModel {
   followupArtifactIds: Set<string>;
 }
 
-function isInTurnInterveningEntry(entry: MatterThreadEntry): boolean {
+function isInTurnInterveningEntry(entry: MatterThreadEntry, rootTaskId: string): boolean {
   if (entry.kind !== "timeline") return false;
   if (entry.item.kind === "followup") return false;
   if (isFollowupTriggerInstructionItem(entry.item)) return false;
+  if (isQuietInTurnSystemTimelineItem(entry.item, rootTaskId)) return false;
   return true;
 }
 
@@ -257,7 +259,7 @@ export function buildMatterThreadModel(params: {
     const splitIndices: number[] = [];
     for (let j = prevLeadIndex + 1; j < idx; j += 1) {
       const candidate = baseEntries[j]!;
-      if (!isInTurnInterveningEntry(candidate)) continue;
+      if (!isInTurnInterveningEntry(candidate, matter.task.id)) continue;
       if (candidate.at >= windowStart && candidate.at <= windowEnd) {
         splitIndices.push(j);
       }
@@ -357,7 +359,10 @@ export function buildMatterThreadModel(params: {
 
   const rootIndex = entries.findIndex((e) => e.kind === "root_report" || e.kind === "root_terminal");
   const isCollabEntry = (e: MatterThreadEntry) => (
-    e.kind === "timeline" && e.item.kind !== "followup" && !isBossInstructionItem(e.item)
+    e.kind === "timeline"
+    && e.item.kind !== "followup"
+    && !isBossInstructionItem(e.item)
+    && !isQuietInTurnSystemTimelineItem(e.item, matter.task.id)
   );
   const isFollowupOrBossEntry = (e: MatterThreadEntry) => (
     e.kind === "timeline" && (e.item.kind === "followup" || isBossInstructionItem(e.item))

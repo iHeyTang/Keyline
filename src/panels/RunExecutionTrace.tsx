@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import type { Artifact, Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type { ApprovalRequest, Artifact, Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
   formatCompactTokens,
@@ -70,6 +70,8 @@ export interface RunExecutionTraceProps {
   headerLeading?: ReactNode;
   onPreviewArtifact?: (artifact: AgentArtifactFile) => void;
   onPreviewToolImage?: (target: ToolImageTarget) => void;
+  /** Resolved in-run permission/capability/secret approvals folded chronologically into this trace. */
+  approvals?: readonly ApprovalRequest[];
 }
 
 function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
@@ -131,6 +133,13 @@ function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
       return (
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M6 3v2.9M10 3v2.9M4.5 5.9h7v1.6a3.5 3.5 0 0 1-7 0V5.9ZM8 11v2.2" />
+        </svg>
+      );
+    case "approval":
+      return (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 13 4.3v3.4c0 3-2.1 5.3-5 6.1-2.9-.8-5-3.1-5-6.1V4.3L8 2.2Z" />
+          <path d="m5.8 8.1 1.5 1.5 3-3.1" />
         </svg>
       );
     case "error":
@@ -415,6 +424,56 @@ function TraceStepItem({
     );
   }
 
+  // Folded runtime permission / approval audit step
+  if (step.kind === "approval") {
+    const approvalDetail = step.detail?.trim() ?? "";
+    const approvalTone = step.approvalTone ?? (step.approvalStatus === "rejected" ? "error" : step.approvalStatus === "expired" ? "muted" : "ready");
+    const approvalRowLabel = (
+      <>
+        <span className="pp-trace-row-text">{step.title}</span>
+        <span className="pp-trace-row-meta">
+          {step.approvalOutcome && (
+            <span className="pp-trace-state" data-tone={approvalTone}>
+              {step.approvalOutcome}
+            </span>
+          )}
+          {approvalDetail && (
+            <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+          )}
+        </span>
+      </>
+    );
+    return (
+      <li
+        className="pp-trace-item"
+        data-kind="approval"
+        data-status={step.status}
+        data-approval-tone={approvalTone}
+      >
+        <span className="pp-trace-glyph">
+          <StepGlyph kind="approval" />
+        </span>
+        <div className="pp-trace-item-body">
+          {approvalDetail ? (
+            <button
+              type="button"
+              className="pp-trace-row pp-trace-row-btn"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              {approvalRowLabel}
+            </button>
+          ) : (
+            <div className="pp-trace-row">{approvalRowLabel}</div>
+          )}
+          {expanded && approvalDetail && (
+            <div className="pp-trace-approval-detail">{approvalDetail}</div>
+          )}
+        </div>
+      </li>
+    );
+  }
+
   const hasRichWebSearch = step.kind === "web_search"
     && step.tool
     && step.tool.name === "web_search"
@@ -567,6 +626,7 @@ export function RunExecutionTrace({
   headerLeading,
   onPreviewArtifact,
   onPreviewToolImage,
+  approvals,
 }: RunExecutionTraceProps) {
   const running = run.status === "running";
   const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
@@ -601,8 +661,8 @@ export function RunExecutionTrace({
   }, [running]);
 
   const trace = useMemo(
-    () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback }),
-    [run, cliLogs, finalReplyText, disableLogStepFallback],
+    () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback, approvals }),
+    [run, cliLogs, finalReplyText, disableLogStepFallback, approvals],
   );
 
   const hasActiveStep = useMemo(
