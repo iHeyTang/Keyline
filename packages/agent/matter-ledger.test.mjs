@@ -262,6 +262,39 @@ test("AgentStore persists workingLedger across reads and auto-hydrates legacy mu
     });
     assert.equal(secretDec, null);
 
+    // Transient operational cards (retry, browser takeover, runtime permissions) must NOT pollute decisions
+    const retryDec = buildLedgerDecisionFromApproval({
+      id: "ap-3",
+      channelId,
+      rootTaskId: matter.id,
+      agentId: owner.id,
+      actionKind: "owner_escalation",
+      title: "「排查下载失败」执行受阻，待你拍板",
+      summary: "重试",
+      status: "approved",
+      chosenOptionId: "retry_with_note",
+      options: [{ id: "retry_with_note", label: "补充要求后重试" }],
+      createdAt: 100,
+      resolvedAt: 200,
+    });
+    assert.equal(retryDec, null);
+
+    const takeoverDec = buildLedgerDecisionFromApproval({
+      id: "ap-4",
+      channelId,
+      rootTaskId: matter.id,
+      agentId: owner.id,
+      actionKind: "browser_takeover",
+      title: "网页需要你接管：扫码 / 账号登录",
+      summary: "login",
+      status: "approved",
+      chosenOptionId: "handback",
+      options: [{ id: "handback", label: "已完成，交还伙伴继续" }],
+      createdAt: 100,
+      resolvedAt: 200,
+    });
+    assert.equal(takeoverDec, null);
+
     // 5. Simple single-turn Q&A with no tables/MRs stays clean (no empty clutter)
     const simpleMatter = store.createBackgroundTask({
       requestId: "req-simple-1",

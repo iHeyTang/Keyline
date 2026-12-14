@@ -563,39 +563,6 @@
   white-space: nowrap;
 }
 
-.pp-ledger-decision-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--pp-surface-subtle) 65%, transparent);
-  font-size: 11.5px;
-}
-
-.pp-ledger-decision-copy {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.pp-ledger-decision-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--keyline-text-primary);
-  font-weight: var(--keyline-font-weight-medium);
-}
-
-.pp-ledger-decision-detail {
-  color: var(--keyline-text-secondary);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
 .pp-ledger-add-form {
   display: flex;
   flex-direction: column;

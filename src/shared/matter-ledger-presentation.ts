@@ -142,7 +142,7 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
   const totalDeliverables = ledger.deliverables.length;
   const decisionCount = ledger.decisions.length;
   const unfinishedCount = partialCount + inProgressCount + todoCount + blockedCount;
-  const hasContent = totalItems > 0 || totalDeliverables > 0 || decisionCount > 0;
+  const hasContent = totalItems > 0 || totalDeliverables > 0;
   const activeFocusItem = ledger.activeFocusItemId
     ? ledger.items.find((it) => it.id === ledger.activeFocusItemId)
     : undefined;
@@ -156,9 +156,7 @@ export function summarizeLedgerPresentation(ledger?: MatterWorkingLedger | null)
     ? `进度 ${doneCount}/${totalItems}`
     : totalDeliverables > 0
       ? `产出 ${totalDeliverables}`
-      : decisionCount > 0
-        ? `决策 ${decisionCount}`
-        : "";
+      : "";
 
   const globalParts: string[] = [];
   if (totalItems > 0) globalParts.push(`共 ${totalItems} 项（${doneCount} 完成）`);
@@ -235,11 +233,11 @@ export function resolveDefaultOverviewTab(params: {
   deliverableCount: number;
   openDeliverableCount: number;
   subtaskCount: number;
-  decisionCount: number;
+  decisionCount?: number;
 }): MatterOverviewTabId {
   if (params.unfinishedItemCount > 0) return "items";
   if (params.itemCount === 0 && params.openDeliverableCount > 0) return "deliverables";
-  if (params.itemCount > 0 || params.decisionCount > 0) return "items";
+  if (params.itemCount > 0) return "items";
   if (params.deliverableCount > 0) return "deliverables";
   if (params.subtaskCount > 0) return "subtasks";
   return "info";

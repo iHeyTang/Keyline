@@ -1226,15 +1226,32 @@ export function extractLedgerSignalsFromText(
   };
 }
 
+const TRANSIENT_APPROVAL_OPTION_RE = /^(?:retry|retry_.*|continue|resume|done|complete|completed|handback|skip|cancel|abort|approve_once|allow|allow_once)$/i;
+const TRANSIENT_DECISION_TEXT_RE = /(?:执行受阻|跟进执行受阻|待你拍板|补充要求后重试|网页需要你接管|交还伙伴继续|扫码\s*\/\s*账号登录|权限申请|一键开通|批准运行)/;
+
+export function isTransientProcessDecision(
+  dec: Pick<MatterLedgerDecision, "title" | "detail">,
+): boolean {
+  return TRANSIENT_DECISION_TEXT_RE.test(`${dec.title} ${dec.detail ?? ""}`);
+}
+
 export function buildLedgerDecisionFromApproval(approval: ApprovalRequest): NonNullable<MatterLedgerPatchInput["addDecisions"]>[number] | null {
-  if (approval.actionKind === "secret_input") return null;
+  // Only owner_escalation cards can carry durable business decisions;
+  // browser_takeover, secret_input, runtime permission, capability, and one-shot approvals are process noise.
+  if (approval.actionKind !== "owner_escalation") return null;
   if (approval.status !== "approved" && approval.status !== "rejected") return null;
+  if (approval.chosenOptionId && TRANSIENT_APPROVAL_OPTION_RE.test(approval.chosenOptionId.trim())) {
+    return null;
+  }
   const chosen = approval.chosenOptionId
     ? approval.options?.find((o) => o.id === approval.chosenOptionId)
     : undefined;
   const verdict = approval.status === "approved"
     ? (chosen?.label ? `已选「${chosen.label}」` : "已批准")
     : "已拒绝";
+  if (TRANSIENT_DECISION_TEXT_RE.test(`${approval.title} ${verdict}`)) {
+    return null;
+  }
   const detailParts = [
     verdict,
     approval.decisionNote?.trim() ? `备注：${approval.decisionNote.trim()}` : "",
@@ -1487,7 +1504,7 @@ export function summarizeMatterWorkingLedger(ledger?: MatterWorkingLedger | null
     mergedDeliverableCount,
     decisionCount,
     ...(activeFocusItem ? { activeFocusItem } : {}),
-    hasContent: totalItems > 0 || totalDeliverables > 0 || decisionCount > 0,
+    hasContent: totalItems > 0 || totalDeliverables > 0,
   };
 }
 
@@ -1562,10 +1579,11 @@ export function formatWorkingLedgerPromptBlock(
     }
   }
 
-  if (ledger.decisions.length > 0) {
-    lines.push("已拍板与暂缓约定：");
-    for (const dec of ledger.decisions.slice(-8)) {
-      const kindTag = dec.kind === "deferred" ? "暂缓" : dec.kind === "constraint" ? "约定" : "拍板";
+  const durableDecisions = ledger.decisions.filter((dec) => !isTransientProcessDecision(dec));
+  if (durableDecisions.length > 0) {
+    lines.push("已确认边界与暂缓约定：");
+    for (const dec of durableDecisions.slice(-6)) {
+      const kindTag = dec.kind === "deferred" ? "暂缓" : dec.kind === "constraint" ? "约定" : "确认";
       lines.push(`- [${kindTag}] ${dec.title}${dec.detail ? `：${clipLedgerText(dec.detail, 90)}` : ""}`);
     }
   }

@@ -97,6 +97,17 @@ test("resolveDefaultOverviewTab lands on the most actionable secondary tab", () 
     deliverableCount: 0,
     openDeliverableCount: 0,
     subtaskCount: 0,
-    decisionCount: 0,
+    decisionCount: 6,
   }), "info");
+
+  const decisionsOnly = summarizeLedgerPresentation({
+    version: 1,
+    items: [],
+    deliverables: [],
+    decisions: [{ id: "d1", title: "重试", kind: "decided", recordedAt: 1, source: "auto" }],
+    turnDeltas: [],
+    updatedAt: 1,
+  });
+  assert.equal(decisionsOnly.hasContent, false);
+  assert.equal(decisionsOnly.headerChipLabel, "");
 });
