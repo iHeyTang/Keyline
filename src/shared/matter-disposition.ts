@@ -89,6 +89,44 @@ export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
 }
 
 /**
+ * Partitions and sorts matters for the Tasks left rail by user-attention priority:
+ * 1. `needs_action` (unseen urgent -> unseen normal -> seen urgent -> seen normal)
+ * 2. `waiting` (soonest scheduled wakeAt first, unset last)
+ * 3. `in_progress` (autonomous background work needing no immediate user attention sits at the bottom of open tasks, newest updatedAt first)
+ * 4. `closed` (separate collapsible Completed drawer, newest closedAt/updatedAt first)
+ */
+export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
+  myTurn: ReturnType<typeof partitionMyTurnMatters>;
+  waiting: MatterSummary[];
+  inProgress: MatterSummary[];
+  openOrdered: MatterSummary[];
+  closed: MatterSummary[];
+} {
+  const myTurn = partitionMyTurnMatters(matters);
+  const waiting: MatterSummary[] = [];
+  const inProgress: MatterSummary[] = [];
+  const closed: MatterSummary[] = [];
+  for (const m of matters) {
+    const disp = resolveMatterDisposition(m);
+    if (disp === "waiting") waiting.push(m);
+    else if (disp === "in_progress") inProgress.push(m);
+    else if (disp === "closed") closed.push(m);
+  }
+  waiting.sort(
+    (a, b) => (a.waitingMeta?.wakeAt ?? Number.MAX_SAFE_INTEGER) - (b.waitingMeta?.wakeAt ?? Number.MAX_SAFE_INTEGER),
+  );
+  inProgress.sort((a, b) => b.task.updatedAt - a.task.updatedAt);
+  closed.sort((a, b) => (b.closedAt ?? b.task.updatedAt) - (a.closedAt ?? a.task.updatedAt));
+  return {
+    myTurn,
+    waiting,
+    inProgress,
+    openOrdered: [...myTurn.allMyTurn, ...waiting, ...inProgress],
+    closed,
+  };
+}
+
+/**
  * Pending inbox items (approvals or plan reviews) that originate outside a top-level Matter
  * (e.g. Feishu/WeChat outbound approval or partner direct chat approval/plan).
  */

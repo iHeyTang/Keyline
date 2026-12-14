@@ -16,7 +16,7 @@ import {
   formatWaitingSummary,
   getMatterCurrentStateLine,
   isMatterUnseen,
-  partitionMyTurnMatters,
+  partitionTaskRailMatters,
   resolveMatterDisposition,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
@@ -827,28 +827,11 @@ export const TasksView = memo(function TasksView({
     return list;
   }, [projectScopedMatters, effectiveAgentFilter, normalizedQuery, projectsById, agentsById]);
 
-  const myTurnPartition = useMemo(
-    () => partitionMyTurnMatters(agentScopedMatters),
+  const railPartition = useMemo(
+    () => partitionTaskRailMatters(agentScopedMatters),
     [agentScopedMatters],
   );
-  const inProgressMatters = useMemo(
-    () => agentScopedMatters
-      .filter((m) => resolveMatterDisposition(m) === "in_progress")
-      .sort((a, b) => b.task.updatedAt - a.task.updatedAt),
-    [agentScopedMatters],
-  );
-  const waitingMatters = useMemo(
-    () => agentScopedMatters
-      .filter((m) => resolveMatterDisposition(m) === "waiting")
-      .sort((a, b) => (a.waitingMeta?.wakeAt ?? Number.MAX_SAFE_INTEGER) - (b.waitingMeta?.wakeAt ?? Number.MAX_SAFE_INTEGER)),
-    [agentScopedMatters],
-  );
-  const closedMatters = useMemo(
-    () => agentScopedMatters
-      .filter((m) => resolveMatterDisposition(m) === "closed")
-      .sort((a, b) => (b.closedAt ?? b.task.updatedAt) - (a.closedAt ?? a.task.updatedAt)),
-    [agentScopedMatters],
-  );
+  const closedMatters = railPartition.closed;
 
   const scopedExternalPending = useMemo(() => {
     let list = externalPendingInboxItems;
@@ -1006,13 +989,10 @@ export const TasksView = memo(function TasksView({
     onScanWatcherNow,
     onPollGitHubWatcherNow,
   ]);
-  const myTurnTotalCount = scopedExternalPending.length + myTurnPartition.allMyTurn.length;
-  const openTasksCount = myTurnTotalCount + inProgressMatters.length + waitingMatters.length;
+  const openTasksCount = scopedExternalPending.length + railPartition.openOrdered.length;
   const totalVisibleTasks = openTasksCount + closedMatters.length;
 
-  const firstMatterId = myTurnPartition.allMyTurn[0]?.task.id
-    ?? inProgressMatters[0]?.task.id
-    ?? waitingMatters[0]?.task.id
+  const firstMatterId = railPartition.openOrdered[0]?.task.id
     ?? closedMatters[0]?.task.id
     ?? null;
 
@@ -2052,9 +2032,7 @@ export const TasksView = memo(function TasksView({
                             </div>
                           );
                         })}
-                        {myTurnPartition.allMyTurn.map(renderSidebarMatterItem)}
-                        {inProgressMatters.map(renderSidebarMatterItem)}
-                        {waitingMatters.map(renderSidebarMatterItem)}
+                        {railPartition.openOrdered.map(renderSidebarMatterItem)}
                       </div>
                     )}
 
