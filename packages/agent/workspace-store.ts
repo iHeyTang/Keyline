@@ -1305,7 +1305,7 @@ export class WorkspaceStore {
       .all() as { id: string; status: string }[];
     const countSubs = this.db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
-      FROM background_tasks WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`);
+      FROM background_tasks WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask' AND status != 'stopped'`);
     const updateProgress = this.db.prepare("UPDATE background_tasks SET progress_done = ?, progress_total = ? WHERE id = ?");
     for (const m of matters) {
       const counts = countSubs.get(m.id, m.id) as { total: number; done: number | null };

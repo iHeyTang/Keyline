@@ -1227,9 +1227,19 @@ export class AgentStore {
       ?? this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID;
     const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
       WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
-    const subRow = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as { n: number };
-    const subtaskCount = Number(subRow?.n ?? 0);
+    const subRow = this.db.prepare(`SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN status != 'stopped' THEN 1 ELSE 0 END) AS activeTotal,
+      SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
+      FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as {
+      total: number;
+      activeTotal: number | null;
+      done: number | null;
+    };
+    const subtaskCount = Number(subRow?.total ?? 0);
+    const activeSubtaskCount = Number(subRow?.activeTotal ?? 0);
+    const completedSubtaskCount = Number(subRow?.done ?? 0);
     const pendingDecisionCount = Number(pendingRow?.n ?? 0);
     const hasLiveWork = this.background.hasActiveMatterWork(task.id);
     const rawPhase = enriched.matterPhase;
@@ -1251,8 +1261,14 @@ export class AgentStore {
             : enriched.status === "interrupted" ? "interrupted"
             : "running"
         ));
-    const progressTotal = enriched.progressTotal ?? (subtaskCount > 0 ? subtaskCount : 1);
-    const progressDone = enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0);
+    const progressTotal = activeSubtaskCount > 0
+      ? activeSubtaskCount
+      : (subtaskCount > 0 ? 1 : (enriched.progressTotal ?? 1));
+    const progressDone = activeSubtaskCount > 0
+      ? completedSubtaskCount
+      : (subtaskCount > 0
+        ? (enriched.status === "completed" ? 1 : 0)
+        : (enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0)));
 
     const artifactIds = new Set<string>((enriched.result?.artifacts ?? []).map((a) => a.id));
     const childRuns = this.db.prepare(`SELECT run_id AS runId FROM background_tasks
@@ -1271,7 +1287,7 @@ export class AgentStore {
       if (matterPhase === "interrupted") return enriched.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续";
       if (matterPhase === "cancelled") return "已按你的指令终止该事项";
       if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";
-      if (subtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
+      if (activeSubtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
       if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
       return "负责人正在推进执行";
     })();
@@ -1947,7 +1963,14 @@ export class AgentStore {
   }
 
   stopQueuedBackgroundTask(id: string, reason?: string) {
-    this.transaction(() => this.background.finishQueued(id, "stopped", Date.now(), reason));
+    const at = Date.now();
+    this.transaction(() => {
+      const task = this.background.findTask(id);
+      this.background.finishQueued(id, "stopped", at, reason);
+      if (task?.rootTaskId && task.rootTaskId !== task.id && task.taskKind === "subtask") {
+        this.background.recomputeMatterProgress(task.rootTaskId, at);
+      }
+    });
   }
 
   stopOrphanBackgroundTask(id: string): boolean {
@@ -1959,7 +1982,11 @@ export class AgentStore {
         this.db.prepare("UPDATE runs SET status = 'stopped', updated_at = ? WHERE id = ? AND status = 'running'")
           .run(at, task.runId);
       }
-      return this.background.forceStopTask(id, at);
+      const stopped = this.background.forceStopTask(id, at);
+      if (stopped && task.rootTaskId && task.rootTaskId !== task.id && task.taskKind === "subtask") {
+        this.background.recomputeMatterProgress(task.rootTaskId, at);
+      }
+      return stopped;
     });
   }
 

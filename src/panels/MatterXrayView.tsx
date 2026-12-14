@@ -39,7 +39,7 @@ import {
   type MatterTimelinePresentation,
   type SystemNoticeIcon,
 } from "../shared/matter-thread-presentation";
-import { resolveAgentMatterRole, type AgentMatterItem } from "../shared/agent-matters";
+import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
@@ -757,6 +757,7 @@ export function MatterXrayView({
   const [switcherRoleFilter, setSwitcherRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
+  const subtasksCardRef = useRef<HTMLDivElement>(null);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [companionToolId, setCompanionToolId] = useState<string | null>(null);
   const [companionToolReloadSeq, setCompanionToolReloadSeq] = useState(0);
@@ -1582,7 +1583,21 @@ export function MatterXrayView({
           : null;
 
   const rootReportArtifacts = artifacts.filter((art) => !threadModel.followupArtifactIds.has(art.id));
-  const hasRunningSubtask = subtasks.some((s) => s.status === "running" || s.status === "queued");
+  const subtaskProgress = summarizeMatterSubtasks(subtasks);
+  const hasRunningSubtask = subtaskProgress.running > 0;
+  const handleToggleSubtasksOverview = () => {
+    const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
+    if (isOverviewOpen) {
+      taskSidebar.setOpen(false);
+      return;
+    }
+    taskSidebar.openExtension("overview");
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        subtasksCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
+  };
   const hasRunningTurn = Object.values(runsByTask).some((r) => r.status === "running");
   const isStoppingRoot = stoppingTaskId === matter.task.id;
   const canRetryMatter = !isActiveMatter && !isRootActive && !hasRunningSubtask && !hasRunningTurn
@@ -3539,7 +3554,7 @@ export function MatterXrayView({
               aria-expanded={embeddedSubtasksOpen}
               onClick={() => setEmbeddedSubtasksOpen((v) => !v)}
             >
-              <span>子任务 {subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
+              <span>{subtaskProgress.headerChipLabel}</span>
               <span className="pp-xray-embedded-sub-chev" data-open={embeddedSubtasksOpen || undefined} aria-hidden="true">›</span>
             </button>
           )}
@@ -3667,7 +3682,7 @@ export function MatterXrayView({
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
     label: "概览",
-    badge: subtasks.length > 0 ? subtasks.length : undefined,
+    badge: subtaskProgress.overviewBadgeCount,
     renderHeaderActions: ({ usesExternalHeader }) => (
       <Tooltip content="刷新任务信息" placement="down" renderAnchor={(props) => (
         <button
@@ -3792,10 +3807,10 @@ export function MatterXrayView({
           </div>
 
           {subtasks.length > 0 && (
-            <div className="pp-xray-card">
+            <div ref={subtasksCardRef} className="pp-xray-card">
               <div className="pp-section-label">
                 <span>子任务</span>
-                <span className="pp-mono">{subtasks.filter((s) => s.status === "completed").length}/{subtasks.length}</span>
+                <span className="pp-mono">{subtaskProgress.overviewCountLabel}</span>
               </div>
               {renderSubtaskAccordionList()}
             </div>
@@ -3856,45 +3871,72 @@ export function MatterXrayView({
         title={matter.task.title}
         badge={(() => {
           const disp = resolveMatterDisposition(matter);
-          if (disp === "needs_action") {
-            const unseen = isMatterUnseen(matter);
-            const isInterrupted = matter.matterPhase === "interrupted";
-            const label = matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss"
-              ? "待拍板"
-              : isInterrupted
-                ? "已中断"
-                : unseen ? "新回复" : "已看未处理";
-            const pillTone = (unseen || matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss" || isInterrupted)
-              ? "warn"
-              : "ready";
+          const statusPill = (() => {
+            if (disp === "needs_action") {
+              const unseen = isMatterUnseen(matter);
+              const isInterrupted = matter.matterPhase === "interrupted";
+              const label = matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss"
+                ? "待拍板"
+                : isInterrupted
+                  ? "已中断"
+                  : unseen ? "新回复" : "已看未处理";
+              const pillTone = (unseen || matter.pendingDecisionCount > 0 || matter.matterPhase === "needs_boss" || isInterrupted)
+                ? "warn"
+                : "ready";
+              return (
+                <span className="pp-phase-pill" data-tone={pillTone}>
+                  <span className="pp-dot" data-state={pillTone} />
+                  <span>{label}</span>
+                </span>
+              );
+            }
+            if (disp === "waiting") {
+              return (
+                <span className="pp-phase-pill" data-tone="muted">
+                  <span className="pp-dot" data-state="offline" />
+                  <span>等待中</span>
+                </span>
+              );
+            }
+            if (disp === "closed") {
+              return (
+                <span className="pp-phase-pill" data-tone="ready">
+                  <span className="pp-dot" data-state="ready" />
+                  <span>已完成</span>
+                </span>
+              );
+            }
             return (
-              <span className="pp-phase-pill" data-tone={pillTone}>
-                <span className="pp-dot" data-state={pillTone} />
-                <span>{label}</span>
+              <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
+                <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
+                <span>{phaseMeta.label}</span>
               </span>
             );
-          }
-          if (disp === "waiting") {
-            return (
-              <span className="pp-phase-pill" data-tone="muted">
-                <span className="pp-dot" data-state="offline" />
-                <span>等待中</span>
-              </span>
-            );
-          }
-          if (disp === "closed") {
-            return (
-              <span className="pp-phase-pill" data-tone="ready">
-                <span className="pp-dot" data-state="ready" />
-                <span>已完成</span>
-              </span>
-            );
-          }
+          })();
+          if (subtasks.length === 0) return statusPill;
+          const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
           return (
-            <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-              <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />
-              <span>{phaseMeta.label}</span>
-            </span>
+            <>
+              {statusPill}
+              <Tooltip
+                content={isOverviewOpen ? "收起右侧概览与子任务" : "查看子任务（展开右侧概览）"}
+                placement="down"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-header-subtasks-btn"
+                    data-active={isOverviewOpen || undefined}
+                    data-running={hasRunningSubtask || undefined}
+                    aria-expanded={isOverviewOpen}
+                    onClick={handleToggleSubtasksOverview}
+                  >
+                    <span>{subtaskProgress.headerChipLabel}</span>
+                    <span className="pp-header-subtasks-chev" data-open={isOverviewOpen || undefined} aria-hidden="true">›</span>
+                  </button>
+                )}
+              />
+            </>
           );
         })()}
         actions={(() => {

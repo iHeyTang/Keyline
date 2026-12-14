@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
-import { resolveAgentMatterRole, selectAgentMatters } from "../../src/shared/agent-matters.ts";
+import { resolveAgentMatterRole, selectAgentMatters, summarizeMatterSubtasks } from "../../src/shared/agent-matters.ts";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-agent-matters-"));
@@ -157,4 +157,146 @@ test("buildMatterSummary automatically folds review assignees and mailbox handof
   assert.equal(resolveAgentMatterRole(found, "agent:lead"), "owner");
   assert.equal(resolveAgentMatterRole(found, "agent:coder"), "participant");
   assert.equal(resolveAgentMatterRole(found, "agent:reviewer"), "participant");
+});
+
+test("summarizeMatterSubtasks excludes stopped subtasks from active progress counts while keeping stopped count visible", () => {
+  assert.deepEqual(summarizeMatterSubtasks([]), {
+    total: 0,
+    activeTotal: 0,
+    done: 0,
+    stopped: 0,
+    running: 0,
+    headerChipLabel: "子任务 0",
+    overviewCountLabel: "0/0",
+    overviewBadgeCount: undefined,
+  });
+
+  assert.deepEqual(
+    summarizeMatterSubtasks([
+      { status: "completed" },
+      { status: "completed" },
+      { status: "stopped" },
+    ]),
+    {
+      total: 3,
+      activeTotal: 2,
+      done: 2,
+      stopped: 1,
+      running: 0,
+      headerChipLabel: "子任务 2/2",
+      overviewCountLabel: "2/2 · 1 已停止",
+      overviewBadgeCount: 2,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeMatterSubtasks([
+      { status: "completed" },
+      { status: "running" },
+    ]),
+    {
+      total: 2,
+      activeTotal: 2,
+      done: 1,
+      stopped: 0,
+      running: 1,
+      headerChipLabel: "子任务 1/2",
+      overviewCountLabel: "1/2",
+      overviewBadgeCount: 2,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeMatterSubtasks([{ status: "stopped" }]),
+    {
+      total: 1,
+      activeTotal: 0,
+      done: 0,
+      stopped: 1,
+      running: 0,
+      headerChipLabel: "子任务 1",
+      overviewCountLabel: "1 已停止",
+      overviewBadgeCount: 1,
+    },
+  );
+});
+
+test("recomputeMatterProgress and buildMatterSummary exclude stopped subtasks from denominator without losing collaborator or subtask records", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const matter = engine.handle("matter_create", {
+    title: "排查移动端下载问题",
+    text: "排查智能体工厂素材下载失败",
+    ownerAgentId: "agent:lead",
+  });
+
+  const sub1 = store.createBackgroundTask({
+    requestId: `sub:${matter.task.id}:1`,
+    title: "复核工厂附件保存",
+    text: "复核 1",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  const sub2 = store.createBackgroundTask({
+    requestId: `sub:${matter.task.id}:2`,
+    title: "复核三项修正",
+    text: "复核 2",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  const sub3 = store.createBackgroundTask({
+    requestId: `sub:${matter.task.id}:3`,
+    title: "独立复核三端下载",
+    text: "复核 3",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  for (const sub of [sub1, sub2]) {
+    const run = store.begin({
+      requestId: `run-${sub.id}`,
+      text: sub.text,
+      channelId: matter.task.channelId,
+      agentId: "agent:coder",
+      connection: mockConn,
+    }, sub.text, sub.id);
+    store.finish(run.id, "completed");
+  }
+  store.recomputeMatterProgress(matter.task.id);
+
+  let xray = store.getMatterXray(matter.task.id);
+  assert.equal(xray.matter.progressDone, 2);
+  assert.equal(xray.matter.progressTotal, 3);
+
+  // Stop the 3rd subtask -> active denominator becomes 2 (2/2), while subtaskCount & subtasks list still keep all 3
+  store.stopQueuedBackgroundTask(sub3.id, "手动停止");
+  xray = store.getMatterXray(matter.task.id);
+  assert.equal(xray.matter.progressDone, 2);
+  assert.equal(xray.matter.progressTotal, 2);
+  assert.equal(xray.matter.subtaskCount, 3);
+  assert.equal(xray.subtasks.length, 3);
+  assert.ok(xray.matter.collaboratorIds.includes("agent:reviewer"));
+
+  // Even if cached columns in SQLite are stale (e.g. legacy 2/3 row), buildMatterSummary computes live 2/2
+  store.db.prepare("UPDATE background_tasks SET progress_done = 2, progress_total = 3 WHERE id = ?").run(matter.task.id);
+  const listed = store.listMatters({}).find((m) => m.task.id === matter.task.id);
+  assert.equal(listed?.progressDone, 2);
+  assert.equal(listed?.progressTotal, 2);
 });

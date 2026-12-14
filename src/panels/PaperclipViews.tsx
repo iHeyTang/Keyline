@@ -1132,7 +1132,7 @@ export function TasksView({
       }
       if (disp === "in_progress") {
         return {
-          label: matter.progressTotal > 1 ? `${matter.progressDone}/${matter.progressTotal}` : phaseMeta.label,
+          label: phaseMeta.label,
           tone: "accent" as const,
         };
       }

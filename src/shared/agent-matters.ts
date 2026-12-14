@@ -1,4 +1,55 @@
-import type { MatterSummary } from "../../packages/agent/protocol.ts";
+import type { BackgroundTask, MatterSummary } from "../../packages/agent/protocol.ts";
+
+export interface MatterSubtaskProgressSummary {
+  /** Total recorded subtasks (including stopped). */
+  total: number;
+  /** Subtasks excluding manually stopped historical ones. */
+  activeTotal: number;
+  /** Completed subtasks. */
+  done: number;
+  /** Stopped subtasks. */
+  stopped: number;
+  /** Currently running or queued subtasks. */
+  running: number;
+  /** Compact header pill label (e.g. "子任务 2/2" or "子任务 1"). */
+  headerChipLabel: string;
+  /** Overview card counter label (e.g. "2/2 · 1 已停止", "2/2", or "1 已停止"). */
+  overviewCountLabel: string;
+  /** Badge count shown on the Overview sidebar tab. */
+  overviewBadgeCount: number | undefined;
+}
+
+export function summarizeMatterSubtasks(
+  subtasks: readonly Pick<BackgroundTask, "status">[],
+): MatterSubtaskProgressSummary {
+  const total = subtasks.length;
+  let done = 0;
+  let stopped = 0;
+  let running = 0;
+  for (const s of subtasks) {
+    if (s.status === "completed") done += 1;
+    else if (s.status === "stopped") stopped += 1;
+    else if (s.status === "running" || s.status === "queued") running += 1;
+  }
+  const activeTotal = total - stopped;
+  const headerChipLabel = activeTotal > 0
+    ? `子任务 ${done}/${activeTotal}`
+    : `子任务 ${total}`;
+  const overviewCountLabel = activeTotal > 0
+    ? (stopped > 0 ? `${done}/${activeTotal} · ${stopped} 已停止` : `${done}/${activeTotal}`)
+    : (stopped > 0 ? `${stopped} 已停止` : "0/0");
+  const overviewBadgeCount = activeTotal > 0 ? activeTotal : (total > 0 ? total : undefined);
+  return {
+    total,
+    activeTotal,
+    done,
+    stopped,
+    running,
+    headerChipLabel,
+    overviewCountLabel,
+    overviewBadgeCount,
+  };
+}
 
 export type AgentMatterRole = "owner" | "participant";
 
