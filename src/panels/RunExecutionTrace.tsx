@@ -631,11 +631,17 @@ export function RunExecutionTrace({
   const running = run.status === "running";
   const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
   const [now, setNow] = useState(Date.now);
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
   const [showRawLogs, setShowRawLogs] = useState(false);
   const [localPreviewArtifact, setLocalPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [localPreviewToolImage, setLocalPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const requestedLogsRef = useRef(false);
+
+  useEffect(() => {
+    setManualOpen(false);
+    setShowRawLogs(false);
+    requestedLogsRef.current = false;
+  }, [run.id]);
 
   const handleOpenArtifact = useCallback((artifact: AgentArtifactFile) => {
     if (onPreviewArtifact) {
@@ -743,9 +749,7 @@ export function RunExecutionTrace({
   const summaryText = showTraceTrigger
     ? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration })
     : "";
-  const open = showTraceTrigger && canExpand
-    ? (manualOpen !== null ? manualOpen : showLiveWorking && visibleSteps.length > 0)
-    : false;
+  const open = showTraceTrigger && canExpand ? manualOpen : false;
   const rawLogLines = cliLogs ?? [];
 
   const handleToggleOpen = () => {
