@@ -7,7 +7,6 @@ import {
 } from "./protocol.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
-  buildRuntimePermissionOptions,
   classifyRuntimePermissionAction,
   formatRuntimePermissionTitle,
   isSessionApprovalChoice,
@@ -17,6 +16,11 @@ import {
   sanitizeRuntimePermissionDetail,
   summarizeToolInputPreview,
 } from "./runtime-permissions.ts";
+import {
+  buildInspectedPermissionOptions,
+  buildInspectionDetailFields,
+  inspectRuntimePermissionRequest,
+} from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
   RuntimeEvent,
@@ -270,12 +274,31 @@ export async function runClaudeStreamControl(
       safetyMode,
     );
 
-    const toolKey = toolName.toLowerCase();
+    const command = typeof described.detail.command === "string" ? described.detail.command : undefined;
+    const paths = Array.isArray(described.detail.paths)
+      ? described.detail.paths.filter((p): p is string => typeof p === "string")
+      : undefined;
+    const networkHost = typeof described.detail.networkHost === "string" ? described.detail.networkHost : undefined;
+    const inspection = inspectRuntimePermissionRequest({
+      actionKind: classified.actionKind,
+      engineLabel,
+      rawTitle: described.title,
+      command,
+      toolName,
+      rawInput: toolInput,
+      cwd: request.cwd,
+      paths,
+      networkHost,
+    });
+
+    const toolKey = classified.actionKind === "external_send"
+      ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
+      : toolName.toLowerCase();
     let allow = false;
     let sessionAllow = false;
     let denyMessage = "用户在 Keyline 审批弹窗中拒绝了该操作。";
 
-    if (classified.decision === "allow" || (classified.decision === "ask" && sessionAllowedTools.has(toolKey) && classified.actionKind !== "external_send")) {
+    if (classified.decision === "allow" || (classified.decision === "ask" && toolKey && sessionAllowedTools.has(toolKey))) {
       allow = true;
     } else if (classified.decision === "reject") {
       allow = false;
@@ -286,25 +309,25 @@ export async function runClaudeStreamControl(
         const decision = normalizePermissionDecision(
           await request.onPermissionRequest({
             actionKind: classified.actionKind,
-            title: formatRuntimePermissionTitle(described.title, {
-              engineLabel,
-              command: typeof described.detail.command === "string" ? described.detail.command : undefined,
-              fallback: `允许 ${engineLabel} 调用工具 ${toolName}`,
-            }),
-            summary: boundText(described.summary, MAX_APPROVAL_SUMMARY_BYTES),
-            options: buildRuntimePermissionOptions({
-              allowSession: classified.actionKind !== "external_send",
-            }),
+            title: inspection.suggestedTitle
+              ?? formatRuntimePermissionTitle(described.title, {
+                engineLabel,
+                command,
+                fallback: `允许 ${engineLabel} 调用工具 ${toolName}`,
+              }),
+            summary: boundText(inspection.instantSummary || described.summary, MAX_APPROVAL_SUMMARY_BYTES),
+            options: buildInspectedPermissionOptions(inspection, classified.actionKind),
             detail: sanitizeRuntimePermissionDetail({
               engine: engineLabel,
               cwd: request.cwd,
               ...described.detail,
+              ...buildInspectionDetailFields(inspection),
             }),
           }),
         );
         allow = decision.status === "approved";
         sessionAllow = isSessionApprovalChoice(decision);
-        if (allow && sessionAllow) {
+        if (allow && sessionAllow && toolKey && inspection.grantRule?.canSession !== false) {
           sessionAllowedTools.add(toolKey);
         }
         if (!allow && decision.note?.trim()) {
@@ -330,7 +353,8 @@ export async function runClaudeStreamControl(
         behavior: "allow",
         updatedInput: toolInput,
       };
-      if (sessionAllow && permissionSuggestions && permissionSuggestions.length > 0) {
+      // Never grant blanket child-CLI Bash permissions on external_send; Keyline enforces target-scoped grants.
+      if (sessionAllow && classified.actionKind !== "external_send" && permissionSuggestions && permissionSuggestions.length > 0) {
         responsePayload.updatedPermissions = permissionSuggestions;
       }
       sendFrame({

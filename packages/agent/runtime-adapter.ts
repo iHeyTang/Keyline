@@ -15,7 +15,6 @@ import {
 import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
-  buildRuntimePermissionOptions,
   classifyRuntimePermissionAction,
   extractShellCommandFromInput,
   formatRuntimePermissionTitle,
@@ -27,6 +26,11 @@ import {
   type RuntimePermissionCallback,
   type RuntimePermissionRequest,
 } from "./runtime-permissions.ts";
+import {
+  buildInspectedPermissionOptions,
+  buildInspectionDetailFields,
+  inspectRuntimePermissionRequest,
+} from "./approval-command-inspector.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
@@ -2862,6 +2866,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     this.pool.clear();
   }
 
+  clearSessionAllowedKeys(): void {
+    for (const entry of this.pool.values()) {
+      entry.sessionAllowedKeys.clear();
+    }
+  }
+
   /** Exposed for tests/diagnostics to observe live warm ACP worker count. */
   warmProcessCount(): number {
     let count = 0;
@@ -3089,14 +3099,27 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write",
         );
         const sessionKey = turn.sessionId() || "__default__";
-        const permGroupKey = `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`;
-        const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);
         const engineLabel = turn.request.provider.name || "ACP";
-        const approvalTitle = formatRuntimePermissionTitle(rawTitle, {
+        const inspection = inspectRuntimePermissionRequest({
+          actionKind: classified.actionKind,
           engineLabel,
+          rawTitle,
           command,
-          fallback: "ACP 工具权限请求",
+          toolName: kindRaw || undefined,
+          rawInput,
+          cwd,
+          paths,
         });
+        const permGroupKey = classified.actionKind === "external_send"
+          ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
+          : `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`;
+        const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);
+        const approvalTitle = inspection.suggestedTitle
+          ?? formatRuntimePermissionTitle(rawTitle, {
+            engineLabel,
+            command,
+            fallback: "ACP 工具权限请求",
+          });
 
         void (async () => {
           let approved = false;
@@ -3107,7 +3130,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               approved = true;
             } else if (classified.decision === "reject") {
               approved = false;
-            } else if (sessionAllowSet?.has(permGroupKey) && classified.actionKind !== "external_send") {
+            } else if (permGroupKey && sessionAllowSet?.has(permGroupKey)) {
               approved = true;
               sessionAllow = true;
             } else if (turn.request.onPermissionRequest) {
@@ -3117,10 +3140,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                   await turn.request.onPermissionRequest({
                     actionKind: classified.actionKind,
                     title: approvalTitle,
-                    summary: `${engineLabel} 请求执行受限操作，请确认是否放行。`,
-                    options: buildRuntimePermissionOptions({
-                      allowSession: classified.actionKind !== "external_send",
-                    }),
+                    summary: inspection.instantSummary,
+                    options: buildInspectedPermissionOptions(inspection, classified.actionKind),
                     detail: sanitizeRuntimePermissionDetail({
                       engine: engineLabel,
                       requestType: kindRaw.toLowerCase().startsWith("edit") || kindRaw.toLowerCase().startsWith("write")
@@ -3132,12 +3153,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                       ...(cwd ? { cwd } : {}),
                       ...(paths.length > 0 ? { paths } : {}),
                       ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 1_200) } : {}),
+                      ...buildInspectionDetailFields(inspection),
                     }),
                   }),
                 );
                 approved = decision.status === "approved";
                 sessionAllow = isSessionApprovalChoice(decision);
-                if (approved && sessionAllow) {
+                if (approved && sessionAllow && permGroupKey && inspection.grantRule?.canSession !== false) {
                   let set = entry.sessionAllowedKeys.get(sessionKey);
                   if (!set) {
                     set = new Set();
@@ -3162,7 +3184,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
           const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
           const allowAlwaysOption = options.find((opt) => opt.kind === "allow_always")?.optionId;
-          const allowOption = (sessionAllow ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
+          // Security boundary: for external_send, ALWAYS return allow_once to the child runtime so Keyline
+          // remains the authoritative gate for target-scoped grants and immediate revocation.
+          const useChildAlways = sessionAllow && classified.actionKind !== "external_send";
+          const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
             ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
             ?? "allow";
           const rejectOption = options.find((opt) => opt.kind === "reject_once" || opt.kind === "reject_always")?.optionId ?? "reject";

@@ -18,6 +18,7 @@ import {
   buildRuntimePermissionOptions,
   formatRuntimePermissionTitle,
   isAlwaysApprovalChoice,
+  isExternalSendShellCommand,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
@@ -25,6 +26,11 @@ import {
   sanitizeRuntimePermissionDetail,
   summarizeToolInputPreview,
 } from "./runtime-permissions.ts";
+import {
+  buildInspectedPermissionOptions,
+  buildInspectionDetailFields,
+  inspectRuntimePermissionRequest,
+} from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
   RuntimeEvent,
@@ -951,30 +957,53 @@ export async function runCodexViaAppServer(
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const netCtx = asRecord(params.networkApprovalContext);
         const networkHost = netCtx && typeof netCtx.host === "string" ? netCtx.host : undefined;
+        const actionKind: ApprovalActionKind = !networkHost && command && isExternalSendShellCommand(command)
+          ? "external_send"
+          : "destructive_command";
+        const inspection = inspectRuntimePermissionRequest({
+          actionKind,
+          engineLabel: "Codex",
+          rawTitle: reason,
+          command: command || undefined,
+          cwd,
+          networkHost,
+          rawInput: reason ? { reason } : undefined,
+        });
         const title = networkHost
           ? `允许 Codex 访问网络主机 ${networkHost}`
-          : command
-            ? `允许 Codex 执行命令：${boundText(command.replace(/\s+/g, " ").trim(), 80)}`
-            : "允许 Codex 执行受限命令";
+          : inspection.suggestedTitle
+            ?? (command
+              ? `允许 Codex 执行命令：${boundText(command.replace(/\s+/g, " ").trim(), 80)}`
+              : "允许 Codex 执行受限命令");
         const summary = reason
           ?? (networkHost
             ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
-            : "Codex 请求在沙箱外或以更高权限执行此命令。");
+            : inspection.instantSummary);
+        const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
+        const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
+        const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
         const decision = await askUser({
-          actionKind: "destructive_command",
+          actionKind,
           title,
           summary,
+          allowSession: Boolean(sessionOpt),
+          allowAlways: Boolean(alwaysOpt),
+          ...(sessionOpt ? { sessionLabel: sessionOpt.label, sessionDescription: sessionOpt.description } : {}),
+          ...(alwaysOpt ? { alwaysLabel: alwaysOpt.label, alwaysDescription: alwaysOpt.description } : {}),
           detail: {
             requestType: "command_execution",
             ...(command ? { command } : {}),
             ...(cwd ? { cwd } : {}),
             ...(reason ? { reason } : {}),
             ...(networkHost ? { networkHost, networkProtocol: netCtx?.protocol } : {}),
+            ...buildInspectionDetailFields(inspection),
           },
         });
         let codexDecision: unknown = "decline";
         if (decision.status === "approved") {
-          codexDecision = isSessionApprovalChoice(decision) ? "acceptForSession" : "accept";
+          codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send"
+            ? "acceptForSession"
+            : "accept";
         }
         sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
         return;

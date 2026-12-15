@@ -711,10 +711,37 @@ function buildCompactCardContent(
     const previewMarkdown = `${titleRow}\n\`${previewCmd}\`${moreHint}`;
     const resolvedDigest = `\`${truncateLine(escapeInlineCode(firstCmd), 52)}\`${extraLineCount > 0 ? ` (+${extraLineCount}行)` : ""}`;
 
-    const needsCollapse = extraLineCount > 0 || unwrapped.length > 72 || Boolean(cwd && cwd.length > 34) || (!isBoilerplateCommandSummary(summary));
+    const aiExp = detail.aiCommandExplanation && typeof detail.aiCommandExplanation === "object" && !Array.isArray(detail.aiCommandExplanation)
+      ? detail.aiCommandExplanation as Record<string, unknown>
+      : undefined;
+    const aiWhat = aiExp?.status === "ready" && typeof aiExp.whatItDoes === "string" && aiExp.whatItDoes.trim()
+      ? aiExp.whatItDoes.trim()
+      : undefined;
+    const aiImpact = aiExp?.status === "ready" && typeof aiExp.impact === "string" && aiExp.impact.trim()
+      ? aiExp.impact.trim()
+      : undefined;
+    const aiFocus = aiExp?.status === "ready" && typeof aiExp.checkFocus === "string" && aiExp.checkFocus.trim()
+      ? aiExp.checkFocus.trim()
+      : undefined;
+    const interceptionReason = typeof detail.interceptionReason === "string" && detail.interceptionReason.trim()
+      ? detail.interceptionReason.trim()
+      : undefined;
+
+    const needsCollapse = extraLineCount > 0 || unwrapped.length > 72 || Boolean(cwd && cwd.length > 34) || (!isBoilerplateCommandSummary(summary)) || Boolean(aiWhat || interceptionReason);
     if (needsCollapse) {
-      if (summary && !isBoilerplateCommandSummary(summary)) {
-        extraDetailBlocks.push(truncateLine(summary, 300));
+      if (aiWhat) {
+        const expLines = [`**人话解读**：${truncateLine(aiWhat, 220)}`];
+        if (aiImpact) expLines.push(`**影响风险**：${truncateLine(aiImpact, 200)}`);
+        if (aiFocus) expLines.push(`**核对重点**：${truncateLine(aiFocus, 200)}`);
+        if (interceptionReason) expLines.push(`**拦截原因**：${truncateLine(interceptionReason, 180)}`);
+        extraDetailBlocks.push(expLines.join("\n"));
+      } else {
+        if (summary && !isBoilerplateCommandSummary(summary)) {
+          extraDetailBlocks.push(truncateLine(summary, 300));
+        }
+        if (interceptionReason) {
+          extraDetailBlocks.push(`**拦截原因**：${truncateLine(interceptionReason, 180)}`);
+        }
       }
       extraDetailBlocks.push(`\`\`\`sh\n${escapeCodeFence(truncateLine(command, 800))}\n\`\`\``);
       if (cwd) {

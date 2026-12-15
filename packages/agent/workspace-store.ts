@@ -3092,6 +3092,25 @@ export class WorkspaceStore {
     return row ? approvalFromRow(row) : null;
   }
 
+  updatePendingApprovalDetail(
+    id: string,
+    detailPatch: Record<string, unknown>,
+  ): ApprovalRequest | null {
+    const approvalId = id.trim();
+    if (!approvalId) return null;
+    const existing = this.getApproval(approvalId);
+    if (!existing || existing.status !== "pending") return null;
+    const merged = normalizeJsonObject({
+      ...existing.detail,
+      ...detailPatch,
+    }, "审批详情");
+    const updated = this.db.prepare(
+      "UPDATE approval_requests SET detail_json = ? WHERE id = ? AND status = 'pending'",
+    ).run(JSON.stringify(merged), approvalId);
+    if (updated.changes !== 1) return null;
+    return this.getApproval(approvalId);
+  }
+
   resolveApproval(
     id: string,
     status: Exclude<ApprovalStatus, "pending">,
