@@ -26,6 +26,8 @@ export interface A2UIOption {
   count?: number;
 }
 
+export type A2UIKeyValueLayout = "inline" | "grid" | "list";
+
 export interface A2UIKeyValueItem {
   label: string;
   value: string;
@@ -146,8 +148,10 @@ export type A2UIComponentProps =
     }
   | {
       type: "KeyValue";
+      title?: A2UIValue<string>;
+      subtitle?: A2UIValue<string>;
       items: A2UIValue<A2UIKeyValueItem[]>;
-      layout?: "inline" | "grid";
+      layout?: A2UIKeyValueLayout;
     }
   | {
       type: "CodeBlock";
@@ -800,6 +804,45 @@ export function normalizeA2UICalloutTone(raw: unknown): "info" | "ok" | "warn" |
   return "info";
 }
 
+export function normalizeA2UIKeyValueLayout(raw: unknown): A2UIKeyValueLayout | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "list" || v === "rows" || v === "row" || v === "stack" || v === "vertical" || v === "status") {
+    return "list";
+  }
+  if (v === "grid" || v === "cards" || v === "tiles") {
+    return "grid";
+  }
+  if (v === "inline") {
+    return "inline";
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the effective visual layout for a KeyValue block.
+ * In inline chat replies, full-width status rows (`list`) hold much more text per line than narrow
+ * multi-column tiles (`grid`), preventing cramped wrapping whenever items carry explanatory notes,
+ * descriptive labels/statuses, or ≥4 entries. Standalone micro-tools keep explicit `grid` untouched.
+ */
+export function resolveEffectiveKeyValueLayout(
+  layout: A2UIKeyValueLayout | undefined,
+  items: readonly A2UIKeyValueItem[],
+  options?: { inline?: boolean },
+): A2UIKeyValueLayout {
+  const requested = layout ?? "inline";
+  if (requested === "list" || requested === "inline") return requested;
+  if (!options?.inline || items.length === 0) return "grid";
+  if (items.length > 3) return "list";
+  const hasVerboseEntry = items.some((item) => {
+    const label = coerceA2UIText(item.label)?.trim() ?? "";
+    const value = coerceA2UIText(item.value)?.trim() ?? "";
+    const note = coerceA2UIText(item.note)?.trim() ?? "";
+    return note.length > 0 || label.length > 12 || value.length > 10;
+  });
+  return hasVerboseEntry ? "list" : "grid";
+}
+
 const TEXT_CARRIER_KEYS = [
   "label",
   "text",
@@ -1166,6 +1209,17 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       normalizeOptionalTextField(next, "searchPlaceholder");
       break;
     case "KeyValue":
+      normalizeOptionalTextField(next, "title");
+      normalizeOptionalTextField(next, "subtitle");
+      if (next.layout !== undefined) {
+        const normalizedLayout = normalizeA2UIKeyValueLayout(next.layout);
+        if (normalizedLayout) next.layout = normalizedLayout;
+        else delete next.layout;
+      }
+      if (next.items === undefined && next.rows !== undefined) {
+        next.items = next.rows;
+      }
+      delete next.rows;
       if (!Array.isArray(next.items) && !isPathBinding(next.items)) {
         next.items = [];
       } else if (Array.isArray(next.items)) {

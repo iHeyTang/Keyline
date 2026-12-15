@@ -2194,6 +2194,7 @@ export type {
   A2UIComponent,
   A2UIEffect,
   A2UIKeyValueItem,
+  A2UIKeyValueLayout,
   A2UIListItem,
   A2UIMessage,
   A2UIOption,

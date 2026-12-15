@@ -26,9 +26,11 @@ import {
   isPathBinding,
   isSafeA2UIHref,
   normalizeA2UICalloutTone,
+  normalizeA2UIKeyValueLayout,
   normalizeA2UITone,
   resolveA2UIValue,
   resolveActionContext,
+  resolveEffectiveKeyValueLayout,
   setDataAtPath,
   type A2UIActionSpec,
   type A2UIComponent,
@@ -57,6 +59,7 @@ export interface KeylineA2UIRendererProps {
   onOpenLink?: (href: string) => void;
   resolveActionState?: (spec: A2UIActionSpec, dataModel: Record<string, unknown>) => A2UIResolvedActionState | undefined;
   busy?: boolean;
+  inline?: boolean;
 }
 
 function resolveA2UIText(
@@ -773,6 +776,7 @@ export function KeylineA2UIRenderer({
   onOpenLink,
   resolveActionState,
   busy = false,
+  inline = false,
 }: KeylineA2UIRendererProps) {
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const latestDataRef = useRef(surface.dataModel);
@@ -1073,33 +1077,112 @@ export function KeylineA2UIRenderer({
           ? rawItems.filter((it): it is A2UIKeyValueItem => Boolean(it && typeof it === "object"))
           : [];
         if (items.length === 0) return null;
-        return (
-          <div key={comp.id} className="a2ui-kv" data-layout={comp.layout ?? "inline"}>
-            {items.map((item, idx) => {
-              const label = coerceA2UIText(item.label) ?? "";
-              const rawVal = item.value as unknown;
-              const valObj = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)
-                ? (rawVal as Record<string, unknown>)
-                : null;
-              const value = coerceA2UIText(rawVal) ?? "";
-              const tone = normalizeA2UITone(item.tone ?? valObj?.tone ?? valObj?.status);
-              const note = coerceA2UIText(item.note);
-              return (
-                <div key={`${label}-${idx}`} className="a2ui-kv-item" data-tone={tone}>
-                  <span className="a2ui-kv-label">{label}</span>
-                  <span
-                    className="a2ui-kv-value"
-                    data-mono={item.mono ? "true" : undefined}
-                    data-tone={tone}
-                  >
-                    {value}
-                  </span>
-                  {note && <span className="a2ui-kv-note">{note}</span>}
+        const title = resolveA2UIText(comp.title, dm);
+        const subtitle = resolveA2UIText(comp.subtitle, dm);
+        const effectiveLayout = resolveEffectiveKeyValueLayout(
+          normalizeA2UIKeyValueLayout(comp.layout),
+          items,
+          { inline },
+        );
+
+        const parsedItems = items.map((item) => {
+          const label = coerceA2UIText(item.label) ?? "";
+          const rawVal = item.value as unknown;
+          const valObj = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)
+            ? (rawVal as Record<string, unknown>)
+            : null;
+          const value = coerceA2UIText(rawVal) ?? "";
+          const tone = normalizeA2UITone(item.tone ?? valObj?.tone ?? valObj?.status);
+          const note = coerceA2UIText(item.note)?.trim() || undefined;
+          return { label, value, tone, note, mono: item.mono === true };
+        });
+
+        if (effectiveLayout === "list") {
+          const hasAnyTone = parsedItems.some((it) => Boolean(it.tone && it.tone !== "neutral"));
+          return (
+            <div
+              key={comp.id}
+              className="a2ui-kv"
+              data-layout="list"
+              data-has-tones={hasAnyTone ? "true" : undefined}
+            >
+              {(title || subtitle) && (
+                <div className="a2ui-kv-head">
+                  {title && <span className="a2ui-kv-head-title">{title}</span>}
+                  {subtitle && <span className="a2ui-kv-head-sub">{subtitle}</span>}
                 </div>
-              );
-            })}
+              )}
+              <div className="a2ui-kv-list-rows" role="list">
+                {parsedItems.map((item, idx) => {
+                  const usePill = Boolean(
+                    item.tone && item.tone !== "neutral" && item.value.length > 0 && item.value.length <= 18,
+                  );
+                  return (
+                    <div
+                      key={`${item.label}-${idx}`}
+                      className="a2ui-kv-item"
+                      role="listitem"
+                      data-tone={item.tone}
+                      data-has-note={item.note ? "true" : undefined}
+                    >
+                      {hasAnyTone && (
+                        <span className="a2ui-kv-dot" data-tone={item.tone ?? "neutral"} aria-hidden="true" />
+                      )}
+                      <div className="a2ui-kv-row-main">
+                        <div className="a2ui-kv-row-lead">
+                          {item.label && <span className="a2ui-kv-label">{item.label}</span>}
+                          {item.note && <span className="a2ui-kv-note">{item.note}</span>}
+                        </div>
+                        {item.value && (
+                          <span
+                            className="a2ui-kv-value"
+                            data-mono={item.mono ? "true" : undefined}
+                            data-tone={item.tone}
+                            data-pill={usePill ? "true" : undefined}
+                          >
+                            {item.value}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+
+        const kvBody = (
+          <div key={title || subtitle ? undefined : comp.id} className="a2ui-kv" data-layout={effectiveLayout}>
+            {parsedItems.map((item, idx) => (
+              <div key={`${item.label}-${idx}`} className="a2ui-kv-item" data-tone={item.tone}>
+                <span className="a2ui-kv-label">{item.label}</span>
+                <span
+                  className="a2ui-kv-value"
+                  data-mono={item.mono ? "true" : undefined}
+                  data-tone={item.tone}
+                >
+                  {item.value}
+                </span>
+                {item.note && <span className="a2ui-kv-note">{item.note}</span>}
+              </div>
+            ))}
           </div>
         );
+
+        if (title || subtitle) {
+          return (
+            <div key={comp.id} className="a2ui-kv-section">
+              <div className="a2ui-kv-caption-head">
+                {title && <span className="a2ui-kv-head-title">{title}</span>}
+                {subtitle && <span className="a2ui-kv-head-sub">{subtitle}</span>}
+              </div>
+              {kvBody}
+            </div>
+          );
+        }
+
+        return kvBody;
       }
 
       case "CodeBlock": {

@@ -17,7 +17,7 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 
 - `Text`: `{ id, type: "Text", text, variant?: "title"|"subtitle"|"body"|"caption"|"mono"|"muted", clamp?: number, selectable?: boolean }`
 - `Badge`: `{ id, type: "Badge", label, tone?: "neutral"|"accent"|"ok"|"warn"|"danger" }`
-- `KeyValue`: `{ id, type: "KeyValue", items: [{ label, value, mono?, tone?, note? }], layout?: "inline"|"grid" }`
+- `KeyValue`: `{ id, type: "KeyValue", title?, subtitle?, items: [{ label, value, mono?, tone?, note? }], layout?: "inline"|"grid"|"list" }`
 - `CodeBlock`: `{ id, type: "CodeBlock", code, language?: "json"|"text"|"diff"|"plain", title?, meta?, copyable?: boolean, maxHeight?: number, grow?: boolean, emptyText? }`
 - `JsonTree`: `{ id, type: "JsonTree", data, rootLabel?, emptyText? }`
 - `DiffView`: `{ id, type: "DiffView", before, after, mode?: "side-by-side"|"unified", ignoreWhitespace?, changesOnly?, beforeLabel?, afterLabel? }`
