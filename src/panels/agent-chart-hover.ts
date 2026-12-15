@@ -59,22 +59,33 @@ export function attachPathHover(view: View, container: HTMLElement, padding: num
       && Math.min(point.y, y2) <= height + 1 && Math.max(point.y, y2) >= -1;
   });
   const [originX, originY] = view.origin().map(value => value + padding);
+  const previousPosition = container.style.position;
+  let forcedRelative = false;
+  if (typeof getComputedStyle === "function" && getComputedStyle(container).position === "static") {
+    container.style.position = "relative";
+    forcedRelative = true;
+  }
   const marker = document.createElement("span");
   marker.className = "agent-chart-hover-point";
   marker.setAttribute("aria-hidden", "true");
   marker.hidden = true;
   container.append(marker);
+  let active = false;
   const leave = () => {
+    if (!active && marker.hidden) return;
+    active = false;
     marker.hidden = true;
     show(null, null);
   };
   const move = (event: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return leave();
     const x = (event.clientX - rect.left) * canvas.offsetWidth / rect.width - originX;
     const y = (event.clientY - rect.top) * canvas.offsetHeight / rect.height - originY;
     if (x < -1 || x > width + 1 || y < -1 || y > height + 1) return leave();
     const point = nearest(points, x, y);
     if (!point) return leave();
+    active = true;
     marker.hidden = false;
     marker.style.left = (Math.max(0, Math.min(width, point.x)) + originX) + "px";
     marker.style.top = (Math.max(0, Math.min(height, point.y)) + originY) + "px";
@@ -82,13 +93,19 @@ export function attachPathHover(view: View, container: HTMLElement, padding: num
     marker.style.backgroundColor = typeof color === "string" ? color : "";
     show(event, point.tooltip);
   };
+  const win = canvas.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : undefined);
   canvas.addEventListener("pointermove", move);
   canvas.addEventListener("pointerleave", leave);
   canvas.addEventListener("pointercancel", leave);
+  win?.addEventListener("scroll", leave, true);
+  win?.addEventListener("blur", leave);
   return () => {
     canvas.removeEventListener("pointermove", move);
     canvas.removeEventListener("pointerleave", leave);
     canvas.removeEventListener("pointercancel", leave);
+    win?.removeEventListener("scroll", leave, true);
+    win?.removeEventListener("blur", leave);
     marker.remove();
+    if (forcedRelative) container.style.position = previousPosition;
   };
 }

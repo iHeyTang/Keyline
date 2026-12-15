@@ -2076,6 +2076,29 @@
   margin-bottom: 8px;
 }
 
+.a2ui-chart-viewport {
+  position: relative;
+  min-inline-size: 0;
+}
+
+.a2ui-chart-vega,
+.a2ui-chart-vega > div {
+  position: relative;
+}
+
+.a2ui-chart-vega canvas {
+  display: block;
+  max-inline-size: 100%;
+}
+
+.a2ui-chart-viewport:not([data-hovering]) .agent-chart-hover-point {
+  visibility: hidden;
+}
+
+.a2ui-chart-card .agent-chart-hover-point {
+  border-color: var(--a2ui-surface-input);
+}
+
 .a2ui-chart-mermaid {
   overflow: auto;
 }
