@@ -1,15 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Button,
@@ -45,7 +48,17 @@ import {
   type A2UIUserAction,
   type A2UIValue,
 } from "../../packages/agent/a2ui.ts";
+import {
+  detectUnfencedCodeBlock,
+  formatCode,
+  getCodeLanguageLabel,
+  normalizeCodeLanguage,
+  shouldAutoFormatCode,
+} from "../../packages/agent/code-syntax.ts";
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
+import { visualKind } from "../panels/agent-visual-source";
+import { splitMarkdownDisclosures } from "../panels/markdown-disclosure";
+import { renderHighlightedCode } from "../shared/code-highlight";
 import "./a2ui.css";
 
 export interface A2UIActionTooltipSpec {
@@ -241,45 +254,6 @@ function renderGlyph(kind?: string): ReactNode {
   }
 }
 
-/** Lightweight, zero-dependency syntax tokenizer for JSON code blocks. */
-function renderHighlightedJson(code: string): ReactNode {
-  if (code.length > 80_000) return code;
-  const parts: ReactNode[] = [];
-  const regex = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-  while ((match = regex.exec(code)) !== null) {
-    if (match.index > last) {
-      parts.push(code.slice(last, match.index));
-    }
-    const [full, strTok, colon, kw] = match;
-    if (strTok !== undefined) {
-      parts.push(
-        <span key={keyIdx++} className={colon ? "a2ui-tok-key" : "a2ui-tok-str"}>
-          {strTok}
-        </span>,
-      );
-      if (colon) parts.push(colon);
-    } else if (kw !== undefined) {
-      parts.push(
-        <span key={keyIdx++} className={kw === "null" ? "a2ui-tok-null" : "a2ui-tok-bool"}>
-          {kw}
-        </span>,
-      );
-    } else {
-      parts.push(
-        <span key={keyIdx++} className="a2ui-tok-num">
-          {full}
-        </span>,
-      );
-    }
-    last = match.index + full.length;
-  }
-  if (last < code.length) parts.push(code.slice(last));
-  return parts;
-}
-
 function A2UICodeBlockView({
   code,
   language,
@@ -289,45 +263,94 @@ function A2UICodeBlockView({
   maxHeight,
   grow,
   emptyText,
+  autoFormat = false,
+  showHeaderBar = false,
 }: {
   code: string;
-  language?: "json" | "text" | "diff" | "plain";
+  language?: string;
   title?: string;
   meta?: string;
   copyable?: boolean;
   maxHeight?: number;
   grow?: boolean;
   emptyText?: string;
+  autoFormat?: boolean;
+  showHeaderBar?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
+  const normalizedLang = normalizeCodeLanguage(language);
+  const langLabel = getCodeLanguageLabel(language);
+
+  const formattedCode = useMemo(
+    () => (autoFormat || showHeaderBar ? formatCode(code, language) : null),
+    [autoFormat, showHeaderBar, code, language],
+  );
+  const defaultFormatted = useMemo(
+    () => Boolean(autoFormat && formattedCode && shouldAutoFormatCode(code, language)),
+    [autoFormat, formattedCode, code, language],
+  );
+  const [formattedMode, setFormattedMode] = useState(defaultFormatted);
+
+  useEffect(() => {
+    setFormattedMode(defaultFormatted);
+  }, [defaultFormatted, code, language]);
+
+  const displayCode = formattedMode && formattedCode ? formattedCode : code;
+  const highlighted = useMemo(
+    () => renderHighlightedCode(displayCode, normalizedLang),
+    [displayCode, normalizedLang],
+  );
 
   const handleCopy = async () => {
-    if (!code) return;
+    if (!displayCode) return;
     try {
-      await invoke("copy_text", { text: code });
+      await invoke("copy_text", { text: displayCode });
     } catch {
-      try { await navigator.clipboard.writeText(code); } catch { /* ignore */ }
+      try { await navigator.clipboard.writeText(displayCode); } catch { /* ignore */ }
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
 
-  const showHead = Boolean(title || meta);
-  const showFloatingCopy = Boolean(!showHead && copyable && code.trim().length > 0);
+  const canToggleFormat = Boolean(formattedCode && (autoFormat || showHeaderBar));
+  const showLangPill = Boolean(
+    langLabel && (showHeaderBar || Boolean(title) || Boolean(meta))
+    && (!title || title.trim().toUpperCase() !== langLabel.toUpperCase()),
+  );
+  const showHead = Boolean(
+    title || meta || (showHeaderBar && (langLabel || canToggleFormat || (copyable && displayCode.trim().length > 0))),
+  );
+  const showFloatingCopy = Boolean(!showHead && copyable && displayCode.trim().length > 0);
 
   return (
-    <div className="a2ui-codeblock" data-grow={grow ? "true" : undefined}>
+    <div
+      className="a2ui-codeblock"
+      data-grow={grow ? "true" : undefined}
+      data-language={normalizedLang !== "plain" ? normalizedLang : undefined}
+    >
       {showHead && (
         <div className="a2ui-codeblock-head">
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <div className="a2ui-codeblock-head-left">
+            {showLangPill && <span className="a2ui-codeblock-lang">{langLabel}</span>}
             {title && <span className="a2ui-codeblock-title">{title}</span>}
             {meta && <span className="a2ui-field-meta">{meta}</span>}
           </div>
-          {copyable && code.trim().length > 0 && (
-            <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
-              {copied ? "已复制" : "复制"}
-            </Button>
-          )}
+          <div className="a2ui-codeblock-head-actions">
+            {canToggleFormat && (
+              <Button
+                variant="text"
+                size="small"
+                onClick={() => setFormattedMode((prev) => !prev)}
+              >
+                {formattedMode ? "原文" : "格式化"}
+              </Button>
+            )}
+            {copyable && displayCode.trim().length > 0 && (
+              <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
+                {copied ? "已复制" : "复制"}
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {showFloatingCopy && (
@@ -337,13 +360,13 @@ function A2UICodeBlockView({
           </Button>
         </div>
       )}
-      {code ? (
+      {displayCode ? (
         <pre
           className="a2ui-codeblock-pre"
           data-has-floating-copy={showFloatingCopy ? "true" : undefined}
           style={maxHeight ? { maxHeight } : undefined}
         >
-          {language === "json" ? renderHighlightedJson(code) : code}
+          <code>{highlighted}</code>
         </pre>
       ) : (
         <div className="a2ui-empty" style={{ padding: "24px 16px" }}>
@@ -780,6 +803,133 @@ function A2UIFileDropView({
   );
 }
 
+const A2UI_REMARK_PLUGINS: NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]> = [
+  [remarkGfm, { singleTilde: false }],
+];
+
+const A2UIMarkdownContext = createContext<{
+  onOpenLink?: (href: string) => void;
+}>({});
+
+const A2UIMarkdownAnchor: Components["a"] = ({ href, children, ...rest }) => {
+  const { onOpenLink } = useContext(A2UIMarkdownContext);
+  const safeHref = isSafeA2UIHref(href);
+  if (!safeHref) return <span>{children}</span>;
+  return (
+    <a
+      {...rest}
+      href={safeHref}
+      onClick={(e) => {
+        if (!onOpenLink) return;
+        e.preventDefault();
+        onOpenLink(safeHref);
+      }}
+    >
+      {children}
+    </a>
+  );
+};
+
+const A2UIMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
+  const codeNode = node?.children.length === 1 ? node.children[0] : undefined;
+  if (codeNode?.type !== "element" || codeNode.tagName !== "code") {
+    return <pre {...props}>{children}</pre>;
+  }
+  const classes = codeNode.properties?.className;
+  const languages = Array.isArray(classes)
+    ? classes.map((name) => String(name).replace(/^language-/, ""))
+    : [];
+  const primaryLang = languages.find((lang) => lang.trim().length > 0);
+  const source = codeNode.children
+    .map((part) => (part.type === "text" ? part.value : ""))
+    .join("")
+    .trimEnd();
+
+  const chartKind = languages.map((lang) => visualKind(lang)).find(Boolean);
+  if (chartKind) {
+    return <A2UIChartView kind={chartKind} spec={source} />;
+  }
+
+  return (
+    <A2UICodeBlockView
+      code={source}
+      language={primaryLang || "plain"}
+      copyable
+      autoFormat
+      showHeaderBar
+    />
+  );
+};
+
+const A2UIMarkdownTable: Components["table"] = ({ children }) => (
+  <div className="a2ui-markdown-table" role="region" aria-label="表格" tabIndex={0}>
+    <table>{children}</table>
+  </div>
+);
+
+const A2UI_MARKDOWN_COMPONENTS: Components = {
+  a: A2UIMarkdownAnchor,
+  pre: A2UIMarkdownPre,
+  table: A2UIMarkdownTable,
+};
+
+function A2UIMarkdownView({
+  content,
+  compact = false,
+  maxHeight,
+  onOpenLink,
+}: {
+  content: string;
+  compact?: boolean;
+  maxHeight?: number;
+  onOpenLink?: (href: string) => void;
+}) {
+  const ctxValue = useMemo(() => ({ onOpenLink }), [onOpenLink]);
+  const disclosureSegments = useMemo(() => splitMarkdownDisclosures(content), [content]);
+
+  return (
+    <A2UIMarkdownContext.Provider value={ctxValue}>
+      <div
+        className={`a2ui-markdown${compact ? " a2ui-markdown-compact" : ""}`}
+        style={maxHeight ? { maxHeight, overflowY: "auto" } : undefined}
+      >
+        {disclosureSegments ? (
+          disclosureSegments.map((seg, idx) => (
+            seg.kind === "disclosure" ? (
+              <A2UICollapsibleView
+                key={`md-disc-${idx}-${seg.summary}`}
+                title={seg.summary}
+                defaultOpen={seg.defaultOpen}
+                content={seg.body}
+                onOpenLink={onOpenLink}
+              />
+            ) : (
+              <ReactMarkdown
+                key={`md-seg-${idx}`}
+                skipHtml
+                remarkPlugins={A2UI_REMARK_PLUGINS}
+                components={A2UI_MARKDOWN_COMPONENTS}
+              >
+                {seg.text}
+              </ReactMarkdown>
+            )
+          ))
+        ) : (
+          <ReactMarkdown
+            skipHtml
+            remarkPlugins={A2UI_REMARK_PLUGINS}
+            components={A2UI_MARKDOWN_COMPONENTS}
+          >
+            {content}
+          </ReactMarkdown>
+        )}
+      </div>
+    </A2UIMarkdownContext.Provider>
+  );
+}
+
+const HAS_MARKDOWN_FENCE_RE = /(?:^|\n)[ \t]{0,3}(?:`{3,}|~{3,})/;
+
 function A2UICollapsibleView({
   title,
   subtitle,
@@ -787,6 +937,9 @@ function A2UICollapsibleView({
   badgeTone,
   defaultOpen = false,
   content,
+  code,
+  language,
+  copyable,
   onOpenLink,
   children,
 }: {
@@ -796,11 +949,24 @@ function A2UICollapsibleView({
   badgeTone?: A2UITone;
   defaultOpen?: boolean;
   content?: string;
+  code?: string;
+  language?: string;
+  copyable?: boolean;
   onOpenLink?: (href: string) => void;
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const hasExplicitCode = Boolean(code && code.trim().length > 0);
   const hasContent = Boolean(content && content.trim().length > 0);
+  const explicitLang = language && normalizeCodeLanguage(language) !== "plain" ? language : undefined;
+
+  const detectedContentCode = useMemo(() => {
+    if (hasExplicitCode || !hasContent) return null;
+    if (explicitLang && !HAS_MARKDOWN_FENCE_RE.test(content!)) {
+      return { code: content!, language: explicitLang };
+    }
+    return detectUnfencedCodeBlock(content!, title);
+  }, [hasExplicitCode, hasContent, explicitLang, content, title]);
 
   return (
     <div className="a2ui-collapsible" data-open={open ? "true" : undefined}>
@@ -836,34 +1002,30 @@ function A2UICollapsibleView({
       </button>
       {open && (
         <div className="a2ui-collapsible-body">
-          {hasContent && (
-            <div className="a2ui-markdown a2ui-markdown-compact">
-              <ReactMarkdown
-                skipHtml
-                remarkPlugins={[remarkGfm]}
-                components={onOpenLink ? {
-                  a: ({ href, children: linkChildren, ...rest }) => {
-                    const safeHref = isSafeA2UIHref(href);
-                    if (!safeHref) return <span>{linkChildren}</span>;
-                    return (
-                      <a
-                        {...rest}
-                        href={safeHref}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          onOpenLink(safeHref);
-                        }}
-                      >
-                        {linkChildren}
-                      </a>
-                    );
-                  },
-                } : undefined}
-              >
-                {content!}
-              </ReactMarkdown>
-            </div>
+          {hasContent && !detectedContentCode && (
+            <A2UIMarkdownView
+              content={content!}
+              compact
+              onOpenLink={onOpenLink}
+            />
           )}
+          {hasExplicitCode ? (
+            <A2UICodeBlockView
+              code={code!}
+              language={language || "plain"}
+              copyable={copyable ?? true}
+              autoFormat
+              showHeaderBar
+            />
+          ) : detectedContentCode ? (
+            <A2UICodeBlockView
+              code={detectedContentCode.code}
+              language={detectedContentCode.language}
+              copyable={copyable ?? true}
+              autoFormat
+              showHeaderBar
+            />
+          ) : null}
           {children}
         </div>
       )}
@@ -1049,6 +1211,14 @@ export function KeylineA2UIRenderer({
         const badge = resolvedBadge.label;
         const badgeTone = resolvedBadge.tone ?? "neutral";
         const content = resolveA2UIText(comp.content, dm);
+        const rawCode = comp.code !== undefined ? resolveA2UIValue<unknown>(comp.code, dm) : undefined;
+        const code = rawCode === undefined || rawCode === null
+          ? undefined
+          : typeof rawCode === "string"
+            ? rawCode
+            : typeof rawCode === "object"
+              ? JSON.stringify(rawCode, null, 2)
+              : String(rawCode);
         const childNodes = (Array.isArray(comp.children) ? comp.children : []).map((cid) => renderNode(cid, nextVisited));
         return (
           <A2UICollapsibleView
@@ -1059,6 +1229,9 @@ export function KeylineA2UIRenderer({
             badgeTone={badgeTone}
             defaultOpen={comp.defaultOpen === true}
             content={content}
+            code={code}
+            language={comp.language}
+            copyable={comp.copyable}
             onOpenLink={onOpenLink}
           >
             {childNodes.length > 0 ? childNodes : null}
@@ -1304,10 +1477,12 @@ export function KeylineA2UIRenderer({
             language={comp.language}
             title={title}
             meta={meta}
-            copyable={comp.copyable}
+            copyable={comp.copyable ?? inline}
             maxHeight={comp.maxHeight}
             grow={comp.grow}
             emptyText={coerceA2UIText(comp.emptyText)}
+            autoFormat={inline}
+            showHeaderBar={inline}
           />
         );
       }
@@ -1871,36 +2046,13 @@ export function KeylineA2UIRenderer({
       case "Markdown": {
         const content = resolveA2UIText(comp.content, dm) ?? "";
         return (
-          <div
+          <A2UIMarkdownView
             key={comp.id}
-            className={`a2ui-markdown${comp.compact ? " a2ui-markdown-compact" : ""}`}
-            style={comp.maxHeight ? { maxHeight: comp.maxHeight, overflowY: "auto" } : undefined}
-          >
-            <ReactMarkdown
-              skipHtml
-              remarkPlugins={[remarkGfm]}
-              components={onOpenLink ? {
-                a: ({ href, children, ...rest }) => {
-                  const safeHref = isSafeA2UIHref(href);
-                  if (!safeHref) return <span>{children}</span>;
-                  return (
-                    <a
-                      {...rest}
-                      href={safeHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onOpenLink(safeHref);
-                      }}
-                    >
-                      {children}
-                    </a>
-                  );
-                },
-              } : undefined}
-            >
-              {content}
-            </ReactMarkdown>
-          </div>
+            content={content}
+            compact={comp.compact}
+            maxHeight={comp.maxHeight}
+            onOpenLink={onOpenLink}
+          />
         );
       }
 

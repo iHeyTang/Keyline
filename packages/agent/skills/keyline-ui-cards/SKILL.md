@@ -23,14 +23,15 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 ### 常用组件（支持直接嵌套 `children`）
 - **布局与折叠容器**：
   - `Card`：`title` / `subtitle` / `badge` / `badgeTone`（`"neutral"|"accent"|"ok"|"warn"|"danger"`）/ `padding`（`"sm"|"md"`）/ `children` / 快捷 `actions`（按钮数组，自动排版为底部操作行）
-  - `Collapsible`（兼容别名 `Details` / `Disclosure` / `Accordion`）：`title` / `subtitle?` / `badge?` / `badgeTone?` / `defaultOpen?`（默认 `false` 折叠）/ `content?`（直接写 Markdown 字符串，最省心）/ `children?`（嵌套子组件）
+  - `Collapsible`（兼容别名 `Details` / `Disclosure` / `Accordion`）：`title` / `subtitle?` / `badge?` / `badgeTone?` / `defaultOpen?`（默认 `false` 折叠）/ `content?`（支持完整 GFM Markdown：表格、列表、引用、Mermaid/Vega-Lite 图表与带语言标识的围栏代码块如 ```` ```sql ````、```` ```ts ````）/ `code?` + `language?`（折叠 SQL / 代码 / 配置 / 脚本时推荐直接写 `language` + `code`，或在 `children` 中嵌套 `CodeBlock`，自动语法高亮、SQL/JSON 格式化与一键复制）/ `children?`（嵌套 `CodeBlock`、`Table`、`KeyValue`、`Chart`、`DiffView` 等任意子组件）
   - `Column`（`gap`: `"xs"|"sm"|"md"` / `children`）、`Row`（`gap` / `justify`: `"start"|"between"|"end"` / `wrap` / `children`）、`Divider`
 - **信息减负展示**：
   - `KeyValue`：`title?` / `subtitle?` / `items: [{ label, value, mono?, tone?, note? }]` / `layout`: `"list"|"inline"|"grid"`（对话回复**优先用 `"list"`**：全宽单行列表，左侧状态圆点 + 名称 + 说明，右侧语义状态标签，阅读轻松不频繁换行；`"grid"` 仅适合 2~3 个无说明的极短纯数字 KPI，且对话内含 `note`/长文案或 ≥4 项时宿主会自动切为 `"list"`）
   - `Callout`（`tone`: `"info"|"ok"|"warn"|"danger"` / `title` / `message`）、`Text`（`text` / `variant`: `"title"|"subtitle"|"body"|"caption"|"muted"|"mono"`）、`Badge`（`label` / `tone`: `"neutral"|"accent"|"ok"|"warn"|"danger"`）
   - `Progress`（`value` / `max` / `label` / `detail` / `tone`）、`Timeline`（`items: [{ title, detail?, time?, status? }]`）
   - `Table`（`columns` / `rows` / `searchable` / `sortable`；单元格支持纯文本或 `{ "text": "...", "tone": "ok|warn|danger|accent", "href": "https://..." }` 渲染状态徽章与可点击链接）
-  - `Chart`（`kind`: `"vega-lite"|"mermaid"` / `spec`）、`Markdown`（`content` / `compact`）
+  - `CodeBlock`：`code` / `language?`（支持 `"sql"|"json"|"typescript"|"javascript"|"python"|"go"|"rust"|"java"|"swift"|"bash"|"yaml"|"toml"|"xml"|"css"|"diff"|"plain"` 等，自动语法高亮、SQL/JSON 格式化切换与复制）/ `title?` / `meta?` / `copyable?` / `maxHeight?`
+  - `Chart`（`kind`: `"vega-lite"|"mermaid"` / `spec`）、`Markdown`（`content` / `compact`，支持完整 GFM 表格、语法高亮代码块与图表）
 - **交互控件**：`Button`（`label` / `variant`: `"filled"|"glass"|"text"` / `tone`: `"default"|"danger"` / `action`）、`TextField`、`Select`、`Switch`、`Tabs`（配合顶层 `dataModel` 与 `{ "path": "/field" }` 绑定表单值）
 
 ### 对话流标准动作（`Button.action`）
@@ -139,6 +140,20 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
       ]
     }
   ]
+}
+```
+
+### 典型示例 2.5：折叠卡片收纳 SQL / 代码 / 表格明细
+
+折叠展示建表 SQL、查询语句、脚本或配置时，优先使用 `Collapsible` 的 `language` + `code`（或嵌套 `CodeBlock` / 在 `content` 中使用带语言的围栏代码块 ```` ```sql ````），切勿把裸代码直接当普通文本段落塞进 `content`：
+
+```a2ui
+{
+  "type": "Collapsible",
+  "title": "展开查看完整建表 SQL",
+  "badge": "23 列 · 4 索引",
+  "language": "sql",
+  "code": "CREATE TABLE support_user_traffic_attribution (\n  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '内部主键',\n  user_id BIGINT NOT NULL DEFAULT 0 COMMENT '用户ID',\n  PRIMARY KEY (id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
 }
 ```
 

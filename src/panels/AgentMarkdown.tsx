@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createContext, memo, useCallback, useContext, useId, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
@@ -15,12 +15,20 @@ import {
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
 } from "../../packages/agent/a2ui.ts";
+import {
+  detectUnfencedCodeBlock,
+  formatCode,
+  getCodeLanguageLabel,
+  normalizeCodeLanguage,
+  shouldAutoFormatCode,
+} from "../../packages/agent/code-syntax.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
+import { renderHighlightedCode } from "../shared/code-highlight";
 
 interface AgentMarkdownProps {
   text: string;
@@ -57,41 +65,107 @@ function isUnclosedFence(lines: string[] | undefined, startLine?: number, endLin
 
 function MarkdownCodeBlock({
   source,
+  language,
   streaming,
   children,
   preProps,
 }: {
   source: string;
+  language?: string;
   streaming: boolean;
-  children: ReactNode;
+  children?: ReactNode;
   preProps: Record<string, unknown>;
 }) {
   const [copied, setCopied] = useState(false);
+  const normalizedLang = normalizeCodeLanguage(language);
+  const langLabel = getCodeLanguageLabel(language);
+
+  const formattedCode = useMemo(
+    () => (!streaming ? formatCode(source, language) : null),
+    [streaming, source, language],
+  );
+  const defaultFormatted = useMemo(
+    () => Boolean(!streaming && formattedCode && shouldAutoFormatCode(source, language)),
+    [streaming, formattedCode, source, language],
+  );
+  const [formattedMode, setFormattedMode] = useState(defaultFormatted);
+
+  useEffect(() => {
+    setFormattedMode(defaultFormatted);
+  }, [defaultFormatted, source, language]);
+
+  const displayCode = formattedMode && formattedCode ? formattedCode : source;
+  const shouldHighlight = normalizedLang !== "plain" || Boolean(formattedMode && formattedCode) || !children;
+  const highlighted = useMemo(
+    () => (shouldHighlight ? renderHighlightedCode(displayCode, normalizedLang) : null),
+    [shouldHighlight, displayCode, normalizedLang],
+  );
 
   const handleCopy = () => {
     const run = isTauri()
-      ? invoke("copy_text", { text: source }).catch(() => navigator.clipboard.writeText(source))
-      : navigator.clipboard.writeText(source);
+      ? invoke("copy_text", { text: displayCode }).catch(() => navigator.clipboard.writeText(displayCode))
+      : navigator.clipboard.writeText(displayCode);
     void Promise.resolve(run).then(() => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     }).catch(() => {});
   };
 
+  const canToggleFormat = Boolean(!streaming && formattedCode);
+  const showHeader = Boolean(langLabel || canToggleFormat);
+
   return (
-    <div className="agent-code-block">
-      {!streaming && source.trim().length > 0 && (
-        <div className="agent-code-actions" role="toolbar" aria-label="代码块操作">
-          <button
-            type="button"
-            className="agent-code-action-btn"
-            onClick={handleCopy}
-          >
-            {copied ? "已复制" : "复制"}
-          </button>
+    <div
+      className="agent-code-block"
+      data-has-header={showHeader ? "true" : undefined}
+      data-language={normalizedLang !== "plain" ? normalizedLang : undefined}
+    >
+      {showHeader ? (
+        <div className="agent-code-header">
+          <span className="agent-code-lang">{langLabel ?? ""}</span>
+          {!streaming && displayCode.trim().length > 0 && (
+            <div className="agent-code-header-actions" role="toolbar" aria-label="代码块操作">
+              {canToggleFormat && (
+                <button
+                  type="button"
+                  className="agent-code-action-btn"
+                  onClick={() => setFormattedMode((prev) => !prev)}
+                >
+                  {formattedMode ? "原文" : "格式化"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="agent-code-action-btn"
+                onClick={handleCopy}
+              >
+                {copied ? "已复制" : "复制"}
+              </button>
+            </div>
+          )}
         </div>
+      ) : (
+        !streaming && displayCode.trim().length > 0 && (
+          <div className="agent-code-actions" role="toolbar" aria-label="代码块操作">
+            <button
+              type="button"
+              className="agent-code-action-btn"
+              onClick={handleCopy}
+            >
+              {copied ? "已复制" : "复制"}
+            </button>
+          </div>
+        )
       )}
-      <pre {...preProps}>{children}</pre>
+      <pre {...preProps}>
+        {shouldHighlight ? (
+          <code className={normalizedLang !== "plain" ? `language-${normalizedLang}` : undefined}>
+            {highlighted}
+          </code>
+        ) : (
+          children
+        )}
+      </pre>
     </div>
   );
 }
@@ -181,10 +255,12 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     );
   }
 
-  // 3. Regular code fence with unobtrusive hover Copy action
+  // 3. Regular code fence with syntax highlighting, optional SQL/JSON formatting, and Copy action
+  const primaryLang = languages.find((lang) => lang.trim().length > 0);
   return (
     <MarkdownCodeBlock
       source={source}
+      language={primaryLang}
       streaming={unclosed}
       preProps={props as Record<string, unknown>}
     >
@@ -340,6 +416,10 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const isExpanded = open || (unclosed && incomplete);
+  const detectedCode = useMemo(
+    () => (!(incomplete && unclosed) ? detectUnfencedCodeBlock(body, summary) : null),
+    [incomplete, unclosed, body, summary],
+  );
 
   return (
     <div className="agent-disclosure" data-open={isExpanded ? "true" : undefined}>
@@ -367,17 +447,26 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
       </button>
       {isExpanded && body && (
         <div className="agent-disclosure-body">
-          <MarkdownBlock
-            text={body}
-            incomplete={incomplete && unclosed}
-            superseded={superseded}
-            footnotePrefix={footnotePrefix}
-            footnoteLabelId={footnoteLabelId}
-            remarkRehypeOptions={remarkRehypeOptions}
-            urlTransform={urlTransform}
-            onOpenLink={onOpenLink}
-            onOpenVisual={onOpenVisual}
-          />
+          {detectedCode ? (
+            <MarkdownCodeBlock
+              source={detectedCode.code}
+              language={detectedCode.language}
+              streaming={false}
+              preProps={{}}
+            />
+          ) : (
+            <MarkdownBlock
+              text={body}
+              incomplete={incomplete && unclosed}
+              superseded={superseded}
+              footnotePrefix={footnotePrefix}
+              footnoteLabelId={footnoteLabelId}
+              remarkRehypeOptions={remarkRehypeOptions}
+              urlTransform={urlTransform}
+              onOpenLink={onOpenLink}
+              onOpenVisual={onOpenVisual}
+            />
+          )}
         </div>
       )}
     </div>
