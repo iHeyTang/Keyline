@@ -214,6 +214,7 @@ export function useConversationToolsExtension({
                   title={activeTool.title}
                   projectId={activeToolProject?.id}
                   onOpenTool={handleOpenToolFromA2UI}
+                  onOpenLink={onOpenLink}
                   onUsageChanged={onToolsChanged}
                 />
               </div>

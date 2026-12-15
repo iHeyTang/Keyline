@@ -8,23 +8,17 @@ import type {
   ToolRegistryRecord,
   ToolRunResult,
 } from "../../packages/agent/protocol.ts";
+import {
+  MICRO_TOOL_ELEVATED_PERMISSIONS,
+  MICRO_TOOL_PERMISSION_LABELS,
+} from "../../packages/agent/micro-tool-host-api.ts";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
 
-export const MICRO_TOOL_PERMISSION_LABELS: Record<string, string> = {
-  storage: "托管本地持久化数据",
-  secrets: "安全密钥库（隔离读取本工具密钥）",
-  "fs:read": "只读本地文件",
-  "fs:write": "写入本地文件",
-  "net:read": "只读网络请求（GET/HEAD）",
-  "net:write": "写入网络请求（POST/PUT/DELETE）",
-  "clipboard:write": "写入剪贴板",
-  "env:read": "读取环境变量（脱敏）",
-  "process:exec": "执行白名单脚本 / 本地命令",
-};
+export { MICRO_TOOL_PERMISSION_LABELS };
 
-const ELEVATED_PERMISSIONS = new Set(["process:exec", "fs:write", "net:write"]);
+const ELEVATED_PERMISSIONS = MICRO_TOOL_ELEVATED_PERMISSIONS;
 
 export function formatBytesCompact(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -460,6 +454,7 @@ export function MicroToolRunnerModal({
             title={tool.title}
             initialInput={initialInput}
             onOpenTool={onOpenTool}
+            onOpenLink={onOpenLink}
             onUsageChanged={onChanged}
           />
         </div>

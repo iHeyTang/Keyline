@@ -40,22 +40,18 @@ import {
   type ToolRegistryInput,
   type ToolRegistryRecord,
 } from "./protocol.ts";
+import {
+  hasElevatedMicroToolPermissions,
+  MICRO_TOOL_ALLOWED_PERMISSIONS,
+  type MicroToolHostApiBridge,
+} from "./micro-tool-host-api.ts";
+
+export { MICRO_TOOL_ALLOWED_PERMISSIONS, type MicroToolHostApiBridge };
 
 export const MICRO_TOOL_MANIFEST_FILE = "manifest.json";
 export const MICRO_TOOL_SOURCES_DIR_NAME = "micro-tool-sources";
 export const MICRO_TOOL_PACKAGES_DIR_NAME = "micro-tools";
 export const MICRO_TOOL_DATA_DIR_NAME = "micro-tools-data";
-export const MICRO_TOOL_ALLOWED_PERMISSIONS = new Set([
-  "storage",
-  "secrets",
-  "fs:read",
-  "fs:write",
-  "net:read",
-  "net:write",
-  "clipboard:write",
-  "env:read",
-  "process:exec",
-]);
 
 export interface MicroToolSecretStore {
   get: (slug: string, projectScope: string | undefined, key: string) => Promise<string | null>;
@@ -1104,9 +1100,7 @@ function buildImportPreview(params: {
     throw new Error(`标识「${manifest.slug}」与 Keyline 内置工具冲突，无法覆盖。`);
   }
   const perms = new Set(manifest.permissions);
-  const riskLevel: "standard" | "elevated" = (
-    perms.has("process:exec") || perms.has("fs:write") || perms.has("net:write")
-  )
+  const riskLevel: "standard" | "elevated" = hasElevatedMicroToolPermissions(perms)
     ? "elevated"
     : "standard";
   const iconDataUrl = readMicroToolIconDataUrl(params.packageDir, manifest);
@@ -1755,6 +1749,192 @@ function __createHostSecrets(perms) {
     },
   });
 }
+function __createHostKeyline() {
+  const invoke = (method, params) => {
+    const raw = String(method ?? "").trim();
+    const full = raw.startsWith("keyline.") ? raw : "keyline." + raw;
+    return __callHost(full, params && typeof params === "object" && !Array.isArray(params) ? params : {});
+  };
+  const wrapId = (arg, key) => (
+    typeof arg === "string" ? { [key]: arg } : (arg && typeof arg === "object" ? arg : {})
+  );
+  return Object.freeze({
+    call: invoke,
+    capabilities: () => invoke("keyline.capabilities", {}),
+    search: (queryOrOpts) => invoke("keyline.search", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
+    tasks: Object.freeze({
+      list: (opts) => invoke("keyline.tasks.list", opts),
+      get: (taskIdOrOpts) => invoke("keyline.tasks.get", wrapId(taskIdOrOpts, "taskId")),
+      inbox: (opts) => invoke("keyline.tasks.inbox", opts),
+      activity: (opts) => invoke("keyline.tasks.activity", opts),
+      create: (opts) => invoke("keyline.tasks.create", opts),
+      instruct: (taskIdOrOpts, instruction, opts) => invoke(
+        "keyline.tasks.instruct",
+        typeof taskIdOrOpts === "string"
+          ? { ...(opts && typeof opts === "object" ? opts : {}), taskId: taskIdOrOpts, instruction }
+          : taskIdOrOpts,
+      ),
+      rename: (taskIdOrOpts, title) => invoke(
+        "keyline.tasks.rename",
+        typeof taskIdOrOpts === "string" ? { taskId: taskIdOrOpts, title } : taskIdOrOpts,
+      ),
+      setDisposition: (taskIdOrOpts, disposition, waitingMeta) => invoke(
+        "keyline.tasks.setDisposition",
+        typeof taskIdOrOpts === "string"
+          ? { taskId: taskIdOrOpts, disposition, ...(waitingMeta ? { waitingMeta } : {}) }
+          : taskIdOrOpts,
+      ),
+      setProject: (taskIdOrOpts, projectId) => invoke(
+        "keyline.tasks.setProject",
+        typeof taskIdOrOpts === "string" ? { taskId: taskIdOrOpts, projectId } : taskIdOrOpts,
+      ),
+      patchLedger: (taskIdOrOpts, patch) => invoke(
+        "keyline.tasks.patchLedger",
+        typeof taskIdOrOpts === "string" ? { taskId: taskIdOrOpts, patch } : taskIdOrOpts,
+      ),
+      markViewed: (taskIdOrOpts) => invoke("keyline.tasks.markViewed", wrapId(taskIdOrOpts, "taskId")),
+    }),
+    projects: Object.freeze({
+      list: (opts) => invoke("keyline.projects.list", opts),
+      get: (projectIdOrOpts) => invoke("keyline.projects.get", wrapId(projectIdOrOpts, "projectId")),
+    }),
+    wiki: Object.freeze({
+      tree: (opts) => invoke("keyline.wiki.tree", typeof opts === "string" ? { projectId: opts } : opts),
+      read: (pathOrOpts) => invoke("keyline.wiki.read", wrapId(pathOrOpts, "relativePath")),
+      search: (queryOrOpts) => invoke("keyline.wiki.search", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
+      write: (pathOrOpts, content, opts) => invoke(
+        "keyline.wiki.write",
+        typeof pathOrOpts === "string"
+          ? { ...(opts && typeof opts === "object" ? opts : {}), relativePath: pathOrOpts, content }
+          : pathOrOpts,
+      ),
+      mkdir: (pathOrOpts, opts) => invoke(
+        "keyline.wiki.mkdir",
+        typeof pathOrOpts === "string"
+          ? { ...(opts && typeof opts === "object" ? opts : {}), relativePath: pathOrOpts }
+          : pathOrOpts,
+      ),
+    }),
+    docs: Object.freeze({
+      list: (opts) => invoke("keyline.docs.list", opts),
+      get: (idOrOpts) => invoke("keyline.docs.get", wrapId(idOrOpts, "id")),
+      revisions: (idOrOpts) => invoke("keyline.docs.revisions", wrapId(idOrOpts, "documentId")),
+      upsert: (opts) => invoke("keyline.docs.upsert", opts),
+      setStatus: (idOrOpts, status, note) => invoke(
+        "keyline.docs.setStatus",
+        typeof idOrOpts === "string"
+          ? { documentId: idOrOpts, status, ...(note ? { note } : {}) }
+          : idOrOpts,
+      ),
+    }),
+    artifacts: Object.freeze({
+      list: (taskIdOrOpts) => invoke("keyline.artifacts.list", wrapId(taskIdOrOpts, "taskId")),
+      get: (idOrOpts) => invoke("keyline.artifacts.get", wrapId(idOrOpts, "id")),
+      read: (idOrOpts, opts) => invoke(
+        "keyline.artifacts.read",
+        typeof idOrOpts === "string"
+          ? { ...(opts && typeof opts === "object" ? opts : {}), id: idOrOpts }
+          : idOrOpts,
+      ),
+    }),
+    agents: Object.freeze({
+      list: (opts) => invoke("keyline.agents.list", opts),
+      get: (agentIdOrOpts) => invoke("keyline.agents.get", wrapId(agentIdOrOpts, "agentId")),
+    }),
+    tools: Object.freeze({
+      list: (opts) => invoke("keyline.tools.list", opts),
+      run: (toolIdOrOpts, input, opts) => invoke(
+        "keyline.tools.run",
+        typeof toolIdOrOpts === "string"
+          ? { ...(opts && typeof opts === "object" ? opts : {}), toolId: toolIdOrOpts, input: input ?? {} }
+          : toolIdOrOpts,
+      ),
+    }),
+    skills: Object.freeze({
+      list: (opts) => invoke("keyline.skills.list", opts),
+    }),
+    quickActions: Object.freeze({
+      list: (opts) => invoke("keyline.quickActions.list", opts),
+    }),
+    memory: Object.freeze({
+      list: (opts) => invoke("keyline.memory.list", opts),
+      search: (queryOrOpts) => invoke("keyline.memory.search", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
+      update: (opts) => invoke("keyline.memory.update", opts),
+      delete: (opts) => invoke("keyline.memory.delete", opts),
+    }),
+    schedules: Object.freeze({
+      list: (opts) => invoke("keyline.schedules.list", opts),
+      history: (idOrOpts) => invoke("keyline.schedules.history", wrapId(idOrOpts, "scheduleId")),
+      create: (opts) => invoke("keyline.schedules.create", opts),
+      update: (opts) => invoke("keyline.schedules.update", opts),
+      setEnabled: (idOrOpts, enabled) => invoke(
+        "keyline.schedules.setEnabled",
+        typeof idOrOpts === "string" ? { scheduleId: idOrOpts, enabled } : idOrOpts,
+      ),
+      runNow: (idOrOpts) => invoke("keyline.schedules.runNow", wrapId(idOrOpts, "scheduleId")),
+    }),
+    watchers: Object.freeze({
+      list: (opts) => invoke("keyline.watchers.list", opts),
+      create: (opts) => invoke("keyline.watchers.create", opts),
+      update: (opts) => invoke("keyline.watchers.update", opts),
+      setEnabled: (idOrOpts, enabled) => invoke(
+        "keyline.watchers.setEnabled",
+        typeof idOrOpts === "string" ? { watcherId: idOrOpts, enabled } : idOrOpts,
+      ),
+      scanNow: (idOrOpts) => invoke("keyline.watchers.scanNow", wrapId(idOrOpts, "watcherId")),
+    }),
+    githubWatchers: Object.freeze({
+      list: (opts) => invoke("keyline.githubWatchers.list", opts),
+      setEnabled: (idOrOpts, enabled) => invoke(
+        "keyline.githubWatchers.setEnabled",
+        typeof idOrOpts === "string" ? { watcherId: idOrOpts, enabled } : idOrOpts,
+      ),
+      pollNow: (idOrOpts) => invoke("keyline.githubWatchers.pollNow", wrapId(idOrOpts, "watcherId")),
+    }),
+    webWatchers: Object.freeze({
+      list: (opts) => invoke("keyline.webWatchers.list", opts),
+      setEnabled: (idOrOpts, enabled) => invoke(
+        "keyline.webWatchers.setEnabled",
+        typeof idOrOpts === "string" ? { id: idOrOpts, enabled } : idOrOpts,
+      ),
+      pollNow: (idOrOpts) => invoke("keyline.webWatchers.pollNow", wrapId(idOrOpts, "id")),
+    }),
+    automations: Object.freeze({
+      tasks: (opts) => invoke("keyline.automations.tasks", opts),
+    }),
+    connectors: Object.freeze({
+      list: (opts) => invoke("keyline.connectors.list", opts),
+      listChats: (opts) => invoke("keyline.connectors.listChats", opts),
+      searchHistory: (opts) => invoke("keyline.connectors.searchHistory", opts),
+      sendToChannel: (opts) => invoke("keyline.connectors.sendToChannel", opts),
+    }),
+    feishu: Object.freeze({
+      status: (opts) => invoke("keyline.feishu.status", opts),
+      docRead: (urlOrOpts) => invoke("keyline.feishu.docRead", wrapId(urlOrOpts, "urlOrToken")),
+      docSearch: (queryOrOpts) => invoke("keyline.feishu.docSearch", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
+      wikiList: (opts) => invoke("keyline.feishu.wikiList", opts),
+      driveList: (opts) => invoke("keyline.feishu.driveList", opts),
+    }),
+    github: Object.freeze({
+      status: (opts) => invoke("keyline.github.status", opts),
+      repoList: (opts) => invoke("keyline.github.repoList", opts),
+      issueList: (opts) => invoke("keyline.github.issueList", opts),
+      issueRead: (opts) => invoke("keyline.github.issueRead", opts),
+      prRead: (opts) => invoke("keyline.github.prRead", opts),
+      issueSearch: (queryOrOpts) => invoke("keyline.github.issueSearch", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
+      issueCreate: (opts) => invoke("keyline.github.issueCreate", opts),
+      issueComment: (opts) => invoke("keyline.github.issueComment", opts),
+    }),
+    apple: Object.freeze({
+      status: (opts) => invoke("keyline.apple.status", opts),
+      calendarEvents: (opts) => invoke("keyline.apple.calendarEvents", opts),
+      calendarCreate: (opts) => invoke("keyline.apple.calendarCreate", opts),
+      remindersList: (opts) => invoke("keyline.apple.remindersList", opts),
+      remindersCreate: (opts) => invoke("keyline.apple.remindersCreate", opts),
+      mailSearch: (queryOrOpts) => invoke("keyline.apple.mailSearch", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
+    }),
+  });
+}
 `;
 
 const HARNESS_CODE = `
@@ -1798,6 +1978,7 @@ rl.on("line", (line) => {
           storage: __createManagedStorage(payload.dataDir),
           secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
+          keyline: __createHostKeyline(),
           clipboard: {
             writeText: async (text) => {
               if (!perms.has("clipboard:write")) {
@@ -1858,6 +2039,8 @@ export async function runMicroToolSandbox(
     allowWriteDirs?: string[];
     projectContext?: MicroToolProjectContext;
     secretStore?: MicroToolSecretStore;
+    hostApiBridge?: MicroToolHostApiBridge;
+    callStack?: string[];
   } = {},
 ): Promise<MicroToolExecutionOutput> {
   if (!tool.packageDir) {
@@ -2016,6 +2199,18 @@ export async function runMicroToolSandbox(
                 secretStore: options.secretStore,
                 loadedSecrets,
               });
+            } else if (methodName.startsWith("keyline.")) {
+              if (!options.hostApiBridge) {
+                throw new Error("当前运行环境未挂载 Keyline 本体宿主接口。");
+              }
+              res = await options.hostApiBridge({
+                method: methodName,
+                params: isPlainObject(msg.params) ? msg.params : {},
+                tool,
+                declaredPermissions,
+                projectContext: options.projectContext,
+                callStack: options.callStack,
+              });
             } else {
               throw new Error(`不支持的宿主代理方法：${methodName}`);
             }
@@ -2113,6 +2308,7 @@ export async function testMicroToolDraft(options: {
   timeoutMs?: number;
   waitForUpdateMs?: number;
   projectContext?: MicroToolProjectContext;
+  hostApiBridge?: MicroToolHostApiBridge;
 }): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse; pushedUpdates?: A2UIResponse[] }> {
   const isA2UI = options.ui === "a2ui" || (
     options.ui !== "schema"
@@ -2167,6 +2363,7 @@ export async function testMicroToolDraft(options: {
         stagingDataRoot,
         mockSecrets,
         ({ update }) => { pushedUpdates.push(update); },
+        options.hostApiBridge,
       );
       try {
         const initRes = await sessions.initSession(mockTool, options.input, {
@@ -2212,6 +2409,7 @@ export async function testMicroToolDraft(options: {
       timeoutMs: options.timeoutMs ?? 8_000,
       secretStore: mockSecrets,
       ...(options.projectContext ? { projectContext: options.projectContext } : {}),
+      ...(options.hostApiBridge ? { hostApiBridge: options.hostApiBridge } : {}),
     });
   } finally {
     try { rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -2231,6 +2429,7 @@ export async function testMicroToolPackageDir(options: {
   timeoutMs?: number;
   waitForUpdateMs?: number;
   projectContext?: MicroToolProjectContext;
+  hostApiBridge?: MicroToolHostApiBridge;
 }): Promise<MicroToolExecutionOutput & {
   manifest: MicroToolManifest;
   testedMode: "schema" | "a2ui";
@@ -2300,6 +2499,7 @@ export async function testMicroToolPackageDir(options: {
         stagingDataRoot,
         mockSecrets,
         ({ update }) => { pushedUpdates.push(update); },
+        options.hostApiBridge,
       );
       try {
         const initRes = await sessions.initSession(mockTool, sampleInput, {
@@ -2347,6 +2547,7 @@ export async function testMicroToolPackageDir(options: {
       timeoutMs: options.timeoutMs ?? 15_000,
       secretStore: mockSecrets,
       ...(options.projectContext ? { projectContext: options.projectContext } : {}),
+      ...(options.hostApiBridge ? { hostApiBridge: options.hostApiBridge } : {}),
     });
     return {
       ...res,
@@ -2494,6 +2695,7 @@ rl.on("line", (line) => {
           storage: __createManagedStorage(req.dataDir),
           secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
+          keyline: __createHostKeyline(),
           update: __pushUpdate,
         });
         process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
@@ -2585,6 +2787,7 @@ export class MicroToolA2UISessionManager {
   private readonly rootDataDir?: string;
   private readonly secretStore?: MicroToolSecretStore;
   private readonly onSessionUpdate?: (event: A2UISessionUpdateEvent) => void;
+  private readonly hostApiBridge?: MicroToolHostApiBridge;
   private reqCounter = 0;
 
   constructor(
@@ -2592,11 +2795,13 @@ export class MicroToolA2UISessionManager {
     rootDataDir?: string,
     secretStore?: MicroToolSecretStore,
     onSessionUpdate?: (event: A2UISessionUpdateEvent) => void,
+    hostApiBridge?: MicroToolHostApiBridge,
   ) {
     this.nodePath = nodePath;
     this.rootDataDir = rootDataDir;
     this.secretStore = secretStore;
     this.onSessionUpdate = onSessionUpdate;
+    this.hostApiBridge = hostApiBridge;
   }
 
   private pruneIdle() {
@@ -2643,6 +2848,7 @@ export class MicroToolA2UISessionManager {
       allowWriteDirs?: string[];
       projectContext?: MicroToolProjectContext;
       secretStore?: MicroToolSecretStore;
+      hostApiBridge?: MicroToolHostApiBridge;
       onUpdate?: (event: A2UISessionUpdateEvent) => void;
     } = {},
   ): Promise<A2UIResponse> {
@@ -2788,6 +2994,18 @@ export class MicroToolA2UISessionManager {
                 projectScope: dataProjectScopeId,
                 secretStore: options.secretStore ?? this.secretStore,
                 loadedSecrets: session.loadedSecrets,
+              });
+            } else if (methodName.startsWith("keyline.")) {
+              const bridge = options.hostApiBridge ?? this.hostApiBridge;
+              if (!bridge) {
+                throw new Error("当前运行环境未挂载 Keyline 本体宿主接口。");
+              }
+              res = await bridge({
+                method: methodName,
+                params: isPlainObject(msg.params) ? msg.params : {},
+                tool,
+                declaredPermissions,
+                projectContext: options.projectContext,
               });
             } else {
               throw new Error(`不支持的宿主代理方法：${methodName}`);

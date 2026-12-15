@@ -73,6 +73,7 @@ import {
   renameProjectWikiEntry,
   resolveProjectRootForKey,
   resolveProjectWikiRoot,
+  searchProjectWikiDirect,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
@@ -93,8 +94,10 @@ import {
   removeToolPackageDir,
   runMicroToolSandbox,
   testMicroToolDraft,
+  type MicroToolHostApiBridge,
   type MicroToolSecretStore,
 } from "./micro-tool-runner.ts";
+import { createMicroToolHostApiBridge, type MicroToolHostApiRuntimeDeps } from "./micro-tool-host-api.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import { GitHubWatcherService, type DetectedGitHubWatcherEvent } from "./github-watcher.ts";
@@ -411,6 +414,8 @@ export class AgentEngine {
   private readonly webWatchers: WebWatcherService;
   readonly localCliServer: LocalCliServer;
   private readonly toolSecretStore: MicroToolSecretStore;
+  readonly microToolHostBridge: MicroToolHostApiBridge;
+  readonly microToolTestHostBridge: MicroToolHostApiBridge;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly browser: ControlledBrowserManager;
   readonly asyncCommands: AsyncCommandManager;
@@ -510,6 +515,9 @@ export class AgentEngine {
         return typeof res?.removed === "number" ? res.removed : 0;
       },
     };
+    const hostApiDeps = this.buildMicroToolHostApiDeps();
+    this.microToolHostBridge = createMicroToolHostApiBridge(hostApiDeps, { readOnlyMode: false });
+    this.microToolTestHostBridge = createMicroToolHostApiBridge(hostApiDeps, { readOnlyMode: true });
     this.a2uiSessions = new MicroToolA2UISessionManager(
       process.execPath,
       join(store.dataDir, "micro-tools-data"),
@@ -517,6 +525,7 @@ export class AgentEngine {
       (event) => {
         this.emitCustomEvent?.("a2ui-session-update", event);
       },
+      this.microToolHostBridge,
     );
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,
@@ -878,6 +887,8 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, event.channelId));
       },
       toolSecretStore: this.toolSecretStore,
+      microToolHostBridge: this.microToolHostBridge,
+      microToolTestHostBridge: this.microToolTestHostBridge,
       asyncCommands: this.asyncCommands,
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
@@ -2901,7 +2912,19 @@ export class AgentEngine {
           : [];
         const input = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
           ? args.input : {}) as Record<string, unknown>;
-        return testMicroToolDraft({ slug, title, description, inputSchema, permissions, code, input });
+        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const projectContext = this.resolveMicroToolProjectContext(projectId);
+        return testMicroToolDraft({
+          slug,
+          title,
+          description,
+          inputSchema,
+          permissions,
+          code,
+          input,
+          ...(projectContext ? { projectContext } : {}),
+          hostApiBridge: this.microToolTestHostBridge,
+        });
       }
       case "micro_tool_publish": {
         const slug = validation(args.slug, "小工具标识", 80).trim();
@@ -9251,6 +9274,94 @@ export class AgentEngine {
     };
   }
 
+  private buildMicroToolHostApiDeps(): MicroToolHostApiRuntimeDeps {
+    return {
+      callEngine: (method, args) => this.handle(method, args),
+      getActiveOrgId: () => this.store.workspace.getActiveOrganizationId() ?? undefined,
+      listProjects: (includeArchived = false) => {
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
+        return this.store.workspace.listProjects(includeArchived, orgId).map((p) => (
+          this.decorateProjectWithRuntimeMeta(p) as unknown as Record<string, unknown>
+        ));
+      },
+      findProject: (projectId) => this.store.workspace.findProject(projectId),
+      searchProjectWiki: ({ projectId, query, limit }) => {
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
+        const allProjects = this.store.workspace.listProjects(false, orgId);
+        const scoped = projectId ? allProjects.filter((p) => p.id === projectId) : allProjects;
+        if (scoped.length === 0) return [];
+        const targetOrgId = scoped[0]!.orgId;
+        return searchProjectWikiDirect({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(targetOrgId),
+          projects: scoped,
+          query,
+          limit,
+        });
+      },
+      listMatters: (filter) => this.store.listMatters(filter),
+      listAgents: (includeArchived = false) => {
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
+        return this.store.workspace.listAgents(includeArchived, orgId);
+      },
+      findAgent: (agentId) => this.store.workspace.findAgent(agentId),
+      listTools: (filter) => this.store.workspace.listTools(filter),
+      listMatterArtifacts: (taskOrRootId) => (
+        this.store.listMatterArtifacts(taskOrRootId) as unknown as Array<Record<string, unknown>>
+      ),
+      readArtifact: (id, offset, length) => {
+        const { buffer, ...range } = this.store.readArtifact(id, offset, length);
+        return {
+          artifact: range.artifact as unknown as Record<string, unknown>,
+          offset: range.offset,
+          nextOffset: range.nextOffset,
+          text: buffer.toString("utf8"),
+          base64: buffer.toString("base64"),
+        };
+      },
+      listSchedules: () => {
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
+        return this.store.listTaskSchedules(undefined, orgId);
+      },
+      feishu: {
+        status: (params) => this.connectors.getFeishuWorkspaceStatus(params as unknown as Parameters<ConnectorManager["getFeishuWorkspaceStatus"]>[0]),
+        docRead: (params) => this.connectors.readFeishuDocument(params as unknown as Parameters<ConnectorManager["readFeishuDocument"]>[0]),
+        docSearch: (params) => this.connectors.searchFeishuDocs(params as unknown as Parameters<ConnectorManager["searchFeishuDocs"]>[0]),
+        wikiList: (params) => this.connectors.listFeishuWiki(params as unknown as Parameters<ConnectorManager["listFeishuWiki"]>[0]),
+        driveList: (params) => this.connectors.listFeishuDrive(params as unknown as Parameters<ConnectorManager["listFeishuDrive"]>[0]),
+      },
+      github: {
+        status: (params) => this.connectors.getGitHubWorkspaceStatus(params as unknown as Parameters<ConnectorManager["getGitHubWorkspaceStatus"]>[0]),
+        repoList: (params) => this.connectors.listGitHubRepos(params as unknown as Parameters<ConnectorManager["listGitHubRepos"]>[0]),
+        issueList: (params) => this.connectors.listGitHubIssues(params as unknown as Parameters<ConnectorManager["listGitHubIssues"]>[0]),
+        issueRead: (params) => this.connectors.getGitHubIssue(params as unknown as Parameters<ConnectorManager["getGitHubIssue"]>[0]),
+        prRead: (params) => this.connectors.getGitHubPullRequest(params as unknown as Parameters<ConnectorManager["getGitHubPullRequest"]>[0]),
+        issueSearch: (params) => this.connectors.searchGitHubIssues(params as unknown as Parameters<ConnectorManager["searchGitHubIssues"]>[0]),
+        issueCreate: (params) => this.connectors.createGitHubIssue(params as unknown as Parameters<ConnectorManager["createGitHubIssue"]>[0]),
+        issueComment: (params) => this.connectors.commentGitHubIssue(params as unknown as Parameters<ConnectorManager["commentGitHubIssue"]>[0]),
+      },
+      runTool: async ({ toolId, input, projectId, callStack }) => {
+        const res = await this.executeRegisteredTool({
+          toolId,
+          input,
+          actor: "human",
+          projectId,
+          callStack,
+        });
+        this.publish(this.snapshot());
+        return {
+          toolId: res.toolId,
+          slug: res.slug,
+          output: res.output,
+          artifacts: res.artifacts,
+          durationMs: res.durationMs,
+        };
+      },
+      recordAudit: (event) => {
+        this.store.audit.record(event);
+      },
+    };
+  }
+
   private async executeRegisteredTool(params: {
     toolId: string;
     input: Record<string, unknown>;
@@ -9258,6 +9369,7 @@ export class AgentEngine {
     runId?: string | null;
     command?: string;
     projectId?: string | null;
+    callStack?: string[];
   }): Promise<ToolRunResult> {
     const tool = this.store.workspace.getTool(params.toolId);
     if (!tool.enabled) {
@@ -9271,6 +9383,8 @@ export class AgentEngine {
           actor: params.actor,
           rootDataDir: join(this.store.dataDir, "micro-tools-data"),
           secretStore: this.toolSecretStore,
+          hostApiBridge: this.microToolHostBridge,
+          callStack: params.callStack ?? [tool.id],
           ...(projectContext ? { projectContext } : {}),
         });
         const artifacts = ran.artifacts.map((art) => {

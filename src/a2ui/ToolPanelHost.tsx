@@ -22,6 +22,8 @@ export interface ToolPanelHostProps {
   projectId?: string;
   /** Called when an A2UI tool requests opening another tool (cross-tool handoff). */
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
+  /** Called when an A2UI tool opens an internal `keyline://` link or external URL. */
+  onOpenLink?: (url: string) => void;
   /** Called whenever the tool initializes / runs so parent lists can refresh usage counters. */
   onUsageChanged?: () => void;
 }
@@ -40,6 +42,7 @@ export function ToolPanelHost({
   initialInput,
   projectId,
   onOpenTool,
+  onOpenLink,
   onUsageChanged,
 }: ToolPanelHostProps) {
   const [surface, setSurface] = useState<A2UISurfaceState | null>(null);
@@ -60,6 +63,8 @@ export function ToolPanelHost({
   surfaceRef.current = surface;
   const onOpenToolRef = useRef(onOpenTool);
   onOpenToolRef.current = onOpenTool;
+  const onOpenLinkRef = useRef(onOpenLink);
+  onOpenLinkRef.current = onOpenLink;
   const onUsageChangedRef = useRef(onUsageChanged);
   onUsageChangedRef.current = onUsageChanged;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,6 +74,28 @@ export function ToolPanelHost({
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ tone, text });
     toastTimerRef.current = setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const handleOpenUrl = useCallback(async (rawUrl: string) => {
+    const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    if (!url) return;
+    if (/^keyline:\/\//i.test(url)) {
+      if (onOpenLinkRef.current) {
+        onOpenLinkRef.current(url);
+        return;
+      }
+      if (isTauri()) {
+        await invoke("agent_workspace_open", {
+          target: { internalUrl: url },
+        });
+      }
+      return;
+    }
+    if (onOpenLinkRef.current) {
+      onOpenLinkRef.current(url);
+      return;
+    }
+    await invoke("agent_open_link", { url });
   }, []);
 
   const runEffects = useCallback(async (effects?: A2UIEffect[]) => {
@@ -95,7 +122,7 @@ export function ToolPanelHost({
           });
           if (saved) showToast(`已保存 ${eff.filename}`, "ok");
         } else if (eff.type === "open_url") {
-          await invoke("agent_open_link", { url: eff.url });
+          await handleOpenUrl(eff.url);
         } else if (eff.type === "send_to_partner") {
           const attachments = eff.imageBase64
             ? [{
@@ -146,7 +173,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "操作失败", "error");
       }
     }
-  }, [projectId, showToast]);
+  }, [handleOpenUrl, projectId, showToast]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -430,6 +457,11 @@ export function ToolPanelHost({
             surface={surface}
             busy={busy}
             onDataChange={handleDataChange}
+            onOpenLink={(href) => {
+              void handleOpenUrl(href).catch((err) => {
+                showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "打开链接失败", "error");
+              });
+            }}
             onUserAction={(action) => { void handleUserAction(action); }}
           />
         </A2UIErrorBoundary>

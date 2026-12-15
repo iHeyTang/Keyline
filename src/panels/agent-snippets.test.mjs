@@ -32,6 +32,11 @@ test("agentInternalLink parses partner chat/config links, prefill prompts, tasks
     agentInternalLink("keyline://task/01967289-7940-7800-8000-1aee34da0001"),
     { kind: "task", id: "01967289-7940-7800-8000-1aee34da0001" },
   );
+  assert.deepEqual(
+    agentInternalLink("keyline://doc/doc-plan-42"),
+    { kind: "doc", id: "doc-plan-42" },
+  );
+  assert.equal(isSafeAgentHref("keyline://doc/doc-plan-42"), true);
 
   // Reject path traversal & unsupported schemes
   assert.equal(agentInternalLink("keyline://agent/.."), undefined);

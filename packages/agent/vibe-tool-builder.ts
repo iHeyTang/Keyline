@@ -213,7 +213,7 @@ export async function draftVibeMicroTool(options: {
       "严格只输出一个合法 JSON 对象，字段如下：",
       '{"slug":"lowercase-slug","title":"简短中文名(<=18字)","description":"一句话说明","permissions":[],"inputSchema":{"type":"object","properties":{},"required":[]},"code":"export default async function run(input) { ... return { output }; }"}',
       "规则：",
-      "1. permissions 只能从 [\"storage\", \"fs:read\", \"fs:write\", \"net:read\", \"net:write\", \"clipboard:write\", \"env:read\"] 选择最小必要权限；纯文本/计算留空数组 []。",
+      "1. permissions 只能从 [\"storage\", \"secrets\", \"fs:read\", \"fs:write\", \"net:read\", \"net:write\", \"clipboard:write\", \"env:read\", \"keyline:tasks:read\", \"keyline:tasks:write\", \"keyline:projects:read\", \"keyline:projects:write\", \"keyline:workspace:read\", \"keyline:memory:write\", \"keyline:automations:read\", \"keyline:automations:write\", \"keyline:connectors:read\", \"keyline:connectors:write\", \"keyline:tools:call\"] 选择最小必要权限；纯文本/计算留空数组 []。需要访问 Keyline 本体任务/项目/Wiki/文档/记忆/自动化/已授权飞书或 GitHub/Apple 日历提醒时，声明对应 `keyline:*` 权限并调用 `await ctx.keyline.*`。",
       "2. code 必须是标准 ESM，导出 `export default async function run(input, ctx)`（或 A2UI 交互工具导出**同步** `export function init(input, ctx)` 与 `export async function onAction(action, state, ctx)`），仅可使用 Node 内置模块（如 node:fs、node:path、node:os、node:crypto、node:sqlite），禁止任何第三方 npm 包或 shell exec。",
       "3. 如需本地持久化数据，优先使用宿主托管的同步 `ctx.storage`（`ctx.storage.get/set/delete/keys/getAll/clear`，也兼容 `await`）或在专属目录 `ctx.dataDir` 内自由读写文件/SQLite，绝不往宿主任意路径写数据。",
       "4. A2UI 体验规范：`init(input, ctx)` 强制为同步函数（禁止 `async` 或返回 Promise，禁止顶层 `await` 做网络/命令请求）；必须立即同步返回本地缓存（`ctx.storage.get(...)`）或清晰加载占位；若有网络请求/耗时任务，由插件自己在后台异步执行，完成后写入缓存并调用 `ctx.update(nextSurface)` 推送最新界面。",

@@ -2099,7 +2099,9 @@ fn web_link(raw: &str) -> Result<tauri::Url, String> {
 
 #[tauri::command]
 pub(crate) async fn agent_open_link(window: WebviewWindow, url: String) -> Result<(), String> {
-    launcher_only(&window)?;
+    if !crate::launcher::pinned::is_pinned_label(window.label()) {
+        launcher_only(&window)?;
+    }
     let url = web_link(&url)?;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]

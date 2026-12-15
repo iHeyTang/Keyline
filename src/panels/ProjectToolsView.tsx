@@ -813,6 +813,7 @@ export function ProjectToolsView({
                     initialInput={activeInitialInput}
                     projectId={project.id}
                     onOpenTool={handleOpenToolFromA2UI}
+                    onOpenLink={onOpenLink}
                     onUsageChanged={() => {
                       onToolsChanged?.();
                     }}

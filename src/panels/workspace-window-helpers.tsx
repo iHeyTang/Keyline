@@ -90,6 +90,7 @@ export interface WorkspaceOpenTarget {
   agentId?: string;
   taskId?: string;
   toolId?: string;
+  internalUrl?: string;
   browserTabId?: string;
   draftText?: string;
   sendImmediately?: boolean;
