@@ -20,9 +20,9 @@ import {
   Tooltip,
 } from "../../packages/ui/index.js";
 import {
+  classifyInlineA2UIAction,
   coerceA2UIBadge,
   coerceA2UIText,
-  isCloseMatterA2UIAction,
   isPathBinding,
   isSafeA2UIHref,
   normalizeA2UICalloutTone,
@@ -34,6 +34,7 @@ import {
   setDataAtPath,
   type A2UIActionSpec,
   type A2UIComponent,
+  type A2UIInlineActionKind,
   type A2UIKeyValueItem,
   type A2UIListItem,
   type A2UISurfaceState,
@@ -46,10 +47,18 @@ import {
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
 import "./a2ui.css";
 
+export interface A2UIActionTooltipSpec {
+  heading: string;
+  preview?: string;
+  tone?: "prefill" | "send" | "link" | "copy" | "close" | "muted";
+}
+
 export interface A2UIResolvedActionState {
   disabled?: boolean;
   title?: string;
+  tooltip?: A2UIActionTooltipSpec;
   labelOverride?: string;
+  actionKind?: A2UIInlineActionKind;
 }
 
 export interface KeylineA2UIRendererProps {
@@ -77,6 +86,86 @@ function resolveA2UIBadge(
   return coerceA2UIBadge(
     resolveA2UIValue(badgeSpec, dataModel),
     resolveA2UIValue(toneSpec, dataModel),
+  );
+}
+
+function renderActionKindGlyph(kind: A2UIInlineActionKind | "muted", size = 11.5): ReactNode {
+  switch (kind) {
+    case "link":
+    case "overview":
+      return (
+        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4.5 11.5 11.5 4.5M6.2 4.5h5.3v5.3" />
+        </svg>
+      );
+    case "close":
+      return (
+        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
+        </svg>
+      );
+    case "prefill":
+      return (
+        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8.8 2.8H4.2A1.7 1.7 0 0 0 2.5 4.5v7.3a1.7 1.7 0 0 0 1.7 1.7h7.3a1.7 1.7 0 0 0 1.7-1.7V7.2" />
+          <path d="M11.7 2.4a1.35 1.35 0 0 1 1.9 1.9L8.0 9.9l-2.4.5.5-2.4 5.6-5.6Z" />
+        </svg>
+      );
+    case "send":
+      return (
+        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M13.6 2.4 7.2 8.8" />
+          <path d="M13.6 2.4 9.5 13.6 7.2 8.8 2.4 6.5 13.6 2.4Z" />
+        </svg>
+      );
+    case "copy":
+      return (
+        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="7.8" height="7.8" rx="1.6" />
+          <path d="M10.5 5.5V4.3A1.6 1.6 0 0 0 8.9 2.7H4.3A1.6 1.6 0 0 0 2.7 4.3v4.6a1.6 1.6 0 0 0 1.6 1.6h1.2" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
+
+function resolveButtonGlyph(kind: A2UIInlineActionKind, label: string, inline: boolean): ReactNode {
+  if (kind === "link") {
+    return label.includes("↗") ? null : renderActionKindGlyph("link", 11);
+  }
+  if (kind === "close") {
+    return label.includes("✓") ? null : renderActionKindGlyph("close", 11);
+  }
+  if (!inline) return null;
+  if (kind === "prefill") {
+    return label.includes("✎") ? null : renderActionKindGlyph("prefill", 11.5);
+  }
+  if (kind === "send") {
+    return label.includes("↑") || label.includes("✈") ? null : renderActionKindGlyph("send", 11.5);
+  }
+  if (kind === "copy") {
+    return renderActionKindGlyph("copy", 11.5);
+  }
+  return null;
+}
+
+function renderActionTooltipContent(spec: A2UIActionTooltipSpec): ReactNode {
+  const tone = spec.tone ?? "muted";
+  const glyph = renderActionKindGlyph(tone, 11);
+  const isMonoPreview = tone === "link" || tone === "copy";
+  return (
+    <span className="a2ui-action-tooltip" data-tone={tone}>
+      <span className="a2ui-action-tooltip-head">
+        {glyph && <span className="a2ui-action-tooltip-glyph" aria-hidden="true">{glyph}</span>}
+        <span className="a2ui-action-tooltip-heading">{spec.heading}</span>
+      </span>
+      {spec.preview && (
+        <span className="a2ui-action-tooltip-preview" data-mono={isMonoPreview ? "true" : undefined}>
+          {spec.preview}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -1413,17 +1502,36 @@ export function KeylineA2UIRenderer({
             </div>
             {actionLabel && comp.action && (() => {
               const resolvedState = resolveActionState?.(comp.action, dm);
-              return (
+              const disabled = busy || Boolean(resolvedState?.disabled);
+              const label = resolvedState?.labelOverride ?? actionLabel;
+              const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
+              const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+              const tooltipContent = !disabled && resolvedState?.tooltip
+                ? renderActionTooltipContent(resolvedState.tooltip)
+                : (disabled && resolvedState?.title ? resolvedState.title : null);
+              const renderBtn = (anchorProps?: Record<string, unknown>) => (
                 <Button
+                  {...anchorProps}
                   variant="capsule"
                   size="small"
-                  disabled={busy || Boolean(resolvedState?.disabled)}
-                  title={resolvedState?.title}
+                  disabled={disabled}
+                  title={tooltipContent ? undefined : resolvedState?.title}
+                  data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
                   onClick={() => triggerAction(comp.id, comp.action!)}
                 >
-                  {resolvedState?.labelOverride ?? actionLabel}
+                  {glyph}
+                  <span>{label}</span>
                 </Button>
               );
+              return tooltipContent ? (
+                <Tooltip
+                  className="a2ui-action-tooltip-anchor"
+                  content={tooltipContent}
+                  placement="up"
+                  delay={240}
+                  renderAnchor={(props) => renderBtn(props as Record<string, unknown>)}
+                />
+              ) : renderBtn();
             })()}
           </div>
         );
@@ -1440,17 +1548,36 @@ export function KeylineA2UIRenderer({
             {desc && <div className="a2ui-empty-desc">{desc}</div>}
             {actionLabel && comp.action && (() => {
               const resolvedState = resolveActionState?.(comp.action, dm);
-              return (
+              const disabled = busy || Boolean(resolvedState?.disabled);
+              const label = resolvedState?.labelOverride ?? actionLabel;
+              const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
+              const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+              const tooltipContent = !disabled && resolvedState?.tooltip
+                ? renderActionTooltipContent(resolvedState.tooltip)
+                : (disabled && resolvedState?.title ? resolvedState.title : null);
+              const renderBtn = (anchorProps?: Record<string, unknown>) => (
                 <Button
+                  {...anchorProps}
                   variant="capsule"
                   size="small"
-                  disabled={busy || Boolean(resolvedState?.disabled)}
-                  title={resolvedState?.title}
+                  disabled={disabled}
+                  title={tooltipContent ? undefined : resolvedState?.title}
+                  data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
                   onClick={() => triggerAction(comp.id, comp.action!)}
                 >
-                  {resolvedState?.labelOverride ?? actionLabel}
+                  {glyph}
+                  <span>{label}</span>
                 </Button>
               );
+              return tooltipContent ? (
+                <Tooltip
+                  className="a2ui-action-tooltip-anchor"
+                  content={tooltipContent}
+                  placement="up"
+                  delay={240}
+                  renderAnchor={(props) => renderBtn(props as Record<string, unknown>)}
+                />
+              ) : renderBtn();
             })()}
           </div>
         );
@@ -1631,33 +1758,40 @@ export function KeylineA2UIRenderer({
         const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm))
           || busy
           || Boolean(resolvedState?.disabled);
-        const isLinkAction = comp.action.name === "open_link" || comp.action.name === "open_url";
-        const isCloseAction = isCloseMatterA2UIAction(comp.action.name);
-        const showLinkGlyph = isLinkAction && !label.includes("↗");
-        const showCheckGlyph = isCloseAction && !label.includes("✓");
-        return (
+        const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
+        const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+        const tooltipContent = !disabled && resolvedState?.tooltip
+          ? renderActionTooltipContent(resolvedState.tooltip)
+          : (disabled && resolvedState?.title ? resolvedState.title : null);
+        const renderBtn = (anchorProps?: Record<string, unknown>) => (
           <Button
-            key={comp.id}
+            {...anchorProps}
+            key={tooltipContent ? undefined : comp.id}
             variant={comp.variant ?? "capsule"}
             size={comp.size ?? "small"}
             disabled={disabled}
-            title={resolvedState?.title}
+            title={tooltipContent ? undefined : resolvedState?.title}
+            data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
             className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
             onClick={() => triggerAction(comp.id, comp.action)}
           >
-            {showLinkGlyph && (
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4.5 11.5 11.5 4.5M6.2 4.5h5.3v5.3" />
-              </svg>
-            )}
-            {showCheckGlyph && (
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
-              </svg>
-            )}
+            {glyph}
             <span>{label}</span>
           </Button>
         );
+        if (tooltipContent) {
+          return (
+            <Tooltip
+              key={comp.id}
+              className="a2ui-action-tooltip-anchor"
+              content={tooltipContent}
+              placement="up"
+              delay={240}
+              renderAnchor={(props) => renderBtn(props as Record<string, unknown>)}
+            />
+          );
+        }
+        return renderBtn();
       }
 
       case "FileDrop": {

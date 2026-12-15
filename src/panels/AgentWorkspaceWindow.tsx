@@ -59,6 +59,7 @@ import {
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
+import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import {
   emptyAgentDraft,
   type AgentDraft,
@@ -316,7 +317,12 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const lastPrefilledTextRef = useRef<string | undefined>(undefined);
   const taskComposerRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    lastPrefilledTextRef.current = undefined;
+  }, [channelId]);
   const taskModalBackdropDownRef = useRef(false);
   const taskModalCloseTimerRef = useRef<number | null>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
@@ -6342,23 +6348,24 @@ export function AgentWorkspaceWindow({
                           });
                         }}
                         onPrefillPrompt={(prompt) => {
-                          const clean = prompt.replace(/\r\n?/g, "\n").trim();
-                          if (!clean) return;
-                          updateDraft((prev) => ({
-                            ...prev,
-                            requestId: prev.requestId || crypto.randomUUID(),
-                            text: clean,
-                          }));
+                          const merged = mergePrefillIntoDraft(
+                            chatDraftStore.getSnapshot().text,
+                            prompt,
+                            lastPrefilledTextRef.current,
+                          );
+                          if (!merged) return;
+                          lastPrefilledTextRef.current = merged.nextLastPrefilledText;
+                          if (merged.mode !== "already_present") {
+                            updateDraft((prev) => ({
+                              ...prev,
+                              requestId: prev.requestId || crypto.randomUUID(),
+                              text: merged.text,
+                            }));
+                          }
                           requestAnimationFrame(() => {
-                            const el = composerRef.current;
-                            if (!el) return;
-                            el.focus({ preventScroll: true });
-                            const end = clean.length;
-                            try {
-                              el.setSelectionRange(end, end);
-                            } catch { /* ignore unsupported selection range */ }
-                            el.scrollTop = el.scrollHeight;
+                            applyPrefillFocusToComposer(composerRef.current, merged.cursorOffset);
                           });
+                          return merged.mode;
                         }}
                       >
                       {bundle!.snapshot.runs.map((run: Run, runIdx: number, allRuns: Run[]) => {

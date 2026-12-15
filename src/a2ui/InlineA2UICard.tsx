@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  classifyInlineA2UIAction,
+  formatA2UIActionPreview,
   getDataAtPath,
   isCloseMatterA2UIAction,
   isReadOnlyInlineA2UIAction,
@@ -145,13 +147,56 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     dm: Record<string, unknown>,
   ): A2UIResolvedActionState | undefined => {
     const name = spec.name.trim().toLowerCase();
+    const kind = classifyInlineA2UIAction(name);
+    const resolvePayloadPreview = (ctx: Record<string, unknown>) => {
+      const payload = resolvePromptPayload({
+        surfaceId: surface.surfaceId,
+        actionName: spec.name,
+        sourceComponentId: "",
+        context: ctx,
+        dataModel: dm,
+      });
+      return formatA2UIActionPreview(payload, { maxLines: 4, maxChars: 180 });
+    };
 
     // Read-only actions (open links, copy, open overview, toast) stay usable forever, even in historical turns
     if (isReadOnlyInlineA2UIAction(name)) {
-      if (name === "open_link" || name === "open_url" || name === "open") {
+      if (kind === "link") {
         const ctx = resolveActionContext(spec.context, dm);
         const href = isSafeA2UIHref(ctx.href ?? ctx.url);
-        return href ? { title: href } : { disabled: true, title: "链接地址无效" };
+        if (!href) {
+          return { disabled: true, title: "链接地址无效", actionKind: "link" };
+        }
+        return {
+          actionKind: "link",
+          tooltip: {
+            heading: href.toLowerCase().startsWith("keyline://") ? "在 Keyline 内打开" : "打开外部链接",
+            preview: formatA2UIActionPreview(href, { maxLines: 2, maxChars: 140 }),
+            tone: "link",
+          },
+        };
+      }
+      if (kind === "copy") {
+        const ctx = resolveActionContext(spec.context, dm);
+        const raw = ctx.text ?? ctx.value ?? ctx.code ?? "";
+        const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+        return {
+          actionKind: "copy",
+          tooltip: {
+            heading: "复制到剪贴板",
+            preview: formatA2UIActionPreview(text, { maxLines: 3, maxChars: 140 }) || undefined,
+            tone: "copy",
+          },
+        };
+      }
+      if (kind === "overview") {
+        return {
+          actionKind: "overview",
+          tooltip: {
+            heading: "打开任务概览面板",
+            tone: "link",
+          },
+        };
       }
       return undefined;
     }
@@ -159,18 +204,25 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     // Close-matter action (only valid inside an open, latest Matter turn)
     if (isCloseMatterA2UIAction(name)) {
       if (!interaction.matterId) {
-        return { disabled: true, title: "仅可在任务会话中标记完成" };
+        return { disabled: true, title: "仅可在任务会话中标记完成", actionKind: "close" };
       }
       if (isMatterClosed) {
-        return { disabled: true, labelOverride: "已完成", title: "该任务已标记完成" };
+        return { disabled: true, labelOverride: "已完成", title: "该任务已标记完成", actionKind: "close" };
       }
       if (superseded) {
-        return { disabled: true, title: "已有新对话，历史轮次操作已锁定" };
+        return { disabled: true, title: "已有新对话，历史轮次操作已锁定", actionKind: "close" };
       }
       if (sending || interaction.busy || !interaction.onCloseMatter) {
-        return { disabled: true };
+        return { disabled: true, actionKind: "close" };
       }
-      return undefined;
+      return {
+        actionKind: "close",
+        tooltip: {
+          heading: "标记当前任务为已完成",
+          preview: "不会发送新消息，仅收口当前任务状态",
+          tone: "close",
+        },
+      };
     }
 
     // Prompt-sending / prefill / other mutating actions lock once superseded by a newer turn or after closing
@@ -186,8 +238,68 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     if (!interaction.onSendPrompt && !interaction.onPrefillPrompt) {
       return { disabled: true };
     }
+
+    const ctx = resolveActionContext(spec.context, dm);
+
+    if (kind === "prefill") {
+      const preview = resolvePayloadPreview(ctx);
+      return {
+        actionKind: "prefill",
+        tooltip: {
+          heading: interaction.onPrefillPrompt ? "填入输入框（不会立即发送）" : "复制模板到剪贴板",
+          preview: preview || undefined,
+          tone: interaction.onPrefillPrompt ? "prefill" : "copy",
+        },
+      };
+    }
+
+    if (kind === "send") {
+      const preview = resolvePayloadPreview(ctx);
+      if (!interaction.onSendPrompt && interaction.onPrefillPrompt) {
+        return {
+          actionKind: "prefill",
+          tooltip: {
+            heading: "填入输入框（不会立即发送）",
+            preview: preview || undefined,
+            tone: "prefill",
+          },
+        };
+      }
+      return {
+        actionKind: "send",
+        tooltip: {
+          heading: "点击后将直接发送给伙伴",
+          preview: preview || undefined,
+          tone: "send",
+        },
+      };
+    }
+
+    // Fallback custom action name carrying a safe href or prompt payload
+    const fallbackHref = isSafeA2UIHref(ctx.href ?? ctx.url);
+    if (fallbackHref) {
+      return {
+        actionKind: "link",
+        tooltip: {
+          heading: fallbackHref.toLowerCase().startsWith("keyline://") ? "在 Keyline 内打开" : "打开外部链接",
+          preview: formatA2UIActionPreview(fallbackHref, { maxLines: 2, maxChars: 140 }),
+          tone: "link",
+        },
+      };
+    }
+    const fallbackPreview = resolvePayloadPreview(ctx);
+    if (fallbackPreview && interaction.onSendPrompt) {
+      return {
+        actionKind: "send",
+        tooltip: {
+          heading: "点击后将直接发送给伙伴",
+          preview: fallbackPreview,
+          tone: "send",
+        },
+      };
+    }
     return undefined;
-  }, [interaction, isMatterClosed, sending, superseded]);
+  }, [interaction, isMatterClosed, sending, superseded, surface.surfaceId]);
 
   const handleUserAction = useCallback((action: A2UIUserAction) => {
     const name = action.actionName.trim().toLowerCase();
@@ -252,8 +364,14 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       const prompt = resolvePromptPayload(action);
       if (!prompt) return;
       if (interaction.onPrefillPrompt) {
-        interaction.onPrefillPrompt(prompt);
-        flashFeedback("已填入输入框", "info");
+        const outcome = interaction.onPrefillPrompt(prompt);
+        if (outcome === "appended") {
+          flashFeedback("已保留原草稿，并在末尾追加模板", "info");
+        } else if (outcome === "already_present") {
+          flashFeedback("模板已在输入框中，请直接编辑", "info");
+        } else {
+          flashFeedback("已填入输入框，编辑后按回车发送", "info");
+        }
       } else {
         void navigator.clipboard.writeText(prompt).then(
           () => flashFeedback("已复制指令", "ok"),
@@ -279,8 +397,11 @@ export const InlineA2UICard = memo(function InlineA2UICard({
             setSending(false);
           });
       } else if (interaction.onPrefillPrompt) {
-        interaction.onPrefillPrompt(prompt);
-        flashFeedback("已填入输入框", "info");
+        const outcome = interaction.onPrefillPrompt(prompt);
+        flashFeedback(
+          outcome === "appended" ? "已保留原草稿，并在末尾追加模板" : "已填入输入框，编辑后按回车发送",
+          "info",
+        );
       }
       return;
     }

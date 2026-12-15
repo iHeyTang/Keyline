@@ -61,6 +61,7 @@ import {
   resolveComposerSubmitDeliveryMode,
 } from "../shared/running-send-mode";
 import { useRunningSendMode } from "../shared/use-running-send-mode";
+import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
@@ -1317,31 +1318,34 @@ export const MatterXrayView = memo(function MatterXrayView({
     }, 1_650);
   }, []);
 
-  const handlePrefillComposerPrompt = useCallback((promptText: string) => {
-    const clean = promptText.replace(/\r\n?/g, "\n").trim();
-    if (!clean) return;
-    setInstructionDraft((prev) => ({
-      ...prev,
-      requestId: prev.requestId || crypto.randomUUID(),
-      text: clean,
-    }));
-    requestAnimationFrame(() => {
-      const el = composerRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      const end = clean.length;
-      try {
-        el.setSelectionRange(end, end);
-      } catch { /* ignore unsupported selection range */ }
-      el.scrollTop = el.scrollHeight;
-    });
-  }, [setInstructionDraft]);
-
+  const lastPrefilledTextRef = useRef<string | undefined>(undefined);
   const lastAutoSummonTextRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
+    lastPrefilledTextRef.current = undefined;
     lastAutoSummonTextRef.current = undefined;
   }, [matterId]);
+
+  const handlePrefillComposerPrompt = useCallback((promptText: string) => {
+    const merged = mergePrefillIntoDraft(
+      instructionDraftStore.getSnapshot().text,
+      promptText,
+      lastPrefilledTextRef.current,
+    );
+    if (!merged) return;
+    lastPrefilledTextRef.current = merged.nextLastPrefilledText;
+    if (merged.mode !== "already_present") {
+      setInstructionDraft((prev) => ({
+        ...prev,
+        requestId: prev.requestId || crypto.randomUUID(),
+        text: merged.text,
+      }));
+    }
+    requestAnimationFrame(() => {
+      applyPrefillFocusToComposer(composerRef.current, merged.cursorOffset);
+    });
+    return merged.mode;
+  }, [instructionDraftStore, setInstructionDraft]);
 
   const handleSummonPartner = useCallback((
     partner: AgentProfile,

@@ -88,11 +88,13 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(matterText, /按模块分段/);
   assert.match(matterText, /Collapsible/);
   assert.match(matterText, /结尾推进卡/);
+  assert.match(matterText, /prefill[\s\S]*?填写\/补充\/回复/);
   assert.match(matterText, /prefill[\s\S]*?\\n/);
   assert.match(chatText, /一事一段/);
   assert.match(chatText, /结论先行/);
   assert.match(chatText, /layout:"list"/);
   assert.match(chatText, /结尾推进卡/);
+  assert.match(chatText, /prefill[\s\S]*?填写\/补充\/回复/);
   assert.match(chatText, /prefill[\s\S]*?\\n/);
   // Proactive same-turn external OAuth / lark-cli authorization guidance for owner sessions
   assert.match(matterText, /feishu_oauth_begin/);
@@ -112,9 +114,9 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
 
   // Per-turn anti-drift cue activates on Matter followups and resumed desktop turns, stays silent externally
   const matterCue = buildReplyPresentationTurnCue({ isMatterFollowup: true });
-  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue) && /一事一段/.test(matterCue) && /layout:"list"/.test(matterCue) && /prefill/.test(matterCue));
+  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue) && /一事一段/.test(matterCue) && /layout:"list"/.test(matterCue) && /prefill/.test(matterCue) && /填写\/补充\/回复/.test(matterCue));
   const resumedCue = buildReplyPresentationTurnCue({ isResumedDesktopTurn: true });
-  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue) && /一事一段/.test(resumedCue) && /layout:"list"/.test(resumedCue) && /prefill/.test(resumedCue));
+  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue) && /一事一段/.test(resumedCue) && /layout:"list"/.test(resumedCue) && /prefill/.test(resumedCue) && /填写\/补充\/回复/.test(resumedCue));
   assert.equal(buildReplyPresentationTurnCue({ isMatterFollowup: true, isExternalChannel: true }), undefined);
   assert.equal(buildReplyPresentationTurnCue({}), undefined);
 });
