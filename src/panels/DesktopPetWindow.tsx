@@ -75,10 +75,12 @@ interface RecentCompletion {
 }
 
 interface DroppedFeedFile {
+  contextId?: string;
+  id?: string;
   name: string;
   mime: string;
   size: number;
-  base64: string;
+  base64?: string;
   isImage: boolean;
   textExcerpt?: string;
 }
@@ -882,11 +884,11 @@ export function DesktopPetWindow() {
     setSubmitting(true);
     setDispatchError("");
     try {
-      const attachments = droppedFeed.files.map((f) => ({
-        name: f.name,
-        mime: f.mime,
-        base64: f.base64,
-      }));
+      const attachments = droppedFeed.files.map((f) => (
+        f.contextId && f.id
+          ? { contextId: f.contextId, id: f.id }
+          : { name: f.name, mime: f.mime, base64: f.base64 ?? "" }
+      ));
       const prefix = customInstruction?.trim()
         ? customInstruction.trim()
         : kind === "summarize"

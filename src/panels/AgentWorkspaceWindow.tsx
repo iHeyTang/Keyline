@@ -64,7 +64,6 @@ import type { ToolImageTarget } from "./agent-image";
 import {
   AgentComposer,
   IsolatedAgentComposer,
-  MAX_ATTACHMENT_BYTES,
   useIsolatedAgentDraft,
   type DraftUpdate,
 } from "./AgentComposer";

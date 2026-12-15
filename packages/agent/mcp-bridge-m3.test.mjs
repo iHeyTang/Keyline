@@ -302,3 +302,42 @@ test("artifact_publish, artifact_materialize, and collectOutputArtifacts stream 
     ["empty.mp4:empty", "promo-4k.mp4:duplicate"],
   );
 });
+
+test("stagedPath user attachments ingest > 64 MiB files via O(1) move without base64 and block path traversal", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+
+  const stagedDir = join(dir, "staged-uploads");
+  mkdirSync(stagedDir, { recursive: true });
+  const bigSize = 72 * 1024 * 1024;
+  const stagedVideo = join(stagedDir, "upload-demo-video");
+  writeFileSync(stagedVideo, "ftypisom");
+  truncateSync(stagedVideo, bigSize);
+
+  // Outside staged-uploads must be rejected
+  const outsideFile = join(dir, "secret.txt");
+  writeFileSync(outsideFile, "TOP_SECRET");
+  assert.throws(
+    () => store.saveInputAttachments([{ name: "secret.txt", mimeType: "text/plain", stagedPath: outsideFile }], null, null),
+    /越界/,
+  );
+
+  // Valid staged file > 64 MiB is ingested via rename without base64 or 16 MB cap
+  const run = store.begin({
+    requestId: "staged-upload-run-1",
+    text: "帮我剪辑这个原片",
+    channelId: DEFAULT_CHANNEL_ID,
+    attachments: [{ name: "raw-shoot.mp4", mimeType: "video/mp4", stagedPath: stagedVideo }],
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "帮我剪辑这个原片");
+
+  assert.equal(run.artifacts.length, 1);
+  assert.equal(run.artifacts[0].name, "raw-shoot.mp4");
+  assert.equal(run.artifacts[0].mimeType, "video/mp4");
+  assert.equal(run.artifacts[0].size, bigSize);
+
+  const resolved = store.resolveArtifactBlobPath(run.artifacts[0].id);
+  assert.equal(resolved.artifact.size, bigSize);
+  assert.ok(resolved.path.startsWith(resolved.rootPath));
+});

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
@@ -601,6 +601,24 @@ export class AgentStore {
       this.workspace.seedQuickActions(Date.now());
     });
     this.recover();
+    this.cleanupStaleStagedUploads();
+  }
+
+  private cleanupStaleStagedUploads(maxAgeMs = 60 * 60 * 1000) {
+    const dir = join(this.dataDir, "staged-uploads");
+    if (!existsSync(dir)) return;
+    const cutoff = Date.now() - maxAgeMs;
+    try {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        try {
+          const st = statSync(full);
+          if (st.isFile() && st.mtimeMs < cutoff) {
+            rmSync(full, { force: true });
+          }
+        } catch { /* ignore individual entry errors */ }
+      }
+    } catch { /* ignore cleanup failure */ }
   }
 
   /**
@@ -881,12 +899,31 @@ export class AgentStore {
     written: string[],
     orgId?: string | null,
   ): Artifact[] {
-    let bytes = 0;
+    let base64Bytes = 0;
     return (inputs ?? []).map((attachment) => {
-      const artifact = typeof attachment === "string" ? this.artifact(attachment) :
-        this.putArtifact(runId, attachment.name, attachment.mimeType, decodeUpload(attachment.base64, MAX_UPLOAD_BYTES - bytes), written, orgId);
-      bytes += artifact.size;
-      if (bytes > MAX_UPLOAD_BYTES) throw new Error("附件总大小不能超过 16 MB。");
+      if (typeof attachment === "string") {
+        return this.artifact(attachment);
+      }
+      if ("stagedPath" in attachment) {
+        return this.putArtifactFromStagedFile(
+          runId,
+          attachment.name,
+          attachment.mimeType,
+          attachment.stagedPath,
+          written,
+          orgId,
+        );
+      }
+      const artifact = this.putArtifact(
+        runId,
+        attachment.name,
+        attachment.mimeType,
+        decodeUpload(attachment.base64, MAX_UPLOAD_BYTES - base64Bytes),
+        written,
+        orgId,
+      );
+      base64Bytes += artifact.size;
+      if (base64Bytes > MAX_UPLOAD_BYTES) throw new Error("附件总大小不能超过 16 MB。");
       return artifact;
     });
   }
@@ -2609,6 +2646,71 @@ export class AgentStore {
       }
     }
     return undefined;
+  }
+
+  resolveStagedUploadPath(stagedPath: string): string {
+    const clean = typeof stagedPath === "string" ? stagedPath.trim() : "";
+    if (!clean) throw new Error("暂存附件路径无效。");
+    const stagedRootRaw = join(this.dataDir, "staged-uploads");
+    if (!existsSync(stagedRootRaw)) throw new Error("暂存附件目录不存在。");
+    const stagedRoot = realpathSync(stagedRootRaw);
+    let canonical: string;
+    try {
+      canonical = realpathSync(clean);
+    } catch {
+      throw new Error("找不到暂存附件文件。");
+    }
+    if (!canonical.startsWith(stagedRoot + sep)) {
+      throw new Error("安全校验失败：暂存附件路径越界。");
+    }
+    const st = statSync(canonical);
+    if (!st.isFile() || st.size <= 0) {
+      throw new Error("暂存附件为空或不是普通文件。");
+    }
+    return canonical;
+  }
+
+  putArtifactFromStagedFile(
+    runId: string | null,
+    name: string,
+    mimeType: string,
+    stagedPath: string,
+    pending?: string[],
+    explicitOrgId?: string | null,
+  ): Artifact {
+    const canonical = this.resolveStagedUploadPath(stagedPath);
+    const stat = statSync(canonical);
+    const artifact: Artifact = {
+      id: randomUUID(),
+      name: this.sanitizeArtifactName(name),
+      mimeType: /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeType) && mimeType.length < 128
+        ? mimeType.toLowerCase() : "application/octet-stream",
+      size: stat.size,
+      createdAt: Date.now(),
+    };
+    const orgId = explicitOrgId !== undefined ? (explicitOrgId || null) : this.resolveOrgIdForRun(runId);
+    const filename = this.artifactBlobPath(artifact.id, orgId);
+    let moved = false;
+    try {
+      mkdirSync(join(filename, ".."), { recursive: true, mode: 0o700 });
+      try {
+        renameSync(canonical, filename);
+        moved = true;
+      } catch {
+        copyFileSync(canonical, filename, fsConstants.COPYFILE_EXCL);
+        moved = true;
+        rmSync(canonical, { force: true });
+      }
+      try { chmodSync(filename, 0o600); } catch { /* ignore on platforms without POSIX chmod */ }
+      this.db.prepare("INSERT INTO artifacts (id, run_id, name, mime_type, size, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(artifact.id, runId, artifact.name, artifact.mimeType, artifact.size, artifact.createdAt, orgId);
+      if (runId) this.invalidateRunCache(runId);
+      pending?.push(filename);
+    } catch (error) {
+      if (moved) rmSync(filename, { force: true });
+      throw error;
+    }
+    return artifact;
   }
 
   putArtifactFromFile(

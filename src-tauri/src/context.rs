@@ -1,6 +1,7 @@
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, SyncSender},
@@ -92,7 +93,15 @@ pub(crate) fn capture_frontmost_context(
 }
 
 pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const MAX_CONTEXT_FILE_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Debug)]
+struct StagedTempGuard(PathBuf);
+
+impl Drop for StagedTempGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 #[derive(Clone, Serialize)]
 pub(crate) struct ContextImage {
@@ -109,9 +118,12 @@ pub(crate) struct ContextFile {
     pub(crate) id: String,
     pub(crate) name: String,
     #[serde(rename = "type")]
-    pub(crate) mime: &'static str,
+    pub(crate) mime: String,
+    pub(crate) size: u64,
     #[serde(skip)]
     file: Arc<Mutex<File>>,
+    #[serde(skip)]
+    _cleanup: Option<Arc<StagedTempGuard>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -376,7 +388,8 @@ impl ContextFile {
         }
         let file = options.open(path).ok()?;
         let metadata = file.metadata().ok()?;
-        if !metadata.is_file() || metadata.len() > MAX_CONTEXT_FILE_BYTES as u64 {
+        let size = metadata.len();
+        if !metadata.is_file() || size == 0 {
             return None;
         }
         #[cfg(target_os = "windows")]
@@ -397,19 +410,59 @@ impl ContextFile {
             "jpg" | "jpeg" => "image/jpeg",
             "gif" => "image/gif",
             "webp" => "image/webp",
+            "avif" => "image/avif",
+            "svg" => "image/svg+xml",
+            "heic" => "image/heic",
+            "heif" => "image/heif",
+            "mp4" | "m4v" => "video/mp4",
+            "mov" => "video/quicktime",
+            "webm" => "video/webm",
+            "ogv" => "video/ogg",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "m4a" => "audio/mp4",
+            "aac" => "audio/aac",
+            "ogg" | "oga" => "audio/ogg",
+            "opus" => "audio/opus",
+            "flac" => "audio/flac",
+            "zip" => "application/zip",
             "json" => "application/json",
             "pdf" => "application/pdf",
             "csv" => "text/csv",
+            "tsv" => "text/tab-separated-values",
+            "html" | "htm" => "text/html",
+            "xml" => "application/xml",
             "md" | "markdown" => "text/markdown",
-            "txt" => "text/plain",
+            "txt" | "log" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go"
+            | "java" | "kt" | "swift" | "c" | "cpp" | "h" | "hpp" | "css" | "scss" | "sql"
+            | "sh" | "zsh" | "yaml" | "yml" | "toml" | "diff" | "patch" => "text/plain",
             _ => "application/octet-stream",
         };
         Some(Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
-            mime,
+            mime: mime.to_owned(),
+            size,
             file: Arc::new(Mutex::new(file)),
+            _cleanup: None,
         })
+    }
+
+    pub(crate) fn from_staged_file(
+        name: String,
+        mime: String,
+        file: File,
+        size: u64,
+        cleanup_path: PathBuf,
+    ) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            mime,
+            size,
+            file: Arc::new(Mutex::new(file)),
+            _cleanup: Some(Arc::new(StagedTempGuard(cleanup_path))),
+        }
     }
 
     pub(crate) fn read(&self, max: usize) -> Result<Vec<u8>, String> {
@@ -417,7 +470,7 @@ impl ContextFile {
         let mut file = self.file.lock().map_err(|_| error)?;
         let size = file.metadata().map_err(|_| error)?.len();
         if size > max as u64 {
-            return Err("单个附件不能超过 10 MB，合计不能超过 16 MB。".into());
+            return Err("文件超出读取限制。".into());
         }
         file.seek(SeekFrom::Start(0)).map_err(|_| error)?;
         let mut bytes = Vec::with_capacity(size as usize);
@@ -426,9 +479,45 @@ impl ContextFile {
             .read_to_end(&mut bytes)
             .map_err(|_| error)?;
         if bytes.len() > max {
-            return Err("单个附件不能超过 10 MB，合计不能超过 16 MB。".into());
+            return Err("文件超出读取限制。".into());
         }
         Ok(bytes)
+    }
+
+    pub(crate) fn read_prefix(&self, max: usize) -> Result<Vec<u8>, String> {
+        let error = "无法读取选中的文件。";
+        let mut file = self.file.lock().map_err(|_| error)?;
+        let size = file.metadata().map_err(|_| error)?.len();
+        let cap = size.min(max as u64) as usize;
+        file.seek(SeekFrom::Start(0)).map_err(|_| error)?;
+        let mut bytes = Vec::with_capacity(cap);
+        (&mut *file)
+            .take(max as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| error)?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn copy_to(&self, destination: &Path) -> Result<u64, String> {
+        let error = "无法读取或暂存选中的文件。";
+        let mut file = self.file.lock().map_err(|_| error)?;
+        file.seek(SeekFrom::Start(0)).map_err(|_| error)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut out = options.open(destination).map_err(|_| error)?;
+        match std::io::copy(&mut *file, &mut out) {
+            Ok(written) if written > 0 => Ok(written),
+            _ => {
+                drop(out);
+                let _ = std::fs::remove_file(destination);
+                Err(error.into())
+            }
+        }
     }
 }
 
