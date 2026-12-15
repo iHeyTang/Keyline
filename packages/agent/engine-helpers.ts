@@ -39,6 +39,13 @@ export function submissionAttachments(attachments: Send["attachments"], text: st
     } else {
       validation(upload?.name, "文件名", 640);
       validation(upload?.mimeType, "文件类型", 128);
+      if ("stagedPath" in upload && upload.stagedPath !== undefined) {
+        validation(upload.stagedPath, "暂存附件路径", 4096);
+      } else if ("base64" in upload && typeof upload.base64 === "string") {
+        // Legacy / inline base64 payload validated in store.saveAttachments
+      } else {
+        throw new Error("附件数据无效。");
+      }
     }
   }
   return uploads;

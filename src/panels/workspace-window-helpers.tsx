@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   ActivityFeedItem,
   AgentProfile,
@@ -28,7 +28,7 @@ import type {
   PartnerConnectorRecord,
 } from "../../packages/agent/connectors/types.ts";
 import type { ExternalOriginScopeKind } from "../shared/external-message-origin";
-import { MAX_ATTACHMENT_BYTES, type DraftUpdate } from "./AgentComposer";
+import type { DraftUpdate } from "./AgentComposer";
 import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
 import type { SettingsPageId } from "./PaperclipViews";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
@@ -117,19 +117,58 @@ export function toBase64(buffer: ArrayBuffer) {
   return btoa(text);
 }
 
+const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+
+export async function stageFileViaTauriChunks(file: File): Promise<{
+  contextId: string;
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+}> {
+  if (file.size <= 0) throw new Error("不能添加空文件。");
+  const name = file.name || "attachment";
+  const mime = file.type || "application/octet-stream";
+  const uploadId = await invoke<string>("agent_upload_begin", { name, mime });
+  try {
+    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
+      const end = Math.min(file.size, offset + UPLOAD_CHUNK_BYTES);
+      const chunk = await file.slice(offset, end).arrayBuffer();
+      await invoke("agent_upload_chunk", chunk, {
+        headers: { "x-upload-id": uploadId },
+      });
+    }
+    return await invoke<{
+      contextId: string;
+      id: string;
+      name: string;
+      type: string;
+      size: number;
+    }>("agent_upload_finish", { uploadId });
+  } catch (error) {
+    await invoke("agent_upload_abort", { uploadId }).catch(() => {});
+    throw error;
+  }
+}
+
 export async function encodeDraftAttachments(attachments: AgentDraftAttachment[]) {
   const encoded: ({ contextId: string; id: string } | { name: string; mime: string; base64: string })[] = [];
   for (const item of attachments) {
     if (item.contextId) {
       encoded.push({ contextId: item.contextId, id: item.id });
     } else if (item.file) {
-      if (item.file.size > MAX_ATTACHMENT_BYTES) throw new Error("附件超过 16 MB，请缩小后重试。");
-      const base64 = toBase64(await item.file.arrayBuffer());
-      encoded.push({
-        name: item.name || item.file.name,
-        mime: item.type || item.file.type || "application/octet-stream",
-        base64,
-      });
+      if (item.file.size <= 0) throw new Error("不能添加空文件。");
+      if (isTauri()) {
+        const staged = await stageFileViaTauriChunks(item.file);
+        encoded.push({ contextId: staged.contextId, id: staged.id });
+      } else {
+        const base64 = toBase64(await item.file.arrayBuffer());
+        encoded.push({
+          name: item.name || item.file.name,
+          mime: item.type || item.file.type || "application/octet-stream",
+          base64,
+        });
+      }
     }
   }
   return encoded;

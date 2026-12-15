@@ -35,6 +35,7 @@ const QuickPeekMarkdown = memo(function QuickPeekMarkdown({
     </Markdown>
   );
 });
+import { stageFileViaTauriChunks } from "./workspace-window-helpers";
 import type {
   AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -113,10 +114,12 @@ interface MentionOption {
 
 interface LauncherAttachment {
   id: string;
+  contextId?: string;
+  nativeId?: string;
   name: string;
   mime: string;
   size: number;
-  base64: string;
+  base64?: string;
   isImage: boolean;
   textExcerpt?: string;
   truncated?: boolean;
@@ -125,10 +128,12 @@ interface LauncherAttachment {
 }
 
 interface DroppedFilePayload {
+  contextId: string;
+  id: string;
   name: string;
   mime: string;
   size: number;
-  base64: string;
+  base64?: string;
   isImage: boolean;
   textExcerpt?: string;
   truncated?: boolean;
@@ -251,7 +256,7 @@ interface HighlightMetrics {
 }
 
 const MAX_ATTACHMENTS = 6;
-const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 const COMPACT_HEIGHT = 110;
 const SINGLE_IMAGE_EXTRA_HEIGHT = 40;
 const MULTI_FILES_EXTRA_HEIGHT = 76;
@@ -275,39 +280,70 @@ function formatBytesCompact(bytes: number): string {
 }
 
 async function fileToAttachment(file: File, source: "paste" | "drop"): Promise<LauncherAttachment> {
-  const buf = await file.arrayBuffer();
-  const base64 = toBase64(buf);
   const mime = file.type || (/\.(png|jpe?g|gif|webp)$/i.test(file.name) ? "image/png" : "application/octet-stream");
   const isImage = /^image\/(png|jpeg|gif|webp)$/i.test(mime);
+  let contextId: string | undefined;
+  let nativeId: string | undefined;
+  let base64: string | undefined;
   let textExcerpt: string | undefined;
   let truncated = false;
-  if (!isImage && buf.byteLength <= 256 * 1024) {
-    const view = new Uint8Array(buf);
-    let hasNul = false;
-    for (let i = 0; i < Math.min(view.length, 4096); i += 1) {
-      if (view[i] === 0) {
-        hasNul = true;
-        break;
+
+  if (isTauri()) {
+    const staged = await stageFileViaTauriChunks(file);
+    contextId = staged.contextId;
+    nativeId = staged.id;
+    if (isImage && file.size <= MAX_IMAGE_PREVIEW_BYTES) {
+      base64 = toBase64(await file.arrayBuffer());
+    } else if (!isImage) {
+      const prefix = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
+      let hasNul = false;
+      for (let i = 0; i < Math.min(prefix.length, 4096); i += 1) {
+        if (prefix[i] === 0) {
+          hasNul = true;
+          break;
+        }
+      }
+      if (!hasNul) {
+        try {
+          const decoded = new TextDecoder("utf-8", { fatal: false }).decode(prefix);
+          textExcerpt = decoded.slice(0, 14_000);
+          truncated = file.size > 64 * 1024 || decoded.length > 14_000;
+        } catch { /* binary */ }
       }
     }
-    if (!hasNul) {
-      try {
-        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(view);
-        textExcerpt = decoded.slice(0, 14_000);
-        truncated = decoded.length > 14_000;
-      } catch { /* binary */ }
+  } else {
+    const buf = await file.arrayBuffer();
+    base64 = toBase64(buf);
+    if (!isImage && buf.byteLength <= 256 * 1024) {
+      const view = new Uint8Array(buf);
+      let hasNul = false;
+      for (let i = 0; i < Math.min(view.length, 4096); i += 1) {
+        if (view[i] === 0) {
+          hasNul = true;
+          break;
+        }
+      }
+      if (!hasNul) {
+        try {
+          const decoded = new TextDecoder("utf-8", { fatal: true }).decode(view);
+          textExcerpt = decoded.slice(0, 14_000);
+          truncated = decoded.length > 14_000;
+        } catch { /* binary */ }
+      }
     }
   }
+
   return {
     id: crypto.randomUUID(),
+    ...(contextId ? { contextId, nativeId } : {}),
     name: file.name || (isImage ? "image.png" : "file"),
     mime,
-    size: buf.byteLength,
+    size: file.size,
     base64,
     isImage,
     textExcerpt,
     truncated,
-    previewUrl: isImage ? `data:${mime};base64,${base64}` : undefined,
+    previewUrl: isImage && base64 ? `data:${mime};base64,${base64}` : undefined,
     source,
   };
 }
@@ -315,6 +351,8 @@ async function fileToAttachment(file: File, source: "paste" | "drop"): Promise<L
 function droppedToAttachment(item: DroppedFilePayload): LauncherAttachment {
   return {
     id: crypto.randomUUID(),
+    contextId: item.contextId,
+    nativeId: item.id,
     name: item.name,
     mime: item.mime,
     size: item.size,
@@ -322,7 +360,7 @@ function droppedToAttachment(item: DroppedFilePayload): LauncherAttachment {
     isImage: item.isImage,
     textExcerpt: item.textExcerpt,
     truncated: item.truncated,
-    previewUrl: item.isImage ? `data:${item.mime};base64,${item.base64}` : undefined,
+    previewUrl: item.isImage && item.base64 ? `data:${item.mime};base64,${item.base64}` : undefined,
     source: "drop",
   };
 }
@@ -1587,9 +1625,9 @@ export function Launcher() {
     abortQuickPeekStream();
     const streamId = crypto.randomUUID();
     const images = attachments
-      .filter((a) => a.isImage)
+      .filter((a) => a.isImage && a.base64)
       .slice(0, 4)
-      .map((a) => ({ name: a.name, mime: a.mime, base64: a.base64 }));
+      .map((a) => ({ name: a.name, mime: a.mime, base64: a.base64! }));
     const files = attachments
       .filter((a) => !a.isImage)
       .slice(0, 4)
@@ -1674,8 +1712,8 @@ export function Launcher() {
   const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
     if (busy || attachments.length === 0) return;
     if (chip.kind === "tool_qr_decode") {
-      const firstImg = attachments.find((a) => a.isImage);
-      if (!firstImg) return;
+      const firstImg = attachments.find((a) => a.isImage && a.base64);
+      if (!firstImg?.base64) return;
       try {
         await openPinnedToolWindow({
           toolId: "keyline.qr-code",
@@ -1727,11 +1765,26 @@ export function Launcher() {
     setFeedback(null);
     setManualPickerOpen(false);
     try {
-      const encodedAttachments = attachments.map((att) => ({
-        name: att.name,
-        mime: att.mime,
-        base64: att.base64,
-      }));
+      const deskAttachments = attachments.map((att, idx) => (
+        att.contextId && att.nativeId
+          ? {
+              id: att.nativeId,
+              name: att.name,
+              type: att.mime,
+              contextId: att.contextId,
+            }
+          : {
+              id: `dispatch-${Date.now()}-${idx}`,
+              name: att.name,
+              type: att.mime,
+              base64: att.base64 ?? "",
+            }
+      ));
+      const rpcAttachments = attachments.map((att) => (
+        att.contextId && att.nativeId
+          ? { contextId: att.contextId, id: att.nativeId }
+          : { name: att.name, mime: att.mime, base64: att.base64 ?? "" }
+      ));
 
       if (opts.targetMode === "chat" || (opts.forceOpenDesk && opts.targetMode !== "task")) {
         await openDesk({
@@ -1740,16 +1793,7 @@ export function Launcher() {
           ...(opts.channelId ? { channelId: opts.channelId } : {}),
           draftText: opts.body,
           sendImmediately: true,
-          ...(encodedAttachments.length > 0
-            ? {
-                attachments: encodedAttachments.map((att, idx) => ({
-                  id: `dispatch-${Date.now()}-${idx}`,
-                  name: att.name,
-                  type: att.mime,
-                  base64: att.base64,
-                })),
-              }
-            : {}),
+          ...(deskAttachments.length > 0 ? { attachments: deskAttachments } : {}),
         });
         return;
       }
@@ -1763,7 +1807,7 @@ export function Launcher() {
           ...(opts.projectId ? { projectId: opts.projectId } : {}),
           ...(opts.channelId ? { channelId: opts.channelId } : {}),
           ...(opts.explicit && opts.agentId ? { ownerAgentId: opts.agentId } : {}),
-          ...(encodedAttachments.length > 0 ? { attachments: encodedAttachments } : {}),
+          ...(rpcAttachments.length > 0 ? { attachments: rpcAttachments } : {}),
         },
       });
       if (opts.forceOpenDesk) {
@@ -1875,12 +1919,21 @@ export function Launcher() {
       sendImmediately: false,
       ...(attachments.length > 0
         ? {
-            attachments: attachments.map((att, idx) => ({
-              id: `peek-${Date.now()}-${idx}`,
-              name: att.name,
-              type: att.mime,
-              base64: att.base64,
-            })),
+            attachments: attachments.map((att, idx) => (
+              att.contextId && att.nativeId
+                ? {
+                    id: att.nativeId,
+                    name: att.name,
+                    type: att.mime,
+                    contextId: att.contextId,
+                  }
+                : {
+                    id: `peek-${Date.now()}-${idx}`,
+                    name: att.name,
+                    type: att.mime,
+                    base64: att.base64 ?? "",
+                  }
+            )),
           }
         : {}),
     });
@@ -1925,8 +1978,8 @@ export function Launcher() {
     const pastedImg = getClipboardImage(event.clipboardData);
     if (!pastedImg) return;
     event.preventDefault();
-    if (!pastedImg.size || pastedImg.size > MAX_IMAGE_BYTES) {
-      setFeedback({ tone: "error", text: "请粘贴不超过 16 MB 的图片。" });
+    if (!pastedImg.size) {
+      setFeedback({ tone: "error", text: "粘贴的图片为空。" });
       return;
     }
     void fileToAttachment(pastedImg, "paste").then((att) => {

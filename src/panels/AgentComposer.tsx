@@ -47,7 +47,6 @@ import { detectSystemPermissionFromMessage } from "../shared/system-permissions"
 import { tokenizeComposerSyntax } from "../shared/composer-syntax";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
-export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 
 function ComposerAttachmentChip({
@@ -1154,15 +1153,12 @@ export const AgentComposer = memo(function AgentComposer({
 
   function addFiles(files: File[]) {
     if (!files.length || pending || picking) return;
-    const localFiles = [
-      ...draft.attachments.flatMap((attachment) => (attachment.file ? [attachment.file] : [])),
-      ...files,
-    ];
-    if (
-      localFiles.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES
-      || draft.attachments.length + files.length > MAX_ATTACHMENTS
-    ) {
-      setError("每次最多添加 6 个附件，合计不超过 16 MB。");
+    if (files.some((file) => file.size <= 0)) {
+      setError("不能添加空文件。");
+      return;
+    }
+    if (draft.attachments.length + files.length > MAX_ATTACHMENTS) {
+      setError("每次最多添加 6 个附件。");
       return;
     }
     setError("");
@@ -1174,6 +1170,7 @@ export const AgentComposer = memo(function AgentComposer({
           id: crypto.randomUUID(),
           name: file.name,
           type: file.type,
+          size: file.size,
           file,
         })),
       ),

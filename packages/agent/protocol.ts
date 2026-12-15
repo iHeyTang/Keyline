@@ -2144,10 +2144,15 @@ export interface Connection {
   primaryLanguage?: string;
 }
 
+export type SendAttachmentInput =
+  | string
+  | { name: string; mimeType: string; base64: string }
+  | { name: string; mimeType: string; stagedPath: string };
+
 export interface Send {
   requestId: string;
   text: string;
-  attachments?: (string | { name: string; mimeType: string; base64: string })[];
+  attachments?: SendAttachmentInput[];
   connection: Connection;
   replyTo?: string;
   taskId?: string;

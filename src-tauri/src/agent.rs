@@ -29,7 +29,7 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
-    context::{ContextFile, ContextImage, ContextSnapshot, MAX_CONTEXT_FILE_BYTES},
+    context::{ContextFile, ContextImage, ContextSnapshot},
     credentials,
     file_dialogs as files,
 };
@@ -43,7 +43,11 @@ const RPC_WRITE_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RPC_LINE: usize = 48 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 6;
 const MAX_CONTEXT_GRANTS: usize = 12;
-const MAX_TOTAL_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INLINE_BASE64_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PENDING_CHUNKED_UPLOADS: usize = 16;
+const MAX_UPLOAD_CHUNK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DROPPED_IMAGE_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_DROPPED_TEXT_EXCERPT_READ_BYTES: usize = 64 * 1024;
 #[allow(dead_code)]
 const MAX_TOOL_CALLS: usize = 4;
 const BACKGROUND_TICK_INTERVAL: Duration = Duration::from_secs(3);
@@ -65,11 +69,20 @@ struct CachedArtifactPath {
     path: PathBuf,
 }
 
+struct PendingChunkedUpload {
+    name: String,
+    mime: String,
+    path: PathBuf,
+    file: fs::File,
+    written: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct AgentState {
     runtime: Mutex<Runtime>,
     scheduler: Mutex<Option<Sender<()>>>,
     contexts: Mutex<VecDeque<ContextGrant>>,
+    pending_uploads: Mutex<HashMap<String, PendingChunkedUpload>>,
     artifact_path_cache: Mutex<VecDeque<CachedArtifactPath>>,
     submitting: Mutex<()>,
     next_id: AtomicU64,
@@ -167,7 +180,7 @@ enum ScheduleCadence {
     Weekly,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum DraftAttachment {
     Context {
@@ -184,10 +197,50 @@ enum DraftAttachment {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Upload {
+struct StagedAttachment {
     name: String,
     mime_type: String,
-    base64: String,
+    staged_path: String,
+}
+
+fn write_staged_bytes(destination: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = options
+        .open(destination)
+        .map_err(|_| "无法写入暂存附件文件。".to_owned())?;
+    if out.write_all(bytes).is_err() {
+        drop(out);
+        let _ = fs::remove_file(destination);
+        return Err("无法写入暂存附件文件。".into());
+    }
+    Ok(())
+}
+
+fn staged_uploads_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = data_directory(app)?.join("staged-uploads");
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&dir)
+        .map_err(|_| "无法创建暂存附件目录。".to_owned())?;
+    Ok(dir)
+}
+
+fn cleanup_staged_attachments(staged: &[StagedAttachment]) {
+    for item in staged {
+        let _ = fs::remove_file(&item.staged_path);
+    }
 }
 
 enum NativeAttachment {
@@ -253,57 +306,68 @@ impl AgentState {
         contexts.retain(|grant| grant.image.is_some() || !grant.files.is_empty());
     }
 
-    fn upload(&self, draft: &DraftAttachment, available: &mut usize) -> Result<Upload, String> {
-        let cap = (*available).min(MAX_CONTEXT_FILE_BYTES);
-        let (name, mime_type, base64, size) = match draft {
+    fn stage_attachment_to_dir(
+        &self,
+        staged_dir: &std::path::Path,
+        draft: &DraftAttachment,
+    ) -> Result<StagedAttachment, String> {
+        let dest = staged_dir.join(format!("upload-{}", uuid::Uuid::new_v4()));
+        let (name, mime_type) = match draft {
             DraftAttachment::Context { context_id, id } => match self.attachment(context_id, id)? {
                 NativeAttachment::Image(image) => {
-                    if image.bytes.len() > cap {
-                        return Err(attachment_limit_error());
+                    if image.bytes.is_empty() {
+                        return Err("附件内容为空。".into());
                     }
-                    let size = image.bytes.len();
-                    (
-                        image.name,
-                        image.mime.into(),
-                        STANDARD.encode(&image.bytes),
-                        size,
-                    )
+                    write_staged_bytes(&dest, &image.bytes)?;
+                    (image.name, image.mime.to_owned())
                 }
                 NativeAttachment::File(file) => {
-                    let bytes = file.read(cap)?;
-                    (
-                        file.name,
-                        file.mime.into(),
-                        STANDARD.encode(&bytes),
-                        bytes.len(),
-                    )
+                    file.copy_to(&dest)?;
+                    (file.name, file.mime)
                 }
             },
             DraftAttachment::Upload { name, mime, base64 } => {
-                if base64.len() > cap.div_ceil(3) * 4 {
-                    return Err(attachment_limit_error());
+                if base64.len() > MAX_INLINE_BASE64_UPLOAD_BYTES.div_ceil(3) * 4 {
+                    return Err("内联图片附件不能超过 16 MB，请改用文件选择或拖入上传。".into());
                 }
-                let size = STANDARD.decode(base64).map_err(|_| "附件编码无效。")?.len();
-                (name.clone(), mime.clone(), base64.clone(), size)
+                let bytes = STANDARD.decode(base64).map_err(|_| "附件编码无效。")?;
+                if bytes.is_empty() {
+                    return Err("附件内容为空。".into());
+                }
+                if bytes.len() > MAX_INLINE_BASE64_UPLOAD_BYTES {
+                    return Err("内联图片附件不能超过 16 MB，请改用文件选择或拖入上传。".into());
+                }
+                write_staged_bytes(&dest, &bytes)?;
+                (name.clone(), mime.clone())
             }
         };
-        if size > cap {
-            return Err(attachment_limit_error());
-        }
-        *available -= size;
-        Ok(Upload {
+        Ok(StagedAttachment {
             name: files::sanitize_name(&name),
             mime_type: normalized_mime(&mime_type),
-            base64,
+            staged_path: dest.to_string_lossy().into_owned(),
         })
     }
 
-    fn uploads(&self, draft: &[DraftAttachment]) -> Result<Vec<Upload>, String> {
-        let mut available = MAX_TOTAL_ATTACHMENT_BYTES;
-        draft
-            .iter()
-            .map(|attachment| self.upload(attachment, &mut available))
-            .collect()
+    fn stage_attachments(
+        &self,
+        app: &AppHandle,
+        draft: &[DraftAttachment],
+    ) -> Result<Vec<StagedAttachment>, String> {
+        if draft.is_empty() {
+            return Ok(Vec::new());
+        }
+        let staged_dir = staged_uploads_dir(app)?;
+        let mut staged = Vec::with_capacity(draft.len());
+        for attachment in draft {
+            match self.stage_attachment_to_dir(&staged_dir, attachment) {
+                Ok(item) => staged.push(item),
+                Err(error) => {
+                    cleanup_staged_attachments(&staged);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(staged)
     }
 
     fn client(&self, app: &AppHandle) -> Result<Arc<Client>, String> {
@@ -556,10 +620,6 @@ fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
         ),
         _ => format!("Agent 响应超时（{}s，{}），请稍后重试。", timeout.as_secs(), method),
     }
-}
-
-fn attachment_limit_error() -> String {
-    "单个附件不能超过 10 MB，合计不能超过 16 MB。".into()
 }
 
 fn normalized_mime(value: &str) -> String {
@@ -1535,7 +1595,7 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
 
     for file in &snapshot.selected_files {
         if matches!(
-            file.mime,
+            file.mime.as_str(),
             "image/png" | "image/jpeg" | "image/webp" | "image/gif"
         ) && images.len() < MAX_QUICK_IMAGES
         {
@@ -1553,12 +1613,19 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
         if files.len() >= MAX_QUICK_FILES {
             continue;
         }
-        match file.read(MAX_QUICK_FILE_READ_BYTES) {
+        match file.read_prefix(MAX_QUICK_FILE_READ_BYTES) {
             Ok(bytes) => {
-                let size_bytes = bytes.len();
+                let size_bytes = file.size;
                 let has_nul = bytes.iter().take(4096).any(|&b| b == 0);
                 if !has_nul {
-                    if let Ok(utf8) = std::str::from_utf8(&bytes) {
+                    let utf8_text = match std::str::from_utf8(&bytes) {
+                        Ok(s) => Some(s),
+                        Err(err) if err.valid_up_to() > 0 && size_bytes > MAX_QUICK_FILE_READ_BYTES as u64 => {
+                            std::str::from_utf8(&bytes[..err.valid_up_to()]).ok()
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(utf8) = utf8_text {
                         let excerpt: String =
                             utf8.chars().take(MAX_QUICK_TEXT_EXCERPT_CHARS).collect();
                         files.push(json!({
@@ -1566,7 +1633,8 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
                             "mime": file.mime,
                             "sizeBytes": size_bytes,
                             "textExcerpt": excerpt,
-                            "truncated": utf8.chars().count() > MAX_QUICK_TEXT_EXCERPT_CHARS,
+                            "truncated": size_bytes > MAX_QUICK_FILE_READ_BYTES as u64
+                                || utf8.chars().count() > MAX_QUICK_TEXT_EXCERPT_CHARS,
                         }));
                         continue;
                     }
@@ -1582,8 +1650,8 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
                 files.push(json!({
                     "name": file.name,
                     "mime": file.mime,
+                    "sizeBytes": file.size,
                     "binary": true,
-                    "oversized": true,
                 }));
             }
         }
@@ -1687,6 +1755,7 @@ pub(crate) async fn agent_workspace_rpc(
         }
     }
     let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
+    let mut staged_attachments: Vec<StagedAttachment> = Vec::new();
     if matches!(static_method, "matter_create" | "matter_instruct") {
         if let Some(raw_attachments) = payload.get("attachments").cloned() {
             if !raw_attachments.is_null() {
@@ -1696,9 +1765,14 @@ pub(crate) async fn agent_workspace_rpc(
                     return Err("一条消息最多添加 6 个附件。".into());
                 }
                 if !draft_attachments.is_empty() {
-                    let agent = window.app_handle().state::<AgentState>();
-                    let uploads = agent.uploads(&draft_attachments)?;
-                    payload["attachments"] = json!(uploads);
+                    let app = window.app_handle().clone();
+                    let drafts_for_stage = draft_attachments.clone();
+                    staged_attachments = tauri::async_runtime::spawn_blocking(move || {
+                        app.state::<AgentState>().stage_attachments(&app, &drafts_for_stage)
+                    })
+                    .await
+                    .map_err(|_| WORKER_ERROR.to_owned())??;
+                    payload["attachments"] = json!(staged_attachments);
                 }
             }
         }
@@ -1709,6 +1783,8 @@ pub(crate) async fn agent_workspace_rpc(
             .app_handle()
             .state::<AgentState>()
             .consume_attachments(&draft_attachments);
+    } else if result.is_err() && !staged_attachments.is_empty() {
+        cleanup_staged_attachments(&staged_attachments);
     }
     result
 }
@@ -1716,39 +1792,204 @@ pub(crate) async fn agent_workspace_rpc(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DroppedFilePayload {
+    context_id: String,
+    id: String,
     name: String,
     mime: String,
-    size: usize,
-    base64: String,
+    size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base64: Option<String>,
     is_image: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     text_excerpt: Option<String>,
     truncated: bool,
 }
 
-fn infer_dropped_mime(path: &std::path::Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "pdf" => "application/pdf",
-        "json" => "application/json",
-        "csv" => "text/csv",
-        "md" | "markdown" => "text/markdown",
-        "html" | "htm" => "text/html",
-        "xml" => "application/xml",
-        "txt" | "log" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go"
-        | "java" | "kt" | "swift" | "c" | "cpp" | "h" | "hpp" | "css" | "scss" | "sql"
-        | "sh" | "zsh" | "yaml" | "yml" | "toml" | "diff" | "patch" => "text/plain",
-        _ => "application/octet-stream",
+fn check_attachment_window(window: &WebviewWindow) -> Result<AppHandle, String> {
+    if !matches!(
+        window.label(),
+        "launcher"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+    ) {
+        return Err("当前窗口无权处理附件上传。".into());
     }
+    Ok(window.app_handle().clone())
+}
+
+#[tauri::command]
+pub(crate) async fn agent_upload_begin(
+    window: WebviewWindow,
+    name: String,
+    mime: String,
+) -> Result<String, String> {
+    let app = check_attachment_window(&window)?;
+    let clean_name = files::sanitize_name(&name);
+    let clean_mime = normalized_mime(&mime);
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = staged_uploads_dir(&app)?;
+        let upload_id = uuid::Uuid::new_v4().to_string();
+        let path = dir.join(format!("part-{upload_id}"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&path)
+            .map_err(|_| "无法创建附件暂存文件。".to_owned())?;
+        let state = app.state::<AgentState>();
+        let mut pending = state
+            .pending_uploads
+            .lock()
+            .map_err(|_| WORKER_ERROR.to_owned())?;
+        if pending.len() >= MAX_PENDING_CHUNKED_UPLOADS {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err("同时上传的附件过多，请稍后重试。".into());
+        }
+        pending.insert(
+            upload_id.clone(),
+            PendingChunkedUpload {
+                name: clean_name,
+                mime: clean_mime,
+                path,
+                file,
+                written: 0,
+            },
+        );
+        Ok(upload_id)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_upload_chunk(
+    window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<u64, String> {
+    let app = check_attachment_window(&window)?;
+    let upload_id = request
+        .headers()
+        .get("x-upload-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| "上传标识无效。".to_owned())?
+        .to_owned();
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => return Err("附件分片格式无效。".into()),
+    };
+    if bytes.is_empty() || bytes.len() > MAX_UPLOAD_CHUNK_BYTES {
+        return Err("附件分片大小无效。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AgentState>();
+        let mut pending = state
+            .pending_uploads
+            .lock()
+            .map_err(|_| WORKER_ERROR.to_owned())?;
+        let entry = pending
+            .get_mut(&upload_id)
+            .ok_or_else(|| "上传会话已失效，请重新添加附件。".to_owned())?;
+        entry
+            .file
+            .write_all(&bytes)
+            .map_err(|_| "写入附件分片失败。".to_owned())?;
+        entry.written = entry.written.saturating_add(bytes.len() as u64);
+        Ok(entry.written)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_upload_finish(
+    window: WebviewWindow,
+    upload_id: String,
+) -> Result<PickedFile, String> {
+    let app = check_attachment_window(&window)?;
+    if !valid_id(&upload_id) {
+        return Err("上传标识无效。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AgentState>();
+        let entry = {
+            let mut pending = state
+                .pending_uploads
+                .lock()
+                .map_err(|_| WORKER_ERROR.to_owned())?;
+            pending
+                .remove(&upload_id)
+                .ok_or_else(|| "上传会话已失效，请重新添加附件。".to_owned())?
+        };
+        let PendingChunkedUpload {
+            name,
+            mime,
+            path,
+            mut file,
+            written,
+        } = entry;
+        if written == 0 {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err("附件内容为空。".into());
+        }
+        if file.flush().is_err() {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err("保存附件暂存文件失败。".into());
+        }
+        drop(file);
+        let ro_file = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = fs::remove_file(&path);
+                return Err("无法读取暂存附件文件。".into());
+            }
+        };
+        let context_file = ContextFile::from_staged_file(name, mime, ro_file, written, path);
+        let context_id = uuid::Uuid::new_v4().to_string();
+        let picked = PickedFile {
+            context_id: context_id.clone(),
+            file: context_file.clone(),
+        };
+        state.remember_grant(ContextGrant {
+            context_id,
+            image: None,
+            files: vec![context_file],
+        });
+        Ok(picked)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_upload_abort(
+    window: WebviewWindow,
+    upload_id: String,
+) -> Result<(), String> {
+    let app = check_attachment_window(&window)?;
+    if !valid_id(&upload_id) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AgentState>();
+        if let Ok(mut pending) = state.pending_uploads.lock() {
+            if let Some(entry) = pending.remove(&upload_id) {
+                drop(entry.file);
+                let _ = fs::remove_file(&entry.path);
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
 }
 
 #[tauri::command]
@@ -1756,70 +1997,82 @@ pub(crate) async fn read_dropped_files(
     window: WebviewWindow,
     paths: Vec<String>,
 ) -> Result<Vec<DroppedFilePayload>, String> {
-    if !matches!(
-        window.label(),
-        "launcher"
-            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
-    ) {
-        return Err("当前窗口无权读取拖入文件。".into());
-    }
+    let app = check_attachment_window(&window)?;
     if paths.is_empty() {
         return Ok(Vec::new());
     }
     let limited: Vec<String> = paths.into_iter().take(MAX_ATTACHMENTS).collect();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut out = Vec::new();
-        let mut total_bytes: usize = 0;
+        let mut seen = std::collections::HashSet::new();
+        let mut opened_files: Vec<ContextFile> = Vec::new();
         for raw in limited {
             let path = PathBuf::from(raw.trim());
-            if !path.is_absolute() {
+            if !path.is_absolute() || !seen.insert(path.clone()) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            let Some(file) = ContextFile::open(&path) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                continue;
-            }
-            let len = meta.len() as usize;
-            if len == 0 || len > MAX_CONTEXT_FILE_BYTES {
-                return Err("单个拖入文件不能超过 10 MB。".into());
-            }
-            if total_bytes.saturating_add(len) > MAX_TOTAL_ATTACHMENT_BYTES {
-                return Err("拖入文件总大小不能超过 16 MB。".into());
-            }
-            let bytes = std::fs::read(&path).map_err(|_| "无法读取拖入的文件。".to_owned())?;
-            total_bytes += bytes.len();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().chars().take(180).collect::<String>())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "file".to_owned());
-            let mime = infer_dropped_mime(&path).to_owned();
+            opened_files.push(file);
+        }
+        if opened_files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let context_id = uuid::Uuid::new_v4().to_string();
+        let mut out = Vec::with_capacity(opened_files.len());
+        for file in &opened_files {
             let is_image = matches!(
-                mime.as_str(),
+                file.mime.as_str(),
                 "image/png" | "image/jpeg" | "image/gif" | "image/webp"
             );
+            let base64 = if is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
+                file.read(MAX_DROPPED_IMAGE_PREVIEW_BYTES as usize)
+                    .ok()
+                    .map(|bytes| STANDARD.encode(&bytes))
+            } else {
+                None
+            };
             let mut text_excerpt = None;
             let mut truncated = false;
-            if !is_image && !bytes.iter().take(4096).any(|&b| b == 0) {
-                if let Ok(utf8) = std::str::from_utf8(&bytes) {
-                    const MAX_CHARS: usize = 14_000;
-                    text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
-                    truncated = utf8.chars().count() > MAX_CHARS;
+            if !is_image {
+                if let Ok(prefix) = file.read_prefix(MAX_DROPPED_TEXT_EXCERPT_READ_BYTES) {
+                    if !prefix.iter().take(4096).any(|&b| b == 0) {
+                        let utf8_text = match std::str::from_utf8(&prefix) {
+                            Ok(s) => Some(s),
+                            Err(err)
+                                if err.valid_up_to() > 0
+                                    && file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64 =>
+                            {
+                                std::str::from_utf8(&prefix[..err.valid_up_to()]).ok()
+                            }
+                            Err(_) => None,
+                        };
+                        if let Some(utf8) = utf8_text {
+                            const MAX_CHARS: usize = 14_000;
+                            text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
+                            truncated = file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64
+                                || utf8.chars().count() > MAX_CHARS;
+                        }
+                    }
                 }
             }
             out.push(DroppedFilePayload {
-                name,
-                mime,
-                size: bytes.len(),
-                base64: STANDARD.encode(&bytes),
+                context_id: context_id.clone(),
+                id: file.id.clone(),
+                name: file.name.clone(),
+                mime: file.mime.clone(),
+                size: file.size,
+                base64,
                 is_image,
                 text_excerpt,
                 truncated,
             });
         }
+        app.state::<AgentState>().remember_grant(ContextGrant {
+            context_id,
+            image: None,
+            files: opened_files,
+        });
         Ok(out)
     })
     .await
@@ -1990,7 +2243,7 @@ pub(crate) async fn agent_pick_files(
         let mut attachments = Vec::new();
         for path in selected {
             let Some(file) = ContextFile::open(&path) else {
-                return Err("无法添加所选文件。请选择不超过 10 MB 的本地文件。".into());
+                return Err("无法添加所选文件（暂不支持空文件、目录或符号链接）。".into());
             };
             if paths.insert(path) {
                 attachments.push(file);
@@ -2198,7 +2451,7 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         if !previous.is_null() {
             return Ok(previous);
         }
-        let attachments = agent.uploads(&request.attachments)?;
+        let attachments = agent.stage_attachments(&app, &request.attachments)?;
         let mut args = json!({
             "requestId": request.request_id,
             "text": request.text,
@@ -2225,7 +2478,13 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         if let Some(execution_safety_mode) = request.execution_safety_mode {
             args["executionSafetyMode"] = json!(execution_safety_mode);
         }
-        let response = agent.call(&app, "send", args)?;
+        let response = match agent.call(&app, "send", args) {
+            Ok(resp) => resp,
+            Err(error) => {
+                cleanup_staged_attachments(&attachments);
+                return Err(error);
+            }
+        };
         agent.consume_attachments(&request.attachments);
         Ok(response)
     })
@@ -2336,7 +2595,7 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
             agent.consume_attachments(&message.attachments);
             return Ok(previous);
         }
-        let attachments = agent.uploads(&message.attachments)?;
+        let attachments = agent.stage_attachments(&app, &message.attachments)?;
         let mut args = json!({
             "requestId": message.request_id,
             "text": message.text,
@@ -2354,7 +2613,13 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
         if let Some(reviewer) = reviewer_agent_id {
             args["reviewerAgentId"] = json!(reviewer);
         }
-        let response = agent.call_client(&client, "background_submit", args)?;
+        let response = match agent.call_client(&client, "background_submit", args) {
+            Ok(resp) => resp,
+            Err(error) => {
+                cleanup_staged_attachments(&attachments);
+                return Err(error);
+            }
+        };
         agent.consume_attachments(&message.attachments);
         Ok(response)
     })
@@ -4282,20 +4547,21 @@ mod tests {
     #[test]
     fn native_attachment_uses_selected_descriptor_and_expires_after_ack() {
         let temp = tempfile::tempdir().unwrap();
+        let staged_dir = temp.path().join("staged-uploads");
+        fs::create_dir_all(&staged_dir).unwrap();
         let selected = temp.path().join("note.json");
         fs::write(&selected, b"first").unwrap();
         let file = ContextFile::open(&selected).unwrap();
         let id = file.id.clone();
         fs::rename(&selected, temp.path().join("original.json")).unwrap();
-        fs::write(selected, b"replacement").unwrap();
+        fs::write(&selected, b"replacement").unwrap();
 
         let state = AgentState::default();
         let request = DraftAttachment::Context {
             context_id: "selected".into(),
             id,
         };
-        let mut available = MAX_CONTEXT_FILE_BYTES;
-        assert!(state.upload(&request, &mut available).is_err());
+        assert!(state.stage_attachment_to_dir(&staged_dir, &request).is_err());
         state.remember_context(
             "selected",
             &ContextSnapshot {
@@ -4303,12 +4569,35 @@ mod tests {
                 ..Default::default()
             },
         );
-        let upload = state.upload(&request, &mut available).unwrap();
-        assert_eq!(STANDARD.decode(upload.base64).unwrap(), b"first");
-        assert_eq!(upload.mime_type, "application/json");
-        assert_eq!(available, MAX_CONTEXT_FILE_BYTES - 5);
+        let staged = state.stage_attachment_to_dir(&staged_dir, &request).unwrap();
+        assert_eq!(fs::read(&staged.staged_path).unwrap(), b"first");
+        assert_eq!(staged.mime_type, "application/json");
         state.consume_attachments(std::slice::from_ref(&request));
-        assert!(state.upload(&request, &mut available).is_err());
+        assert!(state.stage_attachment_to_dir(&staged_dir, &request).is_err());
+
+        // Large file (> 20 MiB) opens and streams into staged dir without any 10/16 MiB cap
+        let big_video = temp.path().join("promo-4k.mp4");
+        {
+            let mut f = fs::File::create(&big_video).unwrap();
+            f.write_all(b"ftypisom").unwrap();
+            f.set_len(24 * 1024 * 1024).unwrap();
+        }
+        let big_ctx = ContextFile::open(&big_video).unwrap();
+        assert_eq!(big_ctx.mime, "video/mp4");
+        assert_eq!(big_ctx.size, 24 * 1024 * 1024);
+        let big_id = big_ctx.id.clone();
+        state.remember_grant(ContextGrant {
+            context_id: "big".into(),
+            image: None,
+            files: vec![big_ctx],
+        });
+        let big_req = DraftAttachment::Context {
+            context_id: "big".into(),
+            id: big_id,
+        };
+        let big_staged = state.stage_attachment_to_dir(&staged_dir, &big_req).unwrap();
+        assert_eq!(fs::metadata(&big_staged.staged_path).unwrap().len(), 24 * 1024 * 1024);
+        assert_eq!(big_staged.mime_type, "video/mp4");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -5799,14 +5799,21 @@ export class AgentEngine {
     // falling back seamlessly to interrupt + immediate follow-up if steering is unavailable or rejected.
     const steerRun = activeLeadRuns.find((run) => Boolean(run.steer));
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
-    const canSteerAttachments = safeAttachments.every((att) => (
-      typeof att === "object"
-      && att !== null
-      && /^image\//i.test(att.mimeType)
-      && typeof att.base64 === "string"
-      && att.base64.length > 0
-      && Boolean(steerRun?.inputsDir)
-    ));
+    const canSteerAttachments = safeAttachments.every((att) => {
+      if (typeof att !== "object" || att === null || !/^image\//i.test(att.mimeType) || !steerRun?.inputsDir) {
+        return false;
+      }
+      if ("stagedPath" in att && typeof att.stagedPath === "string" && att.stagedPath.trim().length > 0) {
+        try {
+          const resolved = this.store.resolveStagedUploadPath(att.stagedPath);
+          const size = statSync(resolved).size;
+          return size > 0 && size <= 16 * 1024 * 1024;
+        } catch {
+          return false;
+        }
+      }
+      return "base64" in att && typeof att.base64 === "string" && att.base64.length > 0;
+    });
 
     if (!steerRun?.steer || !canSteerAttachments) {
       return interruptAndEnqueue();
@@ -5829,15 +5836,28 @@ export class AgentEngine {
         mkdirSync(steerRun.inputsDir, { recursive: true, mode: 0o700 });
         for (const att of safeAttachments) {
           if (typeof att === "string" || inlineImages.length >= 4) continue;
-          const bytes = Buffer.from(att.base64, "base64");
-          if (!bytes.length || bytes.length > 16 * 1024 * 1024) continue;
           const safeName = att.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 120) || "image.png";
           const filePath = join(steerRun.inputsDir, `steer-${randomUUID().slice(0, 8)}-${safeName}`);
-          writeFileSync(filePath, bytes, { mode: 0o600 });
+          let base64: string;
+          if ("stagedPath" in att && typeof att.stagedPath === "string") {
+            const resolved = this.store.resolveStagedUploadPath(att.stagedPath);
+            const bytes = readFileSync(resolved);
+            if (!bytes.length || bytes.length > 16 * 1024 * 1024) continue;
+            copyFileSync(resolved, filePath);
+            try { chmodSync(filePath, 0o600); } catch { /* ignore */ }
+            base64 = bytes.toString("base64");
+          } else if ("base64" in att && typeof att.base64 === "string") {
+            const bytes = Buffer.from(att.base64, "base64");
+            if (!bytes.length || bytes.length > 16 * 1024 * 1024) continue;
+            writeFileSync(filePath, bytes, { mode: 0o600 });
+            base64 = att.base64;
+          } else {
+            continue;
+          }
           inlineImages.push({
             name: att.name,
             mimeType: att.mimeType,
-            base64: att.base64,
+            base64,
             filePath,
           });
         }

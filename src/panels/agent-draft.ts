@@ -5,6 +5,7 @@ export interface AgentDraftAttachment {
   id: string;
   name: string;
   type?: string;
+  size?: number;
   file?: File;
   contextId?: string;
 }
