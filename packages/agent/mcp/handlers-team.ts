@@ -391,6 +391,7 @@ export async function handleTeamMcpTool(
           ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
           requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
           title: boundText(title, 240),
+          titleSource: "explicit",
           text: brief,
           sourceRunId: grant.runId,
           channelId: grant.channelId,

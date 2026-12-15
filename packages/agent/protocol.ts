@@ -1688,11 +1688,14 @@ export interface Snapshot {
   anchorTopicId?: string;
 }
 
+export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";
+
 export interface BackgroundTask {
   id: string;
   orgId?: string;
   projectId?: string;
   title: string;
+  titleSource?: MatterTitleSource;
   text: string;
   status: RunStatus | "queued";
   createdAt: number;
@@ -1852,10 +1855,12 @@ export interface MatterXray {
 }
 
 export interface SystemAssistantSettings {
-  /** Explicit runtime provider ID for system auxiliary tasks (overview curation, routing, drafting). Omit for automatic selection. */
+  /** Explicit runtime provider ID for system auxiliary tasks (title generation, overview curation, routing, drafting). Omit for automatic selection. */
   providerId?: string;
   /** Explicit model ID override on the chosen provider. Omit to inherit the provider's default model. */
   model?: string;
+  /** Automatically generate concise titles for newly created Matters in the background. */
+  autoGenerateTitle: boolean;
   /** Automatically curate and converge Matter Overviews in the background after each turn. */
   autoCurateOverview: boolean;
 }

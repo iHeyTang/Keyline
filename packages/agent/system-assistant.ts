@@ -10,6 +10,7 @@ import {
 export const SYSTEM_ASSISTANT_SETTING_KEY = "system_assistant_settings";
 
 export const DEFAULT_SYSTEM_ASSISTANT_SETTINGS: SystemAssistantSettings = {
+  autoGenerateTitle: true,
   autoCurateOverview: true,
 };
 
@@ -29,10 +30,12 @@ export function normalizeSystemAssistantSettings(
   const rec = raw as Record<string, unknown>;
   const providerId = cleanOptionalString(rec.providerId, 96);
   const model = providerId ? cleanOptionalString(rec.model, 160) : undefined;
+  const autoGenerateTitle = rec.autoGenerateTitle === false ? false : true;
   const autoCurateOverview = rec.autoCurateOverview === false ? false : true;
   return {
     ...(providerId ? { providerId } : {}),
     ...(model ? { model } : {}),
+    autoGenerateTitle,
     autoCurateOverview,
   };
 }
@@ -52,12 +55,16 @@ export function mergeSystemAssistantSettingsPatch(
     : hasModelPatch
       ? cleanOptionalString(patch.model, 160)
       : (providerChanged ? undefined : current.model);
+  const nextAutoGenerateTitle = typeof patch.autoGenerateTitle === "boolean"
+    ? patch.autoGenerateTitle
+    : current.autoGenerateTitle;
   const nextAutoCurate = typeof patch.autoCurateOverview === "boolean"
     ? patch.autoCurateOverview
     : current.autoCurateOverview;
   return {
     ...(nextProviderId ? { providerId: nextProviderId } : {}),
     ...(nextModel ? { model: nextModel } : {}),
+    autoGenerateTitle: nextAutoGenerateTitle,
     autoCurateOverview: nextAutoCurate,
   };
 }

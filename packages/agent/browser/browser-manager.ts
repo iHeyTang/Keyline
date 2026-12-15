@@ -1436,4 +1436,21 @@ export class ControlledBrowserManager {
       }
     }
   }
+
+  updateTaskTitle(rootTaskId: string, title: string): boolean {
+    const cleanRootId = rootTaskId.trim();
+    const cleanTitle = title.trim();
+    if (!cleanRootId || !cleanTitle) return false;
+    let changed = false;
+    for (const tab of this.tabs.values()) {
+      if (tab.owner.rootTaskId === cleanRootId || tab.owner.taskId === cleanRootId) {
+        if (tab.owner.taskTitle !== cleanTitle) {
+          tab.owner.taskTitle = cleanTitle;
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.emitState();
+    return changed;
+  }
 }

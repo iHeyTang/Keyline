@@ -833,7 +833,7 @@ export default function AgentRuntimeSettings({
         <SettingsGroup title="系统辅助模型" className="rt-group-card">
           <SettingsRow
             label="辅助执行引擎"
-            description={`统一负责任务「概览」自动整理、智能派单与草稿生成。${auxResolvedSummary}`}
+            description={`统一负责任务标题自动生成、任务「概览」自动整理、智能派单与草稿生成。${auxResolvedSummary}`}
           >
             <SettingsSelect
               aria-label="系统辅助执行引擎"
@@ -954,6 +954,20 @@ export default function AgentRuntimeSettings({
               </div>
             </SettingsRow>
           )}
+
+          <SettingsRow
+            label="自动生成任务标题"
+            description="新建任务时在后台由系统辅助模型异步提炼简短标题并自动更新，手动重命名后不再覆盖。"
+          >
+            <SettingsSwitch
+              aria-label="自动生成任务标题"
+              checked={systemAssistant.settings.autoGenerateTitle}
+              disabled={systemAssistantSaving}
+              onChange={(checked) => {
+                void saveSystemAssistantPatch({ autoGenerateTitle: checked });
+              }}
+            />
+          </SettingsRow>
 
           <SettingsRow
             label="自动整理任务概览"

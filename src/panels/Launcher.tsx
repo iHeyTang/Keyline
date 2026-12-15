@@ -1803,6 +1803,7 @@ export function Launcher() {
         args: {
           requestId: crypto.randomUUID(),
           title: opts.body.slice(0, 48) || (attachments[0] ? `处理：${attachments[0].name}` : "快捷任务"),
+          autoTitle: true,
           text: opts.body || "请处理附带的文件或图片内容并交付结论。",
           ...(opts.projectId ? { projectId: opts.projectId } : {}),
           ...(opts.channelId ? { channelId: opts.channelId } : {}),

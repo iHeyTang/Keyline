@@ -5,13 +5,13 @@ import {
   type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
-  type MatterDisposition, type MatterPhase, type MatterWaitingMeta, type MatterWorkingLedger,
+  type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
   type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
-  "orgId" | "projectId" | "title" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
+  "orgId" | "projectId" | "title" | "titleSource" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
   "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
@@ -31,7 +31,7 @@ interface WorkRun {
 }
 
 type TaskRow = Omit<BackgroundTask,
-  "orgId" | "projectId" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
+  "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
@@ -41,6 +41,7 @@ type TaskRow = Omit<BackgroundTask,
 > & {
   orgId: string | null;
   projectId: string | null;
+  titleSource: MatterTitleSource | null;
   mode: "foreground" | null;
   discussionOnly: number;
   topicId: string | null;
@@ -133,7 +134,7 @@ type WatcherRow = {
 };
 
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
-const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, text, status, run_id AS runId, source_run_id AS sourceRunId,
+const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, title_source AS titleSource, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
   reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId,
   task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
@@ -197,7 +198,7 @@ function parseJsonObject<T>(raw: string | null): T | undefined {
 }
 
 function taskFromRow({
-  orgId, projectId, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
+  orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson,
@@ -213,6 +214,7 @@ function taskFromRow({
     ...task,
     ...(orgId ? { orgId } : {}),
     ...(projectId ? { projectId } : {}),
+    ...(titleSource ? { titleSource } : {}),
     ...(mode ? { mode } : {}),
     ...(discussionOnly ? { discussionOnly: true } : {}),
     ...(topicId ? { topicId } : {}),
@@ -471,6 +473,7 @@ export class BackgroundStore {
       ["handoff_brief_json", "TEXT"],
       ["working_ledger_json", "TEXT"],
       ["runtime_provider_id", "TEXT"],
+      ["title_source", "TEXT"],
     ];
     for (const [col, def] of taskV2Columns) {
       if (!columns.some(({ name }) => name === col)) this.db.exec(`ALTER TABLE background_tasks ADD COLUMN ${col} ${def}`);
@@ -613,7 +616,7 @@ export class BackgroundStore {
 
   createTask(input: BackgroundTaskInput, at: number, schedule?: { id: string; at: number }) {
     const {
-      orgId, projectId, requestId, title, text, sourceRunId, sourceMessageId, attachments = [],
+      orgId, projectId, requestId, title, titleSource, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
       parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, runtimeProviderId, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
@@ -676,16 +679,16 @@ export class BackgroundStore {
     const progressTotal = taskKind === "matter" ? 1 : 0;
 
     const inserted = this.db.prepare(`INSERT INTO background_tasks
-      (id, org_id, project_id, request_id, title, text, attachments, status, source_run_id, source_message_id,
+      (id, org_id, project_id, request_id, title, title_source, text, attachments, status, source_run_id, source_message_id,
        channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
        task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
        workspace_mode, workspace_path, execution_safety_mode, runtime_provider_id, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
-      .run(id, resolvedOrgId, resolvedProjectId, requestId, title, text, JSON.stringify(attachments), sourceRunId ?? null,
+      .run(id, resolvedOrgId, resolvedProjectId, requestId, title, titleSource ?? null, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
         reviewerAgentId ?? null, parentTaskId ?? null,
         taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase, disposition,
@@ -768,6 +771,26 @@ export class BackgroundStore {
     const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
     this.db.prepare("UPDATE background_tasks SET execution_safety_mode = ? WHERE id = ? OR root_task_id = ?")
       .run(mode, rootId, rootId);
+    return this.findTask(rootId);
+  }
+
+  renameMatter(rootTaskId: string, title: string): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    this.db.prepare("UPDATE background_tasks SET title = ?, title_source = 'user' WHERE id = ?")
+      .run(title, rootId);
+    return this.findTask(rootId);
+  }
+
+  applyAutoGeneratedMatterTitle(rootTaskId: string, title: string): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    const updated = this.db.prepare(
+      "UPDATE background_tasks SET title = ?, title_source = 'auto' WHERE id = ? AND title_source = 'auto_pending'",
+    ).run(title, rootId);
+    if (updated.changes === 0) return undefined;
     return this.findTask(rootId);
   }
 
