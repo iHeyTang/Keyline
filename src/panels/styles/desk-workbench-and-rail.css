@@ -521,6 +521,124 @@
   border-radius: 8px;
 }
 
+.pp-approval-explain-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--pp-paper-bg, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.16));
+}
+
+.pp-approval-explain-box[data-compact="true"] {
+  gap: 5px;
+  padding: 7px 9px;
+}
+
+.pp-approval-explain-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-approval-explain-title {
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-primary);
+}
+
+.pp-approval-explain-status {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-soft, rgba(127, 127, 127, 0.12));
+  color: var(--keyline-text-secondary);
+}
+
+.pp-approval-explain-status.is-pending {
+  color: var(--keyline-accent);
+  background: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent) 12%, transparent));
+  animation: pp-explain-pulse 1.6s ease-in-out infinite;
+}
+
+.pp-approval-explain-status.is-ready {
+  color: var(--keyline-accent);
+  background: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent) 10%, transparent));
+}
+
+@keyframes pp-explain-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.pp-approval-explain-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-approval-explain-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 1.48;
+}
+
+.pp-approval-explain-key {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--pp-ink-faint, var(--keyline-text-secondary));
+}
+
+.pp-approval-explain-val {
+  color: var(--keyline-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pp-approval-explain-row.is-reason .pp-approval-explain-val {
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+}
+
+.pp-approval-signal-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.pp-approval-signal-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  font-weight: 500;
+  background: var(--surface-soft, rgba(127, 127, 127, 0.12));
+  color: var(--keyline-text-secondary);
+}
+
+.pp-approval-signal-chip.is-info {
+  background: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent) 12%, transparent));
+  color: var(--keyline-accent);
+}
+
+.pp-approval-signal-chip.is-warn {
+  background: var(--keyline-status-warning-bg, color-mix(in srgb, var(--keyline-status-warning) 16%, transparent));
+  color: var(--keyline-status-warning);
+}
+
+.pp-approval-signal-chip.is-danger {
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 15%, transparent);
+  color: var(--keyline-status-error, #ef4444);
+}
+
 .pp-approval-detail-section {
   display: flex;
   flex-direction: column;

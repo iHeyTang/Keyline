@@ -553,4 +553,62 @@ test("formatApprovalDisplayTitle and formatApprovalTabLabel omit redundant matte
   assert.match(xraySrc, /contextTitle=\{matter\.task\.title\}/);
 });
 
+test("extractApprovalDetailSummary parses plain-language script explanation, risk signals, and grant UI wiring", async () => {
+  const pendingExplain = makeApproval({
+    id: "ap-explain-pending",
+    actionKind: "external_send",
+    title: "允许 Antigravity CLI 执行 lark-cli 外发脚本",
+    summary: "该脚本将依次：通过 lark-cli 读取接口 → 运行内嵌 python3 脚本处理数据 → 通过 lark-cli 模拟执行发送。",
+    detail: {
+      engine: "Antigravity CLI",
+      command: "lark-cli api GET /open-apis/im/v1/messages/om_1 --as user\nlark-cli im +messages-send --as user --dry-run",
+      interceptionReason: "命中外发保护规则：脚本调用了 lark-cli 外发命令",
+      instantSummary: "该脚本将依次：通过 lark-cli 读取接口 → 运行内嵌 python3 脚本处理数据 → 通过 lark-cli 模拟执行发送。",
+      grantRuleLabel: "lark-cli 外发命令",
+      riskSignals: [
+        { label: "以你的个人身份执行 (--as user)", tone: "warn" },
+        { label: "命令行含 --dry-run 模拟标记", tone: "info" },
+      ],
+      aiCommandExplanation: {
+        status: "pending",
+      },
+    },
+  });
+  const pendingMeta = extractApprovalDetailSummary(pendingExplain);
+  assert.equal(pendingMeta.interceptionReason, "命中外发保护规则：脚本调用了 lark-cli 外发命令");
+  assert.equal(pendingMeta.grantRuleLabel, "lark-cli 外发命令");
+  assert.equal(pendingMeta.riskSignals.length, 2);
+  assert.equal(pendingMeta.riskSignals[0].tone, "warn");
+  assert.equal(pendingMeta.aiExplanation?.status, "pending");
+
+  const readyExplain = makeApproval({
+    ...pendingExplain,
+    detail: {
+      ...pendingExplain.detail,
+      aiCommandExplanation: {
+        status: "ready",
+        whatItDoes: "先读取示例飞书消息，再用 Python 组装内容并模拟发送。",
+        impact: "使用你的个人身份，带 --dry-run 模拟标记。",
+        checkFocus: "核对末行命令确实带 --dry-run。",
+      },
+    },
+  });
+  const readyMeta = extractApprovalDetailSummary(readyExplain);
+  assert.equal(readyMeta.aiExplanation?.status, "ready");
+  assert.equal(readyMeta.aiExplanation?.whatItDoes, "先读取示例飞书消息，再用 Python 组装内容并模拟发送。");
+  assert.equal(readyMeta.aiExplanation?.checkFocus, "核对末行命令确实带 --dry-run。");
+
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dockSrc = readFileSync(join(here, "../panels/ComposerApprovalDock.tsx"), "utf8");
+  const securitySrc = readFileSync(join(here, "../settings/SecurityAuditSettings.tsx"), "utf8");
+  assert.match(dockSrc, /pp-approval-explain-box/);
+  assert.match(dockSrc, /pp-approval-signal-chip/);
+  assert.match(securitySrc, /runtime_command_grants_list/);
+  assert.match(securitySrc, /runtime_command_grant_revoke/);
+  assert.match(securitySrc, /runtime_command_grants_clear/);
+});
+
 

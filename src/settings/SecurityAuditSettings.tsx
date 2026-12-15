@@ -50,6 +50,25 @@ interface McpElicitationGrantView {
   createdAt: number;
 }
 
+interface RuntimeCommandGrantView {
+  id: string;
+  exactKey: string;
+  actionKind: string;
+  label: string;
+  requiredTargets: string[];
+  engine?: string;
+  commandPreview?: string;
+  createdAt: number;
+}
+
+const GRANT_ACTION_KIND_LABELS: Record<string, string> = {
+  external_send: "外部发送",
+  destructive_command: "命令执行",
+  outside_cwd_write: "工作区外写入",
+  extension_write: "扩展配置写入",
+  system_change: "权限与系统变更",
+};
+
 const CATEGORY_LABELS: Record<string, string> = {
   secret_access: "密钥访问",
   capability_grant: "权限开通",
@@ -75,6 +94,7 @@ const RISK_COLORS: Record<string, string> = {
 export function SecurityAuditSettings() {
   const [sandbox, setSandbox] = useState<OsSandboxSettingsView | null>(null);
   const [mcpGrants, setMcpGrants] = useState<McpElicitationGrantView[]>([]);
+  const [commandGrants, setCommandGrants] = useState<RuntimeCommandGrantView[]>([]);
   const [summary, setSummary] = useState<AuditSummary | null>(null);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -88,9 +108,10 @@ export function SecurityAuditSettings() {
     setBusy(true);
     setError("");
     try {
-      const [sb, grantsRes, sum, listRes] = await Promise.all([
+      const [sb, grantsRes, cmdGrantsRes, sum, listRes] = await Promise.all([
         workspaceRpc<OsSandboxSettingsView>("os_sandbox_settings_get"),
         workspaceRpc<{ grants: McpElicitationGrantView[] }>("mcp_elicitation_grants_list").catch(() => ({ grants: [] })),
+        workspaceRpc<{ grants: RuntimeCommandGrantView[] }>("runtime_command_grants_list").catch(() => ({ grants: [] })),
         workspaceRpc<AuditSummary>("audit_trail_summary", { days: 30 }),
         workspaceRpc<{ events: AuditEvent[] }>("audit_trail_list", {
           ...(categoryFilter ? { category: categoryFilter } : {}),
@@ -101,6 +122,7 @@ export function SecurityAuditSettings() {
       ]);
       setSandbox(sb);
       setMcpGrants(grantsRes.grants ?? []);
+      setCommandGrants(cmdGrantsRes.grants ?? []);
       setSummary(sum);
       setEvents(listRes.events ?? []);
     } catch (failure) {
@@ -194,6 +216,39 @@ export function SecurityAuditSettings() {
       setNotice(`已清空 ${res.removed} 条 MCP 始终允许授权（同时已重置当前会话放行缓存）。`);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "清空 MCP 授权失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeCommandGrant = async (grant: RuntimeCommandGrantView) => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ removed: boolean; grants: RuntimeCommandGrantView[] }>(
+        "runtime_command_grant_revoke",
+        { id: grant.id },
+      );
+      setCommandGrants(res.grants ?? []);
+      setNotice(`已撤销命令规则「${grant.label}」的始终允许授权。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "撤销命令授权失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearCommandGrants = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ removed: number; grants: RuntimeCommandGrantView[] }>(
+        "runtime_command_grants_clear",
+      );
+      setCommandGrants(res.grants ?? []);
+      setNotice(`已清空 ${res.removed} 条命令/外发始终允许授权（同时已重置当前会话放行缓存）。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "清空命令授权失败。");
     } finally {
       setBusy(false);
     }
@@ -298,6 +353,41 @@ export function SecurityAuditSettings() {
                   size="small"
                   disabled={busy}
                   onClick={() => void handleRevokeMcpGrant(grant)}
+                >
+                  撤销
+                </Button>
+              </SettingsRow>
+            ))}
+          </>
+        )}
+      </SettingsGroup>
+
+      <SettingsGroup>
+        <SettingsHeading title="已记住的命令与外发授权（始终允许）" />
+        {commandGrants.length === 0 ? (
+          <SettingsRow
+            label="暂无已保存的命令始终允许规则"
+            description="在对话或事项审批卡片中对命令或 CLI 外发工具（如 lark-cli）点击「始终允许」后，规则会显示在此处并可随时撤销。高危破坏性命令永远不会被记住。"
+          />
+        ) : (
+          <>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 14px" }}>
+              <span style={{ fontSize: 12, opacity: 0.72 }}>共 {commandGrants.length} 条持久命令授权（跨会话生效）</span>
+              <Button variant="text" size="small" disabled={busy} onClick={() => void handleClearCommandGrants()}>
+                全部撤销
+              </Button>
+            </div>
+            {commandGrants.map((grant) => (
+              <SettingsRow
+                key={grant.id}
+                label={`${GRANT_ACTION_KIND_LABELS[grant.actionKind] ?? grant.actionKind} · ${grant.label}`}
+                description={`${grant.engine ? `${grant.engine} · ` : ""}${grant.commandPreview || grant.exactKey} · 授权于 ${new Date(grant.createdAt).toLocaleString()}`}
+              >
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={busy}
+                  onClick={() => void handleRevokeCommandGrant(grant)}
                 >
                   撤销
                 </Button>

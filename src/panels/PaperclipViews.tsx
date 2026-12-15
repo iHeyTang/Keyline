@@ -285,6 +285,12 @@ export function DecisionCard({
     ? meta.initialDraftText
     : undefined;
   const summaryText = externalDraftText ?? approval.summary;
+  const hideSummaryInExplainBlock = Boolean(
+    !meta.isConnectorExternalSend
+    && summaryText
+    && (meta.interceptionReason || meta.riskSignals.length > 0 || meta.aiExplanation?.status === "ready")
+    && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
+  );
 
   const triggerOption = async (opt: DecisionOption) => {
     if (busy) return;
@@ -385,7 +391,7 @@ export function DecisionCard({
           )}
         </div>
       ) : (
-        summaryText && (
+        summaryText && !hideSummaryInExplainBlock && (
           <p className="pp-decision-summary" data-keyline-selectable="">
             <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />
           </p>

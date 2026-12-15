@@ -94,6 +94,10 @@ import {
   isExternalSendShellCommand,
   isHighRiskDestructiveCommand,
 } from "../runtime-permissions.ts";
+import {
+  buildInspectionDetailFields,
+  inspectRuntimePermissionRequest,
+} from "../approval-command-inspector.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -1169,20 +1173,31 @@ export async function handleWorkspaceMcpTool(
         const isExternalSend = isExternalSendShellCommand(command);
         const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command.toLowerCase());
         if (isDestructive || isExternalSend) {
+          const actionKind = isExternalSend ? "external_send" : "destructive_command";
+          const inspection = inspectRuntimePermissionRequest({
+            actionKind,
+            engineLabel: "后台命令",
+            rawTitle: label,
+            command,
+            toolName: "async_command_start",
+            cwd: resolvedCwd,
+          });
           const verdict = await ctx.callbacks.requestApproval({
             channelId: grant.channelId,
             taskId: grant.taskId,
             runId: grant.runId,
             agentId: grant.agentId,
-            actionKind: isExternalSend ? "external_send" : "destructive_command",
+            actionKind,
             title: isExternalSend
               ? `允许后台执行对外发送命令：${label ?? boundText(command, 80)}`
               : `允许后台执行高风险命令：${label ?? boundText(command, 80)}`,
+            summary: inspection.instantSummary,
             detail: {
               toolName: "async_command_start",
               command: boundText(command, 1_600),
               cwd: resolvedCwd,
               ...(label ? { label } : {}),
+              ...buildInspectionDetailFields(inspection),
             },
           });
           if (verdict !== "approved") {

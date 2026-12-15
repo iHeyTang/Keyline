@@ -244,16 +244,24 @@ import {
 import {
   formatRuntimePermissionTitle,
   isAlwaysApprovalChoice,
+  isHighRiskDestructiveCommand,
   isSessionApprovalChoice,
+  matchesRuntimeCommandGrantTargets,
   MAX_APPROVAL_SUMMARY_BYTES,
   MCP_ELICITATION_GRANTS_SETTING_KEY,
   normalizePersistedMcpElicitationGrants,
+  normalizePersistedRuntimeCommandGrants,
   removePersistedMcpElicitationGrant,
+  removePersistedRuntimeCommandGrant,
+  RUNTIME_COMMAND_GRANTS_SETTING_KEY,
   sanitizeRuntimePermissionDetail,
   upsertPersistedMcpElicitationGrant,
+  upsertPersistedRuntimeCommandGrant,
   type PersistedMcpElicitationGrant,
+  type PersistedRuntimeCommandGrant,
   type RuntimePermissionRequest,
 } from "./runtime-permissions.ts";
+import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
 import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
 import {
   createLocalSnapshot,
@@ -416,6 +424,8 @@ export class AgentEngine {
   private readonly runningZeroTokenTaskIds = new Set<string>();
   private readonly prioritizedFollowupIds = new Set<string>();
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
+  private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
+  private readonly approvalExplainControllers = new Map<string, AbortController>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
   private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean; userInstruction?: string; allowModifyUserLocked?: boolean }>();
@@ -537,8 +547,14 @@ export class AgentEngine {
       getActiveAsyncCommandsForMatter: (rootTaskId) => this.asyncCommands.listActiveForMatter(rootTaskId),
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
+        this.scheduleApprovalCommandExplanation(approval);
       },
       onApprovalResolved: (approval, meta) => {
+        const explainCtrl = this.approvalExplainControllers.get(approval.id);
+        if (explainCtrl) {
+          explainCtrl.abort();
+          this.approvalExplainControllers.delete(approval.id);
+        }
         void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
         this.scheduleProjectWikiSignalForApproval(approval);
       },
@@ -4194,6 +4210,66 @@ export class AgentEngine {
           grants: [],
         };
       }
+      case "runtime_command_grants_list": {
+        return {
+          grants: this.listPersistedRuntimeCommandGrants(),
+        };
+      }
+      case "runtime_command_grant_revoke": {
+        const id = typeof args.id === "string"
+          ? args.id.trim()
+          : (typeof args.exactKey === "string" ? args.exactKey.trim() : "");
+        const current = this.listPersistedRuntimeCommandGrants();
+        const { grants, removed } = removePersistedRuntimeCommandGrant(current, id);
+        if (removed) {
+          this.savePersistedRuntimeCommandGrants(grants);
+          this.acpAdapter.clearSessionAllowedKeys();
+          for (const set of this.sessionRuntimeCommandGrants.values()) {
+            set.delete(`${removed.actionKind}:${removed.exactKey}`);
+            for (const target of removed.requiredTargets) {
+              set.delete(`${removed.actionKind}:${target}`);
+            }
+          }
+          this.store.audit.record({
+            category: "approval",
+            action: "runtime_command_grant_revoke",
+            actorType: "user",
+            target: `${removed.label}${removed.commandPreview ? ` · ${removed.commandPreview}` : ""}`,
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: {
+              grantId: removed.id,
+              exactKey: removed.exactKey,
+              actionKind: removed.actionKind,
+              label: removed.label,
+            },
+          });
+        }
+        return {
+          removed: Boolean(removed),
+          grants,
+        };
+      }
+      case "runtime_command_grants_clear": {
+        const current = this.listPersistedRuntimeCommandGrants();
+        this.savePersistedRuntimeCommandGrants([]);
+        this.sessionRuntimeCommandGrants.clear();
+        this.acpAdapter.clearSessionAllowedKeys();
+        if (current.length > 0) {
+          this.store.audit.record({
+            category: "approval",
+            action: "runtime_command_grants_clear",
+            actorType: "user",
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: { removedCount: current.length },
+          });
+        }
+        return {
+          removed: current.length,
+          grants: [],
+        };
+      }
       case "budget_routing_get": {
         const saved = this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY);
         const policy = normalizeBudgetRoutingPolicy(saved);
@@ -5512,6 +5588,73 @@ export class AgentEngine {
       if (this.titleGenerationControllers.get(rootId) === controller) {
         this.titleGenerationControllers.delete(rootId);
         this.generatingTitleMatterIds.delete(rootId);
+      }
+    }
+  }
+
+  private scheduleApprovalCommandExplanation(approval: ApprovalRequest): void {
+    if (this.closed || approval.status !== "pending") return;
+    if (this.approvalExplainControllers.has(approval.id)) return;
+    const detail = approval.detail ?? {};
+    const command = typeof detail.command === "string" ? detail.command.trim() : "";
+    if (!command || detail.shouldAiExplain !== true) return;
+    if (detail.aiCommandExplanation && typeof detail.aiCommandExplanation === "object") return;
+    if (!this.pickQuickExternalRuntime()) return;
+
+    const pendingUpdated = this.store.workspace.updatePendingApprovalDetail(approval.id, {
+      aiCommandExplanation: { status: "pending" },
+    });
+    if (!pendingUpdated) return;
+    this.publish(this.snapshot(undefined, approval.channelId));
+
+    void this.runApprovalCommandExplanation(pendingUpdated).catch(() => {
+      // Non-fatal background explanation
+    });
+  }
+
+  private async runApprovalCommandExplanation(approval: ApprovalRequest): Promise<void> {
+    if (this.closed) return;
+    const detail = approval.detail ?? {};
+    const command = typeof detail.command === "string" ? detail.command.trim() : "";
+    if (!command) return;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    timeout.unref?.();
+    this.approvalExplainControllers.set(approval.id, controller);
+
+    try {
+      const result = await generateApprovalExplanationWithCompleter(
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: 15_000 }),
+        {
+          actionKind: approval.actionKind,
+          title: approval.title,
+          command,
+          ...(typeof detail.engine === "string" ? { engineLabel: detail.engine } : {}),
+          ...(typeof detail.cwd === "string" ? { cwd: detail.cwd } : {}),
+          ...(typeof detail.interceptionReason === "string" ? { interceptionReason: detail.interceptionReason } : {}),
+          ...(typeof detail.upstreamSummary === "string" ? { upstreamSummary: detail.upstreamSummary } : {}),
+        },
+        { signal: controller.signal },
+      );
+      if (this.closed || controller.signal.aborted) return;
+      const nextPayload = result.ok && result.explanation
+        ? { status: "ready", ...result.explanation }
+        : { status: "unavailable" };
+      try {
+        const updated = this.store.workspace.updatePendingApprovalDetail(approval.id, {
+          aiCommandExplanation: nextPayload,
+        });
+        if (updated && !this.closed) {
+          this.publish(this.snapshot(undefined, updated.channelId));
+        }
+      } catch {
+        // Store closed or approval concurrently removed
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (this.approvalExplainControllers.get(approval.id) === controller) {
+        this.approvalExplainControllers.delete(approval.id);
       }
     }
   }
@@ -7125,6 +7268,180 @@ export class AgentEngine {
     }
   }
 
+  private listPersistedRuntimeCommandGrants(): PersistedRuntimeCommandGrant[] {
+    const raw = this.store.workspace.getWorkspaceSettingJson<unknown>(RUNTIME_COMMAND_GRANTS_SETTING_KEY);
+    return normalizePersistedRuntimeCommandGrants(raw);
+  }
+
+  private savePersistedRuntimeCommandGrants(grants: readonly PersistedRuntimeCommandGrant[]): void {
+    this.store.workspace.setWorkspaceSettingJson(RUNTIME_COMMAND_GRANTS_SETTING_KEY, {
+      version: 1,
+      grants: normalizePersistedRuntimeCommandGrants(grants),
+    });
+  }
+
+  private matchAutoApprovedRuntimeCommandGrant(
+    perm: RuntimePermissionRequest,
+    sessionScopeKey: string,
+  ): ApprovalDecisionResult | undefined {
+    const detail = perm.detail ?? {};
+    if (detail.requestType === "mcp_elicitation") return undefined;
+    const command = typeof detail.command === "string" ? detail.command : "";
+    if (command && isHighRiskDestructiveCommand(command.toLowerCase())) {
+      return undefined;
+    }
+    const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
+    if (!exactKey) return undefined;
+    const requiredTargets = Array.isArray(detail.grantRequiredTargets)
+      ? detail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
+      : [];
+    const canAlways = detail.grantCanAlways === true;
+
+    if (canAlways) {
+      const persisted = this.listPersistedRuntimeCommandGrants();
+      if (matchesRuntimeCommandGrantTargets(persisted, {
+        exactKey,
+        actionKind: perm.actionKind,
+        requiredTargets,
+        canAlways,
+      })) {
+        return { status: "approved", chosenOptionId: "accept_always" };
+      }
+    }
+
+    const sessionSet = this.sessionRuntimeCommandGrants.get(sessionScopeKey);
+    if (sessionSet) {
+      const exactScoped = `${perm.actionKind}:${exactKey}`;
+      if (sessionSet.has(exactScoped)) {
+        return { status: "approved", chosenOptionId: "accept_session" };
+      }
+      if (requiredTargets.length > 0 && requiredTargets.every((t) => sessionSet.has(`${perm.actionKind}:${t}`))) {
+        return { status: "approved", chosenOptionId: "accept_session" };
+      }
+    }
+    return undefined;
+  }
+
+  private recordRuntimeCommandApprovalSideEffect(
+    resolved: ApprovalRequest,
+    source: "desktop" | "mobile",
+  ): void {
+    if (resolved.status !== "approved") return;
+    const detail = resolved.detail ?? {};
+    if (detail.requestType === "mcp_elicitation") return;
+    const command = typeof detail.command === "string" ? detail.command : "";
+    if (command && isHighRiskDestructiveCommand(command.toLowerCase())) return;
+    const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
+    if (!exactKey) return;
+
+    const decision: ApprovalDecisionResult = {
+      status: "approved",
+      ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
+    };
+    const isAlways = isAlwaysApprovalChoice(decision);
+    const isSession = isSessionApprovalChoice(decision);
+    if (!isAlways && !isSession) return;
+
+    const requiredTargets = Array.isArray(detail.grantRequiredTargets)
+      ? detail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
+      : [];
+    const label = typeof detail.grantRuleLabel === "string" && detail.grantRuleLabel.trim()
+      ? detail.grantRuleLabel.trim()
+      : exactKey;
+    const engine = typeof detail.engine === "string" && detail.engine.trim()
+      ? detail.engine.trim()
+      : (typeof detail.runtimeName === "string" && detail.runtimeName.trim() ? detail.runtimeName.trim() : undefined);
+    const commandPreview = command
+      ? command.replace(/\s+/g, " ").trim()
+      : (typeof detail.networkHost === "string" && detail.networkHost.trim() ? detail.networkHost.trim() : undefined);
+    const sessionScopeKey = resolved.rootTaskId ? `matter:${resolved.rootTaskId}` : `channel:${resolved.channelId}`;
+
+    if (isAlways && detail.grantCanAlways === true) {
+      const nextGrants = upsertPersistedRuntimeCommandGrant(this.listPersistedRuntimeCommandGrants(), {
+        exactKey,
+        actionKind: resolved.actionKind,
+        label,
+        requiredTargets,
+        ...(engine ? { engine } : {}),
+        ...(commandPreview ? { commandPreview } : {}),
+      });
+      this.savePersistedRuntimeCommandGrants(nextGrants);
+      this.store.audit.record({
+        category: "approval",
+        action: "runtime_command_grant_create",
+        actorType: "user",
+        target: label,
+        riskLevel: resolved.actionKind === "external_send" ? "medium" : "low",
+        outcome: "allowed",
+        detail: {
+          exactKey,
+          actionKind: resolved.actionKind,
+          requiredTargets,
+          ...(engine ? { engine } : {}),
+        },
+      });
+      const pending = this.store.workspace.listApprovals({ status: "pending", limit: 100 });
+      for (const ap of pending) {
+        if (ap.id === resolved.id || ap.actionKind !== resolved.actionKind) continue;
+        const apDetail = ap.detail ?? {};
+        const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
+        if (apCmd && isHighRiskDestructiveCommand(apCmd.toLowerCase())) continue;
+        const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
+        if (!apKey || apDetail.grantCanAlways !== true) continue;
+        const apTargets = Array.isArray(apDetail.grantRequiredTargets)
+          ? apDetail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
+          : [];
+        if (matchesRuntimeCommandGrantTargets(nextGrants, {
+          exactKey: apKey,
+          actionKind: ap.actionKind,
+          requiredTargets: apTargets,
+          canAlways: true,
+        })) {
+          try {
+            this.orchestrator.resolveApproval(ap.id, "approved", "已随「始终允许」规则自动放行。", "accept_always", source);
+          } catch {
+            // Already resolved concurrently
+          }
+        }
+      }
+      return;
+    }
+
+    if (isSession) {
+      let set = this.sessionRuntimeCommandGrants.get(sessionScopeKey);
+      if (!set) {
+        set = new Set<string>();
+        this.sessionRuntimeCommandGrants.set(sessionScopeKey, set);
+      }
+      set.add(`${resolved.actionKind}:${exactKey}`);
+      for (const t of requiredTargets) {
+        set.add(`${resolved.actionKind}:${t}`);
+      }
+      const pending = this.store.workspace.listApprovals({ status: "pending", limit: 100 });
+      for (const ap of pending) {
+        if (ap.id === resolved.id || ap.actionKind !== resolved.actionKind) continue;
+        const apScope = ap.rootTaskId ? `matter:${ap.rootTaskId}` : `channel:${ap.channelId}`;
+        if (apScope !== sessionScopeKey) continue;
+        const apDetail = ap.detail ?? {};
+        const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
+        if (apCmd && isHighRiskDestructiveCommand(apCmd.toLowerCase())) continue;
+        const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
+        const apTargets = Array.isArray(apDetail.grantRequiredTargets)
+          ? apDetail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
+          : [];
+        const matched = (apKey && set.has(`${ap.actionKind}:${apKey}`))
+          || (apTargets.length > 0 && apTargets.every((t) => set.has(`${ap.actionKind}:${t}`)));
+        if (matched) {
+          try {
+            this.orchestrator.resolveApproval(ap.id, "approved", "已随「本会话放行」自动放行。", "accept_session", source);
+          } catch {
+            // Already resolved concurrently
+          }
+        }
+      }
+    }
+  }
+
   private resolveApprovalWithSideEffects(params: {
     approvalId: string;
     status: Exclude<ApprovalStatus, "pending">;
@@ -7199,6 +7516,7 @@ export class AgentEngine {
       void this.browser.completeApprovalIfPending(resolved.id, approved, safeNote);
     }
     this.recordMcpElicitationApprovalSideEffect(resolved, source);
+    this.recordRuntimeCommandApprovalSideEffect(resolved, source);
     const scheduleDetachedChatResume = () => {
       if (hadLiveWaiter || resolved.rootTaskId) return;
       if (resolved.status !== "approved" || resolved.chosenOptionId === "cancel") return;
@@ -8189,7 +8507,8 @@ export class AgentEngine {
           },
           onPermissionRequest: (perm) => {
             const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
-            const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope);
+            const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
+              ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
             if (autoApproved) return Promise.resolve(autoApproved);
             return this.orchestrator.requestApprovalDecision({
               channelId: channel.id,
@@ -10623,6 +10942,11 @@ export class AgentEngine {
     }
     this.titleGenerationControllers.clear();
     this.generatingTitleMatterIds.clear();
+    for (const controller of this.approvalExplainControllers.values()) {
+      controller.abort();
+    }
+    this.approvalExplainControllers.clear();
+    this.sessionRuntimeCommandGrants.clear();
     for (const timer of this.wikiCurationTimers.values()) {
       clearTimeout(timer);
     }

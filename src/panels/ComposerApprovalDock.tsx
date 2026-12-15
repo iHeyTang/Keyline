@@ -40,8 +40,15 @@ export function ApprovalDetailBlock({
     setCopied(false);
   }, [approval.id]);
 
+  const hasExplainBlock = Boolean(
+    meta.interceptionReason
+    || meta.riskSignals.length > 0
+    || (meta.aiExplanation && (meta.aiExplanation.status === "pending" || Boolean(meta.aiExplanation.whatItDoes))),
+  );
+
   const hasDetail = Boolean(
-    meta.command
+    hasExplainBlock
+    || meta.command
     || meta.cwd
     || meta.paths.length > 0
     || meta.networkHost
@@ -79,8 +86,71 @@ export function ApprovalDetailBlock({
 
   const maxVisiblePaths = compact ? 4 : 8;
 
+  const aiReady = meta.aiExplanation?.status === "ready" && Boolean(meta.aiExplanation.whatItDoes);
+  const aiPending = meta.aiExplanation?.status === "pending";
+
   return (
     <div className="pp-approval-detail-box" data-compact={compact || undefined} data-keyline-selectable="">
+      {hasExplainBlock && (
+        <div className="pp-approval-explain-box" data-compact={compact || undefined}>
+          <div className="pp-approval-explain-head">
+            <span className="pp-approval-explain-title">脚本解读</span>
+            {aiPending && (
+              <span className="pp-approval-explain-status is-pending">AI 深度解读中…</span>
+            )}
+            {aiReady && (
+              <span className="pp-approval-explain-status is-ready">AI 解读</span>
+            )}
+          </div>
+
+          <div className="pp-approval-explain-rows">
+            {aiReady ? (
+              <>
+                <div className="pp-approval-explain-row">
+                  <span className="pp-approval-explain-key">做什么</span>
+                  <span className="pp-approval-explain-val">{meta.aiExplanation!.whatItDoes}</span>
+                </div>
+                {meta.aiExplanation!.impact && (
+                  <div className="pp-approval-explain-row">
+                    <span className="pp-approval-explain-key">影响风险</span>
+                    <span className="pp-approval-explain-val">{meta.aiExplanation!.impact}</span>
+                  </div>
+                )}
+                {meta.aiExplanation!.checkFocus && (
+                  <div className="pp-approval-explain-row">
+                    <span className="pp-approval-explain-key">核对重点</span>
+                    <span className="pp-approval-explain-val">{meta.aiExplanation!.checkFocus}</span>
+                  </div>
+                )}
+              </>
+            ) : (
+              meta.instantSummary && (
+                <div className="pp-approval-explain-row">
+                  <span className="pp-approval-explain-key">做什么</span>
+                  <span className="pp-approval-explain-val">{meta.instantSummary}</span>
+                </div>
+              )
+            )}
+            {meta.interceptionReason && (
+              <div className="pp-approval-explain-row is-reason">
+                <span className="pp-approval-explain-key">拦截原因</span>
+                <span className="pp-approval-explain-val">{meta.interceptionReason}</span>
+              </div>
+            )}
+          </div>
+
+          {meta.riskSignals.length > 0 && (
+            <div className="pp-approval-signal-list">
+              {meta.riskSignals.map((sig, idx) => (
+                <span key={`${sig.tone}-${idx}`} className={`pp-approval-signal-chip is-${sig.tone}`}>
+                  {sig.label}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {meta.command && (
         <div className="pp-approval-detail-section">
           <div className="pp-approval-detail-label-row">
@@ -338,6 +408,12 @@ export function ComposerApprovalDock({
   const summaryText = meta.isConnectorExternalSend && meta.initialDraftText
     ? meta.initialDraftText
     : current.summary;
+  const hideSummaryInExplainBlock = Boolean(
+    !meta.isConnectorExternalSend
+    && summaryText
+    && (meta.interceptionReason || meta.riskSignals.length > 0 || meta.aiExplanation?.status === "ready")
+    && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
+  );
 
   const handleChoose = async (opt: DecisionOption) => {
     if (busy) return;
@@ -497,7 +573,7 @@ export function ComposerApprovalDock({
                 )}
               </div>
             ) : (
-              summaryText && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
+              summaryText && !hideSummaryInExplainBlock && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
                 <p className="pp-approval-dock-summary">
                   <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />
                 </p>

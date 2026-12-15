@@ -97,6 +97,18 @@ export interface ApprovalSecretInputMeta {
   endpointLabel?: string;
 }
 
+export interface ApprovalRiskSignalView {
+  label: string;
+  tone: "neutral" | "info" | "warn" | "danger";
+}
+
+export interface ApprovalAiExplanationView {
+  status: "pending" | "ready" | "unavailable";
+  whatItDoes?: string;
+  impact?: string;
+  checkFocus?: string;
+}
+
 export interface ApprovalDetailSummary {
   engineLabel?: string;
   command?: string;
@@ -107,6 +119,11 @@ export interface ApprovalDetailSummary {
   toolName?: string;
   toolInput?: string;
   reason?: string;
+  interceptionReason?: string;
+  instantSummary?: string;
+  riskSignals: ApprovalRiskSignalView[];
+  aiExplanation?: ApprovalAiExplanationView;
+  grantRuleLabel?: string;
   requestedPlatform?: string;
   query?: string;
   extensionId?: string;
@@ -153,6 +170,40 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
   const toolName = str("toolName");
   const toolInput = str("toolInput");
   const reason = str("reason");
+  const interceptionReason = str("interceptionReason");
+  const instantSummary = str("instantSummary");
+  const grantRuleLabel = str("grantRuleLabel");
+  const riskSignals: ApprovalRiskSignalView[] = [];
+  if (Array.isArray(d.riskSignals)) {
+    for (const item of d.riskSignals) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      if (!label) continue;
+      const rawTone = obj.tone;
+      const tone: ApprovalRiskSignalView["tone"] =
+        rawTone === "danger" || rawTone === "warn" || rawTone === "info" || rawTone === "neutral"
+          ? rawTone
+          : "neutral";
+      riskSignals.push({ label, tone });
+    }
+  }
+  let aiExplanation: ApprovalAiExplanationView | undefined;
+  if (d.aiCommandExplanation && typeof d.aiCommandExplanation === "object" && !Array.isArray(d.aiCommandExplanation)) {
+    const exp = d.aiCommandExplanation as Record<string, unknown>;
+    const rawStatus = exp.status;
+    if (rawStatus === "pending" || rawStatus === "ready" || rawStatus === "unavailable") {
+      const whatItDoes = typeof exp.whatItDoes === "string" && exp.whatItDoes.trim() ? exp.whatItDoes.trim() : undefined;
+      const impact = typeof exp.impact === "string" && exp.impact.trim() ? exp.impact.trim() : undefined;
+      const checkFocus = typeof exp.checkFocus === "string" && exp.checkFocus.trim() ? exp.checkFocus.trim() : undefined;
+      aiExplanation = {
+        status: rawStatus,
+        ...(whatItDoes ? { whatItDoes } : {}),
+        ...(impact ? { impact } : {}),
+        ...(checkFocus ? { checkFocus } : {}),
+      };
+    }
+  }
   const requestedPlatform = str("requestedPlatform");
   const query = str("query");
   const extensionId = str("extensionId");
@@ -295,6 +346,11 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(toolName ? { toolName } : {}),
     ...(toolInput ? { toolInput } : {}),
     ...(reason ? { reason } : {}),
+    ...(interceptionReason ? { interceptionReason } : {}),
+    ...(instantSummary ? { instantSummary } : {}),
+    riskSignals,
+    ...(aiExplanation ? { aiExplanation } : {}),
+    ...(grantRuleLabel ? { grantRuleLabel } : {}),
     ...(requestedPlatform ? { requestedPlatform } : {}),
     ...(query ? { query } : {}),
     ...(extensionId ? { extensionId } : {}),

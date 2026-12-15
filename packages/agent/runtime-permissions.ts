@@ -209,6 +209,124 @@ export function removePersistedMcpElicitationGrant(
   return { grants, removed };
 }
 
+export const RUNTIME_COMMAND_GRANTS_SETTING_KEY = "runtime_command_grants_v1";
+
+export interface PersistedRuntimeCommandGrant {
+  id: string;
+  exactKey: string;
+  actionKind: ApprovalActionKind;
+  label: string;
+  requiredTargets: string[];
+  engine?: string;
+  commandPreview?: string;
+  createdAt: number;
+}
+
+export function normalizePersistedRuntimeCommandGrants(raw: unknown): PersistedRuntimeCommandGrant[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : (raw && typeof raw === "object" && Array.isArray((raw as { grants?: unknown }).grants)
+      ? (raw as { grants: unknown[] }).grants
+      : []);
+  const seen = new Set<string>();
+  const out: PersistedRuntimeCommandGrant[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const exactKey = typeof obj.exactKey === "string" ? obj.exactKey.trim() : "";
+    const actionKind = typeof obj.actionKind === "string" ? obj.actionKind.trim() as ApprovalActionKind : undefined;
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    if (!exactKey || !actionKind || !label || seen.has(exactKey)) continue;
+    seen.add(exactKey);
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : exactKey;
+    const requiredTargets = Array.isArray(obj.requiredTargets)
+      ? [...new Set(obj.requiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim()))].slice(0, 8)
+      : [];
+    const engine = typeof obj.engine === "string" && obj.engine.trim() ? boundText(obj.engine.trim(), 80) : undefined;
+    const commandPreview = typeof obj.commandPreview === "string" && obj.commandPreview.trim()
+      ? boundText(obj.commandPreview.trim(), 240)
+      : undefined;
+    const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt)
+      ? obj.createdAt
+      : Date.now();
+    out.push({
+      id,
+      exactKey,
+      actionKind,
+      label: boundText(label, 120),
+      requiredTargets,
+      ...(engine ? { engine } : {}),
+      ...(commandPreview ? { commandPreview } : {}),
+      createdAt,
+    });
+  }
+  return out.slice(0, 200);
+}
+
+export function upsertPersistedRuntimeCommandGrant(
+  existing: readonly PersistedRuntimeCommandGrant[],
+  next: Omit<PersistedRuntimeCommandGrant, "id" | "createdAt"> & { id?: string; createdAt?: number },
+): PersistedRuntimeCommandGrant[] {
+  const exactKey = next.exactKey.trim();
+  const label = next.label.trim();
+  if (!exactKey || !label) return [...existing];
+  const createdAt = typeof next.createdAt === "number" && Number.isFinite(next.createdAt)
+    ? next.createdAt
+    : Date.now();
+  const requiredTargets = [...new Set(next.requiredTargets.map((t) => t.trim()).filter(Boolean))].slice(0, 8);
+  const entry: PersistedRuntimeCommandGrant = {
+    id: next.id?.trim() || exactKey,
+    exactKey,
+    actionKind: next.actionKind,
+    label: boundText(label, 120),
+    requiredTargets,
+    ...(next.engine?.trim() ? { engine: boundText(next.engine.trim(), 80) } : {}),
+    ...(next.commandPreview?.trim() ? { commandPreview: boundText(next.commandPreview.trim(), 240) } : {}),
+    createdAt,
+  };
+  const filtered = existing.filter((g) => g.exactKey !== exactKey && g.id !== entry.id);
+  return [entry, ...filtered].slice(0, 200);
+}
+
+export function removePersistedRuntimeCommandGrant(
+  existing: readonly PersistedRuntimeCommandGrant[],
+  idOrKey: string,
+): { grants: PersistedRuntimeCommandGrant[]; removed: PersistedRuntimeCommandGrant | undefined } {
+  const target = idOrKey.trim();
+  if (!target) return { grants: [...existing], removed: undefined };
+  let removed: PersistedRuntimeCommandGrant | undefined;
+  const grants = existing.filter((g) => {
+    if (!removed && (g.id === target || g.exactKey === target)) {
+      removed = g;
+      return false;
+    }
+    return true;
+  });
+  return { grants, removed };
+}
+
+export function matchesRuntimeCommandGrantTargets(
+  grants: readonly Pick<PersistedRuntimeCommandGrant, "exactKey" | "actionKind" | "requiredTargets">[],
+  candidate: {
+    exactKey: string;
+    actionKind: ApprovalActionKind;
+    requiredTargets: readonly string[];
+    canAlways?: boolean;
+  },
+): boolean {
+  if (candidate.canAlways === false) return false;
+  if (grants.some((g) => g.actionKind === candidate.actionKind && g.exactKey === candidate.exactKey)) {
+    return true;
+  }
+  if (candidate.requiredTargets.length === 0) return false;
+  const grantedTargets = new Set<string>();
+  for (const g of grants) {
+    if (g.actionKind !== candidate.actionKind) continue;
+    for (const t of g.requiredTargets) grantedTargets.add(t);
+  }
+  return candidate.requiredTargets.every((t) => grantedTargets.has(t));
+}
+
 export function isHighRiskDestructiveCommand(haystack: string): boolean {
   return (
     /\brm\s+-[a-z]*[rf][a-z]*\b/.test(haystack)
@@ -387,6 +505,10 @@ export function sanitizeRuntimePermissionDetail(
     "mcpElicitationMode",
     "mcpElicitationExactKey",
     "mcpElicitationServerKey",
+    "interceptionReason",
+    "instantSummary",
+    "grantRuleKey",
+    "grantRuleLabel",
   ]) {
     const val = safe[key];
     if (typeof val === "string") {
@@ -395,6 +517,18 @@ export function sanitizeRuntimePermissionDetail(
   }
   if (typeof safe.mcpElicitationCanPersist === "boolean") {
     compact.mcpElicitationCanPersist = safe.mcpElicitationCanPersist;
+  }
+  if (typeof safe.grantCanAlways === "boolean") {
+    compact.grantCanAlways = safe.grantCanAlways;
+  }
+  if (Array.isArray(safe.grantRequiredTargets)) {
+    compact.grantRequiredTargets = safe.grantRequiredTargets;
+  }
+  if (Array.isArray(safe.riskSignals)) {
+    compact.riskSignals = safe.riskSignals;
+  }
+  if (safe.aiCommandExplanation && typeof safe.aiCommandExplanation === "object") {
+    compact.aiCommandExplanation = safe.aiCommandExplanation;
   }
   return compact;
 }
