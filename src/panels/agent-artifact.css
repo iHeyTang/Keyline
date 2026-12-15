@@ -1024,6 +1024,10 @@
   overflow: hidden;
 }
 
+.agent-file-content[data-full-bleed="true"] > .agent-file-notice {
+  margin: 16px;
+}
+
 .agent-file-audio-stage {
   display: flex;
   flex-direction: column;

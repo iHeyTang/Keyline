@@ -9,6 +9,7 @@ import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
 } from "../shared/tool-schema-form";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 
 export interface ToolExecutionDisplayResult {
   output: unknown;
@@ -312,9 +313,9 @@ export function ToolSchemaForm({
               </A2UIErrorBoundary>
             </div>
           ) : result.viewHtml ? (
-            <iframe
-              sandbox=""
-              srcDoc={result.viewHtml}
+            <SandboxedHtmlFrame
+              mode="interactive"
+              html={result.viewHtml}
               title="微工具视图预览"
               style={{
                 width: "100%",

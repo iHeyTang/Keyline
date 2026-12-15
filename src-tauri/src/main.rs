@@ -9,6 +9,7 @@ mod coexistence;
 mod context;
 mod credentials;
 mod file_dialogs;
+mod html_preview;
 mod launcher;
 mod permissions;
 mod platform;

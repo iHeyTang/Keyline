@@ -82,6 +82,8 @@ import {
   RichDocumentView,
   SpreadsheetView,
 } from "./RichFileViewers";
+import { HTML_PREVIEW_MAX_BYTES } from "./html-preview-frame";
+import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import {
   findArtifactToolHandoff,
   openArtifactInTool,
@@ -1662,7 +1664,7 @@ type PreviewState =
   | { kind: "font"; bytes: Uint8Array }
   | { kind: "zip"; bytes: Uint8Array; entries: ZipEntryInfo[] }
   | { kind: "tar"; bytes: Uint8Array; entries: TarEntryInfo[] }
-  | { kind: "text"; text: string; truncated: boolean; detectedKind?: ArtifactPreviewKind }
+  | { kind: "text"; text: string; truncated: boolean; detectedKind?: ArtifactPreviewKind; renderHtml?: string }
   | { kind: "unsupported"; message?: string }
   | { kind: "error"; message: string };
 
@@ -2466,10 +2468,26 @@ function FilePreviewCore({
             const truncated = decompressed.byteLength > TEXT_PREVIEW_BYTES;
             const slice = truncated ? decompressed.subarray(0, TEXT_PREVIEW_BYTES) : decompressed;
             const text = new TextDecoder("utf-8", { fatal: false }).decode(slice);
-            setPreview({ kind: "text", text, truncated, detectedKind: innerKind === "unsupported" ? "text" : innerKind });
+            const renderHtml = innerKind === "html" && truncated && decompressed.byteLength <= HTML_PREVIEW_MAX_BYTES
+              ? new TextDecoder("utf-8", { fatal: false }).decode(decompressed)
+              : undefined;
+            setPreview({ kind: "text", text, truncated, detectedKind: innerKind === "unsupported" ? "text" : innerKind, renderHtml });
             return;
           }
           setPreview({ kind: "unsupported", message: "此 GZIP 文件解压后为二进制内容，请保存后解压查看。" });
+          return;
+        }
+
+        if (kind === "html" && (size === 0 || size <= HTML_PREVIEW_MAX_BYTES)) {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const truncated = bytes.byteLength > TEXT_PREVIEW_BYTES;
+          const slice = truncated ? bytes.subarray(0, TEXT_PREVIEW_BYTES) : bytes;
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(slice, { stream: truncated });
+          const renderHtml = truncated && bytes.byteLength <= HTML_PREVIEW_MAX_BYTES
+            ? new TextDecoder("utf-8", { fatal: false }).decode(bytes)
+            : undefined;
+          setPreview({ kind: "text", text, truncated, renderHtml });
           return;
         }
 
@@ -2850,7 +2868,7 @@ function FilePreviewCore({
             />
           )
         ) : effectivePreview.kind === "legacy-html" ? (
-          <iframe className="agent-file-html-frame" sandbox="" srcDoc={effectivePreview.html} title={name} />
+          <SandboxedHtmlFrame className="agent-file-html-frame" mode="static" html={effectivePreview.html} title={name} />
         ) : effectivePreview.kind === "spreadsheet" ? (
           <SpreadsheetView data={effectivePreview.data} />
         ) : effectivePreview.kind === "presentation" ? (
@@ -2868,7 +2886,18 @@ function FilePreviewCore({
         ) : !effectivePreview.text ? (
           <p>文件为空。</p>
         ) : effectiveTextKind === "html" && htmlViewMode === "render" ? (
-          <iframe className="agent-file-html-frame" sandbox="" srcDoc={effectivePreview.text} title={name} />
+          effectivePreview.truncated && !effectivePreview.renderHtml ? (
+            <div className="agent-file-notice" role="alert">
+              <span>该 HTML 文件超过 16 MiB 内置预览上限，请切换「源码」或保存后使用浏览器查看。</span>
+            </div>
+          ) : (
+            <SandboxedHtmlFrame
+              className="agent-file-html-frame"
+              mode="interactive"
+              html={effectivePreview.renderHtml ?? effectivePreview.text}
+              title={name}
+            />
+          )
         ) : effectiveTextKind === "csv" && csvViewMode === "table" && parsedCsv && parsedCsv.headers.length > 0 ? (
           <div className="agent-csv-wrap">
             <table className="agent-csv-table">
