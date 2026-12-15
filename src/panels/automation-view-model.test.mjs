@@ -1,22 +1,37 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   buildAutomationStarterScenarios,
   classifyShortcutCategory,
+  countAutomationMattersByRule,
   countScheduleAdvancedOptions,
   countWatcherAdvancedOptions,
   deriveScheduleTitle,
   deriveWatcherTitle,
+  filterAutomationTriggeredMatters,
+  formatAutomationRuleKey,
+  formatAutomationRuleKindLabel,
+  formatAutomationTriggerTime,
   formatShortcutAcceptsLabel,
   formatShortcutExtensionsChip,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
+  getMatterAutomationRuleKey,
+  getMatterAutomationSource,
   isDirectRunnableShortcut,
   isPresetWatcherExtensions,
+  mergeAutomationTriggeredMatters,
+  parseAutomationRuleKey,
   parseShortcutExtensions,
   sortUnifiedAutomationRules,
   summarizePlaybookCopy,
 } from "./automation-view-model.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "../..");
 
 test("buildAutomationStarterScenarios returns friendly global and project-scoped scenarios without raw shell paths", () => {
   const globalScenarios = buildAutomationStarterScenarios();
@@ -136,4 +151,129 @@ test("unified shortcut category classification, labels, file extensions, and dir
   assert.equal(formatShortcutExtensionsChip([".pdf", ".docx", ".doc", ".md", ".txt"]), "文档");
   assert.equal(formatShortcutExtensionsChip([".pdf", ".csv"]), "PDF / CSV");
   assert.equal(formatShortcutExtensionsChip([]), "");
+});
+
+test("automation rule keys preserve colons inside watcher and GitHub watcher IDs", () => {
+  assert.equal(formatAutomationRuleKey("schedule", "sched-1"), "schedule:sched-1");
+  assert.equal(formatAutomationRuleKey("watcher", "watch:abcd1234"), "watcher:watch:abcd1234");
+  assert.equal(formatAutomationRuleKey("github_watcher", "ghwatch:99887766"), "github_watcher:ghwatch:99887766");
+
+  assert.deepEqual(parseAutomationRuleKey("schedule:sched-1"), { kind: "schedule", ruleId: "sched-1" });
+  assert.deepEqual(parseAutomationRuleKey("watcher:watch:abcd1234"), { kind: "watcher", ruleId: "watch:abcd1234" });
+  assert.deepEqual(parseAutomationRuleKey("github_watcher:ghwatch:99887766"), { kind: "github_watcher", ruleId: "ghwatch:99887766" });
+  assert.deepEqual(parseAutomationRuleKey("github:ghwatch:99887766"), { kind: "github_watcher", ruleId: "ghwatch:99887766" });
+  assert.equal(parseAutomationRuleKey(""), null);
+  assert.equal(parseAutomationRuleKey(null), null);
+
+  assert.equal(formatAutomationRuleKindLabel("schedule"), "定时执行");
+  assert.equal(formatAutomationRuleKindLabel("watcher"), "文件夹监听");
+  assert.equal(formatAutomationRuleKindLabel("github_watcher"), "GitHub 监听");
+});
+
+test("mergeAutomationTriggeredMatters, filterAutomationTriggeredMatters, and countAutomationMattersByRule operate accurately", () => {
+  const mkMatter = (overrides) => ({
+    task: {
+      id: overrides.id,
+      title: overrides.title ?? overrides.id,
+      text: "",
+      status: "completed",
+      createdAt: overrides.createdAt ?? 1_000,
+      updatedAt: overrides.updatedAt ?? 1_000,
+      ...(overrides.projectId ? { projectId: overrides.projectId } : {}),
+      ...(overrides.scheduleId ? { scheduleId: overrides.scheduleId } : {}),
+      ...(overrides.scheduledAt !== undefined ? { scheduledAt: overrides.scheduledAt } : {}),
+      ...(overrides.automationSource ? { automationSource: overrides.automationSource } : {}),
+      ...(overrides.error ? { error: overrides.error } : {}),
+    },
+    ownerAgentId: overrides.ownerAgentId ?? "agent-1",
+    collaboratorIds: overrides.collaboratorIds ?? [],
+    matterPhase: overrides.matterPhase ?? "completed",
+    disposition: "needs_action",
+    progressDone: 1,
+    progressTotal: 1,
+    bossSummary: overrides.bossSummary ?? "",
+    pendingDecisionCount: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+  });
+
+  const liveSched = mkMatter({
+    id: "m-sched-1",
+    title: "跟进飞书待办",
+    projectId: "proj-a",
+    scheduleId: "s-1",
+    scheduledAt: 3_000,
+    bossSummary: "最新实时摘要",
+  });
+  const staleFetchedSched = mkMatter({
+    id: "m-sched-1",
+    title: "跟进飞书待办",
+    projectId: "proj-a",
+    scheduleId: "s-1",
+    scheduledAt: 3_000,
+    bossSummary: "旧摘要",
+  });
+  const fetchedOlderWatcher = mkMatter({
+    id: "m-watch-1",
+    title: "发票提取 · inv.pdf",
+    projectId: "proj-a",
+    createdAt: 2_000,
+    automationSource: { kind: "watcher", ruleId: "watch:w1" },
+    ownerAgentId: "agent-2",
+  });
+  const liveManual = mkMatter({
+    id: "m-manual",
+    title: "手动普通任务",
+    projectId: "proj-a",
+    createdAt: 4_000,
+  });
+
+  assert.deepEqual(getMatterAutomationSource(liveSched), { kind: "schedule", ruleId: "s-1" });
+  assert.equal(getMatterAutomationRuleKey(fetchedOlderWatcher), "watcher:watch:w1");
+  assert.equal(getMatterAutomationSource(liveManual), null);
+
+  const merged = mergeAutomationTriggeredMatters([liveSched, liveManual], [staleFetchedSched, fetchedOlderWatcher]);
+  assert.deepEqual(merged.map((m) => m.task.id), ["m-sched-1", "m-watch-1"]);
+  assert.equal(merged[0].bossSummary, "最新实时摘要", "live matter takes precedence over fetched copy");
+
+  const counts = countAutomationMattersByRule(merged);
+  assert.equal(counts.get("schedule:s-1"), 1);
+  assert.equal(counts.get("watcher:watch:w1"), 1);
+
+  const byRule = filterAutomationTriggeredMatters({
+    matters: merged,
+    selectedRuleKey: "watcher:watch:w1",
+  });
+  assert.deepEqual(byRule.map((m) => m.task.id), ["m-watch-1"]);
+
+  const bySearch = filterAutomationTriggeredMatters({
+    matters: merged,
+    searchQuery: "飞书",
+    ruleTitlesByKey: new Map([["schedule:s-1", "跟进 superun 飞书待办需求"]]),
+  });
+  assert.deepEqual(bySearch.map((m) => m.task.id), ["m-sched-1"]);
+
+  const now = new Date(2026, 11, 15, 16, 0, 0).getTime();
+  assert.equal(formatAutomationTriggerTime(new Date(2026, 11, 15, 14, 5, 0).getTime(), now), "今天 14:05");
+  assert.equal(formatAutomationTriggerTime(new Date(2026, 11, 14, 9, 30, 0).getTime(), now), "昨天 09:30");
+  assert.equal(formatAutomationTriggerTime(new Date(2026, 10, 8, 8, 0, 0).getTime(), now), "11月8日 08:00");
+});
+
+test("automation stage defaults to triggered tasks view, exposes config switcher, and supports inline task detail drill-down", () => {
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationCenterView.tsx"), "utf8");
+  const rustSrc = fs.readFileSync(path.join(repoRoot, "src-tauri/src/agent.rs"), "utf8");
+
+  assert.match(viewsSrc, /useState<AutomationStageViewMode>\("tasks"\)/);
+  assert.match(viewsSrc, /aria-label="自动化视图模式"/);
+  assert.match(viewsSrc, />\s*运行任务\s*</);
+  assert.match(viewsSrc, />\s*规则配置\s*</);
+  assert.match(viewsSrc, /method:\s*"automation_tasks_list"/);
+  assert.match(viewsSrc, /className="pp-auto-back-btn"/);
+  assert.match(viewsSrc, /automationDetailMatterId && renderMatterDetail/);
+  assert.match(viewsSrc, /onBack:\s*\(\) => setAutomationDetailMatterId\(null\)/);
+  assert.match(autoSrc, /if \(viewMode === "tasks"\)/);
+  assert.match(autoSrc, /pp-auto-focus-card/);
+  assert.match(autoSrc, /pp-auto-task-row/);
+  assert.match(rustSrc, /"automation_tasks_list",/);
 });

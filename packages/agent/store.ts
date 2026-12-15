@@ -17,7 +17,7 @@ import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
-  type ActiveAsyncCommandSummary, type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
@@ -1506,6 +1506,16 @@ export class AgentStore {
 
   listMatters(filter: { orgId?: string; projectId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): MatterSummary[] {
     return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
+  }
+
+  listAutomationMatters(filter: {
+    orgId?: string;
+    projectId?: string;
+    ruleKind?: AutomationRuleKind;
+    ruleId?: string;
+    limit?: number;
+  } = {}): MatterSummary[] {
+    return this.background.listAutomationMatters(filter).map((t) => this.buildMatterSummary(t, true));
   }
 
   setMatterProject(taskOrRootId: string, projectId: string | null): MatterSummary {

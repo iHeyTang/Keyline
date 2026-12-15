@@ -1,11 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { Button, Menu, Tooltip } from "../../packages/ui/index.js";
+import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
-  AgentProfile, ApprovalRequest, Channel, DecisionOption, FolderWatcher, GitHubWatcher, InboxItem,
-  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, BackgroundTask, Channel, DecisionOption, FolderWatcher, GitHubWatcher, InboxItem,
+  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, TaskProject, TaskSchedule, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { filterPlaybooksForProject, selectToolsForProjectToolbox } from "../shared/capability-scope";
 import { createImeCompositionGuard } from "../shared/ime-guard";
@@ -13,6 +13,16 @@ import { ProjectToolsView, type ProjectToolsLaunchRequest } from "./ProjectTools
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { AutomationCenterView } from "./AutomationCenterView";
+import {
+  filterAutomationTriggeredMatters,
+  formatAutomationRuleKey,
+  mergeAutomationTriggeredMatters,
+  parseAutomationRuleKey,
+  sortUnifiedAutomationRules,
+  type AutomationStageViewMode,
+} from "./automation-view-model";
+import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
+export { MatterStatusGlyph };
 import {
   canMarkMatterComplete,
   formatWaitingSummary,
@@ -23,7 +33,6 @@ import {
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
-  type MatterStatusIconKind,
 } from "../shared/matter-disposition";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
@@ -165,71 +174,6 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
 
 export { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
-
-export function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
-  if (kind === "closed") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="done" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-        <path d="M5.2 8.2 7.1 10.1 10.9 6.1" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (kind === "unseen_reply") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="ready" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.45" />
-        <circle cx="8" cy="8" r="2.75" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (kind === "seen_pending") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="purple" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-      </svg>
-    );
-  }
-  if (kind === "decision") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-        <path d="M8 5.1v3.4" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
-        <circle cx="8" cy="10.9" r="0.95" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (kind === "interrupted") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-        <path d="M6.4 5.5v5M9.6 5.5v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (kind === "waiting") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="muted" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-        <path d="M8 4.9v3.2l2.2 1.3" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (kind === "cancelled") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="muted" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.4" />
-        <path d="M5.5 8h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="pp-subtask-status-icon" data-tone="busy" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" strokeDasharray="3.2 2.4" />
-      <circle cx="8" cy="8" r="2.1" fill="currentColor" />
-    </svg>
-  );
-}
 
 export function DecisionCard({
   approval,
@@ -644,7 +588,15 @@ export const TasksView = memo(function TasksView({
   onProjectsChanged?: () => void;
   projectScopedBySidebar?: boolean;
   revealListSeq?: number;
-  renderMatterDetail?: (matterId: string, ctx: { sidebarToggle: ReactNode; headerActions?: ReactNode }) => ReactNode;
+  renderMatterDetail?: (
+    matterId: string,
+    ctx: {
+      sidebarToggle: ReactNode;
+      headerActions?: ReactNode;
+      fallbackMatter?: MatterSummary;
+      onBack?: () => void;
+    },
+  ) => ReactNode;
   agentFilter?: string;
   onAgentFilterChange?: (agentId: string) => void;
   projectFilter?: string;
@@ -673,7 +625,7 @@ export const TasksView = memo(function TasksView({
   onCreateTask: (assigneeId?: string, projectId?: string) => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
-  onRunScheduleNow?: (scheduleId: string) => Promise<void> | void;
+  onRunScheduleNow?: (scheduleId: string, opts?: { skipNavigate?: boolean }) => Promise<BackgroundTask | void> | void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
   onCreateWatcher?: (projectId?: string) => void;
@@ -705,6 +657,12 @@ export const TasksView = memo(function TasksView({
   const [activeProjectToolsStageTab, setActiveProjectToolsStageTab] = useState<string | null>(null);
   const [projectCapMenuOpen, setProjectCapMenuOpen] = useState(false);
   const [selectedRailAutomationKey, setSelectedRailAutomationKey] = useState<string | null>(null);
+  const [automationStageView, setAutomationStageView] = useState<AutomationStageViewMode>("tasks");
+  const [automationDetailMatterId, setAutomationDetailMatterId] = useState<string | null>(null);
+  const [fetchedAutomationScopeMatters, setFetchedAutomationScopeMatters] = useState<MatterSummary[]>([]);
+  const [fetchedAutomationRuleMatters, setFetchedAutomationRuleMatters] = useState<MatterSummary[]>([]);
+  const [loadingAutomationMatters, setLoadingAutomationMatters] = useState(false);
+  const [automationFetchNonce, setAutomationFetchNonce] = useState(0);
 
   const [toolsMaxHeight, setToolsMaxHeight] = useState<number>(() => readTaskRailToolsMaxHeight());
   const [toolsSplitResizing, setToolsSplitResizing] = useState(false);
@@ -854,9 +812,6 @@ export const TasksView = memo(function TasksView({
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [expandedScheduleId, setExpandedScheduleId] = useState<string | null>(null);
-  const [scheduleHistoryMap, setScheduleHistoryMap] = useState<Record<string, ScheduleRunHistoryItem[]>>({});
-  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
   const [createAutoMenuOpen, setCreateAutoMenuOpen] = useState(false);
 
   const taskListRail = useDeskListSidebar({
@@ -886,31 +841,6 @@ export const TasksView = memo(function TasksView({
     }),
     [tasksLayoutWidth, taskListRail.open, taskListRail.width],
   );
-
-  const toggleScheduleHistory = (scheduleId: string) => {
-    if (expandedScheduleId === scheduleId) {
-      setExpandedScheduleId(null);
-      return;
-    }
-    setExpandedScheduleId(scheduleId);
-    setLoadingHistoryId(scheduleId);
-    void invoke<ScheduleRunHistoryItem[]>("agent_workspace_rpc", {
-      method: "schedule_history",
-      args: { scheduleId, limit: 12 },
-    })
-      .then((items) => {
-        setScheduleHistoryMap((prev) => ({
-          ...prev,
-          [scheduleId]: Array.isArray(items) ? items : [],
-        }));
-      })
-      .catch(() => {
-        setScheduleHistoryMap((prev) => ({ ...prev, [scheduleId]: prev[scheduleId] ?? [] }));
-      })
-      .finally(() => {
-        setLoadingHistoryId((curr) => (curr === scheduleId ? null : curr));
-      });
-  };
 
   const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
   const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
@@ -1094,6 +1024,182 @@ export const TasksView = memo(function TasksView({
     [endpoints],
   );
 
+  const unifiedAutomationRules = useMemo(
+    () => sortUnifiedAutomationRules(filteredSchedules, filteredWatchers, filteredGitHubWatchers),
+    [filteredSchedules, filteredWatchers, filteredGitHubWatchers],
+  );
+  const focusedAutomationRule = useMemo(
+    () => (selectedRailAutomationKey
+      ? unifiedAutomationRules.find((r) => r.id === selectedRailAutomationKey) ?? null
+      : null),
+    [selectedRailAutomationKey, unifiedAutomationRules],
+  );
+  const focusedAutomationRuleTitle = useMemo(() => {
+    if (!focusedAutomationRule) return null;
+    if (focusedAutomationRule.kind === "schedule") return focusedAutomationRule.schedule.title;
+    if (focusedAutomationRule.kind === "watcher") return focusedAutomationRule.watcher.title;
+    return focusedAutomationRule.githubWatcher.title;
+  }, [focusedAutomationRule]);
+
+  const prevAutomationProjectFilterRef = useRef(effectiveProjectFilter);
+  useEffect(() => {
+    if (prevAutomationProjectFilterRef.current === effectiveProjectFilter) return;
+    prevAutomationProjectFilterRef.current = effectiveProjectFilter;
+    setSelectedRailAutomationKey(null);
+    setAutomationDetailMatterId(null);
+    setAutomationStageView("tasks");
+  }, [effectiveProjectFilter]);
+
+  useEffect(() => {
+    if (!automationsActive && automationDetailMatterId !== null) {
+      setAutomationDetailMatterId(null);
+    }
+  }, [automationsActive, automationDetailMatterId]);
+
+  useEffect(() => {
+    if (selectedRailAutomationKey && !focusedAutomationRule) {
+      setSelectedRailAutomationKey(null);
+      setAutomationDetailMatterId(null);
+    }
+  }, [selectedRailAutomationKey, focusedAutomationRule]);
+
+  useEffect(() => {
+    if (!automationsActive) return;
+    let cancelled = false;
+    const parsedRule = parseAutomationRuleKey(selectedRailAutomationKey);
+    const projectArg = effectiveProjectFilter === "unassigned"
+      ? "__unassigned__"
+      : (effectiveProjectFilter !== "all" ? effectiveProjectFilter : undefined);
+
+    setLoadingAutomationMatters(true);
+    const scopeReq = invoke<MatterSummary[]>("agent_workspace_rpc", {
+      method: "automation_tasks_list",
+      args: {
+        ...(projectArg ? { projectId: projectArg } : {}),
+        limit: 100,
+      },
+    }).catch(() => [] as MatterSummary[]);
+
+    const ruleReq = parsedRule
+      ? invoke<MatterSummary[]>("agent_workspace_rpc", {
+          method: "automation_tasks_list",
+          args: {
+            ...(projectArg ? { projectId: projectArg } : {}),
+            ruleKind: parsedRule.kind,
+            ruleId: parsedRule.ruleId,
+            limit: 80,
+          },
+        }).catch(() => [] as MatterSummary[])
+      : Promise.resolve([] as MatterSummary[]);
+
+    void Promise.all([scopeReq, ruleReq]).then(([scopeItems, ruleItems]) => {
+      if (cancelled) return;
+      setFetchedAutomationScopeMatters(Array.isArray(scopeItems) ? scopeItems : []);
+      setFetchedAutomationRuleMatters(Array.isArray(ruleItems) ? ruleItems : []);
+      setLoadingAutomationMatters(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [automationsActive, effectiveProjectFilter, selectedRailAutomationKey, automationFetchNonce, matters.length]);
+
+  const validProjectIdSet = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
+  const agentNamesById = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
+  const projectNamesById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+  const automationRuleTitlesByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of schedules) map.set(formatAutomationRuleKey("schedule", s.id), s.title);
+    for (const w of watchers) map.set(formatAutomationRuleKey("watcher", w.id), w.title);
+    for (const gw of githubWatchers) map.set(formatAutomationRuleKey("github_watcher", gw.id), gw.title);
+    return map;
+  }, [schedules, watchers, githubWatchers]);
+
+  const mergedAutomationMatters = useMemo(
+    () => mergeAutomationTriggeredMatters(
+      matters,
+      [...fetchedAutomationScopeMatters, ...fetchedAutomationRuleMatters],
+    ),
+    [matters, fetchedAutomationScopeMatters, fetchedAutomationRuleMatters],
+  );
+  const allScopedAutomationMatters = useMemo(
+    () => filterAutomationTriggeredMatters({
+      matters: mergedAutomationMatters,
+      selectedRuleKey: null,
+      projectFilter: effectiveProjectFilter,
+      validProjectIds: validProjectIdSet,
+      agentFilter: effectiveAgentFilter,
+      searchQuery,
+      ruleTitlesByKey: automationRuleTitlesByKey,
+      agentNamesById,
+      projectNamesById,
+    }),
+    [
+      mergedAutomationMatters,
+      effectiveProjectFilter,
+      validProjectIdSet,
+      effectiveAgentFilter,
+      searchQuery,
+      automationRuleTitlesByKey,
+      agentNamesById,
+      projectNamesById,
+    ],
+  );
+  const triggeredAutomationMatters = useMemo(
+    () => filterAutomationTriggeredMatters({
+      matters: allScopedAutomationMatters,
+      selectedRuleKey: focusedAutomationRule?.id ?? null,
+    }),
+    [allScopedAutomationMatters, focusedAutomationRule],
+  );
+  const automationMattersById = useMemo(() => {
+    const map = new Map<string, MatterSummary>(mattersById);
+    for (const m of mergedAutomationMatters) {
+      if (!map.has(m.task.id)) map.set(m.task.id, m);
+    }
+    return map;
+  }, [mattersById, mergedAutomationMatters]);
+
+  const openAutomationMatterDetail = useCallback((matterId: string) => {
+    if (renderMatterDetail && onSelectMatter) {
+      setAutomationDetailMatterId(matterId);
+      onSelectMatter(matterId);
+    } else {
+      onOpenMatterXray(matterId);
+    }
+  }, [renderMatterDetail, onSelectMatter, onOpenMatterXray]);
+
+  const runScheduleInAutomation = useCallback(async (
+    scheduleId: string,
+    opts?: { focusRule?: boolean },
+  ) => {
+    if (!onRunScheduleNow) return;
+    const created = await Promise.resolve(onRunScheduleNow(scheduleId, { skipNavigate: true }));
+    setAutomationFetchNonce((n) => n + 1);
+    if (opts?.focusRule) {
+      if (wikiActive) setWikiActive(false);
+      if (toolsActive) setToolsActive(false);
+      setSelectedRailAutomationKey(formatAutomationRuleKey("schedule", scheduleId));
+      setAutomationStageView("tasks");
+      setAutomationsActive(true);
+    }
+    if (created && typeof created === "object" && "id" in created && created.id) {
+      openAutomationMatterDetail(created.id);
+    }
+  }, [onRunScheduleNow, wikiActive, setWikiActive, toolsActive, setToolsActive, setAutomationsActive, openAutomationMatterDetail]);
+
+  const scanWatcherInAutomation = useCallback(async (watcherId: string) => {
+    if (!onScanWatcherNow) return;
+    await Promise.resolve(onScanWatcherNow(watcherId));
+    setAutomationFetchNonce((n) => n + 1);
+  }, [onScanWatcherNow]);
+
+  const pollGitHubWatcherInAutomation = useCallback(async (watcherId: string) => {
+    if (!onPollGitHubWatcherNow) return;
+    await Promise.resolve(onPollGitHubWatcherNow(watcherId));
+    setAutomationFetchNonce((n) => n + 1);
+  }, [onPollGitHubWatcherNow]);
+
   const automationCount = filteredSchedules.length + filteredWatchers.length + filteredGitHubWatchers.length;
   const projectToolboxSelection = useMemo(
     () => (selectedProject ? selectToolsForProjectToolbox(tools, selectedProject.id).allTools : []),
@@ -1116,38 +1222,38 @@ export const TasksView = memo(function TasksView({
     const items: Array<{
       key: string;
       id: string;
-      kind: "schedule" | "watcher" | "github";
+      kind: "schedule" | "watcher" | "github_watcher";
       title: string;
       enabled: boolean;
       runLabel: string;
       onRunNow?: () => Promise<void> | void;
     }> = [
       ...filteredSchedules.map((s) => ({
-        key: `schedule:${s.id}`,
+        key: formatAutomationRuleKey("schedule", s.id),
         id: s.id,
         kind: "schedule" as const,
         title: s.title.trim() || s.text.trim() || "定时任务",
         enabled: s.enabled,
         runLabel: "立即运行",
-        ...(onRunScheduleNow ? { onRunNow: () => onRunScheduleNow(s.id) } : {}),
+        ...(onRunScheduleNow ? { onRunNow: () => runScheduleInAutomation(s.id, { focusRule: true }) } : {}),
       })),
       ...filteredWatchers.map((w) => ({
-        key: `watcher:${w.id}`,
+        key: formatAutomationRuleKey("watcher", w.id),
         id: w.id,
         kind: "watcher" as const,
         title: w.title.trim() || shortFolderTail(w.folderPath) || "文件夹监听",
         enabled: w.enabled,
         runLabel: "立即扫描",
-        ...(onScanWatcherNow ? { onRunNow: () => onScanWatcherNow(w.id) } : {}),
+        ...(onScanWatcherNow ? { onRunNow: () => scanWatcherInAutomation(w.id) } : {}),
       })),
       ...filteredGitHubWatchers.map((gw) => ({
-        key: `github:${gw.id}`,
+        key: formatAutomationRuleKey("github_watcher", gw.id),
         id: gw.id,
-        kind: "github" as const,
+        kind: "github_watcher" as const,
         title: gw.title.trim() || gw.repo.trim() || "GitHub 监听",
         enabled: gw.enabled,
         runLabel: "立即检查",
-        ...(onPollGitHubWatcherNow ? { onRunNow: () => onPollGitHubWatcherNow(gw.id) } : {}),
+        ...(onPollGitHubWatcherNow ? { onRunNow: () => pollGitHubWatcherInAutomation(gw.id) } : {}),
       })),
     ];
     items.sort((a, b) => (a.enabled === b.enabled ? 0 : a.enabled ? -1 : 1));
@@ -1160,6 +1266,9 @@ export const TasksView = memo(function TasksView({
     onRunScheduleNow,
     onScanWatcherNow,
     onPollGitHubWatcherNow,
+    runScheduleInAutomation,
+    scanWatcherInAutomation,
+    pollGitHubWatcherInAutomation,
   ]);
   const openTasksCount = scopedExternalPending.length + railPartition.openOrdered.length;
   const totalVisibleTasks = openTasksCount + closedMatters.length;
@@ -1202,6 +1311,11 @@ export const TasksView = memo(function TasksView({
   useEffect(() => {
     const prev = prevSelectedMatterIdRef.current;
     prevSelectedMatterIdRef.current = selectedMatterId;
+    if (automationDetailMatterId && prev === automationDetailMatterId && selectedMatterId === null) {
+      setAutomationDetailMatterId(null);
+      setAutomationFetchNonce((n) => n + 1);
+      return;
+    }
     if (!selectedMatterId || selectedMatterId === prev) return;
     if (selectedExternalItemId !== null) {
       setSelectedExternalItemId(null);
@@ -1213,7 +1327,7 @@ export const TasksView = memo(function TasksView({
     ) {
       setSearchQuery("");
     }
-  }, [selectedMatterId, selectedExternalItemId, searchQuery, projectScopedMatterIds, agentScopedMatters]);
+  }, [selectedMatterId, automationDetailMatterId, selectedExternalItemId, searchQuery, projectScopedMatterIds, agentScopedMatters]);
 
   useEffect(() => {
     if (effectiveMatterId && effectiveMatterId !== selectedMatterId && onSelectMatter) {
@@ -1236,6 +1350,7 @@ export const TasksView = memo(function TasksView({
 
   const handleSelectMatterItem = (matterId: string) => {
     setSelectedExternalItemId(null);
+    setAutomationDetailMatterId(null);
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (toolsActive) setToolsActive(false);
@@ -1244,6 +1359,7 @@ export const TasksView = memo(function TasksView({
   };
 
   const handleSelectExternalItem = (itemId: string) => {
+    setAutomationDetailMatterId(null);
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (toolsActive) setToolsActive(false);
@@ -1592,12 +1708,42 @@ export const TasksView = memo(function TasksView({
         />
       )}
 
-      {activeStage.kind === "automations" && (
+      {activeStage.kind === "automations" && !automationDetailMatterId && (
         <DeskHeader
           leading={sidebarToggle}
-          title={selectedProject ? `${selectedProject.name} · 自动化` : "自动化"}
+          title={
+            automationStageView === "config"
+              ? (selectedProject ? `${selectedProject.name} · 自动化配置` : "自动化配置")
+              : focusedAutomationRuleTitle
+                ? focusedAutomationRuleTitle
+                : (selectedProject ? `${selectedProject.name} · 自动化` : "自动化")
+          }
+          badge={
+            automationStageView === "tasks" && focusedAutomationRuleTitle && selectedProject ? (
+              <span className="pp-phase-pill">
+                <span className="pp-project-dot-xs" style={{ background: selectedProject.color }} aria-hidden="true" />
+                <span>{selectedProject.name}</span>
+              </span>
+            ) : undefined
+          }
           actions={(
             <div className="pp-header-action-group">
+              <SegmentedCapsule aria-label="自动化视图模式">
+                <Button
+                  variant="capsule"
+                  aria-pressed={automationStageView === "tasks"}
+                  onClick={() => setAutomationStageView("tasks")}
+                >
+                  运行任务
+                </Button>
+                <Button
+                  variant="capsule"
+                  aria-pressed={automationStageView === "config"}
+                  onClick={() => setAutomationStageView("config")}
+                >
+                  规则配置
+                </Button>
+              </SegmentedCapsule>
               {(onCreateWatcher || onCreateGitHubWatcher) ? (
                 <Menu
                   open={createAutoMenuOpen}
@@ -1787,8 +1933,15 @@ export const TasksView = memo(function TasksView({
               data-active={activeStage.kind === "automations" || undefined}
               onClick={() => {
                 const next = !automationsActive;
-                if (next && wikiActive) setWikiActive(false);
-                if (next && toolsActive) setToolsActive(false);
+                if (next) {
+                  if (wikiActive) setWikiActive(false);
+                  if (toolsActive) setToolsActive(false);
+                  setSelectedRailAutomationKey(null);
+                  setAutomationStageView("tasks");
+                  setAutomationDetailMatterId(null);
+                } else {
+                  setAutomationDetailMatterId(null);
+                }
                 setAutomationsActive(next);
               }}
             >
@@ -1941,10 +2094,15 @@ export const TasksView = memo(function TasksView({
                 + projectPlaybooks.length
                 + projectRailAutomations.length;
 
-              const openProjectAutomations = (focusKey?: string) => {
+              const openProjectAutomations = (
+                focusKey?: string,
+                mode: AutomationStageViewMode = "tasks",
+              ) => {
                 if (wikiActive) setWikiActive(false);
                 if (toolsActive) setToolsActive(false);
                 setSelectedRailAutomationKey(focusKey ?? null);
+                setAutomationStageView(mode);
+                setAutomationDetailMatterId(null);
                 setAutomationsActive(true);
               };
 
@@ -2002,8 +2160,8 @@ export const TasksView = memo(function TasksView({
                       onSelect: () => onCreateGitHubWatcher(selectedProject.id),
                     }] : []),
                     ...(projectRailAutomations.length > 0 ? [{
-                      title: `查看全部自动化（${projectRailAutomations.length}）`,
-                      onSelect: () => openProjectAutomations(),
+                      title: `管理全部规则（${projectRailAutomations.length}）`,
+                      onSelect: () => openProjectAutomations(undefined, "config"),
                     }] : []),
                   ],
                 },
@@ -2173,7 +2331,9 @@ export const TasksView = memo(function TasksView({
                           })()}
 
                           {projectRailAutomations.map((rule) => {
-                            const isAutoActive = activeStage.kind === "automations" && selectedRailAutomationKey === rule.key;
+                            const isAutoActive = activeStage.kind === "automations"
+                              && automationStageView === "tasks"
+                              && selectedRailAutomationKey === rule.key;
                             return (
                               <div
                                 key={rule.key}
@@ -2185,8 +2345,8 @@ export const TasksView = memo(function TasksView({
                                   type="button"
                                   className="pp-task-rail-tool-btn"
                                   aria-current={isAutoActive ? "page" : undefined}
-                                  title={`${rule.title}（${rule.enabled ? "运行中" : "已暂停"} · 点击查看自动化详情）`}
-                                  onClick={() => openProjectAutomations(rule.key)}
+                                  title={`${rule.title}（${rule.enabled ? "运行中" : "已暂停"} · 点击查看拉起的任务）`}
+                                  onClick={() => openProjectAutomations(rule.key, "tasks")}
                                 >
                                   <span className="pp-task-rail-tool-glyph" aria-hidden="true">
                                     {rule.kind === "schedule" ? (
@@ -2352,42 +2512,113 @@ export const TasksView = memo(function TasksView({
             </div>
           );
         })() : activeStage.kind === "automations" ? (
-          <AutomationCenterView
-            schedules={filteredSchedules}
-            watchers={filteredWatchers}
-            githubWatchers={filteredGitHubWatchers}
-            agentsById={agentsById}
-            projectsById={projectsById}
-            connectorsByBindingId={connectorsByBindingId}
-            endpointsById={endpointsById}
-            selectedProject={selectedProject}
-            effectiveProjectFilter={effectiveProjectFilter}
-            activeProjectIdForCreate={activeProjectIdForCreate}
-            activeChannelId={activeChannelId}
-            activeFilterAgent={activeFilterAgent}
-            searchQuery={searchQuery}
-            onClearSearch={() => setSearchQuery("")}
-            onClearAgentFilter={() => setCurrentAgentFilter("all")}
-            onToggleSchedule={onToggleSchedule}
-            onDeleteSchedule={onDeleteSchedule}
-            onEditSchedule={onEditSchedule}
-            onRunScheduleNow={onRunScheduleNow}
-            onToggleWatcher={onToggleWatcher}
-            onDeleteWatcher={onDeleteWatcher}
-            onEditWatcher={onEditWatcher}
-            onScanWatcherNow={onScanWatcherNow}
-            onToggleGitHubWatcher={onToggleGitHubWatcher}
-            onDeleteGitHubWatcher={onDeleteGitHubWatcher}
-            onEditGitHubWatcher={onEditGitHubWatcher}
-            onPollGitHubWatcherNow={onPollGitHubWatcherNow}
-            onOpenMatterXray={onOpenMatterXray}
-            expandedScheduleId={expandedScheduleId}
-            scheduleHistoryMap={scheduleHistoryMap}
-            loadingHistoryId={loadingHistoryId}
-            onToggleScheduleHistory={toggleScheduleHistory}
-            onAutomationApplied={onAutomationApplied}
-            onFineTuneAutomationDraft={onFineTuneAutomationDraft}
-          />
+          automationDetailMatterId && renderMatterDetail ? (() => {
+            const backLabel = focusedAutomationRuleTitle
+              ?? (selectedProject ? `${selectedProject.name} · 自动化` : "自动化");
+            const detailIndex = triggeredAutomationMatters.findIndex((m) => m.task.id === automationDetailMatterId);
+            const prevMatter = detailIndex > 0 ? triggeredAutomationMatters[detailIndex - 1] : undefined;
+            const nextMatter = detailIndex >= 0 && detailIndex < triggeredAutomationMatters.length - 1
+              ? triggeredAutomationMatters[detailIndex + 1]
+              : undefined;
+            const automationDetailLeading = (
+              <div className="pp-auto-detail-leading">
+                {sidebarToggle}
+                <Tooltip content={`返回「${backLabel}」任务列表 (Esc)`} placement="down" delay="slow" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-auto-back-btn"
+                    onClick={() => setAutomationDetailMatterId(null)}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M9.8 3.6 5.4 8l4.4 4.4" />
+                    </svg>
+                    <span className="pp-auto-back-label">{backLabel}</span>
+                  </button>
+                )} />
+                {detailIndex >= 0 && triggeredAutomationMatters.length > 1 && (
+                  <div className="pp-queue-stepper" aria-label="自动化运行记录切换">
+                    <button
+                      type="button"
+                      className="pp-queue-stepper-btn"
+                      disabled={!prevMatter}
+                      title="较新一次运行"
+                      aria-label="较新一次运行"
+                      onClick={() => { if (prevMatter) openAutomationMatterDetail(prevMatter.task.id); }}
+                    >
+                      ↑
+                    </button>
+                    <span className="pp-queue-stepper-count pp-mono">
+                      {detailIndex + 1}/{triggeredAutomationMatters.length}
+                    </span>
+                    <button
+                      type="button"
+                      className="pp-queue-stepper-btn"
+                      disabled={!nextMatter}
+                      title="较早一次运行"
+                      aria-label="较早一次运行"
+                      onClick={() => { if (nextMatter) openAutomationMatterDetail(nextMatter.task.id); }}
+                    >
+                      ↓
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+            return renderMatterDetail(automationDetailMatterId, {
+              sidebarToggle: automationDetailLeading,
+              headerActions: projectWikiHeaderButton,
+              fallbackMatter: automationMattersById.get(automationDetailMatterId),
+              onBack: () => setAutomationDetailMatterId(null),
+            });
+          })() : (
+            <AutomationCenterView
+              viewMode={automationStageView}
+              onViewModeChange={(mode) => {
+                setAutomationStageView(mode);
+                setAutomationDetailMatterId(null);
+              }}
+              selectedRuleKey={focusedAutomationRule?.id ?? null}
+              onSelectRuleKey={(ruleKey) => {
+                setSelectedRailAutomationKey(ruleKey);
+                setAutomationDetailMatterId(null);
+              }}
+              triggeredMatters={triggeredAutomationMatters}
+              allScopedAutomationMatters={allScopedAutomationMatters}
+              loadingTriggeredMatters={loadingAutomationMatters}
+              schedules={filteredSchedules}
+              watchers={filteredWatchers}
+              githubWatchers={filteredGitHubWatchers}
+              agentsById={agentsById}
+              projectsById={projectsById}
+              mattersById={automationMattersById}
+              connectorsByBindingId={connectorsByBindingId}
+              endpointsById={endpointsById}
+              selectedProject={selectedProject}
+              effectiveProjectFilter={effectiveProjectFilter}
+              activeProjectIdForCreate={activeProjectIdForCreate}
+              activeChannelId={activeChannelId}
+              activeFilterAgent={activeFilterAgent}
+              searchQuery={searchQuery}
+              onClearSearch={() => setSearchQuery("")}
+              onClearAgentFilter={() => setCurrentAgentFilter("all")}
+              onToggleSchedule={onToggleSchedule}
+              onDeleteSchedule={onDeleteSchedule}
+              onEditSchedule={onEditSchedule}
+              onRunScheduleNow={onRunScheduleNow ? (scheduleId) => runScheduleInAutomation(scheduleId) : undefined}
+              onToggleWatcher={onToggleWatcher}
+              onDeleteWatcher={onDeleteWatcher}
+              onEditWatcher={onEditWatcher}
+              onScanWatcherNow={onScanWatcherNow ? (watcherId) => scanWatcherInAutomation(watcherId) : undefined}
+              onToggleGitHubWatcher={onToggleGitHubWatcher}
+              onDeleteGitHubWatcher={onDeleteGitHubWatcher}
+              onEditGitHubWatcher={onEditGitHubWatcher}
+              onPollGitHubWatcherNow={onPollGitHubWatcherNow ? (watcherId) => pollGitHubWatcherInAutomation(watcherId) : undefined}
+              onOpenAutomationMatter={openAutomationMatterDetail}
+              onAutomationApplied={onAutomationApplied}
+              onFineTuneAutomationDraft={onFineTuneAutomationDraft}
+            />
+          )
         ) : (
           <div className="pp-wb-empty-state">
             <div className="pp-wb-empty-title">

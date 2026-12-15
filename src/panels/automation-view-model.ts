@@ -1,13 +1,183 @@
 import type {
+  AutomationRuleKind,
+  AutomationTaskSource,
   FolderWatcher,
   GitHubWatcher,
   GitHubWatchEventType,
   GitHubWatchReplyMode,
+  MatterSummary,
   QuickAction,
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 
 export type AutomationTab = "rules" | "shortcuts";
+export type AutomationStageViewMode = "tasks" | "config";
+
+export function formatAutomationRuleKey(kind: AutomationRuleKind, ruleId: string): string {
+  return `${kind}:${ruleId}`;
+}
+
+export function parseAutomationRuleKey(
+  key: string | null | undefined,
+): { kind: AutomationRuleKind; ruleId: string } | null {
+  if (!key) return null;
+  const trimmed = key.trim();
+  if (trimmed.startsWith("schedule:")) {
+    const ruleId = trimmed.slice("schedule:".length);
+    return ruleId ? { kind: "schedule", ruleId } : null;
+  }
+  if (trimmed.startsWith("watcher:")) {
+    const ruleId = trimmed.slice("watcher:".length);
+    return ruleId ? { kind: "watcher", ruleId } : null;
+  }
+  if (trimmed.startsWith("github_watcher:")) {
+    const ruleId = trimmed.slice("github_watcher:".length);
+    return ruleId ? { kind: "github_watcher", ruleId } : null;
+  }
+  if (trimmed.startsWith("github:")) {
+    const ruleId = trimmed.slice("github:".length);
+    return ruleId ? { kind: "github_watcher", ruleId } : null;
+  }
+  return null;
+}
+
+export function formatAutomationRuleKindLabel(kind: AutomationRuleKind): string {
+  switch (kind) {
+    case "schedule": return "定时执行";
+    case "watcher": return "文件夹监听";
+    case "github_watcher": return "GitHub 监听";
+  }
+}
+
+export function getMatterAutomationSource(
+  matter: Pick<MatterSummary, "task">,
+): AutomationTaskSource | null {
+  if (matter.task.automationSource) return matter.task.automationSource;
+  if (matter.task.scheduleId) {
+    return { kind: "schedule", ruleId: matter.task.scheduleId };
+  }
+  return null;
+}
+
+export function getMatterAutomationRuleKey(
+  matter: Pick<MatterSummary, "task">,
+): string | null {
+  const source = getMatterAutomationSource(matter);
+  return source ? formatAutomationRuleKey(source.kind, source.ruleId) : null;
+}
+
+export function mergeAutomationTriggeredMatters(
+  liveMatters: readonly MatterSummary[],
+  fetchedMatters: readonly MatterSummary[],
+): MatterSummary[] {
+  const byId = new Map<string, MatterSummary>();
+  for (const m of fetchedMatters) {
+    if (getMatterAutomationSource(m)) {
+      byId.set(m.task.id, m);
+    }
+  }
+  // Prefer liveMatters so streaming status / unread / activeAsyncCommands stay fresh.
+  for (const m of liveMatters) {
+    if (getMatterAutomationSource(m)) {
+      byId.set(m.task.id, m);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const aTime = a.task.scheduledAt ?? a.task.createdAt;
+    const bTime = b.task.scheduledAt ?? b.task.createdAt;
+    if (aTime !== bTime) return bTime - aTime;
+    return b.task.updatedAt - a.task.updatedAt;
+  });
+}
+
+export function filterAutomationTriggeredMatters(params: {
+  matters: readonly MatterSummary[];
+  selectedRuleKey?: string | null;
+  projectFilter?: string;
+  validProjectIds?: ReadonlySet<string>;
+  agentFilter?: string;
+  searchQuery?: string;
+  ruleTitlesByKey?: ReadonlyMap<string, string>;
+  agentNamesById?: ReadonlyMap<string, string>;
+  projectNamesById?: ReadonlyMap<string, string>;
+}): MatterSummary[] {
+  const {
+    matters,
+    selectedRuleKey = null,
+    projectFilter = "all",
+    validProjectIds,
+    agentFilter = "all",
+    searchQuery = "",
+    ruleTitlesByKey,
+    agentNamesById,
+    projectNamesById,
+  } = params;
+  const query = searchQuery.trim().toLowerCase();
+  return matters.filter((m) => {
+    const ruleKey = getMatterAutomationRuleKey(m);
+    if (!ruleKey) return false;
+    if (selectedRuleKey && ruleKey !== selectedRuleKey) return false;
+    if (projectFilter === "unassigned") {
+      if (m.task.projectId && (!validProjectIds || validProjectIds.has(m.task.projectId))) {
+        return false;
+      }
+    } else if (projectFilter !== "all") {
+      if (m.task.projectId !== projectFilter) return false;
+    }
+    if (agentFilter !== "all") {
+      if (m.ownerAgentId !== agentFilter && !m.collaboratorIds.includes(agentFilter)) {
+        return false;
+      }
+    }
+    if (query) {
+      const ruleTitle = ruleTitlesByKey?.get(ruleKey) ?? "";
+      const ownerName = agentNamesById?.get(m.ownerAgentId) ?? "";
+      const projectName = m.task.projectId ? (projectNamesById?.get(m.task.projectId) ?? "") : "";
+      const haystacks = [
+        m.task.title,
+        m.bossSummary,
+        m.task.error ?? "",
+        ruleTitle,
+        ownerName,
+        projectName,
+      ];
+      if (!haystacks.some((s) => s.toLowerCase().includes(query))) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function countAutomationMattersByRule(
+  matters: readonly MatterSummary[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const m of matters) {
+    const key = getMatterAutomationRuleKey(m);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function formatAutomationTriggerTime(timestampMs: number, nowMs = Date.now()): string {
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date(nowMs);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const hm = `${hh}:${mm}`;
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfDate) / 86_400_000);
+  if (dayDiff === 0) return `今天 ${hm}`;
+  if (dayDiff === 1) return `昨天 ${hm}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
+  }
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${hm}`;
+}
 
 export interface AutomationStarterScenario {
   readonly id: string;

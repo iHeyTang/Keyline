@@ -1,10 +1,10 @@
-import { useMemo, useRef, useState } from "react";
-import { Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { Button, Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   FolderWatcher,
   GitHubWatcher,
-  MatterPhase,
+  MatterSummary,
   PlatformEndpoint,
   ScheduleRunHistoryItem,
   TaskProject,
@@ -16,26 +16,31 @@ import type { PartnerConnectorRecord } from "../../packages/agent/connectors/typ
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { AutomationNLComposer } from "./AutomationNLComposer";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
+import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
+import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
+import {
+  formatWaitingSummary,
+  getMatterCurrentStateLine,
+  isMatterUnseen,
+  resolveMatterInteractionState,
+  resolveMatterSidebarStatus,
+  resolveMatterStatusIconKind,
+} from "../shared/matter-disposition";
 import {
   buildAutomationStarterScenarios,
+  countAutomationMattersByRule,
+  formatAutomationRuleKindLabel,
+  formatAutomationTriggerTime,
   formatGitHubReplyModeLabel,
   formatGitHubWatchEventsLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
+  getMatterAutomationRuleKey,
+  getMatterAutomationSource,
   sortUnifiedAutomationRules,
+  type AutomationStageViewMode,
+  type UnifiedAutomationRule,
 } from "./automation-view-model";
-
-const PHASE_STATUS_LABELS: Record<MatterPhase, { label: string; tone: "ready" | "busy" | "warn" | "error" | "muted" }> = {
-  triaged: { label: "已立项", tone: "busy" },
-  planning: { label: "规划中", tone: "busy" },
-  running: { label: "推进中", tone: "busy" },
-  recovering: { label: "排查中", tone: "busy" },
-  needs_boss: { label: "待确认", tone: "warn" },
-  finalizing: { label: "汇总中", tone: "busy" },
-  completed: { label: "已完成", tone: "ready" },
-  interrupted: { label: "已中断", tone: "warn" },
-  cancelled: { label: "已终止", tone: "muted" },
-};
 
 function ClockGlyph() {
   return (
@@ -76,12 +81,34 @@ function MoreDotsGlyph() {
   );
 }
 
+function ChevronRightGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 3.8 4.2 4.2L6 12.2" />
+    </svg>
+  );
+}
+
+function getRuleTitle(rule: UnifiedAutomationRule): string {
+  if (rule.kind === "schedule") return rule.schedule.title;
+  if (rule.kind === "watcher") return rule.watcher.title;
+  return rule.githubWatcher.title;
+}
+
 export interface AutomationCenterViewProps {
+  viewMode: AutomationStageViewMode;
+  onViewModeChange: (mode: AutomationStageViewMode) => void;
+  selectedRuleKey: string | null;
+  onSelectRuleKey: (ruleKey: string | null) => void;
+  triggeredMatters: readonly MatterSummary[];
+  allScopedAutomationMatters: readonly MatterSummary[];
+  loadingTriggeredMatters?: boolean;
   schedules: readonly TaskSchedule[];
   watchers: readonly FolderWatcher[];
   githubWatchers?: readonly GitHubWatcher[];
   agentsById: ReadonlyMap<string, AgentProfile>;
   projectsById: ReadonlyMap<string, TaskProject>;
+  mattersById: Map<string, MatterSummary>;
   connectorsByBindingId: ReadonlyMap<string, PartnerConnectorRecord>;
   endpointsById?: ReadonlyMap<string, PlatformEndpoint>;
   selectedProject?: TaskProject;
@@ -104,21 +131,25 @@ export interface AutomationCenterViewProps {
   onDeleteGitHubWatcher?: (watcherId: string) => void;
   onEditGitHubWatcher?: (watcher: GitHubWatcher) => void;
   onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
-  onOpenMatterXray: (matterId: string) => void;
-  expandedScheduleId: string | null;
-  scheduleHistoryMap: Record<string, ScheduleRunHistoryItem[]>;
-  loadingHistoryId: string | null;
-  onToggleScheduleHistory: (scheduleId: string) => void;
+  onOpenAutomationMatter: (matterId: string) => void;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
 }
 
 export function AutomationCenterView({
+  viewMode,
+  onViewModeChange,
+  selectedRuleKey,
+  onSelectRuleKey,
+  triggeredMatters,
+  allScopedAutomationMatters,
+  loadingTriggeredMatters = false,
   schedules,
   watchers,
   githubWatchers = [],
   agentsById,
   projectsById,
+  mattersById,
   connectorsByBindingId,
   endpointsById,
   selectedProject,
@@ -141,11 +172,7 @@ export function AutomationCenterView({
   onDeleteGitHubWatcher,
   onEditGitHubWatcher,
   onPollGitHubWatcherNow,
-  onOpenMatterXray,
-  expandedScheduleId,
-  scheduleHistoryMap,
-  loadingHistoryId,
-  onToggleScheduleHistory,
+  onOpenAutomationMatter,
   onAutomationApplied,
   onFineTuneAutomationDraft,
 }: AutomationCenterViewProps) {
@@ -154,6 +181,7 @@ export function AutomationCenterView({
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
   const [pollingGhId, setPollingGhId] = useState<string | null>(null);
   const [starterRequest, setStarterRequest] = useState<{ id: number; prompt: string } | null>(null);
+  const [insightsExpanded, setInsightsExpanded] = useState(false);
   const requestSeqRef = useRef(0);
 
   const resolveNotifyLabel = (ref?: string): string | undefined => {
@@ -167,24 +195,51 @@ export function AutomationCenterView({
     () => sortUnifiedAutomationRules(schedules, watchers, githubWatchers),
     [schedules, watchers, githubWatchers],
   );
+  const rulesByKey = useMemo(
+    () => new Map(unifiedRules.map((rule) => [rule.id, rule])),
+    [unifiedRules],
+  );
+  const focusedRule = selectedRuleKey ? rulesByKey.get(selectedRuleKey) ?? null : null;
   const enabledCount = useMemo(
     () => unifiedRules.filter((rule) => rule.enabled).length,
     [unifiedRules],
+  );
+  const taskCountsByRule = useMemo(
+    () => countAutomationMattersByRule(allScopedAutomationMatters),
+    [allScopedAutomationMatters],
   );
   const starterScenarios = useMemo(
     () => buildAutomationStarterScenarios(selectedProject?.name),
     [selectedProject?.name],
   );
+  const derivedScheduleHistoryMap = useMemo(() => {
+    const map: Record<string, ScheduleRunHistoryItem[]> = {};
+    for (const matter of allScopedAutomationMatters) {
+      const sid = matter.task.scheduleId;
+      if (!sid) continue;
+      const list = map[sid] ?? (map[sid] = []);
+      list.push({
+        id: matter.task.id,
+        title: matter.task.title,
+        status: matter.task.status === "queued" ? "running" : matter.task.status,
+        matterPhase: matter.matterPhase,
+        ...(matter.task.scheduledAt !== undefined ? { scheduledAt: matter.task.scheduledAt } : {}),
+        createdAt: matter.task.createdAt,
+        ...(matter.task.finishedAt !== undefined ? { finishedAt: matter.task.finishedAt } : {}),
+        ...(matter.task.error ? { error: matter.task.error } : {}),
+      });
+    }
+    return map;
+  }, [allScopedAutomationMatters]);
   const optimizationInsights = useMemo(
     () => analyzeAutomationOptimizationInsights({
       schedules,
       watchers,
       githubWatchers,
-      historyByScheduleId: scheduleHistoryMap,
+      historyByScheduleId: derivedScheduleHistoryMap,
     }),
-    [schedules, watchers, githubWatchers, scheduleHistoryMap],
+    [schedules, watchers, githubWatchers, derivedScheduleHistoryMap],
   );
-  const [insightsExpanded, setInsightsExpanded] = useState(false);
 
   const normalizedQuery = searchQuery.trim();
   const hasFilter = Boolean(normalizedQuery || activeFilterAgent);
@@ -194,6 +249,513 @@ export function AutomationCenterView({
     requestSeqRef.current += 1;
     setStarterRequest({ id: requestSeqRef.current, prompt });
   };
+
+  const openRuleTasks = (ruleKey: string) => {
+    onSelectRuleKey(ruleKey);
+    onViewModeChange("tasks");
+  };
+
+  const describeRuleSummary = (rule: UnifiedAutomationRule): {
+    icon: ReactNode;
+    iconKind: "schedule" | "watcher";
+    subText: string;
+    subTitle?: string;
+    notifyLabel?: string;
+    linkedProject?: TaskProject;
+    ghEndpointLabel?: string;
+    runAction?: { label: string; busyLabel: string; busy: boolean; disabled: boolean; run: () => void };
+    onEdit?: () => void;
+    onToggle?: (enabled: boolean) => void;
+    onDelete?: () => void;
+  } => {
+    if (rule.kind === "schedule") {
+      const s = rule.schedule;
+      const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
+      const isRunningNow = runningScheduleId === s.id;
+      const subParts = [
+        describeScheduleRule(s),
+        target ? target.name : "自动指派",
+        s.enabled && s.nextAt ? `下次 ${formatNextRunLabel(s.nextAt)}` : "已暂停",
+      ];
+      return {
+        icon: <ClockGlyph />,
+        iconKind: "schedule",
+        subText: subParts.join(" · "),
+        notifyLabel: resolveNotifyLabel(s.notifyConnectorBindingId),
+        linkedProject: s.projectId ? projectsById.get(s.projectId) : undefined,
+        ...(onRunScheduleNow
+          ? {
+              runAction: {
+                label: "立即运行",
+                busyLabel: "派发中…",
+                busy: isRunningNow,
+                disabled: isRunningNow,
+                run: () => {
+                  setRunningScheduleId(s.id);
+                  void Promise.resolve(onRunScheduleNow(s.id))
+                    .finally(() => setRunningScheduleId((curr) => (curr === s.id ? null : curr)));
+                },
+              },
+            }
+          : {}),
+        ...(onEditSchedule ? { onEdit: () => onEditSchedule(s) } : {}),
+        onToggle: (enabled) => onToggleSchedule(s.id, enabled),
+        onDelete: () => onDeleteSchedule(s.id),
+      };
+    }
+
+    if (rule.kind === "github_watcher") {
+      const gw = rule.githubWatcher;
+      const target = gw.targetAgentId ? agentsById.get(gw.targetAgentId) : undefined;
+      const isPolling = pollingGhId === gw.id;
+      const subParts = [
+        gw.repo,
+        formatGitHubWatchEventsLabel(gw.events),
+        formatGitHubReplyModeLabel(gw.replyMode),
+        target ? target.name : "自动指派",
+        gw.lastError
+          ? `异常：${gw.lastError.slice(0, 48)}`
+          : gw.triggerCount > 0
+            ? `已处理 ${gw.triggerCount} 条动态`
+            : gw.enabled ? "监听中" : "已暂停",
+      ];
+      return {
+        icon: <GitHubGlyph />,
+        iconKind: "watcher",
+        subText: subParts.join(" · "),
+        subTitle: gw.lastError || gw.repo,
+        notifyLabel: resolveNotifyLabel(gw.notifyConnectorBindingId),
+        linkedProject: gw.projectId ? projectsById.get(gw.projectId) : undefined,
+        ghEndpointLabel: endpointsById?.get(gw.endpointId)?.label,
+        ...(onPollGitHubWatcherNow
+          ? {
+              runAction: {
+                label: "立即检查",
+                busyLabel: "检查中…",
+                busy: isPolling,
+                disabled: isPolling || !gw.enabled,
+                run: () => {
+                  setPollingGhId(gw.id);
+                  void Promise.resolve(onPollGitHubWatcherNow(gw.id))
+                    .finally(() => setPollingGhId((curr) => (curr === gw.id ? null : curr)));
+                },
+              },
+            }
+          : {}),
+        ...(onEditGitHubWatcher ? { onEdit: () => onEditGitHubWatcher(gw) } : {}),
+        ...(onToggleGitHubWatcher ? { onToggle: (enabled) => onToggleGitHubWatcher(gw.id, enabled) } : {}),
+        ...(onDeleteGitHubWatcher ? { onDelete: () => onDeleteGitHubWatcher(gw.id) } : {}),
+      };
+    }
+
+    const w = rule.watcher;
+    const target = w.targetAgentId ? agentsById.get(w.targetAgentId) : undefined;
+    const isScanning = scanningWatcherId === w.id;
+    const folderLabel = formatWatcherFolderLabel(w.folderPath);
+    const extLabel = formatWatcherExtensionsLabel(w.extensions);
+    const subParts = [
+      `${folderLabel}（${extLabel}）`,
+      target ? target.name : "自动指派",
+      w.triggerCount > 0
+        ? `已处理 ${w.triggerCount} 个文件`
+        : w.enabled ? "等待新文件" : "已暂停",
+    ];
+    return {
+      icon: <FolderGlyph />,
+      iconKind: "watcher",
+      subText: subParts.join(" · "),
+      subTitle: w.folderPath,
+      notifyLabel: resolveNotifyLabel(w.notifyConnectorBindingId),
+      linkedProject: w.projectId ? projectsById.get(w.projectId) : undefined,
+      ...(onScanWatcherNow
+        ? {
+            runAction: {
+              label: "立即扫描",
+              busyLabel: "扫描中…",
+              busy: isScanning,
+              disabled: isScanning || !w.enabled,
+              run: () => {
+                setScanningWatcherId(w.id);
+                void Promise.resolve(onScanWatcherNow(w.id))
+                  .finally(() => setScanningWatcherId((curr) => (curr === w.id ? null : curr)));
+              },
+            },
+          }
+        : {}),
+      ...(onEditWatcher ? { onEdit: () => onEditWatcher(w) } : {}),
+      ...(onToggleWatcher ? { onToggle: (enabled) => onToggleWatcher(w.id, enabled) } : {}),
+      ...(onDeleteWatcher ? { onDelete: () => onDeleteWatcher(w.id) } : {}),
+    };
+  };
+
+  const activeTriggeredCount = useMemo(
+    () => triggeredMatters.filter((m) => resolveMatterInteractionState(m) !== "closed").length,
+    [triggeredMatters],
+  );
+
+  const renderTriggeredTaskRow = (matter: MatterSummary) => {
+    const owner = agentsById.get(matter.ownerAgentId);
+    const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
+    const state = resolveMatterInteractionState(matter);
+    const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
+    const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
+    const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+    const statusTag = sidebarStatus.railTag;
+    const triggerAt = matter.task.scheduledAt ?? matter.task.createdAt;
+    const triggerTimeLabel = formatAutomationTriggerTime(triggerAt);
+    const source = getMatterAutomationSource(matter);
+    const ruleKey = getMatterAutomationRuleKey(matter);
+    const matchedRule = ruleKey ? rulesByKey.get(ruleKey) : undefined;
+    const sourceBadgeLabel = !focusedRule && source
+      ? (matchedRule ? getRuleTitle(matchedRule) : formatAutomationRuleKindLabel(source.kind))
+      : undefined;
+
+    const wakeAsync = (matter.activeAsyncCommands ?? []).filter((c) => c.wakeOnComplete);
+    const hasRunningSubtask = Boolean(
+      matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"),
+    );
+    const detailSnippet = (() => {
+      if (matter.task.error?.trim()) return matter.task.error.trim();
+      if (state === "waiting") return formatWaitingSummary(matter.waitingMeta, mattersById);
+      if (state === "in_progress" && wakeAsync.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
+        return wakeAsync.length === 1
+          ? `后台执行：${wakeAsync[0]!.label}（完成后自动续跑）`
+          : `后台执行 ${wakeAsync.length} 项命令（完成后自动续跑）`;
+      }
+      const summary = matter.bossSummary?.trim();
+      if (summary) return summary;
+      return getMatterCurrentStateLine(matter);
+    })();
+
+    const metaBits = [
+      triggerTimeLabel,
+      owner?.name,
+      matter.artifactCount > 0 ? `${matter.artifactCount} 产物` : "",
+    ].filter(Boolean);
+
+    return (
+      <button
+        key={matter.task.id}
+        type="button"
+        className="pp-auto-task-row"
+        data-unseen={needsAttentionBold || undefined}
+        data-closed={state === "closed" || undefined}
+        onClick={() => onOpenAutomationMatter(matter.task.id)}
+      >
+        <span className="pp-auto-task-glyph" aria-hidden="true">
+          <MatterStatusGlyph kind={resolveMatterStatusIconKind(matter)} />
+        </span>
+
+        <div className="pp-auto-task-copy">
+          <div className="pp-auto-task-head">
+            <span className="pp-auto-task-title">{matter.task.title}</span>
+            {statusTag && (
+              <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
+            )}
+            {sourceBadgeLabel && (
+              <span className="pp-auto-badge pp-auto-badge-source">{sourceBadgeLabel}</span>
+            )}
+            {matterProject && effectiveProjectFilter === "all" && (
+              <span className="pp-auto-badge pp-auto-badge-project">
+                <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
+                {matterProject.name}
+              </span>
+            )}
+          </div>
+          <div className="pp-auto-task-meta-line">
+            <span className="pp-auto-task-meta">{metaBits.join(" · ")}</span>
+            {detailSnippet && (
+              <span
+                className={matter.task.error ? "pp-auto-task-err" : "pp-auto-task-summary"}
+                title={detailSnippet}
+              >
+                {detailSnippet}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <span className="pp-auto-task-trail" aria-hidden="true">
+          <ChevronRightGlyph />
+        </span>
+      </button>
+    );
+  };
+
+  if (viewMode === "tasks") {
+    const focusedSummary = focusedRule ? describeRuleSummary(focusedRule) : null;
+    const focusedMenuGroups: MenuGroup[] = focusedRule && focusedSummary
+      ? [
+          {
+            actions: [
+              ...(focusedSummary.onEdit
+                ? [{ title: "编辑配置", onSelect: focusedSummary.onEdit }]
+                : []),
+              {
+                title: "管理全部规则",
+                onSelect: () => onViewModeChange("config"),
+              },
+            ],
+          },
+          ...(focusedSummary.onDelete
+            ? [{
+                actions: [{
+                  title: "删除规则",
+                  destructive: true,
+                  onSelect: focusedSummary.onDelete,
+                }],
+              }]
+            : []),
+        ]
+      : [];
+
+    return (
+      <div className="pp-scroll">
+        <div className="pp-scroll-centered pp-automation-stack pp-auto-clean-stack">
+          {focusedRule && focusedSummary && (
+            <section
+              className="pp-section-card pp-auto-focus-card"
+              data-paused={!focusedRule.enabled || undefined}
+              aria-label="当前自动化规则摘要"
+            >
+              <div className="pp-auto-focus-lead">
+                <span
+                  className="pp-auto-rule-icon"
+                  data-kind={focusedSummary.iconKind}
+                  data-active={focusedRule.enabled || undefined}
+                >
+                  {focusedSummary.icon}
+                </span>
+                <div className="pp-auto-focus-copy">
+                  <div className="pp-auto-focus-badges">
+                    <span className="pp-auto-badge">{formatAutomationRuleKindLabel(focusedRule.kind)}</span>
+                    {!focusedRule.enabled && (
+                      <span className="pp-auto-badge pp-auto-badge-paused">已暂停</span>
+                    )}
+                    {focusedSummary.ghEndpointLabel && (
+                      <span className="pp-auto-badge">{focusedSummary.ghEndpointLabel}</span>
+                    )}
+                    {focusedSummary.linkedProject && effectiveProjectFilter === "all" && (
+                      <span className="pp-auto-badge pp-auto-badge-project">
+                        <span
+                          className="pp-project-dot-xs"
+                          style={{ background: focusedSummary.linkedProject.color }}
+                          aria-hidden="true"
+                        />
+                        {focusedSummary.linkedProject.name}
+                      </span>
+                    )}
+                    {focusedSummary.notifyLabel && (
+                      <span className="pp-auto-badge">推送 · {focusedSummary.notifyLabel}</span>
+                    )}
+                  </div>
+                  <div className="pp-auto-focus-sub" title={focusedSummary.subTitle ?? focusedSummary.subText}>
+                    {focusedSummary.subText}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pp-auto-focus-actions">
+                {focusedSummary.runAction && (
+                  <Button
+                    variant="glass"
+                    size="small"
+                    disabled={focusedSummary.runAction.disabled}
+                    onClick={focusedSummary.runAction.run}
+                  >
+                    {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : focusedSummary.runAction.label}
+                  </Button>
+                )}
+                {focusedSummary.onEdit && (
+                  <Button variant="text" size="small" onClick={focusedSummary.onEdit}>
+                    编辑
+                  </Button>
+                )}
+                {focusedSummary.onToggle && (
+                  <Switch
+                    checked={focusedRule.enabled}
+                    aria-label={`启停 ${getRuleTitle(focusedRule)}`}
+                    onChange={(e) => focusedSummary.onToggle?.(e.target.checked)}
+                  />
+                )}
+                {focusedMenuGroups.length > 0 && (
+                  <Menu
+                    open={openMenuId === `focus:${focusedRule.id}`}
+                    onOpenChange={(next) => setOpenMenuId(next ? `focus:${focusedRule.id}` : null)}
+                    label={`${getRuleTitle(focusedRule)} 更多操作`}
+                    placement="down"
+                    align="end"
+                    contentClassName="pp-auto-row-menu"
+                    groups={focusedMenuGroups}
+                    renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        className="pp-auto-more-btn"
+                        aria-label={`${getRuleTitle(focusedRule)} 更多操作`}
+                      >
+                        <MoreDotsGlyph />
+                      </button>
+                    )}
+                  />
+                )}
+              </div>
+            </section>
+          )}
+
+          {!focusedRule && unifiedRules.length > 0 && (
+            <div className="pp-auto-rule-filter-bar" role="group" aria-label="按自动化规则筛选">
+              <button
+                type="button"
+                className="pp-auto-rule-filter-pill"
+                data-active="true"
+                onClick={() => onSelectRuleKey(null)}
+              >
+                <span>全部规则</span>
+                {allScopedAutomationMatters.length > 0 && (
+                  <span className="pp-auto-rule-filter-count">{allScopedAutomationMatters.length}</span>
+                )}
+              </button>
+              {unifiedRules.map((rule) => {
+                const count = taskCountsByRule.get(rule.id) ?? 0;
+                return (
+                  <button
+                    key={rule.id}
+                    type="button"
+                    className="pp-auto-rule-filter-pill"
+                    onClick={() => onSelectRuleKey(rule.id)}
+                  >
+                    <span
+                      className="pp-task-rail-auto-dot"
+                      data-enabled={rule.enabled || undefined}
+                      aria-hidden="true"
+                    />
+                    <span className="pp-auto-rule-filter-label">{getRuleTitle(rule)}</span>
+                    {count > 0 && <span className="pp-auto-rule-filter-count">{count}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <section className="pp-automation-section" aria-label="自动化拉起的任务">
+            <div className="pp-auto-section-bar">
+              <span className="pp-auto-section-label">
+                {focusedRule
+                  ? "自动拉起的任务"
+                  : selectedProject
+                    ? `${selectedProject.name} 自动拉起的任务`
+                    : "自动拉起的任务"}
+              </span>
+              <div className="pp-auto-section-trail">
+                {loadingTriggeredMatters && triggeredMatters.length === 0 ? (
+                  <span className="pp-auto-section-meta">读取记录中…</span>
+                ) : triggeredMatters.length > 0 ? (
+                  <span className="pp-auto-section-meta">
+                    {activeTriggeredCount > 0
+                      ? `进行中 ${activeTriggeredCount} · 共 ${triggeredMatters.length} 条`
+                      : `共 ${triggeredMatters.length} 条`}
+                  </span>
+                ) : null}
+                {focusedRule && unifiedRules.length > 1 && (
+                  <button
+                    type="button"
+                    className="pp-text-link pp-auto-section-link"
+                    onClick={() => onSelectRuleKey(null)}
+                  >
+                    查看全部自动化任务
+                  </button>
+                )}
+                {!focusedRule && unifiedRules.length > 0 && (
+                  <button
+                    type="button"
+                    className="pp-text-link pp-auto-section-link"
+                    onClick={() => onViewModeChange("config")}
+                  >
+                    配置规则（{unifiedRules.length}）
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {triggeredMatters.length > 0 ? (
+              <div className="pp-section-card pp-auto-task-list">
+                {triggeredMatters.map(renderTriggeredTaskRow)}
+              </div>
+            ) : loadingTriggeredMatters ? (
+              <div className="pp-section-card pp-auto-empty-card">
+                <div className="pp-auto-empty-desc">正在加载自动化拉起的任务…</div>
+              </div>
+            ) : hasFilter ? (
+              <div className="pp-empty-note">
+                {normalizedQuery ? (
+                  <>
+                    <span>没有找到包含「{normalizedQuery}」的自动化任务。</span>
+                    <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearSearch}>
+                      清空搜索
+                    </button>
+                  </>
+                ) : activeFilterAgent ? (
+                  <>
+                    <span>「{activeFilterAgent.name}」暂无自动化拉起的任务。</span>
+                    <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearAgentFilter}>
+                      查看全部伙伴
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : focusedRule && focusedSummary ? (
+              <div className="pp-section-card pp-auto-empty-card">
+                <div className="pp-auto-empty-title">「{getRuleTitle(focusedRule)}」还没有拉起过任务</div>
+                <p className="pp-auto-empty-desc">
+                  {focusedRule.kind === "schedule"
+                    ? "到点自动触发或手动运行后，每次拉起的任务与执行结果都会按时间汇总在这里。"
+                    : focusedRule.kind === "watcher"
+                      ? "监听文件夹出现符合条件的新文件后，自动拉起的任务与处理结果会汇总在这里。"
+                      : "监听仓库出现新的 Issue 或 PR 动态后，自动拉起的任务与分析结果会汇总在这里。"}
+                </p>
+                <div className="pp-auto-empty-actions">
+                  {focusedSummary.runAction && !focusedSummary.runAction.disabled && (
+                    <Button variant="glass" size="small" onClick={focusedSummary.runAction.run}>
+                      {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : `${focusedSummary.runAction.label}一次`}
+                    </Button>
+                  )}
+                  {focusedSummary.onEdit && (
+                    <Button variant="text" size="small" onClick={focusedSummary.onEdit}>
+                      编辑规则配置
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : unifiedRules.length === 0 ? (
+              <div className="pp-section-card pp-auto-empty-card">
+                <div className="pp-auto-empty-title">还没有配置自动化规则</div>
+                <p className="pp-auto-empty-desc">
+                  配置定时执行、文件夹或 GitHub 监听后，伙伴会自动拉起任务并将全部运行记录汇总在这里。
+                </p>
+                <div className="pp-auto-empty-actions">
+                  <Button variant="glass" size="small" onClick={() => onViewModeChange("config")}>
+                    去配置自动化
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="pp-section-card pp-auto-empty-card">
+                <div className="pp-auto-empty-title">还没有自动化拉起的任务</div>
+                <p className="pp-auto-empty-desc">
+                  规则到点或监听到新事件后，自动拉起的任务会按时间展示在这里；也可以前往规则配置页手动试跑。
+                </p>
+                <div className="pp-auto-empty-actions">
+                  <Button variant="glass" size="small" onClick={() => onViewModeChange("config")}>
+                    前往规则配置
+                  </Button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pp-scroll">
@@ -336,7 +898,7 @@ export function AutomationCenterView({
             ) : null}
           </div>
         ) : (
-          <section className="pp-automation-section" aria-label="自动化规则">
+          <section className="pp-automation-section" aria-label="自动化规则配置">
             <div className="pp-auto-section-bar">
               <span className="pp-auto-section-label">
                 {selectedProject ? `${selectedProject.name} 的无人值守规则` : "全部无人值守规则"}
@@ -353,354 +915,110 @@ export function AutomationCenterView({
               {unifiedRules.map((rule, index) => {
                 const isLast = index === unifiedRules.length - 1 && unifiedRules.length > 2;
                 const menuPlacement = isLast ? "up" : "down";
-
-                if (rule.kind === "schedule") {
-                  const s = rule.schedule;
-                  const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
-                  const linkedNotifyLabel = resolveNotifyLabel(s.notifyConnectorBindingId);
-                  const linkedProject = s.projectId ? projectsById.get(s.projectId) : undefined;
-                  const historyOpen = expandedScheduleId === s.id;
-                  const historyItems = scheduleHistoryMap[s.id] ?? [];
-                  const isHistoryLoading = loadingHistoryId === s.id;
-                  const isRunningNow = runningScheduleId === s.id;
-
-                  const subParts = [
-                    describeScheduleRule(s),
-                    target ? target.name : "自动指派",
-                    s.enabled && s.nextAt ? `下次 ${formatNextRunLabel(s.nextAt)}` : "已暂停",
-                  ];
-
-                  const menuGroups: MenuGroup[] = [
-                    {
-                      actions: [
-                        ...(onRunScheduleNow
-                          ? [{
-                              title: isRunningNow ? "派发中…" : "立即试跑",
-                              disabled: isRunningNow,
-                              onSelect: () => {
-                                setRunningScheduleId(s.id);
-                                void Promise.resolve(onRunScheduleNow(s.id))
-                                  .finally(() => setRunningScheduleId((curr) => (curr === s.id ? null : curr)));
-                              },
-                            }]
-                          : []),
-                        {
-                          title: historyOpen ? "收起运行记录" : "查看运行记录",
-                          onSelect: () => onToggleScheduleHistory(s.id),
-                        },
-                        ...(onEditSchedule
-                          ? [{
-                              title: "编辑",
-                              onSelect: () => onEditSchedule(s),
-                            }]
-                          : []),
-                      ],
-                    },
-                    {
-                      actions: [
-                        {
-                          title: "删除",
-                          destructive: true,
-                          onSelect: () => onDeleteSchedule(s.id),
-                        },
-                      ],
-                    },
-                  ];
-
-                  return (
-                    <div key={rule.id} className="pp-schedule-row-group">
-                      <div className="pp-list-row pp-auto-rule-row" data-paused={!s.enabled || undefined}>
-                        <div className="pp-row-lead">
-                          <span className="pp-auto-rule-icon" data-kind="schedule" data-active={s.enabled || undefined}>
-                            <ClockGlyph />
-                          </span>
-                          <div className="pp-row-copy">
-                            <span className="pp-row-title-line">
-                              <span className="pp-row-title">{s.title}</span>
-                              {linkedProject && effectiveProjectFilter === "all" && (
-                                <span className="pp-auto-badge pp-auto-badge-project">
-                                  <span className="pp-project-dot-xs" style={{ background: linkedProject.color }} aria-hidden="true" />
-                                  {linkedProject.name}
-                                </span>
-                              )}
-                              {linkedNotifyLabel && (
-                                <span className="pp-auto-badge">推送 · {linkedNotifyLabel}</span>
-                              )}
-                            </span>
-                            <span className="pp-row-sub">{subParts.join(" · ")}</span>
-                          </div>
-                        </div>
-
-                        <div className="pp-row-trail pp-auto-rule-trail">
-                          {isRunningNow && <span className="pp-auto-status-chip">派发中…</span>}
-                          <Switch
-                            checked={s.enabled}
-                            aria-label={`启停 ${s.title}`}
-                            onChange={(e) => onToggleSchedule(s.id, e.target.checked)}
-                          />
-                          <Menu
-                            open={openMenuId === rule.id}
-                            onOpenChange={(next) => setOpenMenuId(next ? rule.id : null)}
-                            label={`${s.title} 更多操作`}
-                            placement={menuPlacement}
-                            align="end"
-                            contentClassName="pp-auto-row-menu"
-                            groups={menuGroups}
-                            renderAnchor={(props) => (
-                              <button
-                                {...props}
-                                className="pp-auto-more-btn"
-                                aria-label={`${s.title} 更多操作`}
-                              >
-                                <MoreDotsGlyph />
-                              </button>
-                            )}
-                          />
-                        </div>
-                      </div>
-
-                      {historyOpen && (
-                        <div className="pp-schedule-history">
-                          {isHistoryLoading ? (
-                            <div className="pp-schedule-history-empty">正在读取运行记录…</div>
-                          ) : historyItems.length === 0 ? (
-                            <div className="pp-schedule-history-empty">
-                              暂无运行记录，可在右侧「···」中点击「立即试跑」测试效果。
-                            </div>
-                          ) : (
-                            historyItems.map((item) => {
-                              const phaseInfo = item.matterPhase ? PHASE_STATUS_LABELS[item.matterPhase] : undefined;
-                              const tone = phaseInfo?.tone
-                                ?? (item.status === "completed" ? "ready" : item.status === "failed" ? "error" : item.status === "running" ? "busy" : "muted");
-                              const statusLabel = phaseInfo?.label
-                                ?? (item.status === "completed" ? "已完成" : item.status === "failed" ? "失败" : item.status === "running" ? "执行中" : "已停止");
-                              return (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  className="pp-schedule-history-row"
-                                  onClick={() => onOpenMatterXray(item.id)}
-                                >
-                                  <span className="pp-dot" data-state={tone === "muted" ? "offline" : tone} />
-                                  <span className="pp-schedule-history-time pp-mono">
-                                    {new Date(item.scheduledAt ?? item.createdAt).toLocaleString("zh-CN")}
-                                  </span>
-                                  <span className="pp-schedule-history-status">{statusLabel}</span>
-                                  {item.error && <span className="pp-schedule-history-err">{item.error}</span>}
-                                  <span className="pp-schedule-history-open">查看详情 →</span>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-
-                if (rule.kind === "github_watcher") {
-                  const gw = rule.githubWatcher;
-                  const target = gw.targetAgentId ? agentsById.get(gw.targetAgentId) : undefined;
-                  const linkedNotifyLabel = resolveNotifyLabel(gw.notifyConnectorBindingId);
-                  const linkedProject = gw.projectId ? projectsById.get(gw.projectId) : undefined;
-                  const linkedGhEndpoint = endpointsById?.get(gw.endpointId);
-                  const isPolling = pollingGhId === gw.id;
-                  const subParts = [
-                    gw.repo,
-                    formatGitHubWatchEventsLabel(gw.events),
-                    formatGitHubReplyModeLabel(gw.replyMode),
-                    target ? target.name : "自动指派",
-                    gw.lastError
-                      ? `异常：${gw.lastError.slice(0, 48)}`
-                      : gw.triggerCount > 0
-                        ? `已处理 ${gw.triggerCount} 条动态`
-                        : gw.enabled ? "监听中" : "已暂停",
-                  ];
-                  const menuGroups: MenuGroup[] = [
-                    {
-                      actions: [
-                        ...(onPollGitHubWatcherNow && gw.enabled
-                          ? [{
-                              title: isPolling ? "检查中…" : "立即检查新动态",
-                              disabled: isPolling,
-                              onSelect: () => {
-                                setPollingGhId(gw.id);
-                                void Promise.resolve(onPollGitHubWatcherNow(gw.id))
-                                  .finally(() => setPollingGhId((curr) => (curr === gw.id ? null : curr)));
-                              },
-                            }]
-                          : []),
-                        ...(onEditGitHubWatcher
-                          ? [{
-                              title: "编辑",
-                              onSelect: () => onEditGitHubWatcher(gw),
-                            }]
-                          : []),
-                      ],
-                    },
-                    ...(onDeleteGitHubWatcher
-                      ? [{
-                          actions: [
-                            {
-                              title: "删除",
-                              destructive: true,
-                              onSelect: () => onDeleteGitHubWatcher(gw.id),
-                            },
-                          ],
-                        }]
-                      : []),
-                  ];
-                  return (
-                    <div key={rule.id} className="pp-schedule-row-group">
-                      <div className="pp-list-row pp-auto-rule-row" data-paused={!gw.enabled || undefined}>
-                        <div className="pp-row-lead">
-                          <span className="pp-auto-rule-icon" data-kind="watcher" data-active={gw.enabled || undefined}>
-                            <GitHubGlyph />
-                          </span>
-                          <div className="pp-row-copy">
-                            <span className="pp-row-title-line">
-                              <span className="pp-row-title">{gw.title}</span>
-                              {linkedGhEndpoint && (
-                                <span className="pp-auto-badge">{linkedGhEndpoint.label}</span>
-                              )}
-                              {linkedProject && effectiveProjectFilter === "all" && (
-                                <span className="pp-auto-badge pp-auto-badge-project">
-                                  <span className="pp-project-dot-xs" style={{ background: linkedProject.color }} aria-hidden="true" />
-                                  {linkedProject.name}
-                                </span>
-                              )}
-                              {linkedNotifyLabel && (
-                                <span className="pp-auto-badge">推送 · {linkedNotifyLabel}</span>
-                              )}
-                            </span>
-                            <span className="pp-row-sub" title={gw.lastError || gw.repo}>
-                              {subParts.join(" · ")}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="pp-row-trail pp-auto-rule-trail">
-                          {isPolling && <span className="pp-auto-status-chip">检查中…</span>}
-                          {onToggleGitHubWatcher && (
-                            <Switch
-                              checked={gw.enabled}
-                              aria-label={`启停 ${gw.title}`}
-                              onChange={(e) => onToggleGitHubWatcher(gw.id, e.target.checked)}
-                            />
-                          )}
-                          <Menu
-                            open={openMenuId === rule.id}
-                            onOpenChange={(next) => setOpenMenuId(next ? rule.id : null)}
-                            label={`${gw.title} 更多操作`}
-                            placement={menuPlacement}
-                            align="end"
-                            contentClassName="pp-auto-row-menu"
-                            groups={menuGroups}
-                            renderAnchor={(props) => (
-                              <button
-                                {...props}
-                                className="pp-auto-more-btn"
-                                aria-label={`${gw.title} 更多操作`}
-                              >
-                                <MoreDotsGlyph />
-                              </button>
-                            )}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }
-
-                const w = rule.watcher;
-                const target = w.targetAgentId ? agentsById.get(w.targetAgentId) : undefined;
-                const linkedNotifyLabel = resolveNotifyLabel(w.notifyConnectorBindingId);
-                const linkedProject = w.projectId ? projectsById.get(w.projectId) : undefined;
-                const isScanning = scanningWatcherId === w.id;
-                const folderLabel = formatWatcherFolderLabel(w.folderPath);
-                const extLabel = formatWatcherExtensionsLabel(w.extensions);
-                const subParts = [
-                  `${folderLabel}（${extLabel}）`,
-                  target ? target.name : "自动指派",
-                  w.triggerCount > 0
-                    ? `已处理 ${w.triggerCount} 个文件`
-                    : w.enabled ? "等待新文件" : "已暂停",
-                ];
+                const info = describeRuleSummary(rule);
+                const title = getRuleTitle(rule);
+                const taskCount = taskCountsByRule.get(rule.id) ?? 0;
 
                 const menuGroups: MenuGroup[] = [
                   {
                     actions: [
-                      ...(onScanWatcherNow && w.enabled
+                      {
+                        title: taskCount > 0 ? `查看拉起的任务（${taskCount}）` : "查看拉起的任务",
+                        onSelect: () => openRuleTasks(rule.id),
+                      },
+                      ...(info.runAction && !info.runAction.disabled
                         ? [{
-                            title: isScanning ? "扫描中…" : "立即扫描新文件",
-                            disabled: isScanning,
-                            onSelect: () => {
-                              setScanningWatcherId(w.id);
-                              void Promise.resolve(onScanWatcherNow(w.id))
-                                .finally(() => setScanningWatcherId((curr) => (curr === w.id ? null : curr)));
-                            },
+                            title: info.runAction.busy ? info.runAction.busyLabel : info.runAction.label,
+                            disabled: info.runAction.disabled,
+                            onSelect: info.runAction.run,
                           }]
                         : []),
-                      ...(onEditWatcher
+                      ...(info.onEdit
                         ? [{
                             title: "编辑",
-                            onSelect: () => onEditWatcher(w),
+                            onSelect: info.onEdit,
                           }]
                         : []),
                     ],
                   },
-                  ...(onDeleteWatcher
+                  ...(info.onDelete
                     ? [{
-                        actions: [
-                          {
-                            title: "删除",
-                            destructive: true,
-                            onSelect: () => onDeleteWatcher(w.id),
-                          },
-                        ],
+                        actions: [{
+                          title: "删除",
+                          destructive: true,
+                          onSelect: info.onDelete,
+                        }],
                       }]
                     : []),
                 ];
 
                 return (
                   <div key={rule.id} className="pp-schedule-row-group">
-                    <div className="pp-list-row pp-auto-rule-row" data-paused={!w.enabled || undefined}>
+                    <div
+                      className="pp-list-row pp-auto-rule-row pp-auto-rule-row-clickable"
+                      data-paused={!rule.enabled || undefined}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openRuleTasks(rule.id)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openRuleTasks(rule.id);
+                        }
+                      }}
+                    >
                       <div className="pp-row-lead">
-                        <span className="pp-auto-rule-icon" data-kind="watcher" data-active={w.enabled || undefined}>
-                          <FolderGlyph />
+                        <span className="pp-auto-rule-icon" data-kind={info.iconKind} data-active={rule.enabled || undefined}>
+                          {info.icon}
                         </span>
                         <div className="pp-row-copy">
                           <span className="pp-row-title-line">
-                            <span className="pp-row-title">{w.title}</span>
-                            {linkedProject && effectiveProjectFilter === "all" && (
+                            <span className="pp-row-title">{title}</span>
+                            {info.ghEndpointLabel && (
+                              <span className="pp-auto-badge">{info.ghEndpointLabel}</span>
+                            )}
+                            {info.linkedProject && effectiveProjectFilter === "all" && (
                               <span className="pp-auto-badge pp-auto-badge-project">
-                                <span className="pp-project-dot-xs" style={{ background: linkedProject.color }} aria-hidden="true" />
-                                {linkedProject.name}
+                                <span
+                                  className="pp-project-dot-xs"
+                                  style={{ background: info.linkedProject.color }}
+                                  aria-hidden="true"
+                                />
+                                {info.linkedProject.name}
                               </span>
                             )}
-                            {linkedNotifyLabel && (
-                              <span className="pp-auto-badge">推送 · {linkedNotifyLabel}</span>
+                            {info.notifyLabel && (
+                              <span className="pp-auto-badge">推送 · {info.notifyLabel}</span>
+                            )}
+                            {taskCount > 0 && (
+                              <span className="pp-auto-badge">{taskCount} 条任务</span>
                             )}
                           </span>
-                          <span className="pp-row-sub" title={w.folderPath}>
-                            {subParts.join(" · ")}
+                          <span className="pp-row-sub" title={info.subTitle ?? info.subText}>
+                            {info.subText}
                           </span>
                         </div>
                       </div>
 
-                      <div className="pp-row-trail pp-auto-rule-trail">
-                        {isScanning && <span className="pp-auto-status-chip">扫描中…</span>}
-                        {onToggleWatcher && (
+                      <div
+                        className="pp-row-trail pp-auto-rule-trail"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {info.runAction?.busy && (
+                          <span className="pp-auto-status-chip">{info.runAction.busyLabel}</span>
+                        )}
+                        {info.onToggle && (
                           <Switch
-                            checked={w.enabled}
-                            aria-label={`启停 ${w.title}`}
-                            onChange={(e) => onToggleWatcher(w.id, e.target.checked)}
+                            checked={rule.enabled}
+                            aria-label={`启停 ${title}`}
+                            onChange={(e) => info.onToggle?.(e.target.checked)}
                           />
                         )}
                         <Menu
                           open={openMenuId === rule.id}
                           onOpenChange={(next) => setOpenMenuId(next ? rule.id : null)}
-                          label={`${w.title} 更多操作`}
+                          label={`${title} 更多操作`}
                           placement={menuPlacement}
                           align="end"
                           contentClassName="pp-auto-row-menu"
@@ -709,7 +1027,7 @@ export function AutomationCenterView({
                             <button
                               {...props}
                               className="pp-auto-more-btn"
-                              aria-label={`${w.title} 更多操作`}
+                              aria-label={`${title} 更多操作`}
                             >
                               <MoreDotsGlyph />
                             </button>

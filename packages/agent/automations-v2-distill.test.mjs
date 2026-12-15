@@ -8,6 +8,7 @@ import {
   distillTaskToPlaybookDraft,
   evaluateTwoStageGate,
 } from "./automation-pipeline.ts";
+import { deriveAutomationTaskSource } from "./background-store.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 
@@ -142,6 +143,114 @@ test("AgentEngine persists toolGateMode, distills completed tasks, and runs gate
     });
     assert.equal(toolOnly.status, "tool_only");
     assert.match(toolOnly.toolOutputText, /disk 95%/);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deriveAutomationTaskSource and automation_tasks_list unify schedule, folder watcher, and GitHub watcher tasks", async () => {
+  assert.deepEqual(deriveAutomationTaskSource("sched-1", "schedule:sched-1:100"), {
+    kind: "schedule",
+    ruleId: "sched-1",
+  });
+  assert.deepEqual(deriveAutomationTaskSource(null, "watcher:watch:abc123456789:1700000:a1b2c3"), {
+    kind: "watcher",
+    ruleId: "watch:abc123456789",
+  });
+  assert.deepEqual(deriveAutomationTaskSource(null, "ghwatch:ghwatch:def987654321:issue-42:1700000"), {
+    kind: "github_watcher",
+    ruleId: "ghwatch:def987654321",
+  });
+  assert.equal(deriveAutomationTaskSource(null, "manual-task-1"), undefined);
+
+  const dir = mkdtempSync(join(tmpdir(), "keyline-auto-tasks-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const org = await engine.handle("organization_upsert", { name: "个人空间" });
+    await engine.handle("organization_set_active", { orgId: org.id });
+    const projectA = await engine.handle("project_upsert", { orgId: org.id, name: "superun", color: "#f59e0b" });
+    const projectB = await engine.handle("project_upsert", { orgId: org.id, name: "mofli", color: "#2563eb" });
+
+    const schedule = await engine.handle("schedule_create", {
+      orgId: org.id,
+      requestId: "sched-list-1",
+      projectId: projectA.id,
+      title: "跟进 superun 飞书待办需求",
+      text: "汇总今日待办",
+      startsAt: Date.now() + 3600_000,
+      timeZone: "Asia/Shanghai",
+      cadence: "daily",
+    });
+    const schedTask = store.runScheduleNow(schedule.id);
+
+    const watcherTask = store.createBackgroundTask({
+      orgId: org.id,
+      projectId: projectA.id,
+      requestId: "watcher:watch:abcd1234ef56:1700001:aa11bb",
+      title: "票据监听 · invoice.pdf",
+      text: "提取发票金额",
+    });
+
+    const ghTask = store.createBackgroundTask({
+      orgId: org.id,
+      projectId: projectB.id,
+      requestId: "ghwatch:ghwatch:998877665544:issue-7:1700002",
+      title: "[org/repo #7] 修复崩溃",
+      text: "分析 issue",
+    });
+
+    const manualTask = store.createBackgroundTask({
+      orgId: org.id,
+      projectId: projectA.id,
+      requestId: "manual-boss-task-1",
+      title: "苹果审核被拒绝了",
+      text: "手动任务不应混入自动化任务列表",
+    });
+
+    const allAuto = await engine.handle("automation_tasks_list", {});
+    const allIds = allAuto.map((m) => m.task.id);
+    assert.ok(allIds.includes(schedTask.id));
+    assert.ok(allIds.includes(watcherTask.id));
+    assert.ok(allIds.includes(ghTask.id));
+    assert.ok(!allIds.includes(manualTask.id), "manual task must not appear in automation_tasks_list");
+
+    const schedEntry = allAuto.find((m) => m.task.id === schedTask.id);
+    assert.deepEqual(schedEntry?.task.automationSource, { kind: "schedule", ruleId: schedule.id });
+
+    const projAOnly = await engine.handle("automation_tasks_list", { projectId: projectA.id });
+    assert.deepEqual(
+      new Set(projAOnly.map((m) => m.task.id)),
+      new Set([schedTask.id, watcherTask.id]),
+    );
+
+    const schedOnly = await engine.handle("automation_tasks_list", {
+      ruleKind: "schedule",
+      ruleId: schedule.id,
+    });
+    assert.deepEqual(schedOnly.map((m) => m.task.id), [schedTask.id]);
+
+    const watcherOnly = await engine.handle("automation_tasks_list", {
+      ruleKind: "watcher",
+      ruleId: "watch:abcd1234ef56",
+    });
+    assert.deepEqual(watcherOnly.map((m) => m.task.id), [watcherTask.id]);
+    assert.deepEqual(watcherOnly[0]?.task.automationSource, {
+      kind: "watcher",
+      ruleId: "watch:abcd1234ef56",
+    });
+
+    const ghOnly = await engine.handle("automation_tasks_list", {
+      ruleKind: "github_watcher",
+      ruleId: "ghwatch:998877665544",
+    });
+    assert.deepEqual(ghOnly.map((m) => m.task.id), [ghTask.id]);
+    assert.deepEqual(ghOnly[0]?.task.automationSource, {
+      kind: "github_watcher",
+      ruleId: "ghwatch:998877665544",
+    });
   } finally {
     await engine.close();
     store.close();
