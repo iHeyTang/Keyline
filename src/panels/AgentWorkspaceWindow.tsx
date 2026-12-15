@@ -147,11 +147,14 @@ import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
 import {
   chatPhaseToAvatarScene,
   formatLiveChatPhaseLabel,
+  reconcileEffectiveActiveAsyncCommands,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
   resolvePartnerRowLiveStatus,
   summarizePartnersNavActivity,
 } from "./partner-sidebar-status";
+import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
@@ -947,7 +950,10 @@ export function AgentWorkspaceWindow({
         .slice(0, 12)
         .map((t) => `${t.id}:${t.status}:${t.title}`)
         .join(",");
-      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}`;
+      const asyncSig = (snapshot.activeAsyncCommands ?? [])
+        .map((c) => `${c.jobId}:${c.startedAt}:${c.wakeOnComplete ? 1 : 0}`)
+        .join(",");
+      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}`;
     };
     const scheduleEventBundleSync = (minIntervalMs = 320) => {
       const now = Date.now();
@@ -2391,7 +2397,7 @@ export function AgentWorkspaceWindow({
     ? matters.find((m) => m.task.id === activeTasksMatterId)
     : undefined;
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}`
     : "";
 
   useEffect(() => {
@@ -2785,6 +2791,25 @@ export function AgentWorkspaceWindow({
       setError(errorText(failure));
     }
   };
+
+  const handleCancelAsyncCommand = useCallback(async (jobId: string, rootTaskId?: string) => {
+    try {
+      await workspaceRpc("async_command_cancel", { jobId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray]);
+
+  const handleFetchAsyncCommandStatus = useCallback(async (jobId: string) => {
+    return workspaceRpc<AsyncCommandInspectSnapshot | null>("async_command_status", {
+      jobId,
+      tailChars: 4_000,
+    });
+  }, []);
 
   const handleMarkMatterViewed = useCallback((rootTaskId: string) => {
     const now = Date.now();
@@ -4129,6 +4154,20 @@ export function AgentWorkspaceWindow({
     return total;
   }, [pendingChatApprovalsByChannel]);
 
+  const effectiveActiveAsyncCommands = useMemo(
+    () => reconcileEffectiveActiveAsyncCommands({
+      bundleCommands: bundle?.activeAsyncCommands,
+      snapshotChannelId: bundle?.snapshot.channelId ?? currentChannel?.id,
+      snapshotCommands: bundle?.snapshot.activeAsyncCommands,
+    }),
+    [bundle?.activeAsyncCommands, bundle?.snapshot.activeAsyncCommands, bundle?.snapshot.channelId, currentChannel?.id],
+  );
+  const currentChannelDirectAsyncCommands = useMemo(
+    () => (currentChannel
+      ? effectiveActiveAsyncCommands.filter((c) => !c.rootTaskId && c.channelId === currentChannel.id)
+      : []),
+    [currentChannel, effectiveActiveAsyncCommands],
+  );
   const effectiveLiveRuns = useMemo(
     () => reconcileEffectiveLiveRuns({
       liveRuns: bundle?.liveRuns,
@@ -4141,9 +4180,10 @@ export function AgentWorkspaceWindow({
   const partnersNavActivity = useMemo(
     () => summarizePartnersNavActivity({
       liveRuns: effectiveLiveRuns,
+      activeAsyncCommands: effectiveActiveAsyncCommands,
       pendingChatApprovalCount: totalPendingChatApprovals,
     }),
-    [effectiveLiveRuns, totalPendingChatApprovals],
+    [effectiveActiveAsyncCommands, effectiveLiveRuns, totalPendingChatApprovals],
   );
   const effectiveActiveRunCounts = useMemo(() => {
     const baseByAgent = bundle?.activeRunCounts.byAgent ?? {};
@@ -5221,6 +5261,8 @@ export function AgentWorkspaceWindow({
                   onInstructMatter={handleInstructMatter}
                   onPrioritizeFollowup={handlePrioritizeFollowup}
                   onCancelFollowup={handleCancelFollowup}
+                  onCancelAsyncCommand={handleCancelAsyncCommand}
+                  onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
                   onStopTask={(taskId) => (
                     invoke("agent_task_stop", { taskId })
                       .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
@@ -5890,6 +5932,7 @@ export function AgentWorkspaceWindow({
                             directChannelId: directCh?.id,
                             collapsedExternalChannelIds: collapsedExtIds,
                             liveRuns: effectiveLiveRuns,
+                            activeAsyncCommands: effectiveActiveAsyncCommands,
                             fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
                             pendingApprovalCount: rowPendingCount,
                           });
@@ -5910,7 +5953,7 @@ export function AgentWorkspaceWindow({
                                   type="button"
                                   className="pp-conv-row"
                                   aria-current={isDirectSelected ? "true" : undefined}
-                                  data-running={rowLive.badgeKind === "chat" || undefined}
+                                  data-running={rowLive.badgeKind === "chat" || rowLive.badgeKind === "async" || undefined}
                                   draggable={false}
                                   onDragStart={(e) => {
                                     if (canReorderPartners) e.preventDefault();
@@ -5939,13 +5982,15 @@ export function AgentWorkspaceWindow({
                                         >
                                           {rowLive.badgeLabel}
                                         </span>
-                                      ) : rowLive.badgeKind === "chat" || rowLive.badgeKind === "task" ? (
+                                      ) : rowLive.badgeKind === "chat" || rowLive.badgeKind === "task" || rowLive.badgeKind === "async" ? (
                                         <span
                                           className="pp-conv-live-pill"
                                           data-kind={rowLive.badgeKind}
                                           title={rowLive.badgeKind === "chat"
                                             ? `${ag.name} 正在对话${rowLive.badgeLabel}`
-                                            : `${ag.name} 有 ${rowLive.taskRunCount} 个后台任务推进中`}
+                                            : rowLive.badgeKind === "async"
+                                              ? `${ag.name} 有 ${rowLive.asyncCommandCount} 项后台命令执行中（完成后自动续跑）`
+                                              : `${ag.name} 有 ${rowLive.taskRunCount} 个后台任务推进中`}
                                         >
                                           <span className="pp-conv-live-dot" aria-hidden="true" />
                                           <span>{rowLive.badgeLabel}</span>
@@ -6120,13 +6165,16 @@ export function AgentWorkspaceWindow({
                         const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
                         const topicPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
                         const topicChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
+                        const topicHasAsync = effectiveActiveAsyncCommands.some(
+                          (c) => !c.rootTaskId && c.channelId === ch.id && c.wakeOnComplete,
+                        );
                         return (
                           <div key={ch.id} className="pp-conv-row-wrap">
                             <button
                               type="button"
                               className="pp-conv-row"
                               aria-current={isSelected ? "true" : undefined}
-                              data-running={Boolean(topicChatRun) || undefined}
+                              data-running={Boolean(topicChatRun || topicHasAsync) || undefined}
                               onClick={() => {
                                 setPartnerConfigMode(null);
                                 setChannelId(ch.id);
@@ -6135,9 +6183,9 @@ export function AgentWorkspaceWindow({
                               <PartnerAvatar
                                 agent={chAgent}
                                 size="sm"
-                                animated={Boolean(topicChatRun)}
-                                scene={topicPendingCount > 0 ? "waiting" : topicChatRun ? chatPhaseToAvatarScene(topicChatRun.phase) : "idle"}
-                                dotState={topicChatRun ? "busy" : undefined}
+                                animated={Boolean(topicChatRun || topicHasAsync)}
+                                scene={topicPendingCount > 0 ? "waiting" : topicChatRun ? chatPhaseToAvatarScene(topicChatRun.phase) : topicHasAsync ? "tooling" : "idle"}
+                                dotState={topicChatRun || topicHasAsync ? "busy" : undefined}
                                 fallbackLabel="AI"
                               />
                               <span className="pp-conv-copy">
@@ -6151,6 +6199,11 @@ export function AgentWorkspaceWindow({
                                     <span className="pp-conv-live-pill" data-kind="chat">
                                       <span className="pp-conv-live-dot" aria-hidden="true" />
                                       <span>{formatLiveChatPhaseLabel(topicChatRun.phase)}</span>
+                                    </span>
+                                  ) : topicHasAsync ? (
+                                    <span className="pp-conv-live-pill" data-kind="async" title="后台命令执行中（完成后自动唤醒）">
+                                      <span className="pp-conv-live-dot" aria-hidden="true" />
+                                      <span>后台执行中</span>
                                     </span>
                                   ) : null}
                                 </span>
@@ -6510,6 +6563,17 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
+              {currentChannelDirectAsyncCommands.length > 0 && (
+                <div className="pp-chat-async-dock-wrap">
+                  <ActiveAsyncCommandDock
+                    commands={currentChannelDirectAsyncCommands}
+                    partnerName={primaryAgent?.name}
+                    onCancelCommand={(jobId) => handleCancelAsyncCommand(jobId)}
+                    onFetchStatus={handleFetchAsyncCommandStatus}
+                  />
+                </div>
+              )}
+
               <IsolatedAgentComposer
                 composer={composerRef}
                 draftStore={chatDraftStore}
@@ -6542,7 +6606,9 @@ export function AgentWorkspaceWindow({
                 label="消息"
                 placeholder={currentExternalHeaderBadge
                   ? `就这段${currentExternalHeaderBadge.platformLabel}记录在本地问 ${primaryAgent?.name ?? "伙伴"}（不会发回${currentExternalHeaderBadge.platformLabel}）…`
-                  : `给 ${primaryAgent?.name ?? "伙伴"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
+                  : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
+                    ? `后台命令执行中，完成后自动唤醒 ${primaryAgent?.name ?? "伙伴"}；也可随时发送新消息…`
+                    : `给 ${primaryAgent?.name ?? "伙伴"} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…`}
                 pending={sending}
                 available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
                 notice={error || undefined}

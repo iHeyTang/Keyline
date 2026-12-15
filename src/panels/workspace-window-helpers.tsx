@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
+  ActiveAsyncCommandSummary,
   ActivityFeedItem,
   AgentProfile,
   ApprovalRequest,
@@ -77,6 +78,7 @@ export interface WorkspaceBundle {
   inbox?: InboxItem[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
+  activeAsyncCommands?: ActiveAsyncCommandSummary[];
   snapshot: Snapshot;
 }
 

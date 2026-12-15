@@ -17,7 +17,7 @@ import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
-  type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
@@ -350,6 +350,11 @@ export class AgentStore {
   readonly audit: SecurityAuditStore;
   readonly webWatchers: WebWatcherStore;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
+  private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
+
+  setActiveAsyncCommandsResolver(resolver: (rootTaskId: string) => ActiveAsyncCommandSummary[]) {
+    this.activeAsyncCommandsResolver = resolver;
+  }
 
   private invalidateRunCache(runId?: string) {
     if (!runId) {
@@ -1237,7 +1242,8 @@ export class AgentStore {
         || matter.matterPhase === "recovering"
         || matter.matterPhase === "finalizing";
       if (!isRawActive) return matter;
-      if (this.background.hasActiveMatterWork(matter.id)) return matter;
+      const activeAsync = this.activeAsyncCommandsResolver?.(matter.id) ?? [];
+      if (this.background.hasActiveMatterWork(matter.id) || activeAsync.some((c) => c.wakeOnComplete)) return matter;
       const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
         WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(matter.id, matter.id) as { n: number };
       const pendingDecisionCount = Number(pendingRow?.n ?? 0);
@@ -1352,7 +1358,10 @@ export class AgentStore {
     const activeSubtaskCount = Number(subRow?.activeTotal ?? 0);
     const completedSubtaskCount = Number(subRow?.done ?? 0);
     const pendingDecisionCount = Number(pendingRow?.n ?? 0);
-    const hasLiveWork = this.background.hasActiveMatterWork(task.id);
+    const activeAsyncCommands = this.activeAsyncCommandsResolver?.(task.id) ?? [];
+    const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
+    const hasDbLiveWork = this.background.hasActiveMatterWork(task.id);
+    const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands;
     const rawPhase = enriched.matterPhase;
     const isRawActivePhase = rawPhase === "running"
       || rawPhase === "planning"
@@ -1363,15 +1372,17 @@ export class AgentStore {
       pendingDecisionCount > 0 && rawPhase !== "cancelled"
     )
       ? "needs_boss"
-      : (!hasLiveWork && (!rawPhase || isRawActivePhase))
-        ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
-        : (rawPhase ?? (
-          enriched.status === "completed" ? "completed"
-            : enriched.status === "stopped" ? "cancelled"
-            : enriched.status === "failed" ? "needs_boss"
-            : enriched.status === "interrupted" ? "interrupted"
-            : "running"
-        ));
+      : (hasWakeAsyncCommands && rawPhase !== "cancelled")
+        ? (isRawActivePhase ? rawPhase : "running")
+        : (!hasLiveWork && (!rawPhase || isRawActivePhase))
+          ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
+          : (rawPhase ?? (
+            enriched.status === "completed" ? "completed"
+              : enriched.status === "stopped" ? "cancelled"
+              : enriched.status === "failed" ? "needs_boss"
+              : enriched.status === "interrupted" ? "interrupted"
+              : "running"
+          ));
     const progressTotal = activeSubtaskCount > 0
       ? activeSubtaskCount
       : (subtaskCount > 0 ? 1 : (enriched.progressTotal ?? 1));
@@ -1399,6 +1410,12 @@ export class AgentStore {
       if (matterPhase === "interrupted") return enriched.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续";
       if (matterPhase === "cancelled") return "已按你的指令终止该事项";
       if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";
+      if (!hasDbLiveWork && hasWakeAsyncCommands) {
+        const wakeJobs = activeAsyncCommands.filter((c) => c.wakeOnComplete);
+        return wakeJobs.length === 1
+          ? `正在后台执行命令：${wakeJobs[0]!.label}（完成后自动续跑）`
+          : `正在后台执行 ${wakeJobs.length} 项命令（完成后自动续跑）`;
+      }
       if (activeSubtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
       if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
       return "负责人正在推进执行";
@@ -1483,6 +1500,7 @@ export class AgentStore {
       subtaskCount,
       artifactCount: artifactIds.size,
       ...(subtasksPreview.length ? { subtasksPreview } : {}),
+      ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
     };
   }
 
@@ -1952,6 +1970,7 @@ export class AgentStore {
       documents,
       runsByTask,
       reviewsByTask,
+      ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
     };
   }
 

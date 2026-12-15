@@ -1677,6 +1677,23 @@ export interface MemoryGraphVersion extends Omit<Memory, "kind" | "validUntil" |
   quote: string | null;
 }
 
+export interface ActiveAsyncCommandSummary {
+  jobId: string;
+  label: string;
+  command: string;
+  cwd: string;
+  agentId: string;
+  channelId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  startedAt: number;
+  timeoutSec: number;
+  logPath: string;
+  outputBytes: number;
+  wakeOnComplete: boolean;
+  wakeNote?: string;
+}
+
 export interface Snapshot {
   channelId?: string;
   messages: ConversationMessage[];
@@ -1690,6 +1707,7 @@ export interface Snapshot {
   activeTopicRun?: Run;
   latestTopicReply?: { runId: string; taskId: string };
   anchorTopicId?: string;
+  activeAsyncCommands?: ActiveAsyncCommandSummary[];
 }
 
 export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";
@@ -1798,6 +1816,8 @@ export interface MatterSummary {
   subtaskCount: number;
   artifactCount: number;
   subtasksPreview?: MatterSubtaskPreview[];
+  /** Live runtime hint: currently running host background commands associated with this Matter. */
+  activeAsyncCommands?: ActiveAsyncCommandSummary[];
 }
 
 export interface MatterEdge {
@@ -1857,6 +1877,8 @@ export interface MatterXray {
   hasActiveLeadTurn?: boolean;
   /** Live runtime hint: true while the software-level Overview Curator is curating this Matter's Overview. */
   overviewCurating?: boolean;
+  /** Live runtime hint: currently running host background commands associated with this Matter. */
+  activeAsyncCommands?: ActiveAsyncCommandSummary[];
 }
 
 export interface SystemAssistantSettings {

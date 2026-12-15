@@ -54,6 +54,7 @@ interface GlobalPetBundle {
   approvals: ApprovalRequest[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
+  activeAsyncCommands?: { jobId: string; rootTaskId?: string; wakeOnComplete: boolean }[];
 }
 
 interface TrackedLiveRun {
@@ -668,7 +669,11 @@ export function DesktopPetWindow() {
     [bundle?.matters, pendingInboxItems],
   );
 
-  const totalLiveProgress = liveChatRuns.length + activeMatters.length;
+  const activeDirectAsyncCount = useMemo(
+    () => (bundle?.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length,
+    [bundle?.activeAsyncCommands],
+  );
+  const totalLiveProgress = liveChatRuns.length + activeMatters.length + activeDirectAsyncCount;
 
   // Keep macOS menu bar tray status synchronized even when main Command Center is closed
   useEffect(() => {
@@ -1896,7 +1901,12 @@ export function DesktopPetWindow() {
                     <div className="dp-hub-group-label">任务推进中 ({activeMatters.length})</div>
                     {activeMatters.slice(0, 4).map((matter) => {
                       const owner = agentsById.get(matter.ownerAgentId);
-                      const phase = MATTER_PHASE_META[matter.matterPhase]?.label ?? "推进中";
+                      const waitingOnAsync = Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete))
+                        && matter.task.status !== "running"
+                        && !(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
+                      const phase = waitingOnAsync
+                        ? "后台执行中"
+                        : (MATTER_PHASE_META[matter.matterPhase]?.label ?? "推进中");
                       const linkedLive = liveRuns.find((r) => r.backgroundTaskId === matter.task.id);
                       return (
                         <button

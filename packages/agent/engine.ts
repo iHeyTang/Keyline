@@ -537,7 +537,13 @@ export class AgentEngine {
       onJobFinished: (job) => {
         this.handleAsyncCommandFinished(job);
       },
+      onJobStateChanged: (job) => {
+        this.publish(this.snapshot(undefined, job.channelId));
+      },
     });
+    this.store.setActiveAsyncCommandsResolver((rootTaskId) =>
+      this.asyncCommands.listActiveSummaries({ rootTaskId }),
+    );
     this.orchestrator = new TeamOrchestrator(store, {
       onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       scheduleTick: () => setImmediate(() => {
@@ -1463,7 +1469,14 @@ export class AgentEngine {
       seenRunIds.add(run.id);
       byAgent[run.agentId] = (byAgent[run.agentId] ?? 0) + 1;
     }
-    return { total: seenRunIds.size, byAgent };
+    let asyncOnlyCount = 0;
+    for (const job of this.asyncCommands.listActiveRunRefs()) {
+      if (!job.wakeOnComplete) continue;
+      if (seenRunIds.has(job.runId)) continue;
+      asyncOnlyCount += 1;
+      byAgent[job.agentId] = (byAgent[job.agentId] ?? 0) + 1;
+    }
+    return { total: seenRunIds.size + asyncOnlyCount, byAgent };
   }
 
   private liveRunSummaries(): LiveRunSummary[] {
@@ -1501,6 +1514,7 @@ export class AgentEngine {
     if (active && run) snapshot.messages = this.liveMessages(run, snapshot.messages, active);
     const topicRun = snapshot.activeTopicRun;
     if (topicRun && active?.id === topicRun.id) topicRun.phase = active.phase;
+    snapshot.activeAsyncCommands = this.asyncCommands.listActiveSummaries({ channelId });
     return snapshot;
   }
 
@@ -2530,6 +2544,7 @@ export class AgentEngine {
           inbox: this.store.listInboxItems(false, orgScope),
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
+          activeAsyncCommands: this.asyncCommands.listActiveSummaries(),
           snapshot: hasActiveChannel
             ? this.snapshot(undefined, activeChannel)
             : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
@@ -3072,6 +3087,47 @@ export class AgentEngine {
       }
       case "matter_xray":
         return this.getMatterXrayWithLiveState(validation(args.taskId, "事项标识", 64));
+      case "async_command_status": {
+        const jobId = validation(args.jobId, "后台命令标识", 64);
+        const rawTail = typeof args.tailChars === "number" && Number.isFinite(args.tailChars)
+          ? Math.max(0, Math.min(12_000, Math.round(args.tailChars)))
+          : 4_000;
+        return this.asyncCommands.getStatus(jobId, { tailChars: rawTail }) ?? null;
+      }
+      case "async_command_cancel": {
+        const jobId = validation(args.jobId, "后台命令标识", 64);
+        const reason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 200)
+          : "用户手动取消";
+        const result = this.asyncCommands.cancel(jobId, { reason, suppressWakeup: true });
+        const job = result.job;
+        if (job) {
+          const rootId = job.rootTaskId ?? job.taskId;
+          if (rootId) {
+            const matter = this.store.background.findTask(rootId);
+            const remainingWake = this.asyncCommands.listActiveForMatter(rootId);
+            if (
+              matter
+              && matter.taskKind === "matter"
+              && !this.store.hasActiveMatterWork(rootId)
+              && remainingWake.length === 0
+            ) {
+              const now = Date.now();
+              this.store.reconcileIdleMatter(rootId);
+              const after = this.store.background.findTask(rootId);
+              if (after && after.matterPhase !== "cancelled") {
+                this.store.updateMatterMeta(rootId, {
+                  bossSummary: `已取消后台命令：${job.label}`,
+                  disposition: "needs_action",
+                  lastDeliveredAt: now,
+                });
+              }
+            }
+          }
+          this.publish(this.snapshot(undefined, job.channelId));
+        }
+        return result;
+      }
       case "matter_create": {
         const requestId = typeof args.requestId === "string" && args.requestId.trim()
           ? validation(args.requestId, "发送标识", 128)

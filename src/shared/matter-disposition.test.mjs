@@ -554,3 +554,40 @@ test("resolveMatterInteractionState strictly separates awaiting_approval from ne
   assert.match(storeSrc, /const interactionState: MatterInteractionState =/);
   assert.match(storeSrc, /=== "needs_review";/);
 });
+
+test("Matters waiting on active host async commands stay in_progress and display 后台执行中 when idle between turns", () => {
+  const asyncCmd = {
+    jobId: "acmd_24aa8bebf3",
+    label: "BU1 完结校验 → 触发 BU5",
+    command: "node deploy-watch.mjs",
+    cwd: "/tmp",
+    agentId: "agent:dev",
+    channelId: "channel:general",
+    rootTaskId: "matter-async",
+    startedAt: 1_000,
+    timeoutSec: 1_800,
+    logPath: "/tmp/acmd_24aa8bebf3.log",
+    outputBytes: 128,
+    wakeOnComplete: true,
+  };
+  const waitingOnHostCmd = makeMatter("matter-async", {
+    disposition: "in_progress",
+    matterPhase: "running",
+    task: { id: "matter-async", status: "completed" },
+    activeAsyncCommands: [asyncCmd],
+  });
+
+  assert.equal(resolveMatterInteractionState(waitingOnHostCmd, { hasActiveLeadTurn: false }), "in_progress");
+  assert.equal(canMarkMatterComplete(resolveMatterInteractionState(waitingOnHostCmd)), false);
+
+  const idleBetweenTurns = resolveMatterSidebarStatus(waitingOnHostCmd, "执行中", { hasActiveLeadTurn: false });
+  assert.equal(idleBetweenTurns.statusTone, "busy");
+  assert.equal(idleBetweenTurns.iconKind, "in_progress");
+  assert.equal(idleBetweenTurns.statusLabel, "后台执行中");
+  assert.deepEqual(idleBetweenTurns.railTag, { label: "后台执行中", tone: "busy" });
+
+  // While a lead turn is actively executing alongside an async command, keep the turn's phase label
+  const midTurnStatus = resolveMatterSidebarStatus(waitingOnHostCmd, "执行中", { hasActiveLeadTurn: true });
+  assert.equal(midTurnStatus.statusTone, "busy");
+  assert.equal(midTurnStatus.statusLabel, "执行中");
+});

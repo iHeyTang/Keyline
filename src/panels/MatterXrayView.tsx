@@ -43,6 +43,8 @@ import {
 } from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import { agentInternalLink } from "./agent-links";
@@ -408,6 +410,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onInstructMatter,
   onPrioritizeFollowup,
   onCancelFollowup,
+  onCancelAsyncCommand,
+  onFetchAsyncCommandStatus,
   onStopTask,
   onRetryTask,
   onDeleteTask,
@@ -482,6 +486,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   ) => Promise<void> | void;
   onPrioritizeFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
   onCancelFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
+  onCancelAsyncCommand?: (jobId: string, rootTaskId: string) => Promise<void> | void;
+  onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
   onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
   onDeleteTask?: (matter: MatterSummary) => void;
@@ -1561,7 +1567,9 @@ export const MatterXrayView = memo(function MatterXrayView({
     } catch { /* ignore clipboard failures */ }
   };
 
-  const isActiveMatter = isActiveMatterPhase(matter.matterPhase);
+  const activeAsyncCommands = xray?.activeAsyncCommands ?? matter.activeAsyncCommands ?? [];
+  const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
+  const isActiveMatter = isActiveMatterPhase(matter.matterPhase) || hasWakeAsyncCommands;
   const rootTaskStatus = matter.task.status;
   const isRootActive = rootTaskStatus === "queued" || rootTaskStatus === "running";
   const isRootCompleted = rootTaskStatus === "completed";
@@ -2929,6 +2937,26 @@ export const MatterXrayView = memo(function MatterXrayView({
             showAgentBadge
           />
         )}
+        {activeAsyncCommands.length > 0 && (
+          <ActiveAsyncCommandDock
+            className="pp-matter-async-dock"
+            commands={activeAsyncCommands}
+            partnerName={owner?.name}
+            onCancelCommand={async (jobId) => {
+              if (onCancelAsyncCommand) {
+                await onCancelAsyncCommand(jobId, matter.task.id);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "async_command_cancel", args: { jobId } });
+                onRefresh(matter.task.id);
+              }
+            }}
+            onFetchStatus={onFetchAsyncCommandStatus
+              ?? ((jobId) => invoke<AsyncCommandInspectSnapshot | null>("agent_workspace_rpc", {
+                method: "async_command_status",
+                args: { jobId, tailChars: 4_000 },
+              }))}
+          />
+        )}
         <IsolatedAgentComposer
           className="pp-matter-composer"
           composer={composerRef}
@@ -2982,9 +3010,11 @@ export const MatterXrayView = memo(function MatterXrayView({
           label="任务补充指示"
           placeholder={hasActiveLeadTurn
             ? formatRunningSendPlaceholder(defaultRunningSendMode, isMac)
-            : matter.matterPhase === "cancelled"
-              ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
-              : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
+            : hasWakeAsyncCommands
+              ? `后台命令执行中，完成后自动续跑；也可随时补充指示给 ${owner?.name ?? "负责人"}…`
+              : matter.matterPhase === "cancelled"
+                ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
+                : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
           submitTooltip={hasActiveLeadTurn
             ? formatRunningSendSubmitTooltip(defaultRunningSendMode, isMac)
             : undefined}

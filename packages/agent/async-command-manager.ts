@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, statSync, type WriteStream } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { boundText, errorMessage } from "./protocol.ts";
+import { boundText, errorMessage, type ActiveAsyncCommandSummary } from "./protocol.ts";
 import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
 
 export type AsyncCommandStatus =
@@ -93,6 +93,7 @@ export interface AsyncCommandManagerOptions {
   maxConcurrentGlobal?: number;
   maxHistoryEntries?: number;
   onJobFinished?: (snapshot: AsyncCommandJobSnapshot) => void;
+  onJobStateChanged?: (snapshot: AsyncCommandJobSnapshot) => void;
 }
 
 const DEFAULT_TIMEOUT_SEC = 1_800;
@@ -221,6 +222,7 @@ export class AsyncCommandManager {
   private readonly maxConcurrentGlobal: number;
   private readonly maxHistoryEntries: number;
   private readonly onJobFinished?: (snapshot: AsyncCommandJobSnapshot) => void;
+  private readonly onJobStateChanged?: (snapshot: AsyncCommandJobSnapshot) => void;
   private readonly jobs = new Map<string, AsyncCommandJobInternal>();
   private closed = false;
 
@@ -230,6 +232,7 @@ export class AsyncCommandManager {
     this.maxConcurrentGlobal = options.maxConcurrentGlobal ?? DEFAULT_MAX_CONCURRENT_GLOBAL;
     this.maxHistoryEntries = options.maxHistoryEntries ?? DEFAULT_MAX_HISTORY_ENTRIES;
     this.onJobFinished = options.onJobFinished;
+    this.onJobStateChanged = options.onJobStateChanged;
   }
 
   start(input: AsyncCommandStartInput): AsyncCommandJobSnapshot {
@@ -425,6 +428,56 @@ export class AsyncCommandManager {
     return active.sort((a, b) => a.startedAt - b.startedAt);
   }
 
+  listActiveSummaries(filter?: {
+    rootTaskId?: string;
+    channelId?: string;
+    agentId?: string;
+    onlyWakeOnComplete?: boolean;
+  }): ActiveAsyncCommandSummary[] {
+    const active: ActiveAsyncCommandSummary[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.status !== "running") continue;
+      if (filter?.onlyWakeOnComplete && !job.wakeOnComplete) continue;
+      if (filter?.rootTaskId) {
+        if (job.rootTaskId !== filter.rootTaskId && job.taskId !== filter.rootTaskId) continue;
+      } else if (filter?.channelId) {
+        if (job.channelId !== filter.channelId) continue;
+      }
+      if (filter?.agentId && job.agentId !== filter.agentId) continue;
+      active.push({
+        jobId: job.jobId,
+        label: job.label,
+        command: boundText(job.command.replace(/\s+/g, " ").trim(), 320),
+        cwd: job.cwd,
+        agentId: job.agentId,
+        channelId: job.channelId,
+        ...(job.taskId ? { taskId: job.taskId } : {}),
+        ...(job.rootTaskId ? { rootTaskId: job.rootTaskId } : {}),
+        startedAt: job.startedAt,
+        timeoutSec: job.timeoutSec,
+        logPath: job.logPath,
+        outputBytes: job.outputBytes,
+        wakeOnComplete: job.wakeOnComplete,
+        ...(job.wakeNote ? { wakeNote: job.wakeNote } : {}),
+      });
+    }
+    return active.sort((a, b) => a.startedAt - b.startedAt);
+  }
+
+  listActiveRunRefs(): Array<{ jobId: string; runId: string; agentId: string; wakeOnComplete: boolean }> {
+    const active: Array<{ jobId: string; runId: string; agentId: string; wakeOnComplete: boolean }> = [];
+    for (const job of this.jobs.values()) {
+      if (job.status !== "running") continue;
+      active.push({
+        jobId: job.jobId,
+        runId: job.runId,
+        agentId: job.agentId,
+        wakeOnComplete: job.wakeOnComplete,
+      });
+    }
+    return active;
+  }
+
   isWakeAcknowledged(jobId: string): boolean {
     const job = this.jobs.get(jobId);
     return !job || job.wakeAcknowledged || job.suppressWakeup || job.status === "cancelled";
@@ -513,10 +566,12 @@ export class AsyncCommandManager {
     job.logStream = undefined;
 
     const notify = () => {
-      if (this.closed || job.suppressWakeup || !job.wakeOnComplete || job.status === "cancelled" || job.wakeAcknowledged) {
-        return;
+      if (this.closed) return;
+      const snap = this.toSnapshot(job, 4_000);
+      if (!job.suppressWakeup && job.wakeOnComplete && job.status !== "cancelled" && !job.wakeAcknowledged) {
+        this.onJobFinished?.(snap);
       }
-      this.onJobFinished?.(this.toSnapshot(job, 4_000));
+      this.onJobStateChanged?.(snap);
     };
 
     if (stream) {

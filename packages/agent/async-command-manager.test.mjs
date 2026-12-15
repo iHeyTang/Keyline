@@ -328,13 +328,39 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   assert.match(String(statusWhileRunning.note ?? ""), /请勿循环轮询/);
 
   // Simulate originating Matter turn finishing while the host async command is still running:
-  // Orchestrator must keep Matter in 'running' (NOT prematurely 'completed')!
+  // Orchestrator AND read-path MatterSummary / MatterXray / workspace bundle must all keep Matter 'running'
+  // (NOT prematurely downgraded to 'completed' / 'needs_review')!
   store.background.updateMatterMeta(matter.id, { status: "completed", finishedAt: Date.now() }, Date.now());
   engine.orchestrator.onTaskRunFinished(matter.id, "completed", "已启动生产包构建，完成后会自动继续。");
   const midMatter = store.background.task(matter.id);
   assert.equal(midMatter.matterPhase, "running", "Matter must stay running while host async command is active");
   assert.equal(midMatter.disposition, "in_progress");
   assert.match(midMatter.bossSummary ?? "", /正在后台执行命令：生产包构建（完成后自动续跑）/);
+
+  // Guard against store.buildMatterSummary / reconcileIdleMatter downgrading live async command Matters
+  store.reconcileIdleMatter(matter.id);
+  const midXray = engine.handle("matter_xray", { taskId: matter.id });
+  assert.equal(midXray.matter.matterPhase, "running", "matter_xray must preserve running phase while async command is active");
+  assert.equal(midXray.matter.interactionState, "in_progress");
+  assert.equal(midXray.matter.disposition, "in_progress");
+  assert.equal(midXray.activeAsyncCommands?.length, 1);
+  assert.equal(midXray.activeAsyncCommands?.[0]?.jobId, startedPayload.job.jobId);
+  assert.equal(midXray.matter.activeAsyncCommands?.[0]?.label, "生产包构建");
+
+  const midList = engine.handle("matter_list", {});
+  const listedMid = midList.find((m) => m.task.id === matter.id);
+  assert.equal(listedMid?.matterPhase, "running", "matter_list must preserve running phase while async command is active");
+  assert.equal(listedMid?.interactionState, "in_progress");
+  assert.equal(listedMid?.activeAsyncCommands?.length, 1);
+
+  const midBundle = engine.handle("channel_workspace_bundle", { channelId: "channel:general" });
+  assert.ok(midBundle.activeAsyncCommands.some((c) => c.jobId === startedPayload.job.jobId));
+  assert.ok(midBundle.snapshot.activeAsyncCommands.some((c) => c.jobId === startedPayload.job.jobId));
+  assert.ok((midBundle.activeRunCounts.byAgent[devAgent.id] ?? 0) >= 1, "activeRunCounts must reflect partner waiting on async command");
+
+  const inspectedViaRpc = engine.handle("async_command_status", { jobId: startedPayload.job.jobId, tailChars: 1000 });
+  assert.equal(inspectedViaRpc?.jobId, startedPayload.job.jobId);
+  assert.equal(inspectedViaRpc?.status, "running");
 
   // Wait for the host command to exit and auto-enqueue the wakeup followup
   const followup = await waitUntil(() => {
@@ -348,6 +374,7 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   assert.ok(followup.text.includes(startedPayload.job.logPath));
 
   const xray = store.getMatterXray(matter.id);
+  assert.equal(xray.activeAsyncCommands, undefined, "completed async command must be cleared from activeAsyncCommands");
   const wakeMail = xray.timeline.find(
     (ev) => ev.kind === "mail" && ev.subKind === "boss_instruction" && ev.metadata?.triggerKind === "async_command_completed",
   );
@@ -390,4 +417,46 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   assert.equal(store.background.task(matter2.id).matterPhase, "cancelled");
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(store.listFollowupsForMatter(matter2.id, false).length, 0, "cancelled async command must never enqueue a ghost wakeup");
+
+  // 5. Cancelling a single async command via workspace UI RPC reconciles the Matter back to completed/needs_review
+  const matter3 = store.createBackgroundTask({
+    requestId: "req-acmd-matter-3",
+    orgId: org?.id,
+    title: "手动取消单个后台命令",
+    text: "测试从状态条单独取消后台命令",
+    channelId: "channel:general",
+    assigneeAgentId: devAgent.id,
+    ownerAgentId: devAgent.id,
+    taskKind: "matter",
+  });
+  const matter3Issued = await engine.mcp.issueToken({
+    runId: "run-matter-3",
+    channelId: "channel:general",
+    agentId: devAgent.id,
+    taskId: matter3.id,
+    rootTaskId: matter3.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const cancelRpcPayload = parseMcpToolResult(await mcpRpc(matter3Issued.url, matter3Issued.token, "tools/call", {
+    name: "async_command_start",
+    arguments: { command: "sleep 30", label: "发布等待脚本" },
+  }));
+  store.background.updateMatterMeta(matter3.id, { status: "completed", finishedAt: Date.now() }, Date.now());
+  engine.orchestrator.onTaskRunFinished(matter3.id, "completed", "已挂载发布等待脚本");
+  assert.equal(engine.handle("matter_xray", { taskId: matter3.id }).matter.matterPhase, "running");
+
+  const cancelRes = engine.handle("async_command_cancel", { jobId: cancelRpcPayload.job.jobId });
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.job?.status, "cancelled");
+  const afterCancelXray = engine.handle("matter_xray", { taskId: matter3.id });
+  assert.equal(afterCancelXray.activeAsyncCommands, undefined);
+  assert.equal(afterCancelXray.matter.matterPhase, "completed");
+  assert.equal(afterCancelXray.matter.interactionState, "needs_review");
+  assert.match(afterCancelXray.matter.bossSummary, /已取消后台命令：发布等待脚本/);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(store.listFollowupsForMatter(matter3.id, false).length, 0);
 });
