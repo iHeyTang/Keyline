@@ -1173,7 +1173,7 @@
   z-index: 1;
   display: block;
   min-height: 37px;
-  max-height: min(110px, 25vh);
+  max-height: min(220px, 34vh);
   width: 100%;
   background: transparent;
   color: var(--glass-label);

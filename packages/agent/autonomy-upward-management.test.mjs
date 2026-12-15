@@ -85,8 +85,10 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(matterText, /结论先行/);
   assert.match(matterText, /Collapsible/);
   assert.match(matterText, /结尾推进卡/);
+  assert.match(matterText, /prefill[\s\S]*?\\n/);
   assert.match(chatText, /结论先行/);
   assert.match(chatText, /结尾推进卡/);
+  assert.match(chatText, /prefill[\s\S]*?\\n/);
   // Proactive same-turn external OAuth / lark-cli authorization guidance for owner sessions
   assert.match(matterText, /feishu_oauth_begin/);
   assert.match(matterText, /lark-cli auth login --no-wait --json/);
@@ -104,9 +106,9 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
 
   // Per-turn anti-drift cue activates on Matter followups and resumed desktop turns, stays silent externally
   const matterCue = buildReplyPresentationTurnCue({ isMatterFollowup: true });
-  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue));
+  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue) && /prefill/.test(matterCue));
   const resumedCue = buildReplyPresentationTurnCue({ isResumedDesktopTurn: true });
-  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue));
+  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue) && /prefill/.test(resumedCue));
   assert.equal(buildReplyPresentationTurnCue({ isMatterFollowup: true, isExternalChannel: true }), undefined);
   assert.equal(buildReplyPresentationTurnCue({}), undefined);
 });

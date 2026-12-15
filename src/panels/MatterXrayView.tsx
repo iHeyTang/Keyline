@@ -1318,18 +1318,22 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, []);
 
   const handlePrefillComposerPrompt = useCallback((promptText: string) => {
+    const clean = promptText.replace(/\r\n?/g, "\n").trim();
+    if (!clean) return;
     setInstructionDraft((prev) => ({
       ...prev,
-      text: promptText,
+      requestId: prev.requestId || crypto.randomUUID(),
+      text: clean,
     }));
     requestAnimationFrame(() => {
       const el = composerRef.current;
       if (!el) return;
-      el.focus();
-      const end = promptText.length;
+      el.focus({ preventScroll: true });
+      const end = clean.length;
       try {
         el.setSelectionRange(end, end);
       } catch { /* ignore unsupported selection range */ }
+      el.scrollTop = el.scrollHeight;
     });
   }, [setInstructionDraft]);
 
