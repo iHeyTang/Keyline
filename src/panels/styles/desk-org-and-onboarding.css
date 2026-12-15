@@ -440,8 +440,94 @@
 }
 
 .pp-thread-final-report {
-  padding-top: 16px;
-  border-top: 1px solid var(--pp-hairline);
+  padding-top: 22px;
+  border-top: 1px solid var(--pp-hairline-strong, rgba(127, 127, 127, 0.2));
+}
+
+/* Prominent speaker turn anchors & clear turn segmentation in Matter group-chat thread */
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) {
+  gap: 10px;
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) + .pp-assistant-msg:not([data-turn-segment="true"]) {
+  margin-top: 6px;
+  padding-top: 22px;
+  border-top: 1px solid var(--pp-hairline-strong, rgba(127, 127, 127, 0.2));
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-trace-with-header {
+  gap: 10px;
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header {
+  gap: 10px;
+  padding: 7px 12px 7px 8px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--pp-surface-subtle, rgba(127, 127, 127, 0.06)) 82%, transparent);
+  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
+}
+
+.pp-task-thread-inner > .pp-assistant-msg[data-turn-kind="review"] .pp-assistant-header {
+  background: color-mix(in srgb, var(--keyline-status-purple, #8b5cf6) 6.5%, var(--pp-surface-subtle, rgba(127, 127, 127, 0.05)));
+  border-color: color-mix(in srgb, var(--keyline-status-purple, #8b5cf6) 22%, var(--pp-hairline, rgba(127, 127, 127, 0.14)));
+}
+
+.pp-task-thread-inner > .pp-assistant-msg[data-turn-kind="subtask"] .pp-assistant-header,
+.pp-task-thread-inner > .pp-assistant-msg[data-turn-kind="peer"] .pp-assistant-header {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 4.5%, var(--pp-surface-subtle, rgba(127, 127, 127, 0.05)));
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 16%, var(--pp-hairline, rgba(127, 127, 127, 0.14)));
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+  font-size: 14.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-handoff-kind-pill {
+  flex: none;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 1.35;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-trace-trigger,
+.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-trace-live-inline {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
+  font-size: 12px;
+}
+
+.pp-task-thread-inner > .pp-thread-system-event {
+  margin: 6px 0;
+}
+
+.pp-task-thread-inner > .pp-thread-system-event .pp-thread-system-trigger,
+.pp-task-thread-inner > .pp-thread-system-event .pp-thread-system-static {
+  padding: 4px 12px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--pp-surface-subtle, rgba(127, 127, 127, 0.06)) 85%, transparent);
+  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
+}
+
+.pp-task-thread-inner > .pp-thread-system-event .pp-thread-system-trigger:hover,
+.pp-task-thread-inner > .pp-thread-system-event[data-expanded="true"] .pp-thread-system-trigger {
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.1));
+  border-color: var(--pp-hairline-strong, rgba(127, 127, 127, 0.22));
 }
 
 .pp-task-thread-composer {
