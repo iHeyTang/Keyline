@@ -26,7 +26,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
   - `Collapsible`（兼容别名 `Details` / `Disclosure` / `Accordion`）：`title` / `subtitle?` / `badge?` / `badgeTone?` / `defaultOpen?`（默认 `false` 折叠）/ `content?`（支持完整 GFM Markdown：表格、列表、引用、Mermaid/Vega-Lite 图表与带语言标识的围栏代码块如 ```` ```sql ````、```` ```ts ````）/ `code?` + `language?`（折叠 SQL / 代码 / 配置 / 脚本时推荐直接写 `language` + `code`，或在 `children` 中嵌套 `CodeBlock`，自动语法高亮、SQL/JSON 格式化与一键复制）/ `children?`（嵌套 `CodeBlock`、`Table`、`KeyValue`、`Chart`、`DiffView` 等任意子组件）
   - `Column`（`gap`: `"xs"|"sm"|"md"` / `children`）、`Row`（`gap` / `justify`: `"start"|"between"|"end"` / `wrap` / `children`）、`Divider`
 - **信息减负展示**：
-  - `KeyValue`：`title?` / `subtitle?` / `items: [{ label, value, mono?, tone?, note? }]` / `layout`: `"list"|"inline"|"grid"`（对话回复**优先用 `"list"`**：全宽单行列表，左侧状态圆点 + 名称 + 说明，右侧语义状态标签，阅读轻松不频繁换行；`"grid"` 仅适合 2~3 个无说明的极短纯数字 KPI，且对话内含 `note`/长文案或 ≥4 项时宿主会自动切为 `"list"`）
+  - `KeyValue`：`title?` / `subtitle?` / `items: [{ label, value, mono?, tone?, note? }]` / `layout`: `"list"|"inline"|"grid"`（对话回复**优先用 `"list"`**：全宽列表，`label` 放简短项名、`value` 放精炼结论/状态词（尽量简短）、`note` 放展开说明；三项均简短时紧凑单行排布，任一字段较长时自动切换为「上行标题+值、下行全宽说明」双层自适应排版避免横向挤压；`"grid"` 仅适合 2~3 个无说明的极短纯数字 KPI，且对话内含 `note`/长文案或 ≥4 项时宿主会自动切为 `"list"`）
   - `Callout`（`tone`: `"info"|"ok"|"warn"|"danger"` / `title` / `message`）、`Text`（`text` / `variant`: `"title"|"subtitle"|"body"|"caption"|"muted"|"mono"`）、`Badge`（`label` / `tone`: `"neutral"|"accent"|"ok"|"warn"|"danger"`）
   - `Progress`（`value` / `max` / `label` / `detail` / `tone`）、`Timeline`（`items: [{ title, detail?, time?, status? }]`）
   - `Table`（`columns` / `rows` / `searchable` / `sortable`；单元格支持纯文本或 `{ "text": "...", "tone": "ok|warn|danger|accent", "href": "https://..." }` 渲染状态徽章与可点击链接）

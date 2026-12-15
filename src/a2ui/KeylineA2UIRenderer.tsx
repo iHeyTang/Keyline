@@ -34,11 +34,13 @@ import {
   resolveA2UIValue,
   resolveActionContext,
   resolveEffectiveKeyValueLayout,
+  resolveKeyValueListPresentation,
   setDataAtPath,
   type A2UIActionSpec,
   type A2UIComponent,
   type A2UIInlineActionKind,
   type A2UIKeyValueItem,
+  type A2UIKeyValueListValueStyle,
   type A2UIListItem,
   type A2UISurfaceState,
   type A2UITableColumn,
@@ -1379,11 +1381,13 @@ export function KeylineA2UIRenderer({
 
         if (effectiveLayout === "list") {
           const hasAnyTone = parsedItems.some((it) => Boolean(it.tone && it.tone !== "neutral"));
+          const listPresentation = resolveKeyValueListPresentation(parsedItems);
           return (
             <div
               key={comp.id}
               className="a2ui-kv"
               data-layout="list"
+              data-density={listPresentation.density}
               data-has-tones={hasAnyTone ? "true" : undefined}
             >
               {(title || subtitle) && (
@@ -1394,9 +1398,22 @@ export function KeylineA2UIRenderer({
               )}
               <div className="a2ui-kv-list-rows" role="list">
                 {parsedItems.map((item, idx) => {
-                  const usePill = Boolean(
-                    item.tone && item.tone !== "neutral" && item.value.length > 0 && item.value.length <= 18,
-                  );
+                  const hasTonedValue = Boolean(item.tone && item.tone !== "neutral" && item.value.length > 0);
+                  const itemValueStyle: A2UIKeyValueListValueStyle = hasTonedValue
+                    ? listPresentation.valueStyle
+                    : "plain";
+                  const usePill = itemValueStyle === "pill";
+                  const valueNode = item.value ? (
+                    <span
+                      className="a2ui-kv-value"
+                      data-mono={item.mono ? "true" : undefined}
+                      data-tone={item.tone}
+                      data-pill={usePill ? "true" : undefined}
+                      data-value-style={itemValueStyle}
+                    >
+                      {item.value}
+                    </span>
+                  ) : null;
                   return (
                     <div
                       key={`${item.label}-${idx}`}
@@ -1408,22 +1425,21 @@ export function KeylineA2UIRenderer({
                       {hasAnyTone && (
                         <span className="a2ui-kv-dot" data-tone={item.tone ?? "neutral"} aria-hidden="true" />
                       )}
-                      <div className="a2ui-kv-row-main">
-                        <div className="a2ui-kv-row-lead">
+                      {listPresentation.density === "compact" ? (
+                        <div className="a2ui-kv-row-main">
                           {item.label && <span className="a2ui-kv-label">{item.label}</span>}
                           {item.note && <span className="a2ui-kv-note">{item.note}</span>}
+                          {valueNode}
                         </div>
-                        {item.value && (
-                          <span
-                            className="a2ui-kv-value"
-                            data-mono={item.mono ? "true" : undefined}
-                            data-tone={item.tone}
-                            data-pill={usePill ? "true" : undefined}
-                          >
-                            {item.value}
-                          </span>
-                        )}
-                      </div>
+                      ) : (
+                        <div className="a2ui-kv-row-main">
+                          <div className="a2ui-kv-row-head">
+                            {item.label && <span className="a2ui-kv-label">{item.label}</span>}
+                            {valueNode}
+                          </div>
+                          {item.note && <div className="a2ui-kv-note">{item.note}</div>}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
