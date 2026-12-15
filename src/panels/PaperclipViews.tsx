@@ -65,8 +65,11 @@ import {
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
 import { StreamCard, StreamCardPill } from "../shared/StreamCard";
+import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import { TaskRailFilterPopover } from "./TaskRailFilterPopover";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
+import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
+import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { buildTaskRailFilterChips } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
@@ -767,12 +770,31 @@ export const TasksView = memo(function TasksView({
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [movePopover, setMovePopover] = useState<{ matterId: string; anchorEl: HTMLElement } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ matterId: string; x: number; y: number } | null>(null);
+  const [confirmPopover, setConfirmPopover] = useState<{
+    matterId: string;
+    kind: TaskConfirmActionKind;
+    anchorEl?: HTMLElement;
+    anchorPoint?: { x: number; y: number };
+  } | null>(null);
   const [renamingMatter, setRenamingMatter] = useState<{ matterId: string; value: string; original: string } | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameCommitLockRef = useRef(false);
   const renameImeGuardRef = useRef(createImeCompositionGuard());
   const closeMovePopover = useCallback(() => setMovePopover(null), []);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const closeConfirmPopover = useCallback(() => setConfirmPopover(null), []);
+  const toggleRailActionConfirm = useCallback(
+    (matterId: string, kind: TaskConfirmActionKind, anchorEl: HTMLElement) => {
+      setMovePopover(null);
+      setContextMenu(null);
+      setConfirmPopover((curr) => (
+        curr?.matterId === matterId && curr.kind === kind && curr.anchorEl === anchorEl
+          ? null
+          : { matterId, kind, anchorEl }
+      ));
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!renamingMatter?.matterId) return;
@@ -1408,7 +1430,8 @@ export const TasksView = memo(function TasksView({
     );
     const isMovePopoverOpen = movePopover?.matterId === matter.task.id;
     const isContextMenuOpen = contextMenu?.matterId === matter.task.id;
-    const isMenuOpen = isMovePopoverOpen || isContextMenuOpen;
+    const isConfirmPopoverOpen = confirmPopover?.matterId === matter.task.id;
+    const isMenuOpen = isMovePopoverOpen || isContextMenuOpen || isConfirmPopoverOpen;
     const isDraggingRow = draggingMatterId === matter.task.id;
 
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
@@ -1467,6 +1490,7 @@ export const TasksView = memo(function TasksView({
           if (!canMoveProject && !onSetMatterDisposition && !onRequestWaitMatter && !onRenameMatter && !onDeleteMatter) return;
           e.preventDefault();
           setMovePopover(null);
+          setConfirmPopover(null);
           setContextMenu({ matterId: matter.task.id, x: e.clientX, y: e.clientY });
         }}
         onKeyDown={(e) => {
@@ -1555,6 +1579,7 @@ export const TasksView = memo(function TasksView({
                   onClick={(e) => {
                     e.stopPropagation();
                     setContextMenu(null);
+                    setConfirmPopover(null);
                     const anchorEl = e.currentTarget;
                     setMovePopover((curr) => (
                       curr?.matterId === matter.task.id ? null : { matterId: matter.task.id, anchorEl }
@@ -1576,11 +1601,14 @@ export const TasksView = memo(function TasksView({
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-tone="warn"
+                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "shelve") || undefined}
                 aria-label={`搁置任务 ${matter.task.title}`}
+                aria-haspopup="dialog"
+                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "shelve"}
                 disabled={Boolean(busyActionKey)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void runQuickDisposition(matter.task.id, "waiting");
+                  toggleRailActionConfirm(matter.task.id, "shelve", e.currentTarget);
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1597,11 +1625,14 @@ export const TasksView = memo(function TasksView({
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-tone="busy"
+                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "resume") || undefined}
                 aria-label={`恢复处理 ${matter.task.title}`}
+                aria-haspopup="dialog"
+                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "resume"}
                 disabled={Boolean(busyActionKey)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void runQuickDisposition(matter.task.id, "needs_action");
+                  toggleRailActionConfirm(matter.task.id, "resume", e.currentTarget);
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1617,11 +1648,14 @@ export const TasksView = memo(function TasksView({
                 type="button"
                 className="pp-task-rail-icon-btn"
                 data-tone="ready"
+                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "complete") || undefined}
                 aria-label={`标记完成 ${matter.task.title}`}
+                aria-haspopup="dialog"
+                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "complete"}
                 disabled={Boolean(busyActionKey)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void runQuickDisposition(matter.task.id, "closed");
+                  toggleRailActionConfirm(matter.task.id, "complete", e.currentTarget);
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1636,11 +1670,14 @@ export const TasksView = memo(function TasksView({
                 {...props}
                 type="button"
                 className="pp-task-rail-icon-btn"
+                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "reopen") || undefined}
                 aria-label={`重新打开 ${matter.task.title}`}
+                aria-haspopup="dialog"
+                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "reopen"}
                 disabled={Boolean(busyActionKey)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void runQuickDisposition(matter.task.id, "needs_action");
+                  toggleRailActionConfirm(matter.task.id, "reopen", e.currentTarget);
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2820,8 +2857,9 @@ export const TasksView = memo(function TasksView({
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
                 onClick={() => {
+                  const pt = { x: contextMenu.x, y: contextMenu.y };
                   closeContextMenu();
-                  void runQuickDisposition(ctxMatter.task.id, "waiting");
+                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "shelve", anchorPoint: pt });
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2856,8 +2894,9 @@ export const TasksView = memo(function TasksView({
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
                 onClick={() => {
+                  const pt = { x: contextMenu.x, y: contextMenu.y };
                   closeContextMenu();
-                  void runQuickDisposition(ctxMatter.task.id, "needs_action");
+                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "resume", anchorPoint: pt });
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2891,8 +2930,9 @@ export const TasksView = memo(function TasksView({
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
                 onClick={() => {
+                  const pt = { x: contextMenu.x, y: contextMenu.y };
                   closeContextMenu();
-                  void runQuickDisposition(ctxMatter.task.id, "closed");
+                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "complete", anchorPoint: pt });
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2908,8 +2948,9 @@ export const TasksView = memo(function TasksView({
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
                 onClick={() => {
+                  const pt = { x: contextMenu.x, y: contextMenu.y };
                   closeContextMenu();
-                  void runQuickDisposition(ctxMatter.task.id, "needs_action");
+                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "reopen", anchorPoint: pt });
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2966,6 +3007,38 @@ export const TasksView = memo(function TasksView({
                 : undefined
             }
             onClose={closeContextMenu}
+          />
+        );
+      })()}
+
+      {(() => {
+        const confirmMatter = confirmPopover ? mattersById.get(confirmPopover.matterId) : undefined;
+        if (!confirmPopover || !confirmMatter || !onSetMatterDisposition) return null;
+        return (
+          <TaskActionConfirmPopover
+            open
+            kind={confirmPopover.kind}
+            isActive={isActiveMatterPhase(confirmMatter.matterPhase)}
+            taskTitle={confirmMatter.task.title}
+            anchorEl={confirmPopover.anchorEl ?? null}
+            anchorPoint={confirmPopover.anchorPoint ?? null}
+            align="end"
+            busy={Boolean(busyActionKey)}
+            onConfirm={async () => {
+              if (confirmPopover.kind === "shelve") {
+                await runQuickDisposition(confirmMatter.task.id, "waiting");
+              } else if (confirmPopover.kind === "complete") {
+                await runQuickDisposition(confirmMatter.task.id, "closed");
+              } else {
+                await runQuickDisposition(confirmMatter.task.id, "needs_action");
+              }
+            }}
+            onSecondaryAction={
+              confirmPopover.kind === "shelve" && onRequestWaitMatter
+                ? () => onRequestWaitMatter(confirmMatter)
+                : undefined
+            }
+            onClose={closeConfirmPopover}
           />
         );
       })()}

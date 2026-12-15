@@ -181,11 +181,13 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /aria-label=\{`恢复处理 \$\{matter\.task\.title\}`\}/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">修改搁置条件<\/span>/);
 
-  // Task topbar, Info tab status label, one-click shelving, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
+  // Task topbar, Info tab status label, two-step confirmation for task state mutations, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
   const waitModalSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WaitMatterModal.tsx"), "utf8");
   assert.match(xraySrc, /\{showShelveAction && onSetDisposition && \(/);
   assert.match(xraySrc, /onSetDisposition\(matter\.task\.id,\s*"waiting"\)/);
-  assert.match(viewsSrc, /runQuickDisposition\(matter\.task\.id,\s*"waiting"\)/);
+  assert.match(viewsSrc, /runQuickDisposition\(confirmMatter\.task\.id,\s*"waiting"\)/);
+  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"shelve"/);
+  assert.match(xraySrc, /openActionConfirm\("shelve",\s*e\.currentTarget\)/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">设置搁置条件…<\/span>/);
   assert.match(waitModalSrc, /className="pp-wait-dep-trigger"/);
   assert.match(waitModalSrc, /role="listbox"/);
