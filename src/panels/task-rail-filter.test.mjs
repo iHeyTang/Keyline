@@ -13,6 +13,7 @@ import {
 } from "./task-rail-filter-model.ts";
 import {
   clampTaskRailToolsMaxHeight,
+  computeBottomToolsPaneDragHeight,
   DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT,
   MIN_TASK_RAIL_TASKS_HEIGHT,
   MIN_TASK_RAIL_TOOLS_HEIGHT,
@@ -135,14 +136,18 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(xraySrc, /headerExtraActions\?: ReactNode/);
   assert.match(workspaceSrc, /headerExtraActions=\{headerActions\}/);
 
-  // Flat two-pane project rail: Tools & Automations (no collapse chevron, independently scrollable, no 3-item cap)
-  // separated by a draggable horizontal splitter from Tasks (no redundant Tasks section header; + create lives in header)
+  // Flat two-pane project rail: Tasks pane directly under search/filter/+ header,
+  // followed by draggable horizontal splitter and bottom-docked Tools & Automations (opening add menu upward)
   assert.match(viewsSrc, /bodyLayout="split"/);
   assert.match(viewsSrc, /className="pp-task-rail-filter-trigger pp-task-rail-create-btn"/);
-  assert.match(viewsSrc, /className="pp-task-rail-tools-pane"/);
-  assert.match(viewsSrc, /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>[\s\S]*?pp-task-rail-tools-add-btn/);
-  assert.match(viewsSrc, /className="pp-task-rail-split-handle"[\s\S]*?role="separator"[\s\S]*?aria-orientation="horizontal"/);
-  assert.match(viewsSrc, /className="pp-task-rail-tasks-pane"/);
+  assert.match(
+    viewsSrc,
+    /className="pp-task-rail-tasks-pane"[\s\S]*?className="pp-task-rail-split-handle"[\s\S]*?role="separator"[\s\S]*?aria-orientation="horizontal"[\s\S]*?className="pp-task-rail-tools-pane"/,
+  );
+  assert.match(
+    viewsSrc,
+    /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>[\s\S]*?placement="up"[\s\S]*?pp-task-rail-tools-add-btn/,
+  );
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tools-toggle/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tasks-section/);
   assert.doesNotMatch(viewsSrc, /projectRailAutomations\.slice\(0,\s*3\)/);
@@ -170,12 +175,19 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /railPartition\.openOrdered\.map\(renderSidebarMatterItem\)/);
 });
 
-test("task rail vertical split model clamps heights safely and persists preference", () => {
+test("task rail vertical split model clamps heights safely, expands bottom dock on upward drag, and persists preference", () => {
   assert.equal(clampTaskRailToolsMaxHeight(10, 500), MIN_TASK_RAIL_TOOLS_HEIGHT);
   assert.equal(clampTaskRailToolsMaxHeight(450, 500), 500 - MIN_TASK_RAIL_TASKS_HEIGHT);
   assert.equal(clampTaskRailToolsMaxHeight(200, 500), 200);
   // Short container still honors minimum tools height without inverting bounds
   assert.equal(clampTaskRailToolsMaxHeight(200, 100), MIN_TASK_RAIL_TOOLS_HEIGHT);
+
+  // Dragging splitter upward (currentY < startY) expands bottom-docked tools pane
+  assert.equal(computeBottomToolsPaneDragHeight(120, 600, 540, 500), 180);
+  // Dragging splitter downward (currentY > startY) shrinks bottom-docked tools pane down to header floor
+  assert.equal(computeBottomToolsPaneDragHeight(120, 600, 720, 500), MIN_TASK_RAIL_TOOLS_HEIGHT);
+  // Dragging upward beyond ceiling leaves at least MIN_TASK_RAIL_TASKS_HEIGHT for tasks
+  assert.equal(computeBottomToolsPaneDragHeight(120, 600, 100, 500), 500 - MIN_TASK_RAIL_TASKS_HEIGHT);
 
   const map = new Map();
   const storage = {

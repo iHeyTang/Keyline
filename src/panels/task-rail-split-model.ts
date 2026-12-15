@@ -1,6 +1,6 @@
 export const TASK_RAIL_TOOLS_MAX_HEIGHT_KEY = "keyline.paperclip.taskRailToolsMaxHeight";
 export const DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT = 180;
-export const MIN_TASK_RAIL_TOOLS_HEIGHT = 28;
+export const MIN_TASK_RAIL_TOOLS_HEIGHT = 34;
 export const MIN_TASK_RAIL_TASKS_HEIGHT = 120;
 const FALLBACK_MAX_TOOLS_HEIGHT = 560;
 
@@ -10,6 +10,17 @@ export function clampTaskRailToolsMaxHeight(desired: number, containerHeight = 0
     ? Math.max(MIN_TASK_RAIL_TOOLS_HEIGHT, Math.floor(containerHeight - MIN_TASK_RAIL_TASKS_HEIGHT))
     : FALLBACK_MAX_TOOLS_HEIGHT;
   return Math.round(Math.max(MIN_TASK_RAIL_TOOLS_HEIGHT, Math.min(ceiling, safeDesired)));
+}
+
+export function computeBottomToolsPaneDragHeight(
+  startHeight: number,
+  startY: number,
+  currentY: number,
+  containerHeight = 0,
+): number {
+  // Bottom-docked pane expands when dragging upward (currentY < startY)
+  // and shrinks when dragging downward (currentY > startY).
+  return clampTaskRailToolsMaxHeight(startHeight + (startY - currentY), containerHeight);
 }
 
 export function readTaskRailToolsMaxHeight(

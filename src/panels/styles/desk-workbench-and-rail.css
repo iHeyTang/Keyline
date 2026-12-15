@@ -4069,9 +4069,9 @@
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
-  height: 28px;
-  min-height: 28px;
-  padding: 2px 12px 2px 16px;
+  height: 34px;
+  min-height: 34px;
+  padding: 4px 12px 6px 16px;
 }
 
 .pp-task-rail-tools-label {
@@ -4149,7 +4149,7 @@
 .pp-task-rail-static-divider {
   flex: none;
   height: 1px;
-  margin: 4px 8px;
+  margin: 0 8px;
   background: var(--pp-hairline);
 }
 
@@ -4160,14 +4160,14 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 4px 8px 12px;
+  padding: 4px 8px 8px;
 }
 
 .pp-task-rail-tools-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding-bottom: 4px;
+  padding-bottom: 8px;
 }
 
 .pp-task-rail-tool-row {
