@@ -367,10 +367,6 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         const outcome = interaction.onPrefillPrompt(prompt);
         if (outcome === "appended") {
           flashFeedback("已保留原草稿，并在末尾追加模板", "info");
-        } else if (outcome === "already_present") {
-          flashFeedback("模板已在输入框中，请直接编辑", "info");
-        } else {
-          flashFeedback("已填入输入框，编辑后按回车发送", "info");
         }
       } else {
         void navigator.clipboard.writeText(prompt).then(
@@ -398,10 +394,9 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           });
       } else if (interaction.onPrefillPrompt) {
         const outcome = interaction.onPrefillPrompt(prompt);
-        flashFeedback(
-          outcome === "appended" ? "已保留原草稿，并在末尾追加模板" : "已填入输入框，编辑后按回车发送",
-          "info",
-        );
+        if (outcome === "appended") {
+          flashFeedback("已保留原草稿，并在末尾追加模板", "info");
+        }
       }
       return;
     }
