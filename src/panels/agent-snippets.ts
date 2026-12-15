@@ -846,31 +846,60 @@ export function parseAgentSnippetBlock(source: string): AgentSnippetCardData[] |
   return cards.length > 0 ? cards : null;
 }
 
+function normalizeAgentIdCore(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^@/, "").replace(/^agent:/, "").trim();
+}
+
 export function resolveAgentRef<T extends Pick<AgentProfile, "id" | "slug" | "name" | "archived">>(
   agents: T[],
   ref: string | { agentId?: string; slug?: string; name?: string },
 ): T | undefined {
   const active = agents.filter((a) => !a.archived);
-  const pool = active.length > 0 ? active : agents;
+  const archived = agents.filter((a) => a.archived);
+  const tiers = active.length > 0
+    ? (archived.length > 0 ? [active, archived] : [active])
+    : [agents];
 
   const queries = typeof ref === "string"
     ? [ref]
     : [ref.agentId, ref.slug, ref.name].filter((v): v is string => Boolean(v && v.trim()));
 
-  for (const raw of queries) {
-    const q = raw.trim();
-    if (!q) continue;
-    const lower = q.toLowerCase();
-    const stripped = lower.replace(/^@/, "").replace(/^agent:/, "");
+  for (const pool of tiers) {
+    for (const raw of queries) {
+      const q = raw.trim();
+      if (!q) continue;
+      const lower = q.toLowerCase();
+      const stripped = normalizeAgentIdCore(q);
+      const nameQuery = lower.replace(/^@/, "").trim();
 
-    const byId = pool.find((a) => a.id === q || a.id.toLowerCase() === lower);
-    if (byId) return byId;
+      const byId = pool.find((a) => {
+        if (a.id === q || a.id.toLowerCase() === lower) return true;
+        return Boolean(stripped) && normalizeAgentIdCore(a.id) === stripped;
+      });
+      if (byId) return byId;
 
-    const bySlug = pool.find((a) => a.slug.toLowerCase() === lower || a.slug.toLowerCase() === stripped);
-    if (bySlug) return bySlug;
+      const bySlug = pool.find((a) => {
+        const slugLower = a.slug.trim().toLowerCase();
+        return slugLower === lower || (Boolean(stripped) && slugLower === stripped);
+      });
+      if (bySlug) return bySlug;
 
-    const byName = pool.find((a) => a.name.trim().toLowerCase() === lower);
-    if (byName) return byName;
+      const byName = pool.find((a) => {
+        const agentName = a.name.trim().toLowerCase();
+        return agentName === lower || (Boolean(nameQuery) && agentName === nameQuery);
+      });
+      if (byName) return byName;
+
+      // Safe unambiguous ID prefix fallback (e.g. truncated UUID prefix or full UUID for agent:<uuid12>)
+      if (stripped.length >= 6) {
+        const prefixMatches = pool.filter((a) => {
+          const core = normalizeAgentIdCore(a.id);
+          if (!core) return false;
+          return core.startsWith(stripped) || (core.length >= 8 && stripped.startsWith(core));
+        });
+        if (prefixMatches.length === 1) return prefixMatches[0];
+      }
+    }
   }
 
   return undefined;

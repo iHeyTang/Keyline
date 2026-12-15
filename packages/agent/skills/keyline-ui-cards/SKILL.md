@@ -143,7 +143,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 
 ## 3. 行内内部跳转链接
 
-- 跳转伙伴对话：`[伙伴名](keyline://agent/<agentId>)`（支持 `?prefill=预填开场内容`）
+- 提及/唤起伙伴：`[伙伴名](keyline://agent/<agentId>)`（请使用伙伴列表中的完整 `id`，如 `agent:xxxx`；支持 `?prefill=预填指令`；在任务对话中点击会直接在当前任务唤起该伙伴介入处理，在单聊中点击会跳转到该伙伴对话）
 - 跳转伙伴配置：`[配置](keyline://agent/<agentId>/config)`
 - 跳转任务详情：`[任务名](keyline://task/<taskId>)`
 - 跳转指定微工具：`[工具名](keyline://tool/<toolId>)`

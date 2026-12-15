@@ -1,12 +1,27 @@
-import { memo, type MouseEvent, type ReactNode } from "react";
+import { isValidElement, memo, type MouseEvent, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/button.css";
 import "../../packages/ui/tooltip.css";
 import { AgentFileGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { agentInternalLink, type AgentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
-import { partnerMonogram, useKeylineMarkdownWorkspace } from "./AgentSnippetCard";
+import {
+  partnerMonogram,
+  useKeylineMarkdownWorkspace,
+  useMatterReplyInteraction,
+} from "./AgentSnippetCard";
+import { buildCanonicalPartnerHref } from "./matter-partner-summon";
+import { PartnerAvatar } from "./PartnerAvatar";
 import "./agent-snippet.css";
+
+function extractLinkLabelText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractLinkLabelText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractLinkLabelText(node.props?.children);
+  }
+  return "";
+}
 
 type ReferenceKind = AgentInternalLink["kind"];
 const hints: Record<ReferenceKind, string> = {
@@ -45,6 +60,7 @@ function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
 const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
   parsed,
   linkProps,
+  onOpenLink,
   className,
   children,
 }: {
@@ -57,17 +73,45 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
     onClick: (event: MouseEvent<HTMLAnchorElement>) => void;
     onAuxClick: (event: MouseEvent<HTMLAnchorElement>) => void;
   };
+  onOpenLink(href: string): void;
   className?: string;
   children: ReactNode;
 }) {
   const { agents } = useKeylineMarkdownWorkspace();
-  const resolved = resolveAgentRef(agents, parsed.id);
-  const labelText = resolved?.name || parsed.id;
+  const matterReply = useMatterReplyInteraction();
+  const labelFromChildren = extractLinkLabelText(children).trim();
+  const resolved = resolveAgentRef(agents, {
+    agentId: parsed.id,
+    ...(labelFromChildren ? { name: labelFromChildren } : {}),
+  });
+  const displayLabel = resolved?.name || labelFromChildren || parsed.id;
+  const canSummonInMatter = Boolean(
+    matterReply.matterId
+    && matterReply.onSummonPartner
+    && parsed.view === "chat"
+    && resolved
+    && !resolved.archived,
+  );
+  const canonicalHref = resolved
+    ? buildCanonicalPartnerHref(resolved.id, parsed.view, parsed.prefill)
+    : linkProps.href;
   const tip = parsed.view === "config"
-    ? `打开「${labelText}」伙伴配置`
-    : parsed.prefill
-      ? `跳转到「${labelText}」对话并预填消息`
-      : `跳转到「${labelText}」对话`;
+    ? `打开「${displayLabel}」伙伴配置`
+    : canSummonInMatter
+      ? (parsed.prefill
+          ? `在当前任务中叫「${displayLabel}」介入并预填指令`
+          : `在当前任务中叫「${displayLabel}」介入处理`)
+      : parsed.prefill
+        ? `跳转到「${displayLabel}」对话并预填消息`
+        : `跳转到「${displayLabel}」对话`;
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    if (canSummonInMatter && resolved && matterReply.onSummonPartner) {
+      matterReply.onSummonPartner(resolved, parsed.prefill);
+      return;
+    }
+    onOpenLink(canonicalHref);
+  };
   return (
     <Tooltip
       className="agent-reference-anchor"
@@ -78,13 +122,27 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
         <a
           {...linkProps}
           {...hint}
+          href={canonicalHref}
+          onClick={handleClick}
+          data-partner-action={canSummonInMatter ? "summon" : parsed.view}
           className={["agent-partner-pill", className].filter(Boolean).join(" ")}
         >
-          <span className="agent-partner-pill-avatar" aria-hidden="true">
-            {partnerMonogram(labelText)}
-          </span>
+          {resolved ? (
+            <PartnerAvatar
+              agent={resolved}
+              size="xs"
+              className="agent-partner-pill-avatar"
+              fallbackLabel={partnerMonogram(displayLabel)}
+            />
+          ) : (
+            <span className="agent-partner-pill-avatar is-fallback" aria-hidden="true">
+              {partnerMonogram(displayLabel)}
+            </span>
+          )}
           <span className="agent-reference-label">{children}</span>
-          <span className="agent-partner-pill-arrow" aria-hidden="true">↗</span>
+          {!canSummonInMatter && (
+            <span className="agent-partner-pill-arrow" aria-hidden="true">↗</span>
+          )}
         </a>
       )}
     />
@@ -106,7 +164,7 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({ href, onOpe
 
   if (parsed?.kind === "agent") {
     return (
-      <AgentPartnerReferenceLink parsed={parsed} linkProps={linkProps} className={className}>
+      <AgentPartnerReferenceLink parsed={parsed} linkProps={linkProps} onOpenLink={onOpenLink} className={className}>
         {children}
       </AgentPartnerReferenceLink>
     );

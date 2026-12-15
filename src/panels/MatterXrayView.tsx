@@ -62,6 +62,7 @@ import { useRunningSendMode } from "../shared/use-running-send-mode";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
+import { buildMatterPartnerSummonDraft } from "./matter-partner-summon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import {
@@ -1325,6 +1326,27 @@ export const MatterXrayView = memo(function MatterXrayView({
     });
   }, [setInstructionDraft]);
 
+  const handleSummonPartner = useCallback((partner: AgentProfile, prefill?: string) => {
+    let finalText = "";
+    setInstructionDraft((prev) => {
+      finalText = buildMatterPartnerSummonDraft(prev.text, partner, activeMentionAgents, prefill);
+      return {
+        ...prev,
+        text: finalText,
+        requestId: crypto.randomUUID(),
+      };
+    });
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const end = finalText ? finalText.length : el.value.length;
+      try {
+        el.setSelectionRange(end, end);
+      } catch { /* ignore unsupported selection range */ }
+    });
+  }, [activeMentionAgents, setInstructionDraft]);
+
   const handleContinueLedgerItem = useCallback((_item: MatterLedgerItem, promptText: string) => {
     handlePrefillComposerPrompt(promptText);
   }, [handlePrefillComposerPrompt]);
@@ -2036,6 +2058,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       onPatchLedger={handlePatchLedger}
       onSendPrompt={handleSendLedgerPrompt}
       onPrefillPrompt={handlePrefillComposerPrompt}
+      onSummonPartner={handleSummonPartner}
       onOpenLedger={handleOpenLedgerOverview}
       onCloseMatter={onSetDisposition && canMarkMatterComplete(interactionState)
         ? () => onSetDisposition(matter.task.id, "closed")
@@ -2914,6 +2937,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           ) : undefined}
           mentionAgents={activeMentionAgents}
           mentionPartnerMap={agentsById}
+          defaultPartnerId={owner?.id}
           slashCommands={matterSlashCommands}
           playbooks={playbooks}
           projects={projects}

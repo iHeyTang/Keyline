@@ -85,6 +85,7 @@ export interface MatterReplyInteractionState {
   onPatchLedger?: (patch: MatterLedgerPatchInput) => Promise<void>;
   onSendPrompt?: (prompt: string) => Promise<void> | void;
   onPrefillPrompt?: (prompt: string) => void;
+  onSummonPartner?: (agent: AgentProfile, prefill?: string) => void;
   onOpenLedger?: () => void;
   onCloseMatter?: () => Promise<void> | void;
 }
@@ -99,6 +100,7 @@ export function MatterReplyInteractionProvider({
   onPatchLedger,
   onSendPrompt,
   onPrefillPrompt,
+  onSummonPartner,
   onOpenLedger,
   onCloseMatter,
   children,
@@ -112,10 +114,11 @@ export function MatterReplyInteractionProvider({
       onPatchLedger,
       onSendPrompt,
       onPrefillPrompt,
+      onSummonPartner,
       onOpenLedger,
       onCloseMatter,
     }),
-    [matterId, matterClosed, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onOpenLedger, onCloseMatter],
+    [matterId, matterClosed, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter],
   );
   return (
     <MatterReplyInteractionContext.Provider value={value}>

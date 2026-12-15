@@ -45,7 +45,7 @@
   align-items: center;
   gap: 5px;
   vertical-align: baseline;
-  padding: 1px 8px 1px 4px;
+  padding: 1px 8px 1px 3px;
   margin: 0 2px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--system-accent, #2563eb) 22%, var(--glass-separator, rgb(0 0 0 / 10%)));
@@ -65,11 +65,19 @@
   text-decoration: none;
 }
 
-.agent-partner-pill-avatar {
+.agent-partner-pill .pp-mofli-avatar[data-size="xs"] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  flex: none;
+}
+
+.agent-partner-pill-avatar.is-fallback {
   display: inline-grid;
   place-items: center;
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 650;

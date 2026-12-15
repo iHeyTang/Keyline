@@ -961,6 +961,22 @@
   background: color-mix(in srgb, var(--keyline-accent, #2563eb) 7%, transparent);
 }
 
+.agent-composer-chip[data-kind="partner-intervene"] {
+  max-width: 280px;
+  padding-left: 4px;
+  border-radius: 999px;
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9%, transparent);
+}
+
+.agent-composer-chip[data-kind="partner-intervene"] .pp-mofli-avatar[data-size="xs"] {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border-radius: 999px;
+  flex: none;
+}
+
 .agent-composer-chip-token {
   flex: none;
   font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
