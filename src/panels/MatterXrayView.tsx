@@ -3055,6 +3055,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               ),
             );
             const normalizedItemTitle = (ev.title ?? "").trim();
+            const isRelayTurn = typeof ev.metadata?.relayIntent === "string" && ev.metadata.relayIntent.length > 0;
             const redundantReviewTitle = isReviewTurn && (
               normalizedItemTitle === `独立复核：${matter.task.title}`
               || normalizedItemTitle === `独立复核：${matter.task.title}`.trim()
@@ -3063,6 +3064,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               normalizedItemTitle
               && normalizedItemTitle !== bodyText
               && !redundantReviewTitle
+              && !isRelayTurn
               && (isSubtaskOrReviewTurn || Boolean(ev.body)),
             );
             const isStoppingThisTurn = Boolean(ev.taskId && stoppingTaskId === ev.taskId);

@@ -1,0 +1,638 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { AgentEngine } from "./engine.ts";
+import { AgentStore } from "./store.ts";
+import {
+  buildPartnerCapabilityMap,
+  formatPartnerRosterLine,
+} from "./partner-capabilities.ts";
+import { summarizeToolCallLabel } from "./execution-trace.ts";
+import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
+import {
+  classifyMatterTimelineItem,
+  isQuietInTurnSystemTimelineItem,
+} from "../../src/shared/matter-thread-presentation.ts";
+import { buildMatterGroupRoster } from "../../src/shared/matter-group-members.ts";
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-self-org-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function startRunForTask(store, task, agentId, channelId) {
+  return store.begin({
+    requestId: `test-run:${task.id}:${Date.now()}:${Math.random()}`,
+    text: task.text,
+    channelId,
+    agentId,
+    connection: { provider: "openai", model: "test", baseUrl: "", apiKey: null },
+  }, task.text, task.id);
+}
+
+function finishTaskWithReply(store, orchestrator, task, agentId, channelId, replyText) {
+  const run = startRunForTask(store, task, agentId, channelId);
+  store.saveAssistant(run.id, run.assistantId, replyText);
+  store.finish(run.id, "completed");
+  orchestrator.onTaskRunFinished(task.id, "completed", replyText);
+  return run;
+}
+
+test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cleanly with fresh review context and hairline timeline", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "Superun", mission: "自组织多伙伴研发协作" });
+  const dev = engine.handle("agent_upsert", {
+    orgId: org.id,
+    id: "agent:dev",
+    name: "superun 开发工程师",
+    roleTitle: "研发工程师",
+    description: "负责代码实现与修复",
+  });
+  const reviewer = engine.handle("agent_upsert", {
+    orgId: org.id,
+    id: "agent:review",
+    name: "superun Review 工程师",
+    roleTitle: "代码审查专家",
+    description: "负责独立代码审查与质量把关",
+  });
+
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "推送服务重构与独立审查",
+    text: "完成推送服务重构并让 Review 工程师复核直到双方一致认可",
+    ownerAgentId: dev.id,
+  });
+  const channelId = matter.task.channelId;
+
+  // Root turn: Dev completes initial implementation and hands off to Reviewer (Hop 1/10)
+  const rootRun = startRunForTask(store, matter.task, dev.id, channelId);
+  const hop1 = engine.orchestrator.dispatchMatterHandoff({
+    channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: matter.task.id,
+    fromAgentId: dev.id,
+    toAgentId: reviewer.id,
+    subject: "推送重构已完成，请独立复核 MR",
+    summary: "已完成核心推送调度改造并通过单测，请重点核查并发锁与重试幂等性。",
+    nextAction: "如有阻塞问题请直接打回给我修改；无问题请给出通过结论。",
+    intent: "review",
+    deferTick: true,
+  });
+  assert.equal(hop1.hopCount, 1);
+  assert.equal(hop1.maxHops, 10);
+  assert.equal(hop1.remainingHops, 9);
+  assert.ok(hop1.wokenTaskId);
+
+  const reviewTask1 = store.backgroundDetail(hop1.wokenTaskId, false).task;
+  assert.equal(reviewTask1.taskKind, "review");
+  assert.match(store.background.getTaskRequestId(reviewTask1.id) ?? "", /^relay:review:fresh:/);
+  assert.match(reviewTask1.text, /第 1\/10 跳（独立复核/);
+
+  // Verify Reviewer's v2 prompt now includes peer roster AND revision target ID!
+  const reviewPromptLines = engine.v2PromptLines(reviewer, true, reviewTask1.id, channelId).join("\n");
+  assert.match(reviewPromptLines, /当前可用伙伴列表/);
+  assert.match(reviewPromptLines, /superun 开发工程师/);
+  assert.match(reviewPromptLines, /toAgentId: "agent:dev"/);
+  assert.match(reviewPromptLines, /intent: "revision"/);
+
+  // Finish Dev's root turn AFTER handing off -> Matter must stay running because Review1 is queued!
+  store.saveAssistant(rootRun.id, rootRun.assistantId, "代码已实现，已邀请 superun Review 工程师进群复核。");
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "代码已实现，已邀请 superun Review 工程师进群复核。");
+  assert.equal(store.background.task(matter.task.id).matterPhase, "running");
+
+  // Review 1 finds 2 issues and hands back to Dev with intent='revision' (Hop 2/10)
+  const reviewRun1 = startRunForTask(store, reviewTask1, reviewer.id, channelId);
+  const hop2 = engine.orchestrator.dispatchMatterHandoff({
+    channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: reviewTask1.id,
+    fromAgentId: reviewer.id,
+    toAgentId: dev.id,
+    subject: "发现 2 处并发与幂等风险，交回修改",
+    summary: "1. 重试队列缺少幂等键；2. 并发写状态未加锁。",
+    nextAction: "修复这两处问题并补齐并发单测后再请我复核。",
+    intent: "revision",
+    deferTick: true,
+  });
+  assert.equal(hop2.hopCount, 2);
+  assert.equal(hop2.remainingHops, 8);
+  const devRevisionTask = store.backgroundDetail(hop2.wokenTaskId, false).task;
+  assert.equal(devRevisionTask.taskKind, "subtask");
+  assert.doesNotMatch(store.background.getTaskRequestId(devRevisionTask.id) ?? "", /:fresh:/);
+  assert.match(devRevisionTask.text, /第 2\/10 跳（打回修改/);
+  assert.match(devRevisionTask.text, /重试队列缺少幂等键/);
+
+  store.saveAssistant(reviewRun1.id, reviewRun1.assistantId, "核查发现 2 处必须修复的问题，已打回给 superun 开发工程师修改。");
+  store.finish(reviewRun1.id, "completed");
+  engine.orchestrator.onTaskRunFinished(reviewTask1.id, "completed", "核查发现 2 处必须修复的问题，已打回给 superun 开发工程师修改。");
+  assert.equal(store.background.task(matter.task.id).matterPhase, "running");
+
+  // Dev fixes both issues and passes back to Reviewer for clean-context re-verification (Hop 3/10)
+  const devRevRun = startRunForTask(store, devRevisionTask, dev.id, channelId);
+  const hop3 = engine.orchestrator.dispatchMatterHandoff({
+    channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: devRevisionTask.id,
+    fromAgentId: dev.id,
+    toAgentId: reviewer.id,
+    subject: "已修复并发与幂等风险，请再次独立复核",
+    summary: "已补上幂等键与互斥锁，并新增并发回归测试全部通过。",
+    intent: "review",
+    deferTick: true,
+  });
+  assert.equal(hop3.hopCount, 3);
+  const reviewTask2 = store.backgroundDetail(hop3.wokenTaskId, false).task;
+  assert.equal(reviewTask2.taskKind, "review");
+
+  store.saveAssistant(devRevRun.id, devRevRun.assistantId, "已按复核清单修完 2 处问题并通过单测，已再次邀请复核。");
+  store.finish(devRevRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(devRevisionTask.id, "completed", "已按复核清单修完 2 处问题并通过单测，已再次邀请复核。");
+  assert.equal(store.background.task(matter.task.id).matterPhase, "running");
+
+  // Review 2 approves with no further handoff -> Matter cleanly completes!
+  finishTaskWithReply(
+    store,
+    engine.orchestrator,
+    reviewTask2,
+    reviewer.id,
+    channelId,
+    "【核实通过】两项风险均已彻底修复，未发现明显阻塞问题，可以交付。",
+  );
+  const finalMatter = store.background.task(matter.task.id);
+  assert.equal(finalMatter.matterPhase, "completed");
+  assert.ok((finalMatter.collaboratorIds ?? []).includes(reviewer.id));
+
+  // Verify UI timeline presentation: compact relay hairlines + semantic bubble badges + strict ordering
+  const xray = store.getMatterXray(matter.task.id);
+  const agentsById = new Map([
+    [dev.id, { name: dev.name }],
+    [reviewer.id, { name: reviewer.name }],
+  ]);
+  const relayMailItems = xray.timeline.filter((ev) => ev.kind === "mail" && ev.metadata?.matterRelay === true);
+  assert.equal(relayMailItems.length, 3);
+
+  for (const rm of relayMailItems) {
+    assert.equal(isQuietInTurnSystemTimelineItem(rm, matter.task.id), true, "relay mail must not split sender trace");
+    const pres = classifyMatterTimelineItem(rm, {
+      rootTaskId: matter.task.id,
+      timeline: xray.timeline,
+      agentsById,
+    });
+    assert.equal(pres.kind, "system_notice", "autoWake relay mail must render as compact hairline, not duplicate bubble");
+    assert.ok(pres.actorText?.includes("→"));
+  }
+
+  const revisionMailPres = classifyMatterTimelineItem(relayMailItems[1], {
+    rootTaskId: matter.task.id,
+    timeline: xray.timeline,
+    agentsById,
+  });
+  assert.equal(revisionMailPres.kind, "system_notice");
+  assert.equal(revisionMailPres.badge?.label, "打回修改");
+  assert.match(revisionMailPres.note ?? "", /第 2\/10 跳/);
+
+  const devRevSubItem = xray.timeline.find((ev) => ev.kind === "subtask_event" && ev.taskId === devRevisionTask.id);
+  assert.ok(devRevSubItem);
+  const devRevPres = classifyMatterTimelineItem(devRevSubItem, {
+    rootTaskId: matter.task.id,
+    timeline: xray.timeline,
+    agentsById,
+  });
+  assert.equal(devRevPres.kind, "agent_message");
+  assert.equal(devRevPres.badge.label, "修改完成");
+
+  const threadModel = buildMatterThreadModel({
+    matter: xray.matter,
+    timeline: xray.timeline,
+    rootRunSummary: xray.runsByTask[matter.task.id],
+    runsByTask: xray.runsByTask,
+  });
+  const idxRoot = threadModel.entries.findIndex((e) => e.id === "root-report");
+  const idxRelay1 = threadModel.entries.findIndex((e) => e.kind === "timeline" && e.item.id === relayMailItems[0].id);
+  const idxRev1 = threadModel.entries.findIndex((e) => e.kind === "timeline" && e.item.taskId === reviewTask1.id && e.item.kind === "subtask_event");
+  const idxRelay2 = threadModel.entries.findIndex((e) => e.kind === "timeline" && e.item.id === relayMailItems[1].id);
+  const idxDevRev = threadModel.entries.findIndex((e) => e.kind === "timeline" && e.item.taskId === devRevisionTask.id && e.item.kind === "subtask_event");
+  const idxRelay3 = threadModel.entries.findIndex((e) => e.kind === "timeline" && e.item.id === relayMailItems[2].id);
+  const idxRev2 = threadModel.entries.findIndex((e) => e.kind === "timeline" && e.item.taskId === reviewTask2.id && e.item.kind === "subtask_event");
+  assert.ok(idxRoot >= 0 && idxRoot < idxRelay1 && idxRelay1 < idxRev1 && idxRev1 < idxRelay2 && idxRelay2 < idxDevRev && idxDevRev < idxRelay3 && idxRelay3 < idxRev2);
+
+  // Top-bar group roster keeps both partners visible after completion
+  const roster = buildMatterGroupRoster({
+    matter: xray.matter,
+    subtasks: xray.subtasks,
+    timeline: xray.timeline,
+    runsByTask: xray.runsByTask,
+    agents: [dev, reviewer],
+  });
+  assert.deepEqual(roster.members.map((m) => m.agent.id).sort(), [dev.id, reviewer.id]);
+});
+
+test("Wave hop guardrail enforces maxHops, rejects non-review self-handoff, and resets cleanly after Boss decision or new user message", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "GuardOrg", mission: "测试跳数护栏" });
+  const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "研发", description: "开发" });
+  const rev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:rev", name: "复核", description: "审查" });
+  const ch = store.workspace.createChannel({
+    orgId: org.id,
+    title: "严格护栏频道",
+    kind: "team",
+    primaryAgentId: dev.id,
+    guardrails: { maxHops: 2, maxReviewRounds: 2 },
+  });
+
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    channelId: ch.id,
+    title: "架构方案争议",
+    text: "确定推送架构方案",
+    ownerAgentId: dev.id,
+  });
+
+  // Self-handoff rejected for collaborate
+  assert.throws(() => {
+    engine.orchestrator.dispatchMatterHandoff({
+      channelId: ch.id,
+      rootTaskId: matter.task.id,
+      fromAgentId: dev.id,
+      toAgentId: dev.id,
+      subject: "自己传给自己",
+      summary: "测试",
+      intent: "collaborate",
+      deferTick: true,
+    });
+  }, /不能把球传给自己/);
+
+  // Hop 1/2 -> remainingHops = 1 (gets warning reminder)
+  const h1 = engine.orchestrator.dispatchMatterHandoff({
+    channelId: ch.id,
+    rootTaskId: matter.task.id,
+    fromAgentId: dev.id,
+    toAgentId: rev.id,
+    subject: "第 1 轮复核",
+    summary: "请审视方案 A",
+    intent: "review",
+    deferTick: true,
+  });
+  assert.equal(h1.hopCount, 1);
+  assert.equal(h1.remainingHops, 1);
+  assert.match(store.backgroundDetail(h1.wokenTaskId, false).task.text, /仅剩最后 1 跳/);
+
+  // Hop 2/2 -> remainingHops = 0 (gets final-hop escalation hard constraint)
+  const h2 = engine.orchestrator.dispatchMatterHandoff({
+    channelId: ch.id,
+    rootTaskId: matter.task.id,
+    fromAgentId: rev.id,
+    toAgentId: dev.id,
+    subject: "第 2 轮打回",
+    summary: "建议改为方案 B",
+    intent: "revision",
+    deferTick: true,
+  });
+  assert.equal(h2.hopCount, 2);
+  assert.equal(h2.remainingHops, 0);
+  assert.match(store.backgroundDetail(h2.wokenTaskId, false).task.text, /最后一跳收敛硬约束/);
+  assert.match(store.backgroundDetail(h2.wokenTaskId, false).task.text, /team_escalate_to_boss/);
+
+  // Hop 3/2 -> blocked by guardrail!
+  assert.throws(() => {
+    engine.orchestrator.dispatchMatterHandoff({
+      channelId: ch.id,
+      rootTaskId: matter.task.id,
+      fromAgentId: dev.id,
+      toAgentId: rev.id,
+      subject: "超限传球",
+      summary: "试图第 3 跳",
+      intent: "review",
+      deferTick: true,
+    });
+  }, /已达上限（2\/2 跳）/);
+
+  // Escalate deadlock to Boss and resolve -> resets wave budget cleanly!
+  const approval = engine.orchestrator.escalateMatterToBoss({
+    rootTaskId: matter.task.id,
+    ownerAgentId: dev.id,
+    title: "推送架构选型分歧（方案 A vs 方案 B）",
+    summary: "研发倾向方案 A（低延迟），Review 倾向方案 B（强一致）",
+    options: [
+      { id: "opt_a", label: "采用方案 A", recommended: true },
+      { id: "opt_b", label: "采用方案 B" },
+    ],
+  });
+  assert.equal(store.background.task(matter.task.id).matterPhase, "needs_boss");
+
+  engine.orchestrator.resolveApproval(approval.id, "approved", "按方案 A 推进", "opt_a");
+
+  // New wave after Boss decision starts back at hop 1/2!
+  const hNext = engine.orchestrator.dispatchMatterHandoff({
+    channelId: ch.id,
+    rootTaskId: matter.task.id,
+    fromAgentId: dev.id,
+    toAgentId: rev.id,
+    subject: "按老板拍板方案 A 落地，请复核",
+    summary: "已按方案 A 落地",
+    intent: "review",
+    deferTick: true,
+  });
+  assert.equal(hNext.hopCount, 1);
+  assert.equal(hNext.maxHops, 2);
+});
+
+test("Scenario 2: Enriched peer roster exposes known Feishu group names and returnToAgentId automatically returns turn to Dev for wrap-up", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "ReleaseOrg", mission: "发布协同" });
+  const dev = engine.handle("agent_upsert", {
+    orgId: org.id,
+    id: "agent:dev",
+    name: "superun 开发工程师",
+    description: "负责研发与发布流程",
+  });
+  const feishu = engine.handle("agent_upsert", {
+    orgId: org.id,
+    id: "agent:feishu",
+    name: "superun 飞书事务助理",
+    description: "负责飞书群消息与审批催办",
+  });
+
+  // Bind Feishu connector to feishu assistant & register a known external group named "发布群"
+  const conn = store.connectors.upsertPartnerConnector({
+    agentId: feishu.id,
+    platform: "feishu",
+    label: "发布飞书机器人",
+    enabled: true,
+    modes: ["owner_dm", "group"],
+  });
+  const extCh = store.workspace.createChannel({
+    orgId: org.id,
+    title: "飞书发布群镜像",
+    kind: "direct",
+    primaryAgentId: feishu.id,
+  });
+  store.connectors.upsertChannelLink({
+    channelId: extCh.id,
+    agentId: feishu.id,
+    endpointId: conn.endpoint.id,
+    platform: "feishu",
+    externalChatId: "oc_release_group_001",
+    externalThreadId: "",
+    sourceKind: "group",
+    trustScope: "owner",
+    externalTitle: "发布群",
+  });
+
+  // 1. Roster line exposes both endpoint label and discovered group name "发布群"
+  const connectors = store.connectors.listPartnerConnectors();
+  const feishuRec = connectors.find((r) => r.binding.agentId === feishu.id);
+  assert.deepEqual(feishuRec?.knownGroups, ["发布群"]);
+  const capMap = buildPartnerCapabilityMap({
+    agents: [dev, feishu],
+    skills: [],
+    mcpServers: [],
+    connectors,
+    providers: [],
+  });
+  const feishuLine = formatPartnerRosterLine(feishu, capMap[feishu.id], 0, dev.id, { stableForSystemPrompt: true });
+  assert.match(feishuLine, /通道: 飞书\(.+\)\[发布飞书机器人 · 已知群:发布群\]/);
+
+  // 2. Dev creates release ticket and hands off to Feishu Assistant with returnToAgentId = dev.id
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "生产环境发版审批",
+    text: "跑完发布流程、创建发布单并找加菲在发布群审批",
+    ownerAgentId: dev.id,
+  });
+  const channelId = matter.task.channelId;
+
+  const rootRun = startRunForTask(store, matter.task, dev.id, channelId);
+  const delegateRes = engine.orchestrator.dispatchMatterHandoff({
+    channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: matter.task.id,
+    fromAgentId: dev.id,
+    toAgentId: feishu.id,
+    subject: "请在发布群 @加菲 审批发布单 #REL-2026-08",
+    summary: "发布单 #REL-2026-08 已就绪（含推送改造 MR 3 项，回归测试全绿）。需要到飞书「发布群」@加菲 审批。",
+    nextAction: "整理审批摘要发到「发布群」并 @加菲，完成后告诉我发送结果。",
+    intent: "collaborate",
+    returnToAgentId: dev.id,
+    deferTick: true,
+  });
+  assert.equal(delegateRes.hopCount, 1);
+  assert.equal(delegateRes.returnToAgentId, dev.id);
+
+  store.saveAssistant(rootRun.id, rootRun.assistantId, "发布单 #REL-2026-08 已申请好，已请飞书助理去发布群 @加菲 发起审批。");
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "发布单 #REL-2026-08 已申请好，已请飞书助理去发布群 @加菲 发起审批。");
+
+  const feishuTask = store.backgroundDetail(delegateRes.wokenTaskId, false).task;
+  assert.match(feishuTask.text, /自动回传约定.*superun 开发工程师/);
+
+  // 3. Feishu Assistant posts to release group and finishes WITHOUT manual handoff -> automatic return to Dev!
+  finishTaskWithReply(
+    store,
+    engine.orchestrator,
+    feishuTask,
+    feishu.id,
+    channelId,
+    "已在飞书「发布群」发送发布单 #REL-2026-08 的审批说明并 @加菲，消息 ID: om_12345。",
+  );
+
+  // Matter MUST stay running because auto-return leg woke Dev!
+  assert.equal(store.background.task(matter.task.id).matterPhase, "running");
+  const allSubs = store.listSubtasksForMatter(matter.task.id, false);
+  const autoReturnTask = allSubs.find((s) => s.id !== feishuTask.id && s.assigneeAgentId === dev.id);
+  assert.ok(autoReturnTask, "auto-return report_back subtask must be created for Dev");
+  assert.match(autoReturnTask.text, /第 2\/10 跳（回传结果/);
+  assert.match(autoReturnTask.text, /om_12345/);
+
+  // 4. Dev finishes wrap-up turn -> Matter cleanly completes (no second loop!)
+  finishTaskWithReply(
+    store,
+    engine.orchestrator,
+    autoReturnTask,
+    dev.id,
+    channelId,
+    "发布单 #REL-2026-08 已就绪，飞书助理已在「发布群」@加菲 发起审批，当前等待加菲审批通过后即可点击发布。",
+  );
+  assert.equal(store.background.task(matter.task.id).matterPhase, "completed");
+  assert.equal(store.listSubtasksForMatter(matter.task.id, false).length, 2, "must not auto-return twice");
+
+  // Verify UI badges & hairline notes
+  const xray = store.getMatterXray(matter.task.id);
+  const agentsById = new Map([
+    [dev.id, { name: dev.name }],
+    [feishu.id, { name: feishu.name }],
+  ]);
+  const relayMails = xray.timeline.filter((ev) => ev.kind === "mail" && ev.metadata?.matterRelay === true);
+  assert.equal(relayMails.length, 2);
+
+  const firstRelayPres = classifyMatterTimelineItem(relayMails[0], {
+    rootTaskId: matter.task.id,
+    timeline: xray.timeline,
+    agentsById,
+  });
+  assert.equal(firstRelayPres.kind, "system_notice");
+  assert.equal(firstRelayPres.badge?.label, "邀请协同");
+  assert.match(firstRelayPres.note ?? "", /办完回传 superun 开发工程师/);
+
+  const returnRelayPres = classifyMatterTimelineItem(relayMails[1], {
+    rootTaskId: matter.task.id,
+    timeline: xray.timeline,
+    agentsById,
+  });
+  assert.equal(returnRelayPres.kind, "system_notice");
+  assert.equal(returnRelayPres.badge?.label, "自动回传");
+
+  const returnTurnItem = xray.timeline.find((ev) => ev.kind === "subtask_event" && ev.taskId === autoReturnTask.id);
+  assert.ok(returnTurnItem);
+  const returnTurnPres = classifyMatterTimelineItem(returnTurnItem, {
+    rootTaskId: matter.task.id,
+    timeline: xray.timeline,
+    agentsById,
+  });
+  assert.equal(returnTurnPres.kind, "agent_message");
+  assert.equal(returnTurnPres.badge.label, "回传收尾");
+
+  // Also verify execution trace label for team_handoff
+  assert.equal(
+    summarizeToolCallLabel("mcp__keyline__team_handoff", { intent: "revision", subject: "修复幂等性" }),
+    "打回修改 · 修复幂等性",
+  );
+  assert.equal(
+    summarizeToolCallLabel("mcp__keyline__team_handoff", { intent: "collaborate", subject: "发布群 @加菲" }),
+    "传球接力 · 发布群 @加菲",
+  );
+});
+
+test("Multi-wave planned subtasks unlock per-wave owner synthesis after wave 0 already finalized", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  // Keep unit test deterministic by preventing background CLI spawning.
+  engine.tickBackground = () => {};
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const provider = store.workspace.upsertProvider({
+    id: "rt:mock-avail",
+    name: "Mock Engine",
+    kind: "cli_process",
+    preset: "codex",
+    command: "echo",
+    available: true,
+  });
+  const org = engine.handle("organization_upsert", { name: "WaveOrg", mission: "多波次收官" });
+  const lead = engine.handle("agent_upsert", {
+    orgId: org.id,
+    id: "agent:lead",
+    name: "负责人",
+    description: "牵头",
+    runtimeProviderId: provider.id,
+  });
+  const helper = engine.handle("agent_upsert", {
+    orgId: org.id,
+    id: "agent:helper",
+    name: "协作者",
+    description: "协助",
+    runtimeProviderId: provider.id,
+  });
+
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "多阶段任务",
+    text: "第一阶段先调研",
+    ownerAgentId: lead.id,
+  });
+  const channelId = matter.task.channelId;
+
+  // Wave 0: root finishes, planned subtask finishes -> creates `finalize:${rootId}`
+  const rootRun = startRunForTask(store, matter.task, lead.id, channelId);
+  const sub0 = store.createBackgroundTask({
+    orgId: org.id,
+    requestId: `plan:${matter.task.id}:step0`,
+    title: "第一阶段调研",
+    text: "完成调研",
+    channelId,
+    creatorAgentId: lead.id,
+    assigneeAgentId: helper.id,
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+    workspaceMode: "shared",
+  });
+  store.saveAssistant(rootRun.id, rootRun.assistantId, "已拆解第一阶段步骤。");
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "已拆解第一阶段步骤。");
+
+  finishTaskWithReply(store, engine.orchestrator, sub0, helper.id, channelId, "第一阶段调研已完成。");
+  assert.equal(store.background.hasTaskByRequestId(`finalize:${matter.task.id}`), true);
+
+  // Finish wave 0 synthesis followup
+  const wave0Final = store.listFollowupsForMatter(matter.task.id, false)[0];
+  assert.ok(wave0Final);
+  finishTaskWithReply(store, engine.orchestrator, wave0Final, lead.id, channelId, "第一阶段交付完毕。");
+  assert.equal(store.background.task(matter.task.id).matterPhase, "completed");
+
+  // Wave 1: user sends new follow-up instruction -> new planned subtask -> must trigger wave-scoped finalize!
+  engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "进入第二阶段：准备上线",
+  });
+  const wave1Followup = store.listFollowupsForMatter(matter.task.id, false).at(-1);
+  assert.ok(wave1Followup);
+
+  const wave1Run = startRunForTask(store, wave1Followup, lead.id, channelId);
+  const sub1 = store.createBackgroundTask({
+    orgId: org.id,
+    requestId: `plan:${matter.task.id}:step1`,
+    title: "第二阶段检查清单",
+    text: "核对上线清单",
+    channelId,
+    creatorAgentId: lead.id,
+    assigneeAgentId: helper.id,
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+    workspaceMode: "shared",
+  });
+  store.saveAssistant(wave1Run.id, wave1Run.assistantId, "已拆解第二阶段检查。");
+  store.finish(wave1Run.id, "completed");
+  engine.orchestrator.onTaskRunFinished(wave1Followup.id, "completed", "已拆解第二阶段检查。");
+
+  finishTaskWithReply(store, engine.orchestrator, sub1, helper.id, channelId, "上线清单核对无误。");
+
+  const waveState = engine.orchestrator.getMatterRelayWaveState(matter.task.id);
+  assert.notEqual(waveState.waveId, matter.task.id);
+  assert.equal(
+    store.background.hasTaskByRequestId(`finalize:${matter.task.id}:${waveState.waveId}`),
+    true,
+    "Wave 1 planned subtasks must trigger wave-scoped owner synthesis instead of being blocked by Wave 0 finalize lock",
+  );
+  assert.equal(store.background.task(matter.task.id).matterPhase, "finalizing");
+});

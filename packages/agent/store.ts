@@ -2148,6 +2148,7 @@ export class AgentStore {
       });
     }
     const completedLeadTurnWindows: { startedAt: number; endedAt: number }[] = [];
+    const completedTurnEndByTaskId = new Map<string, number>();
     if (matter.task.status !== "queued" && matter.task.status !== "running") {
       const rootSummaryRun = runsByTask[matter.task.id];
       const rootEnd = (rootSummaryRun && rootSummaryRun.status !== "running" ? rootSummaryRun.updatedAt : undefined)
@@ -2158,6 +2159,7 @@ export class AgentStore {
         startedAt: Math.min(matter.task.createdAt, rootSummaryRun?.startedAt ?? matter.task.createdAt),
         endedAt: rootEnd,
       });
+      completedTurnEndByTaskId.set(matter.task.id, rootEnd);
     }
     for (const f of followups) {
       if (f.status === "queued" || f.status === "running") continue;
@@ -2167,14 +2169,55 @@ export class AgentStore {
         startedAt: Math.min(f.createdAt, fSummaryRun?.startedAt ?? f.createdAt),
         endedAt: fEnd,
       });
+      completedTurnEndByTaskId.set(f.id, fEnd);
+    }
+    for (const sub of subtasks) {
+      if (sub.status === "queued" || sub.status === "running") continue;
+      const subRun = runsByTask[sub.id];
+      const subEnd = sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt;
+      completedTurnEndByTaskId.set(sub.id, subEnd);
     }
 
     const triggerMailByReviewTaskId = new Map<string, (typeof mails)[number]>();
+    const relayEntryByWokenTaskId = new Map<string, { mail: (typeof mails)[number]; timelineItem: MatterTimelineItem }>();
     for (const m of mails) {
       if (m.kind === "boss_instruction" && typeof m.metadata?.reviewTaskId === "string" && m.metadata.reviewTaskId) {
         triggerMailByReviewTaskId.set(m.metadata.reviewTaskId, m);
       }
+      const wokenId = (typeof m.metadata?.wokenTaskId === "string" && m.metadata.wokenTaskId)
+        ? m.metadata.wokenTaskId
+        : (m.kind !== "boss_instruction" && typeof m.metadata?.reviewTaskId === "string" && m.metadata.reviewTaskId
+          ? m.metadata.reviewTaskId
+          : undefined);
+      const timelineItem = mailTimelineItemById.get(m.id);
+      if (wokenId && timelineItem) {
+        relayEntryByWokenTaskId.set(wokenId, { mail: m, timelineItem });
+      }
     }
+
+    const anchorRelayMailAfterSender = (m: (typeof mails)[number], timelineItem: MatterTimelineItem) => {
+      const sourceTaskId = typeof m.metadata?.sourceTaskId === "string" ? m.metadata.sourceTaskId : undefined;
+      let anchorAt = timelineItem.at;
+      if (sourceTaskId) {
+        const senderEnd = completedTurnEndByTaskId.get(sourceTaskId);
+        if (senderEnd !== undefined && anchorAt <= senderEnd) {
+          anchorAt = senderEnd + 1;
+        }
+      } else {
+        for (const win of completedLeadTurnWindows) {
+          if (m.createdAt >= win.startedAt - 1_000 && m.createdAt <= win.endedAt + 1_000 && anchorAt <= win.endedAt) {
+            anchorAt = win.endedAt + 1;
+          }
+        }
+      }
+      if (anchorAt !== timelineItem.at) {
+        timelineItem.at = anchorAt;
+        timelineItem.metadata = {
+          ...(timelineItem.metadata ?? {}),
+          displayAt: m.createdAt,
+        };
+      }
+    };
 
     const reviewRequestIdByTaskId = new Map<string, string>();
     if (subtasks.some((s) => s.taskKind === "review")) {
@@ -2187,7 +2230,8 @@ export class AgentStore {
     }
 
     const liveSubtaskResults = new Map<string, BackgroundTask["result"]>();
-    for (const sub of subtasks) {
+    const orderedSubtasks = [...subtasks].sort((a, b) => a.createdAt - b.createdAt);
+    for (const sub of orderedSubtasks) {
       if (sub.taskKind !== "subtask" && sub.taskKind !== "review") continue;
       const isReviewTurn = sub.taskKind === "review";
       const reviewRequestId = isReviewTurn ? (reviewRequestIdByTaskId.get(sub.id) ?? "") : "";
@@ -2212,6 +2256,11 @@ export class AgentStore {
         }
       }
 
+      const triggerRelay = relayEntryByWokenTaskId.get(sub.id);
+      if (triggerRelay && triggerRelay.mail.metadata?.matterRelay === true) {
+        anchorRelayMailAfterSender(triggerRelay.mail, triggerRelay.timelineItem);
+      }
+
       const isActiveSub = sub.status === "queued" || sub.status === "running";
       const naturalAt = sub.status === "completed"
         ? (sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt)
@@ -2227,9 +2276,16 @@ export class AgentStore {
           }
         }
       }
+      if (triggerRelay && sortAt <= triggerRelay.timelineItem.at) {
+        sortAt = triggerRelay.timelineItem.at + 1;
+      }
       const triggerReviewMail = isReviewTurn ? triggerMailByReviewTaskId.get(sub.id) : undefined;
       if (triggerReviewMail && sortAt <= triggerReviewMail.createdAt) {
         sortAt = triggerReviewMail.createdAt + 1;
+      }
+      if (!isActiveSub) {
+        const prevEnd = completedTurnEndByTaskId.get(sub.id) ?? 0;
+        if (sortAt > prevEnd) completedTurnEndByTaskId.set(sub.id, sortAt);
       }
 
       const displayAt = sub.finishedAt ?? subRun?.updatedAt ?? subRun?.startedAt ?? sub.createdAt;
@@ -2242,8 +2298,17 @@ export class AgentStore {
       const isIndependentReview = isReviewTurn && (
         reviewRequestId.startsWith("independent-review:")
         || reviewRequestId.startsWith("boss-review:")
+        || reviewRequestId.startsWith("relay:review:")
+        || triggerRelay?.mail.metadata?.relayIntent === "review"
         || !matchedReview
       );
+      const relayMeta = triggerRelay?.mail.metadata;
+      const relayIntent = typeof relayMeta?.relayIntent === "string" ? relayMeta.relayIntent : undefined;
+      const relayHop = typeof relayMeta?.relayHop === "number" ? relayMeta.relayHop : undefined;
+      const relayMaxHops = typeof relayMeta?.relayMaxHops === "number" ? relayMeta.relayMaxHops : undefined;
+      const relayFromAgentId = typeof relayMeta?.relayFromAgentId === "string" ? relayMeta.relayFromAgentId : undefined;
+      const returnToAgentId = typeof relayMeta?.returnToAgentId === "string" ? relayMeta.returnToAgentId : undefined;
+      const autoReturn = relayMeta?.autoReturn === true;
 
       matterTimeline.push({
         id: isReviewTurn ? `review-turn:${sub.id}` : `subtask-done:${sub.id}`,
@@ -2266,6 +2331,12 @@ export class AgentStore {
           ...(sub.parentTaskId ? { parentTaskId: sub.parentTaskId } : {}),
           ...(sub.executionSafetyMode ? { executionSafetyMode: sub.executionSafetyMode } : {}),
           ...(isIndependentReview ? { independentReview: true } : {}),
+          ...(relayIntent ? { relayIntent } : {}),
+          ...(relayHop !== undefined ? { relayHop } : {}),
+          ...(relayMaxHops !== undefined ? { relayMaxHops } : {}),
+          ...(relayFromAgentId ? { relayFromAgentId } : {}),
+          ...(returnToAgentId ? { returnToAgentId } : {}),
+          ...(autoReturn ? { autoReturn: true } : {}),
           ...(matchedReview ? {
             reviewId: matchedReview.id,
             reviewRound: matchedReview.round,

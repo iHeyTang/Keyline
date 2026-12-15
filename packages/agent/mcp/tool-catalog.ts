@@ -176,18 +176,41 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "team_handoff",
-          description: "Perform an explicit structured handoff of context and artifacts to another specialist agent, logged on the Matter timeline.",
+          description: [
+            "Pass the turn in the current Matter group chat to another specialist partner (default autoWake: true inside a Matter) so they immediately join the thread, receive full shared task context, and respond under their own identity.",
+            "Use intent='collaborate' (default) to bring in a partner whose capability/channel/specialty is needed (optionally set returnToAgentId to your own agentId so control automatically returns to you after they finish),",
+            "intent='review' for clean-context independent verification,",
+            "intent='revision' to pass concrete review findings back to the implementer for fixing,",
+            "or intent='report_back' to return completed findings to the requester.",
+            "Bounded by the wave relay hop budget to prevent infinite loops; after calling with autoWake=true, briefly inform the user who is taking over and finish your turn immediately.",
+          ].join(" "),
           inputSchema: {
             type: "object",
             properties: {
-              toAgentId: { type: "string" },
+              toAgentId: { type: "string", description: "Target partner agentId from the available roster." },
               taskId: { type: "string" },
               rootTaskId: { type: "string" },
-              subject: { type: "string" },
-              summary: { type: "string" },
-              nextAction: { type: "string" },
+              subject: { type: "string", description: "Concise subject describing this handoff." },
+              summary: { type: "string", description: "Concrete context, artifacts/paths/IDs, findings, or issue list the target partner needs." },
+              nextAction: { type: "string", description: "Explicit expected action or acceptance criteria for the target partner." },
+              intent: {
+                type: "string",
+                enum: ["collaborate", "review", "revision", "report_back"],
+                description: "Relay intent: collaborate (default), review (clean-context verification), revision (return issues to implementer), or report_back (hand results back).",
+              },
+              freshContext: {
+                type: "boolean",
+                description: "Run the target partner in a fresh blank session without inheriting prior chat history (defaults to true for intent='review', false otherwise).",
+              },
+              returnToAgentId: {
+                type: "string",
+                description: "Optional agentId that should automatically receive control back once the target partner finishes without handing off further.",
+              },
               artifactIds: { type: "array", items: { type: "string" } },
-              autoWake: { type: "boolean" },
+              autoWake: {
+                type: "boolean",
+                description: "Immediately wake the target partner in the Matter thread (defaults to true inside a Matter).",
+              },
             },
             required: ["toAgentId", "subject", "summary"],
             additionalProperties: false,
@@ -416,6 +439,10 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
             reviewerProviderId: {
               type: "string",
               description: "Optional runtime provider ID (from `runtime_list_providers`) to execute the verification (defaults to the chosen partner's engine).",
+            },
+            returnToAgentId: {
+              type: "string",
+              description: "Optional agentId that should automatically receive control back once the reviewer finishes without handing off further (e.g. pass your own agentId if you want to produce the final delivery after approval).",
             },
             readOnly: {
               type: "boolean",

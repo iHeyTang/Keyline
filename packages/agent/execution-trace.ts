@@ -836,6 +836,19 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     return focus ? `独立上下文复核 · ${truncateText(focus, 48)}` : "独立上下文复核";
   }
 
+  if (lower === "team_handoff" || lower.endsWith("__team_handoff")) {
+    const subject = typeof rec?.subject === "string" ? rec.subject.trim() : "";
+    const intent = typeof rec?.intent === "string" ? rec.intent.trim() : "";
+    const prefix = intent === "review"
+      ? "邀请独立复核"
+      : intent === "revision"
+        ? "打回修改"
+        : intent === "report_back"
+          ? "回传结果"
+          : "传球接力";
+    return subject ? `${prefix} · ${truncateText(subject, 48)}` : prefix;
+  }
+
   if (lower.startsWith("mcp__")) {
     const parts = name.split("__").filter(Boolean);
     if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join("__")}`;

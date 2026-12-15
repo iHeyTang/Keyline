@@ -315,6 +315,10 @@ import {
   providerSupportsKeylineMcp,
 } from "./unified-memory.ts";
 import {
+  findRelayInfoForTask,
+  isFreshContextRequestId,
+} from "./matter-relay.ts";
+import {
   buildAutonomyProtocolLines,
   buildCapabilityRequestTurnGuidance,
   buildDecisionPreferenceMemoryEntry,
@@ -810,6 +814,7 @@ export class AgentEngine {
       onMailSent: (mailId, channelId, toAgentId, autoWake) => {
         this.orchestrator.onMailSent(mailId, channelId, toAgentId, autoWake);
       },
+      onMatterHandoff: (input) => this.orchestrator.dispatchMatterHandoff(input),
       onSubmitReview: (args) => this.orchestrator.submitReview(args),
       requestApproval: (input) => {
         const active = this.activeByRunId(input.runId);
@@ -5371,10 +5376,12 @@ export class AgentEngine {
       const strictReadOnly = input.readOnly === true;
       const dispatched = this.orchestrator.dispatchMatterReview({
         rootTaskId: grant.rootTaskId,
+        ...(grant.taskId ? { sourceTaskId: grant.taskId } : {}),
         reviewerAgentId: reviewerAgent.id,
         ...(input.reviewerProviderId && reviewerProvider ? { reviewerProviderId: reviewerProvider.id } : {}),
         requestedBy: "agent",
         callerAgentId: grant.agentId,
+        ...(input.returnToAgentId ? { returnToAgentId: input.returnToAgentId } : {}),
         objective: input.objective,
         deliverable: input.deliverable,
         focusPoints: input.focusPoints,
@@ -5404,9 +5411,13 @@ export class AgentEngine {
           sameProviderAsCaller,
           checkedDocumentCount: dispatched.checkedDocuments.length,
           checkedPathCount: dispatched.checkedPaths.length,
+          ...(dispatched.hopCount !== undefined ? { hopCount: dispatched.hopCount, maxHops: dispatched.maxHops } : {}),
         },
       });
 
+      const hopText = dispatched.hopCount !== undefined && dispatched.maxHops !== undefined
+        ? `（第 ${dispatched.hopCount}/${dispatched.maxHops} 跳）`
+        : "";
       return {
         ok: true,
         dispatched: true,
@@ -5420,7 +5431,8 @@ export class AgentEngine {
         sameProviderAsCaller,
         checkedDocuments: dispatched.checkedDocuments,
         checkedPaths: dispatched.checkedPaths,
-        message: `已邀请「${reviewerAgent.name}」以无污染独立上下文加入当前任务群聊开展复核（reviewTaskId: ${dispatched.reviewTask.id}）。无需阻塞等待，请简短告知用户并立即结束本轮，由「${reviewerAgent.name}」直接在对话流中展示核查过程并发表复核意见。`,
+        ...(dispatched.hopCount !== undefined ? { hopCount: dispatched.hopCount, maxHops: dispatched.maxHops, remainingHops: dispatched.remainingHops } : {}),
+        message: `已邀请「${reviewerAgent.name}」以无污染独立上下文加入当前任务群聊开展复核${hopText}（reviewTaskId: ${dispatched.reviewTask.id}）。无需阻塞等待，请简短告知用户并立即结束本轮，由「${reviewerAgent.name}」直接在对话流中展示核查过程并发表复核意见。`,
       };
     }
 
@@ -8436,7 +8448,9 @@ export class AgentEngine {
     const runId = submission.id;
     const channel = this.store.workspace.getChannel(submission.channelId);
     const task = backgroundTaskId ? this.store.backgroundDetail(backgroundTaskId, false).task : undefined;
+    const taskRequestId = backgroundTaskId ? this.store.background.getTaskRequestId(backgroundTaskId) : undefined;
     const isIsolatedReviewTask = task?.taskKind === "review";
+    const isFreshContextTask = isIsolatedReviewTask || isFreshContextRequestId(taskRequestId);
     const role = isIsolatedReviewTask
       ? "reviewer"
       : (channel.members?.find((m) => m.agentId === agent.id)?.role
@@ -8450,8 +8464,8 @@ export class AgentEngine {
     const taskProject = taskProjectId ? this.store.workspace.findProject(taskProjectId) : undefined;
     const explicitBaseCwd = task?.workspacePath ?? taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
     const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
-    // Review runs MUST start from a clean, blank session so prior author dialogue never contaminates review objectivity.
-    const candidateResumeSession = isIsolatedReviewTask
+    // Review and explicit fresh-context relay runs MUST start from a clean, blank session so prior author dialogue never contaminates objectivity.
+    const candidateResumeSession = isFreshContextTask
       ? undefined
       : this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
 
@@ -8531,7 +8545,7 @@ export class AgentEngine {
       // - stateDir/session-io/<sessionKey>/<runId> holds inputs & outputs under a session-stable writable root
       //   so Codex/CLI `sandboxPolicy.writableRoots` never mutates across follow-up turns
       // - workspaceDir holds clean agent-operable folders (agents/<slug>, shared/, matters/<id>/shared)
-      const sessionExchangeKey = isIsolatedReviewTask
+      const sessionExchangeKey = isFreshContextTask
         ? `review:${backgroundTaskId ?? runId}`
         : (rootTaskId
           ? `matter:${rootTaskId}`
@@ -8903,7 +8917,55 @@ export class AgentEngine {
       const secretTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider)
         ? buildSecretRequestTurnGuidance(request.text)
         : undefined;
-      const feishuTurnGuidance = effectiveTrustScope === "owner"
+      const peerChannelDelegationGuidance = (() => {
+        if (
+          effectiveTrustScope !== "owner"
+          || !providerSupportsKeylineMcp(provider)
+          || !rootTaskId
+          || agent.mcpPolicy.team === false
+        ) {
+          return undefined;
+        }
+        if (!/(?:feishu|lark|飞书|企业微信|企微|wecom|钉钉|dingtalk|微信|wechat|多维表格|bitable|发群|发布群|群里\s*@|群内\s*@|在群里|发消息给|群通知|拉群)/i.test(request.text)) {
+          return undefined;
+        }
+        const IM_PLATFORMS = new Set(["feishu", "wecom", "dingtalk", "wechat", "webhook"]);
+        const allOrgAgents = this.store.workspace
+          .listAgents(false, agent.orgId)
+          .filter((a) => !a.archived && a.id !== agent.id);
+        const orgAgentById = new Map(allOrgAgents.map((a) => [a.id, a]));
+        const selfPlatforms = new Set(
+          this.store.connectors.listPartnerConnectors(agent.id)
+            .filter((r) => r.binding.enabled && IM_PLATFORMS.has(r.endpoint.platform))
+            .map((r) => r.endpoint.platform),
+        );
+        const peerConnectorSummaries = new Map<string, string[]>();
+        for (const rec of this.store.connectors.listPartnerConnectors()) {
+          if (!rec.binding.enabled || !IM_PLATFORMS.has(rec.endpoint.platform)) continue;
+          if (selfPlatforms.has(rec.endpoint.platform)) continue;
+          const peer = orgAgentById.get(rec.binding.agentId);
+          if (!peer) continue;
+          const groupHint = rec.knownGroups?.length
+            ? `，已知群：${rec.knownGroups.slice(0, 4).join("、")}`
+            : "";
+          const desc = `${rec.endpoint.platform}${rec.endpoint.label ? `(${rec.endpoint.label})` : ""}${groupHint}`;
+          const list = peerConnectorSummaries.get(peer.id) ?? [];
+          list.push(desc);
+          peerConnectorSummaries.set(peer.id, list);
+        }
+        if (peerConnectorSummaries.size === 0) return undefined;
+        const peerLines = [...peerConnectorSummaries.entries()].map(([peerId, descs]) => {
+          const peer = orgAgentById.get(peerId)!;
+          return `- 「${peer.name}」(agentId: ${peer.id})：${descs.join("；")}`;
+        });
+        return [
+          "【跨通道同伴协同提醒】你自身未绑定对应外部 IM 通道，但同空间内以下伙伴已具备相应外部通道能力：",
+          ...peerLines,
+          `若当前步骤需要发外部群消息、在群里 @ 指定人员审批或同步通知，请勿自行尝试调用缺失通道或让用户手工发消息；请先完成你自身负责的准备步骤，然后直接调用 \`team_handoff\`（\`toAgentId\` 填对应伙伴，\`intent: "collaborate"\`，默认自动唤醒；如需对方办完后自动回传你继续收尾，请同时传入 \`returnToAgentId: "${agent.id}"\`），把关键上下文、单号/链接、需要 @ 的人与目标群交由该伙伴进群完成。`,
+        ].join("\n");
+      })();
+      const feishuTurnGuidance = !peerChannelDelegationGuidance
+        && effectiveTrustScope === "owner"
         && providerSupportsKeylineMcp(provider)
         && /(?:feishu|lark|飞书|多维表格|bitable|发群|发布群|群里\s*@|群内\s*@|在群里|发消息给)/i.test(request.text)
         && !(agent.skillIds ?? []).includes("feishu-liaison")
@@ -8945,6 +9007,7 @@ export class AgentEngine {
           ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
           ...explicitSkillBlocks,
           ...connectorGuidance,
+          ...(peerChannelDelegationGuidance ? [peerChannelDelegationGuidance] : []),
           ...(feishuTurnGuidance ? [feishuTurnGuidance] : []),
           ...(secretTurnGuidance ? [secretTurnGuidance] : []),
           ...(capTurnGuidance ? [capTurnGuidance] : []),
@@ -9090,7 +9153,7 @@ export class AgentEngine {
                 externalUsage = mergeUsage(externalUsage, { model: event.model });
                 if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
               }
-              if (!isIsolatedReviewTask) {
+              if (!isFreshContextTask) {
                 this.store.workspace.upsertSession({
                   channelId: channel.id,
                   agentId: agent.id,
@@ -9635,9 +9698,9 @@ export class AgentEngine {
             : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           ...(canTeam
             ? [
-              "1. 积极发挥团队专长协同推进：先看一眼下方「当前可用伙伴列表」，只要任务涉及其他伙伴更擅长的领域（如代码/方案复核、测试验收、运维发布、飞书/外部沟通、视觉设计、数据分析等），或用户点名了多位伙伴，请主动通过 `team_plan_subtasks`（分工并行/依赖步骤）、`team_handoff`（设 `autoWake: true` 立刻请对方进群接力）或 `independent_verify`（邀请伙伴无污染独立复核）拉合适伙伴进群直接干活并发言，不要独自硬扛或替他人转述；纯属你自身主责的常规步骤则直接高效完成。",
-              "2. 独立复核与审查：当用户要求复核/审查/挑刺或重要产出需要第三方把关时，调用 `independent_verify`（优先填最合适其他伙伴的 `reviewerAgentId`）；系统会以无污染独立上下文立即邀请该伙伴进群实时核查并发言（非阻塞、不设短超时），调用后简短告知用户并立即结束本轮，由复核伙伴直接发言。",
-              "3. 协同调度与兜底：用 `team_retry_subtask` / `team_skip_subtask` 处理失败或过时子步骤，用 `team_list_agents` 查询伙伴实时状态与负载；",
+              "1. 【能力缺口优先拉同伴（自组织协同）】先看下方「当前可用伙伴列表」（含职衔、技能、外部 MCP 与已连通通道/已知群）。只要任务中某一步超出你的专长或工具/通道范围（如外部 IM 群通知/`@`人审批、专项代码/方案复核、测试验收、视觉设计、运维发布等），或用户点名了多位伙伴，严禁硬扛或让用户手工转述——直接调用 `team_handoff`（默认 `autoWake: true` 立刻拉对方进群接力）或 `team_plan_subtasks`（并行/依赖拆解）。若希望对方办完后自动把球交回给你继续推进或收尾，在 `team_handoff` 中传入 `returnToAgentId: \"" + agentProfile.id + "\"`；传球后简短告知并立即结束本轮。",
+              "2. 【审改闭环在群内自动收敛】需要第三方客观复核/审查/挑刺时，调用 `team_handoff(intent: \"review\", ...)` 或 `independent_verify`（优先填合适的复核伙伴 `reviewerAgentId`）；系统会以无污染空白上下文立即邀请对方进群核查并发言。若复核伙伴发现问题将球打回给你修改，你在原上下文改完并验证后可再次发起独立复核，直到双方一致认可再交付用户。",
+              "3. 【分歧升级拍板，外部等待明确挂起】若与同伴往返讨论后仍存在关键分歧无法互相说服，或本轮协同接近跳数上限，立即调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案请老板拍板；若全部可自办步骤已完成、仅剩等待外部真人审批/回复，明确汇报触达对象与位置并在末尾推进卡中设置 `waitMatter`。平时可用 `team_retry_subtask` / `team_skip_subtask` 处理异常子步骤，用 `team_list_agents` 查询伙伴实时状态。",
             ]
             : [
               "1. 凭自身能力高效推进并交付当前任务；",
@@ -9652,18 +9715,28 @@ export class AgentEngine {
         const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
         const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
         const rootOwnerName = rootOwnerId ? (this.store.workspace.findAgent(rootOwnerId)?.name ?? rootOwnerId) : "任务负责人";
+        const rootMails = rootTask ? this.store.workspace.listMail({ rootTaskId: rootTask.id, limit: 120 }) : [];
+        const relayInfo = findRelayInfoForTask(rootMails, task.id);
+        const relayFromId = relayInfo?.fromAgentId ?? task.creatorAgentId;
+        const relayFromName = relayFromId ? (this.store.workspace.findAgent(relayFromId)?.name ?? relayFromId) : undefined;
         return [
           ...orgPrefix,
           ...projectPrefix,
-          `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}）负责子步骤「${task.title}」。`,
-          "1. 你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中，用户和任务负责人都会直接看到你的发言。",
-          "2. 请以清晰、直接、结论先行的方式汇报你的实测结果、改动/核实依据与遗留风险；若需进一步联动其他伙伴且你具备团队协作能力，也可通过 `team_handoff(autoWake: true)` 或 `team_plan_subtasks` 继续协同。",
+          `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}${rootOwnerId ? ` / agentId: ${rootOwnerId}` : ""}）负责「${task.title}」。你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中。`,
+          "1. 专注把当前交给你的环节做到位，并以结论先行的方式清晰汇报实测结果、具体改动/触达位置与遗留风险。",
+          ...(canTeam
+            ? [
+              `2. 【自组织接力与闭环】如果你刚完成的是他人打回的修改（revision），且需原复核伙伴重新确认无误后再交付用户，直接调用 \`team_handoff\`（\`toAgentId\` 填复核伙伴${relayFromId && relayFromId !== agentProfile.id ? `，如上一步交接方「${relayFromName}」: "${relayFromId}"` : ""}，\`intent: "review"\`）再次邀请无污染独立复核；若执行中发现某一步需要名录中其他伙伴的专属通道/工具/专长，也直接调 \`team_handoff\`（需要对方办完回传你收尾时传 \`returnToAgentId: "${agentProfile.id}"\`）拉对方进群接力。若交接方已为你设置自动回传，你汇报完毕直接结束本轮即可，系统会自动把结果交回对方，无需重复传球。`,
+              "3. 【分歧升级拍板】若与同伴往返后仍存在无法互相说服的核心分歧，或本轮已达最后一跳无法继续传球，请直接调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案，交给老板裁决。",
+            ]
+            : []),
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
       if (task?.taskKind === "review") {
         const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
         const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
+        const rootOwnerName = rootOwnerId ? (this.store.workspace.findAgent(rootOwnerId)?.name ?? rootOwnerId) : undefined;
         const sameAsOwner = Boolean(rootOwnerId && rootOwnerId === agentProfile.id);
         const isStrictReadOnly = task.executionSafetyMode === "readonly";
         const reviewSystemLines = buildIndependentVerifySystemPrompt({
@@ -9671,11 +9744,30 @@ export class AgentEngine {
           sameAgentAsCaller: sameAsOwner,
           readOnly: isStrictReadOnly,
         });
+        const rootMails = rootTask ? this.store.workspace.listMail({ rootTaskId: rootTask.id, limit: 120 }) : [];
+        const relayInfo = findRelayInfoForTask(rootMails, task.id);
+        const revisionTargetId = (relayInfo?.fromAgentId && relayInfo.fromAgentId !== agentProfile.id ? relayInfo.fromAgentId : undefined)
+          ?? (task.creatorAgentId && task.creatorAgentId !== agentProfile.id ? task.creatorAgentId : undefined)
+          ?? (rootOwnerId && rootOwnerId !== agentProfile.id ? rootOwnerId : undefined);
+        const revisionTargetName = revisionTargetId
+          ? (this.store.workspace.findAgent(revisionTargetId)?.name ?? revisionTargetId)
+          : undefined;
         return [
           ...orgPrefix,
           ...projectPrefix,
-          `【任务群聊独立复核协议】你已受邀加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）开展独立复核，你的核查过程与完整复核意见将直接以你的身份发表在任务群聊对话流中。`,
+          `【任务群聊独立复核与自组织收敛协议】你已受邀加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}${rootOwnerName && rootOwnerId ? `，任务负责人：${rootOwnerName} / agentId: ${rootOwnerId}` : ""}）开展独立复核，你的核查过程与完整复核意见将直接以你的身份发表在任务群聊对话流中。`,
           reviewSystemLines,
+          ...(canTeam
+            ? [
+              "【复核结论后的自组织收敛规则】",
+              "- 核查通过（无阻塞缺陷）：直接发表清晰的通过结论与核查依据并结束本轮即可（若发起方设置了自动回传，系统会自动回传其最终收口，否则你的通过回执即完成交付）。",
+              revisionTargetId
+                ? `- 发现明确需修改的阻塞问题（且还有剩余接力跳数）：先在正文按优先级说清问题位置、原因与期望改法，然后主动调用 \`team_handoff\`（\`toAgentId: "${revisionTargetId}"\`，\`intent: "revision"\`，\`subject\` 与 \`summary\` 写清问题清单和修改标准）把球打回给「${revisionTargetName}」修改；传球后简短说明已交回修改并立即结束本轮，等待对方改完后再次邀请你复核。`
+                : "- 发现明确需修改的阻塞问题（且还有剩余接力跳数）：先在正文按优先级说清问题清单与改法，再从下方伙伴名录选定负责实现的伙伴调用 `team_handoff(intent: \"revision\", ...)` 打回修改，并立即结束本轮。",
+              "- 双方分歧难以弥合或已到最后一跳：若同一设计/方案分歧经往返仍无法互相说服，或本轮已到达最大跳数上限，请勿强行代决策也不要空转，直接调用 `team_escalate_to_boss` 并列呈现实现方立场与你的复核风险评估及推荐选项，交给老板拍板。",
+            ]
+            : []),
+          ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
       if (task?.taskKind === "recovery") {

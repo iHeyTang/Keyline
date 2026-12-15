@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { DEFAULT_MATTER_RELAY_MAX_HOPS } from "./matter-relay.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
@@ -247,7 +248,7 @@ export const DEFAULT_MCP_POLICY: AgentMcpPolicy = {
 
 export const DEFAULT_CHANNEL_GUARDRAILS: ChannelGuardrails = {
   maxReviewRounds: 3,
-  maxHops: 12,
+  maxHops: DEFAULT_MATTER_RELAY_MAX_HOPS,
   taskTimeoutMs: 15 * 60 * 1000,
   maxParallelTasks: 4,
 };

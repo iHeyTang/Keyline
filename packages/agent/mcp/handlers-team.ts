@@ -83,6 +83,7 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
+import { normalizeMatterRelayIntent } from "../matter-relay.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -495,9 +496,22 @@ export async function handleTeamMcpTool(
           }
         }
 
+        const collaboratorSet = new Set(matter.collaboratorIds ?? []);
+        for (const item of created) {
+          if (item.assigneeAgentId && item.assigneeAgentId !== matter.ownerAgentId) {
+            collaboratorSet.add(item.assigneeAgentId);
+          }
+        }
+        for (const step of steps) {
+          if (typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim() && step.reviewerAgentId.trim() !== matter.ownerAgentId) {
+            collaboratorSet.add(step.reviewerAgentId.trim());
+          }
+        }
+
         ctx.store.recomputeMatterProgress(matter.id);
         ctx.store.updateMatterMeta(matter.id, {
           matterPhase: "running",
+          ...(collaboratorSet.size > 0 ? { collaboratorIds: [...collaboratorSet] } : {}),
           bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
             ? boundText(args.bossSummary.trim(), 180)
             : `已拆解为 ${created.length} 项步骤并启动协作`,
@@ -511,12 +525,51 @@ export async function handleTeamMcpTool(
         const subject = String(args.subject ?? "").trim();
         const summary = String(args.summary ?? "").trim();
         if (!toAgentId || !subject || !summary) throw new Error("交接对象、主题与摘要不能为空。");
-        ws.getAgent(toAgentId);
+        const targetAgent = ws.getAgent(toAgentId);
+        if (targetAgent.archived) {
+          throw new Error(`目标伙伴「${targetAgent.name}」已归档，无法接收交接。`);
+        }
+        const intent = normalizeMatterRelayIntent(args.intent);
+        if (toAgentId === grant.agentId && intent !== "review") {
+          throw new Error("不能把球传给自己；如需以空白独立上下文自我复核请设置 intent='review' 或调用 independent_verify，否则请直接推进或传球给其他伙伴。");
+        }
+        const returnToAgentId = typeof args.returnToAgentId === "string" && args.returnToAgentId.trim()
+          ? args.returnToAgentId.trim()
+          : undefined;
+        if (returnToAgentId) {
+          const returnAgent = ws.getAgent(returnToAgentId);
+          if (returnAgent.archived) {
+            throw new Error(`指定的回传伙伴「${returnAgent.name}」已归档，无法自动回传。`);
+          }
+        }
+        const freshContext = typeof args.freshContext === "boolean" ? args.freshContext : undefined;
         const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
         const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
-          ? args.rootTaskId.trim() : (currentTask?.rootTaskId ?? currentTask?.id);
+          ? args.rootTaskId.trim()
+          : (currentTask?.rootTaskId ?? currentTask?.id ?? grant.rootTaskId);
         const nextAction = typeof args.nextAction === "string" && args.nextAction.trim() ? args.nextAction.trim() : undefined;
+        const artifactIds = Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [];
+        const autoWake = args.autoWake === undefined ? Boolean(rootTaskId) : args.autoWake === true;
+
+        if (rootTaskId && ctx.callbacks.onMatterHandoff) {
+          return ctx.callbacks.onMatterHandoff({
+            channelId: grant.channelId,
+            rootTaskId,
+            ...(taskId ? { sourceTaskId: taskId } : {}),
+            fromAgentId: grant.agentId,
+            toAgentId,
+            subject,
+            summary,
+            ...(nextAction ? { nextAction } : {}),
+            intent,
+            ...(freshContext !== undefined ? { freshContext } : {}),
+            ...(returnToAgentId ? { returnToAgentId } : {}),
+            ...(artifactIds.length > 0 ? { artifactIds } : {}),
+            autoWake,
+          });
+        }
+
         const mail = ws.sendMail({
           channelId: grant.channelId,
           taskId,
@@ -526,11 +579,16 @@ export async function handleTeamMcpTool(
           kind: "handoff",
           subject,
           body: nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary,
-          artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
-          metadata: { ...(nextAction ? { nextAction } : {}) },
+          artifactIds,
+          metadata: {
+            ...(nextAction ? { nextAction } : {}),
+            relayIntent: intent,
+            ...(freshContext !== undefined ? { freshContext } : {}),
+            ...(returnToAgentId ? { returnToAgentId } : {}),
+          },
           hopCount: 1,
         });
-        ctx.callbacks.onMailSent(mail.id, grant.channelId, toAgentId, args.autoWake === true);
+        ctx.callbacks.onMailSent(mail.id, grant.channelId, toAgentId, autoWake);
         return mail;
       }
 

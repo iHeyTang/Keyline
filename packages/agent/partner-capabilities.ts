@@ -20,6 +20,7 @@ export interface PartnerConnectorSummary {
   modes: string[];
   label?: string;
   status?: string;
+  knownGroups?: string[];
 }
 
 export interface PartnerCapabilityProfile {
@@ -59,6 +60,7 @@ const MODE_LABELS: Record<string, string> = {
   notify_only: "仅推送",
   dm_only: "私聊",
   bidirectional: "双向",
+  interactive: "双向",
 };
 
 export function buildPartnerCapabilityMap(
@@ -85,6 +87,7 @@ export function buildPartnerCapabilityMap(
       modes: [...(rec.binding.modes ?? [])],
       ...(rec.endpoint.label?.trim() ? { label: rec.endpoint.label.trim() } : {}),
       ...(rec.endpoint.status ? { status: rec.endpoint.status } : {}),
+      ...(rec.knownGroups?.length ? { knownGroups: [...rec.knownGroups] } : {}),
     });
     connectorsByAgent.set(rec.binding.agentId, list);
   }
@@ -215,7 +218,19 @@ export function formatPartnerRosterLine(
       .map((c) => {
         const p = PLATFORM_LABELS[c.platform] ?? c.platform;
         const m = c.modes.map((mode) => MODE_LABELS[mode] ?? mode).join("/");
-        return m ? `${p}(${m})` : p;
+        const base = m ? `${p}(${m})` : p;
+        const details: string[] = [];
+        if (c.label && c.label !== p) {
+          details.push(boundText(c.label, 24));
+        }
+        if (c.knownGroups?.length) {
+          const orderedGroups = options?.stableForSystemPrompt
+            ? [...c.knownGroups].sort((a, b) => a.localeCompare(b))
+            : c.knownGroups;
+          const groupPreview = orderedGroups.slice(0, 4).map((g) => boundText(g, 20)).join("、");
+          details.push(`已知群:${groupPreview}${orderedGroups.length > 4 ? `等${orderedGroups.length}个` : ""}`);
+        }
+        return details.length > 0 ? `${base}[${details.join(" · ")}]` : base;
       })
       .join("、");
     extras.push(`通道: ${connText}`);
