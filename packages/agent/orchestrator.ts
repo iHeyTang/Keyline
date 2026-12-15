@@ -4,9 +4,14 @@ import {
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
-  type MatterSummary, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
+  type MatterSummary, type MatterXray, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
+import {
+  buildIndependentVerifyUserPrompt,
+  type IndependentVerifyCheckedDoc,
+  type IndependentVerifyCheckedPath,
+} from "./independent-verify.ts";
 import type { AgentStore } from "./store.ts";
 import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
@@ -652,7 +657,64 @@ export class TeamOrchestrator {
   }
 
   /**
-   * Boss sends an ad-hoc instruction / follow-up message to a Matter's Lead Owner from the Task detail pane.
+   * Collect recent completed turns across lead followups, subtasks, and independent reviews
+   * so every subsequent group-chat reply sees what other participating partners just said.
+   */
+  private buildRecentGroupTurnsDigest(rootId: string, matter: BackgroundTask): string {
+    const followups = this.store.listFollowupsForMatter(rootId, false);
+    const subtasksAndReviews = this.store.listSubtasksForMatter(rootId, false);
+    const completedTurns: {
+      at: number;
+      speaker: string;
+      tag?: string;
+      text: string;
+    }[] = [];
+
+    const agentLabel = (id?: string) => {
+      if (!id) return "伙伴";
+      return this.store.workspace.findAgent(id)?.name ?? id;
+    };
+
+    for (const f of followups) {
+      if (f.status === "completed" && f.result?.text?.trim()) {
+        completedTurns.push({
+          at: f.finishedAt ?? f.updatedAt ?? f.createdAt,
+          speaker: agentLabel(f.assigneeAgentId ?? matter.ownerAgentId),
+          text: f.result.text.trim(),
+        });
+      }
+    }
+    for (const sub of subtasksAndReviews) {
+      if (sub.status === "completed" && sub.result?.text?.trim()) {
+        completedTurns.push({
+          at: sub.finishedAt ?? sub.updatedAt ?? sub.createdAt,
+          speaker: agentLabel(sub.assigneeAgentId),
+          tag: sub.taskKind === "review" ? "独立复核" : `子步骤：${sub.title}`,
+          text: sub.result.text.trim(),
+        });
+      }
+    }
+
+    completedTurns.sort((a, b) => a.at - b.at);
+    const recent = completedTurns.slice(-3);
+    if (recent.length === 0) {
+      return matter.result?.text?.trim() ? boundText(matter.result.text.trim(), 3_200) : "";
+    }
+    if (recent.length === 1) {
+      const only = recent[0]!;
+      const header = only.tag ? `【${only.speaker}（${only.tag}）】` : `【${only.speaker}】`;
+      return `${header}\n${boundText(only.text, 3_200)}`;
+    }
+    return recent.map((entry, idx) => {
+      const limit = idx === recent.length - 1 ? 2_200 : 1_100;
+      const header = entry.tag ? `【${entry.speaker}（${entry.tag}）】` : `【${entry.speaker}】`;
+      return `${header}\n${boundText(entry.text, limit)}`;
+    }).join("\n\n");
+  }
+
+  /**
+   * Boss sends an ad-hoc instruction / follow-up message to a Matter's Lead Owner (or @mentioned partner)
+   * from the Task detail pane.
    */
   instructMatter(
     rootTaskId: string,
@@ -664,6 +726,7 @@ export class TeamOrchestrator {
       priorityBoost?: number;
       triggerMeta?: Record<string, unknown>;
       assigneeAgentId?: string;
+      mentionedAgentIds?: readonly string[];
       titlePrefix?: string;
       requestId?: string;
       promptLead?: string;
@@ -692,12 +755,14 @@ export class TeamOrchestrator {
     const matterOwnerName = matterOwnerProfile?.name ?? matterOwnerId;
     const assigneeName = assigneeProfile?.name ?? ownerAgentId;
 
-    const existingFollowups = this.store.listFollowupsForMatter(rootId, false);
-    const latestCompletedFollowup = [...existingFollowups]
-      .reverse()
-      .find((f) => f.status === "completed" && f.result?.text?.trim());
-    const previousConclusion = latestCompletedFollowup?.result?.text?.trim() || matter.result?.text?.trim() || "";
+    const previousConclusion = this.buildRecentGroupTurnsDigest(rootId, matter);
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+    const mentionedPeers = (options?.mentionedAgentIds ?? [])
+      .filter((id) => Boolean(id) && id !== ownerAgentId)
+      .map((id) => {
+        const ag = this.store.workspace.findAgent(id);
+        return ag ? `「${ag.name}」(agentId: ${ag.id})` : id;
+      });
     const titlePrefix = options?.titlePrefix?.trim() || (isInterveningPartner ? `${assigneeName}介入` : "跟进响应");
     const mailSubjectPrefix = options?.titlePrefix?.trim() || (isInterveningPartner ? `协作介入（${assigneeName}）` : "补充指示");
 
@@ -707,17 +772,20 @@ export class TeamOrchestrator {
         : `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`),
       displayBody,
       ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
+      ...(mentionedPeers.length > 0 && !isInterveningPartner
+        ? [`【群聊协同提示】用户本条消息点名了多位伙伴：${mentionedPeers.join("、")}。请你作为任务负责人先做统筹拆解，并优先通过 \`team_plan_subtasks\`（或复核类诉求通过 \`independent_verify\`）积极邀请这些伙伴直接进群执行并发言，让用户能在对话流中直接看到各位伙伴的进展与回复。`]
+        : []),
       `---`,
       `原始任务要求：\n${boundText(matter.text, 2_400)}`,
       ...(previousConclusion
-        ? [`上一轮交付结论摘要：\n${boundText(previousConclusion, 3_200)}`]
+        ? [`上一轮交付结论摘要（含任务群聊近期发言）：\n${boundText(previousConclusion, 3_600)}`]
         : []),
       ...(docs.length > 0
         ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
         : []),
       isInterveningPartner
-        ? `你是被用户叫来在本任务中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，专注高质量完成用户交代给你的这一步，并在当前任务中输出清晰的执行结果与回执；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
-        : `请你作为任务负责人直接响应用户的最新消息：若可独立完成，直接执行并输出更新后的完整回复；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若需拆分步骤或请其他伙伴协助，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
+        ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，专注高质量完成用户交代给你的这一步，并在当前任务对话流中直接输出清晰的执行结果与回执；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
+        : `请你作为任务负责人响应用户的最新消息：若任务涉及其他伙伴更擅长的环节、用户点名了多位伙伴、或需要独立复核，请积极调用 \`team_plan_subtasks\` / \`team_handoff(autoWake: true)\` / \`independent_verify\` 邀请对应伙伴直接进群执行并发言（他们会以自己的头像和实时进展出现在对话流中）；纯属你自身主责的事项直接高效完成并输出完整回复；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
     ];
 
     const followup = this.store.createBackgroundTask({
@@ -783,6 +851,163 @@ export class TeamOrchestrator {
       this.callbacks.scheduleTick();
     }
     return this.store.getMatterXray(rootId);
+  }
+
+  /**
+   * Dispatch a visible, clean-context independent review turn (`taskKind: "review"`) into the
+   * Matter's group-chat stream so the reviewer partner joins under their own avatar & name,
+   * executes with their normal capabilities (unless `readOnly: true` is explicitly requested),
+   * and posts structured findings directly in the thread.
+   */
+  dispatchMatterReview(params: {
+    rootTaskId: string;
+    reviewerAgentId: string;
+    reviewerProviderId?: string;
+    requestedBy: "boss" | "agent";
+    callerAgentId?: string;
+    objective?: string;
+    deliverable?: string;
+    focusPoints?: string;
+    targetPaths?: readonly IndependentVerifyCheckedPath[];
+    documentIds?: readonly string[];
+    readOnly?: boolean;
+    rawUserText?: string;
+    attachments?: Send["attachments"];
+    triggerMeta?: Record<string, unknown>;
+    deferTick?: boolean;
+  }): {
+    reviewTask: BackgroundTask;
+    xray: MatterXray;
+    checkedDocuments: IndependentVerifyCheckedDoc[];
+    checkedPaths: string[];
+  } {
+    const target = this.store.background.task(params.rootTaskId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const matter = this.store.backgroundDetail(rootId, false).task;
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
+    const reviewer = this.store.workspace.getAgent(params.reviewerAgentId);
+    if (reviewer.archived) {
+      throw new Error(`指定的复核伙伴「${reviewer.name}」已归档，无法执行复核。`);
+    }
+
+    const loadedDocs = params.documentIds && params.documentIds.length > 0
+      ? params.documentIds.map((docId) => this.store.workspace.getDocument(docId))
+      : this.store.workspace.listDocuments({ rootTaskId: rootId, limit: 3 });
+    const checkedPaths = params.targetPaths ? [...params.targetPaths] : [];
+
+    let effectiveDeliverable = params.deliverable?.trim() || undefined;
+    if (!effectiveDeliverable) {
+      const digest = this.buildRecentGroupTurnsDigest(rootId, matter);
+      if (digest) effectiveDeliverable = boundText(digest, 16_000);
+    }
+
+    const objective = params.objective?.trim() || boundText(matter.text, 4_000) || matter.title;
+    const focusPoints = params.focusPoints?.trim() || undefined;
+    const reviewPrompt = buildIndependentVerifyUserPrompt({
+      objective,
+      deliverable: effectiveDeliverable,
+      focusPoints,
+      documents: loadedDocs,
+      checkedPaths,
+    });
+
+    const safeAttachments = Array.isArray(params.attachments) ? params.attachments : [];
+    const attachmentNames = safeAttachments
+      .map((att) => (typeof att === "string" ? att : att.name))
+      .filter(Boolean);
+    const requestPrefix = params.requestedBy === "boss" ? "boss-review" : "independent-review";
+    const reviewTitle = `独立复核：${matter.title}`;
+
+    const reviewTask = this.store.createBackgroundTask({
+      ...(matter.orgId ? { orgId: matter.orgId } : {}),
+      ...(matter.projectId ? { projectId: matter.projectId } : {}),
+      requestId: `${requestPrefix}:${rootId}:${randomUUID().slice(0, 8)}`,
+      title: reviewTitle,
+      text: reviewPrompt,
+      ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
+      channelId,
+      assigneeAgentId: reviewer.id,
+      ...(params.callerAgentId ? { creatorAgentId: params.callerAgentId } : {}),
+      parentTaskId: rootId,
+      rootTaskId: rootId,
+      taskKind: "review",
+      workspaceMode: matter.workspaceMode ?? "shared",
+      ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+      ...(params.readOnly === true ? { executionSafetyMode: "readonly" as const } : {}),
+      ...(params.reviewerProviderId?.trim() ? { runtimeProviderId: params.reviewerProviderId.trim() } : {}),
+      priority: (matter.priority ?? 0) + 5,
+    });
+
+    const reviewArtifactIds = reviewTask.attachmentIds ?? [];
+    if (params.requestedBy === "boss") {
+      const rawDisplay = params.rawUserText?.trim()
+        || (focusPoints ? `/review ${focusPoints}` : "/review");
+      const mailBody = reviewArtifactIds.length > 0
+        ? rawDisplay
+        : (attachmentNames.length > 0 && rawDisplay
+          ? `${rawDisplay}\n\n[附件：${attachmentNames.join("、")}]`
+          : rawDisplay);
+      this.store.workspace.sendMail({
+        channelId,
+        taskId: rootId,
+        rootTaskId: rootId,
+        toAgentId: reviewer.id,
+        kind: "boss_instruction",
+        subject: `独立复核（${reviewer.name}）：${matter.title}`,
+        body: mailBody,
+        ...(reviewArtifactIds.length > 0 ? { artifactIds: reviewArtifactIds } : {}),
+        metadata: {
+          ...(params.triggerMeta ?? {}),
+          reviewTaskId: reviewTask.id,
+          interveningAgentId: reviewer.id,
+          reviewMode: true,
+          ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+        },
+      }, reviewTask.createdAt);
+    } else {
+      this.store.workspace.sendMail({
+        channelId,
+        taskId: reviewTask.id,
+        rootTaskId: rootId,
+        ...(params.callerAgentId ? { fromAgentId: params.callerAgentId } : {}),
+        toAgentId: reviewer.id,
+        kind: "review_request",
+        subject: `邀请「${reviewer.name}」进群独立复核`,
+        body: focusPoints || boundText(objective, 320),
+        metadata: {
+          systemReviewDispatch: true,
+          independentReview: true,
+          reviewTaskId: reviewTask.id,
+        },
+      }, reviewTask.createdAt);
+    }
+
+    const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped";
+    this.store.updateMatterMeta(rootId, {
+      ...(supersedeStaleRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? reviewTask.createdAt } : {}),
+      matterPhase: "running",
+      disposition: "in_progress",
+      waitingMeta: null,
+      closedAt: null,
+      bossSummary: `已邀请「${reviewer.name}」进群开展独立复核${focusPoints ? `：${boundText(focusPoints, 80)}` : ""}`,
+    });
+
+    if (!params.deferTick) {
+      this.callbacks.onStateChange(channelId);
+      this.callbacks.scheduleTick();
+    }
+
+    return {
+      reviewTask,
+      xray: this.store.getMatterXray(rootId),
+      checkedDocuments: loadedDocs.map((d) => ({
+        id: d.id,
+        title: d.title,
+        kind: d.kind,
+        currentRevision: d.currentRevision,
+      })),
+      checkedPaths: checkedPaths.map((p) => p.resolved),
+    };
   }
 
   /**
@@ -1410,6 +1635,7 @@ export class TeamOrchestrator {
     const channelId = task.channelId ?? "channel:general";
     const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
     const isSubtask = task.taskKind === "subtask" && rootId !== task.id;
+    const isReview = task.taskKind === "review" && rootId !== task.id;
     const isFollowup = task.taskKind === "followup" && rootId !== task.id;
     const isRecovery = task.taskKind === "recovery";
     const isMatter = task.taskKind === "matter" || rootId === task.id;
@@ -1446,6 +1672,39 @@ export class TeamOrchestrator {
             this.store.updateMatterMeta(rootId, {
               matterPhase: "cancelled",
               bossSummary: "已停止子步骤",
+            });
+          }
+        }
+        this.callbacks.onStateChange(channelId);
+        this.callbacks.scheduleTick();
+        return;
+      }
+      if (isReview) {
+        const matter = this.store.background.findTask(rootId);
+        const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+        const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
+        const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        if (matter && pendingDecisions.length === 0 && !hasLiveWork && activeAsyncCommands.length === 0) {
+          const reviewerName = task.assigneeAgentId
+            ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
+            : "复核伙伴";
+          if (status === "stopped") {
+            this.finalizeMatterDelivery(rootId, {
+              matterPhase: "completed",
+              summaryFallback: `已停止「${reviewerName}」的独立复核`,
+              sourceTaskId: task.id,
+            });
+          } else if (status === "interrupted") {
+            this.markMatterInterrupted(
+              rootId,
+              task.error || `「${reviewerName}」的独立复核已中断，可点击重试`,
+              resultText || task.result?.text,
+            );
+          } else {
+            this.finalizeMatterDelivery(rootId, {
+              matterPhase: "completed",
+              summaryFallback: `「${reviewerName}」独立复核执行受阻：${boundText(task.error || "可重试或更换复核伙伴", 90)}`,
+              sourceTaskId: task.id,
             });
           }
         }
@@ -1625,7 +1884,6 @@ export class TeamOrchestrator {
           taskKind: "review",
           workspaceMode: task.workspacePath ? "shared" : "isolated_dir",
           ...(task.workspacePath ? { workspacePath: task.workspacePath } : {}),
-          executionSafetyMode: "readonly",
           priority: (task.priority ?? 0) + 1,
         });
         this.callbacks.onStateChange(channelId);
@@ -1682,6 +1940,33 @@ export class TeamOrchestrator {
           runStartedAt: task.createdAt,
           sourceTaskId: task.id,
         });
+      }
+    } else if (isReview) {
+      const matter = this.store.background.findTask(rootId);
+      const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+      if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0) {
+        const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
+        const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const reviewerName = task.assigneeAgentId
+          ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
+          : "复核伙伴";
+        const summaryLine = extractReadableSummary(resultText, 120) || `「${reviewerName}」已完成独立复核`;
+        if (!hasLiveWork && activeAsyncCommands.length === 0) {
+          this.finalizeMatterDelivery(rootId, {
+            resultText,
+            summaryFallback: `${reviewerName}复核完成：${summaryLine}`,
+            matterPhase: "completed",
+            ...(matter.status === "completed" ? { error: null } : {}),
+            runStartedAt: task.createdAt,
+            sourceTaskId: task.id,
+          });
+        } else {
+          this.store.updateMatterMeta(rootId, {
+            matterPhase: "running",
+            disposition: "in_progress",
+            bossSummary: `${reviewerName}已完成复核，其余步骤仍在推进`,
+          });
+        }
       }
     } else if (isFollowup) {
       const matter = this.store.background.findTask(rootId);
@@ -1877,7 +2162,10 @@ export class TeamOrchestrator {
     }
     const mail = this.store.workspace.listMail({ channelId, toAgentId, limit: 50 }).find((m) => m.id === mailId);
     if (!mail) return;
+    const rootMatter = mail.rootTaskId ? this.store.background.findTask(mail.rootTaskId) : undefined;
     this.store.createBackgroundTask({
+      ...(rootMatter?.orgId ? { orgId: rootMatter.orgId } : {}),
+      ...(rootMatter?.projectId ? { projectId: rootMatter.projectId } : {}),
       requestId: `mail:${mail.id}:${randomUUID().slice(0, 8)}`,
       title: `响应协作消息：${mail.subject}`,
       text: `收到来自 ${mail.fromAgentId ?? "用户"} 的协作消息（kind: ${mail.kind}）：\n\n${mail.body}`,
@@ -1887,8 +2175,19 @@ export class TeamOrchestrator {
       parentTaskId: mail.taskId,
       rootTaskId: mail.rootTaskId,
       taskKind: mail.rootTaskId ? "subtask" : "matter",
-      workspaceMode: "isolated_dir",
+      workspaceMode: rootMatter?.workspaceMode ?? (mail.rootTaskId ? "shared" : "isolated_dir"),
+      ...(rootMatter?.workspacePath ? { workspacePath: rootMatter.workspacePath } : {}),
     });
+    if (rootMatter && rootMatter.matterPhase !== "cancelled") {
+      const targetName = this.store.workspace.findAgent(toAgentId)?.name ?? toAgentId;
+      this.store.updateMatterMeta(rootMatter.id, {
+        matterPhase: "running",
+        disposition: "in_progress",
+        waitingMeta: null,
+        closedAt: null,
+        bossSummary: `已邀请「${targetName}」接手：${boundText(mail.subject, 80)}`,
+      });
+    }
     this.callbacks.onStateChange(channelId);
     this.callbacks.scheduleTick();
   }

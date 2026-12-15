@@ -2416,14 +2416,48 @@ export function AgentWorkspaceWindow({
   const activeTasksMatter = activeTasksMatterId
     ? matters.find((m) => m.task.id === activeTasksMatterId)
     : undefined;
+  const activeMatterRunsSig = activeTasksMatterId
+    ? (bundle?.snapshot.runs ?? [])
+        .filter((r) => r.status === "running")
+        .map((r) => `${r.id}:${r.phase ?? ""}:${r.tools?.length ?? 0}:${r.backgroundTaskId ?? ""}`)
+        .join(",")
+    : "";
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${activeMatterRunsSig}`
     : "";
 
   useEffect(() => {
     if (section !== "tasks" || !activeTasksMatterId) return;
     void loadMatterXray(activeTasksMatterId);
   }, [section, activeTasksMatterId, activeTasksMatterSig, loadMatterXray]);
+
+  const viewedLiveMatterId = section === "tasks" ? activeTasksMatterId : sidebarTaskId;
+  const viewedLiveMatter = viewedLiveMatterId
+    ? (xrayByMatter[viewedLiveMatterId]?.matter ?? matters.find((m) => m.task.id === viewedLiveMatterId))
+    : undefined;
+  const viewedLiveMatterXray = viewedLiveMatterId ? xrayByMatter[viewedLiveMatterId] : undefined;
+  const viewedMatterHasActiveWork = Boolean(
+    viewedLiveMatter && (
+      viewedLiveMatter.matterPhase === "triaged"
+      || viewedLiveMatter.matterPhase === "planning"
+      || viewedLiveMatter.matterPhase === "running"
+      || viewedLiveMatter.matterPhase === "recovering"
+      || viewedLiveMatter.matterPhase === "finalizing"
+      || viewedLiveMatter.task.status === "queued"
+      || viewedLiveMatter.task.status === "running"
+      || (viewedLiveMatter.subtasksPreview ?? []).some((s) => s.status === "queued" || s.status === "running")
+      || Object.values(viewedLiveMatterXray?.runsByTask ?? {}).some((r) => r.status === "running")
+    ),
+  );
+
+  useEffect(() => {
+    if (!viewedLiveMatterId || !viewedMatterHasActiveWork) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void loadMatterXray(viewedLiveMatterId);
+    }, 1_200);
+    return () => window.clearInterval(timer);
+  }, [viewedLiveMatterId, viewedMatterHasActiveWork, loadMatterXray]);
 
   const handleOpenAgentById = useCallback((agentId: string) => {
     const target = agentsByIdRef.current.get(agentId);

@@ -2128,22 +2128,6 @@ export class AgentStore {
       matterTimeline.push(item);
       mailTimelineItemById.set(m.id, item);
     }
-    for (const sub of subtasks) {
-      if (sub.taskKind === "subtask" && sub.status === "completed" && sub.finishedAt !== undefined) {
-        const subArts = (sub.result?.artifacts ?? []).map((a) => a.id);
-        matterTimeline.push({
-          id: `subtask-done:${sub.id}`,
-          kind: "subtask_event",
-          at: sub.finishedAt,
-          taskId: sub.id,
-          ...(sub.assigneeAgentId ? { fromAgentId: sub.assigneeAgentId } : {}),
-          subKind: "completed",
-          title: `已完成子任务：${sub.title}`,
-          body: sub.result?.text ? boundText(sub.result.text.trim(), 480) : (sub.error || "步骤已完成并放行下游依赖。"),
-          ...(subArts.length ? { artifactIds: subArts } : {}),
-        });
-      }
-    }
     const reviewsByTask: Record<string, TaskReview[]> = {};
     for (const r of reviews) {
       (reviewsByTask[r.taskId] ??= []).push(r);
@@ -2157,6 +2141,134 @@ export class AgentStore {
         title: `第 ${r.round} 轮质量审校`,
         body: r.summary || (r.issues.length ? r.issues.join("\n") : "等待审校结果"),
         metadata: { round: r.round, issues: r.issues, verdict: r.verdict },
+      });
+    }
+    const completedLeadTurnWindows: { startedAt: number; endedAt: number }[] = [];
+    if (matter.task.status !== "queued" && matter.task.status !== "running") {
+      const rootSummaryRun = runsByTask[matter.task.id];
+      const rootEnd = (rootSummaryRun && rootSummaryRun.status !== "running" ? rootSummaryRun.updatedAt : undefined)
+        ?? matter.task.finishedAt
+        ?? rootSummaryRun?.updatedAt
+        ?? matter.task.updatedAt;
+      completedLeadTurnWindows.push({
+        startedAt: Math.min(matter.task.createdAt, rootSummaryRun?.startedAt ?? matter.task.createdAt),
+        endedAt: rootEnd,
+      });
+    }
+    for (const f of followups) {
+      if (f.status === "queued" || f.status === "running") continue;
+      const fSummaryRun = runsByTask[f.id];
+      const fEnd = f.finishedAt ?? fSummaryRun?.updatedAt ?? f.updatedAt;
+      completedLeadTurnWindows.push({
+        startedAt: Math.min(f.createdAt, fSummaryRun?.startedAt ?? f.createdAt),
+        endedAt: fEnd,
+      });
+    }
+
+    const triggerMailByReviewTaskId = new Map<string, (typeof mails)[number]>();
+    for (const m of mails) {
+      if (m.kind === "boss_instruction" && typeof m.metadata?.reviewTaskId === "string" && m.metadata.reviewTaskId) {
+        triggerMailByReviewTaskId.set(m.metadata.reviewTaskId, m);
+      }
+    }
+
+    const reviewRequestIdByTaskId = new Map<string, string>();
+    if (subtasks.some((s) => s.taskKind === "review")) {
+      const reqRows = this.db.prepare(
+        `SELECT id, request_id AS requestId FROM background_tasks WHERE root_task_id = ? AND task_kind = 'review'`,
+      ).all(rootTask.id) as { id: string; requestId: string }[];
+      for (const row of reqRows) {
+        reviewRequestIdByTaskId.set(row.id, row.requestId);
+      }
+    }
+
+    const liveSubtaskResults = new Map<string, BackgroundTask["result"]>();
+    for (const sub of subtasks) {
+      if (sub.taskKind !== "subtask" && sub.taskKind !== "review") continue;
+      const isReviewTurn = sub.taskKind === "review";
+      const reviewRequestId = isReviewTurn ? (reviewRequestIdByTaskId.get(sub.id) ?? "") : "";
+      const subRun = runsByTask[sub.id];
+      const liveResult = sub.result ?? (sub.status === "running" && sub.runId ? this.taskResult(sub.runId) : undefined);
+      if (liveResult) liveSubtaskResults.set(sub.id, liveResult);
+      const subArts = (liveResult?.artifacts ?? []).map((a) => a.id);
+
+      let matchedReview: TaskReview | undefined;
+      if (isReviewTurn) {
+        const roundMatch = /^review:(.+):round:(\d+)$/.exec(reviewRequestId);
+        if (roundMatch) {
+          const parentId = roundMatch[1]!;
+          const roundNum = Number(roundMatch[2]);
+          matchedReview = (reviewsByTask[parentId] ?? []).find(
+            (r) => r.round === roundNum && (!sub.assigneeAgentId || r.reviewerAgentId === sub.assigneeAgentId),
+          );
+        } else if (sub.parentTaskId) {
+          matchedReview = (reviewsByTask[sub.parentTaskId] ?? []).find(
+            (r) => !sub.assigneeAgentId || r.reviewerAgentId === sub.assigneeAgentId,
+          );
+        }
+      }
+
+      const isActiveSub = sub.status === "queued" || sub.status === "running";
+      const naturalAt = sub.status === "completed"
+        ? (sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt)
+        : isActiveSub
+          ? Math.max(sub.createdAt, subRun?.updatedAt ?? sub.updatedAt)
+          : (sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt);
+
+      let sortAt = naturalAt;
+      if (isActiveSub) {
+        for (const win of completedLeadTurnWindows) {
+          if (sub.createdAt >= win.startedAt - 1_000 && sub.createdAt <= win.endedAt + 1_000 && sortAt <= win.endedAt) {
+            sortAt = win.endedAt + 1;
+          }
+        }
+      }
+      const triggerReviewMail = isReviewTurn ? triggerMailByReviewTaskId.get(sub.id) : undefined;
+      if (triggerReviewMail && sortAt <= triggerReviewMail.createdAt) {
+        sortAt = triggerReviewMail.createdAt + 1;
+      }
+
+      const displayAt = sub.finishedAt ?? subRun?.updatedAt ?? subRun?.startedAt ?? sub.createdAt;
+      const rawBody = liveResult?.text?.trim() || "";
+      const body = rawBody
+        || (matchedReview?.summary?.trim() || "")
+        || (sub.status === "completed"
+          ? (sub.error || (isReviewTurn ? "独立复核已完成。" : "步骤已完成并放行下游依赖。"))
+          : "");
+      const isIndependentReview = isReviewTurn && (
+        reviewRequestId.startsWith("independent-review:")
+        || reviewRequestId.startsWith("boss-review:")
+        || !matchedReview
+      );
+
+      matterTimeline.push({
+        id: isReviewTurn ? `review-turn:${sub.id}` : `subtask-done:${sub.id}`,
+        kind: "subtask_event",
+        at: sortAt,
+        taskId: sub.id,
+        ...(sub.assigneeAgentId ? { fromAgentId: sub.assigneeAgentId } : {}),
+        subKind: isReviewTurn ? `review_${sub.status}` : sub.status,
+        title: sub.title,
+        body,
+        ...(subArts.length ? { artifactIds: subArts } : {}),
+        metadata: {
+          taskKind: sub.taskKind,
+          status: sub.status,
+          createdAt: sub.createdAt,
+          displayAt,
+          ...(sub.finishedAt !== undefined ? { finishedAt: sub.finishedAt } : {}),
+          ...(sub.error ? { error: sub.error } : {}),
+          ...(sub.creatorAgentId ? { creatorAgentId: sub.creatorAgentId } : {}),
+          ...(sub.parentTaskId ? { parentTaskId: sub.parentTaskId } : {}),
+          ...(sub.executionSafetyMode ? { executionSafetyMode: sub.executionSafetyMode } : {}),
+          ...(isIndependentReview ? { independentReview: true } : {}),
+          ...(matchedReview ? {
+            reviewId: matchedReview.id,
+            reviewRound: matchedReview.round,
+            reviewVerdict: matchedReview.verdict,
+            ...(matchedReview.issues.length ? { reviewIssues: matchedReview.issues } : {}),
+          } : {}),
+        },
       });
     }
     for (const d of decisions) {
@@ -2211,12 +2323,19 @@ export class AgentStore {
     for (const artId of matter.task.attachmentIds ?? []) rememberInputArtifact(artId);
     for (const art of matter.task.result?.artifacts ?? []) artifactMap.set(art.id, art);
     for (const sub of subtasks) {
-      for (const art of sub.result?.artifacts ?? []) artifactMap.set(art.id, art);
+      const subRes = liveSubtaskResults.get(sub.id) ?? sub.result;
+      for (const art of subRes?.artifacts ?? []) artifactMap.set(art.id, art);
+      for (const artId of sub.attachmentIds ?? []) rememberInputArtifact(artId);
     }
 
     // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
     const instructionMails = mails
-      .filter((m) => m.kind === "boss_instruction" && !m.metadata?.approvalId && m.metadata?.deliveryMode !== "steer")
+      .filter((m) => (
+        m.kind === "boss_instruction"
+        && !m.metadata?.approvalId
+        && !m.metadata?.reviewTaskId
+        && m.metadata?.deliveryMode !== "steer"
+      ))
       .sort((a, b) => a.createdAt - b.createdAt);
     const instructionMailByFollowup = new Map<string, (typeof instructionMails)[number]>();
     const claimedMailIds = new Set<string>();
@@ -2250,6 +2369,7 @@ export class AgentStore {
       item.kind === "mail"
       && item.subKind === "boss_instruction"
       && !item.metadata?.approvalId
+      && !item.metadata?.reviewTaskId
       && item.metadata?.deliveryMode !== "steer"
     ));
 

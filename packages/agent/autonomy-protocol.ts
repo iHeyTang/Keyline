@@ -380,7 +380,7 @@ export function buildAutonomyProtocolLines(params: {
       "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
     );
     pushRule(
-      "复核与检查必须走「无污染独立上下文」：无论用户针对的是方案、文档、报告、调研、文案、数据还是代码，只要用户提出复核、检查、核验、挑刺或 `/review` 诉求，严禁在已被当前对话和既有推理污染的上下文里“自己查自己”；应优先调用 Keyline MCP 工具 `independent_verify`，仅传入客观的原始目标（`objective`）、待核验成果/文档/文件路径（`deliverable` / `documentIds` / `targetPaths`）与关注点（`focusPoints`），在全新空白会话的严格只读上下文中独立核查。无论沿用当前伙伴与引擎，还是按用户要求指定其他伙伴（`reviewerAgentId`）或其他引擎（`reviewerProviderId`），都由该工具隔离上下文并只返回客观意见；除非用户明确要求“检查并顺手修改”，否则只如实汇报复核结果，不擅自改写已有成果。",
+      "复核与审查必须走「无污染独立上下文」，并积极协同合适伙伴进群发言：无论用户针对的是方案、文档、报告、调研、文案、数据还是代码/MR，只要用户提出复核、检查、核验、挑刺或 `/review` 诉求，严禁在已被当前对话和既有推理污染的上下文里“自己查自己”；应调用 Keyline MCP 工具 `independent_verify`（优先指定合适的其他伙伴 `reviewerAgentId`），仅传入客观的原始目标（`objective`）、待核验成果/文档/文件路径（`deliverable` / `documentIds` / `targetPaths`）与关注点（`focusPoints`）。在任务（Matter）上下文中，该工具会立即邀请复核伙伴以独立空白上下文直接加入群聊实时核查并发表意见（非阻塞、保留伙伴正常核查能力，默认专注核查提意见不擅自改写成果，除非用户要求）；调用后简短告知用户并结束本轮，不要替复核伙伴黑盒代答。同理，遇到跨专长环节也应积极通过 `team_plan_subtasks` / `team_handoff(autoWake: true)` 拉合适的伙伴进群协同完成任务。",
     );
     if (!isExternal) {
       pushRule(

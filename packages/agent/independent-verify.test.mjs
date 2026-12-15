@@ -74,9 +74,16 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
     sameAgentAsCaller: true,
   });
   assert.match(sysPrompt, /无污染独立复核/);
-  assert.match(sysPrompt, /严格只读模式/);
+  assert.match(sysPrompt, /默认专注客观核查并输出结构化复核意见/);
   assert.match(sysPrompt, /方案、文档、报告、调研结论/);
   assert.doesNotMatch(sysPrompt, /git diff|SQL 注入/i);
+
+  const strictReadOnlyPrompt = buildIndependentVerifySystemPrompt({
+    reviewerAgent: { name: "运营顾问", roleTitle: "增长与客户成功" },
+    sameAgentAsCaller: true,
+    readOnly: true,
+  });
+  assert.match(strictReadOnlyPrompt, /严格只读模式/);
 
   const userPrompt = buildIndependentVerifyUserPrompt({
     objective: normalized.objective,
@@ -105,7 +112,7 @@ test("/review command and autonomy protocol guide partners to use clean-context 
 
   const emptyComposed = composeComposerPrompt({ text: "", command: reviewCmd });
   assert.match(emptyComposed, /independent_verify/);
-  assert.match(emptyComposed, /独立只读上下文/);
+  assert.match(emptyComposed, /无当前对话污染的独立上下文/);
 
   const ownerRules = buildAutonomyProtocolLines({
     mode: "foreground_chat",
@@ -318,12 +325,12 @@ if (process.env.KEYLINE_MCP_URL && process.env.KEYLINE_MCP_TOKEN) {
   });
   const json = await res.json();
   mcpToolNames = (json.result?.tools ?? []).map((t) => t.name);
+  writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+    argv: process.argv.slice(2),
+    mcpToolNames,
+    stdin,
+  }, null, 2));
 }
-writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
-  argv: process.argv.slice(2),
-  mcpToolNames,
-  stdin,
-}, null, 2));
 console.log(JSON.stringify({ type: "thread.started", thread_id: "sess-review-ephemeral-1" }));
 console.log(JSON.stringify({
   type: "item.completed",
@@ -418,6 +425,87 @@ console.log(JSON.stringify({
     // Author's persisted matter session must stay completely intact
     const authorSession = store.workspace.getActiveSession(DEFAULT_CHANNEL_ID, specialist.id, matter.id);
     assert.equal(authorSession?.externalSessionId, "sess-author-matter-999");
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("independent_verify inside a Matter dispatches a non-blocking visible group-chat review turn and auto-selects a peer reviewer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-matter-verify-async-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const owner = store.workspace.getSecretaryAgent();
+    const dev = store.workspace.upsertAgent({
+      id: "agent:dev-owner",
+      orgId: owner.orgId,
+      name: "superun 开发工程师",
+      roleTitle: "客户端开发",
+      executionSafetyMode: "workspace_write",
+    });
+    const reviewer = store.workspace.upsertAgent({
+      id: "agent:qa-peer",
+      orgId: owner.orgId,
+      name: "代码审校官",
+      roleTitle: "代码审查与测试",
+      description: "负责 MR 复核与质量把关",
+      executionSafetyMode: "workspace_write",
+    });
+    const matter = store.createBackgroundTask({
+      orgId: owner.orgId,
+      requestId: "req-matter-ind-verify-1",
+      title: "审核推送改造 MR",
+      text: "完成推送改造并审核 3 个仓库的 MR",
+      channelId: DEFAULT_CHANNEL_ID,
+      assigneeAgentId: dev.id,
+      ownerAgentId: dev.id,
+      taskKind: "matter",
+      workspacePath: dir,
+    });
+
+    const grant = await engine.mcp.issueToken({
+      runId: "run-matter-owner-1",
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: dev.id,
+      taskId: matter.id,
+      rootTaskId: matter.id,
+      role: "leader",
+      agent: dev,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+    });
+
+    const res = await callMcp(grant.url, grant.token, "tools/call", {
+      name: "independent_verify",
+      arguments: {
+        objective: "审核 iOS 与服务端推送改造 MR",
+        deliverable: "MR !101 与 !102 已提交。",
+        focusPoints: "检查空值与重试边界",
+      },
+    });
+    const payload = JSON.parse(res.content[0].text);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.dispatched, true, "Matter independent_verify must dispatch non-blocking review turn");
+    assert.equal(payload.isolatedContext, true);
+    assert.equal(payload.readOnly, false, "must not force readonly sandbox by default");
+    assert.equal(payload.reviewerAgentId, reviewer.id, "must auto-select peer reviewer when omitted");
+    assert.ok(payload.reviewTaskId);
+
+    const reviewTask = store.background.findTask(payload.reviewTaskId);
+    assert.ok(reviewTask);
+    assert.equal(reviewTask.taskKind, "review");
+    assert.equal(reviewTask.assigneeAgentId, reviewer.id);
+    assert.equal(reviewTask.executionSafetyMode, undefined);
+
+    const xray = store.getMatterXray(matter.id);
+    assert.ok(xray.matter.collaboratorIds.includes(reviewer.id));
+    assert.ok(
+      xray.timeline.some((ev) => ev.kind === "subtask_event" && ev.taskId === reviewTask.id && ev.fromAgentId === reviewer.id),
+      "dispatched reviewer must appear in Matter timeline immediately",
+    );
   } finally {
     await engine.close();
     store.close();

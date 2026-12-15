@@ -379,10 +379,10 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       tools.push({
         name: "independent_verify",
         description: [
-          "Run a fresh-context, strictly read-only independent verification/review on any deliverable (proposal, document, report, research, email, data, or code) WITHOUT inheriting the current conversation history, eliminating confirmation bias and context pollution.",
-          "Whenever the user asks to review, verify, double-check, audit, or critique a deliverable (or invokes /review), prefer calling this tool instead of self-checking inside the polluted current conversation.",
-          "Works with the current partner/engine by default (in a brand-new blank session), or optionally with a specified `reviewerAgentId` / `reviewerProviderId` when the user asks for another partner or engine.",
-          "Returns objective findings only — never modifies files and never auto-rewrites.",
+          "Invite an independent reviewer into a fresh, unpolluted context (WITHOUT inheriting the author's prior conversation history) to objectively review/audit any deliverable (proposal, document, report, research, email, data, code, or MR).",
+          "Inside a Matter (task), this is NON-BLOCKING by default: it immediately dispatches a visible group-chat review turn so the reviewer partner joins the task stream under their own avatar & name, executes with their own tools/capabilities, and posts their full findings directly to the user and team (no 3-minute timeout, no black-box middleman). After calling it inside a Matter, briefly inform the user who was invited and finish your turn immediately.",
+          "Prefer choosing an appropriate peer partner via `reviewerAgentId` whenever another partner in the workspace can provide an independent perspective; if omitted inside a Matter, Keyline automatically selects the best available peer partner (or falls back to a clean-context pass of the current partner when solo).",
+          "Outside a Matter (direct foreground chat) or when `synchronous: true`, it runs synchronously in a blank session and returns the objective report directly.",
         ].join(" "),
         inputSchema: {
           type: "object",
@@ -402,7 +402,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
             targetPaths: {
               type: "array",
               items: { type: "string" },
-              description: "Optional workspace file or directory paths to inspect read-only.",
+              description: "Optional workspace file or directory paths for the reviewer to inspect directly.",
             },
             documentIds: {
               type: "array",
@@ -411,11 +411,19 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
             },
             reviewerAgentId: {
               type: "string",
-              description: "Optional partner ID to perform the fresh-context verification (defaults to the current partner in a clean blank session).",
+              description: "Optional partner ID to invite as the independent reviewer (strongly recommended to pick a peer specialist when available; inside a Matter, Keyline auto-selects a suitable peer if omitted).",
             },
             reviewerProviderId: {
               type: "string",
               description: "Optional runtime provider ID (from `runtime_list_providers`) to execute the verification (defaults to the chosen partner's engine).",
+            },
+            readOnly: {
+              type: "boolean",
+              description: "Optional strict read-only sandbox flag. Leave unset/false in Matters so the reviewer retains normal inspection commands & MCP tools while following non-destructive review discipline; set true only if you explicitly want a hard read-only sandbox.",
+            },
+            synchronous: {
+              type: "boolean",
+              description: "Optional: set true only if you explicitly need to block and await the report inline instead of inviting the reviewer to speak directly in the task thread.",
             },
           },
           required: ["objective"],
