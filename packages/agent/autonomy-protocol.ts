@@ -372,7 +372,7 @@ export function buildAutonomyProtocolLines(params: {
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
     pushRule(
-      "缺 Keyline 宿主权限时必须先弹卡要权限（严禁擅自降级替代）：当用户的明确需求需要你尚未开通的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
+      "缺 Keyline 宿主权限或外部 OAuth 授权时必须当轮主动要权限（严禁擅自降级替代或等用户追问）：当用户的明确需求需要你尚未开通的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth_begin`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
     );
     pushRule(
       "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",

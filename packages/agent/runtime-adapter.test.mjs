@@ -1891,3 +1891,179 @@ rl.on("line", (line) => {
   });
   assert.ok(fallbackArgs.includes('model_reasoning_effort="low"'));
 });
+
+test("AcpLocalAdapter prefers HTTP MCP when advertised, refreshes rotated per-run tokens on warm resume, and falls back to stdio otherwise", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-mcp-http-"));
+  const mockHttpAcp = join(dir, "mock-http-acp.mjs");
+  writeFileSync(mockHttpAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let lastMcpServers = [];
+let lastMethod = "";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          sessionCapabilities: { resume: {}, load: {} },
+          mcpCapabilities: { http: true },
+        },
+      },
+    });
+  } else if (msg.method === "session/new") {
+    lastMethod = "session/new";
+    lastMcpServers = msg.params?.mcpServers ?? [];
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-http-sess-1" } });
+  } else if (msg.method === "session/resume") {
+    lastMethod = "session/resume";
+    lastMcpServers = msg.params?.mcpServers ?? [];
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { text: JSON.stringify({ lastMethod, lastMcpServers }) } });
+  }
+});
+`, { mode: 0o755 });
+
+  const mockStdioAcp = join(dir, "mock-stdio-acp.mjs");
+  writeFileSync(mockStdioAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let lastMcpServers = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    lastMcpServers = msg.params?.mcpServers ?? [];
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-stdio-sess-1" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { text: JSON.stringify({ lastMcpServers }) } });
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new AcpLocalAdapter();
+  t.after(() => {
+    adapter.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const makeAgent = (providerId) => ({
+    id: `agent:${providerId}`,
+    slug: providerId,
+    name: "ACP MCP Test",
+    description: "test",
+    systemPrompt: "",
+    mcpPolicy: { team: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: true },
+    runtimeProviderId: providerId,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+    memoryMode: "private_only",
+    skillIds: [],
+    extensionIds: ["*"],
+    maxConcurrency: 1,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  const httpProvider = {
+    id: "rt:acp-http",
+    name: "ACP HTTP",
+    kind: "acp_local",
+    command: mockHttpAcp,
+    config: { args: [] },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const httpAgent = makeAgent(httpProvider.id);
+
+  const runHttpTurn = async (runId, token, resumeSessionId) => {
+    const ev = [];
+    await adapter.run({
+      runId,
+      channelId: "ch-acp-mcp",
+      agent: httpAgent,
+      provider: httpProvider,
+      cwd: dir,
+      prompt: `turn ${runId}`,
+      systemContext: "",
+      attachments: [],
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      mcpEndpoint: {
+        url: "http://127.0.0.1:45555/mcp",
+        token,
+        stdioBridgeCommand: process.execPath,
+        stdioBridgeArgs: ["/nonexistent/mcp-stdio-bridge.mjs"],
+        configFilePath: join(dir, "mcp.json"),
+      },
+      taskDir: join(dir, runId),
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+    }, (e) => ev.push(e));
+    return JSON.parse(ev.find((e) => e.type === "completed").finalText);
+  };
+
+  // Turn 1: HTTP MCP used directly when agentCapabilities.mcpCapabilities.http is true
+  const t1 = await runHttpTurn("r1", "tok_run_1_aaaaaaaaaaaaaaaaaaaaaaaa");
+  assert.equal(t1.lastMethod, "session/new");
+  assert.equal(t1.lastMcpServers.length, 1);
+  assert.equal(t1.lastMcpServers[0].type, "http");
+  assert.equal(t1.lastMcpServers[0].url, "http://127.0.0.1:45555/mcp");
+  assert.deepEqual(t1.lastMcpServers[0].headers, [
+    { name: "Authorization", value: "Bearer tok_run_1_aaaaaaaaaaaaaaaaaaaaaaaa" },
+  ]);
+
+  // Turn 2: Resuming the SAME warm process with a rotated per-run token MUST call session/resume with the new Bearer token
+  const t2 = await runHttpTurn("r2", "tok_run_2_bbbbbbbbbbbbbbbbbbbbbbbb", "acp-http-sess-1");
+  assert.equal(t2.lastMethod, "session/resume");
+  assert.deepEqual(t2.lastMcpServers[0].headers, [
+    { name: "Authorization", value: "Bearer tok_run_2_bbbbbbbbbbbbbbbbbbbbbbbb" },
+  ]);
+
+  // Stdio fallback when ACP does not advertise mcpCapabilities.http
+  const stdioProvider = {
+    id: "rt:acp-stdio",
+    name: "ACP Stdio",
+    kind: "acp_local",
+    command: mockStdioAcp,
+    config: { args: [] },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const evStdio = [];
+  await adapter.run({
+    runId: "r-stdio",
+    channelId: "ch-acp-stdio",
+    agent: makeAgent(stdioProvider.id),
+    provider: stdioProvider,
+    cwd: dir,
+    prompt: "stdio turn",
+    systemContext: "",
+    attachments: [],
+    mcpEndpoint: {
+      url: "http://127.0.0.1:45555/mcp",
+      token: "tok_stdio_cccccccccccccccccccccccc",
+      stdioBridgeCommand: process.execPath,
+      stdioBridgeArgs: ["/path/to/mcp-stdio-bridge.mjs"],
+      configFilePath: join(dir, "mcp.json"),
+    },
+    taskDir: join(dir, "r-stdio"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  }, (e) => evStdio.push(e));
+  const tStdio = JSON.parse(evStdio.find((e) => e.type === "completed").finalText);
+  assert.equal(tStdio.lastMcpServers[0].type, undefined);
+  assert.equal(tStdio.lastMcpServers[0].command, process.execPath);
+  assert.deepEqual(tStdio.lastMcpServers[0].args, ["/path/to/mcp-stdio-bridge.mjs"]);
+});

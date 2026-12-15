@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { resolveBridgeScript } from "./mcp/types.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { collectOutputArtifacts } from "./workspace-isolation.ts";
@@ -340,4 +341,59 @@ test("stagedPath user attachments ingest > 64 MiB files via O(1) move without ba
   const resolved = store.resolveArtifactBlobPath(run.artifacts[0].id);
   assert.equal(resolved.artifact.size, bigSize);
   assert.ok(resolved.path.startsWith(resolved.rootPath));
+});
+
+test("resolveBridgeScript resolves beside bundled agent-runner.mjs and LocalMcpBridge returns -32601 for unknown methods", async (t) => {
+  const dir = tempDir(t);
+  const bundledDir = join(dir, "Contents", "Resources", "raycast-runtime");
+  mkdirSync(bundledDir, { recursive: true });
+  const runnerPath = join(bundledDir, "agent-runner.mjs");
+  const bridgePath = join(bundledDir, "mcp-stdio-bridge.mjs");
+  writeFileSync(runnerPath, "// bundled runner\n");
+  writeFileSync(bridgePath, "// bundled bridge\n");
+
+  const resolved = resolveBridgeScript(pathToFileURL(runnerPath));
+  assert.equal(resolved, bridgePath);
+
+  const store = new AgentStore(join(dir, "db"));
+  t.after(() => store.close());
+  const agent = store.workspace.upsertAgent({
+    id: "agent:mcp-discover-test",
+    slug: "mcp-discover-test",
+    name: "Discover Test",
+    mcpPolicy: { team: false },
+  });
+  const run = store.begin({
+    requestId: "mcp-discover-1",
+    text: "ping",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "ping");
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: (args) => ({ ok: true, ...args }),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+  t.after(() => bridge.close());
+
+  const issued = await bridge.issueToken({
+    runId: run.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "leader",
+    agent,
+    taskDir: dir,
+  });
+  const res = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0",
+    id: 42,
+    method: "server/discover",
+    params: {},
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.error.code, -32601);
 });

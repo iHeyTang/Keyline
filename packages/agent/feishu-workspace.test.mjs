@@ -820,3 +820,12 @@ test("readFeishuDocument honors Bitable URL ?table & ?view filters, auto-paginat
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("builtin feishu-liaison skill guides agents to inspect lark-cli auth scopes and initiate same-turn OAuth", async () => {
+  const { readFileSync } = await import("node:fs");
+  const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
+  assert.match(skillText, /lark-cli auth scopes/);
+  assert.match(skillText, /lark-cli auth login --no-wait --json/);
+  assert.match(skillText, /feishu_oauth_begin/);
+  assert.match(skillText, /https:\/\/open\.feishu\.cn\/app\/<App ID>\/auth/);
+});

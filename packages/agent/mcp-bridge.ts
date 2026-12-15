@@ -36,6 +36,10 @@ const MCP_TOOL_HANDLERS = [
   handleBrowserMcpTool,
 ] as const;
 
+class McpMethodNotFoundError extends Error {
+  readonly rpcCode = -32601;
+}
+
 export class LocalMcpBridge {
   private readonly store: AgentStore;
   private readonly callbacks: McpBridgeCallbacks;
@@ -178,11 +182,14 @@ export class LocalMcpBridge {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
     } catch (error) {
+      const code = error && typeof error === "object" && "rpcCode" in error && typeof (error as { rpcCode?: unknown }).rpcCode === "number"
+        ? (error as { rpcCode: number }).rpcCode
+        : -32000;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
         jsonrpc: "2.0",
         id,
-        error: { code: -32000, message: errorMessage(error) },
+        error: { code, message: errorMessage(error) },
       }));
     }
   }
@@ -215,7 +222,7 @@ export class LocalMcpBridge {
         return { content: [{ type: "text", text: JSON.stringify(payload) }] };
       }
       default:
-        throw new Error(`Unsupported MCP method: ${method}`);
+        throw new McpMethodNotFoundError(`Unsupported MCP method: ${method}`);
     }
   }
 
