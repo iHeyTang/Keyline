@@ -961,22 +961,6 @@
   background: color-mix(in srgb, var(--keyline-accent, #2563eb) 7%, transparent);
 }
 
-.agent-composer-chip[data-kind="partner-intervene"] {
-  max-width: 280px;
-  padding-left: 4px;
-  border-radius: 999px;
-  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, transparent);
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9%, transparent);
-}
-
-.agent-composer-chip[data-kind="partner-intervene"] .pp-mofli-avatar[data-size="xs"] {
-  width: 17px;
-  height: 17px;
-  padding: 0;
-  border-radius: 999px;
-  flex: none;
-}
-
 .agent-composer-chip-token {
   flex: none;
   font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, monospace);
@@ -1132,6 +1116,32 @@
   box-shadow: 0 0 0 1.5px var(--kl-syntax-partner-bg);
 }
 
+.agent-syntax-mark[data-kind="partner"][data-has-avatar="true"] {
+  border-radius: 5px;
+  box-shadow: -1.5px 0 0 2px var(--kl-syntax-partner-bg), 0.5px 0 0 2px var(--kl-syntax-partner-bg);
+}
+
+.agent-syntax-partner-at {
+  position: relative;
+  display: inline;
+}
+
+.agent-syntax-partner-at-glyph {
+  color: transparent;
+}
+
+.agent-syntax-partner-at .agent-syntax-partner-avatar.pp-mofli-avatar[data-size="xs"] {
+  position: absolute;
+  left: calc(50% - 1.25px);
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
 .agent-syntax-mark[data-kind="command"] {
   color: var(--kl-syntax-command-fg);
   background: var(--kl-syntax-command-bg);
@@ -1152,6 +1162,10 @@
 
 .agent-composer-input-wrap[data-composing="true"] .agent-syntax-mark {
   color: transparent;
+}
+
+.agent-composer-input-wrap[data-composing="true"] .agent-syntax-partner-avatar {
+  opacity: 0;
 }
 
 .agent-composer textarea {

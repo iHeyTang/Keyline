@@ -85,7 +85,7 @@ export interface MatterReplyInteractionState {
   onPatchLedger?: (patch: MatterLedgerPatchInput) => Promise<void>;
   onSendPrompt?: (prompt: string) => Promise<void> | void;
   onPrefillPrompt?: (prompt: string) => void;
-  onSummonPartner?: (agent: AgentProfile, prefill?: string) => void;
+  onSummonPartner?: (agent: AgentProfile, prefill?: string, options?: { inferred?: boolean }) => void;
   onOpenLedger?: () => void;
   onCloseMatter?: () => Promise<void> | void;
 }

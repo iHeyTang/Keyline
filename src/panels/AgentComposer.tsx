@@ -38,10 +38,6 @@ import {
   type ComposerSlashCommand,
 } from "../../packages/agent/composer-commands.ts";
 import { PartnerAvatar } from "./PartnerAvatar";
-import {
-  removeMatterPartnerMention,
-  resolveMatterComposerTargetAgent,
-} from "./matter-partner-summon";
 import type { PartnerIdentityLike } from "./mofli-partner";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
@@ -289,7 +285,6 @@ export const AgentComposer = memo(function AgentComposer({
   recipient,
   mentionAgents = [],
   mentionPartnerMap,
-  defaultPartnerId,
   slashCommands = [],
   playbooks = [],
   projects = [],
@@ -323,7 +318,6 @@ export const AgentComposer = memo(function AgentComposer({
   recipient?: string;
   mentionAgents?: MentionableAgent[];
   mentionPartnerMap?: ReadonlyMap<string, Partial<PartnerIdentityLike>>;
-  defaultPartnerId?: string;
   slashCommands?: readonly ComposerSlashCommand[];
   playbooks?: readonly QuickAction[];
   projects?: readonly TaskProject[];
@@ -1213,12 +1207,6 @@ export const AgentComposer = memo(function AgentComposer({
     || (draft.skills?.length ?? 0) > 0
     || (draft.contextRefs?.length ?? 0) > 0,
   );
-  const interveningPartner = useMemo(
-    () => (defaultPartnerId
-      ? resolveMatterComposerTargetAgent(draft.text, mentionAgents, defaultPartnerId)
-      : undefined),
-    [defaultPartnerId, draft.text, mentionAgents],
-  );
 
   const visibleTabs: { id: ResourceCategoryTab; label: string }[] =
     paletteMode === "plus"
@@ -1727,44 +1715,8 @@ export const AgentComposer = memo(function AgentComposer({
           </div>
         )}
 
-        {(hasDirectiveChips || Boolean(interveningPartner)) && (
+        {hasDirectiveChips && (
           <div className="agent-composer-chips" aria-label="已选指令与引用上下文">
-            {interveningPartner && (
-              <span
-                className="agent-composer-chip"
-                data-kind="partner-intervene"
-                title={`发送后将在当前任务中由「${interveningPartner.name}」介入处理本轮要求`}
-              >
-                <PartnerAvatar
-                  agent={mentionPartnerMap?.get(interveningPartner.id) ?? interveningPartner}
-                  size="xs"
-                  className="agent-composer-chip-avatar"
-                  fallbackLabel={agentMonogram(interveningPartner.name)}
-                />
-                <span className="agent-composer-chip-label">
-                  叫「{interveningPartner.name}」介入
-                </span>
-                <Tooltip content="取消本次伙伴介入" placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="agent-composer-chip-remove"
-                    disabled={pending}
-                    aria-label={`取消叫 ${interveningPartner.name} 介入`}
-                    onClick={() => {
-                      onDraftChange((current) => ({
-                        ...current,
-                        text: removeMatterPartnerMention(current.text, interveningPartner),
-                        requestId: crypto.randomUUID(),
-                      }));
-                      requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
-                    }}
-                  >
-                    ×
-                  </button>
-                )} />
-              </span>
-            )}
             {draft.command && (
               <span className="agent-composer-chip" data-kind="command" title={draft.command.title}>
                 <span className="agent-composer-chip-token">{draft.command.label}</span>
@@ -1888,15 +1840,41 @@ export const AgentComposer = memo(function AgentComposer({
               className="agent-composer-backdrop"
               aria-hidden="true"
             >
-              {syntaxSegments.map((seg) => (
-                seg.kind === "text" ? (
-                  <Fragment key={seg.start}>{seg.text}</Fragment>
-                ) : (
+              {syntaxSegments.map((seg) => {
+                if (seg.kind === "text") {
+                  return <Fragment key={seg.start}>{seg.text}</Fragment>;
+                }
+                if (seg.kind === "partner" && seg.text.startsWith("@")) {
+                  const partner = (seg.agentId ? mentionPartnerMap?.get(seg.agentId) : undefined)
+                    ?? (seg.agentId ? mentionAgents.find((a) => a.id === seg.agentId) : undefined);
+                  if (partner) {
+                    return (
+                      <mark
+                        key={seg.start}
+                        className="agent-syntax-mark"
+                        data-kind="partner"
+                        data-has-avatar="true"
+                      >
+                        <span className="agent-syntax-partner-at">
+                          <span className="agent-syntax-partner-at-glyph">@</span>
+                          <PartnerAvatar
+                            agent={partner}
+                            size="xs"
+                            className="agent-syntax-partner-avatar"
+                            fallbackLabel={agentMonogram(seg.agentName ?? seg.text.slice(1))}
+                          />
+                        </span>
+                        {seg.text.slice(1)}
+                      </mark>
+                    );
+                  }
+                }
+                return (
                   <mark key={seg.start} className="agent-syntax-mark" data-kind={seg.kind}>
                     {seg.text}
                   </mark>
-                )
-              ))}
+                );
+              })}
               {draft.text.endsWith("\n") ? "\u200b" : null}
             </div>
           )}

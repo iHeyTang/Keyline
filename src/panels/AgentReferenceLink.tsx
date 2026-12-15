@@ -1,4 +1,4 @@
-import { isValidElement, memo, type MouseEvent, type ReactNode } from "react";
+import { isValidElement, memo, useMemo, type MouseEvent, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/button.css";
 import "../../packages/ui/tooltip.css";
@@ -10,7 +10,10 @@ import {
   useKeylineMarkdownWorkspace,
   useMatterReplyInteraction,
 } from "./AgentSnippetCard";
-import { buildCanonicalPartnerHref } from "./matter-partner-summon";
+import {
+  buildCanonicalPartnerHref,
+  extractPartnerTaskFromMarkdownContext,
+} from "./matter-partner-summon";
 import { PartnerAvatar } from "./PartnerAvatar";
 import "./agent-snippet.css";
 
@@ -61,6 +64,9 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
   parsed,
   linkProps,
   onOpenLink,
+  sourceMarkdown,
+  sourceStartOffset,
+  sourceEndOffset,
   className,
   children,
 }: {
@@ -74,6 +80,9 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
     onAuxClick: (event: MouseEvent<HTMLAnchorElement>) => void;
   };
   onOpenLink(href: string): void;
+  sourceMarkdown?: string;
+  sourceStartOffset?: number;
+  sourceEndOffset?: number;
   className?: string;
   children: ReactNode;
 }) {
@@ -92,14 +101,24 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
     && resolved
     && !resolved.archived,
   );
+  const inferredPrefill = useMemo(() => {
+    if (!canSummonInMatter || parsed.prefill || !sourceMarkdown) return undefined;
+    return extractPartnerTaskFromMarkdownContext(sourceMarkdown, {
+      href: linkProps.href,
+      startOffset: sourceStartOffset,
+      endOffset: sourceEndOffset,
+      labelText: labelFromChildren || undefined,
+    });
+  }, [canSummonInMatter, parsed.prefill, sourceMarkdown, linkProps.href, sourceStartOffset, sourceEndOffset, labelFromChildren]);
+  const effectivePrefill = parsed.prefill ?? inferredPrefill;
   const canonicalHref = resolved
     ? buildCanonicalPartnerHref(resolved.id, parsed.view, parsed.prefill)
     : linkProps.href;
   const tip = parsed.view === "config"
     ? `打开「${displayLabel}」伙伴配置`
     : canSummonInMatter
-      ? (parsed.prefill
-          ? `在当前任务中叫「${displayLabel}」介入并预填指令`
+      ? (effectivePrefill
+          ? `在当前任务中叫「${displayLabel}」介入并带入任务内容`
           : `在当前任务中叫「${displayLabel}」介入处理`)
       : parsed.prefill
         ? `跳转到「${displayLabel}」对话并预填消息`
@@ -107,7 +126,9 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     if (canSummonInMatter && resolved && matterReply.onSummonPartner) {
-      matterReply.onSummonPartner(resolved, parsed.prefill);
+      matterReply.onSummonPartner(resolved, effectivePrefill, {
+        inferred: !parsed.prefill && Boolean(inferredPrefill),
+      });
       return;
     }
     onOpenLink(canonicalHref);
@@ -149,8 +170,22 @@ const AgentPartnerReferenceLink = memo(function AgentPartnerReferenceLink({
   );
 });
 
-export const AgentReferenceLink = memo(function AgentReferenceLink({ href, onOpenLink, children, className }: {
-  href: string; onOpenLink(href: string): void; children: ReactNode; className?: string;
+export const AgentReferenceLink = memo(function AgentReferenceLink({
+  href,
+  onOpenLink,
+  sourceMarkdown,
+  sourceStartOffset,
+  sourceEndOffset,
+  children,
+  className,
+}: {
+  href: string;
+  onOpenLink(href: string): void;
+  sourceMarkdown?: string;
+  sourceStartOffset?: number;
+  sourceEndOffset?: number;
+  children: ReactNode;
+  className?: string;
 }) {
   const parsed = agentInternalLink(href);
   const kind = parsed?.kind;
@@ -164,7 +199,15 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({ href, onOpe
 
   if (parsed?.kind === "agent") {
     return (
-      <AgentPartnerReferenceLink parsed={parsed} linkProps={linkProps} onOpenLink={onOpenLink} className={className}>
+      <AgentPartnerReferenceLink
+        parsed={parsed}
+        linkProps={linkProps}
+        onOpenLink={onOpenLink}
+        sourceMarkdown={sourceMarkdown}
+        sourceStartOffset={sourceStartOffset}
+        sourceEndOffset={sourceEndOffset}
+        className={className}
+      >
         {children}
       </AgentPartnerReferenceLink>
     );
