@@ -77,9 +77,18 @@ export function ToolPanelHost({
   }, []);
 
   const handleOpenUrl = useCallback(async (rawUrl: string) => {
-    const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    let url = typeof rawUrl === "string" ? rawUrl.trim() : "";
     if (!url) return;
     if (/^keyline:\/\//i.test(url)) {
+      // Auto-inherit active projectId for keyline://task/new when tool didn't pass one explicitly.
+      if (projectId && /^keyline:\/\/task\/new(?:\?|$)/i.test(url)) {
+        const qIdx = url.indexOf("?");
+        const params = new URLSearchParams(qIdx >= 0 ? url.slice(qIdx + 1) : "");
+        if (!params.get("projectId") && !params.get("project")) {
+          params.set("projectId", projectId);
+          url = `keyline://task/new?${params.toString()}`;
+        }
+      }
       if (onOpenLinkRef.current) {
         onOpenLinkRef.current(url);
         return;
@@ -96,7 +105,7 @@ export function ToolPanelHost({
       return;
     }
     await invoke("agent_open_link", { url });
-  }, []);
+  }, [projectId]);
 
   const runEffects = useCallback(async (effects?: A2UIEffect[]) => {
     if (!effects?.length) return;
@@ -123,6 +132,20 @@ export function ToolPanelHost({
           if (saved) showToast(`已保存 ${eff.filename}`, "ok");
         } else if (eff.type === "open_url") {
           await handleOpenUrl(eff.url);
+        } else if (eff.type === "open_new_task") {
+          const params = new URLSearchParams();
+          if (typeof eff.text === "string" && eff.text.trim()) {
+            params.set("text", eff.text.trim().slice(0, 4_000));
+          }
+          const targetProjectId = (typeof eff.projectId === "string" && eff.projectId.trim())
+            || projectId
+            || "";
+          if (targetProjectId) params.set("projectId", targetProjectId);
+          if (typeof eff.agentId === "string" && eff.agentId.trim()) {
+            params.set("agentId", eff.agentId.trim());
+          }
+          const qs = params.toString();
+          await handleOpenUrl(qs ? `keyline://task/new?${qs}` : "keyline://task/new");
         } else if (eff.type === "send_to_partner") {
           const attachments = eff.imageBase64
             ? [{

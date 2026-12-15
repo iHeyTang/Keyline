@@ -43,12 +43,13 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 ## 4. Action 与 Effects
 
 - **Action 写法**：`{ "name": "action_name", "context": { "key": "literal", "bound": { "path": "/field" } } }`
-- **全部 8 种 Effects**：
+- **全部 9 种 Effects**：
   - `{ type: "toast", text, tone?: "ok"|"info"|"warn"|"error" }`
   - `{ type: "copy_text", text }`
   - `{ type: "copy_image", base64 }`
   - `{ type: "save_file", filename, text?, base64? }`
   - `{ type: "open_tool", toolId, initialInput?, pinned? }`
-  - `{ type: "open_url", url }`（同时支持外部 `https://` 与 Keyline 内部深链 `keyline://task/<id>`、`keyline://doc/<id>`、`keyline://artifact/<id>`、`keyline://agent/<id>`、`keyline://tool/<id>`、`keyline://inbox`；`Markdown` 与 `Table` 单元格中的 `keyline://` 链接亦支持点击直达）
+  - `{ type: "open_url", url }`（同时支持外部 `https://` 与 Keyline 内部深链 `keyline://task/<id>`、`keyline://task/new?...`、`keyline://doc/<id>`、`keyline://artifact/<id>`、`keyline://agent/<id>`、`keyline://tool/<id>`、`keyline://inbox`；`Markdown` 与 `Table` 单元格中的 `keyline://` 链接亦支持点击直达）
+  - `{ type: "open_new_task", text?, projectId?, agentId? }`（免权限：直接拉起 Keyline 原生「新建任务」弹窗并自动预填内容、归属项目与负责伙伴，由用户确认派发；未传 `projectId` 时自动继承当前工具所在项目）
   - `{ type: "send_to_partner", text?, imageBase64?, imageName? }`
   - `{ type: "prompt_secret", key, label, title?, description?, placeholder?, afterAction?: "refresh" }`（需声明 `secrets` 权限：弹出 Keyline 原生密码框，Rust 直写系统钥匙串后自动触发 `afterAction` 刷新面板）

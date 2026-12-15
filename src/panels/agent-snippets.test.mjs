@@ -33,6 +33,15 @@ test("agentInternalLink parses partner chat/config links, prefill prompts, tasks
     { kind: "task", id: "01967289-7940-7800-8000-1aee34da0001" },
   );
   assert.deepEqual(
+    agentInternalLink("keyline://task/new?text=%E8%B7%9F%E8%BF%9B%E9%A3%9E%E4%B9%A6%E6%8E%A5%E5%8F%A3&projectId=proj-superun&agentId=agent%3Afeishu"),
+    { kind: "task_new", text: "跟进飞书接口", projectId: "proj-superun", agentId: "agent:feishu" },
+  );
+  assert.deepEqual(
+    agentInternalLink("keyline://task/new"),
+    { kind: "task_new" },
+  );
+  assert.equal(isSafeAgentHref("keyline://task/new?text=hello"), true);
+  assert.deepEqual(
     agentInternalLink("keyline://doc/doc-plan-42"),
     { kind: "doc", id: "doc-plan-42" },
   );

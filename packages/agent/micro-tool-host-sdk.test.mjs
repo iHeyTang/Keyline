@@ -59,9 +59,10 @@ test("Micro-tool Host SDK permission metadata, risk classification, and red-line
   assert.equal(hasElevatedMicroToolPermissions(["storage", "keyline:tasks:read"]), false);
   assert.equal(hasElevatedMicroToolPermissions(["storage", "keyline:tasks:write"]), true);
 
-  // Security red-lines must NEVER be registered in the Host API catalog
+  // Security red-lines & disabled silent task creation must NEVER be registered in the Host API catalog
   const registeredMethods = new Set(MICRO_TOOL_HOST_API_SPECS.map((s) => s.method));
   for (const forbidden of [
+    "keyline.tasks.create",
     "keyline.approval_resolve",
     "keyline.matter_delete",
     "keyline.project_delete",
@@ -383,7 +384,26 @@ export default async function run(input, ctx) {
   } catch (err) {
     selfBlocked = /循环调用/.test(String(err?.message ?? err));
   }
-  return { output: { renamed, disp, wikiPath: wiki?.relativePath, memKey: mem?.key, helper: helper?.output, selfBlocked } };
+  let silentCreateBlocked = false;
+  let silentCreateHint = "";
+  try {
+    await ctx.keyline.call("tasks.create", { text: "不应静默创建" });
+  } catch (err) {
+    silentCreateHint = String(err?.message ?? err);
+    silentCreateBlocked = silentCreateHint.includes("open_new_task") && silentCreateHint.includes("keyline://task/new");
+  }
+  return {
+    output: {
+      renamed,
+      disp,
+      wikiPath: wiki?.relativePath,
+      memKey: mem?.key,
+      helper: helper?.output,
+      selfBlocked,
+      silentCreateBlocked,
+      hasCreateHelper: typeof ctx.keyline.tasks.create === "function",
+    },
+  };
 }
 `, "utf8");
     const writerTool = await engine.handle("tool_import_package", {
@@ -402,6 +422,8 @@ export default async function run(input, ctx) {
     assert.equal(runRes.output.memKey, "owner");
     assert.deepEqual(runRes.output.helper, { upper: "SUPERUN" });
     assert.equal(runRes.output.selfBlocked, true);
+    assert.equal(runRes.output.silentCreateBlocked, true);
+    assert.equal(runRes.output.hasCreateHelper, false);
     assert.ok(helperTool.id);
 
     // Verify audit trail recorded both allowed writes and earlier denials

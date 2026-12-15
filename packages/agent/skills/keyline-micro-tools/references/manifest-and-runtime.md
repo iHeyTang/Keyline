@@ -36,7 +36,7 @@
   - **基础沙盒权限**：`storage`、`secrets`、`fs:read`、`fs:write`（高风险）、`net:read`、`net:write`（高风险）、`clipboard:write`、`env:read`、`process:exec`（高风险）。纯文本/计算留空数组 `[]`。需要令牌/密码时务必声明 `secrets`。
   - **Keyline 本体 Host SDK 权限**：
     - `keyline:tasks:read`（标准）：读取任务列表/详情、收件箱、动态
-    - `keyline:tasks:write`（高风险）：发起任务、补充指示、重命名、改流转状态/项目/账本
+    - `keyline:tasks:write`（高风险）：更新已有任务（补充指示、重命名、改流转状态/项目/账本；新建任务请走 `open_new_task` effect 拉起原生弹窗，禁止静默创建）
     - `keyline:projects:read`（标准）：读取项目、Wiki、版本化文档、交付产物
     - `keyline:projects:write`（高风险）：写入项目 Wiki、创建/更新版本化文档及状态
     - `keyline:workspace:read`（标准）：全工作台全文检索、读取伙伴/工具/技能/快捷指令/统一记忆
@@ -149,8 +149,7 @@ export function onAction(action, state, ctx) {
     - `await ctx.keyline.tasks.list({ projectId?, allProjects?, phase?, query?, limit? })` -> `{ projectId, total, tasks: [{ id, title, status, phase, disposition, interactionState, projectId, projectName, ownerAgentId, ownerAgentName, bossSummary, pendingDecisionCount, artifactCount, subtaskCount, progressDone, progressTotal, createdAt, updatedAt, finishedAt, link }] }`（项目工具不传 `projectId` 且未设 `allProjects: true` 时，自动收口在当前 `ctx.project.id`）
     - `await ctx.keyline.tasks.get(taskId)` -> 任务完整摘要、子任务、交付物、关联文档（含 `link`）、产物（含 `previewLink`）与工作账本
     - `await ctx.keyline.tasks.inbox({ includeResolved? })` / `await ctx.keyline.tasks.activity({ limit? })`
-  - `keyline:tasks:write`：
-    - `await ctx.keyline.tasks.create({ title?, text, projectId?, ownerAgentId? })`
+  - `keyline:tasks:write`（仅更新已有任务；新建任务请用 `open_new_task` effect 拉起原生弹窗，免写权限）：
     - `await ctx.keyline.tasks.instruct(taskId, instruction, { deliveryMode?, assigneeAgentId? })`
     - `await ctx.keyline.tasks.rename(taskId, title)`
     - `await ctx.keyline.tasks.setDisposition(taskId, disposition, waitingMeta?)`

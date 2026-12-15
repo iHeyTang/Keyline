@@ -30,7 +30,8 @@ metadata:
   - **异步数据自行处理并推送**：若需要调用网络接口、`ctx.keyline.*` 本体接口、`ctx.exec` 或 `ctx.secrets`，在同步 `init()` 中启动后台异步函数（不 `await`，如 `void refreshInBackground(ctx)`），完成后写入本地缓存并调用 `ctx.update(nextSurface)` 推送最新面板；有多路数据源时可先到先推（渐进呈现），务必用自增序号防旧请求覆盖新结果，并用 `try / catch` 兜底异常通过 `ctx.update(...)` 呈现友好错误。
 - **优先直连 Keyline 本体 Host SDK（`ctx.keyline.*`）**：
   - 需要读取/检索项目任务、关联任务并点击直达、读写项目 Wiki/文档、全局检索、查看或触发自动化，或复用 Keyline 已授权的飞书/GitHub/Apple 日历提醒时，**直接在 `manifest.json` 声明最小必要 `keyline:*` 权限并调用 `await ctx.keyline.*`**（完整接口目录见 `references/manifest-and-runtime.md`），**严禁**退化为让用户手动粘贴 `keyline://task/...` 链接或重复配置飞书/GitHub 令牌。
-  - A2UI 面板中的 `open_url` effect 与 `Markdown`/`Table` 链接原生支持 `keyline://task/<id>`、`keyline://doc/<id>`、`keyline://artifact/<id>`、`keyline://agent/<id>`、`keyline://tool/<id>`、`keyline://inbox` 内部跳转（内嵌面板与独立置顶窗均可用）。
+  - A2UI 面板中的 `open_url` effect 与 `Markdown`/`Table` 链接原生支持 `keyline://task/<id>`、`keyline://task/new?...`、`keyline://doc/<id>`、`keyline://artifact/<id>`、`keyline://agent/<id>`、`keyline://tool/<id>`、`keyline://inbox` 内部跳转（内嵌面板与独立置顶窗均可用）。
+  - **新建任务走原生弹窗（禁止静默建任务）**：从微工具发起新任务时，使用 A2UI effect `{ type: "open_new_task", text?, projectId?, agentId? }`（或 `open_url` 传 `keyline://task/new?...`）直接拉起 Keyline 原生「新建任务」弹窗并自动预填内容与归属项目，由用户确认派发（免写权限）。
   - **交互不卡死**：`onAction` 遇到耗时刷新时，也推荐先立即返回「刷新中」界面，再在后台完成后调用 `ctx.update(...)`，避免面板其他按钮在刷新期间被全局禁用。
 - **已安装运行槽（只读产物，禁止手改）**：`{{micro_tool_packages_dir}}/<slug>/`
   - 由 `keyline_save_micro_tool` 或 `keyline_import_tool_package` 自动原子同步；切勿直接修改此目录。
