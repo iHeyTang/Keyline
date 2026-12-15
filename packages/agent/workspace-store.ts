@@ -4653,6 +4653,10 @@ export class WorkspaceStore {
       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
       .run(key, JSON.stringify(value), at);
   }
+
+  deleteWorkspaceSetting(key: string): void {
+    this.db.prepare("DELETE FROM agent_workspace_settings WHERE key = ?").run(key);
+  }
 }
 
 interface McpServerRow {

@@ -9,6 +9,7 @@ import {
   Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
 import type {
+  AbnormalExitRecoveryItem, AbnormalExitRecoveryResumeResult,
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, GitHubWatcher, GitHubWatchEventType, GitHubWatchReplyMode, InboxItem,
   MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization, PlatformEndpoint,
@@ -157,6 +158,11 @@ import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
+import {
+  AbnormalExitRecoveryModal,
+  type AbnormalExitRecoveryFailure,
+} from "./AbnormalExitRecoveryModal";
+import { formatAbnormalExitResumeWhisper } from "../shared/abnormal-exit-recovery";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import type { ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
@@ -295,6 +301,9 @@ export function AgentWorkspaceWindow({
   const projectReorderSeqRef = useRef(0);
   const [waitModalRequest, setWaitModalRequest] = useState<{ matter: MatterSummary; initialReason?: string } | null>(null);
   const [waitModalBusy, setWaitModalBusy] = useState(false);
+  const [abnormalExitRecoveryBusy, setAbnormalExitRecoveryBusy] = useState(false);
+  const [abnormalExitRecoveryFailures, setAbnormalExitRecoveryFailures] = useState<AbnormalExitRecoveryFailure[]>([]);
+  const [locallyHiddenRecoveryId, setLocallyHiddenRecoveryId] = useState<string | null>(null);
   const openTasksNavRef = useRef<() => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
@@ -1044,7 +1053,9 @@ export function AgentWorkspaceWindow({
       }),
       listen<WorkspaceOpenTarget>("agent-workspace-open", (event) => receive(event.payload)),
       listen<string>("agent-runtime-error", (event) => {
-        if (mounted) setError(event.payload);
+        if (!mounted) return;
+        setError(event.payload);
+        scheduleEventBundleSync(600);
       }),
     ]).then((list) => {
       if (mounted) unlisteners.push(...list);
@@ -2975,6 +2986,81 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, providersById, showDotWhisper]);
 
+  const pendingAbnormalExitRecovery = bundle?.abnormalExitRecovery ?? null;
+  const abnormalExitRecoveryOpen = Boolean(
+    pendingAbnormalExitRecovery
+    && pendingAbnormalExitRecovery.items.length > 0
+    && !showOrgOnboarding
+    && !showFirstAgentOnboarding
+    && locallyHiddenRecoveryId !== pendingAbnormalExitRecovery.recoveryId,
+  );
+
+  useEffect(() => {
+    setAbnormalExitRecoveryFailures([]);
+  }, [pendingAbnormalExitRecovery?.recoveryId]);
+
+  const handleResumeAbnormalExitRecovery = useCallback(async (selectedItemIds: string[]) => {
+    const recovery = bundle?.abnormalExitRecovery;
+    if (!recovery || abnormalExitRecoveryBusy || selectedItemIds.length === 0) return;
+    setAbnormalExitRecoveryBusy(true);
+    setAbnormalExitRecoveryFailures([]);
+    try {
+      const result = await workspaceRpc<AbnormalExitRecoveryResumeResult>("abnormal_exit_recovery_resume", {
+        recoveryId: recovery.recoveryId,
+        itemIds: selectedItemIds,
+      });
+      setBundle((prev) => (prev ? { ...prev, abnormalExitRecovery: result.remainingRecovery } : prev));
+      setAbnormalExitRecoveryFailures(result.failed);
+      await loadBundle();
+      if (xrayMatterId) {
+        await loadMatterXray(xrayMatterId);
+      }
+      if (result.failed.length === 0) {
+        showDotWhisper(formatAbnormalExitResumeWhisper(result.resumedIds.length, result.skippedIds.length));
+      } else if (result.resumedIds.length > 0) {
+        showDotWhisper(`已恢复 ${result.resumedIds.length} 个任务，另有 ${result.failed.length} 个失败`);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setAbnormalExitRecoveryBusy(false);
+    }
+  }, [abnormalExitRecoveryBusy, bundle?.abnormalExitRecovery, loadBundle, loadMatterXray, showDotWhisper, xrayMatterId]);
+
+  const handleDismissAbnormalExitRecovery = useCallback(async () => {
+    const recovery = bundle?.abnormalExitRecovery;
+    if (!recovery || abnormalExitRecoveryBusy) return;
+    setAbnormalExitRecoveryBusy(true);
+    try {
+      await workspaceRpc("abnormal_exit_recovery_dismiss", { recoveryId: recovery.recoveryId });
+      setBundle((prev) => (prev ? { ...prev, abnormalExitRecovery: null } : prev));
+      setAbnormalExitRecoveryFailures([]);
+      showDotWhisper("已暂存，可随时在对应任务中手动继续");
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setAbnormalExitRecoveryBusy(false);
+    }
+  }, [abnormalExitRecoveryBusy, bundle?.abnormalExitRecovery, showDotWhisper]);
+
+  const handleInspectAbnormalExitItem = useCallback(async (item: AbnormalExitRecoveryItem) => {
+    const recovery = bundle?.abnormalExitRecovery;
+    if (recovery) {
+      setLocallyHiddenRecoveryId(recovery.recoveryId);
+    }
+    if (item.orgId && item.orgId !== activeOrgId) {
+      await handleSelectOrg(item.orgId);
+    }
+    if (item.kind === "matter" && item.rootTaskId) {
+      await focusMatterById(item.rootTaskId);
+      return;
+    }
+    setPartnerConfigMode(null);
+    setChannelId(item.channelId);
+    setSection("chat");
+    await loadBundle(item.channelId, item.orgId);
+  }, [activeOrgId, bundle?.abnormalExitRecovery, focusMatterById, handleSelectOrg, loadBundle, setChannelId, setSection]);
+
   const handleArchiveChannel = async (ch: Channel) => {
     try {
       await workspaceRpc("channel_update", { id: ch.id, archived: true });
@@ -4370,7 +4456,8 @@ export function AgentWorkspaceWindow({
     || chatComposerPreviewOpen
     || Boolean(editingOrg)
     || Boolean(projectModal)
-    || Boolean(waitModalRequest);
+    || Boolean(waitModalRequest)
+    || abnormalExitRecoveryOpen;
 
   const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && docSidebarOpen;
 
@@ -8171,6 +8258,17 @@ export function AgentWorkspaceWindow({
           }}
         />
       )}
+
+      <AbnormalExitRecoveryModal
+        open={abnormalExitRecoveryOpen}
+        record={pendingAbnormalExitRecovery}
+        showOrgBadge={organizations.length > 1}
+        busy={abnormalExitRecoveryBusy}
+        failures={abnormalExitRecoveryFailures}
+        onResume={handleResumeAbnormalExitRecovery}
+        onDismiss={handleDismissAbnormalExitRecovery}
+        onInspectItem={handleInspectAbnormalExitItem}
+      />
 
       {pendingDeleteMatter && (
         <ConfirmModal

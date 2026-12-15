@@ -3045,6 +3045,7 @@ pub fn run() {
         .manage(ContextPanel::default())
         .manage(LauncherContext::default())
         .manage(AgentWorkspaceTarget::default())
+        .manage(crate::session_lifecycle::SessionLifecycleState::default())
         .manage(PendingDeepLink::default())
         .manage(DesktopPetAnchor::default())
         .manage(NotificationDedup::default())
@@ -3253,6 +3254,12 @@ pub fn run() {
         ])
         .setup(|app| {
             let initial_yielding = crate::coexistence::initialize(app.handle());
+            if let Err(error) = app
+                .state::<crate::session_lifecycle::SessionLifecycleState>()
+                .initialize(app.handle())
+            {
+                eprintln!("Could not initialize app session lifecycle state: {error}");
+            }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
@@ -3573,6 +3580,8 @@ pub fn run() {
         .expect("failed to initialize Keyline")
         .run(|app, event| match event {
             RunEvent::Exit => {
+                app.state::<crate::session_lifecycle::SessionLifecycleState>()
+                    .mark_clean_exit();
                 crate::coexistence::shutdown();
                 #[cfg(target_os = "macos")]
                 {

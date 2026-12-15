@@ -14,6 +14,7 @@ mod permissions;
 mod platform;
 mod qr_decode;
 mod records;
+mod session_lifecycle;
 mod shortcut;
 mod system_clipboard;
 mod video_poster;

@@ -88,6 +88,7 @@ pub(crate) struct AgentState {
     artifact_path_cache: Mutex<VecDeque<CachedArtifactPath>>,
     submitting: Mutex<()>,
     next_id: AtomicU64,
+    worker_generation: AtomicU64,
 }
 
 #[derive(Default)]
@@ -383,7 +384,13 @@ impl AgentState {
             .is_none_or(|worker| !worker.client.is_live())
         {
             runtime.worker.take();
-            runtime.worker = Some(Worker::start(app)?);
+            let generation = self.worker_generation.load(Ordering::Acquire);
+            let launch_ctx = app
+                .try_state::<crate::session_lifecycle::SessionLifecycleState>()
+                .and_then(|state| state.worker_launch_context(generation));
+            let started = Worker::start(app, launch_ctx.as_ref())?;
+            self.worker_generation.fetch_add(1, Ordering::AcqRel);
+            runtime.worker = Some(started);
         }
         runtime
             .worker
@@ -590,7 +597,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "apple_reminders_create"
         | "apple_mail_search"
         | "app_update_check"
-        | "app_diagnostics_export" => IO_RPC_TIMEOUT,
+        | "app_diagnostics_export"
+        | "abnormal_exit_recovery_resume" => IO_RPC_TIMEOUT,
 
         _ => ACK_TIMEOUT,
     }
@@ -647,7 +655,10 @@ fn data_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .join("agent"))
 }
 
-fn worker_command(app: &AppHandle) -> Result<Command, String> {
+fn worker_command(
+    app: &AppHandle,
+    launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
+) -> Result<Command, String> {
     let runner = app
         .path()
         .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
@@ -675,6 +686,22 @@ fn worker_command(app: &AppHandle) -> Result<Command, String> {
         .arg("--data-dir")
         .arg(data_dir)
         .env("KEYLINE_INSTANCE_ID", &app.config().identifier);
+    if let Some(ctx) = launch_ctx {
+        command
+            .arg("--launch-session-id")
+            .arg(&ctx.launch_session_id);
+        if let Some(reason) = ctx.abnormal_exit_reason {
+            command.arg("--abnormal-exit-reason").arg(reason);
+        }
+        if let Some(prev_id) = ctx.previous_session_id.as_deref() {
+            command.arg("--previous-session-id").arg(prev_id);
+        }
+        if let Some(prev_started_at) = ctx.previous_started_at {
+            command
+                .arg("--previous-session-started-at")
+                .arg(prev_started_at.to_string());
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         command.creation_flags(0x08000000);
@@ -683,8 +710,11 @@ fn worker_command(app: &AppHandle) -> Result<Command, String> {
 }
 
 impl Worker {
-    fn start(app: &AppHandle) -> Result<Self, String> {
-        let child = worker_command(app)?
+    fn start(
+        app: &AppHandle,
+        launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
+    ) -> Result<Self, String> {
+        let child = worker_command(app, launch_ctx)?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1567,6 +1597,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "app_update_check",
     "app_diagnostics_export",
     "cli_bridge_status",
+    "abnormal_exit_recovery_get",
+    "abnormal_exit_recovery_resume",
+    "abnormal_exit_recovery_dismiss",
 ];
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {

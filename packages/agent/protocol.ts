@@ -2177,6 +2177,55 @@ export interface Send {
   externalOrigin?: MessageExternalOrigin;
 }
 
+export type AbnormalExitReason = "app_crash" | "worker_crash";
+
+export type AbnormalExitRecoveryItemKind = "matter" | "direct_chat";
+
+export interface AbnormalExitRecoveryItem {
+  id: string;
+  kind: AbnormalExitRecoveryItemKind;
+  title: string;
+  detail?: string;
+  orgId?: string;
+  orgName?: string;
+  projectId?: string;
+  projectName?: string;
+  channelId: string;
+  agentId?: string;
+  agentName?: string;
+  rootTaskId?: string;
+  interruptedTaskIds?: string[];
+  runIds: string[];
+  originalUserText?: string;
+  topicId?: string;
+  interruptedAt: number;
+}
+
+export interface AbnormalExitRecoveryRecord {
+  recoveryId: string;
+  reason: AbnormalExitReason;
+  detectedAt: number;
+  launchSessionId?: string;
+  previousSessionId?: string;
+  previousSessionStartedAt?: number;
+  items: AbnormalExitRecoveryItem[];
+}
+
+export interface AbnormalExitRecoveryResumeResult {
+  recoveryId: string;
+  resumedIds: string[];
+  skippedIds: string[];
+  failed: { id: string; title: string; error: string }[];
+  remainingRecovery: AbnormalExitRecoveryRecord | null;
+}
+
+export function buildDirectChatInterruptedResumePrompt(originalUserText?: string | null): string {
+  const cleanOriginal = (originalUserText ?? "").trim();
+  return cleanOriginal
+    ? `上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成我的问题：${cleanOriginal}`
+    : "上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成。";
+}
+
 export interface SendReceipt {
   runId: string;
   topicId?: string;
