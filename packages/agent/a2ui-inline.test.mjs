@@ -4,8 +4,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  classifyInlineA2UIAction,
   coerceA2UIBadge,
   coerceA2UIText,
+  formatA2UIActionPreview,
   isA2UIFenceLanguage,
   isCloseMatterA2UIAction,
   isMutatingInlineA2UIAction,
@@ -492,11 +494,55 @@ test("inline A2UI prefill preserves multiline line breaks and composer allows co
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
 
-  assert.match(skillMd, /多项 `prefill` 模板逐项换行/);
+  assert.match(skillMd, /`prefill` 按钮文案自解释 \+ 多项模板逐项换行/);
   assert.match(skillMd, /"prefill":\s*"[^"]*\\n1\./);
   assert.match(agentCss, /\.agent-composer textarea\s*\{[\s\S]*?max-height:\s*min\(220px,\s*34vh\);/);
-  assert.match(workspaceSrc, /onPrefillPrompt=\{\(prompt\)\s*=>\s*\{[\s\S]*?setSelectionRange\(end,\s*end\)/);
-  assert.match(xraySrc, /handlePrefillComposerPrompt[\s\S]*?scrollTop\s*=\s*el\.scrollHeight/);
+  assert.match(agentCss, /agent-composer-prefill-pulse/);
+  assert.match(workspaceSrc, /onPrefillPrompt=\{\(prompt\)\s*=>\s*\{[\s\S]*?mergePrefillIntoDraft\([\s\S]*?applyPrefillFocusToComposer\(/);
+  assert.match(xraySrc, /handlePrefillComposerPrompt[\s\S]*?mergePrefillIntoDraft\([\s\S]*?applyPrefillFocusToComposer\(/);
+});
+
+test("inline A2UI action clarity classifies action kinds, formats hover previews, and wires semantic glyphs & tooltips", () => {
+  assert.equal(classifyInlineA2UIAction("prefill_prompt"), "prefill");
+  assert.equal(classifyInlineA2UIAction("prefill"), "prefill");
+  assert.equal(classifyInlineA2UIAction("send_prompt"), "send");
+  assert.equal(classifyInlineA2UIAction("followup"), "send");
+  assert.equal(classifyInlineA2UIAction("open_link"), "link");
+  assert.equal(classifyInlineA2UIAction("copy_text"), "copy");
+  assert.equal(classifyInlineA2UIAction("close_matter"), "close");
+  assert.equal(classifyInlineA2UIAction("open_overview"), "overview");
+  assert.equal(classifyInlineA2UIAction("custom_tool_action"), "other");
+
+  const reviewTemplate = "苹果 1.0.0 (46) 审核结果出来了：\r\n1. 结果（已通过 / 有补充反馈）：\n2. 苹果反馈原文（如有）：";
+  assert.equal(
+    formatA2UIActionPreview(reviewTemplate, { maxLines: 4, maxChars: 180 }),
+    "苹果 1.0.0 (46) 审核结果出来了：\n1. 结果（已通过 / 有补充反馈）：\n2. 苹果反馈原文（如有）：",
+  );
+  assert.equal(
+    formatA2UIActionPreview("第一行\n第二行\n第三行\n第四行\n第五行", { maxLines: 3, maxChars: 180 }),
+    "第一行\n第二行\n第三行\n…（共 5 行）",
+  );
+  assert.equal(
+    formatA2UIActionPreview("a".repeat(60), { maxLines: 4, maxChars: 30 }),
+    `${"a".repeat(29)}…`,
+  );
+  assert.equal(formatA2UIActionPreview("   \n  "), "");
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const inlineCardSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
+  const rendererSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/KeylineA2UIRenderer.tsx"), "utf8");
+  const a2uiCss = fs.readFileSync(path.join(repoRoot, "src/a2ui/a2ui.css"), "utf8");
+  const skillMd = fs.readFileSync(path.join(repoRoot, "packages/agent/skills/keyline-ui-cards/SKILL.md"), "utf8");
+
+  assert.match(inlineCardSrc, /填入输入框（不会立即发送）/);
+  assert.match(inlineCardSrc, /点击后将直接发送给伙伴/);
+  assert.match(inlineCardSrc, /已保留原草稿，并在末尾追加模板/);
+  assert.match(rendererSrc, /renderActionKindGlyph/);
+  assert.match(rendererSrc, /renderActionTooltipContent/);
+  assert.match(rendererSrc, /a2ui-action-tooltip-anchor/);
+  assert.match(a2uiCss, /\.a2ui-action-tooltip-preview/);
+  assert.match(skillMd, /填写 \/ 补充 \/ 回复 \/ 起草/);
 });
 
 test("KeyValue list layout normalizes aliases, auto-upgrades verbose inline chat grids to full-width rows, and preserves titles externally", () => {

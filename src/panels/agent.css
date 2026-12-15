@@ -531,6 +531,29 @@
   position: relative;
   padding: 4px 8px 6px;
 }
+.agent-composer-box[data-prefill-flash="true"],
+.pp-chat-main .agent-composer-box[data-prefill-flash="true"] {
+  animation: agent-composer-prefill-pulse 950ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes agent-composer-prefill-pulse {
+  0% {
+    border-color: var(--keyline-accent, #2563eb);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-accent, #2563eb) 24%, transparent);
+  }
+  55% {
+    border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 72%, var(--pp-hairline-strong, transparent));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-composer-box[data-prefill-flash="true"],
+  .pp-chat-main .agent-composer-box[data-prefill-flash="true"] {
+    animation: none;
+  }
+}
 .agent-mention-popover {
   position: absolute;
   left: 0;

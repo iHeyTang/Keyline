@@ -672,12 +672,76 @@ const CLOSE_MATTER_INLINE_A2UI_ACTIONS = new Set([
   "complete_matter",
 ]);
 
+const PREFILL_INLINE_A2UI_ACTIONS = new Set([
+  "prefill_prompt",
+  "prefill",
+]);
+
+const SEND_INLINE_A2UI_ACTIONS = new Set([
+  "send_prompt",
+  "followup",
+  "submit",
+  "reply",
+  "send",
+]);
+
+const LINK_INLINE_A2UI_ACTIONS = new Set([
+  "open_link",
+  "open_url",
+  "open",
+]);
+
+const COPY_INLINE_A2UI_ACTIONS = new Set([
+  "copy",
+  "copy_text",
+]);
+
+const OVERVIEW_INLINE_A2UI_ACTIONS = new Set([
+  "open_overview",
+  "open_ledger",
+]);
+
+export type A2UIInlineActionKind = "prefill" | "send" | "link" | "copy" | "close" | "overview" | "other";
+
 export function isReadOnlyInlineA2UIAction(actionName: string): boolean {
   return READ_ONLY_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
 }
 
 export function isCloseMatterA2UIAction(actionName: string): boolean {
   return CLOSE_MATTER_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
+}
+
+export function classifyInlineA2UIAction(actionName: string): A2UIInlineActionKind {
+  const normalized = actionName.trim().toLowerCase();
+  if (PREFILL_INLINE_A2UI_ACTIONS.has(normalized)) return "prefill";
+  if (SEND_INLINE_A2UI_ACTIONS.has(normalized)) return "send";
+  if (LINK_INLINE_A2UI_ACTIONS.has(normalized)) return "link";
+  if (COPY_INLINE_A2UI_ACTIONS.has(normalized)) return "copy";
+  if (CLOSE_MATTER_INLINE_A2UI_ACTIONS.has(normalized)) return "close";
+  if (OVERVIEW_INLINE_A2UI_ACTIONS.has(normalized)) return "overview";
+  return "other";
+}
+
+export function formatA2UIActionPreview(
+  raw: string,
+  options?: { maxLines?: number; maxChars?: number },
+): string {
+  const normalized = raw.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  const maxLines = Math.max(1, options?.maxLines ?? 4);
+  const maxChars = Math.max(24, options?.maxChars ?? 180);
+  const allLines = normalized.split("\n");
+  const clippedLines = allLines.slice(0, maxLines);
+  let text = clippedLines.join("\n").trimEnd();
+  const hasOmittedLines = allLines.length > maxLines;
+  let charTruncated = false;
+  if (text.length > maxChars) {
+    text = text.slice(0, maxChars - 1).trimEnd();
+    charTruncated = true;
+  }
+  if (!hasOmittedLines && !charTruncated) return text;
+  if (charTruncated) return `${text}…`;
+  return `${text}\n…（共 ${allLines.length} 行）`;
 }
 
 export function isMutatingInlineA2UIAction(actionName: string): boolean {
