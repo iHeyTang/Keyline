@@ -87,6 +87,10 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(matterText, /结尾推进卡/);
   assert.match(chatText, /结论先行/);
   assert.match(chatText, /结尾推进卡/);
+  // Proactive same-turn external OAuth / lark-cli authorization guidance for owner sessions
+  assert.match(matterText, /feishu_oauth_begin/);
+  assert.match(matterText, /lark-cli auth login --no-wait --json/);
+  assert.match(chatText, /当前轮直接发起授权流/);
 
   // External platforms preserve conclusion-first discipline without instructing raw desktop a2ui blocks
   const extText = buildAutonomyProtocolLines({

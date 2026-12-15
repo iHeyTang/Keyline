@@ -2835,7 +2835,9 @@ interface AcpPooledProcess {
   nextRpcId: number;
   initialized: boolean;
   supportsSessionResume: boolean;
+  supportsHttpMcp: boolean;
   knownSessions: Set<string>;
+  sessionMcpTokens: Map<string, string>;
   sessionAllowedKeys: Map<string, Set<string>>;
   busy: boolean;
   alive: boolean;
@@ -2943,7 +2945,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       nextRpcId: 1,
       initialized: false,
       supportsSessionResume: false,
+      supportsHttpMcp: false,
       knownSessions: new Set(),
+      sessionMcpTokens: new Map(),
       sessionAllowedKeys: new Map(),
       busy: true,
       alive: true,
@@ -3305,21 +3309,34 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }) as Record<string, unknown> | undefined;
         const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
         const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
+        const mcpCaps = (agentCaps?.mcpCapabilities ?? agentCaps?.mcp_capabilities) as Record<string, unknown> | undefined;
         entry.supportsSessionResume = Boolean(sessionCaps && typeof sessionCaps === "object" && "resume" in sessionCaps);
+        entry.supportsHttpMcp = Boolean(mcpCaps && typeof mcpCaps === "object" && mcpCaps.http === true);
         entry.initialized = true;
       }
 
       const mcpServers: Record<string, unknown>[] = [];
       if (request.mcpEndpoint) {
-        mcpServers.push({
-          name: "keyline",
-          command: request.mcpEndpoint.stdioBridgeCommand,
-          args: request.mcpEndpoint.stdioBridgeArgs,
-          env: [
-            { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
-            { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
-          ],
-        });
+        if (entry.supportsHttpMcp) {
+          mcpServers.push({
+            type: "http",
+            name: "keyline",
+            url: request.mcpEndpoint.url,
+            headers: [
+              { name: "Authorization", value: `Bearer ${request.mcpEndpoint.token}` },
+            ],
+          });
+        } else {
+          mcpServers.push({
+            name: "keyline",
+            command: request.mcpEndpoint.stdioBridgeCommand,
+            args: request.mcpEndpoint.stdioBridgeArgs,
+            env: [
+              { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
+              { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
+            ],
+          });
+        }
       }
       for (const server of extraMcpList) {
         if (!server.id || server.id === "keyline") continue;
@@ -3340,9 +3357,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }
       }
 
+      const currentMcpToken = request.mcpEndpoint?.token ?? "";
+      const alreadyKnown = Boolean(request.resumeSessionId && entry.knownSessions.has(request.resumeSessionId));
+      const mcpTokenUnchanged = !alreadyKnown
+        || !currentMcpToken
+        || entry.sessionMcpTokens.get(request.resumeSessionId!) === currentMcpToken;
+
       let resumedSession = false;
-      if (request.resumeSessionId && entry.knownSessions.has(request.resumeSessionId)) {
-        activeSessionId = request.resumeSessionId;
+      if (alreadyKnown && mcpTokenUnchanged) {
+        activeSessionId = request.resumeSessionId!;
         resumedSession = true;
       } else if (request.resumeSessionId) {
         if (entry.supportsSessionResume) {
@@ -3364,8 +3387,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             activeSessionId = request.resumeSessionId;
             resumedSession = true;
           } catch {
-            const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
-            activeSessionId = String(created?.sessionId ?? "");
+            if (alreadyKnown) {
+              activeSessionId = request.resumeSessionId;
+              resumedSession = true;
+            } else {
+              const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+              activeSessionId = String(created?.sessionId ?? "");
+            }
           }
         }
       } else {
@@ -3374,6 +3402,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
       entry.knownSessions.add(activeSessionId);
+      if (currentMcpToken) {
+        entry.sessionMcpTokens.set(activeSessionId, currentMcpToken);
+      }
 
       const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
       if (acpModelOverride) {

@@ -10,9 +10,13 @@ metadata:
 ## 飞书文档、知识库与权限引导
 
 1. **优先原生 API，禁止直接切浏览器**：在主人会话中遇到飞书 / Lark 文档、知识库、电子表格、多维表格或云盘链接（`feishu.cn` / `larksuite.com` / `larkoffice.com`）或检索需求时，**必须优先调用 Keyline 原生工具 `feishu_doc_read`、`feishu_doc_search`、`feishu_wiki_list`、`feishu_drive_list`**；未知现状时先调 `feishu_workspace_status`。严禁未尝试飞书工具就直接调用 `browser_open` 打开飞书文档。读取多维表格时请直接传入完整链接（含 `?table=...&view=...`），工具会自动应用视图筛选与自动翻页（单次默认最多 500 条、最高 2000 条），若 `meta.hasMore` 为真，使用 `pageToken=meta.nextPageToken` 继续拉取全量记录，并可按需传入 `tableId`、`viewId`、`fieldNames`、`filter`、`sort`。
-2. **权限不足时的分级引导（严禁新建机器人）**：
+2. **权限不足时的分级引导（严禁新建机器人，必须当轮主动发起授权）**：
    - 返回 `app_scope_missing`（飞书 `99991672`）：将工具返回的 `cardSnippet`（指向**当前现有应用**权限页的 `action` 卡片）原样输出给用户，说明只需在现有应用勾选开通缺失权限并发布版本即可，**不要让用户新建机器人**。
-   - 返回 `user_oauth_required`、`user_scope_missing`（飞书 `99991679`）或 `doc_permission_denied` 且 `canStartUserOAuth: true`（当前仅以机器人身份尝试读取但文档未分享给机器人）：直接调用 `feishu_oauth_begin`（复用现有 `endpointId` / `App ID`），并将返回的 `cardSnippet`（`connector_qr`，`flow: "feishu_user_oauth"`）原样输出在回复中，让用户在对话内扫码完成一次个人身份授权。
+   - 返回 `user_oauth_required`、`user_scope_missing`（飞书 `99991679`）或 `doc_permission_denied` 且 `canStartUserOAuth: true`（当前仅以机器人身份尝试读取但文档未分享给机器人）：当轮直接调用 `feishu_oauth_begin`（复用现有 `endpointId` / `App ID`），并将返回的 `cardSnippet`（`connector_qr`，`flow: "feishu_user_oauth"`）原样输出在回复中，让用户在对话内扫码完成一次个人身份授权。
+   - **使用 `lark-cli` 或处理群成员 / 通讯录 / 群发消息遇权限受阻时（严禁只贴手工文案放弃）**：
+     - 遇到 `need_user_authorization`、`No user logged in` 或 `--as bot` 返回 `99991672` / `41050`（如查群成员、搜通讯录、拉群消息失败）时，**必须先执行 `lark-cli auth scopes` 核实当前现有应用已开通的用户态权限**，绝不可只凭 bot 态报错 `99991672` 就误判为「应用缺权限」并放弃。
+     - 若现有应用已开通所需用户态权限（只是本机尚未登录个人身份）：**当轮立即发起个人授权**——优先调原生 `feishu_oauth_begin`（按需传 `scopes`），或在 `lark-cli` 链路直接执行 `lark-cli auth login --no-wait --json --scope "<最小所需 scopes>"`（勿阻塞前台等待），把返回的官方授权页链接与确认码做成主推按钮放进本轮回复，让用户点一下确认即可无缝继续，**不要等用户追问再发起授权**。
+     - 只有 `lark-cli auth scopes` 确认现有应用确实未开通对应权限时，才当轮直接给出该现有 `App ID` 对应的飞书开放平台权限页链接（`https://open.feishu.cn/app/<App ID>/auth`）与精确缺失 scope，引导用户在现有应用勾选发布，严禁新建机器人。
    - 若已使用主人个人身份仍返回 `doc_permission_denied`、或资源类型属于 `unsupported_type`（如画板/思维笔记/跨企业受限页）：向用户说明具体原因，只有在用户确认后才使用内置浏览器 `browser_open` 作为兜底。
 3. **复用现有机器人联动 CLI / 官方 MCP**：当用户要求使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，先调用 `feishu_workspace_status` 查看已接入机器人，再调用 `feishu_bridge_sync(target="lark_cli" | "lark_mcp" | "both")` 直接从 Keyline 钥匙串复用现有 `App ID` / `App Secret` 完成同步。**严禁在已有飞书机器人时引导用户新建机器人、调用 `connector_qr_begin` 或执行 `lark-cli config init --new`。**
 

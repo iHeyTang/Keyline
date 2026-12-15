@@ -1374,7 +1374,7 @@ export class AgentEngine {
         ].join("\n"));
       } else {
         sections.push(
-          `【飞书原生联动】已接入飞书连接器（${ep.label}），涉及飞书/Lark 文档、多维表格或 lark-cli/MCP 时优先使用原生工具 \`feishu_doc_read\` / \`feishu_doc_search\` / \`feishu_bridge_sync\`（勿直接 \`browser_open\` 或新建机器人）。`,
+          `【飞书原生联动】已接入飞书连接器（${ep.label}${ep.externalAppId ? `，App ID: \`${ep.externalAppId}\`` : ""}），涉及飞书/Lark 文档、多维表格、群联络或 lark-cli/MCP 时优先使用原生工具 \`feishu_doc_read\` / \`feishu_doc_search\` / \`feishu_oauth_begin\` / \`feishu_bridge_sync\`（勿直接 \`browser_open\` 或新建机器人）；若 \`lark-cli\` 遇 \`need_user_authorization\` 或 bot 态 \`99991672\`，先查 \`lark-cli auth scopes\` 并在本轮直接发起授权引导，勿仅贴手工文案放弃。`,
         );
       }
     }
@@ -8038,16 +8038,17 @@ export class AgentEngine {
         : undefined;
       const feishuTurnGuidance = effectiveTrustScope === "owner"
         && providerSupportsKeylineMcp(provider)
-        && /(?:feishu|lark|飞书|多维表格|bitable)/i.test(request.text)
+        && /(?:feishu|lark|飞书|多维表格|bitable|发群|发布群|群里\s*@|群内\s*@|在群里|发消息给)/i.test(request.text)
         && !(agent.skillIds ?? []).includes("feishu-liaison")
         && !this.store.connectors.listPartnerConnectors(agent.id).some((r) => r.endpoint.platform === "feishu")
         && this.store.connectors.listPartnerConnectors().some((r) => r.endpoint.platform === "feishu")
         ? [
           "【飞书权限分级指引】",
-          "调用 `feishu_doc_read` / `feishu_doc_search` / `feishu_wiki_list` / `feishu_drive_list` 遇权限不足时禁止让用户新建机器人：",
-          "1) `app_scope_missing`（99991672）：原样输出 `cardSnippet` 引导在现有应用开通权限；",
-          "2) `user_oauth_required` / `user_scope_missing` / `doc_permission_denied` 且 `canStartUserOAuth: true`：调 `feishu_oauth_begin` 生成扫码授权卡；",
-          "3) 需 `lark-cli` 或官方飞书 MCP 时调 `feishu_bridge_sync` 复用现有凭证。",
+          "涉及飞书文档、群消息或 `lark-cli` 遇权限不足时禁止让用户新建机器人，也不要只贴手工文案放弃：",
+          "1) 原生工具返回 `app_scope_missing`（99991672）：原样输出 `cardSnippet` 引导在现有应用开通权限；",
+          "2) 原生工具返回 `user_oauth_required` / `user_scope_missing` / `doc_permission_denied` 且 `canStartUserOAuth: true`：当轮直接调 `feishu_oauth_begin` 生成扫码授权卡；",
+          "3) `lark-cli` 遇 `need_user_authorization` 或 bot 态 `99991672`/`41050`：先查 `lark-cli auth scopes` 核实用户态权限，已有则当轮直接跑 `lark-cli auth login --no-wait --json` 把授权链接放主按钮，确实缺应用权限则直出该现有 App ID 的权限页链接；",
+          "4) 需同步 `lark-cli` 或官方飞书 MCP 时调 `feishu_bridge_sync` 复用现有凭证。",
         ].join(" ")
         : undefined;
       const replyPresentationTurnCue = effectiveTrustScope === "owner"

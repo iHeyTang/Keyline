@@ -625,13 +625,17 @@ export function parseTimeOfDay(raw?: string): { hour: number; minute: number } |
   return { hour, minute };
 }
 
-export function resolveBridgeScript(): string {
-  const besideRunner = resolve(fileURLToPath(new URL("../mcp-stdio-bridge.mjs", import.meta.url)));
+export function resolveBridgeScript(moduleUrl: string | URL = import.meta.url): string {
+  const besideRunner = resolve(fileURLToPath(new URL("./mcp-stdio-bridge.mjs", moduleUrl)));
   if (existsSync(besideRunner)) return besideRunner;
+  const parentDir = resolve(fileURLToPath(new URL("../mcp-stdio-bridge.mjs", moduleUrl)));
+  if (existsSync(parentDir)) return parentDir;
   const bundled = resolve(process.cwd(), "src-tauri", "runtime-dist", "mcp-stdio-bridge.mjs");
   if (existsSync(bundled)) return bundled;
-  const sibling = resolve(fileURLToPath(new URL("../../../runtime/mcp-stdio-bridge.mjs", import.meta.url)));
+  const sibling = resolve(fileURLToPath(new URL("../../../runtime/mcp-stdio-bridge.mjs", moduleUrl)));
   if (existsSync(sibling)) return sibling;
+  const legacySibling = resolve(fileURLToPath(new URL("../../runtime/mcp-stdio-bridge.mjs", moduleUrl)));
+  if (existsSync(legacySibling)) return legacySibling;
   return besideRunner;
 }
 
