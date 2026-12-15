@@ -49,6 +49,7 @@ const MAX_PENDING_CHUNKED_UPLOADS: usize = 16;
 const MAX_UPLOAD_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DROPPED_IMAGE_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DROPPED_TEXT_EXCERPT_READ_BYTES: usize = 64 * 1024;
+const MAX_DRAFT_ATTACHMENT_READ_CHUNK: usize = 512 * 1024;
 #[allow(dead_code)]
 const MAX_TOOL_CALLS: usize = 4;
 const BACKGROUND_TICK_INTERVAL: Duration = Duration::from_secs(3);
@@ -3531,6 +3532,144 @@ pub(crate) async fn agent_memory_delete(
     .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftAttachmentSliceResponse {
+    name: String,
+    mime_type: String,
+    size: u64,
+    offset: u64,
+    next_offset: Option<u64>,
+    base64: String,
+}
+
+fn check_draft_preview_window(window: &WebviewWindow) -> Result<AppHandle, String> {
+    if !matches!(
+        window.label(),
+        "launcher"
+            | "context"
+            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+    ) {
+        return Err("当前窗口无权预览待发送附件。".into());
+    }
+    Ok(window.app_handle().clone())
+}
+
+#[tauri::command]
+pub(crate) async fn agent_draft_attachment_read(
+    window: WebviewWindow,
+    context_id: String,
+    id: String,
+    offset: Option<u64>,
+    length: Option<usize>,
+) -> Result<DraftAttachmentSliceResponse, String> {
+    let app = check_draft_preview_window(&window)?;
+    if !valid_id(&context_id) || !valid_id(&id) {
+        return Err("待发送附件标识无效。".into());
+    }
+    let start = offset.unwrap_or(0);
+    let max_len = length
+        .unwrap_or(256 * 1024)
+        .clamp(1, MAX_DRAFT_ATTACHMENT_READ_CHUNK);
+    tauri::async_runtime::spawn_blocking(move || {
+        let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
+        match attachment {
+            NativeAttachment::Image(image) => {
+                let total_len = image.bytes.len() as u64;
+                let bytes = if start >= total_len {
+                    &[][..]
+                } else {
+                    let begin = start as usize;
+                    let end = begin.saturating_add(max_len).min(image.bytes.len());
+                    &image.bytes[begin..end]
+                };
+                let next_offset = start
+                    .checked_add(bytes.len() as u64)
+                    .filter(|next| *next < total_len);
+                Ok(DraftAttachmentSliceResponse {
+                    name: image.name,
+                    mime_type: image.mime.to_owned(),
+                    size: total_len,
+                    offset: start,
+                    next_offset,
+                    base64: STANDARD.encode(bytes),
+                })
+            }
+            NativeAttachment::File(file) => {
+                let (bytes, total_len) = file.read_range(start, max_len)?;
+                let next_offset = start
+                    .checked_add(bytes.len() as u64)
+                    .filter(|next| *next < total_len);
+                Ok(DraftAttachmentSliceResponse {
+                    name: file.name,
+                    mime_type: file.mime,
+                    size: total_len,
+                    offset: start,
+                    next_offset,
+                    base64: STANDARD.encode(&bytes),
+                })
+            }
+        }
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_draft_attachment_open(
+    window: WebviewWindow,
+    context_id: String,
+    id: String,
+) -> Result<(), String> {
+    let app = check_draft_preview_window(&window)?;
+    if !valid_id(&context_id) || !valid_id(&id) {
+        return Err("待发送附件标识无效。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
+        let raw_name = match &attachment {
+            NativeAttachment::Image(img) => img.name.as_str(),
+            NativeAttachment::File(file) => file.name.as_str(),
+        };
+        let name = files::sanitize_name(raw_name);
+        let ext = std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+            return Err("出于安全考虑，此类型文件暂不支持直接用系统应用打开。".into());
+        }
+        let dir = std::env::temp_dir()
+            .join("keyline-draft-preview")
+            .join(&id);
+        std::fs::create_dir_all(&dir).map_err(|_| "无法创建临时预览目录。")?;
+        let target = dir.join(&name);
+        if target.exists() {
+            let _ = std::fs::remove_file(&target);
+        }
+        match attachment {
+            NativeAttachment::Image(img) => write_staged_bytes(&target, &img.bytes)?,
+            NativeAttachment::File(file) => {
+                file.copy_to(&target)?;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let opened = Command::new("/usr/bin/open")
+            .arg(&target)
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::platform::open_app(&target).is_ok();
+        opened
+            .then_some(())
+            .ok_or_else(|| "无法使用系统应用打开该文件。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
 #[tauri::command]
 pub(crate) async fn agent_artifact_get(window: WebviewWindow, id: String) -> Reply {
     let app = launcher_only(&window)?;
@@ -4537,15 +4676,208 @@ fn serve_workspace_poster_protocol(
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct DraftAttachmentStreamQuery {
+    context_id: String,
+    id: String,
+}
+
+fn parse_draft_attachment_stream_query(
+    uri: &tauri::http::Uri,
+) -> Option<DraftAttachmentStreamQuery> {
+    if !uri.path().starts_with("/_draft/") {
+        return None;
+    }
+    let parsed = tauri::Url::parse(&uri.to_string()).ok()?;
+    let mut context_id = String::new();
+    let mut id = String::new();
+    for (k, v) in parsed.query_pairs() {
+        let val = v.into_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "contextId" => context_id = val,
+            "id" => id = val,
+            _ => {}
+        }
+    }
+    if !valid_id(&context_id) || !valid_id(&id) {
+        return None;
+    }
+    Some(DraftAttachmentStreamQuery { context_id, id })
+}
+
+fn serve_slice_response(
+    method: &Method,
+    total_len: u64,
+    mime_type: &str,
+    range_header: Option<&str>,
+    cache_control: &str,
+    read_slice: impl FnOnce(u64, usize) -> Result<Vec<u8>, ()>,
+) -> Response<Vec<u8>> {
+    let svg_csp = (mime_type == "image/svg+xml")
+        .then_some("default-src 'none'; style-src 'unsafe-inline'");
+    match parse_byte_range(range_header, total_len) {
+        Ok(Some((start, raw_end))) => {
+            let end = raw_end.min(start.saturating_add(STREAM_MAX_RANGE_CHUNK - 1));
+            let chunk_len_u64 = end - start + 1;
+            let Ok(chunk_len) = usize::try_from(chunk_len_u64) else {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            };
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                match read_slice(start, chunk_len) {
+                    Ok(buf) => buf,
+                    Err(()) => return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            };
+            let content_len = if *method == Method::HEAD {
+                chunk_len
+            } else {
+                body.len()
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{total_len}"),
+                )
+                .header(header::CONTENT_LENGTH, content_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, cache_control)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Ok(None) => {
+            if total_len > STREAM_MAX_FULL_BYTES && *method != Method::HEAD {
+                return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let body = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                let Ok(cap) = usize::try_from(total_len) else {
+                    return empty_protocol_response(StatusCode::PAYLOAD_TOO_LARGE);
+                };
+                match read_slice(0, cap) {
+                    Ok(buf) => buf,
+                    Err(()) => return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            };
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total_len.to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, cache_control)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(csp) = svg_csp {
+                builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+            }
+            builder
+                .body(body)
+                .unwrap_or_else(|_| empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        Err(()) => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Vec::new())
+            .unwrap_or_else(|_| empty_protocol_response(StatusCode::RANGE_NOT_SATISFIABLE)),
+    }
+}
+
+fn serve_native_attachment_response(
+    method: &Method,
+    attachment: NativeAttachment,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    match attachment {
+        NativeAttachment::Image(img) => {
+            let mime = resolve_artifact_mime(&img.name, img.mime);
+            if !is_safe_protocol_mime(&mime) {
+                return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+            let total_len = img.bytes.len() as u64;
+            serve_slice_response(
+                method,
+                total_len,
+                &mime,
+                range_header,
+                "private, no-store",
+                |start, len| {
+                    let begin = usize::try_from(start).map_err(|_| ())?;
+                    let end = begin.checked_add(len).ok_or(())?.min(img.bytes.len());
+                    Ok(img.bytes[begin..end].to_vec())
+                },
+            )
+        }
+        NativeAttachment::File(file) => {
+            let mime = resolve_artifact_mime(&file.name, &file.mime);
+            if !is_safe_protocol_mime(&mime) {
+                return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+            serve_slice_response(
+                method,
+                file.size,
+                &mime,
+                range_header,
+                "private, no-store",
+                |start, len| {
+                    file.read_range(start, len)
+                        .map(|(buf, _)| buf)
+                        .map_err(|_| ())
+                },
+            )
+        }
+    }
+}
+
+fn serve_draft_attachment_protocol(
+    app: &AppHandle,
+    method: &Method,
+    query: &DraftAttachmentStreamQuery,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let Ok(attachment) = app
+        .state::<AgentState>()
+        .attachment(&query.context_id, &query.id)
+    else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    serve_native_attachment_response(method, attachment, range_header)
+}
+
 pub(crate) fn serve_artifact_protocol(
     app: &AppHandle,
     webview_label: &str,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
-    if !matches!(
-        webview_label,
-        "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-    ) {
+    let is_draft_route = request.uri().path().starts_with("/_draft/");
+    let allowed_window = if is_draft_route {
+        matches!(
+            webview_label,
+            "launcher"
+                | "context"
+                | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+                | crate::launcher::DESKTOP_PET_WINDOW_LABEL
+        )
+    } else {
+        matches!(
+            webview_label,
+            "launcher" | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+        )
+    };
+    if !allowed_window {
         return empty_protocol_response(StatusCode::FORBIDDEN);
     }
     let method = request.method().clone();
@@ -4569,6 +4901,13 @@ pub(crate) fn serve_artifact_protocol(
         .headers()
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
+
+    if is_draft_route {
+        let Some(query) = parse_draft_attachment_stream_query(request.uri()) else {
+            return empty_protocol_response(StatusCode::BAD_REQUEST);
+        };
+        return serve_draft_attachment_protocol(app, &method, &query, range_header);
+    }
 
     if let Some(rest) = request.uri().path().strip_prefix("/_poster/") {
         let segment = rest.split('/').next().unwrap_or("");
@@ -4749,6 +5088,65 @@ mod tests {
                 .parse()
                 .unwrap();
         assert_eq!(parse_tool_image_stream_query(&missing_path), None);
+    }
+
+    #[test]
+    fn draft_attachment_stream_query_and_range_response_work() {
+        let ctx_uuid = "b706a4de-b2b8-4875-90f0-82afad264d6a";
+        let att_uuid = "2b45a11f-6f66-46a2-9f4e-6e9ef891f2a1";
+        let uri: tauri::http::Uri = format!(
+            "keyline-artifact://localhost/_draft/file.png?contextId={ctx_uuid}&id={att_uuid}"
+        )
+        .parse()
+        .unwrap();
+        assert!(valid_artifact_uri(&uri));
+        assert_eq!(
+            parse_draft_attachment_stream_query(&uri),
+            Some(DraftAttachmentStreamQuery {
+                context_id: ctx_uuid.into(),
+                id: att_uuid.into(),
+            })
+        );
+        let bad_ctx: tauri::http::Uri = format!(
+            "keyline-artifact://localhost/_draft/file.png?contextId=../bad&id={att_uuid}"
+        )
+        .parse()
+        .unwrap();
+        assert_eq!(parse_draft_attachment_stream_query(&bad_ctx), None);
+        let missing_id: tauri::http::Uri = format!(
+            "keyline-artifact://localhost/_draft/file.png?contextId={ctx_uuid}"
+        )
+        .parse()
+        .unwrap();
+        assert_eq!(parse_draft_attachment_stream_query(&missing_id), None);
+
+        let temp = tempfile::tempdir().unwrap();
+        let img_path = temp.path().join("shot.png");
+        fs::write(&img_path, b"\x89PNG\r\n\x1a\n0123456789").unwrap();
+        let file = ContextFile::open(&img_path).unwrap();
+        let (slice, total) = file.read_range(4, 6).unwrap();
+        assert_eq!(total, 18);
+        assert_eq!(slice, b"\r\n\x1a\n01");
+
+        let partial = serve_native_attachment_response(
+            &Method::GET,
+            NativeAttachment::File(file.clone()),
+            Some("bytes=0-7"),
+        );
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(partial.body(), b"\x89PNG\r\n\x1a\n");
+
+        let head = serve_native_attachment_response(
+            &Method::HEAD,
+            NativeAttachment::File(file),
+            None,
+        );
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.body().is_empty());
+        assert_eq!(
+            head.headers().get(header::CONTENT_LENGTH).unwrap(),
+            "18"
+        );
     }
 
     #[test]

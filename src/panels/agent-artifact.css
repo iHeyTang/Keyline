@@ -962,6 +962,24 @@
   color: var(--keyline-text-secondary);
 }
 
+.agent-file-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 3px;
+  border-radius: 7px;
+  background: var(--keyline-state-hover);
+}
+
+.agent-file-pager-count {
+  min-width: 34px;
+  text-align: center;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--keyline-text-secondary);
+  user-select: none;
+}
+
 .agent-file-mode-tabs {
   display: inline-flex;
   align-items: center;

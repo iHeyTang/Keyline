@@ -1188,6 +1188,23 @@ export const TasksView = memo(function TasksView({
 
   const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
 
+  const prevSelectedMatterIdRef = useRef<string | null>(selectedMatterId);
+  useEffect(() => {
+    const prev = prevSelectedMatterIdRef.current;
+    prevSelectedMatterIdRef.current = selectedMatterId;
+    if (!selectedMatterId || selectedMatterId === prev) return;
+    if (selectedExternalItemId !== null) {
+      setSelectedExternalItemId(null);
+    }
+    if (
+      searchQuery
+      && projectScopedMatterIds.has(selectedMatterId)
+      && !agentScopedMatters.some((m) => m.task.id === selectedMatterId)
+    ) {
+      setSearchQuery("");
+    }
+  }, [selectedMatterId, selectedExternalItemId, searchQuery, projectScopedMatterIds, agentScopedMatters]);
+
   useEffect(() => {
     if (effectiveMatterId && effectiveMatterId !== selectedMatterId && onSelectMatter) {
       onSelectMatter(effectiveMatterId);

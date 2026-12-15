@@ -3231,6 +3231,8 @@ pub fn run() {
             agent::agent_artifact_save,
             agent::agent_artifact_open,
             agent::agent_artifact_preview_html,
+            agent::agent_draft_attachment_read,
+            agent::agent_draft_attachment_open,
             file_dialogs::tool_save_file,
             file_dialogs::tool_pick_image,
             qr_decode::decode_qr_image,

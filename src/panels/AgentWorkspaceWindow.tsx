@@ -59,7 +59,15 @@ import {
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
-import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import {
+  emptyAgentDraft,
+  type AgentDraft,
+  type AgentDraftAttachment,
+} from "./agent-draft";
+import {
+  reconcileTaskFiltersForMatter,
+  upsertMatterSummary,
+} from "./task-create-navigation";
 import { AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import type { ToolImageTarget } from "./agent-image";
@@ -322,6 +330,7 @@ export function AgentWorkspaceWindow({
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [chatPreviewToolImage, setChatPreviewToolImage] = useState<ToolImageTarget | null>(null);
+  const [chatComposerPreviewOpen, setChatComposerPreviewOpen] = useState(false);
   const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "github_watcher" | "create-partner" | null>(null);
   // GitHub Repository Watcher modal state
   const [editingGhWatcherId, setEditingGhWatcherId] = useState<string | null>(null);
@@ -1127,6 +1136,8 @@ export function AgentWorkspaceWindow({
     channelId?: string;
     agentId?: string;
   }) => void>(() => {});
+  const focusCreatedMatterRef = useRef<(created: MatterSummary) => Promise<void>>(async () => {});
+  const focusMatterByIdRef = useRef<(taskId: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     let mounted = true;
@@ -1523,9 +1534,7 @@ export function AgentWorkspaceWindow({
       const p = cmd.params ?? {};
       if (cmd.action === "open") {
         if (p.taskId) {
-          setSelectedTaskId(p.taskId);
-          setXrayMatterId(p.taskId);
-          setSection("tasks");
+          await focusMatterByIdRef.current(p.taskId);
           return;
         }
         if (p.settingsPage) {
@@ -1551,12 +1560,12 @@ export function AgentWorkspaceWindow({
             autoTitle: !p.title?.trim(),
             text,
           });
-          await loadBundle();
           if (created?.task?.id) {
-            setSelectedTaskId(created.task.id);
-            setXrayMatterId(created.task.id);
+            await focusCreatedMatterRef.current(created);
+          } else {
+            await loadBundle();
+            setSection("tasks");
           }
-          setSection("tasks");
         } catch (failure) {
           setError(errorText(failure));
         }
@@ -1576,13 +1585,11 @@ export function AgentWorkspaceWindow({
             ...(p.text ? { text: p.text } : {}),
             params: extraParams,
           });
-          await loadBundle();
           if (res?.taskId) {
-            setSelectedTaskId(res.taskId);
-            setXrayMatterId(res.taskId);
-            setSection("tasks");
-          } else if (p.tool) {
-            setSection("tools");
+            await focusMatterByIdRef.current(res.taskId);
+          } else {
+            await loadBundle();
+            if (p.tool) setSection("tools");
           }
         } catch (failure) {
           setError(errorText(failure));
@@ -1626,9 +1633,7 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (target.taskId) {
-        setSelectedTaskId(target.taskId);
-        setXrayMatterId(target.taskId);
-        setSection("tasks");
+        await focusMatterByIdRef.current(target.taskId);
         return;
       }
       if (target.settingsPage) {
@@ -1895,16 +1900,7 @@ export function AgentWorkspaceWindow({
           ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
           ...(targetAgent?.id ? { ownerAgentId: targetAgent.id } : {}),
         });
-        if (pbProject) {
-          setTaskProjectFilter(pbProject.id);
-        }
-        setProjectWikiActive(false);
-        setProjectToolsActive(false);
-        setSelectedTaskId(created.task.id);
-        setXrayMatterId(created.task.id);
-        setSection("tasks");
-        await loadBundle();
-        await loadMatterXray(created.task.id);
+        await focusCreatedMatterRef.current(created);
       } catch (failure) {
         setError(errorText(failure));
       }
@@ -2171,18 +2167,81 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
+  const focusCreatedMatter = useCallback(async (created: MatterSummary) => {
+    const nextFilters = reconcileTaskFiltersForMatter(
+      { projectFilter: taskProjectFilter, agentFilter: taskAgentFilter },
+      created,
+    );
+    setBundle((prev) => (prev ? { ...prev, matters: upsertMatterSummary(prev.matters, created) } : prev));
+    if (nextFilters.projectFilter !== taskProjectFilter) {
+      setTaskProjectFilter(nextFilters.projectFilter);
+    }
+    if (nextFilters.agentFilter !== taskAgentFilter) {
+      setTaskAgentFilter(nextFilters.agentFilter);
+    }
+    setPartnerConfigMode(null);
+    setTaskWorkbenchView("my_turn");
+    setProjectWikiActive(false);
+    setProjectToolsActive(false);
+    setFocusedApprovalId(null);
+    setFocusedMatterDocId(null);
+    setSelectedTaskId(created.task.id);
+    setXrayMatterId(created.task.id);
+    setSection("tasks");
+    await Promise.all([loadBundle(), loadMatterXray(created.task.id)]);
+  }, [loadBundle, loadMatterXray, setSection, taskAgentFilter, taskProjectFilter]);
+
+  const focusMatterById = useCallback(async (taskId: string) => {
+    const freshBundle = await loadBundle();
+    const matched = (freshBundle?.matters ?? bundle?.matters ?? []).find((m) => m.task.id === taskId);
+    if (matched) {
+      const nextFilters = reconcileTaskFiltersForMatter(
+        { projectFilter: taskProjectFilter, agentFilter: taskAgentFilter },
+        matched,
+      );
+      if (nextFilters.projectFilter !== taskProjectFilter) {
+        setTaskProjectFilter(nextFilters.projectFilter);
+      }
+      if (nextFilters.agentFilter !== taskAgentFilter) {
+        setTaskAgentFilter(nextFilters.agentFilter);
+      }
+    } else {
+      if (taskProjectFilter !== "all") setTaskProjectFilter("all");
+      if (taskAgentFilter !== "all") setTaskAgentFilter("all");
+    }
+    setPartnerConfigMode(null);
+    setTaskWorkbenchView("my_turn");
+    setProjectWikiActive(false);
+    setProjectToolsActive(false);
+    setFocusedApprovalId(null);
+    setFocusedMatterDocId(null);
+    setSelectedTaskId(taskId);
+    setXrayMatterId(taskId);
+    setSection("tasks");
+    await loadMatterXray(taskId);
+  }, [bundle?.matters, loadBundle, loadMatterXray, setSection, taskAgentFilter, taskProjectFilter]);
+
+  focusCreatedMatterRef.current = focusCreatedMatter;
+  focusMatterByIdRef.current = focusMatterById;
+
   const openMatterXray = useCallback((
     rootTaskId: string,
     opts?: { approvalId?: string; documentId?: string; queueIds?: string[] },
   ) => {
     const matchedMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId);
-    if (
-      matchedMatter
-      && taskProjectFilter !== "all"
-      && matchedMatter.task.projectId !== taskProjectFilter
-    ) {
-      setTaskProjectFilter(matchedMatter.task.projectId ?? "all");
+    if (matchedMatter) {
+      const nextFilters = reconcileTaskFiltersForMatter(
+        { projectFilter: taskProjectFilter, agentFilter: taskAgentFilter },
+        matchedMatter,
+      );
+      if (nextFilters.projectFilter !== taskProjectFilter) {
+        setTaskProjectFilter(nextFilters.projectFilter);
+      }
+      if (nextFilters.agentFilter !== taskAgentFilter) {
+        setTaskAgentFilter(nextFilters.agentFilter);
+      }
     }
+    setPartnerConfigMode(null);
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
     setTaskWorkbenchView("my_turn");
@@ -2192,7 +2251,7 @@ export function AgentWorkspaceWindow({
     setFocusedMatterDocId(opts?.documentId ?? null);
     setSection("tasks");
     void loadMatterXray(rootTaskId);
-  }, [bundle?.matters, loadMatterXray, setSection, taskProjectFilter]);
+  }, [bundle?.matters, loadMatterXray, setSection, taskAgentFilter, taskProjectFilter]);
 
   const openChannelTarget = useCallback((target: {
     channelId?: string;
@@ -3650,13 +3709,7 @@ export function AgentWorkspaceWindow({
       setTaskProjectId("");
       setNewTaskSafetyOverride(null);
       setModal(null);
-      setProjectWikiActive(false);
-      setProjectToolsActive(false);
-      setSelectedTaskId(created.task.id);
-      setXrayMatterId(created.task.id);
-      setSection("tasks");
-      await loadBundle();
-      await loadMatterXray(created.task.id);
+      await focusCreatedMatter(created);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -4203,6 +4256,7 @@ export function AgentWorkspaceWindow({
     || Boolean(activeMicroToolId)
     || Boolean(chatPreviewArtifact)
     || Boolean(chatPreviewToolImage)
+    || chatComposerPreviewOpen
     || Boolean(editingOrg)
     || Boolean(projectModal)
     || Boolean(waitModalMatter);
@@ -6477,6 +6531,8 @@ export function AgentWorkspaceWindow({
                 onSearchWorkspaceFiles={primaryAgent ? handleSearchWorkspaceFiles : undefined}
                 onExecuteSlashAction={executeSlashAction}
                 onSelectPlaybook={(playbook, remainingText) => triggerPlaybook(playbook, remainingText)}
+                onOpenLink={openExternalLink}
+                onPreviewOpenChange={setChatComposerPreviewOpen}
                 showCommandButtons
                 label="消息"
                 placeholder={currentExternalHeaderBadge
@@ -6612,6 +6668,7 @@ export function AgentWorkspaceWindow({
             availableSkills={taskComposerSkills}
             mentionDocuments={composerMentionDocs}
             onSearchWorkspaceFiles={taskTargetAgent ? handleSearchTaskWorkspaceFiles : undefined}
+            onOpenLink={openExternalLink}
             showCommandButtons
             popoverPlacement="down"
             submitLabel={submittingTask ? "派发中…" : (taskModalIntent === "micro_tool" ? "交给伙伴制作" : "派发任务")}

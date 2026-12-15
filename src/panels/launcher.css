@@ -924,15 +924,38 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 210px;
+  gap: 2px;
+  max-width: 224px;
   height: 30px;
-  padding: 0 6px 0 8px;
+  padding: 0 4px 0 2px;
   border-radius: 8px;
   background: var(--dl-subtle-bg);
   border: 1px solid var(--dl-hairline);
   font-size: 12px;
   color: var(--dl-ink);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dispatch-file-chip:has(.dispatch-file-chip-main:hover),
+.dispatch-file-chip[data-preview-active] {
+  background: var(--dl-hover-bg);
+  border-color: var(--dl-hairline-strong);
+}
+
+.dispatch-file-chip-main {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  gap: 6px;
+  padding: 0 4px 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
 }
 
 .dispatch-file-chip-thumb {
@@ -940,11 +963,22 @@
   height: 18px;
   border-radius: 4px;
   object-fit: cover;
+  flex: none;
 }
 
 .dispatch-file-chip-glyph {
-  font-size: 12px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.78;
+}
+
+.dispatch-file-chip-glyph svg {
+  width: 14px;
+  height: 14px;
 }
 
 .dispatch-file-chip-name {
@@ -999,12 +1033,51 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   height: 28px;
-  padding: 2px 6px 2px 3px;
+  padding: 2px 4px 2px 2px;
   border-radius: 8px;
   background: var(--dl-surface);
   border: 1px solid var(--dl-hairline-strong);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dispatch-shot-pill:has(.dispatch-shot-preview-btn:hover),
+.dispatch-shot-pill[data-preview-active] {
+  background: var(--dl-hover-bg);
+}
+
+.dispatch-shot-preview-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 4px 0 1px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.dispatch-attach-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 4px 12px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--dl-hairline);
+  background: var(--dl-surface);
+  overflow: hidden;
+}
+
+.dispatch-attach-preview .agent-file-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
 }
 
 .dispatch-shot-thumb {

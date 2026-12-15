@@ -638,6 +638,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
+  const [composerPreviewOpen, setComposerPreviewOpen] = useState(false);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [matterDocOpenSeq, setMatterDocOpenSeq] = useState(0);
@@ -785,7 +786,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   useEffect(() => {
     if (embedded || !onBack) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || previewArtifact || previewToolImage || taskSidebar.fullscreen) return;
+      if (e.key !== "Escape" || previewArtifact || previewToolImage || composerPreviewOpen || taskSidebar.fullscreen) return;
       if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -794,7 +795,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [embedded, onBack, previewArtifact, previewToolImage, taskSidebar.fullscreen]);
+  }, [embedded, onBack, previewArtifact, previewToolImage, composerPreviewOpen, taskSidebar.fullscreen]);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
@@ -1074,7 +1075,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     snapshot: browserSnapshot,
     onSnapshotChange: onBrowserSnapshotChange,
     preferredTabId: preferredBrowserTabId,
-    occluded: browserOccluded || Boolean(previewArtifact) || Boolean(previewToolImage),
+    occluded: browserOccluded || Boolean(previewArtifact) || Boolean(previewToolImage) || composerPreviewOpen,
     onOpenSettings: onOpenBrowserSettings,
   });
 
@@ -2945,6 +2946,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           availableSkills={availableSkills}
           mentionDocuments={matterMentionDocs}
           onSearchWorkspaceFiles={handleSearchMatterWorkspaceFiles}
+          onOpenLink={onOpenLink}
+          onPreviewOpenChange={setComposerPreviewOpen}
           onSelectPlaybook={(pb, rem) => {
             const template = pb.promptTemplate ?? "";
             if (!template) return;

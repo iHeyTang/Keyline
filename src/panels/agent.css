@@ -1193,16 +1193,41 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  gap: 5px;
+  gap: 2px;
   max-width: 240px;
-  padding: 2px 2px 2px 7px;
+  padding: 2px;
   border-radius: 7px;
   background: var(--glass-control);
   color: var(--glass-secondary);
   font-size: var(--keyline-font-size-caption);
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.agent-attachments > span[data-has-thumb="true"] {
-  padding-inline-start: 3px;
+.agent-attachments > span:has(.agent-attachment-preview-trigger:hover),
+.agent-attachments > span:has(.agent-attachment-preview-trigger:focus-visible) {
+  background: var(--glass-hover);
+  color: var(--glass-text);
+}
+.agent-attachment-preview-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  padding: 0 3px 0 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  text-align: left;
+}
+.agent-attachments > span[data-has-thumb="true"] .agent-attachment-preview-trigger {
+  padding-inline-start: 1px;
+}
+.agent-attachment-preview-trigger:focus-visible {
+  outline: 1.5px solid var(--keyline-accent, #0a84ff);
+  outline-offset: 1px;
 }
 .agent-attachment-thumb {
   width: 24px;
@@ -1213,8 +1238,17 @@
   background: var(--glass-surface, rgb(128 128 128 / 12%));
 }
 .agent-attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
   opacity: 0.78;
+}
+.agent-attachment-icon svg {
+  width: 14px;
+  height: 14px;
 }
 .agent-attachments b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--keyline-font-weight-regular); }
 .agent-composer-notice { margin: 0 0 5px; font-size: var(--keyline-font-size-label); line-height: 1.4; overflow-wrap: anywhere; }

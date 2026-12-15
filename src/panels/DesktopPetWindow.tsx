@@ -22,6 +22,7 @@ import {
 import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 import { reconcileValue } from "../shared/structural-share";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { DraftAttachmentPreview } from "./AgentArtifactPreview";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -181,6 +182,11 @@ export function DesktopPetWindow() {
   const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [droppedFeed, setDroppedFeed] = useState<DroppedFeedState | null>(null);
+  const [previewDropFileKey, setPreviewDropFileKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPreviewDropFileKey(null);
+  }, [droppedFeed]);
   const [celebrating, setCelebrating] = useState(false);
   const [failedAlert, setFailedAlert] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -1645,13 +1651,60 @@ export function DesktopPetWindow() {
                 </div>
                 <div className="dp-drop-card-preview">
                   {droppedFeed.files.length > 0 ? (
-                    <div className="dp-drop-files">
-                      {droppedFeed.files.map((f, i) => (
-                        <span key={`${f.name}-${i}`} className="dp-drop-file-pill" title={f.name}>
-                          {f.isImage ? "🖼" : "📄"} {f.name}
-                        </span>
-                      ))}
-                    </div>
+                    <>
+                      <div className="dp-drop-files">
+                        {droppedFeed.files.map((f, i) => {
+                          const fileKey = `${f.id ?? f.name}-${i}`;
+                          const isPreviewing = previewDropFileKey === fileKey;
+                          return (
+                            <button
+                              key={fileKey}
+                              type="button"
+                              className="dp-drop-file-pill"
+                              data-active={isPreviewing || undefined}
+                              aria-pressed={isPreviewing}
+                              title={`点击预览 ${f.name}`}
+                              onClick={() => {
+                                setPreviewDropFileKey((curr) => (curr === fileKey ? null : fileKey));
+                              }}
+                            >
+                              {f.isImage ? "🖼" : "📄"} {f.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(() => {
+                        if (!previewDropFileKey) return null;
+                        const activeFile = droppedFeed.files.find(
+                          (f, i) => `${f.id ?? f.name}-${i}` === previewDropFileKey,
+                        );
+                        if (!activeFile) return null;
+                        return (
+                          <div className="dp-drop-file-preview-box">
+                            <DraftAttachmentPreview
+                              compact
+                              target={{
+                                id: activeFile.id ?? previewDropFileKey,
+                                nativeId: activeFile.id,
+                                contextId: activeFile.contextId,
+                                name: activeFile.name,
+                                type: activeFile.mime,
+                                size: activeFile.size,
+                                base64: activeFile.base64,
+                                previewUrl: activeFile.isImage && activeFile.base64
+                                  ? `data:${activeFile.mime};base64,${activeFile.base64}`
+                                  : undefined,
+                                textExcerpt: activeFile.textExcerpt,
+                              }}
+                              onClose={() => setPreviewDropFileKey(null)}
+                              onOpenLink={(url) => {
+                                void invoke("agent_open_link", { url }).catch(() => {});
+                              }}
+                            />
+                          </div>
+                        );
+                      })()}
+                    </>
                   ) : (
                     <p className="dp-drop-text-excerpt">{cleanPlainExcerpt(droppedFeed.text, 120)}</p>
                   )}
