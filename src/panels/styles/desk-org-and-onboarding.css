@@ -458,6 +458,8 @@
 }
 
 .pp-matter-composer .agent-composer-box {
+  position: relative;
+  z-index: 2;
   border-radius: 11px;
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }

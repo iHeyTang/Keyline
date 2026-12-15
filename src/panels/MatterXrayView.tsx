@@ -93,6 +93,11 @@ import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import {
   MATTER_PHASE_META, MatterStatusGlyph, type CliLogEntry,
 } from "./PaperclipViews";
+import {
+  extractMatterQueueDockState,
+  type MatterQueuedFollowupItem,
+} from "../shared/matter-queue-dock";
+import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
@@ -737,6 +742,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     setMatterArtifactOpenSeq(0);
     setEmbeddedPreviewArtifact(null);
     setStoppingTaskId(null);
+    setBusyFollowupId(null);
     taskSidebar.setFullscreen(false);
     const keepProjectCompanionTool = Boolean(
       taskSidebarOpenRef.current
@@ -1090,11 +1096,22 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const rootRunSummary = matterId ? runsByTask[matterId] : undefined;
 
+  const queueDock = useMemo(
+    () => extractMatterQueueDockState({
+      timeline,
+      runsByTask: xray?.runsByTask,
+      inputArtifactsById,
+      artifactsById,
+    }),
+    [timeline, xray?.runsByTask, inputArtifactsById, artifactsById],
+  );
+  const visibleTimeline = queueDock.visibleTimeline;
+
   const threadModel = useMemo(
     () => (matter
-      ? buildMatterThreadModel({ matter, timeline, rootRunSummary, runsByTask })
+      ? buildMatterThreadModel({ matter, timeline: visibleTimeline, rootRunSummary, runsByTask })
       : null),
-    [matter, timeline, rootRunSummary, runsByTask],
+    [matter, visibleTimeline, rootRunSummary, runsByTask],
   );
 
   const hasRenderedRootTurn = useMemo(
@@ -1110,7 +1127,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           matter,
           decisions: xray?.decisions,
           runsByTask,
-          timeline,
+          timeline: visibleTimeline,
           subtasks,
           hasRenderedRootTurn,
         })
@@ -1119,7 +1136,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           foldedDecisionIds: new Set<string>(),
           sidebarApprovalsByRunId: new Map<string, ApprovalRequest[]>(),
         }),
-    [matter, xray?.decisions, runsByTask, timeline, subtasks, hasRenderedRootTurn],
+    [matter, xray?.decisions, runsByTask, visibleTimeline, subtasks, hasRenderedRootTurn],
   );
 
   const entryApprovalsById = useMemo(() => {
@@ -1164,7 +1181,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             rootTaskId: matter.task.id,
             matterTitle: matter.task.title,
             decisions: xray?.decisions,
-            timeline,
+            timeline: visibleTimeline,
             foldedDecisionIds: foldedApprovals.foldedDecisionIds,
             agentsById,
           },
@@ -1177,14 +1194,14 @@ export const MatterXrayView = memo(function MatterXrayView({
       rootRunSummary?.runId,
       runsByTask,
       xray?.decisions,
-      timeline,
+      visibleTimeline,
       foldedApprovals.foldedDecisionIds,
       agentsById,
     ],
   );
 
   const threadEntryCount = threadModel?.entries.length ?? 0;
-  const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+  const lastTimelineItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(runsByTask)
     .filter((r) => r.status === "running")
     .map((r) => `${r.runId}:${r.tools.length}:${r.cliLogCount}:${r.updatedAt}`)
@@ -1257,10 +1274,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     setBusyFollowupId(followupTaskId);
     try {
       await onPrioritizeFollowup(followupTaskId, matterId);
+      requestAnimationFrame(() => threadScroll.scrollToBottom("smooth"));
     } finally {
       setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
     }
-  }, [busyFollowupId, matterId, onPrioritizeFollowup]);
+  }, [busyFollowupId, matterId, onPrioritizeFollowup, threadScroll]);
 
   const handleCancelFollowup = useCallback(async (followupTaskId: string) => {
     if (!onCancelFollowup || !matterId || busyFollowupId) return;
@@ -1271,6 +1289,30 @@ export const MatterXrayView = memo(function MatterXrayView({
       setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
     }
   }, [busyFollowupId, matterId, onCancelFollowup]);
+
+  const handleEditQueuedFollowup = useCallback(async (item: MatterQueuedFollowupItem) => {
+    if (!onCancelFollowup || !matterId || busyFollowupId || !item.canRestoreToComposer) return;
+    setBusyFollowupId(item.taskId);
+    try {
+      await onCancelFollowup(item.taskId, matterId);
+      let restoredOffset = item.text.length;
+      setInstructionDraft((current) => {
+        const existing = current.text.trimEnd();
+        const nextText = existing ? `${existing}\n${item.text}` : item.text;
+        restoredOffset = nextText.length;
+        return {
+          ...current,
+          text: nextText,
+          requestId: crypto.randomUUID(),
+        };
+      });
+      requestAnimationFrame(() => {
+        applyPrefillFocusToComposer(composerRef.current, restoredOffset);
+      });
+    } finally {
+      setBusyFollowupId((curr) => (curr === item.taskId ? null : curr));
+    }
+  }, [busyFollowupId, matterId, onCancelFollowup, setInstructionDraft]);
 
   useEffect(() => {
     setHeaderProjectPickerOpen(false);
@@ -1564,18 +1606,23 @@ export const MatterXrayView = memo(function MatterXrayView({
     });
     if (!composedText && submission.attachments.length === 0) return;
 
+    const deliveryMode: MatterInstructionDeliveryMode = resolveComposerSubmitDeliveryMode({
+      hasActiveLeadTurn,
+      defaultMode: defaultRunningSendMode,
+      useAlternateMode: Boolean(options?.alternateSubmit),
+    });
+    const willDockInQueue = hasActiveLeadTurn && deliveryMode === "queue";
     setInstructing(true);
-    threadScroll.scrollToBottom("instant");
+    if (!willDockInQueue) {
+      threadScroll.scrollToBottom("instant");
+    }
     try {
-      const deliveryMode: MatterInstructionDeliveryMode = resolveComposerSubmitDeliveryMode({
-        hasActiveLeadTurn,
-        defaultMode: defaultRunningSendMode,
-        useAlternateMode: Boolean(options?.alternateSubmit),
-      });
       await onInstructMatter(matter.task.id, composedText, submission.attachments, deliveryMode);
       lastAutoSummonTextRef.current = undefined;
       setInstructionDraft(emptyAgentDraft());
-      requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
+      if (!willDockInQueue) {
+        requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
+      }
     } finally {
       setInstructing(false);
     }
@@ -2528,7 +2575,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               rootTaskId: matter.task.id,
               matterTitle: matter.task.title,
               decisions: xray?.decisions,
-              timeline,
+              timeline: visibleTimeline,
               foldedDecisionIds: foldedApprovals.foldedDecisionIds,
               agentsById,
             });
@@ -2743,33 +2790,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                               正在切入你的补充要求…
                             </div>
                           ) : followupStatus === "queued" ? (
-                            <div className="pp-assistant-body pp-queued-followup-row" role="status">
-                              <span className="pp-assistant-terminal-note">已收到补充要求，排队等待执行…</span>
-                              {ev.taskId && (onPrioritizeFollowup || onCancelFollowup) && (
-                                <div className="pp-queued-followup-actions">
-                                  {onPrioritizeFollowup && (
-                                    <button
-                                      type="button"
-                                      className="pp-xray-mini-btn pp-queued-prioritize-btn"
-                                      disabled={busyFollowupId === ev.taskId}
-                                      onClick={() => { void handlePrioritizeFollowup(ev.taskId!); }}
-                                    >
-                                      {busyFollowupId === ev.taskId ? "切换中…" : "插队立即执行"}
-                                    </button>
-                                  )}
-                                  {onCancelFollowup && (
-                                    <button
-                                      type="button"
-                                      className="pp-xray-mini-btn"
-                                      data-destructive=""
-                                      disabled={busyFollowupId === ev.taskId}
-                                      onClick={() => { void handleCancelFollowup(ev.taskId!); }}
-                                    >
-                                      取消排队
-                                    </button>
-                                  )}
-                                </div>
-                              )}
+                            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                              排队等待执行…
                             </div>
                           ) : (
                             <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
@@ -3013,6 +3035,18 @@ export const MatterXrayView = memo(function MatterXrayView({
                 method: "async_command_status",
                 args: { jobId, tailChars: 4_000 },
               }))}
+          />
+        )}
+        {queueDock.queuedItems.length > 0 && (
+          <ComposerQueueTray
+            className="pp-matter-queue-tray"
+            items={queueDock.queuedItems}
+            agentsById={agentsById}
+            busyTaskId={busyFollowupId}
+            onPrioritize={onPrioritizeFollowup ? handlePrioritizeFollowup : undefined}
+            onCancel={onCancelFollowup ? handleCancelFollowup : undefined}
+            onEditItem={onCancelFollowup ? handleEditQueuedFollowup : undefined}
+            onOpenPreview={openArtifactPreview}
           />
         )}
         {(() => {
