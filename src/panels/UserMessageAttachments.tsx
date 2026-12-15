@@ -10,29 +10,9 @@ import {
   detectArtifactPreviewKind,
   formatArtifactSize,
 } from "./artifact-preview-model";
+import { stripLegacyAttachmentDisplayText } from "../shared/matter-queue-dock";
 
-const LEGACY_ATTACHMENT_SUFFIX_RE = /(?:\r?\n){1,2}\[附件[：:][^\]]+\]\s*$/u;
-const LEGACY_ATTACHMENT_ONLY_RE = /^\[附件[：:][^\]]+\]\s*$/u;
-const SYNTHETIC_ATTACHMENT_PROMPT_RE = /^(?:附上\s+.+?，请结合这些文件继续推进。|请结合附件继续推进。)$/u;
-
-/**
- * Strips redundant legacy `[附件：...]` suffix or auto-generated attachment placeholder text
- * when the structured attachments are rendered directly alongside the user bubble.
- */
-export function stripLegacyAttachmentDisplayText(
-  text: string,
-  hasAttachments: boolean,
-  emptyTextFlag?: boolean,
-): string {
-  if (!hasAttachments) return text;
-  if (emptyTextFlag) return "";
-  const trimmed = text.trim();
-  if (!trimmed) return "";
-  if (LEGACY_ATTACHMENT_ONLY_RE.test(trimmed) || SYNTHETIC_ATTACHMENT_PROMPT_RE.test(trimmed)) {
-    return "";
-  }
-  return trimmed.replace(LEGACY_ATTACHMENT_SUFFIX_RE, "").trimEnd();
-}
+export { stripLegacyAttachmentDisplayText };
 
 function UserImageThumb({
   artifact,
