@@ -3055,6 +3055,7 @@ pub fn run() {
         .manage(ClosingPanels::default())
         .manage(pinned::PinnedTools::default())
         .manage(agent::AgentState::default())
+        .manage(crate::html_preview::HtmlPreviewStore::default())
         .manage(records::RecordStore::default())
         .manage(file_dialogs::FileSaveState::default())
         .manage(crate::system_clipboard::SystemClipboard::default())
@@ -3082,6 +3083,18 @@ pub fn run() {
                 let label = context.webview_label().to_owned();
                 tauri::async_runtime::spawn_blocking(move || {
                     responder.respond(agent::serve_artifact_protocol(&app, &label, request));
+                });
+            },
+        )
+        .register_asynchronous_uri_scheme_protocol(
+            crate::html_preview::PREVIEW_SCHEME,
+            |context, request, responder| {
+                let app = context.app_handle().clone();
+                let label = context.webview_label().to_owned();
+                tauri::async_runtime::spawn_blocking(move || {
+                    responder.respond(crate::html_preview::serve_html_preview_protocol(
+                        &app, &label, request,
+                    ));
                 });
             },
         )
@@ -3232,6 +3245,8 @@ pub fn run() {
             agent::agent_artifact_save,
             agent::agent_artifact_open,
             agent::agent_artifact_preview_html,
+            crate::html_preview::agent_html_preview_register,
+            crate::html_preview::agent_html_preview_release,
             agent::agent_draft_attachment_read,
             agent::agent_draft_attachment_open,
             file_dialogs::tool_save_file,

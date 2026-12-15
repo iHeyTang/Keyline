@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { HTML_PREVIEW_MAX_BYTES, type HtmlPreviewMode } from "./html-preview-frame";
+import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import {
   ARCHIVE_HORIZONTAL_DEFAULT_PX,
   canSniffAsPlainText,
@@ -676,7 +678,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
       </header>
       <div className="agent-email-body">
         {mode === "html" && data.htmlBody ? (
-          <iframe className="agent-file-html-frame" sandbox="" srcDoc={data.htmlBody} title={data.subject} />
+          <SandboxedHtmlFrame className="agent-file-html-frame" mode="static" html={data.htmlBody} title={data.subject} />
         ) : data.textBody ? (
           <article className="agent-file-document agent-email-plain">
             <pre data-plain-text="true">{data.textBody}</pre>
@@ -783,7 +785,7 @@ type ArchiveEntryPreviewState =
   | { kind: "epub"; data: ParsedEpub }
   | { kind: "email"; data: ParsedEmail }
   | { kind: "font"; bytes: Uint8Array; name: string }
-  | { kind: "html"; html: string; truncated: boolean }
+  | { kind: "html"; html: string; truncated: boolean; mode: HtmlPreviewMode }
   | { kind: "csv"; headers: string[]; rows: string[][]; truncatedRows: boolean; rawText: string; truncated: boolean }
   | { kind: "text"; text: string; entryKind: ArtifactPreviewKind; truncated: boolean }
   | { kind: "error"; message: string };
@@ -985,7 +987,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
           } else if (sniff === "rtf") {
             setEntryPreview({ kind: "rich-doc", doc: parseRtfBytes(extracted) });
           } else if (sniff === "html") {
-            setEntryPreview({ kind: "html", html: new TextDecoder("utf-8", { fatal: false }).decode(extracted), truncated: false });
+            setEntryPreview({ kind: "html", html: new TextDecoder("utf-8", { fatal: false }).decode(extracted), truncated: false, mode: "static" });
           } else if (sniff === "text") {
             const truncated = extracted.byteLength > ARCHIVE_TEXT_PREVIEW_BYTES;
             const slice = truncated ? extracted.subarray(0, ARCHIVE_TEXT_PREVIEW_BYTES) : extracted;
@@ -1038,14 +1040,24 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
           return;
         }
 
+        if (entryKind === "html") {
+          if (extracted.byteLength > HTML_PREVIEW_MAX_BYTES) {
+            setEntryPreview({ kind: "error", message: "此 HTML 条目超过 16 MiB 内置预览上限，请保存压缩包后解压查看。" });
+            return;
+          }
+          setEntryPreview({
+            kind: "html",
+            html: new TextDecoder("utf-8", { fatal: false }).decode(extracted),
+            truncated: false,
+            mode: "interactive",
+          });
+          return;
+        }
+
         const truncated = extracted.byteLength > ARCHIVE_TEXT_PREVIEW_BYTES;
         const slice = truncated ? extracted.subarray(0, ARCHIVE_TEXT_PREVIEW_BYTES) : extracted;
         const decoded = new TextDecoder("utf-8", { fatal: false }).decode(slice);
 
-        if (entryKind === "html") {
-          setEntryPreview({ kind: "html", html: decoded, truncated });
-          return;
-        }
         if (entryKind === "csv") {
           const parsed = parseDelimitedTable(decoded, ext === "tsv" ? "\t" : ",", 200);
           if (parsed.headers.length > 0) {
@@ -1273,7 +1285,12 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
           ) : entryPreview.kind === "pdf" ? (
             <iframe className="agent-file-pdf" src={entryPreview.url} title={selectedEntry?.name ?? "PDF"} />
           ) : entryPreview.kind === "html" ? (
-            <iframe className="agent-file-html-frame" sandbox="" srcDoc={entryPreview.html} title={selectedEntry?.name ?? "HTML"} />
+            <SandboxedHtmlFrame
+              className="agent-file-html-frame"
+              mode={entryPreview.mode}
+              html={entryPreview.html}
+              title={selectedEntry?.name ?? "HTML"}
+            />
           ) : entryPreview.kind === "rich-doc" ? (
             <RichDocumentView doc={entryPreview.doc} onOpenLink={onOpenLink} embedded />
           ) : entryPreview.kind === "spreadsheet" ? (
