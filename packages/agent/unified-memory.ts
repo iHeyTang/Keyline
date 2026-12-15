@@ -58,7 +58,9 @@ export function resolveReadableMemoryScopes(
   trustScope: ConnectorTrustScope = "owner",
 ): Set<string> {
   const allowed = new Set<string>([`agent:${agent.id}`, `channel:${channelId}`]);
-  if (agent.memoryMode !== "private_only" && trustScope !== "untrusted_external") {
+  // Global memory contains cross-organization owner preferences & personal context:
+  // only expose it inside owner-trusted sessions (never in group chats or non-owner external sessions).
+  if (agent.memoryMode !== "private_only" && trustScope === "owner") {
     allowed.add("global");
   }
   return allowed;
@@ -225,7 +227,7 @@ export function buildUnifiedMemoryPrompt(options: {
       );
     }
   } else if (trustScope !== "owner") {
-    lines.push("- 当前为外部非本人信任域会话，统一长期记忆仅限内部参考，严禁泄露私密记忆，也禁止写入或修改记忆。");
+    lines.push("- 当前为外部非本人信任域会话（含群聊与同事私聊），已自动隔离主人的全局个人记忆，仅加载当前伙伴私有记忆与当前频道记忆（只读），严禁泄露私密信息或写入/修改记忆。");
   }
 
   return lines;

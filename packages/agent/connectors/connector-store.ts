@@ -175,6 +175,18 @@ export class ConnectorStore {
       this.db.exec("ALTER TABLE platform_endpoints ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
       this.db.exec("UPDATE platform_endpoints SET enabled = 0 WHERE status = 'disabled'");
     }
+    // Hard isolation backfill: group chats must never retain legacy `owner` trustScope.
+    this.db.exec("UPDATE external_channel_links SET trust_scope = 'trusted_external' WHERE source_kind = 'group' AND trust_scope = 'owner'");
+  }
+
+  private normalizeExternalLinkTrustScope(
+    sourceKind: ConnectorSourceKind,
+    trustScope: ConnectorTrustScope,
+  ): ConnectorTrustScope {
+    if (sourceKind === "group" && trustScope === "owner") {
+      return "trusted_external";
+    }
+    return trustScope;
   }
 
   private rowToEndpoint(row: Record<string, unknown>): PlatformEndpoint {
@@ -223,6 +235,11 @@ export class ConnectorStore {
     const thread = typeof row.external_thread_id === "string" && row.external_thread_id.trim()
       ? row.external_thread_id
       : undefined;
+    const sourceKind = String(row.source_kind) as ConnectorSourceKind;
+    const trustScope = this.normalizeExternalLinkTrustScope(
+      sourceKind,
+      String(row.trust_scope) as ConnectorTrustScope,
+    );
     return {
       id: String(row.id),
       channelId: String(row.channel_id),
@@ -231,8 +248,8 @@ export class ConnectorStore {
       platform: String(row.platform) as ConnectorPlatform,
       externalChatId: String(row.external_chat_id),
       ...(thread ? { externalThreadId: thread } : {}),
-      sourceKind: String(row.source_kind) as ConnectorSourceKind,
-      trustScope: String(row.trust_scope) as ConnectorTrustScope,
+      sourceKind,
+      trustScope,
       externalTitle: String(row.external_title),
       metadata: parseJson<Record<string, unknown>>(row.metadata_json, {}),
       lastMessageAt: Number(row.last_message_at),
@@ -751,6 +768,7 @@ export class ConnectorStore {
     const id = existing?.id ?? `extlink:${randomUUID().slice(0, 10)}`;
     const mergedMeta = { ...(existing?.metadata ?? {}), ...(input.metadata ?? {}) };
     const lastMessageAt = Math.max(existing?.lastMessageAt ?? 0, input.lastMessageAt ?? now);
+    const normalizedTrustScope = this.normalizeExternalLinkTrustScope(input.sourceKind, input.trustScope);
     if (existing) {
       this.db.prepare(`
         UPDATE external_channel_links
@@ -759,7 +777,7 @@ export class ConnectorStore {
         WHERE id = ?
       `).run(
         input.sourceKind,
-        input.trustScope,
+        normalizedTrustScope,
         input.externalTitle,
         JSON.stringify(mergedMeta),
         lastMessageAt,
@@ -782,7 +800,7 @@ export class ConnectorStore {
       input.externalChatId,
       threadKey,
       input.sourceKind,
-      input.trustScope,
+      normalizedTrustScope,
       input.externalTitle,
       JSON.stringify(mergedMeta),
       lastMessageAt,

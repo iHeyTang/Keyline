@@ -8128,7 +8128,7 @@ export class AgentEngine {
       ...(payload.event.senderOpenId || payload.event.senderCanonicalId
         ? { senderId: payload.event.senderOpenId || payload.event.senderCanonicalId }
         : {}),
-      isOwner: payload.channelLink.trustScope === "owner" || payload.channelLink.sourceKind === "owner_dm",
+      isOwner: payload.senderIsOwner ?? (payload.channelLink.sourceKind === "owner_dm" || payload.channelLink.trustScope === "owner"),
       ...(payload.relayContext
         ? {
             relayFromAgentName: payload.relayContext.fromAgentName,
@@ -8158,8 +8158,11 @@ export class AgentEngine {
     }>((resolveDone) => {
       const inboundInThread = isExternalMessageInThread(payload.event);
       const supportsThreads = this.connectors.platformSupportsThreads(payload.event.platform);
+      const effectiveChannelTrustScope: ConnectorTrustScope = payload.channelLink.sourceKind === "group"
+        ? "trusted_external"
+        : payload.channelLink.trustScope;
       const meta: ExternalRunMeta = {
-        trustScope: payload.channelLink.trustScope,
+        trustScope: effectiveChannelTrustScope,
         externalLink: payload.channelLink,
         ...(payload.event.externalMessageId ? { inboundMessageId: payload.event.externalMessageId } : {}),
         ...(payload.event.externalThreadId ? { inboundThreadId: payload.event.externalThreadId } : {}),

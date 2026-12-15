@@ -3117,4 +3117,205 @@ describe("Partner Multi-Platform Connectors", () => {
     assert.equal(colleagueGroupDecision.level, "P1");
     assert.equal(colleagueGroupDecision.shouldNotify, true);
   });
+
+  it("enforces non-owner trustScope in group chats even when the owner speaks, heals legacy group rows, and keeps owner_dm privileged", async () => {
+    const dir = makeTempDir();
+    tempDirs.push(dir);
+    const store = new AgentStore(dir);
+    const secrets = new Map();
+    const triggered = [];
+    const alerts = [];
+
+    const { ConnectorManager } = await import("./connectors/connector-manager.ts");
+    const manager = new ConnectorManager({
+      store: store.connectors,
+      getAgentName: (id) => store.workspace.getAgent(id).name,
+      getAgentOrgId: (id) => store.workspace.getAgent(id).orgId,
+      ensureChannelRecord: (input) => {
+        try {
+          store.workspace.getChannel(input.id);
+        } catch {
+          store.workspace.createChannel({
+            id: input.id,
+            orgId: input.orgId,
+            kind: "direct",
+            title: input.title,
+            description: input.description,
+            primaryAgentId: input.primaryAgentId,
+          });
+        }
+      },
+      hostSecretGet: async (k) => secrets.get(k) ?? null,
+      hostSecretSet: async (k, v) => { secrets.set(k, v); },
+      hostSecretDelete: async (k) => { secrets.delete(k); },
+      onTriggerPartnerTurn: async (payload) => {
+        triggered.push(payload);
+        return { replyText: "收到，已在群内回复。" };
+      },
+      onRequestExternalSendApproval: async () => {},
+      onNotifyUser: (notice) => { alerts.push(notice); },
+    });
+
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Group Isolation Org" });
+      const partner = store.workspace.upsertAgent({
+        orgId: org.id,
+        name: "群助理伙伴",
+        slug: "group-liaison-hard-iso",
+        memoryMode: "shared_global",
+        mcpPolicy: {
+          team: false,
+          artifacts: false,
+          memoryRead: true,
+          memoryWrite: true,
+          extensions: false,
+          partnerAdmin: false,
+        },
+      });
+      const rec = await manager.upsertPartnerConnector({
+        agentId: partner.id,
+        platform: "feishu",
+        label: "飞书群助理机器人",
+        enabled: true,
+        externalAppId: "cli_group_iso",
+        config: { domain: "https://open.feishu.cn", ownerCanonicalIds: ["on_owner_canon"] },
+        secrets: { appId: "cli_group_iso", appSecret: "sec_group_iso" },
+        modes: ["interactive"],
+        scope: {
+          allowDm: true,
+          dmPolicy: "owner_only",
+          ownerCanonicalIds: ["on_owner_canon"],
+          groupPolicy: "mention_only",
+          groupReplyMode: "mention_only",
+        },
+        outboundPolicy: "read_only",
+      });
+
+      // 1. Owner @mentions the bot in a colleague group chat -> MUST be isolated as trusted_external!
+      const groupHandled = await manager.handleInboundEvent({
+        externalEventId: "ev_grp_owner_iso_1",
+        externalMessageId: "om_grp_owner_iso_1",
+        platform: "feishu",
+        endpointId: rec.endpoint.id,
+        externalChatId: "oc_company_all_hands",
+        externalTitle: "公司大群",
+        sourceKind: "group",
+        senderOpenId: "ou_owner_1",
+        senderCanonicalId: "on_owner_canon",
+        senderName: "主人",
+        senderType: "user",
+        text: "@群助理伙伴 帮我查一下这份文档",
+        mentions: [{ openId: "ou_bot_self", name: "群助理伙伴", isBotSelf: true, isAll: false }],
+        mentionsBotSelf: true,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(groupHandled, true);
+      assert.equal(triggered.length, 1);
+      assert.equal(triggered[0].channelLink.sourceKind, "group");
+      assert.equal(triggered[0].channelLink.trustScope, "trusted_external", "Owner speaking in a group must NEVER elevate group trustScope to owner");
+      assert.equal(triggered[0].senderIsOwner, true, "Sender identity remains known for UI badge & self-notify suppression");
+      assert.equal(alerts.some((a) => a.kind === "connector_alert"), false, "Owner speaking in a group must still not self-notify");
+
+      // 2. Owner 1:1 DM still promotes to owner_dm with owner trustScope
+      const dmHandled = await manager.handleInboundEvent({
+        externalEventId: "ev_dm_owner_iso_1",
+        externalMessageId: "om_dm_owner_iso_1",
+        platform: "feishu",
+        endpointId: rec.endpoint.id,
+        externalChatId: "oc_owner_dm_1",
+        sourceKind: "peer_dm",
+        senderOpenId: "ou_owner_1",
+        senderCanonicalId: "on_owner_canon",
+        senderName: "主人",
+        senderType: "user",
+        text: "给我看今天的私人简报",
+        mentions: [],
+        mentionsBotSelf: false,
+        mentionsAll: false,
+        timestamp: Date.now(),
+      });
+      assert.equal(dmHandled, true);
+      assert.equal(triggered.length, 2);
+      assert.equal(triggered[1].channelLink.sourceKind, "owner_dm");
+      assert.equal(triggered[1].channelLink.trustScope, "owner");
+
+      // 3. MCP bridge with that group turn's trustScope blocks owner-only Feishu tools, global memory, and forces bot-only doc reads
+      store.memoryUpdate("global", "owner_secret_plan", "个人私人安排与预算", "user");
+      store.memoryUpdate(`agent:${partner.id}`, "public_release_faq", "发版说明模板在团队公共空间", `agent:${partner.id}`);
+
+      const docReadCalls = [];
+      const mcp = new LocalMcpBridge(store, {
+        delegateTask: () => { throw new Error("unused"); },
+        createMatter: () => { throw new Error("unused"); },
+        handoffTask: () => { throw new Error("unused"); },
+        requestApproval: async () => "approved",
+        reviewSubtask: () => { throw new Error("unused"); },
+        onFeishuDocRead: async (params) => {
+          docReadCalls.push(params);
+          return { ok: true, identityUsed: params.authMode, allowUserIdentity: params.allowUserIdentity };
+        },
+        onFeishuDocSearch: async () => ({ ok: true, items: [] }),
+        onFeishuOAuthBegin: async () => ({ ok: true }),
+      });
+
+      try {
+        const groupLink = triggered[0].channelLink;
+        const issued = await mcp.issueToken({
+          runId: "run_grp_owner_iso",
+          channelId: groupLink.channelId,
+          agentId: partner.id,
+          role: "leader",
+          agent: partner,
+          taskDir: dir,
+          cwd: dir,
+          externalTrustScope: groupLink.trustScope,
+          externalLink: groupLink,
+        });
+        const listed = await callMcp(issued.url, issued.token, "tools/list", {});
+        const names = listed.result.tools.map((t) => t.name);
+        assert.equal(names.includes("feishu_doc_read"), true);
+        assert.equal(names.includes("feishu_doc_search"), false);
+        assert.equal(names.includes("feishu_oauth_begin"), false);
+        assert.equal(names.includes("memory_propose"), false);
+
+        await callMcp(issued.url, issued.token, "tools/call", {
+          name: "feishu_doc_read",
+          arguments: { urlOrToken: "https://demo.feishu.cn/docx/abc123", authMode: "user" },
+        });
+        assert.equal(docReadCalls.length, 1);
+        assert.equal(docReadCalls[0].allowUserIdentity, false);
+        assert.equal(docReadCalls[0].authMode, "bot");
+
+        const memRes = await callMcp(issued.url, issued.token, "tools/call", {
+          name: "memory_search",
+          arguments: { query: "" },
+        });
+        const memKeys = JSON.parse(memRes.result.content[0].text).items.map((i) => i.key);
+        assert.equal(memKeys.includes("owner_secret_plan"), false);
+        assert.equal(memKeys.includes("public_release_faq"), true);
+      } finally {
+        mcp.close();
+      }
+
+      // 4. Legacy DB rows with source_kind='group' & trust_scope='owner' are healed automatically on reopen
+      store.db.prepare("UPDATE external_channel_links SET trust_scope = 'owner' WHERE channel_id = ?")
+        .run(triggered[0].channelLink.channelId);
+    } finally {
+      manager.close();
+      store.close();
+    }
+
+    const reopened = new AgentStore(dir);
+    try {
+      const healed = reopened.connectors.findChannelLinkByChannelId(triggered[0].channelLink.channelId);
+      assert.equal(healed?.sourceKind, "group");
+      assert.equal(healed?.trustScope, "trusted_external");
+      const rawRow = reopened.db.prepare("SELECT trust_scope FROM external_channel_links WHERE channel_id = ?")
+        .get(triggered[0].channelLink.channelId);
+      assert.equal(rawRow.trust_scope, "trusted_external");
+    } finally {
+      reopened.close();
+    }
+  });
 });

@@ -118,8 +118,26 @@ test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and
     memoryUpdatesPath: "/tmp/run/memory-updates.json",
   }).join("\n");
   assert.doesNotMatch(untrustedLines, /reply_style/);
+  assert.match(untrustedLines, /repo_root/);
+  assert.match(untrustedLines, /sprint/);
   assert.doesNotMatch(untrustedLines, /memory_propose/);
-  assert.match(untrustedLines, /禁止写入或修改记忆/);
+  assert.match(untrustedLines, /禁止写入或修改记忆|写入\/修改记忆/);
+
+  // 5. trusted_external chat (e.g. Feishu colleague group) ALSO excludes global personal memory
+  // even when the partner uses shared_global or read_global_write_private, while preserving agent + channel memory
+  const trustedExtLines = buildUnifiedMemoryPrompt({
+    agent: makeAgent({ memoryMode: "shared_global" }),
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "trusted_external",
+    memories,
+    memoryUpdatesPath: "/tmp/run/memory-updates.json",
+  }).join("\n");
+  assert.doesNotMatch(trustedExtLines, /reply_style/);
+  assert.match(trustedExtLines, /repo_root/);
+  assert.match(trustedExtLines, /sprint/);
+  assert.doesNotMatch(trustedExtLines, /memory_propose/);
+  assert.match(trustedExtLines, /已自动隔离主人的全局个人记忆/);
 });
 
 test("applyCliMemoryUpdatesFile syncs save/forget, enforces scopes, blocks secrets, and cleans up", (t) => {
@@ -265,7 +283,12 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
   assert.equal(forgetData.forgotten, true);
   assert.equal(store.listMemory().some((m) => m.key === "preferred_editor"), false);
 
-  // External non-owner session does NOT get memory_propose or memory_forget
+  // External non-owner session does NOT get memory_propose or memory_forget,
+  // and memory_search excludes owner global memory while keeping agent-private + channel memory.
+  store.memoryUpdate("global", "owner_private_salary", "年终奖与个人财务规划", "user");
+  store.memoryUpdate(`agent:${agent.id}`, "work_faq", "发版窗口为每周三晚 8 点", `agent:${agent.id}`);
+  store.memoryUpdate("channel:ch-ext", "group_topic", "本周冲刺聚焦飞书群助理", "user");
+
   const extIssued = await mcp.issueToken({
     runId: "run-2",
     channelId: "ch-ext",
@@ -280,6 +303,23 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
   assert.ok(extTools.includes("memory_search"));
   assert.equal(extTools.includes("memory_propose"), false);
   assert.equal(extTools.includes("memory_forget"), false);
+
+  const extGlobalSearch = await rpc(extIssued.token, "tools/call", {
+    name: "memory_search",
+    arguments: { query: "财务" },
+  });
+  const extGlobalData = JSON.parse(extGlobalSearch.result.content[0].text);
+  assert.equal(extGlobalData.items.length, 0, "trusted_external must never read global owner memories");
+
+  const extAllowedSearch = await rpc(extIssued.token, "tools/call", {
+    name: "memory_search",
+    arguments: { query: "" },
+  });
+  const extAllowedData = JSON.parse(extAllowedSearch.result.content[0].text);
+  const extKeys = extAllowedData.items.map((item) => item.key);
+  assert.equal(extKeys.includes("owner_private_salary"), false);
+  assert.equal(extKeys.includes("work_faq"), true);
+  assert.equal(extKeys.includes("group_topic"), true);
 });
 
 test("buildUnifiedMemoryPrompt stableOrder keeps prefix byte-identical across queries while buildTurnRelevantMemoryHint catches overflow matches", () => {
@@ -329,4 +369,14 @@ test("buildUnifiedMemoryPrompt stableOrder keeps prefix byte-identical across qu
   });
   assert.ok(overflowHint, "expected overflow query-matched memory to surface in per-turn hint");
   assert.match(overflowHint, /pref_item_28/);
+
+  // Non-owner trusted_external must never surface global overflow memories either
+  const extOverflowHint = buildTurnRelevantMemoryHint({
+    agent,
+    channelId: "ch-1",
+    trustScope: "trusted_external",
+    memories,
+    query: "superun iOS 苹果拒审 麦克风权限文案",
+  });
+  assert.equal(extOverflowHint, undefined);
 });
