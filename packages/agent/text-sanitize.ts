@@ -180,6 +180,13 @@ function summarizeA2UISurfaceToMarkdown(surface: A2UISurfaceState): string {
         break;
       }
       case "KeyValue": {
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
+        const subtitle = (coerceA2UIText(resolveA2UIValue(comp.subtitle, dm)) ?? "").trim();
+        if (title) {
+          lines.push(`**${title}**${subtitle ? `（${subtitle}）` : ""}`);
+        } else if (subtitle) {
+          lines.push(subtitle);
+        }
         const rawItems = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm);
         const items = Array.isArray(rawItems) ? rawItems : [];
         for (const item of items) {

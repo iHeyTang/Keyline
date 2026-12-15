@@ -11,7 +11,9 @@ import {
   isMutatingInlineA2UIAction,
   isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
+  normalizeA2UIKeyValueLayout,
   parseInlineA2UIBlock,
+  resolveEffectiveKeyValueLayout,
 } from "./a2ui.ts";
 import { renderInlineBlocksForExternalText } from "./text-sanitize.ts";
 import { renderFeishuPayloads, renderWeChatPayloads } from "./connectors/outbound-renderer.ts";
@@ -495,4 +497,102 @@ test("inline A2UI prefill preserves multiline line breaks and composer allows co
   assert.match(agentCss, /\.agent-composer textarea\s*\{[\s\S]*?max-height:\s*min\(220px,\s*34vh\);/);
   assert.match(workspaceSrc, /onPrefillPrompt=\{\(prompt\)\s*=>\s*\{[\s\S]*?setSelectionRange\(end,\s*end\)/);
   assert.match(xraySrc, /handlePrefillComposerPrompt[\s\S]*?scrollTop\s*=\s*el\.scrollHeight/);
+});
+
+test("KeyValue list layout normalizes aliases, auto-upgrades verbose inline chat grids to full-width rows, and preserves titles externally", () => {
+  assert.equal(normalizeA2UIKeyValueLayout("list"), "list");
+  assert.equal(normalizeA2UIKeyValueLayout("rows"), "list");
+  assert.equal(normalizeA2UIKeyValueLayout("status"), "list");
+  assert.equal(normalizeA2UIKeyValueLayout("grid"), "grid");
+  assert.equal(normalizeA2UIKeyValueLayout("inline"), "inline");
+  assert.equal(normalizeA2UIKeyValueLayout("unknown"), undefined);
+
+  // Micro-tools keep explicit grid untouched even with notes or 4+ entries
+  const verboseItems = [
+    { label: "主站 BU1 (2830690)", value: "发布完结", tone: "ok", note: "14:37:28 · 4/4 Pod 一致运行 daeafb63" },
+    { label: "国际站 BU5 (2830691)", value: "发布完结", tone: "ok", note: "14:49:01 · 2/2 Pod 一致运行 daeafb63" },
+  ];
+  assert.equal(resolveEffectiveKeyValueLayout("grid", verboseItems, { inline: false }), "grid");
+  // Inline chat upgrades grid items with notes, long labels/statuses, or >=4 entries to full-width list rows
+  assert.equal(resolveEffectiveKeyValueLayout("grid", verboseItems, { inline: true }), "list");
+  assert.equal(
+    resolveEffectiveKeyValueLayout(
+      "grid",
+      [
+        { label: "单测", value: "48/48" },
+        { label: "失败", value: "0" },
+        { label: "耗时", value: "1.2s" },
+      ],
+      { inline: true },
+    ),
+    "grid",
+  );
+  assert.equal(
+    resolveEffectiveKeyValueLayout(
+      "grid",
+      [
+        { label: "项 1", value: "通过" },
+        { label: "项 2", value: "通过" },
+        { label: "项 3", value: "通过" },
+        { label: "项 4", value: "待核" },
+      ],
+      { inline: true },
+    ),
+    "list",
+  );
+  assert.equal(
+    resolveEffectiveKeyValueLayout(
+      "list",
+      [{ label: "单测", value: "48/48" }],
+      { inline: false },
+    ),
+    "list",
+  );
+
+  // Parser supports KeyValue title, subtitle, rows alias, and layout aliases
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "KeyValue",
+    layout: "rows",
+    title: "生产发布状态",
+    subtitle: "v3.2.7",
+    rows: verboseItems,
+  }), "kv-list-1");
+  assert.ok(surface);
+  const kv = surface.components[surface.rootId];
+  assert.equal(kv?.type, "KeyValue");
+  assert.equal(kv.layout, "list");
+  assert.equal(kv.title, "生产发布状态");
+  assert.equal(kv.subtitle, "v3.2.7");
+  assert.equal(kv.items.length, 2);
+
+  // External text degradation keeps KeyValue title/subtitle cleanly
+  const degraded = renderInlineBlocksForExternalText([
+    "```a2ui",
+    JSON.stringify({
+      type: "KeyValue",
+      layout: "list",
+      title: "生产发布状态",
+      subtitle: "v3.2.7",
+      items: verboseItems,
+    }),
+    "```",
+  ].join("\n"));
+  assert.match(degraded, /\*\*生产发布状态\*\*（v3\.2\.7）/);
+  assert.match(degraded, /- \*\*主站 BU1 \(2830690\)\*\*：发布完结（14:37:28 · 4\/4 Pod 一致运行 daeafb63）/);
+
+  // Wiring guards across renderer, inline host, CSS, and UI cards skill
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const inlineCardSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
+  const rendererSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/KeylineA2UIRenderer.tsx"), "utf8");
+  const a2uiCss = fs.readFileSync(path.join(repoRoot, "src/a2ui/a2ui.css"), "utf8");
+  const skillMd = fs.readFileSync(path.join(repoRoot, "packages/agent/skills/keyline-ui-cards/SKILL.md"), "utf8");
+
+  assert.match(inlineCardSrc, /<KeylineA2UIRenderer[\s\S]*?\binline\b/, "InlineA2UICard marks renderer as inline");
+  assert.match(rendererSrc, /resolveEffectiveKeyValueLayout\(/, "KeylineA2UIRenderer resolves effective KeyValue layout");
+  assert.match(rendererSrc, /a2ui-kv-list-rows/, "KeylineA2UIRenderer renders KeyValue list rows");
+  assert.match(a2uiCss, /\.a2ui-kv\[data-layout="list"\]/, "a2ui.css styles KeyValue list layout");
+  assert.match(a2uiCss, /\.a2ui-kv\[data-layout="list"\] \.a2ui-kv-value\[data-pill="true"\]/, "a2ui.css styles semantic status pills in KeyValue list");
+  assert.match(skillMd, /layout:\s*"list"/, "keyline-ui-cards skill documents KeyValue list layout");
+  assert.match(skillMd, /一事一段/, "keyline-ui-cards skill guides single-topic paragraphs and sectioned modules");
 });

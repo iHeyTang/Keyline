@@ -81,12 +81,17 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   });
   assert.deepEqual(untrusted, []);
 
-  // Desktop replies include scannable hierarchy, Collapsible, and proactive ending a2ui card quick-ref
+  // Desktop replies include scannable hierarchy, one-topic paragraphs, full-width list layout, Collapsible, and proactive ending a2ui card quick-ref
+  assert.match(matterText, /一事一段/);
   assert.match(matterText, /结论先行/);
+  assert.match(matterText, /layout:"list"/);
+  assert.match(matterText, /按模块分段/);
   assert.match(matterText, /Collapsible/);
   assert.match(matterText, /结尾推进卡/);
   assert.match(matterText, /prefill[\s\S]*?\\n/);
+  assert.match(chatText, /一事一段/);
   assert.match(chatText, /结论先行/);
+  assert.match(chatText, /layout:"list"/);
   assert.match(chatText, /结尾推进卡/);
   assert.match(chatText, /prefill[\s\S]*?\\n/);
   // Proactive same-turn external OAuth / lark-cli authorization guidance for owner sessions
@@ -94,21 +99,22 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(matterText, /lark-cli auth login --no-wait --json/);
   assert.match(chatText, /当前轮直接发起授权流/);
 
-  // External platforms preserve conclusion-first discipline without instructing raw desktop a2ui blocks
+  // External platforms preserve conclusion-first and paragraph separation discipline without instructing raw desktop a2ui blocks
   const extText = buildAutonomyProtocolLines({
     mode: "foreground_chat",
     trustScope: "owner",
     isExternalChannel: true,
   }).join("\n");
+  assert.match(extText, /一事一段/);
   assert.match(extText, /结论先行/);
   assert.match(extText, /不要输出 ```a2ui/);
   assert.equal(extText.includes('"type":"micro_tool"'), false);
 
   // Per-turn anti-drift cue activates on Matter followups and resumed desktop turns, stays silent externally
   const matterCue = buildReplyPresentationTurnCue({ isMatterFollowup: true });
-  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue) && /prefill/.test(matterCue));
+  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue) && /一事一段/.test(matterCue) && /layout:"list"/.test(matterCue) && /prefill/.test(matterCue));
   const resumedCue = buildReplyPresentationTurnCue({ isResumedDesktopTurn: true });
-  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue) && /prefill/.test(resumedCue));
+  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue) && /一事一段/.test(resumedCue) && /layout:"list"/.test(resumedCue) && /prefill/.test(resumedCue));
   assert.equal(buildReplyPresentationTurnCue({ isMatterFollowup: true, isExternalChannel: true }), undefined);
   assert.equal(buildReplyPresentationTurnCue({}), undefined);
 });

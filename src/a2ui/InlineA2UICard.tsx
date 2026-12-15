@@ -309,6 +309,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           onUserAction={handleUserAction}
           onOpenLink={onOpenLink}
           resolveActionState={resolveActionState}
+          inline
         />
         {feedback && (
           <div className="a2ui-inline-feedback" data-tone={feedback.tone} role="status">
