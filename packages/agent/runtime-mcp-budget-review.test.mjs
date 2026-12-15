@@ -170,31 +170,11 @@ test("Budget guardrails and tiered model routing evaluate caps, downgrade, block
   assert.equal(tiered.routedModelOverride, "gemini-2.5-flash");
 });
 
-test("Engine RPCs persist budget policies and launch 1-click dual-engine cross-review in strict readonly mode", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-cross-review-"));
+test("Engine RPCs persist budget policies and reject removed matter_start_cross_review RPC", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-budget-rpc-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
   try {
-    // Register two distinct available engines: Codex + Claude
-    store.workspace.upsertProvider({
-      id: "rt:codex",
-      name: "Codex CLI",
-      kind: "cli_process",
-      preset: "codex",
-      command: "codex",
-      available: true,
-      config: {},
-    });
-    store.workspace.upsertProvider({
-      id: "rt:claude",
-      name: "Claude Code CLI",
-      kind: "cli_process",
-      preset: "claude",
-      command: "claude",
-      available: true,
-      config: {},
-    });
-
     // 1. Budget routing RPC round-trip
     const updated = await engine.handle("budget_routing_update", {
       policy: { dailyBudgetUsd: 8, automationDailyBudgetUsd: 2, tieredRoutingEnabled: true, onExceedAction: "downgrade_model" },
@@ -207,38 +187,11 @@ test("Engine RPCs persist budget policies and launch 1-click dual-engine cross-r
     });
     assert.equal(preview.complexity.tier, "simple");
 
-    // 2. Create a completed Matter on Codex, then trigger 1-click cross-review without explicit provider
-    const owner = store.workspace.getSecretaryAgent();
-    store.workspace.upsertAgent({
-      ...owner,
-      runtimeProviderId: "rt:codex",
-    });
-    const matter = store.createBackgroundTask({
-      requestId: "req-cross-1",
-      title: "实现支付回调幂等校验",
-      text: "为 webhook 处理器增加幂等去重与签名校验",
-      channelId: "channel:general",
-      assigneeAgentId: owner.id,
-      ownerAgentId: owner.id,
-      taskKind: "matter",
-      runtimeProviderId: "rt:codex",
-    });
-
-    const started = await engine.handle("matter_start_cross_review", {
-      rootTaskId: matter.id,
-      focusNote: "重点检查并发重放攻击与边界输入",
-    });
-
-    assert.equal(started.crossEngine, true, "must automatically select a different preset engine");
-    assert.equal(started.reviewerProviderId, "rt:claude");
-    assert.equal(started.reviewTask.taskKind, "review");
-    assert.equal(started.reviewTask.executionSafetyMode, "readonly");
-    assert.equal(started.reviewTask.runtimeProviderId, "rt:claude");
-    assert.match(started.reviewTask.text, /重点检查并发重放攻击与边界输入/);
-
-    const audits = await engine.handle("audit_trail_list", { category: "review" });
-    assert.equal(audits.events.length, 1);
-    assert.equal(audits.events[0].action, "matter_start_cross_review");
+    // 2. Removed dual-engine cross-review RPC is no longer exposed
+    assert.throws(
+      () => engine.handle("matter_start_cross_review", { rootTaskId: "nonexistent" }),
+      /未知的 Agent 请求/,
+    );
   } finally {
     await engine.close();
     store.close();

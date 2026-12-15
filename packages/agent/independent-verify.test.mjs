@@ -1,0 +1,426 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgentEngine } from "./engine.ts";
+import { AgentStore } from "./store.ts";
+import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { buildAutonomyProtocolLines } from "./autonomy-protocol.ts";
+import { BUILTIN_SLASH_COMMANDS, composeComposerPrompt, matchSlashCommand } from "./composer-commands.ts";
+import {
+  buildIndependentVerifySystemPrompt,
+  buildIndependentVerifyUserPrompt,
+  normalizeIndependentVerifyInput,
+} from "./independent-verify.ts";
+import { summarizeToolCallLabel } from "./execution-trace.ts";
+
+async function callMcp(url, token, method, params = {}) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const json = await res.json();
+  if (json.error) throw new Error(json.error.message || JSON.stringify(json.error));
+  return json.result;
+}
+
+function createMockVerifierCli(dir, logPath, name) {
+  const scriptPath = join(dir, `${name}.mjs`);
+  const script = `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+const stdin = readFileSync(0, "utf8");
+const record = {
+  argv: process.argv.slice(2),
+  cwd: process.cwd(),
+  hasKeylineMcpToken: Boolean(process.env.KEYLINE_MCP_TOKEN),
+  stdin,
+};
+writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(record, null, 2));
+const sessionId = "sess-verify-${name}-" + Date.now();
+console.log(JSON.stringify({ type: "thread.started", thread_id: sessionId }));
+console.log(JSON.stringify({
+  type: "item.completed",
+  item: {
+    type: "agent_message",
+    text: "【必须关注】预算口径缺少税费说明。\\n【核实通过】核心目标与交付范围一致。",
+  },
+}));
+`;
+  writeFileSync(scriptPath, script, { mode: 0o755 });
+  chmodSync(scriptPath, 0o755);
+  return scriptPath;
+}
+
+test("independent-verify prompts are domain-agnostic and normalize inputs strictly", () => {
+  assert.throws(() => normalizeIndependentVerifyInput({}), /objective/);
+
+  const normalized = normalizeIndependentVerifyInput({
+    objective: "撰写 Q4 客户续约汇报方案，覆盖核心指标与风险应对",
+    deliverable: "方案正文：目前续约率 88%...",
+    focusPoints: "检查结论和数字口径是否自洽",
+    targetPaths: ["draft.md", "draft.md"],
+    documentIds: ["doc-1"],
+  });
+  assert.deepEqual(normalized.targetPaths, ["draft.md"]);
+
+  const sysPrompt = buildIndependentVerifySystemPrompt({
+    reviewerAgent: { name: "运营顾问", roleTitle: "增长与客户成功" },
+    resolvedRolePrompt: "重点关注商业逻辑与客户体验",
+    sameAgentAsCaller: true,
+  });
+  assert.match(sysPrompt, /无污染独立复核/);
+  assert.match(sysPrompt, /严格只读模式/);
+  assert.match(sysPrompt, /方案、文档、报告、调研结论/);
+  assert.doesNotMatch(sysPrompt, /git diff|SQL 注入/i);
+
+  const userPrompt = buildIndependentVerifyUserPrompt({
+    objective: normalized.objective,
+    deliverable: normalized.deliverable,
+    focusPoints: normalized.focusPoints,
+    documents: [{
+      id: "doc-1",
+      title: "Q4 续约方案",
+      kind: "plan",
+      currentRevision: 2,
+      content: "第一部分：续约现状分析...",
+    }],
+  });
+  assert.match(userPrompt, /原始目标与要求/);
+  assert.match(userPrompt, /用户特别关注的检查点/);
+  assert.match(userPrompt, /Q4 续约方案/);
+  assert.equal(summarizeToolCallLabel("mcp__keyline__independent_verify", { focusPoints: "核查逻辑漏洞" }), "独立上下文复核 · 核查逻辑漏洞");
+});
+
+test("/review command and autonomy protocol guide partners to use clean-context independent_verify", () => {
+  const reviewCmd = BUILTIN_SLASH_COMMANDS.find((c) => c.id === "review");
+  assert.ok(reviewCmd);
+  assert.equal(reviewCmd.title, "独立复核");
+  assert.equal(reviewCmd.allowEmptyBody, true);
+  assert.equal(matchSlashCommand(reviewCmd, "复核"), 0);
+
+  const emptyComposed = composeComposerPrompt({ text: "", command: reviewCmd });
+  assert.match(emptyComposed, /independent_verify/);
+  assert.match(emptyComposed, /独立只读上下文/);
+
+  const ownerRules = buildAutonomyProtocolLines({
+    mode: "foreground_chat",
+    trustScope: "owner",
+  }).join("\n");
+  assert.match(ownerRules, /independent_verify/);
+  assert.match(ownerRules, /无污染独立上下文/);
+
+  const untrustedRules = buildAutonomyProtocolLines({
+    mode: "foreground_chat",
+    trustScope: "untrusted_external",
+  });
+  assert.equal(untrustedRules.length, 0);
+});
+
+test("independent_verify runs in a blank read-only session without inheriting or overwriting parent sessions (same or different partner/engine)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-ind-verify-"));
+  const workDir = join(dir, "workspace");
+  const logPrimary = join(dir, "primary-verify.json");
+  const logSecondary = join(dir, "secondary-verify.json");
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const cliPrimary = createMockVerifierCli(dir, logPrimary, "primary");
+    const cliSecondary = createMockVerifierCli(dir, logSecondary, "secondary");
+
+    writeFileSync(join(dir, "proposal.md"), "# Q4 客户汇报\n数据口径：续约率 88%\n");
+
+    store.workspace.upsertProvider({
+      id: "rt:primary",
+      name: "主引擎 Codex",
+      kind: "cli_process",
+      preset: "codex",
+      command: cliPrimary,
+      available: true,
+      config: {
+        argsTemplate: ["exec", "--json", "--no-app-server", "-"],
+        resumeArgsTemplate: ["exec", "resume", "{{sessionId}}", "--json", "--no-app-server", "-"],
+        promptMode: "stdin",
+        mcpInjectMode: "codex_config",
+      },
+    });
+    store.workspace.upsertProvider({
+      id: "rt:secondary",
+      name: "备选引擎 Claude",
+      kind: "cli_process",
+      preset: "codex",
+      command: cliSecondary,
+      available: true,
+      config: {
+        argsTemplate: ["exec", "--json", "--no-app-server", "-"],
+        resumeArgsTemplate: ["exec", "resume", "{{sessionId}}", "--json", "--no-app-server", "-"],
+        promptMode: "stdin",
+        mcpInjectMode: "codex_config",
+      },
+    });
+
+    const owner = store.workspace.getSecretaryAgent();
+    const updatedOwner = store.workspace.upsertAgent({
+      ...owner,
+      runtimeProviderId: "rt:primary",
+      mcpPolicy: {
+        ...owner.mcpPolicy,
+        team: false,
+      },
+    });
+    const peer = store.workspace.upsertAgent({
+      id: "agent:analyst",
+      orgId: updatedOwner.orgId,
+      name: "商业分析师",
+      roleTitle: "财务与逻辑核查",
+      systemPrompt: "严格核查商业假设与财务口径",
+      runtimeProviderId: "rt:secondary",
+      executionSafetyMode: "workspace_write",
+    });
+
+    // Seed an existing dirty parent session that MUST NOT be resumed or overwritten
+    store.workspace.upsertSession({
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: updatedOwner.id,
+      runtimeProviderId: "rt:primary",
+      externalSessionId: "sess-parent-dirty-123",
+      cwd: dir,
+    });
+
+    const doc = store.workspace.upsertDocument({
+      channelId: DEFAULT_CHANNEL_ID,
+      docKey: "proposal-v1",
+      title: "Q4 汇报初稿",
+      kind: "plan",
+      content: "目标续约率 90%，当前 88%，计划下月补齐。",
+      authorType: "agent",
+      authorAgentId: updatedOwner.id,
+    });
+
+    // 1. Verify MCP tool exposure: owner gets independent_verify (readonly hint), untrusted external does NOT
+    const ownerGrant = await engine.mcp.issueToken({
+      runId: "run-owner-1",
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: updatedOwner.id,
+      role: "leader",
+      agent: updatedOwner,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+    });
+    const listed = await callMcp(ownerGrant.url, ownerGrant.token, "tools/list");
+    const verifyTool = listed.tools.find((t) => t.name === "independent_verify");
+    assert.ok(verifyTool, "owner partner should receive independent_verify even with team=false");
+    assert.equal(verifyTool.annotations?.readOnlyHint, true);
+    assert.equal(verifyTool.annotations?.destructiveHint, false);
+
+    const extGrant = await engine.mcp.issueToken({
+      runId: "run-ext-1",
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: updatedOwner.id,
+      role: "worker",
+      agent: updatedOwner,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "untrusted_external",
+    });
+    const extListed = await callMcp(extGrant.url, extGrant.token, "tools/list");
+    assert.equal(extListed.tools.some((t) => t.name === "independent_verify"), false);
+
+    // 2. Call independent_verify with SAME partner & SAME engine: must start blank, readonly, no MCP recursion, no session overwrite
+    const sameRes = await callMcp(ownerGrant.url, ownerGrant.token, "tools/call", {
+      name: "independent_verify",
+      arguments: {
+        objective: "核查 Q4 客户续约汇报方案是否完整且口径自洽",
+        deliverable: "汇报摘要：续约率 88%，目标 90%。",
+        focusPoints: "检查预算与口径遗漏",
+        targetPaths: ["proposal.md"],
+        documentIds: [doc.id],
+      },
+    });
+    const samePayload = JSON.parse(sameRes.content[0].text);
+    assert.equal(samePayload.ok, true);
+    assert.equal(samePayload.isolatedContext, true);
+    assert.equal(samePayload.readOnly, true);
+    assert.equal(samePayload.sameAgentAsCaller, true);
+    assert.equal(samePayload.sameProviderAsCaller, true);
+    assert.equal(samePayload.checkedDocuments.length, 1);
+    assert.equal(samePayload.checkedPaths.length, 1);
+    assert.match(samePayload.report, /预算口径缺少税费说明/);
+
+    const primaryLog = JSON.parse(readFileSync(logPrimary, "utf8"));
+    assert.equal(primaryLog.argv.includes("resume"), false, "must NOT resume dirty parent session");
+    assert.equal(primaryLog.argv.includes("sess-parent-dirty-123"), false, "must NOT pass parent session ID");
+    assert.equal(primaryLog.argv.includes("read-only"), true, "must enforce read-only sandbox");
+    assert.equal(primaryLog.hasKeylineMcpToken, false, "must NOT expose Keyline MCP token to prevent recursion/writes");
+    assert.match(primaryLog.stdin, /Q4 汇报初稿/);
+    assert.match(primaryLog.stdin, /proposal\.md/);
+
+    // Verify parent session was NOT polluted or overwritten!
+    const parentSessionAfter = store.workspace.getActiveSession(DEFAULT_CHANNEL_ID, updatedOwner.id, undefined);
+    assert.equal(parentSessionAfter?.externalSessionId, "sess-parent-dirty-123");
+
+    // 3. Call independent_verify with ANOTHER partner & ANOTHER engine explicitly
+    const crossRes = await callMcp(ownerGrant.url, ownerGrant.token, "tools/call", {
+      name: "independent_verify",
+      arguments: {
+        objective: "检查方案财务逻辑",
+        deliverable: "续约预算 120 万。",
+        reviewerAgentId: peer.id,
+        reviewerProviderId: "rt:secondary",
+      },
+    });
+    const crossPayload = JSON.parse(crossRes.content[0].text);
+    assert.equal(crossPayload.sameAgentAsCaller, false);
+    assert.equal(crossPayload.sameProviderAsCaller, false);
+    assert.equal(crossPayload.reviewerAgentId, peer.id);
+    assert.equal(crossPayload.reviewerProviderId, "rt:secondary");
+
+    const secondaryLog = JSON.parse(readFileSync(logSecondary, "utf8"));
+    assert.equal(secondaryLog.argv.includes("resume"), false);
+    assert.match(secondaryLog.stdin, /严格核查商业假设与财务口径/);
+
+    // Audit trail recorded both independent verifications
+    const audits = await engine.handle("audit_trail_list", { category: "review" });
+    assert.equal(audits.events.length, 2);
+    assert.equal(audits.events[0].action, "independent_verify");
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("background taskKind='review' runs with hard session isolation and reviewer role without polluting author session", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-review-session-iso-"));
+  const logPath = join(dir, "review-run.json");
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const cliPath = join(dir, "taskreview.mjs");
+    writeFileSync(cliPath, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+const stdin = readFileSync(0, "utf8");
+let mcpToolNames = [];
+if (process.env.KEYLINE_MCP_URL && process.env.KEYLINE_MCP_TOKEN) {
+  const res = await fetch(process.env.KEYLINE_MCP_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + process.env.KEYLINE_MCP_TOKEN,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  const json = await res.json();
+  mcpToolNames = (json.result?.tools ?? []).map((t) => t.name);
+}
+writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  mcpToolNames,
+  stdin,
+}, null, 2));
+console.log(JSON.stringify({ type: "thread.started", thread_id: "sess-review-ephemeral-1" }));
+console.log(JSON.stringify({
+  type: "item.completed",
+  item: { type: "agent_message", text: "复核完成：逻辑清晰。" },
+}));
+`, { mode: 0o755 });
+    chmodSync(cliPath, 0o755);
+
+    store.workspace.upsertProvider({
+      id: "rt:codex",
+      name: "Codex Mock",
+      kind: "cli_process",
+      preset: "codex",
+      command: cliPath,
+      available: true,
+      config: {
+        argsTemplate: ["exec", "--json", "--no-app-server", "-"],
+        resumeArgsTemplate: ["exec", "resume", "{{sessionId}}", "--json", "--no-app-server", "-"],
+        promptMode: "stdin",
+        mcpInjectMode: "codex_config",
+      },
+    });
+
+    const owner = store.workspace.getSecretaryAgent();
+    // Create a non-leader specialist who is NOT primaryAgentId in channel:general
+    const specialist = store.workspace.upsertAgent({
+      id: "agent:specialist-rev",
+      orgId: owner.orgId,
+      name: "专员伙伴",
+      roleTitle: "内容核查",
+      runtimeProviderId: "rt:codex",
+      mcpPolicy: { ...owner.mcpPolicy, team: true },
+    });
+
+    const matter = store.createBackgroundTask({
+      requestId: "req-iso-matter-1",
+      title: "季度复盘文档",
+      text: "撰写季度复盘",
+      channelId: DEFAULT_CHANNEL_ID,
+      assigneeAgentId: specialist.id,
+      ownerAgentId: specialist.id,
+      taskKind: "matter",
+      workspacePath: dir,
+      runtimeProviderId: "rt:codex",
+    });
+    store.skipBackgroundTask(matter.id, "已完成初稿");
+
+    // Persist an active author session on this root matter for the SAME specialist
+    store.workspace.upsertSession({
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: specialist.id,
+      taskId: matter.id,
+      runtimeProviderId: "rt:codex",
+      externalSessionId: "sess-author-matter-999",
+      cwd: dir,
+    });
+
+    // Queue a review task for the SAME specialist on the SAME root matter
+    const reviewTask = store.createBackgroundTask({
+      requestId: "req-iso-review-1",
+      title: "复核：季度复盘文档",
+      text: "请客观复核季度复盘文档",
+      channelId: DEFAULT_CHANNEL_ID,
+      assigneeAgentId: specialist.id,
+      creatorAgentId: specialist.id,
+      parentTaskId: matter.id,
+      rootTaskId: matter.id,
+      taskKind: "review",
+      workspaceMode: "shared",
+      workspacePath: dir,
+      executionSafetyMode: "readonly",
+      runtimeProviderId: "rt:codex",
+    });
+
+    engine.tickBackground();
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const state = store.background.findTask(reviewTask.id);
+      if (state && (state.status === "completed" || state.status === "failed")) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const finished = store.background.findTask(reviewTask.id);
+    assert.equal(finished?.status, "completed");
+
+    const runLog = JSON.parse(readFileSync(logPath, "utf8"));
+    assert.equal(runLog.argv.includes("resume"), false, "review task must NOT resume author session");
+    assert.equal(runLog.argv.includes("sess-author-matter-999"), false);
+    assert.equal(runLog.argv.includes("read-only"), true);
+    assert.equal(runLog.mcpToolNames.includes("team_submit_review"), true, "review task must grant reviewer role");
+
+    // Author's persisted matter session must stay completely intact
+    const authorSession = store.workspace.getActiveSession(DEFAULT_CHANNEL_ID, specialist.id, matter.id);
+    assert.equal(authorSession?.externalSessionId, "sess-author-matter-999");
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

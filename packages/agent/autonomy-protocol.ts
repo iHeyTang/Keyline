@@ -310,6 +310,9 @@ export function buildAutonomyProtocolLines(params: {
       `${lines.length}. 机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 \`boss_request_secret\`（Keyline 会把 \`summary\` / \`actionUrl\` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 \`tool_secret\` / \`keychain_generic\` / \`mcp_secret\` / \`connector_secret\`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 \`.command\` / shell / \`osascript\` / \`swift\` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。`,
     );
     lines.push(
+      `${lines.length}. 复核与检查必须走「无污染独立上下文」：无论用户针对的是方案、文档、报告、调研、文案、数据还是代码，只要用户提出复核、检查、核验、挑刺或 \`/review\` 诉求，严禁在已被当前对话和既有推理污染的上下文里“自己查自己”；应优先调用 Keyline MCP 工具 \`independent_verify\`，仅传入客观的原始目标（\`objective\`）、待核验成果/文档/文件路径（\`deliverable\` / \`documentIds\` / \`targetPaths\`）与关注点（\`focusPoints\`），在全新空白会话的严格只读上下文中独立核查。无论沿用当前伙伴与引擎，还是按用户要求指定其他伙伴（\`reviewerAgentId\`）或其他引擎（\`reviewerProviderId\`），都由该工具隔离上下文并只返回客观意见；除非用户明确要求“检查并顺手修改”，否则只如实汇报复核结果，不擅自改写已有成果。`,
+    );
+    lines.push(
       `${lines.length}. 主动识别可沉淀能力（宁缺毋滥，不要每轮都推）：一次性问答或偶发排障无需提议；只有当你真正发现这次工作具备高复用价值时，才在回复末尾顺手附 1 张 \`\`\`keyline-card JSON 建议卡，用大白话说明好处（禁用“0 Token”等内部术语），让用户一键决定要不要沉淀：`,
       `   - 适合做成独立小工具（确定性转换/校验/查询/批处理）：\`{"type":"micro_tool","title":"...","reason":"一句话说明做成工具后省什么事","brief":"工具输入、处理逻辑与输出说明"}\``,
       `   - 适合固化为常用流程（以后会反复按固定步骤执行的任务模板，可变项用 \`{{变量}}\` 表示）：\`{"type":"playbook","title":"...","slashSlug":"...","reason":"一句话说明固化后怎么复用","prompt":"可直接复用的提示词模板"}\``,
