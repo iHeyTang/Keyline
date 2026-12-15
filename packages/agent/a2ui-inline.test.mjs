@@ -538,6 +538,8 @@ test("inline A2UI action clarity classifies action kinds, formats hover previews
   assert.match(inlineCardSrc, /填入输入框（不会立即发送）/);
   assert.match(inlineCardSrc, /点击后将直接发送给伙伴/);
   assert.match(inlineCardSrc, /已保留原草稿，并在末尾追加模板/);
+  assert.equal(inlineCardSrc.includes("模板已在输入框中"), false);
+  assert.equal(inlineCardSrc.includes("已填入输入框，编辑后按回车发送"), false);
   assert.match(rendererSrc, /renderActionKindGlyph/);
   assert.match(rendererSrc, /renderActionTooltipContent/);
   assert.match(rendererSrc, /a2ui-action-tooltip-anchor/);
