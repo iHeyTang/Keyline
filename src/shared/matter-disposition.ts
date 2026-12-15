@@ -326,6 +326,7 @@ export function getMatterCurrentStateLine(matter: MatterSummary): string {
       : `正在后台执行 ${wakeCmds.length} 项命令（完成后自动续跑）`;
   }
   if (matter.matterPhase === "completed") return "本轮交付已完成，待你确认";
+  if (matter.matterPhase === "stopped") return "已停止当前回复，可继续补充或重试";
   if (matter.matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
   if (matter.matterPhase === "interrupted") return "任务已中断，已有进展已保留";
   return "负责人正在推进执行";

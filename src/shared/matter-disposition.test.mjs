@@ -24,6 +24,7 @@ import {
 } from "./matter-disposition.ts";
 
 function makeMatter(id, overrides = {}) {
+  const { task: taskOverrides, ...rest } = overrides;
   return {
     task: {
       id,
@@ -33,7 +34,7 @@ function makeMatter(id, overrides = {}) {
       createdAt: 1000,
       updatedAt: 2000,
       finishedAt: 2000,
-      ...(overrides.task ?? {}),
+      ...(taskOverrides ?? {}),
     },
     ownerAgentId: "agent:coder",
     collaboratorIds: [],
@@ -46,7 +47,7 @@ function makeMatter(id, overrides = {}) {
     pendingDecisionCount: 0,
     subtaskCount: 0,
     artifactCount: 0,
-    ...overrides,
+    ...rest,
   };
 }
 
@@ -748,4 +749,44 @@ test("matter-owned plan_review items never leak into external task-rail rows or 
   const petSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DesktopPetWindow.tsx"), "utf8");
   assert.match(workspaceSrc, /inboxItems\.filter\(isActionableUrgentInboxItem\)/);
   assert.match(petSrc, /pendingInboxItems\.filter\(isActionableUrgentInboxItem\)/);
+});
+
+test("manually stopped conversation turn (matterPhase=stopped) stays open in needs_review while cancelled matter closes", () => {
+  const stoppedTurn = makeMatter("stopped-turn", {
+    matterPhase: "stopped",
+    disposition: "needs_action",
+    lastDeliveredAt: 5000,
+    lastViewedAt: 5000,
+    bossSummary: "已停止当前回复",
+    task: { status: "stopped" },
+  });
+  const cancelledMatter = makeMatter("cancelled-matter", {
+    matterPhase: "cancelled",
+    disposition: "closed",
+    closedAt: 6000,
+    task: { status: "stopped" },
+  });
+
+  assert.equal(resolveMatterInteractionState(stoppedTurn), "needs_review");
+  assert.equal(canShelveMatter(resolveMatterInteractionState(stoppedTurn)), true);
+  assert.equal(canMarkMatterComplete(resolveMatterInteractionState(stoppedTurn)), true);
+  assert.equal(isMatterUnseen(stoppedTurn), false);
+  const stoppedSidebar = resolveMatterSidebarStatus(stoppedTurn, "已停止");
+  assert.equal(stoppedSidebar.iconKind, "seen_pending");
+  assert.equal(stoppedSidebar.statusTone, "purple");
+  assert.equal(stoppedSidebar.statusLabel, "已看未处理");
+
+  assert.equal(resolveMatterInteractionState(cancelledMatter), "closed");
+  const cancelledSidebar = resolveMatterSidebarStatus(cancelledMatter, "已终止");
+  assert.equal(cancelledSidebar.iconKind, "cancelled");
+  assert.equal(cancelledSidebar.statusLabel, "已终止");
+
+  const rail = partitionTaskRailMatters([stoppedTurn, cancelledMatter]);
+  assert.deepEqual(rail.myTurn.allMyTurn.map((m) => m.task.id), ["stopped-turn"]);
+  assert.deepEqual(rail.closed.map((m) => m.task.id), ["cancelled-matter"]);
+
+  const badge = computeTasksNavBadgeSummary([stoppedTurn, cancelledMatter], []);
+  assert.equal(badge.hasUrgent, false);
+  assert.equal(badge.unseenCount, 0);
+  assert.equal(badge.viewedPendingCount, 1);
 });

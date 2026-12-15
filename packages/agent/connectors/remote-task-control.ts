@@ -140,7 +140,9 @@ export function formatRemoteMatterHandoffPrompt(params: {
     ? "（需要你的确认）"
     : matter.matterPhase === "interrupted"
       ? "（运行已中断）"
-      : "";
+      : matter.matterPhase === "stopped"
+        ? "（已停止当前回复）"
+        : "";
 
   const lines: string[] = [
     `[待你处理 ${shortCode}]${agentName?.trim() ? ` ${agentName.trim()}` : ""}${phaseHint}`,
@@ -493,7 +495,7 @@ export function parseOwnerRemoteCommand(rawText: string): ParsedOwnerRemoteComma
 
 function resolveDisposition(matter: MatterSummary): MatterDisposition {
   if (matter.disposition) return matter.disposition;
-  if (matter.matterPhase === "completed" || matter.matterPhase === "needs_boss" || matter.matterPhase === "interrupted") {
+  if (matter.matterPhase === "completed" || matter.matterPhase === "stopped" || matter.matterPhase === "needs_boss" || matter.matterPhase === "interrupted") {
     return "needs_action";
   }
   if (matter.matterPhase === "cancelled") return "closed";

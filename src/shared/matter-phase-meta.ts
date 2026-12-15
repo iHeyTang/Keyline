@@ -11,6 +11,7 @@ export const MATTER_PHASE_META: Record<
   needs_boss: { label: "待确认", tone: "warn" },
   finalizing: { label: "汇总中", tone: "busy" },
   completed: { label: "已完成", tone: "ready" },
+  stopped: { label: "已停止", tone: "muted" },
   interrupted: { label: "已中断", tone: "warn" },
   cancelled: { label: "已终止", tone: "muted" },
 };

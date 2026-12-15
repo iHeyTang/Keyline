@@ -422,6 +422,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onInstructMatter,
   onPrioritizeFollowup,
   onCancelFollowup,
+  onStopTurn,
   onCancelAsyncCommand,
   onFetchAsyncCommandStatus,
   onStopTask,
@@ -498,6 +499,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   ) => Promise<void> | void;
   onPrioritizeFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
   onCancelFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
+  onStopTurn?: (rootTaskId: string) => Promise<void> | void;
   onCancelAsyncCommand?: (jobId: string, rootTaskId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
   onStopTask: (taskId: string) => Promise<void> | void;
@@ -666,6 +668,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
+  const [stoppingTurnMatterId, setStoppingTurnMatterId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
@@ -1287,6 +1290,24 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   }, [onStopTask, stoppingTaskId]);
 
+  const handleStopTurn = useCallback(async () => {
+    if (!matterId || stoppingTurnMatterId === matterId) return;
+    setStoppingTurnMatterId(matterId);
+    try {
+      if (onStopTurn) {
+        await onStopTurn(matterId);
+      } else {
+        await invoke("agent_workspace_rpc", {
+          method: "matter_stop_turn",
+          args: { taskId: matterId },
+        });
+        onRefresh(matterId);
+      }
+    } finally {
+      setStoppingTurnMatterId((curr) => (curr === matterId ? null : curr));
+    }
+  }, [matterId, onRefresh, onStopTurn, stoppingTurnMatterId]);
+
   const handlePrioritizeFollowup = useCallback(async (followupTaskId: string) => {
     if (!onPrioritizeFollowup || !matterId || busyFollowupId) return;
     setBusyFollowupId(followupTaskId);
@@ -1593,11 +1614,22 @@ export const MatterXrayView = memo(function MatterXrayView({
   const hasRunningFollowup = (xray?.timeline ?? []).some(
     (ev) => ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running"),
   );
+  const hasRunningReviewTurn = (xray?.timeline ?? []).some(
+    (ev) => ev.kind === "subtask_event" && (ev.subKind === "review_running" || (ev.metadata?.taskKind === "review" && ev.metadata?.status === "running")),
+  );
   const hasActiveLeadTurn = Boolean(
     xray?.hasActiveLeadTurn
     || matter.task.status === "running"
     || hasRunningFollowup,
   );
+  const hasQueuedStandaloneTurn = !hasActiveLeadTurn && !hasRunningReviewTurn && (
+    matter.task.status === "queued"
+    || (xray?.timeline ?? []).some(
+      (ev) => (ev.kind === "followup" && (ev.subKind === "followup_queued" || ev.metadata?.status === "queued"))
+        || (ev.kind === "subtask_event" && (ev.subKind === "review_queued" || (ev.metadata?.taskKind === "review" && ev.metadata?.status === "queued"))),
+    )
+  );
+  const canStopCurrentTurn = hasActiveLeadTurn || hasRunningReviewTurn || hasQueuedStandaloneTurn;
   const interactionCtx = {
     pendingApprovalCount: pendingDecisions.length,
     hasActiveLeadTurn,
@@ -1812,7 +1844,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     : isRootInterrupted
       ? { label: "中断前进展", tone: "warn" as const }
       : isRootStopped
-        ? { label: "终止前输出", tone: "muted" as const }
+        ? { label: "停止前输出", tone: "muted" as const }
         : isRootFailed
           ? { label: "失败前输出", tone: "error" as const }
           : null;
@@ -1848,10 +1880,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   };
   const hasRunningTurn = Object.values(runsByTask).some((r) => r.status === "running");
   const isStoppingRoot = stoppingTaskId === matter.task.id;
+  const isStoppingTurn = stoppingTurnMatterId === matter.task.id;
   const canRetryMatter = !isActiveMatter && !isRootActive && !hasRunningSubtask && !hasRunningTurn
     && pendingDecisions.length === 0 && matter.matterPhase !== "completed" && (
     matter.matterPhase === "cancelled"
     || matter.matterPhase === "interrupted"
+    || matter.matterPhase === "stopped"
     || isRootFailed
     || isRootStopped
     || isRootInterrupted
@@ -2482,7 +2516,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                       {matter.task.error?.trim() || (
                         isRootStopped
-                          ? "已停止"
+                          ? (matter.matterPhase === "cancelled" ? "任务已终止" : "已停止本轮回复")
                           : isRootFailed
                             ? "任务未能完成"
                             : "运行已中断"
@@ -2491,15 +2525,24 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   <div className="pp-assistant-foot">
-                    {rootRunSummary && rootRunSummary.status !== "running" && (
-                      <div className="pp-assistant-actions">
+                    <div className="pp-assistant-actions">
+                      {rootRunSummary && rootRunSummary.status !== "running" && (
                         <TurnDetailsButton
                           matterRun={rootRunSummary}
                           provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
                           agent={owner}
                         />
-                      </div>
-                    )}
+                      )}
+                      {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
+                        <button
+                          type="button"
+                          className="pp-xray-mini-btn"
+                          onClick={() => onRetryTask(matter.task.id)}
+                        >
+                          重试
+                        </button>
+                      )}
+                    </div>
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
                       {rootDurationLabel && (
@@ -2570,7 +2613,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                           isRootInterrupted
                             ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展。"
                             : isRootStopped
-                              ? "任务已停止，未完成最终交付。"
+                              ? (matter.matterPhase === "cancelled"
+                                ? "任务已终止，未完成最终交付。"
+                                : "已停止本轮回复，可继续补充指示或重试。")
                               : "任务未能完成，以上为失败前的阶段输出。"
                         )}
                       </p>
@@ -2621,6 +2666,15 @@ export const MatterXrayView = memo(function MatterXrayView({
                           provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
                           agent={owner}
                         />
+                      )}
+                      {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
+                        <button
+                          type="button"
+                          className="pp-xray-mini-btn"
+                          onClick={() => onRetryTask(matter.task.id)}
+                        >
+                          重试
+                        </button>
                       )}
                     </div>
                     <div className="pp-msg-meta">
@@ -2768,7 +2822,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     : isFollowupInterrupted && followupBody
                       ? { label: "中断前进展", tone: "warn" as const }
                       : isFollowupStopped && followupBody
-                        ? { label: "终止前输出", tone: "muted" as const }
+                        ? { label: "停止前输出", tone: "muted" as const }
                         : isFollowupFailed && followupBody
                           ? { label: "失败前输出", tone: "error" as const }
                           : null;
@@ -2847,7 +2901,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                                   isFollowupInterrupted
                                     ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展。"
                                     : isFollowupStopped
-                                      ? "已停止此次跟进。"
+                                      ? "已停止本轮回复。"
                                       : "跟进未能完成，以上为失败前的阶段输出。"
                                 )}
                               </p>
@@ -2871,7 +2925,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                             {followupError?.trim() || (
                               isFollowupStopped
-                                ? "已停止此次跟进"
+                                ? "已停止本轮回复"
                                 : isFollowupFailed
                                   ? "跟进响应未能完成"
                                   : "运行已中断"
@@ -3417,19 +3471,19 @@ export const MatterXrayView = memo(function MatterXrayView({
             : undefined}
           pending={instructing}
           available={!instructing}
-          showStop={isActiveMatter && !instructionHasText && !instructionHasAttachments}
-          runActions={isActiveMatter && !instructionHasText && !instructionHasAttachments ? (
+          showStop={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments}
+          runActions={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments ? (
             <Tooltip
-              content={isStoppingRoot ? "正在停止任务" : "停止任务"}
+              content={isStoppingTurn ? "正在停止回复" : "停止当前回复"}
               placement="up"
               renderAnchor={(props) => (
                 <Button
                   {...props}
                   variant="filled"
                   iconOnly
-                  disabled={isStoppingRoot}
-                  aria-label={isStoppingRoot ? "正在停止任务" : "停止任务"}
-                  onClick={() => { void handleStopTask(matter.task.id); }}
+                  disabled={isStoppingTurn}
+                  aria-label={isStoppingTurn ? "正在停止回复" : "停止当前回复"}
+                  onClick={() => { void handleStopTurn(); }}
                 >
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
                     <rect x="4" y="4" width="8" height="8" rx="1.5" />
@@ -3713,16 +3767,20 @@ export const MatterXrayView = memo(function MatterXrayView({
               </button>
             )}
             {isActiveMatter && (
-              <button
-                type="button"
-                className="pp-xray-mini-btn"
-                data-destructive=""
-                disabled={isStoppingRoot}
-                aria-haspopup="dialog"
-                onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
-              >
-                {isStoppingRoot ? "停止中…" : "停止"}
-              </button>
+              <Tooltip content="终止任务" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-xray-mini-btn"
+                  data-destructive=""
+                  disabled={isStoppingRoot}
+                  aria-haspopup="dialog"
+                  aria-label={isStoppingRoot ? "正在终止任务" : "终止任务"}
+                  onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
+                >
+                  {isStoppingRoot ? "终止中…" : "终止"}
+                </button>
+              )} />
             )}
             {canRetryMatter && (
               <button
@@ -3990,12 +4048,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                       setInfoBusyKey((curr) => (curr === key ? null : curr));
                     }
                   };
-                  const hasAnyAction = isActiveMatter || canRetryMatter || canResumeFromInfo || canShelveFromInfo || canEditWaitingFromInfo || canSwitchEngine || Boolean(onDeleteTask);
+                  const canTerminateFromInfo = interactionState !== "closed";
+                  const hasAnyAction = canTerminateFromInfo || canRetryMatter || canResumeFromInfo || canShelveFromInfo || canEditWaitingFromInfo || canSwitchEngine || Boolean(onDeleteTask);
                   if (!hasAnyAction) return null;
                   return (
                     <>
                       <div className="pp-insp-actions" style={{ marginTop: 12, marginBottom: 0 }}>
-                        {isActiveMatter && (
+                        {canTerminateFromInfo && (
                           <Button
                             variant="glass"
                             data-destructive=""
@@ -4003,7 +4062,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             aria-haspopup="dialog"
                             onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
                           >
-                            {isStoppingRoot ? "停止中…" : "停止任务"}
+                            {isStoppingRoot ? "终止中…" : "终止任务"}
                           </Button>
                         )}
                         {canRetryMatter && (

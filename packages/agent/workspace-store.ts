@@ -1646,7 +1646,7 @@ export class WorkspaceStore {
     const rows = this.db.prepare(`SELECT o.*,
       (SELECT COUNT(*) FROM agents a WHERE a.org_id = o.id AND a.archived = 0) AS member_count,
       (SELECT COUNT(*) FROM background_tasks t WHERE t.org_id = o.id AND t.task_kind = 'matter'
-        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled', 'interrupted')) AS active_matter_count
+        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled', 'interrupted', 'stopped')) AS active_matter_count
       FROM organizations o ${where}
       ORDER BY o.created_at ASC`).all() as unknown as OrganizationRow[];
     return rows.map(organizationFromRow);
@@ -1658,7 +1658,7 @@ export class WorkspaceStore {
     const row = this.db.prepare(`SELECT o.*,
       (SELECT COUNT(*) FROM agents a WHERE a.org_id = o.id AND a.archived = 0) AS member_count,
       (SELECT COUNT(*) FROM background_tasks t WHERE t.org_id = o.id AND t.task_kind = 'matter'
-        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled', 'interrupted')) AS active_matter_count
+        AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled', 'interrupted', 'stopped')) AS active_matter_count
       FROM organizations o WHERE o.id = ?`).get(cleanId) as OrganizationRow | undefined;
     return row ? organizationFromRow(row) : undefined;
   }

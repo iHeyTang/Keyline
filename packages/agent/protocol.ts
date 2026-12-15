@@ -62,6 +62,7 @@ export type MatterPhase =
   | "needs_boss"
   | "finalizing"
   | "completed"
+  | "stopped"
   | "interrupted"
   | "cancelled";
 export type MatterDisposition = "in_progress" | "needs_action" | "waiting" | "closed";

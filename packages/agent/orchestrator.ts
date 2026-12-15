@@ -1623,6 +1623,19 @@ export class TeamOrchestrator {
     });
   }
 
+  private markMatterTurnStopped(rootId: string, summary: string) {
+    const now = Date.now();
+    this.store.updateMatterMeta(rootId, {
+      matterPhase: "stopped",
+      disposition: "needs_action",
+      lastDeliveredAt: now,
+      lastViewedAt: now,
+      waitingMeta: null,
+      closedAt: null,
+      bossSummary: summary,
+    });
+  }
+
   /**
    * When a background task finishes:
    * - On failure/interruption of a subtask -> route to Lead Owner Recovery Loop (never directly spam Boss!)
@@ -1641,6 +1654,14 @@ export class TeamOrchestrator {
     const isMatter = task.taskKind === "matter" || rootId === task.id;
 
     if (status !== "completed") {
+      if (status === "stopped") {
+        const existingRoot = this.store.background.findTask(rootId);
+        if (existingRoot?.matterPhase === "cancelled") {
+          // Explicit task termination already cancelled this Matter; never overwrite back to stopped/needs_action.
+          this.callbacks.onStateChange(channelId);
+          return;
+        }
+      }
       if (status === "interrupted" && this.closed) {
         if (isMatter) {
           this.markMatterInterrupted(
@@ -1667,12 +1688,15 @@ export class TeamOrchestrator {
       if (isSubtask && status === "stopped") {
         const matter = this.store.background.findTask(rootId);
         const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
-        if (matter && pendingDecisions.length === 0 && !this.store.hasActiveMatterWork(rootId, task.id)) {
+        const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        if (
+          matter
+          && pendingDecisions.length === 0
+          && !this.store.hasActiveMatterWork(rootId, task.id)
+          && activeAsyncCommands.length === 0
+        ) {
           if (matter.matterPhase && matter.matterPhase !== "completed" && matter.matterPhase !== "cancelled") {
-            this.store.updateMatterMeta(rootId, {
-              matterPhase: "cancelled",
-              bossSummary: "已停止子步骤",
-            });
+            this.markMatterTurnStopped(rootId, "已停止子步骤");
           }
         }
         this.callbacks.onStateChange(channelId);
@@ -1684,16 +1708,12 @@ export class TeamOrchestrator {
         const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
         const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
-        if (matter && pendingDecisions.length === 0 && !hasLiveWork && activeAsyncCommands.length === 0) {
+        if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0 && !hasLiveWork && activeAsyncCommands.length === 0) {
           const reviewerName = task.assigneeAgentId
             ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
             : "复核伙伴";
           if (status === "stopped") {
-            this.finalizeMatterDelivery(rootId, {
-              matterPhase: "completed",
-              summaryFallback: `已停止「${reviewerName}」的独立复核`,
-              sourceTaskId: task.id,
-            });
+            this.markMatterTurnStopped(rootId, `已停止「${reviewerName}」的独立复核`);
           } else if (status === "interrupted") {
             this.markMatterInterrupted(
               rootId,
@@ -1716,17 +1736,29 @@ export class TeamOrchestrator {
         const matter = this.store.background.findTask(rootId);
         if (matter) {
           const otherActive = this.store.hasActiveMatterWork(rootId, task.id);
+          const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
+          const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
           if (status === "stopped") {
-            if (!otherActive) {
+            if (pendingDecisions.length > 0) {
               this.store.updateMatterMeta(rootId, {
-                matterPhase: "cancelled",
-                bossSummary: "已停止当前跟进",
+                matterPhase: "needs_boss",
+                disposition: "needs_action",
               });
-            } else {
+            } else if (otherActive) {
+              const hasQueuedFollowup = this.store.listFollowupsForMatter(rootId, true)
+                .some((f) => f.id !== task.id && (f.status === "queued" || f.status === "running"));
               this.store.updateMatterMeta(rootId, {
                 matterPhase: "running",
-                bossSummary: "已切入你的最新补充要求，正在执行…",
+                disposition: "in_progress",
+                ...(hasQueuedFollowup ? { bossSummary: "已切入你的最新补充要求，正在执行…" } : {}),
               });
+            } else if (activeAsyncCommands.length > 0) {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "running",
+                disposition: "in_progress",
+              });
+            } else {
+              this.markMatterTurnStopped(rootId, "已停止当前回复");
             }
           } else if (status === "interrupted") {
             this.markMatterInterrupted(
@@ -1735,7 +1767,6 @@ export class TeamOrchestrator {
               resultText || task.result?.text,
             );
           } else {
-            const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
             if (pendingDecisions.length > 0) {
               this.store.updateMatterMeta(rootId, {
                 matterPhase: "needs_boss",
@@ -1761,12 +1792,11 @@ export class TeamOrchestrator {
       if (isRecovery && rootId !== task.id) {
         const matter = this.store.background.findTask(rootId);
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
+        const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
         if (matter && status === "stopped") {
-          if (!hasLiveWork && matter.matterPhase === "recovering") {
-            this.store.updateMatterMeta(rootId, {
-              matterPhase: "cancelled",
-              bossSummary: "已停止内部排查",
-            });
+          if (!hasLiveWork && activeAsyncCommands.length === 0 && pendingDecisions.length === 0 && matter.matterPhase === "recovering") {
+            this.markMatterTurnStopped(rootId, "已停止内部排查");
           }
           this.callbacks.onStateChange(channelId);
           return;
@@ -1796,18 +1826,33 @@ export class TeamOrchestrator {
       }
       if (isMatter) {
         if (status === "stopped") {
+          const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: task.id, status: "pending", limit: 1 });
           const hasPendingFollowup = this.store.listFollowupsForMatter(task.id, true)
             .some((f) => f.status === "queued" || f.status === "running");
-          if (hasPendingFollowup) {
+          const hasOtherActiveWork = this.store.hasActiveMatterWork(task.id, task.id);
+          const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(task.id) ?? [];
+          if (pendingDecisions.length > 0) {
+            this.store.updateMatterMeta(task.id, {
+              matterPhase: "needs_boss",
+              disposition: "needs_action",
+            });
+          } else if (hasPendingFollowup) {
             this.store.updateMatterMeta(task.id, {
               matterPhase: "running",
+              disposition: "in_progress",
               bossSummary: "已切入你的最新补充要求，正在执行…",
             });
             this.callbacks.onStateChange(channelId);
             this.callbacks.scheduleTick();
             return;
+          } else if (hasOtherActiveWork || activeAsyncCommands.length > 0) {
+            this.store.updateMatterMeta(task.id, {
+              matterPhase: "running",
+              disposition: "in_progress",
+            });
+          } else {
+            this.markMatterTurnStopped(task.id, "已停止当前回复");
           }
-          this.store.updateMatterMeta(task.id, { matterPhase: "cancelled", bossSummary: "已停止该事项" });
         } else if (status === "interrupted") {
           this.markMatterInterrupted(
             task.id,

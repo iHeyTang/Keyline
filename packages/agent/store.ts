@@ -1552,6 +1552,9 @@ export class AgentStore {
         ...(disposition !== "closed" && root.matterPhase === "cancelled"
           ? { matterPhase: "interrupted" as const }
           : {}),
+        ...(disposition === "closed" && root.matterPhase === "stopped"
+          ? { matterPhase: "completed" as const }
+          : {}),
       };
       if (disposition === "waiting") {
         patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };
@@ -1620,8 +1623,8 @@ export class AgentStore {
     return this.transaction(() => this.background.cancelQueuedRecoveries(rootTaskId, reason, Date.now(), failedTaskId));
   }
 
-  hasActiveMatterWork(rootTaskId: string, excludeTaskId?: string) {
-    return this.background.hasActiveMatterWork(rootTaskId, excludeTaskId);
+  hasActiveMatterWork(rootTaskId: string, excludeTaskIds?: string | readonly string[]) {
+    return this.background.hasActiveMatterWork(rootTaskId, excludeTaskIds);
   }
 
   hasActiveChildWork(rootTaskId: string, excludeTaskId?: string) {
@@ -1643,7 +1646,7 @@ export class AgentStore {
       WHERE root_task_id = ? AND id != ? AND task_kind = 'followup' AND status = 'completed'
       LIMIT 1`).get(task.id, task.id));
     if (hasCompletedFollowup) return "completed";
-    if (task.status === "stopped") return "cancelled";
+    if (task.status === "stopped") return "stopped";
     if (task.status === "interrupted") return "interrupted";
     if (task.status === "failed") return "needs_boss";
     return "completed";
@@ -1800,7 +1803,7 @@ export class AgentStore {
           ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
           : (rawPhase ?? (
             enriched.status === "completed" ? "completed"
-              : enriched.status === "stopped" ? "cancelled"
+              : enriched.status === "stopped" ? (enriched.disposition === "closed" ? "cancelled" : "stopped")
               : enriched.status === "failed" ? "needs_boss"
               : enriched.status === "interrupted" ? "interrupted"
               : "running"
@@ -1829,6 +1832,7 @@ export class AgentStore {
         const excerpt = extractReadableSummary(enriched.result?.text, 140);
         return excerpt || "已全部完成并整理最终交付";
       }
+      if (matterPhase === "stopped") return "已停止当前回复，可继续补充或重试";
       if (matterPhase === "interrupted") return enriched.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续";
       if (matterPhase === "cancelled") return "已按你的指令终止该事项";
       if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";

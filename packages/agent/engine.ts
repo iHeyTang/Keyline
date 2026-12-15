@@ -741,7 +741,7 @@ export class AgentEngine {
         if (!matched) {
           return { message: `未找到包含「${query}」的进行中任务。发 /盘面 可查看当前任务列表。` };
         }
-        await Promise.resolve(this.handle("stop_task", { taskId: matched.task.id }));
+        await Promise.resolve(this.handle("background_stop", { taskId: matched.task.id }));
         return { stoppedTitle: matched.task.title, message: `⏹ 已停止任务「${matched.task.title}」。` };
       },
       getGitHubWatcherCountForEndpoint: (endpointId) => this.store.background.countGitHubWatchersForEndpoint(endpointId),
@@ -3400,6 +3400,92 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, task.channelId));
         return this.getMatterXrayWithLiveState(rootId);
       }
+      case "matter_stop_turn": {
+        const targetId = validation(args.taskId, "任务标识", 64);
+        const target = this.store.background.task(targetId);
+        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+        const rootTask = this.store.background.task(rootId);
+        const activeStreamRuns = this.findActiveMatterConversationRuns(rootId);
+        const stoppedRunIds: string[] = [];
+        const stoppedTaskIds = new Set<string>();
+        let changed = false;
+
+        for (const run of activeStreamRuns) {
+          if (run.backgroundTaskId) stoppedTaskIds.add(run.backgroundTaskId);
+          this.stopRun(run);
+          stoppedRunIds.push(run.id);
+          changed = true;
+        }
+        for (const runningId of this.store.background.listRunningConversationTaskIds(rootId)) {
+          if (!stoppedTaskIds.has(runningId)) {
+            if (this.store.stopOrphanBackgroundTask(runningId)) {
+              stoppedTaskIds.add(runningId);
+              changed = true;
+            }
+          }
+        }
+        // If no conversation turn was actively running yet (e.g. clicked stop right after submit
+        // while the turn is still queued to start), stop the single next queued conversation turn
+        // without touching follow-ups queued behind an active turn.
+        if (stoppedTaskIds.size === 0) {
+          const queuedIds = this.store.background.listQueuedConversationTaskIds(rootId);
+          const nextQueuedId = queuedIds[0];
+          if (nextQueuedId) {
+            this.prioritizedFollowupIds.delete(nextQueuedId);
+            this.store.stopQueuedBackgroundTask(nextQueuedId);
+            stoppedTaskIds.add(nextQueuedId);
+            changed = true;
+          }
+        }
+
+        if (rootTask.matterPhase !== "cancelled" && stoppedTaskIds.size > 0) {
+          const stoppedRunIdSet = new Set(stoppedRunIds);
+          const remainingApprovals = this.store.workspace
+            .listApprovals({ rootTaskId: rootId, status: "pending", limit: 20 })
+            .filter((ap) => !ap.runId || !stoppedRunIdSet.has(ap.runId));
+          const remainingWakeAsync = this.asyncCommands
+            .listActiveForMatter(rootId)
+            .filter((c) => !c.runId || !stoppedRunIdSet.has(c.runId));
+          const hasOtherActiveWork = this.store.hasActiveMatterWork(rootId, [...stoppedTaskIds]);
+
+          if (remainingApprovals.length > 0) {
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "needs_boss",
+              disposition: "needs_action",
+            });
+          } else if (hasOtherActiveWork || remainingWakeAsync.length > 0) {
+            const hasQueuedFollowup = this.store.listFollowupsForMatter(rootId, true)
+              .some((f) => !stoppedTaskIds.has(f.id) && (f.status === "queued" || f.status === "running"));
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "running",
+              disposition: "in_progress",
+              ...(hasQueuedFollowup ? { bossSummary: "已切入你的最新补充要求，正在执行…" } : {}),
+            });
+            if (hasOtherActiveWork) {
+              this.tickBackground();
+            }
+          } else {
+            const stoppedAt = Date.now();
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "stopped",
+              disposition: "needs_action",
+              lastDeliveredAt: stoppedAt,
+              lastViewedAt: stoppedAt,
+              waitingMeta: null,
+              closedAt: null,
+              bossSummary: "已停止当前回复",
+            });
+          }
+        }
+
+        if (changed) {
+          this.publish(this.snapshot(undefined, rootTask.channelId));
+        }
+        return {
+          stoppedRunIds,
+          xray: this.getMatterXrayWithLiveState(rootId),
+        };
+      }
       case "matter_delete": {
         const id = validation(args.taskId, "任务标识", 64);
         const existing = this.store.background.findTask(id);
@@ -3794,23 +3880,26 @@ export class AgentEngine {
           if (this.asyncCommands.cancelForMatter(id, "用户已停止该事项") > 0) {
             changed = true;
           }
-          if (task.matterPhase && task.matterPhase !== "completed" && task.matterPhase !== "cancelled") {
+          if (task.matterPhase !== "cancelled") {
             const stoppedAt = Date.now();
             this.store.updateMatterMeta(id, {
               matterPhase: "cancelled",
-              disposition: task.status === "completed" ? "needs_action" : "closed",
-              ...(task.status === "completed" ? { lastDeliveredAt: stoppedAt } : { closedAt: stoppedAt }),
+              disposition: "closed",
+              closedAt: stoppedAt,
               waitingMeta: null,
-              bossSummary: task.status === "completed" ? "已停止当前跟进" : "已停止该事项",
+              bossSummary: "已停止该事项",
             });
+            this.store.workspace.dismissInboxItem(`inbox:matter:${id}`, stoppedAt);
             changed = true;
           }
         } else if (changed && task.rootTaskId && task.rootTaskId !== task.id && !liveTaskIds.has(id)) {
           const parent = this.store.background.findTask(task.rootTaskId);
           const pending = this.store.workspace.listApprovals({ rootTaskId: task.rootTaskId, status: "pending", limit: 1 });
+          const activeWakeAsync = this.asyncCommands.listActiveForMatter(task.rootTaskId).length > 0;
           if (
             parent
             && pending.length === 0
+            && !activeWakeAsync
             && parent.matterPhase
             && parent.matterPhase !== "completed"
             && parent.matterPhase !== "cancelled"
@@ -3818,11 +3907,13 @@ export class AgentEngine {
           ) {
             const stoppedAt = Date.now();
             this.store.updateMatterMeta(task.rootTaskId, {
-              matterPhase: task.taskKind === "followup" ? "completed" : "cancelled",
-              disposition: task.taskKind === "followup" ? "needs_action" : "closed",
-              ...(task.taskKind === "followup" ? { lastDeliveredAt: stoppedAt } : { closedAt: stoppedAt }),
+              matterPhase: "stopped",
+              disposition: "needs_action",
+              lastDeliveredAt: stoppedAt,
+              lastViewedAt: stoppedAt,
               waitingMeta: null,
-              bossSummary: task.taskKind === "followup" ? "已停止当前跟进" : "已停止子步骤",
+              closedAt: null,
+              bossSummary: task.taskKind === "followup" ? "已停止当前回复" : "已停止子步骤",
             });
           }
         }
@@ -6897,6 +6988,25 @@ export class AgentEngine {
         const task = this.store.background.findTask(run.backgroundTaskId);
         const kind = task?.taskKind ?? "matter";
         if (kind === "matter" || kind === "followup" || kind === "recovery") {
+          matches.push(run);
+        }
+      }
+    }
+    return matches;
+  }
+
+  private findActiveMatterConversationRuns(rootId: string): ActiveRun[] {
+    const matches: ActiveRun[] = [];
+    for (const run of this.backgroundRuns.values()) {
+      if (!run.backgroundTaskId || run.stopRequested) continue;
+      if (run.backgroundTaskId === rootId) {
+        matches.push(run);
+        continue;
+      }
+      if (run.rootTaskId === rootId) {
+        const task = this.store.background.findTask(run.backgroundTaskId);
+        const kind = task?.taskKind ?? "matter";
+        if (kind === "matter" || kind === "followup" || kind === "recovery" || kind === "review") {
           matches.push(run);
         }
       }

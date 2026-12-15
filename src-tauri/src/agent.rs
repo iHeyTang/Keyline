@@ -613,6 +613,7 @@ fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
         | "project_bootstrap_task"
         | "stop"
         | "background_stop"
+        | "matter_stop_turn"
         | "restart" => "Agent 未及时确认操作，请查看当前会话。".into(),
         "channel_workspace_bundle"
         | "snapshot"
@@ -1439,6 +1440,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_instruct",
     "matter_prioritize_followup",
     "matter_cancel_followup",
+    "matter_stop_turn",
     "matter_mark_viewed",
     "matter_set_disposition",
     "matter_retry_with_runtime",
@@ -1815,6 +1817,29 @@ pub(crate) async fn agent_workspace_rpc(
         }
     }
     let result = invoke(window.app_handle().clone(), static_method, payload).await;
+    if static_method == "matter_stop_turn" {
+        if let Ok(ref value) = result {
+            if let Some(ids) = value.get("stoppedRunIds").and_then(Value::as_array) {
+                let app = window.app_handle().clone();
+                let valid_ids: Vec<String> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| valid_id(id))
+                    .map(str::to_owned)
+                    .collect();
+                if !valid_ids.is_empty() {
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        if let Ok(client) = app.state::<AgentState>().client(&app) {
+                            for id in valid_ids {
+                                client.mark_stopped(&id);
+                            }
+                        }
+                    })
+                    .await;
+                }
+            }
+        }
+    }
     if result.is_ok() && !draft_attachments.is_empty() {
         window
             .app_handle()

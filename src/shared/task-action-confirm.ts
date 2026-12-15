@@ -62,10 +62,12 @@ export function describeTaskActionConfirm(
       return {
         kind,
         tone: "destructive",
-        title: "确认停止任务？",
-        description: "将立即中止当前执行中的步骤，已完成的部分进展会保留。",
-        confirmLabel: "确认停止",
-        busyLabel: "停止中…",
+        title: "确认终止任务？",
+        description: isActive
+          ? "将停止当前所有执行步骤，并将整个任务标记为「已终止」归档，后续仍可随时重新打开。"
+          : "将整个任务标记为「已终止」并移入已归档，后续仍可随时重新打开。",
+        confirmLabel: "确认终止",
+        busyLabel: "终止中…",
       };
   }
 }

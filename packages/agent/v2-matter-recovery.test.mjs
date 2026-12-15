@@ -1563,6 +1563,161 @@ test("auto-generated escalation approval titles omit the enclosing matter title 
   assert.ok(!followupApprovals[0].title.includes(matter.task.title));
 });
 
+test("matter_stop_turn aborts only the active conversation turn without cancelling or closing the Matter", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  // 1. Round 1 running -> composer stop (matter_stop_turn) stops only the turn and keeps the Matter open in needs_review
+  const matter = engine.handle("matter_create", {
+    title: "重构登录流程",
+    text: "帮我梳理并重构登录流程",
+    ownerAgentId: "agent:coder",
+  });
+  const r1 = store.begin({
+    requestId: "r1-stop-turn",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.saveAssistant(r1.id, r1.assistantId, "先梳理一下当前登录入口…");
+
+  const r1StopRes = engine.handle("matter_stop_turn", { taskId: matter.task.id });
+  assert.equal(r1StopRes.xray.matter.matterPhase, "stopped");
+  assert.equal(r1StopRes.xray.matter.disposition, "needs_action");
+  assert.equal(r1StopRes.xray.matter.interactionState, "needs_review");
+  assert.equal(r1StopRes.xray.matter.task.status, "stopped");
+  assert.equal(r1StopRes.xray.matter.lastViewedAt, r1StopRes.xray.matter.lastDeliveredAt);
+
+  // Even when async onTaskRunFinished("stopped") settles afterward, Matter stays stopped/needs_review (never cancelled!)
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "stopped", "先梳理一下当前登录入口…");
+  const afterR1Settle = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterR1Settle.matter.matterPhase, "stopped");
+  assert.equal(afterR1Settle.matter.disposition, "needs_action");
+  assert.equal(afterR1Settle.matter.interactionState, "needs_review");
+
+  // User can immediately continue the conversation with matter_instruct without reopening a cancelled task
+  const resumed = engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "先只改 OAuth 回调，不要动密码登录",
+  });
+  assert.equal(resumed.matter.matterPhase, "running");
+  assert.equal(resumed.matter.disposition, "in_progress");
+  const f1 = store.listFollowupsForMatter(matter.task.id, false)[0];
+  assert.ok(f1);
+
+  // 2. Round 2 follow-up running -> composer stop aborts only f1 and keeps the Matter open
+  const f1Run = store.begin({
+    requestId: "f1-stop-turn",
+    text: f1.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, f1.text, f1.id);
+  store.saveAssistant(f1Run.id, f1Run.assistantId, "正在检查 OAuth 回调…");
+
+  const f1StopRes = engine.handle("matter_stop_turn", { taskId: matter.task.id });
+  assert.equal(f1StopRes.xray.matter.matterPhase, "stopped");
+  assert.equal(f1StopRes.xray.matter.disposition, "needs_action");
+  assert.equal(f1StopRes.xray.matter.interactionState, "needs_review");
+  assert.equal(store.background.task(f1.id).status, "stopped");
+
+  engine.orchestrator.onTaskRunFinished(f1.id, "stopped", "正在检查 OAuth 回调…");
+  const afterF1Settle = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterF1Settle.matter.matterPhase, "stopped");
+  assert.equal(afterF1Settle.matter.disposition, "needs_action");
+  assert.equal(afterF1Settle.matter.interactionState, "needs_review");
+
+  // 3. Explicit task termination (background_stop on root Matter) marks cancelled + closed, even from stopped phase
+  engine.handle("background_stop", { taskId: matter.task.id });
+  const afterTerminate = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterTerminate.matter.matterPhase, "cancelled");
+  assert.equal(afterTerminate.matter.disposition, "closed");
+  assert.equal(afterTerminate.matter.interactionState, "closed");
+
+  // Late async settlement of a previously aborted run must NEVER downgrade cancelled back to stopped
+  engine.orchestrator.onTaskRunFinished(f1.id, "stopped", "晚到的停止结算");
+  const afterLateSettle = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(afterLateSettle.matter.matterPhase, "cancelled");
+  assert.equal(afterLateSettle.matter.disposition, "closed");
+  assert.equal(afterLateSettle.matter.interactionState, "closed");
+});
+
+test("matter_stop_turn preserves queued followups and running subtasks while stopping only the live conversation turn", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const matter = engine.handle("matter_create", {
+    title: "并行队列与子步骤隔离测试",
+    text: "初始任务",
+    ownerAgentId: "agent:coder",
+  });
+  const r1 = store.begin({
+    requestId: "r1-preserve-test",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.finish(r1.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "首轮完成");
+
+  // Enqueue f1 and start running it, then queue f2 behind f1
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "跟进1" });
+  const f1 = store.listFollowupsForMatter(matter.task.id, false)[0];
+  store.begin({
+    requestId: "f1-preserve-run",
+    text: f1.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, f1.text, f1.id);
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "跟进2", deliveryMode: "queue" });
+  const followupsBefore = store.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(followupsBefore.length, 2);
+  const f2 = followupsBefore[1];
+  assert.equal(f2.status, "queued");
+
+  // Stop only the currently running turn (f1) -> f2 stays queued and Matter stays running
+  const res = engine.handle("matter_stop_turn", { taskId: matter.task.id });
+  assert.equal(store.background.task(f1.id).status, "stopped");
+  assert.equal(store.background.task(f2.id).status, "queued");
+  assert.equal(res.xray.matter.matterPhase, "running");
+
+  // Stopping a single subtask does NOT cancel/close the parent Matter
+  const sub = store.createBackgroundTask({
+    requestId: "sub-preserve-1",
+    title: "子步骤1",
+    text: "执行子步骤",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  engine.handle("matter_cancel_followup", { taskId: f2.id });
+  engine.handle("background_stop", { taskId: sub.id });
+  const afterSubStop = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(store.background.task(sub.id).status, "stopped");
+  assert.notEqual(afterSubStop.matter.matterPhase, "cancelled");
+  assert.equal(afterSubStop.matter.interactionState, "needs_review");
+});
+
 
 
 

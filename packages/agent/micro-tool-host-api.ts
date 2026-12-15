@@ -700,6 +700,7 @@ const VALID_MATTER_PHASES = new Set<string>([
   "needs_boss",
   "finalizing",
   "completed",
+  "stopped",
   "interrupted",
   "cancelled",
 ]);

@@ -688,7 +688,7 @@ export class BackgroundStore {
     const collaborators = [...new Set((input.collaboratorIds ?? []).filter((c) => c && c !== ownerAgentId))];
     const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;
     const defaultDisposition: MatterDisposition = (
-      matterPhase === "completed" || matterPhase === "needs_boss" || matterPhase === "interrupted"
+      matterPhase === "completed" || matterPhase === "stopped" || matterPhase === "needs_boss" || matterPhase === "interrupted"
     )
       ? "needs_action"
       : matterPhase === "cancelled"
@@ -772,8 +772,9 @@ export class BackgroundStore {
         WHEN 'planning' THEN 4
         WHEN 'triaged' THEN 5
         WHEN 'finalizing' THEN 6
-        WHEN 'completed' THEN 7
-        ELSE 8
+        WHEN 'stopped' THEN 7
+        WHEN 'completed' THEN 8
+        ELSE 9
       END, updated_at DESC
       LIMIT ?`).all(...params) as unknown as TaskRow[];
     return rows.map(taskFromRow);
@@ -863,6 +864,23 @@ export class BackgroundStore {
     return rows.map((r) => r.id);
   }
 
+  listRunningConversationTaskIds(rootTaskId: string): string[] {
+    const rows = this.db.prepare(`SELECT id FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review')
+        AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
+    return rows.map((r) => r.id);
+  }
+
+  listQueuedConversationTaskIds(rootTaskId: string): string[] {
+    const rows = this.db.prepare(`SELECT id FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review')
+        AND status = 'queued'
+      ORDER BY priority DESC, created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as { id: string }[];
+    return rows.map((r) => r.id);
+  }
+
   boostTaskPriority(taskId: string, rootTaskId: string, at: number): void {
     const maxRow = this.db.prepare(`SELECT COALESCE(MAX(priority), 0) AS maxPriority
       FROM background_tasks
@@ -926,11 +944,16 @@ export class BackgroundStore {
    * recoveries, or followups) is currently running OR queued with all DAG
    * dependencies satisfied (i.e. actually schedulable by the orchestrator).
    */
-  hasActiveMatterWork(rootTaskId: string, excludeTaskId?: string): boolean {
-    const excludeClause = excludeTaskId ? "AND t.id != ?" : "";
-    const params = excludeTaskId
-      ? [rootTaskId, rootTaskId, excludeTaskId]
-      : [rootTaskId, rootTaskId];
+  hasActiveMatterWork(rootTaskId: string, excludeTaskIds?: string | readonly string[]): boolean {
+    const excluded = typeof excludeTaskIds === "string"
+      ? (excludeTaskIds ? [excludeTaskIds] : [])
+      : Array.isArray(excludeTaskIds)
+        ? excludeTaskIds.filter(Boolean)
+        : [];
+    const excludeClause = excluded.length > 0
+      ? `AND t.id NOT IN (${excluded.map(() => "?").join(", ")})`
+      : "";
+    const params = [rootTaskId, rootTaskId, ...excluded];
     return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks t
       WHERE (t.id = ? OR t.root_task_id = ?)
         ${excludeClause}
@@ -1300,12 +1323,12 @@ export class BackgroundStore {
       SET status = 'running',
           run_id = ?,
           matter_phase = CASE
-            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'needs_boss')
+            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss')
               THEN 'running'
             ELSE matter_phase
           END,
           boss_summary = CASE
-            WHEN task_kind = 'matter' AND boss_summary IN ('已停止该事项', '已重启任务，等待执行')
+            WHEN task_kind = 'matter' AND boss_summary IN ('已停止该事项', '已停止当前回复', '已重启任务，等待执行')
               THEN '负责人正在推进执行'
             ELSE boss_summary
           END,
@@ -1316,12 +1339,12 @@ export class BackgroundStore {
     if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
       this.db.prepare(`UPDATE background_tasks
         SET matter_phase = CASE
-              WHEN matter_phase IN ('cancelled', 'interrupted', 'needs_boss', 'completed')
+              WHEN matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'completed')
                 THEN 'running'
               ELSE matter_phase
             END,
             boss_summary = CASE
-              WHEN boss_summary IN ('已停止当前跟进', '已重启跟进任务，等待执行', '已重启任务，等待执行')
+              WHEN boss_summary IN ('已停止当前跟进', '已停止当前回复', '已重启跟进任务，等待执行', '已重启任务，等待执行')
                 THEN '负责人正在跟进执行'
               ELSE boss_summary
             END,

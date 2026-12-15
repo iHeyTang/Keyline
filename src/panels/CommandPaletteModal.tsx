@@ -481,11 +481,15 @@ export function CommandPaletteModal({
         subtitle: m.task.text.slice(0, 64),
         badge: m.matterPhase === "completed"
           ? "已完成"
-          : m.matterPhase === "needs_boss"
-            ? "待确认"
-            : (m.matterPhase === "running" || m.matterPhase === "planning" || m.matterPhase === "finalizing")
-              ? "进行中"
-              : undefined,
+          : m.matterPhase === "stopped"
+            ? "已停止"
+            : m.matterPhase === "cancelled"
+              ? "已终止"
+              : m.matterPhase === "needs_boss"
+                ? "待确认"
+                : (m.matterPhase === "running" || m.matterPhase === "planning" || m.matterPhase === "finalizing")
+                  ? "进行中"
+                  : undefined,
         onSelect: () => onSelectMatter(m.task.id),
       });
     }

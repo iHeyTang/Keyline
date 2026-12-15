@@ -29,7 +29,9 @@ test("describeTaskActionConfirm returns clear Chinese confirmation copy and tone
 
   const stop = describeTaskActionConfirm("stop");
   assert.equal(stop.tone, "destructive");
-  assert.equal(stop.confirmLabel, "确认停止");
+  assert.equal(stop.title, "确认终止任务？");
+  assert.equal(stop.confirmLabel, "确认终止");
+  assert.equal(stop.busyLabel, "终止中…");
 });
 
 test("formatProjectMoveConfirmPrompt formats target project and unassigned prompts cleanly", () => {
@@ -64,6 +66,11 @@ test("task rail hover actions, header status bar actions, and project move picke
   assert.match(pickerSrc, /const \[pendingTarget,\s*setPendingTarget\]/);
   assert.match(pickerSrc, /handleConfirmProjectMove/);
   assert.match(pickerSrc, /pp-task-move-confirm/);
+
+  // Composer stop button ONLY aborts the current conversation stream, while header/info buttons terminate the task via confirmation popover
+  assert.match(xraySrc, /onClick=\{\(\) => \{ void handleStopTurn\(\); \}\}/);
+  assert.match(xraySrc, /aria-label=\{isStoppingTurn \? "正在停止回复" : "停止当前回复"\}/);
+  assert.match(xraySrc, /openActionConfirm\("stop",\s*e\.currentTarget\)/);
 
   // Styles define confirmation popover and inline move confirmation bar
   assert.match(cssSrc, /\.pp-task-confirm-popover\s*\{/);
