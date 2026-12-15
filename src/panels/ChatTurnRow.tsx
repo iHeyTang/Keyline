@@ -27,6 +27,7 @@ import type { ToolImageTarget } from "./agent-image";
 import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentRunError } from "./AgentRunError";
+import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { UserMessageText } from "./UserMessageText";
@@ -77,6 +78,8 @@ export interface ChatTurnRowProps {
   sentExternalMsgIds: Record<string, boolean>;
   guidanceMessageIds?: ReadonlySet<string>;
   isHistorical: boolean;
+  canRecoverRun?: boolean;
+  onRecoverRun?: (run: Run, originalUserText: string) => Promise<void> | void;
   onOpenAgentById: (agentId: string) => void;
   onOpenLink: (url: string) => void;
   onCopyMessage: (msgId: string, text: string) => void;
@@ -111,6 +114,8 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   sentExternalMsgIds,
   guidanceMessageIds,
   isHistorical,
+  canRecoverRun = false,
+  onRecoverRun,
   onOpenAgentById,
   onOpenLink,
   onCopyMessage,
@@ -301,7 +306,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                     onOpenLink={onOpenLink}
                   />
                   {replyIdx === visibleReplies.length - 1
-                    && (run.status === "stopped" || run.status === "interrupted") && (
+                    && (run.status === "stopped" || (run.status === "interrupted" && !canRecoverRun)) && (
                     <p className="pp-assistant-terminal-note" role="status">
                       {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
                     </p>
@@ -495,14 +500,27 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             </div>
           )}
 
-          {run.status === "failed" && (
-            <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
-          )}
-          {(run.status === "stopped" || run.status === "interrupted")
-            && visibleReplies.length === 0 && (
-            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-              {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
-            </div>
+          {canRecoverRun && onRecoverRun && (run.status === "interrupted" || run.status === "failed") ? (
+            <RuntimeRecoveryCard
+              status={run.status}
+              error={run.error}
+              onContinue={() => onRecoverRun(
+                run,
+                prompts.map((p) => p.text.trim()).filter(Boolean).join("\n"),
+              )}
+            />
+          ) : (
+            <>
+              {run.status === "failed" && (
+                <div className="agent-run-outcome"><AgentRunError error={run.error} /></div>
+              )}
+              {(run.status === "stopped" || run.status === "interrupted")
+                && visibleReplies.length === 0 && (
+                <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                  {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                </div>
+              )}
+            </>
           )}
           {visibleReplies.length === 0 && run.status !== "running" && (
             <div className="pp-assistant-foot">
