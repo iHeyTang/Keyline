@@ -435,7 +435,6 @@ export function ComposerApprovalDock({
         >
           <div className="pp-approval-dock-scroll" data-keyline-selectable="">
             <div className="pp-approval-dock-heading">
-              <div className="pp-approval-dock-title">{current.title}</div>
               <div className="pp-approval-dock-pills">
                 <span className="pp-approval-pill is-warn">{kindLabel}</span>
                 {meta.questionKindLabel && current.actionKind === "owner_escalation" && (
@@ -453,6 +452,7 @@ export function ComposerApprovalDock({
                   <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
                 )}
               </div>
+              <div className="pp-approval-dock-title">{current.title}</div>
             </div>
 
             {meta.recommendation && (

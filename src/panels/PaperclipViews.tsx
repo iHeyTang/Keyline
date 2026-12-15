@@ -310,10 +310,6 @@ export function DecisionCard({
       className="pp-decision-stream-card"
     >
       <div className="pp-decision-head">
-        <div className="pp-decision-title-wrap">
-          <span className="pp-dot" data-state="warn" />
-          <span className="pp-decision-title">{approval.title}</span>
-        </div>
         <div className="pp-decision-meta">
           <StreamCardPill tone="warn">{kindLabel}</StreamCardPill>
           {meta.questionKindLabel && approval.actionKind === "owner_escalation" && (
@@ -331,10 +327,18 @@ export function DecisionCard({
           <span>·</span>
           <span className="pp-mono">{formatShortTime(approval.createdAt)}</span>
           {approval.rootTaskId && onOpenMatter && (
-            <button type="button" className="pp-text-link" onClick={() => onOpenMatter(approval.rootTaskId!)}>
+            <button
+              type="button"
+              className="pp-text-link pp-decision-open-matter"
+              onClick={() => onOpenMatter(approval.rootTaskId!)}
+            >
               查看任务 →
             </button>
           )}
+        </div>
+        <div className="pp-decision-title-wrap">
+          <span className="pp-dot" data-state="warn" />
+          <span className="pp-decision-title">{approval.title}</span>
         </div>
       </div>
 

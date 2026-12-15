@@ -450,4 +450,28 @@ test("approval dock, blind secret form, and inbox cards enable text selection an
   assert.match(chatCss, /\.pp-decision-summary\s*\{[^}]*user-select:\s*text;/);
 });
 
+test("approval cards stack metadata badges above full-width titles so badges never squeeze the description", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dockSrc = readFileSync(join(here, "../panels/ComposerApprovalDock.tsx"), "utf8");
+  const paperclipSrc = readFileSync(join(here, "../panels/PaperclipViews.tsx"), "utf8");
+  const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
+  const chatCss = readFileSync(join(here, "../panels/styles/desk-chat-and-matters.css"), "utf8");
+
+  assert.match(railCss, /\.pp-approval-dock-heading\s*\{[^}]*flex-direction:\s*column;/);
+  assert.ok(
+    dockSrc.indexOf('className="pp-approval-dock-pills"') < dockSrc.indexOf('className="pp-approval-dock-title"'),
+    "ComposerApprovalDock should place badge pills in a dedicated row above the title",
+  );
+
+  assert.match(chatCss, /\.pp-decision-head\s*\{[^}]*flex-direction:\s*column;/);
+  assert.match(chatCss, /\.pp-decision-meta\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.ok(
+    paperclipSrc.indexOf('className="pp-decision-meta"') < paperclipSrc.indexOf('className="pp-decision-title-wrap"'),
+    "DecisionCard should place metadata badges in a dedicated row above the title",
+  );
+});
+
 
