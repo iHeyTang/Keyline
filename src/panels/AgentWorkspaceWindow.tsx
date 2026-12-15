@@ -56,6 +56,7 @@ import {
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
   isActionableUrgentInboxItem,
+  resolveMatterInteractionState,
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -292,7 +293,7 @@ export function AgentWorkspaceWindow({
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
   const projectReorderSeqRef = useRef(0);
-  const [waitModalMatter, setWaitModalMatter] = useState<MatterSummary | null>(null);
+  const [waitModalRequest, setWaitModalRequest] = useState<{ matter: MatterSummary; initialReason?: string } | null>(null);
   const [waitModalBusy, setWaitModalBusy] = useState(false);
   const openTasksNavRef = useRef<() => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
@@ -2786,6 +2787,9 @@ export function AgentWorkspaceWindow({
     deliveryMode?: MatterInstructionDeliveryMode,
   ) => {
     try {
+      const priorMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId)
+        ?? xrayByMatter[rootTaskId]?.matter;
+      const priorState = priorMatter ? resolveMatterInteractionState(priorMatter) : null;
       const encoded = attachments.length > 0 ? await encodeDraftAttachments(attachments) : [];
       const hasOptimisticSafety = Object.prototype.hasOwnProperty.call(optimisticTaskSafetyOverrides, rootTaskId);
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
@@ -2796,6 +2800,18 @@ export function AgentWorkspaceWindow({
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
       });
       setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      setBundle((prev) => {
+        if (!prev?.matters) return prev;
+        return {
+          ...prev,
+          matters: prev.matters.map((m) => (m.task.id === xray.matter.task.id ? xray.matter : m)),
+        };
+      });
+      if (priorState === "waiting") {
+        showDotWhisper("已自动解除搁置，继续推进");
+      } else if (priorState === "closed") {
+        showDotWhisper("已自动重新打开，继续推进");
+      }
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
@@ -2893,6 +2909,9 @@ export function AgentWorkspaceWindow({
     waitingMeta?: MatterWaitingMeta,
   ) => {
     try {
+      const priorMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId)
+        ?? xrayByMatter[rootTaskId]?.matter;
+      const priorState = priorMatter ? resolveMatterInteractionState(priorMatter) : null;
       const updated = await workspaceRpc<MatterSummary>("matter_set_disposition", {
         taskId: rootTaskId,
         disposition,
@@ -2921,9 +2940,15 @@ export function AgentWorkspaceWindow({
       if (disposition === "closed") {
         showDotWhisper("任务已完成");
       } else if (disposition === "waiting") {
-        showDotWhisper("已移入「等待中」");
+        showDotWhisper("已移入「已搁置」");
       } else if (disposition === "needs_action") {
-        showDotWhisper("已移回「待我处理」");
+        showDotWhisper(
+          priorState === "waiting"
+            ? "已解除搁置，移回「待我处理」"
+            : priorState === "closed"
+              ? "任务已重新打开"
+              : "已移回「待我处理」",
+        );
       }
       if (xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) {
         await loadMatterXray(rootTaskId);
@@ -2931,7 +2956,7 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
+  }, [bundle?.matters, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayByMatter, xrayMatterId]);
 
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
@@ -4345,7 +4370,7 @@ export function AgentWorkspaceWindow({
     || chatComposerPreviewOpen
     || Boolean(editingOrg)
     || Boolean(projectModal)
-    || Boolean(waitModalMatter);
+    || Boolean(waitModalRequest);
 
   const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && docSidebarOpen;
 
@@ -5315,7 +5340,7 @@ export function AgentWorkspaceWindow({
                   onOpenLink={openExternalLink}
                   onMarkViewed={handleMarkMatterViewed}
                   onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
-                  onRequestWait={(m) => setWaitModalMatter(m)}
+                  onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
                   runtimeProviders={bundle.providers}
                   onRetryWithRuntime={handleRetryMatterWithRuntime}
                   availableSkills={availableComposerSkills}
@@ -5356,6 +5381,7 @@ export function AgentWorkspaceWindow({
             onOpenMatterXray={openMatterXray}
             onOpenChannel={openChannelTarget}
             onSetMatterDisposition={handleSetMatterDisposition}
+            onRequestWaitMatter={(m) => setWaitModalRequest({ matter: m })}
             onMoveMatterToProject={handleMoveMatterToProject}
             onRenameMatter={handleRenameMatter}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
@@ -8123,21 +8149,22 @@ export function AgentWorkspaceWindow({
         }}
       />
 
-      {waitModalMatter && (
+      {waitModalRequest && (
         <WaitMatterModal
           open
-          matter={waitModalMatter}
+          matter={waitModalRequest.matter}
           allMatters={matters}
+          initialReason={waitModalRequest.initialReason}
           busy={waitModalBusy}
           onCancel={() => {
-            if (!waitModalBusy) setWaitModalMatter(null);
+            if (!waitModalBusy) setWaitModalRequest(null);
           }}
           onConfirm={async (waitingMeta) => {
-            if (!waitModalMatter || waitModalBusy) return;
+            if (!waitModalRequest || waitModalBusy) return;
             setWaitModalBusy(true);
             try {
-              await handleSetMatterDisposition(waitModalMatter.task.id, "waiting", waitingMeta);
-              setWaitModalMatter(null);
+              await handleSetMatterDisposition(waitModalRequest.matter.task.id, "waiting", waitingMeta);
+              setWaitModalRequest(null);
             } finally {
               setWaitModalBusy(false);
             }

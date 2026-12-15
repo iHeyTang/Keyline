@@ -2210,6 +2210,10 @@
   color: var(--keyline-status-success, #16a34a);
 }
 
+.a2ui-action-tooltip[data-tone="wait"] .a2ui-action-tooltip-glyph {
+  color: var(--keyline-status-warning, #f59e0b);
+}
+
 .a2ui-action-tooltip-preview {
   display: block;
   padding-top: 4px;

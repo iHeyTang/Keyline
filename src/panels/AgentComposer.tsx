@@ -323,6 +323,8 @@ export const AgentComposer = memo(function AgentComposer({
   submitLabel,
   submitTooltip,
   submitKeyShortcuts,
+  stateTone,
+  statusBanner,
   className,
 }: {
   draft: AgentDraft;
@@ -358,6 +360,8 @@ export const AgentComposer = memo(function AgentComposer({
   submitLabel?: string;
   submitTooltip?: string;
   submitKeyShortcuts?: string;
+  stateTone?: "waiting" | "closed" | "cancelled";
+  statusBanner?: ReactNode;
   className?: string;
 }) {
   const [picking, setPicking] = useState(false);
@@ -1334,7 +1338,10 @@ export const AgentComposer = memo(function AgentComposer({
           )}
         </div>
       ) : null}
-      <div className="agent-composer-box keyline-editor-surface">
+      <div
+        className="agent-composer-box keyline-editor-surface"
+        data-state-tone={stateTone || undefined}
+      >
         {paletteOpen && paletteMode && (
           <div
             ref={popoverRef}
@@ -1695,6 +1702,8 @@ export const AgentComposer = memo(function AgentComposer({
             </div>
           </div>
         )}
+
+        {statusBanner}
 
         {recipient && (
           <div className="agent-composer-recipient" title={recipient}>

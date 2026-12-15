@@ -36,6 +36,7 @@ export function WaitMatterModal({
   open,
   matter,
   allMatters,
+  initialReason,
   busy = false,
   onCancel,
   onConfirm,
@@ -43,6 +44,7 @@ export function WaitMatterModal({
   open: boolean;
   matter: MatterSummary | null;
   allMatters: readonly MatterSummary[];
+  initialReason?: string;
   busy?: boolean;
   onCancel: () => void;
   onConfirm: (waitingMeta: MatterWaitingMeta) => Promise<void> | void;
@@ -68,10 +70,10 @@ export function WaitMatterModal({
       const local = new Date(nextHour.getTime() - nextHour.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
       setCustomDateTime(local);
     }
-    setReason(prev?.reason ?? "");
+    setReason(prev?.reason ?? initialReason?.trim() ?? "");
     setAutoResume(prev?.onWakeAction === "auto_resume");
     setAutoResumePrompt(prev?.autoResumePrompt ?? "");
-  }, [open, matter]);
+  }, [open, matter, initialReason]);
 
   const candidateDeps = useMemo(() => {
     if (!matter) return [];
@@ -115,7 +117,7 @@ export function WaitMatterModal({
     >
       <div className="pp-wait-modal-body">
         <p className="pp-wait-modal-lead">
-          将此任务移入「等待中」，不占眼前待办；条件达成或到点后会自动回到「待我处理」。
+          将此任务移入「已搁置」，不占眼前待办；条件达成或到点后会自动回到「待我处理」。
         </p>
 
         {candidateDeps.length > 0 && (
@@ -136,7 +138,7 @@ export function WaitMatterModal({
                     <span className="pp-wait-dep-check" aria-hidden="true">{checked ? "✓" : ""}</span>
                     <span className="pp-wait-dep-title">{dep.task.title}</span>
                     <span className="pp-wait-dep-state">
-                      {depState === "in_progress" ? "推进中" : depState === "waiting" ? "等待中" : depState === "awaiting_approval" ? "待拍板" : "待处理"}
+                      {depState === "in_progress" ? "推进中" : depState === "waiting" ? "已搁置" : depState === "awaiting_approval" ? "待拍板" : "待处理"}
                     </span>
                   </button>
                 );
@@ -233,7 +235,7 @@ export function WaitMatterModal({
             disabled={busy}
             onClick={() => { void handleSubmit(); }}
           >
-            {busy ? "保存中…" : "转入等待中"}
+            {busy ? "保存中…" : (matter.disposition === "waiting" ? "保存搁置条件" : "确认搁置")}
           </button>
         </div>
       </div>

@@ -15,6 +15,7 @@ import {
   isMutatingInlineA2UIAction,
   isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
+  isWaitMatterA2UIAction,
   normalizeA2UIKeyValueLayout,
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
@@ -167,6 +168,11 @@ test("inline A2UI action classification separates read-only navigation from muta
   assert.equal(isCloseMatterA2UIAction("close_matter"), true);
   assert.equal(isCloseMatterA2UIAction("mark_complete"), true);
   assert.equal(isCloseMatterA2UIAction("send_prompt"), false);
+  assert.equal(isMutatingInlineA2UIAction("wait_matter"), true);
+  assert.equal(isWaitMatterA2UIAction("wait_matter"), true);
+  assert.equal(isWaitMatterA2UIAction("shelve_matter"), true);
+  assert.equal(isWaitMatterA2UIAction("snooze_matter"), true);
+  assert.equal(isWaitMatterA2UIAction("close_matter"), false);
 
   const surface = parseInlineA2UIBlock(JSON.stringify({
     type: "Card",
@@ -176,17 +182,26 @@ test("inline A2UI action classification separates read-only navigation from muta
         children: [
           { type: "Button", variant: "filled", closeMatter: true },
           { type: "Button", label: "结案", variant: "glass", action: "close_matter" },
+          { type: "Button", variant: "glass", waitMatter: true },
+          { type: "Button", label: "等苹果审核，先搁置", variant: "glass", waitMatter: "等苹果审核结果" },
+          { type: "Button", label: "暂缓", variant: "glass", action: "shelve_matter", reason: "等对方确认" },
         ],
       },
     ],
   }));
   assert.ok(surface);
   const rowId = surface.components[surface.rootId].children[0];
-  const [btn1Id, btn2Id] = surface.components[rowId].children;
+  const [btn1Id, btn2Id, btn3Id, btn4Id, btn5Id] = surface.components[rowId].children;
   assert.equal(surface.components[btn1Id]?.label, "确认完成");
   assert.deepEqual(surface.components[btn1Id]?.action, { name: "close_matter" });
   assert.equal(surface.components[btn2Id]?.label, "结案");
   assert.deepEqual(surface.components[btn2Id]?.action, { name: "close_matter" });
+  assert.equal(surface.components[btn3Id]?.label, "先搁置");
+  assert.deepEqual(surface.components[btn3Id]?.action, { name: "wait_matter" });
+  assert.equal(surface.components[btn4Id]?.label, "等苹果审核，先搁置");
+  assert.deepEqual(surface.components[btn4Id]?.action, { name: "wait_matter", context: { reason: "等苹果审核结果" } });
+  assert.equal(surface.components[btn5Id]?.label, "暂缓");
+  assert.deepEqual(surface.components[btn5Id]?.action, { name: "shelve_matter", context: { reason: "等对方确认" } });
 });
 
 test("inline A2UI wiring & retired handoff guards hold across frontend and backend", () => {
@@ -204,10 +219,13 @@ test("inline A2UI wiring & retired handoff guards hold across frontend and backe
   assert.equal(catalogSrc.includes("matter_report_handoff"), false, "matter_report_handoff MCP tool is retired");
   assert.match(workspaceSrc, /MatterReplyInteractionProvider[\s\S]*?<ChatTurnRow/, "direct partner chat supports inline A2UI actions");
   assert.match(xraySrc, /onCloseMatter=\{/, "MatterXrayView wires optional close_matter handler to inline A2UI");
+  assert.match(xraySrc, /onWaitMatter=\{/, "MatterXrayView wires optional wait_matter handler to inline A2UI");
+  assert.match(xraySrc, /matterWaiting=\{interactionState === "waiting"\}/, "MatterXrayView passes matterWaiting state to inline A2UI");
   assert.match(xraySrc, /superseded=\{hasSubsequentConversation\}/, "MatterXrayView marks historical followup replies as superseded");
   assert.match(chatTurnSrc, /superseded=\{!isLatestRun \|\| replyIdx < visibleReplies\.length - 1\}/, "ChatTurnRow marks historical direct-chat replies as superseded");
   assert.match(inlineCardSrc, /isReadOnlyInlineA2UIAction/, "InlineA2UICard preserves read-only links/copy when superseded");
   assert.match(inlineCardSrc, /isCloseMatterA2UIAction/, "InlineA2UICard supports optional close_matter action");
+  assert.match(inlineCardSrc, /isWaitMatterA2UIAction/, "InlineA2UICard supports optional wait_matter action");
   assert.match(rendererSrc, /case "Collapsible":/, "KeylineA2UIRenderer supports Collapsible component");
   assert.match(rendererSrc, /a2ui-card-head-row/, "KeylineA2UIRenderer renders Card header badges");
   assert.match(rendererSrc, /a2ui-kv-note/, "KeylineA2UIRenderer renders KeyValue metric notes");
@@ -513,6 +531,8 @@ test("inline A2UI action clarity classifies action kinds, formats hover previews
   assert.equal(classifyInlineA2UIAction("open_link"), "link");
   assert.equal(classifyInlineA2UIAction("copy_text"), "copy");
   assert.equal(classifyInlineA2UIAction("close_matter"), "close");
+  assert.equal(classifyInlineA2UIAction("wait_matter"), "wait");
+  assert.equal(classifyInlineA2UIAction("shelve_matter"), "wait");
   assert.equal(classifyInlineA2UIAction("open_overview"), "overview");
   assert.equal(classifyInlineA2UIAction("custom_tool_action"), "other");
 
@@ -547,7 +567,9 @@ test("inline A2UI action clarity classifies action kinds, formats hover previews
   assert.match(rendererSrc, /renderActionTooltipContent/);
   assert.match(rendererSrc, /a2ui-action-tooltip-anchor/);
   assert.match(a2uiCss, /\.a2ui-action-tooltip-preview/);
+  assert.match(a2uiCss, /\.a2ui-action-tooltip\[data-tone="wait"\]/);
   assert.match(skillMd, /填写 \/ 补充 \/ 回复 \/ 起草/);
+  assert.match(skillMd, /waitMatter/);
 });
 
 test("KeyValue list layout normalizes aliases, auto-upgrades verbose inline chat grids to full-width rows, and preserves titles externally", () => {

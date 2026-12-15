@@ -801,6 +801,13 @@ const CLOSE_MATTER_INLINE_A2UI_ACTIONS = new Set([
   "complete_matter",
 ]);
 
+const WAIT_MATTER_INLINE_A2UI_ACTIONS = new Set([
+  "wait_matter",
+  "shelve_matter",
+  "snooze_matter",
+  "defer_matter",
+]);
+
 const PREFILL_INLINE_A2UI_ACTIONS = new Set([
   "prefill_prompt",
   "prefill",
@@ -830,7 +837,7 @@ const OVERVIEW_INLINE_A2UI_ACTIONS = new Set([
   "open_ledger",
 ]);
 
-export type A2UIInlineActionKind = "prefill" | "send" | "link" | "copy" | "close" | "overview" | "other";
+export type A2UIInlineActionKind = "prefill" | "send" | "link" | "copy" | "close" | "wait" | "overview" | "other";
 
 export function isReadOnlyInlineA2UIAction(actionName: string): boolean {
   return READ_ONLY_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
@@ -840,6 +847,10 @@ export function isCloseMatterA2UIAction(actionName: string): boolean {
   return CLOSE_MATTER_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
 }
 
+export function isWaitMatterA2UIAction(actionName: string): boolean {
+  return WAIT_MATTER_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
+}
+
 export function classifyInlineA2UIAction(actionName: string): A2UIInlineActionKind {
   const normalized = actionName.trim().toLowerCase();
   if (PREFILL_INLINE_A2UI_ACTIONS.has(normalized)) return "prefill";
@@ -847,6 +858,7 @@ export function classifyInlineA2UIAction(actionName: string): A2UIInlineActionKi
   if (LINK_INLINE_A2UI_ACTIONS.has(normalized)) return "link";
   if (COPY_INLINE_A2UI_ACTIONS.has(normalized)) return "copy";
   if (CLOSE_MATTER_INLINE_A2UI_ACTIONS.has(normalized)) return "close";
+  if (WAIT_MATTER_INLINE_A2UI_ACTIONS.has(normalized)) return "wait";
   if (OVERVIEW_INLINE_A2UI_ACTIONS.has(normalized)) return "overview";
   return "other";
 }
@@ -941,6 +953,8 @@ function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec
     if (typeof obj.url === "string") ctx.url = obj.url;
     if (typeof obj.prompt === "string") ctx.prompt = obj.prompt;
     if (typeof obj.text === "string") ctx.text = obj.text;
+    if (typeof obj.reason === "string" && obj.reason.trim()) ctx.reason = obj.reason.trim();
+    if (typeof obj.note === "string" && obj.note.trim()) ctx.note = obj.note.trim();
     return Object.keys(ctx).length > 0 ? { name: rawAction.trim(), context: ctx } : { name: rawAction.trim() };
   }
   const href = isSafeA2UIHref(obj.href ?? obj.url);
@@ -958,6 +972,23 @@ function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec
   }
   if (obj.closeMatter === true) {
     return { name: "close_matter" };
+  }
+  const waitShorthand = obj.waitMatter ?? obj.shelveMatter ?? obj.snoozeMatter;
+  if (waitShorthand === true) {
+    const reason = typeof obj.reason === "string" && obj.reason.trim()
+      ? obj.reason.trim()
+      : (typeof obj.note === "string" && obj.note.trim() ? obj.note.trim() : undefined);
+    return reason ? { name: "wait_matter", context: { reason } } : { name: "wait_matter" };
+  }
+  if (typeof waitShorthand === "string" && waitShorthand.trim()) {
+    return { name: "wait_matter", context: { reason: waitShorthand.trim() } };
+  }
+  if (waitShorthand && typeof waitShorthand === "object" && !Array.isArray(waitShorthand)) {
+    const rec = waitShorthand as Record<string, unknown>;
+    const reason = typeof rec.reason === "string" && rec.reason.trim()
+      ? rec.reason.trim()
+      : (typeof rec.note === "string" && rec.note.trim() ? rec.note.trim() : undefined);
+    return reason ? { name: "wait_matter", context: { reason } } : { name: "wait_matter" };
   }
   return undefined;
 }
@@ -1299,7 +1330,17 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       } else if (!isPathBinding(next.tone)) {
         next.tone = normalizeA2UICalloutTone(next.tone);
       }
-      if (next.action !== undefined || next.href !== undefined || next.url !== undefined || next.prompt !== undefined || next.prefill !== undefined) {
+      if (
+        next.action !== undefined
+        || next.href !== undefined
+        || next.url !== undefined
+        || next.prompt !== undefined
+        || next.prefill !== undefined
+        || next.closeMatter !== undefined
+        || next.waitMatter !== undefined
+        || next.shelveMatter !== undefined
+        || next.snoozeMatter !== undefined
+      ) {
         const spec = normalizeInlineActionSpec(next);
         if (spec) next.action = spec;
       }
@@ -1310,7 +1351,17 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       }
       normalizeOptionalTextField(next, "description");
       normalizeOptionalTextField(next, "actionLabel");
-      if (next.action !== undefined || next.href !== undefined || next.url !== undefined || next.prompt !== undefined || next.prefill !== undefined) {
+      if (
+        next.action !== undefined
+        || next.href !== undefined
+        || next.url !== undefined
+        || next.prompt !== undefined
+        || next.prefill !== undefined
+        || next.closeMatter !== undefined
+        || next.waitMatter !== undefined
+        || next.shelveMatter !== undefined
+        || next.snoozeMatter !== undefined
+      ) {
         const spec = normalizeInlineActionSpec(next);
         if (spec) next.action = spec;
       }
@@ -1327,6 +1378,8 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       if (!spec) return null;
       if (isCloseMatterA2UIAction(spec.name) && (!next.label || (typeof next.label === "string" && !next.label.trim()))) {
         next.label = "确认完成";
+      } else if (isWaitMatterA2UIAction(spec.name) && (!next.label || (typeof next.label === "string" && !next.label.trim()))) {
+        next.label = "先搁置";
       }
       next.action = spec;
       delete next.href;
@@ -1335,6 +1388,10 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       delete next.prefill;
       delete next.copy;
       delete next.closeMatter;
+      delete next.waitMatter;
+      delete next.shelveMatter;
+      delete next.snoozeMatter;
+      delete next.reason;
       break;
     }
     case "Timeline":

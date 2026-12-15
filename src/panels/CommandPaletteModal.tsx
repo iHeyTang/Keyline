@@ -286,8 +286,8 @@ export function CommandPaletteModal({
         id: "cmd:tasks",
         group: "快捷操作",
         title: "打开任务工作台",
-        subtitle: "查看推进中大盘、等待依赖、项目视角与自动化流程",
-        keywords: ["tasks", "renwu", "任务列表", "推进中", "等待中"],
+        subtitle: "查看推进中大盘、已搁置任务、项目视角与自动化流程",
+        keywords: ["tasks", "renwu", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
         onSelect: () => onNavigate("tasks"),
       },
       {

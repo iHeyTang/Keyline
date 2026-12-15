@@ -1127,9 +1127,13 @@ export class AgentStore {
     return this.transaction(() => {
       const target = this.background.task(taskOrRootId);
       const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+      const root = rootId === target.id ? target : this.background.task(rootId);
       const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
         disposition,
         ...(opts?.bossSummary !== undefined ? { bossSummary: opts.bossSummary } : {}),
+        ...(disposition !== "closed" && root.matterPhase === "cancelled"
+          ? { matterPhase: "interrupted" as const }
+          : {}),
       };
       if (disposition === "waiting") {
         patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };

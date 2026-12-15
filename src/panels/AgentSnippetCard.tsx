@@ -85,6 +85,7 @@ export interface MatterReplyInteractionState {
   matterId?: string;
   projectId?: string;
   matterClosed?: boolean;
+  matterWaiting?: boolean;
   workingLedger?: MatterWorkingLedger;
   busy?: boolean;
   onPatchLedger?: (patch: MatterLedgerPatchInput) => Promise<void>;
@@ -93,6 +94,7 @@ export interface MatterReplyInteractionState {
   onSummonPartner?: (agent: AgentProfile, prefill?: string, options?: { inferred?: boolean }) => void;
   onOpenLedger?: () => void;
   onCloseMatter?: () => Promise<void> | void;
+  onWaitMatter?: (preset?: { reason?: string }) => Promise<void> | void;
 }
 
 const MatterReplyInteractionContext = createContext<MatterReplyInteractionState>({});
@@ -101,6 +103,7 @@ export function MatterReplyInteractionProvider({
   matterId,
   projectId,
   matterClosed,
+  matterWaiting,
   workingLedger,
   busy,
   onPatchLedger,
@@ -109,6 +112,7 @@ export function MatterReplyInteractionProvider({
   onSummonPartner,
   onOpenLedger,
   onCloseMatter,
+  onWaitMatter,
   children,
 }: MatterReplyInteractionState & { children: ReactNode }) {
   const value = useMemo(
@@ -116,6 +120,7 @@ export function MatterReplyInteractionProvider({
       matterId,
       projectId,
       matterClosed,
+      matterWaiting,
       workingLedger,
       busy,
       onPatchLedger,
@@ -124,8 +129,9 @@ export function MatterReplyInteractionProvider({
       onSummonPartner,
       onOpenLedger,
       onCloseMatter,
+      onWaitMatter,
     }),
-    [matterId, projectId, matterClosed, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter],
+    [matterId, projectId, matterClosed, matterWaiting, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter, onWaitMatter],
   );
   return (
     <MatterReplyInteractionContext.Provider value={value}>

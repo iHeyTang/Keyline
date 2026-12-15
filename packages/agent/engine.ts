@@ -9241,7 +9241,7 @@ export class AgentEngine {
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 在全新空白只读上下文中独立核验，避免被当前对话历史污染判断；",
             ]),
           "3. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
-          "4. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          "4. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
