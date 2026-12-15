@@ -41,6 +41,7 @@ import {
   type A2UITableColumn,
   type A2UITimelineItem,
   type A2UITone,
+  type A2UIToolEmbedSpec,
   type A2UIUserAction,
   type A2UIValue,
 } from "../../packages/agent/a2ui.ts";
@@ -67,6 +68,8 @@ export interface KeylineA2UIRendererProps {
   onUserAction: (action: A2UIUserAction) => void;
   onOpenLink?: (href: string) => void;
   resolveActionState?: (spec: A2UIActionSpec, dataModel: Record<string, unknown>) => A2UIResolvedActionState | undefined;
+  /** Optional host renderer for embedded A2UI Tool mini-windows (provided by chat hosts, omitted inside tool panels to prevent nesting). */
+  renderToolEmbed?: (spec: A2UIToolEmbedSpec) => ReactNode;
   busy?: boolean;
   inline?: boolean;
 }
@@ -864,6 +867,7 @@ export function KeylineA2UIRenderer({
   onUserAction,
   onOpenLink,
   resolveActionState,
+  renderToolEmbed,
   busy = false,
   inline = false,
 }: KeylineA2UIRendererProps) {
@@ -1945,6 +1949,31 @@ export function KeylineA2UIRenderer({
               );
             })}
           </ol>
+        );
+      }
+      case "ToolEmbed": {
+        const resolvedTitle = resolveA2UIText(comp.title, dm);
+        const resolvedSubtitle = resolveA2UIText(comp.subtitle, dm);
+        const embedSpec: A2UIToolEmbedSpec = {
+          toolId: comp.toolId,
+          ...(comp.embedId ? { embedId: comp.embedId } : {}),
+          ...(resolvedTitle ? { title: resolvedTitle } : {}),
+          ...(resolvedSubtitle ? { subtitle: resolvedSubtitle } : {}),
+          ...(comp.projectId ? { projectId: comp.projectId } : {}),
+          ...(comp.input ? { input: comp.input } : {}),
+          ...(comp.summary ? { summary: comp.summary } : {}),
+          ...(comp.height !== undefined ? { height: comp.height } : {}),
+        };
+        if (renderToolEmbed) {
+          return <div key={comp.id} className="a2ui-tool-embed-slot">{renderToolEmbed(embedSpec)}</div>;
+        }
+        return (
+          <div key={comp.id} className="a2ui-callout" data-tone="info">
+            <div className="a2ui-callout-copy">
+              <div className="a2ui-callout-title">{resolvedTitle || comp.toolId}</div>
+              {resolvedSubtitle && <div className="a2ui-callout-msg">{resolvedSubtitle}</div>}
+            </div>
+          </div>
         );
       }
     }

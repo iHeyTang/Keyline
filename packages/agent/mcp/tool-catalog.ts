@@ -927,6 +927,48 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       });
     }
 
+    // Always expose `keyline_render_tool` so any partner can render Keyline A2UI tool mini-windows
+    // (builtin JSON/Diff/QR/Color/Calc widgets, plus authorized custom A2UI micro-tools) inline in chat replies.
+    tools.push({
+      name: "keyline_render_tool",
+      description: [
+        "Render a Keyline A2UI tool as an interactive inline mini-window directly inside your conversation reply (0-Token interactive UI, natively compatible with A2UI).",
+        "Prefer calling this whenever presenting structured JSON (`keyline.json-viewer`), side-by-side text/code diffs (`keyline.diff`), scannable QR codes (`keyline.qr-code`), colors/palettes (`keyline.color-picker`), calculations/unit conversions (`keyline.calc-converter`), or any installed A2UI micro-tool panel — instead of dumping a raw JSON/diff code fence.",
+        "Accepts structured `input` (or `inputFilePath` to load directly from a local file without echoing large payloads). Returns a tiny 1-line `embedSnippet` (```a2ui block) — place `embedSnippet` verbatim at the exact spot in your reply where the interactive tool mini-window should appear.",
+      ].join(" "),
+      inputSchema: {
+        type: "object",
+        properties: {
+          toolId: {
+            type: "string",
+            description: "Target A2UI tool ID or slug (e.g. 'keyline.json-viewer' / 'json-viewer', 'keyline.diff' / 'diff', 'keyline.qr-code' / 'qr-code', 'keyline.color-picker', 'keyline.calc-converter', or any installed A2UI micro-tool ID/slug).",
+          },
+          input: {
+            type: "object",
+            description: "Initial input passed to the tool's A2UI init(input). Examples: json-viewer -> { text: '...' } or { data: {...}, mode?: 'format'|'tree'|'minify' }; diff -> { before: '...', after: '...', viewMode?: 'side-by-side'|'unified' }; qr-code -> { text: 'https://...' }; color-picker -> { color: '#2563EB' }; calc-converter -> { expression: '...' } or { value: 10, unit: 'km' }.",
+          },
+          inputFilePath: {
+            type: "string",
+            description: "Optional local file path to load text/JSON content from (avoids echoing large payloads into tool arguments).",
+          },
+          title: {
+            type: "string",
+            description: "Optional concise title shown in the mini-window header (e.g. 'android_manifest_official' or 'Nginx 配置对比').",
+          },
+          projectId: {
+            type: "string",
+            description: "Optional TaskProject ID for project_bound tools; defaults to the current task's project.",
+          },
+          height: {
+            type: "integer",
+            description: "Optional preferred content height in pixels (180..640).",
+          },
+        },
+        required: ["toolId"],
+        additionalProperties: false,
+      },
+    });
+
     if (policy.extensions) {
       tools.push(
         {

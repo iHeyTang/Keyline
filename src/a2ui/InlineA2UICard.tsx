@@ -13,6 +13,7 @@ import {
 } from "../../packages/agent/a2ui.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
+import { InlineA2UIToolWindow } from "./InlineA2UIToolWindow";
 import { KeylineA2UIRenderer, type A2UIResolvedActionState } from "./KeylineA2UIRenderer";
 
 export interface InlineA2UICardProps {
@@ -425,6 +426,9 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           onUserAction={handleUserAction}
           onOpenLink={onOpenLink}
           resolveActionState={resolveActionState}
+          renderToolEmbed={(embedSpec) => (
+            <InlineA2UIToolWindow spec={embedSpec} onOpenLink={onOpenLink} />
+          )}
           inline
         />
         {feedback && (

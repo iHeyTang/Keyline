@@ -1445,6 +1445,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_data_resolve_dir",
     "tool_source_resolve_dir",
     "tool_run",
+    "tool_embed_get",
     "tool_a2ui_init",
     "tool_a2ui_action",
     "tool_a2ui_close",
@@ -1709,6 +1710,7 @@ pub(crate) async fn agent_workspace_rpc(
                 method.as_str(),
                 "tools_list"
                     | "tool_run"
+                    | "tool_embed_get"
                     | "tool_a2ui_init"
                     | "tool_a2ui_action"
                     | "tool_a2ui_close"

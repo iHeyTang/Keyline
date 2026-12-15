@@ -55,6 +55,7 @@ metadata:
      - `scopeMode: "project_bound"`（不传 `projectId`）：**跨项目复用的通用项目工具**（如通用的 Git 分支管理、需求追踪看板），会自动出现在所有项目的「工具箱」中，运行时由宿主注入当前项目的 `ctx.project` 并自动隔离每个项目的 `ctx.dataDir` / `ctx.storage`。
      - `scopeMode: "global"`（默认，不传 `projectId`）：跨场景日常通用工具（翻译、编码转换、计算器等）。
    - 在 `{{micro_tool_sources_dir}}/<slug>/` 内做好该版本的 Git 提交。
-6. **交付与日常管理**：
+6. **交付、对话流嵌入与日常管理**：
    - 导出可分享 `.kltool` 压缩包调 `keyline_export_tool_package({ toolId })`；启停、闪派显示、切换作用域（`set_scope` / `set_project`）或卸载调 `keyline_manage_tool`。
-   - 回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。
+   - 所有 A2UI 面板工具都可通过 `keyline_render_tool({ toolId, input, title?, projectId? })` 直接以交互小窗嵌入对话流（运行时 `ctx.presentation` 为 `"inline"`，独立面板/置顶窗为 `"panel"`），将返回的 `embedSnippet` 原样放入正文对应位置即可。
+   - 安装/升级后回复用户时附上返回的 `cardSnippet`（或 `[工具名](keyline://tool/<id>)`），并简明交代用法、源码目录和托管数据目录。

@@ -7,6 +7,7 @@ import type {
   MatterSummary,
   MatterWorkingLedger,
   QuickAction,
+  ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import {
   buildTriageExecutionPrompt,
@@ -47,24 +48,27 @@ import "./agent-snippet.css";
 export interface KeylineMarkdownWorkspaceState {
   agents: AgentProfile[];
   matters: MatterSummary[];
+  tools?: ToolRegistryRecord[];
   busyByAgent?: Record<string, number>;
 }
 
 const KeylineMarkdownWorkspaceContext = createContext<KeylineMarkdownWorkspaceState>({
   agents: [],
   matters: [],
+  tools: [],
   busyByAgent: {},
 });
 
 export function KeylineMarkdownWorkspaceProvider({
   agents,
   matters,
+  tools,
   busyByAgent,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ agents, matters, busyByAgent }),
-    [agents, matters, busyByAgent],
+    () => ({ agents, matters, tools, busyByAgent }),
+    [agents, matters, tools, busyByAgent],
   );
   return (
     <KeylineMarkdownWorkspaceContext.Provider value={value}>
@@ -79,6 +83,7 @@ export function useKeylineMarkdownWorkspace() {
 
 export interface MatterReplyInteractionState {
   matterId?: string;
+  projectId?: string;
   matterClosed?: boolean;
   workingLedger?: MatterWorkingLedger;
   busy?: boolean;
@@ -94,6 +99,7 @@ const MatterReplyInteractionContext = createContext<MatterReplyInteractionState>
 
 export function MatterReplyInteractionProvider({
   matterId,
+  projectId,
   matterClosed,
   workingLedger,
   busy,
@@ -108,6 +114,7 @@ export function MatterReplyInteractionProvider({
   const value = useMemo(
     () => ({
       matterId,
+      projectId,
       matterClosed,
       workingLedger,
       busy,
@@ -118,7 +125,7 @@ export function MatterReplyInteractionProvider({
       onOpenLedger,
       onCloseMatter,
     }),
-    [matterId, matterClosed, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter],
+    [matterId, projectId, matterClosed, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter],
   );
   return (
     <MatterReplyInteractionContext.Provider value={value}>

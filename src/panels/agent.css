@@ -262,8 +262,7 @@
   transition: opacity 120ms ease;
 }
 .agent-code-block:hover .agent-code-actions,
-.agent-code-block:focus-within .agent-code-actions,
-.agent-code-block[data-has-tool="true"] .agent-code-actions {
+.agent-code-block:focus-within .agent-code-actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -283,14 +282,6 @@
 .agent-code-action-btn:hover {
   color: var(--keyline-fg, #18181b);
   border-color: var(--keyline-border, rgba(128, 128, 128, 0.36));
-}
-.agent-code-action-btn.is-tool {
-  color: var(--keyline-accent, #5e6ad2);
-  border-color: color-mix(in srgb, var(--keyline-accent, #5e6ad2) 28%, transparent);
-  background: color-mix(in srgb, var(--keyline-accent, #5e6ad2) 8%, var(--keyline-bg-canvas, #ffffff));
-}
-.agent-code-action-btn.is-tool:hover {
-  background: color-mix(in srgb, var(--keyline-accent, #5e6ad2) 14%, var(--keyline-bg-canvas, #ffffff));
 }
 .agent-markdown-table {
   overflow-x: auto;

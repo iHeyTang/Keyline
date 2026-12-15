@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { formatInlineA2UIToolEmbedSnippet } from "../a2ui.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import {
   inferDecisionQuestionKind,
@@ -27,7 +28,10 @@ import {
   type PartnerPaletteUsage,
 } from "../mofli-appearance.ts";
 import { normalizeOrgNameMentionsToVariable } from "../org-prompt.ts";
-import { runBuiltinToolHeadless } from "../builtin-tools.ts";
+import { findBuiltinTool, runBuiltinToolHeadless } from "../builtin-tools.ts";
+import { transformJson } from "../json-tools.ts";
+import { convertUnitBatch, evaluateSafeMathExpression, parseColorString } from "../local-utilities.ts";
+import { computeTextDiff } from "../text-diff.ts";
 import {
   buildProjectWikiTree,
   ensureProjectWikiScaffold,
@@ -109,6 +113,36 @@ import {
   type McpRunGrant,
   type McpToolContext,
 } from "./types.ts";
+
+const BUILTIN_RENDER_TOOL_ALIASES: Record<string, string> = {
+  json: "keyline.json-viewer",
+  "json-tool": "keyline.json-viewer",
+  "json-viewer": "keyline.json-viewer",
+  "json_viewer": "keyline.json-viewer",
+  diff: "keyline.diff",
+  "text-diff": "keyline.diff",
+  qr: "keyline.qr-code",
+  qrcode: "keyline.qr-code",
+  "qr-code": "keyline.qr-code",
+  color: "keyline.color-picker",
+  "color-picker": "keyline.color-picker",
+  calc: "keyline.calc-converter",
+  calculator: "keyline.calc-converter",
+  "calc-converter": "keyline.calc-converter",
+  clipboard: "keyline.clipboard-history",
+  "clipboard-history": "keyline.clipboard-history",
+  image: "keyline.image-compressor",
+  "image-compressor": "keyline.image-compressor",
+  files: "keyline.quick-files",
+  "quick-files": "keyline.quick-files",
+};
+
+function formatCompactByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export async function handleToolsAndSkillsMcpTool(
   ctx: McpToolContext,
@@ -194,6 +228,208 @@ export async function handleToolsAndSkillsMcpTool(
               toolUrl: `keyline://tool/${tool.id}`,
             };
           }),
+        };
+      }
+
+      case "keyline_render_tool": {
+        const rawToolId = String(args.toolId ?? "").trim();
+        if (!rawToolId) throw new Error("请提供要渲染的 A2UI 工具标识（toolId 或 slug，例如 keyline.json-viewer）。");
+        const canonicalId = BUILTIN_RENDER_TOOL_ALIASES[rawToolId.toLowerCase()] ?? rawToolId;
+        const tool = ws.findTool(canonicalId) ?? ws.findTool(rawToolId);
+        if (!tool) {
+          throw new Error(
+            `找不到工具「${rawToolId}」。可用内置 A2UI 工具：keyline.json-viewer、keyline.diff、keyline.qr-code、keyline.color-picker、keyline.calc-converter；或先调用 keyline_list_tools 查看已安装微工具。`,
+          );
+        }
+        if (!tool.enabled) {
+          throw new Error(`小工具「${tool.title}」当前已停用。`);
+        }
+
+        const isBuiltin = tool.sourceKind === "builtin" && Boolean(findBuiltinTool(tool.id));
+        if (!isBuiltin) {
+          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+          if (latestAgent.mcpPolicy.extensions === false) {
+            throw new Error(`当前伙伴未开通「Keyline 微工具与扩展」权限，无法渲染自定义工具「${tool.title}」（内置工具不受限）。`);
+          }
+          const allowAll = latestAgent.extensionIds.includes("*");
+          if (!allowAll && !latestAgent.extensionIds.includes(tool.id) && !latestAgent.extensionIds.includes(tool.slug)) {
+            throw new Error(`当前伙伴未被授权使用小工具：${tool.title}`);
+          }
+          if (!tool.hasCustomView) {
+            throw new Error(`小工具「${tool.title}」是无界面 Schema 工具（非 A2UI 面板），请改用 keyline_run_tool 执行。`);
+          }
+        }
+
+        const rawInput = args.input && typeof args.input === "object" && !Array.isArray(args.input)
+          ? { ...(args.input as Record<string, unknown>) }
+          : {};
+        let title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 160) : undefined;
+
+        if (typeof args.inputFilePath === "string" && args.inputFilePath.trim()) {
+          const resolvedFile = resolveGrantPath(grant, args.inputFilePath);
+          if (!existsSync(resolvedFile)) {
+            throw new Error(`找不到指定输入文件：${resolvedFile}`);
+          }
+          const stat = statSync(resolvedFile);
+          if (!stat.isFile()) {
+            throw new Error(`指定输入路径不是文件：${resolvedFile}`);
+          }
+          if (stat.size > 512 * 1024) {
+            throw new Error("输入文件超过 512 KiB 上限，请改用 artifact_publish 或截取关键片段后再渲染工具小窗。");
+          }
+          const fileText = readFileSync(resolvedFile, "utf8");
+          if (tool.id === "keyline.diff") {
+            if (typeof rawInput.before !== "string" && typeof rawInput.after !== "string") {
+              rawInput.before = fileText;
+            }
+          } else if (typeof rawInput.text !== "string") {
+            rawInput.text = fileText;
+          }
+          if (!title) {
+            title = basename(resolvedFile);
+          }
+        }
+
+        let subtitle: string | undefined;
+        let fallbackMarkdown: string | undefined;
+
+        if (tool.id === "keyline.json-viewer") {
+          if (typeof rawInput.text !== "string") {
+            if (rawInput.data !== undefined) {
+              rawInput.text = typeof rawInput.data === "string" ? rawInput.data : JSON.stringify(rawInput.data, null, 2);
+              delete rawInput.data;
+            } else if (rawInput.json !== undefined) {
+              rawInput.text = typeof rawInput.json === "string" ? rawInput.json : JSON.stringify(rawInput.json, null, 2);
+              delete rawInput.json;
+            } else if (rawInput.value !== undefined) {
+              rawInput.text = typeof rawInput.value === "string" ? rawInput.value : JSON.stringify(rawInput.value, null, 2);
+              delete rawInput.value;
+            }
+          }
+          const jsonSource = typeof rawInput.text === "string" ? rawInput.text : "";
+          if (!jsonSource.trim()) {
+            throw new Error("渲染 JSON 工具小窗需要提供 input.text / input.data 或 inputFilePath。");
+          }
+          const analyzed = transformJson(jsonSource, { operation: "format", indent: "2" });
+          if (analyzed.ok && analyzed.stats) {
+            const rootKind = analyzed.stats.rootType.toLowerCase();
+            const countLabel = rootKind === "array"
+              ? `${analyzed.stats.entryCount} 项`
+              : rootKind === "object"
+                ? `${analyzed.stats.entryCount} 字段`
+                : analyzed.stats.rootType;
+            subtitle = `JSON · ${countLabel} · ${formatCompactByteSize(analyzed.stats.bytes)}`;
+            const clipped = analyzed.formatted.length > 3_800
+              ? `${analyzed.formatted.slice(0, 3_800)}\n// …已截断，完整内容请在 Keyline 桌面端查看`
+              : analyzed.formatted;
+            fallbackMarkdown = `${title ? `**${title}**（${subtitle}）\n` : ""}\`\`\`json\n${clipped}\n\`\`\``;
+          } else {
+            subtitle = analyzed.error?.line
+              ? `JSON 待修复 · 第 ${analyzed.error.line} 行`
+              : "JSON 语法待修复";
+            const clipped = jsonSource.length > 3_800 ? `${jsonSource.slice(0, 3_800)}\n…` : jsonSource;
+            fallbackMarkdown = `${title ? `**${title}**（${subtitle}）\n` : ""}\`\`\`json\n${clipped}\n\`\`\``;
+          }
+        } else if (tool.id === "keyline.diff") {
+          if (typeof rawInput.before !== "string") {
+            if (typeof rawInput.left === "string") { rawInput.before = rawInput.left; delete rawInput.left; }
+            else if (typeof rawInput.old === "string") { rawInput.before = rawInput.old; delete rawInput.old; }
+          }
+          if (typeof rawInput.after !== "string") {
+            if (typeof rawInput.right === "string") { rawInput.after = rawInput.right; delete rawInput.right; }
+            else if (typeof rawInput.new === "string") { rawInput.after = rawInput.new; delete rawInput.new; }
+          }
+          const before = typeof rawInput.before === "string" ? rawInput.before : "";
+          const after = typeof rawInput.after === "string" ? rawInput.after : "";
+          const diff = computeTextDiff(before, after, { ignoreWhitespace: Boolean(rawInput.ignoreWhitespace) });
+          subtitle = diff.stats.identical
+            ? `文本一致 · ${diff.stats.totalBeforeLines} 行`
+            : `+${diff.stats.added} / -${diff.stats.removed} 行`;
+          if (diff.unified) {
+            const clipped = diff.unified.length > 3_800 ? `${diff.unified.slice(0, 3_800)}\n…` : diff.unified;
+            fallbackMarkdown = `${title ? `**${title}**（${subtitle}）\n` : ""}\`\`\`diff\n${clipped}\n\`\`\``;
+          } else {
+            fallbackMarkdown = `**${title || tool.title}**（${subtitle}）`;
+          }
+        } else if (tool.id === "keyline.qr-code") {
+          const qrText = typeof rawInput.text === "string" ? rawInput.text.trim() : "";
+          if (qrText) {
+            const byteLen = Buffer.byteLength(qrText, "utf8");
+            if (byteLen > 669) {
+              throw new Error(`二维码内容超出离线编码上限（${byteLen} / 669 字节）。`);
+            }
+            subtitle = `二维码 · ${formatCompactByteSize(byteLen)}`;
+            fallbackMarkdown = `${title ? `**${title}**\n` : ""}> 二维码内容：${qrText}`;
+          } else {
+            fallbackMarkdown = `**${title || tool.title}**（请在 Keyline 桌面端使用二维码小窗）`;
+          }
+        } else if (tool.id === "keyline.color-picker") {
+          const colorStr = typeof rawInput.color === "string" && rawInput.color.trim() ? rawInput.color.trim() : "#2563EB";
+          rawInput.color = colorStr;
+          const parsed = parseColorString(colorStr);
+          if (parsed) {
+            subtitle = `${parsed.hex} · ${parsed.rgb}`;
+            fallbackMarkdown = `**${title || "色值与对比度"}**：\`${parsed.hex}\` / \`${parsed.rgb}\` / \`${parsed.hsl}\`（白底 ${parsed.contrastWhite}:1 ${parsed.wcagOnWhite}，黑底 ${parsed.contrastBlack}:1 ${parsed.wcagOnBlack}）`;
+          }
+        } else if (tool.id === "keyline.calc-converter") {
+          const expr = typeof rawInput.expression === "string" ? rawInput.expression.trim() : "";
+          if (expr) {
+            const evaluated = evaluateSafeMathExpression(expr);
+            if (evaluated.ok) {
+              subtitle = `= ${evaluated.formatted}`;
+              fallbackMarkdown = `**${title || "计算结果"}**：\`${expr}\` = **${evaluated.formatted}**`;
+            }
+          } else if (rawInput.value !== undefined && typeof rawInput.unit === "string" && rawInput.unit.trim()) {
+            const converted = convertUnitBatch(Number(rawInput.value), rawInput.unit.trim());
+            if (converted) {
+              subtitle = `${rawInput.value} ${rawInput.unit.trim()} 单位换算`;
+              fallbackMarkdown = `**${title || "单位换算"}**：${rawInput.value} ${rawInput.unit.trim()}`;
+            }
+          }
+        } else {
+          fallbackMarkdown = `**${title || tool.title}**（Keyline 交互工具小窗，请在桌面端查看）`;
+        }
+
+        const grantProjectId = (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          ?? (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+        const explicitProjectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+        const effectiveProjectId = tool.scopeMode === "project_bound"
+          ? (explicitProjectId ?? grantProjectId)
+          : tool.projectId;
+
+        let height: number | undefined;
+        if (typeof args.height === "number" && Number.isFinite(args.height)) {
+          height = Math.max(180, Math.min(640, Math.round(args.height)));
+        }
+
+        const saved = ws.saveToolEmbed({
+          toolId: tool.id,
+          ...(title ? { title } : {}),
+          ...(subtitle ? { subtitle } : {}),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+          input: rawInput,
+          ...(fallbackMarkdown ? { fallbackMarkdown } : {}),
+        });
+        ws.recordToolRun(tool.id, "agent", null);
+
+        const embedSnippet = formatInlineA2UIToolEmbedSnippet({
+          toolId: tool.id,
+          embedId: saved.id,
+          ...(saved.title ? { title: saved.title } : {}),
+          ...(saved.subtitle ? { subtitle: saved.subtitle } : {}),
+          ...(saved.projectId ? { projectId: saved.projectId } : {}),
+          ...(height !== undefined ? { height } : {}),
+        });
+
+        return {
+          embedId: saved.id,
+          toolId: tool.id,
+          slug: tool.slug,
+          title: saved.title ?? tool.title,
+          ...(saved.subtitle ? { subtitle: saved.subtitle } : {}),
+          toolUrl: `keyline://tool/${tool.id}`,
+          embedSnippet,
+          instruction: "请将 embedSnippet 原样粘贴到回复正文的对应位置，Keyline 对话流会直接渲染该工具的原生 A2UI 交互小窗（无需再重复贴原始代码块）。",
         };
       }
 

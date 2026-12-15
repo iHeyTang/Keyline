@@ -2141,6 +2141,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const threadColumnNode = (
     <MatterReplyInteractionProvider
       matterId={matter.task.id}
+      projectId={matter.task.projectId ?? undefined}
       matterClosed={interactionState === "closed"}
       workingLedger={workingLedger}
       busy={ledgerBusy || instructing}

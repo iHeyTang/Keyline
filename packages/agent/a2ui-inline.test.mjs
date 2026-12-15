@@ -8,13 +8,16 @@ import {
   coerceA2UIBadge,
   coerceA2UIText,
   formatA2UIActionPreview,
+  formatInlineA2UIToolEmbedSnippet,
   isA2UIFenceLanguage,
+  isA2UIToolFenceLanguage,
   isCloseMatterA2UIAction,
   isMutatingInlineA2UIAction,
   isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
   normalizeA2UIKeyValueLayout,
   parseInlineA2UIBlock,
+  parseInlineA2UIToolEmbed,
   resolveEffectiveKeyValueLayout,
 } from "./a2ui.ts";
 import { renderInlineBlocksForExternalText } from "./text-sanitize.ts";
@@ -643,4 +646,112 @@ test("KeyValue list layout normalizes aliases, auto-upgrades verbose inline chat
   assert.match(a2uiCss, /\.a2ui-kv\[data-layout="list"\] \.a2ui-kv-value\[data-pill="true"\]/, "a2ui.css styles semantic status pills in KeyValue list");
   assert.match(skillMd, /layout:\s*"list"/, "keyline-ui-cards skill documents KeyValue list layout");
   assert.match(skillMd, /一事一段/, "keyline-ui-cards skill guides single-topic paragraphs and sectioned modules");
+  assert.match(skillMd, /keyline_render_tool/, "keyline-ui-cards skill documents keyline_render_tool inline tool windows");
+});
+
+test("inline A2UI ToolEmbed parsing, formatting, external degradation, and UI wiring", () => {
+  assert.equal(isA2UIToolFenceLanguage("keyline-tool"), true);
+  assert.equal(isA2UIToolFenceLanguage("a2ui-tool"), true);
+  assert.equal(isA2UIToolFenceLanguage("json"), false);
+
+  const snippet = formatInlineA2UIToolEmbedSnippet({
+    toolId: "keyline.json-viewer",
+    embedId: "te_abc123",
+    title: "android_manifest_official",
+    subtitle: "JSON · 5 字段 · 128 B",
+    height: 360,
+  });
+  assert.match(snippet, /^```a2ui\n\{"type":"Tool","toolId":"keyline\.json-viewer","embedId":"te_abc123"/);
+
+  const body = snippet.replace(/^```a2ui\n/, "").replace(/\n```$/, "");
+  const parsed = parseInlineA2UIToolEmbed(body);
+  assert.deepEqual(parsed, {
+    toolId: "keyline.json-viewer",
+    embedId: "te_abc123",
+    title: "android_manifest_official",
+    subtitle: "JSON · 5 字段 · 128 B",
+    height: 360,
+  });
+
+  // Inline direct-input form (without embedId) & shorthand without explicit type
+  const inlineDirect = parseInlineA2UIToolEmbed(JSON.stringify({
+    type: "ToolWindow",
+    toolId: "json-viewer",
+    title: "Manifest",
+    input: { data: { version: "1.0.0", versionCode: 41 } },
+  }));
+  assert.ok(inlineDirect);
+  assert.equal(inlineDirect.toolId, "json-viewer");
+  assert.deepEqual(inlineDirect.input, { data: { version: "1.0.0", versionCode: 41 } });
+
+  const typeless = parseInlineA2UIToolEmbed(JSON.stringify({
+    toolId: "keyline.diff",
+    input: { before: "a\n", after: "b\n" },
+  }));
+  assert.ok(typeless);
+  assert.equal(typeless.toolId, "keyline.diff");
+
+  // Regular A2UI Card must NOT be misclassified as a tool embed
+  assert.equal(parseInlineA2UIToolEmbed(JSON.stringify({ type: "Card", title: "普通卡片" })), null);
+
+  // Nested Tool component inside an A2UI Column compiles to ToolEmbed
+  const nested = parseInlineA2UIBlock(JSON.stringify({
+    type: "Column",
+    children: [
+      { type: "Tool", toolId: "keyline.json-viewer", embedId: "te_nested", title: "Nested JSON" },
+      { type: "Card", title: "继续", actions: [{ label: "确认", prompt: "ok" }] },
+    ],
+  }), "nested-tool");
+  assert.ok(nested);
+  const rootComp = nested.components[nested.rootId];
+  assert.equal(rootComp?.type, "Column");
+  const toolChild = nested.components[rootComp.children[0]];
+  assert.equal(toolChild?.type, "ToolEmbed");
+  assert.equal(toolChild.toolId, "keyline.json-viewer");
+  assert.equal(toolChild.embedId, "te_nested");
+
+  // External text degradation resolves embedId via callback and formats inline JSON cleanly
+  const externalFromEmbed = renderInlineBlocksForExternalText(
+    `更新配置如下：\n\n${snippet}\n\n二、收尾`,
+    {
+      resolveToolEmbed: (id) => (id === "te_abc123"
+        ? {
+            title: "android_manifest_official",
+            fallbackMarkdown: "**android_manifest_official**\n```json\n{\n  \"version\": \"1.0.0\"\n}\n```",
+          }
+        : undefined),
+    },
+  );
+  assert.ok(!externalFromEmbed.includes("te_abc123"));
+  assert.ok(!externalFromEmbed.includes("```a2ui"));
+  assert.match(externalFromEmbed, /"version": "1\.0\.0"/);
+  assert.match(externalFromEmbed, /二、收尾/);
+
+  const externalInlineDirect = renderInlineBlocksForExternalText([
+    "```keyline-tool",
+    JSON.stringify({
+      type: "Tool",
+      toolId: "keyline.json-viewer",
+      title: "Payload",
+      input: { data: { ok: true, count: 2 } },
+    }),
+    "```",
+  ].join("\n"));
+  assert.ok(!externalInlineDirect.includes("keyline-tool"));
+  assert.match(externalInlineDirect, /\*\*Payload\*\*/);
+  assert.match(externalInlineDirect, /"ok": true/);
+
+  // UI wiring guards: AgentMarkdown renders InlineA2UIToolWindow and drops legacy code-block popout buttons
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const mdSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentMarkdown.tsx"), "utf8");
+  const toolWinSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UIToolWindow.tsx"), "utf8");
+  const inlineCardSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
+
+  assert.match(mdSrc, /parseInlineA2UIToolEmbed/, "AgentMarkdown parses inline A2UI tool embeds");
+  assert.match(mdSrc, /<InlineA2UIToolWindow/, "AgentMarkdown renders InlineA2UIToolWindow");
+  assert.doesNotMatch(mdSrc, /JSON 工具 ↗/, "AgentMarkdown no longer glues pop-out JSON button onto raw code fences");
+  assert.doesNotMatch(mdSrc, /并排对比 ↗/, "AgentMarkdown no longer glues pop-out Diff button onto raw code fences");
+  assert.match(toolWinSrc, /presentation="inline"/, "InlineA2UIToolWindow mounts ToolPanelHost in inline presentation");
+  assert.match(inlineCardSrc, /renderToolEmbed=/, "InlineA2UICard supports nested ToolEmbed components");
 });
