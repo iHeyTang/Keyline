@@ -27,6 +27,7 @@ import {
 import { mergeUsage } from "./execution-trace.ts";
 import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
+import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 const FILE_COMPARE_CHUNK_BYTES = 256 * 1024;
@@ -1695,6 +1696,19 @@ export class AgentStore {
       });
     }
     for (const d of decisions) {
+      const actionUrl = typeof d.detail?.actionUrl === "string" && d.detail.actionUrl.trim()
+        ? d.detail.actionUrl.trim()
+        : undefined;
+      const actionLabel = typeof d.detail?.actionLabel === "string" && d.detail.actionLabel.trim()
+        ? d.detail.actionLabel.trim()
+        : undefined;
+      const decisionBody = d.actionKind === "secret_input"
+        ? formatSecretGuidanceMarkdown({
+            summary: d.summary,
+            actionUrl,
+            actionLabel,
+          })
+        : [d.summary, d.decisionNote ? `老板批注：${d.decisionNote}` : ""].filter(Boolean).join("\n");
       matterTimeline.push({
         id: `decision:${d.id}`,
         kind: "decision",
@@ -1703,7 +1717,7 @@ export class AgentStore {
         fromAgentId: d.agentId,
         subKind: d.status,
         title: d.title,
-        body: [d.summary, d.decisionNote ? `老板批注：${d.decisionNote}` : ""].filter(Boolean).join("\n"),
+        body: decisionBody,
         metadata: {
           approvalId: d.id,
           ...(d.runId ? { runId: d.runId } : {}),
@@ -1711,6 +1725,8 @@ export class AgentStore {
           status: d.status,
           ...(d.summary ? { summary: d.summary } : {}),
           ...(d.decisionNote ? { decisionNote: d.decisionNote } : {}),
+          ...(actionUrl ? { actionUrl } : {}),
+          ...(actionLabel ? { actionLabel } : {}),
           chosenOptionId: d.chosenOptionId,
           options: d.options,
           attempted: d.attempted,
@@ -3186,6 +3202,11 @@ export class AgentStore {
       removedWorkspaceDir,
       removedStateDir,
     };
+  }
+
+  hasRun(runId: string): boolean {
+    const row = this.db.prepare("SELECT 1 FROM runs WHERE id = ?").get(runId);
+    return Boolean(row);
   }
 
   saveAssistant(

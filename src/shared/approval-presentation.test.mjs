@@ -382,4 +382,72 @@ test("extractApprovalDetailSummary parses capability_grant metadata and suppress
   assert.match(tab.tabLabel, /Keyline 微工具与扩展/);
 });
 
+test("extractApprovalDetailSummary extracts explicit actionUrl and falls back to bare URLs inside secret_input summary", () => {
+  const fromSummary = extractApprovalDetailSummary(makeApproval({
+    id: "ap-secret-url-fallback",
+    actionKind: "secret_input",
+    title: "配置 Mofli 下载统计的 GitHub 只读令牌",
+    summary: "在 GitHub 的 Fine-grained personal access tokens 页面（github.com/settings/personal-access-tokens/new）创建令牌。",
+    detail: {
+      desktopOnly: true,
+      target: {
+        kind: "tool_secret",
+        toolId: "tool-1",
+        toolSlug: "mofli-download-stats",
+        toolTitle: "Mofli 下载统计",
+      },
+      fields: [{ id: "github_read_token", label: "GitHub 只读令牌" }],
+    },
+  }));
+  assert.equal(fromSummary.secretInput?.actionUrl, "https://github.com/settings/personal-access-tokens/new");
+
+  const explicit = extractApprovalDetailSummary(makeApproval({
+    id: "ap-secret-url-explicit",
+    actionKind: "secret_input",
+    title: "配置 OpenAI Key",
+    summary: "请从控制台复制。",
+    detail: {
+      desktopOnly: true,
+      actionUrl: "platform.openai.com/api-keys",
+      actionLabel: "打开 OpenAI 控制台",
+      guidanceMessageId: "msg-guide-1",
+      target: {
+        kind: "keychain_generic",
+        service: "Demo",
+        account: "acct",
+      },
+      fields: [{ id: "api_key", label: "API Key" }],
+    },
+  }));
+  assert.equal(explicit.secretInput?.actionUrl, "https://platform.openai.com/api-keys");
+  assert.equal(explicit.secretInput?.actionLabel, "打开 OpenAI 控制台");
+  assert.equal(explicit.secretInput?.guidanceMessageId, "msg-guide-1");
+});
+
+test("approval dock, blind secret form, and inbox cards enable text selection and clickable links while slimming dock secret summary", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dockSrc = readFileSync(join(here, "../panels/ComposerApprovalDock.tsx"), "utf8");
+  const secretFormSrc = readFileSync(join(here, "../panels/SecretBlindInputForm.tsx"), "utf8");
+  const paperclipSrc = readFileSync(join(here, "../panels/PaperclipViews.tsx"), "utf8");
+  const inboxSrc = readFileSync(join(here, "../panels/InboxView.tsx"), "utf8");
+  const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
+  const chatCss = readFileSync(join(here, "../panels/styles/desk-chat-and-matters.css"), "utf8");
+
+  assert.match(dockSrc, /hideSecretSummary\s*=\s*true/);
+  assert.match(dockSrc, /data-keyline-selectable=""/);
+  assert.match(dockSrc, /<ApprovalRichText/);
+  assert.match(dockSrc, /<ApprovalExternalUrlLink/);
+  assert.match(secretFormSrc, /data-keyline-selectable=""/);
+  assert.match(secretFormSrc, /pp-secret-action-link-row/);
+  assert.match(secretFormSrc, /<ApprovalRichText/);
+  assert.match(paperclipSrc, /<ApprovalRichText/);
+  assert.match(inboxSrc, /<ApprovalRichText/);
+  assert.match(railCss, /\.pp-approval-dock-scroll\s*\{[^}]*user-select:\s*text;/);
+  assert.match(railCss, /\.pp-secret-blind-form\s*\{[^}]*user-select:\s*text;/);
+  assert.match(chatCss, /\.pp-decision-summary\s*\{[^}]*user-select:\s*text;/);
+});
+
 

@@ -285,6 +285,8 @@
   font-size: 13px;
   font-weight: var(--keyline-font-weight-semibold);
   color: var(--keyline-text-primary);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-decision-meta {
@@ -301,11 +303,15 @@
   line-height: 1.55;
   color: var(--keyline-text-secondary);
   white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-decision-attempted {
   font-size: 11.5px;
   color: var(--keyline-text-secondary);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-decision-attempted summary {
@@ -4308,6 +4314,8 @@
   letter-spacing: -0.02em;
   line-height: 1.34;
   color: var(--keyline-text-primary);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-inbox-doc-meta {
@@ -4375,6 +4383,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-inbox-artifacts-section {
@@ -4399,6 +4409,8 @@
   font-size: 13.5px;
   line-height: 1.6;
   color: var(--keyline-text-primary);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-inbox-action-bar {

@@ -796,3 +796,93 @@ test("cross-turn browser_takeover resolved after run finished renders as system_
   assert.equal(pres.badge?.label, "已完成接管");
   assert.notEqual(pres.badge?.label, "审校通过");
 });
+
+test("secret_input guidance mail renders as a readable agent_message with lifecycle badge, and legacy pending decisions fall back cleanly", () => {
+  const pendingApproval = {
+    id: "ap-secret-1",
+    channelId: "channel:general",
+    rootTaskId: "matter-sec",
+    agentId: "agent:dev",
+    actionKind: "secret_input",
+    title: "配置 Mofli 下载统计的 GitHub 只读令牌",
+    summary: "在 GitHub 页面（github.com/settings/personal-access-tokens/new）创建只读令牌。",
+    detail: { desktopOnly: true },
+    status: "pending",
+    createdAt: 1_000,
+  };
+  const guideMail = {
+    id: "mail:guide-1",
+    kind: "mail",
+    at: 1_005,
+    taskId: "matter-sec",
+    fromAgentId: "agent:dev",
+    subKind: "status",
+    title: pendingApproval.title,
+    body: "在 GitHub 页面（[github.com/settings/personal-access-tokens/new](https://github.com/settings/personal-access-tokens/new)）创建只读令牌。",
+    metadata: { guidanceForApprovalId: "ap-secret-1", actionKind: "secret_input" },
+  };
+  const pendingDecisionItem = {
+    id: "decision:ap-secret-1",
+    kind: "decision",
+    at: 1_000,
+    taskId: "matter-sec",
+    fromAgentId: "agent:dev",
+    subKind: "pending",
+    title: pendingApproval.title,
+    body: guideMail.body,
+    metadata: { approvalId: "ap-secret-1", actionKind: "secret_input", status: "pending" },
+  };
+
+  // Guidance mail is NOT treated as quiet so run trace interleaves naturally around it
+  assert.equal(isQuietInTurnSystemTimelineItem(guideMail, "matter-sec"), false);
+
+  // Paired mail renders as agent_message while pending, and duplicate pending decision stays hidden
+  const pendingMailPres = classifyMatterTimelineItem(guideMail, {
+    rootTaskId: "matter-sec",
+    decisions: [pendingApproval],
+    timeline: [pendingDecisionItem, guideMail],
+    agentsById: AGENTS,
+  });
+  assert.equal(pendingMailPres.kind, "agent_message");
+  assert.equal(pendingMailPres.badge.label, "配置指引");
+  assert.equal(pendingMailPres.badge.tone, "warn");
+
+  const pairedPendingDecisionPres = classifyMatterTimelineItem(pendingDecisionItem, {
+    rootTaskId: "matter-sec",
+    decisions: [pendingApproval],
+    timeline: [pendingDecisionItem, guideMail],
+    agentsById: AGENTS,
+  });
+  assert.equal(pairedPendingDecisionPres.kind, "hidden");
+
+  // Once saved or cancelled, guidance mail remains visible in history with updated status badge
+  const savedMailPres = classifyMatterTimelineItem(guideMail, {
+    rootTaskId: "matter-sec",
+    decisions: [{ ...pendingApproval, status: "approved", resolvedAt: 2_000 }],
+    timeline: [guideMail],
+    agentsById: AGENTS,
+  });
+  assert.equal(savedMailPres.kind, "agent_message");
+  assert.equal(savedMailPres.badge.label, "配置指引 · 已配置");
+  assert.equal(savedMailPres.badge.tone, "ready");
+
+  const cancelledMailPres = classifyMatterTimelineItem(guideMail, {
+    rootTaskId: "matter-sec",
+    decisions: [{ ...pendingApproval, status: "rejected", resolvedAt: 2_000 }],
+    timeline: [guideMail],
+    agentsById: AGENTS,
+  });
+  assert.equal(cancelledMailPres.kind, "agent_message");
+  assert.equal(cancelledMailPres.badge.label, "配置指引 · 暂未配置");
+  assert.equal(cancelledMailPres.badge.tone, "muted");
+
+  // Legacy pending secret_input decision (no paired mail) still surfaces as guidance message
+  const legacyPendingPres = classifyMatterTimelineItem(pendingDecisionItem, {
+    rootTaskId: "matter-sec",
+    decisions: [pendingApproval],
+    timeline: [pendingDecisionItem],
+    agentsById: AGENTS,
+  });
+  assert.equal(legacyPendingPres.kind, "agent_message");
+  assert.equal(legacyPendingPres.badge.label, "配置指引");
+});

@@ -386,6 +386,8 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-approval-dock-heading {
@@ -491,6 +493,22 @@
   border-radius: 10px;
   background: var(--surface-soft, rgba(127, 127, 127, 0.08));
   font-size: 12px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-approval-inline-link {
+  color: var(--keyline-accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--keyline-accent) 45%, transparent);
+  text-underline-offset: 2px;
+  word-break: break-all;
+  cursor: pointer;
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+
+.pp-approval-inline-link:hover {
+  text-decoration-color: var(--keyline-accent);
 }
 
 .pp-approval-detail-box[data-compact="true"] {
@@ -3298,6 +3316,8 @@
   background: var(--pp-accent-soft, color-mix(in srgb, var(--keyline-accent) 10%, transparent));
   font-size: 12px;
   line-height: 1.45;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-decision-rec-kicker {
@@ -5495,6 +5515,8 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pp-secret-privacy-banner {
@@ -5534,6 +5556,52 @@
 .pp-secret-target-value {
   color: var(--keyline-text-secondary);
   word-break: break-all;
+}
+
+.pp-secret-action-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--keyline-accent) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 18%, transparent);
+  font-size: 11.5px;
+}
+
+.pp-secret-action-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  color: var(--keyline-accent);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.pp-secret-action-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--keyline-accent) 40%, transparent);
+  text-underline-offset: 2px;
+}
+
+.pp-secret-action-link:hover .pp-secret-action-url {
+  text-decoration-color: var(--keyline-accent);
+}
+
+.pp-secret-action-open {
+  flex: none;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .pp-secret-fields {

@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { formatCompactExternalUrl } from "../../packages/agent/approval-links.ts";
 import type { ApprovalRequest } from "../../packages/agent/protocol.ts";
 import type { ApprovalSecretInputMeta } from "../shared/approval-presentation.ts";
+import { ApprovalRichText, openApprovalLink } from "./ApprovalRichText";
 
 export function SecretBlindInputForm({
   approval,
@@ -10,12 +12,14 @@ export function SecretBlindInputForm({
   compact = false,
   onSubmitted,
   onCancel,
+  onOpenLink,
 }: {
   approval: ApprovalRequest;
   secretMeta: ApprovalSecretInputMeta;
   compact?: boolean;
   onSubmitted?: () => Promise<void> | void;
   onCancel: () => Promise<void> | void;
+  onOpenLink?: (href: string) => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
@@ -98,6 +102,7 @@ export function SecretBlindInputForm({
     <form
       className="pp-secret-blind-form"
       data-compact={compact || undefined}
+      data-keyline-selectable=""
       autoComplete="off"
       onSubmit={(e) => {
         e.preventDefault();
@@ -127,6 +132,26 @@ export function SecretBlindInputForm({
         <span className="pp-secret-target-label">写入目标</span>
         <span className="pp-secret-target-value pp-mono">{secretMeta.targetSummary}</span>
       </div>
+
+      {secretMeta.actionUrl && (
+        <div className="pp-secret-action-link-row">
+          <span className="pp-secret-target-label">获取页面</span>
+          <a
+            href={secretMeta.actionUrl}
+            className="pp-secret-action-link"
+            title={secretMeta.actionUrl}
+            onClick={(e) => {
+              e.preventDefault();
+              openApprovalLink(secretMeta.actionUrl!, onOpenLink);
+            }}
+          >
+            <span className="pp-mono pp-secret-action-url">
+              {secretMeta.actionLabel || formatCompactExternalUrl(secretMeta.actionUrl, 58)}
+            </span>
+            <span className="pp-secret-action-open" aria-hidden="true">打开 ↗</span>
+          </a>
+        </div>
+      )}
 
       <div className="pp-secret-fields">
         {secretMeta.fields.map((field, index) => {
@@ -173,7 +198,11 @@ export function SecretBlindInputForm({
                   {isShown ? "隐藏" : "显示"}
                 </button>
               </div>
-              {field.hint && <div className="pp-secret-field-hint">{field.hint}</div>}
+              {field.hint && (
+                <div className="pp-secret-field-hint">
+                  <ApprovalRichText text={field.hint} onOpenLink={onOpenLink} />
+                </div>
+              )}
             </div>
           );
         })}
