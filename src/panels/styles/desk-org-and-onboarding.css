@@ -440,46 +440,44 @@
 }
 
 .pp-thread-final-report {
-  padding-top: 20px;
+  padding-top: 16px;
   border-top: 1px solid var(--pp-hairline);
 }
 
-/* Clean borderless speaker anchors & airy inter-turn dividers in Matter threads */
+/* Keep the original borderless header style: simply scale up the speaker mark and add breathing room above turns */
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) {
-  gap: 8px;
+  gap: 10px;
 }
 
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) + .pp-assistant-msg:not([data-turn-segment="true"]) {
-  margin-top: 6px;
-  padding-top: 24px;
-  border-top: 1px solid var(--pp-hairline);
+  margin-top: 18px;
 }
 
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-trace-with-header {
-  gap: 8px;
+  gap: 10px;
 }
 
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header {
-  gap: 9px;
+  gap: 10px;
 }
 
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
 }
 
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-name {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: var(--keyline-font-weight-semibold);
   letter-spacing: -0.01em;
 }
 
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-handoff-kind-pill {
   flex: none;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: var(--keyline-font-weight-semibold);
 }
 
