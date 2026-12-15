@@ -1,0 +1,136 @@
+import { CONTENT_FILTER_REASON } from "../../packages/agent/protocol.ts";
+
+export type RuntimeAnomalyStatus = "interrupted" | "failed";
+
+export type RuntimeAnomalyKind =
+  | "interrupted"
+  | "network"
+  | "timeout"
+  | "rate_limit"
+  | "runtime_error";
+
+export interface RuntimeAnomalyPresentation {
+  kind: RuntimeAnomalyKind;
+  severity: "warn" | "error";
+  pillTone: "neutral" | "warn";
+  pillDotState: "warn" | "error";
+  pillLabel: string;
+  title: string;
+  description: string;
+  primaryLabel: string;
+  technicalDetail?: string;
+}
+
+const GENERIC_INTERRUPTED_ERROR_RE = /^(?:应用关闭或重启|上次运行因进程退出|本次运行因应用退出|任务已中断|跟进运行已中断|内部排查运行已中断|运行已中断)/;
+const NETWORK_ERROR_RE = /(?:network_error|econnreset|econnrefused|enotfound|etimedout|eai_again|ehostunreach|enetunreach|socket hang up|fetch failed|connection reset|connection closed|stream disconnected|unexpected eof|broken pipe|tls|ssl|network\s+error|网络(?:连接)?(?:中断|异常|波动|错误|断开))/i;
+const TIMEOUT_ERROR_RE = /(?:timed?\s*out|deadline\s+exceeded|abort(?:ed)?\s+due\s+to\s+timeout|timeout|超时)/i;
+const RATE_LIMIT_ERROR_RE = /(?:\b429\b|\b529\b|rate[\s_-]*limit|too many requests|insufficient_quota|quota\s+exceeded|overloaded|限流|额度(?:不足|用尽|受限))/i;
+const SHORT_CHINESE_SUMMARY_RE = /^\p{Script=Han}[^\r\n]{0,119}$/u;
+
+export function classifyRuntimeAnomaly(
+  status: RuntimeAnomalyStatus,
+  rawError?: string | null,
+): RuntimeAnomalyPresentation {
+  const detail = (rawError ?? "").trim();
+
+  if (status === "interrupted") {
+    const hasCustomDetail = Boolean(detail) && !GENERIC_INTERRUPTED_ERROR_RE.test(detail);
+    return {
+      kind: "interrupted",
+      severity: "warn",
+      pillTone: "neutral",
+      pillDotState: "warn",
+      pillLabel: "进展已保留",
+      title: "本次运行已中断",
+      description: "应用关闭、重启或进程异常退出导致运行中断，上下文与工作区进展已保留，可直接继续。",
+      primaryLabel: "继续运行",
+      ...(hasCustomDetail ? { technicalDetail: detail } : {}),
+    };
+  }
+
+  if (detail.toLowerCase() === CONTENT_FILTER_REASON) {
+    return {
+      kind: "runtime_error",
+      severity: "error",
+      pillTone: "warn",
+      pillDotState: "error",
+      pillLabel: "运行异常",
+      title: "模型服务因内容过滤中断了回答",
+      description: "可直接重试，或调整表述后继续推进。",
+      primaryLabel: "继续重试",
+    };
+  }
+
+  if (detail && NETWORK_ERROR_RE.test(detail)) {
+    return {
+      kind: "network",
+      severity: "warn",
+      pillTone: "warn",
+      pillDotState: "warn",
+      pillLabel: "网络波动",
+      title: "网络连接异常，运行已暂停",
+      description: "与模型或执行引擎的连接意外断开，已有上下文已保留，可直接继续重试。",
+      primaryLabel: "继续重试",
+      technicalDetail: detail,
+    };
+  }
+
+  if (detail && TIMEOUT_ERROR_RE.test(detail)) {
+    return {
+      kind: "timeout",
+      severity: "warn",
+      pillTone: "warn",
+      pillDotState: "warn",
+      pillLabel: "执行超时",
+      title: "本轮执行超时",
+      description: "等待响应超过时限，已有上下文已保留，可直接继续重试或切换引擎。",
+      primaryLabel: "继续重试",
+      technicalDetail: detail,
+    };
+  }
+
+  if (detail && RATE_LIMIT_ERROR_RE.test(detail)) {
+    return {
+      kind: "rate_limit",
+      severity: "warn",
+      pillTone: "warn",
+      pillDotState: "warn",
+      pillLabel: "引擎受限",
+      title: "当前引擎触发限流或额度限制",
+      description: "可稍后继续重试，或直接切换其他可用引擎接着完成。",
+      primaryLabel: "继续重试",
+      technicalDetail: detail,
+    };
+  }
+
+  const inlineChineseDesc = detail && SHORT_CHINESE_SUMMARY_RE.test(detail) ? detail : undefined;
+  return {
+    kind: "runtime_error",
+    severity: "error",
+    pillTone: "warn",
+    pillDotState: "error",
+    pillLabel: "运行异常",
+    title: "本次运行未能完成",
+    description: inlineChineseDesc || "执行过程遇到意外异常，已有上下文已保留，可直接继续重试。",
+    primaryLabel: "继续重试",
+    ...(detail && detail !== inlineChineseDesc ? { technicalDetail: detail } : {}),
+  };
+}
+
+/**
+ * Builds the prompt sent when the user clicks "继续运行 / 继续重试" on an
+ * interrupted or failed turn in direct partner chat (which resumes the same
+ * external CLI/ACP session in place).
+ */
+export function buildDirectChatResumePrompt(
+  status: RuntimeAnomalyStatus,
+  originalUserText?: string | null,
+): string {
+  const cleanOriginal = (originalUserText ?? "").trim();
+  if (status === "interrupted") {
+    return cleanOriginal
+      ? `上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成我的问题：${cleanOriginal}`
+      : "上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成。";
+  }
+  return cleanOriginal || "上次执行遇到异常，请继续完成刚才的回复。";
+}

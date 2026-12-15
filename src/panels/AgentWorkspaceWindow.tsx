@@ -58,6 +58,7 @@ import {
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
+import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
@@ -6217,6 +6218,24 @@ export function AgentWorkspaceWindow({
                             sentExternalMsgIds={turnSentExternal}
                             guidanceMessageIds={secretGuidanceIdsByRun.get(run.id)}
                             isHistorical={allRuns.length >= 16 && runIdx < allRuns.length - 8 && run.status !== "running"}
+                            canRecoverRun={
+                              runIdx === allRuns.length - 1
+                              && (run.status === "interrupted" || run.status === "failed")
+                              && !sending
+                              && !runningRun
+                              && !restarting
+                              && currentChannelApprovals.length === 0
+                            }
+                            onRecoverRun={(failedRun, originalUserText) => {
+                              if (sending || Boolean(runningRun) || restarting || !currentChannel) return;
+                              const status = failedRun.status === "failed" ? "failed" : "interrupted";
+                              const prompt = buildDirectChatResumePrompt(status, originalUserText);
+                              return handleComposerSubmit({
+                                ...emptyAgentDraft(),
+                                text: prompt,
+                                requestId: crypto.randomUUID(),
+                              });
+                            }}
                             onOpenAgentById={handleOpenAgentById}
                             onOpenLink={openExternalLink}
                             onCopyMessage={handleCopyMessage}

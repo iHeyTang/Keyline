@@ -54,6 +54,7 @@ import {
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
+import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
 import {
   ConversationSidebar,
@@ -2331,6 +2332,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
+              const showRootRecoveryCard = (isRootInterrupted || isRootFailed)
+                && !threadModel.hasFollowupAfterRoot
+                && interactionState === "needs_review";
+              const availableRetryProviders = runtimeProviders.filter((p) => p.available);
               return (
                 <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
                   {segmentedRootRun ? (
@@ -2349,15 +2354,28 @@ export const MatterXrayView = memo(function MatterXrayView({
                   ) : (
                     <div className="pp-assistant-header">{rootReportHeaderLeading}</div>
                   )}
-                  <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                    {matter.task.error?.trim() || (
-                      isRootStopped
-                        ? "已停止"
-                        : isRootFailed
-                          ? "任务未能完成"
-                          : "运行已中断"
-                    )}
-                  </div>
+                  {showRootRecoveryCard ? (
+                    <RuntimeRecoveryCard
+                      status={isRootFailed ? "failed" : "interrupted"}
+                      error={matter.task.error}
+                      onContinue={() => onRetryTask(matter.task.id)}
+                      availableProviders={availableRetryProviders}
+                      currentProviderId={ownerProvider?.id}
+                      onRetryWithProvider={onRetryWithRuntime
+                        ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                        : undefined}
+                    />
+                  ) : (
+                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                      {matter.task.error?.trim() || (
+                        isRootStopped
+                          ? "已停止"
+                          : isRootFailed
+                            ? "任务未能完成"
+                            : "运行已中断"
+                      )}
+                    </div>
+                  )}
                   <div className="pp-assistant-foot">
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
@@ -2375,6 +2393,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
+              const showRootRecoveryCard = (isRootInterrupted || isRootFailed)
+                && !threadModel.hasFollowupAfterRoot
+                && interactionState === "needs_review";
+              const availableRetryProviders = runtimeProviders.filter((p) => p.available);
               return (
                 <article
                   key={entry.id}
@@ -2414,13 +2436,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                   <div className="pp-assistant-body">
                     <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
-                    {isRootIncompleteTerminal && (
+                    {isRootIncompleteTerminal && !showRootRecoveryCard && (
                       <p className="pp-assistant-terminal-note" role="status">
                         {matter.task.error?.trim() || (
                           isRootInterrupted
-                            ? (threadModel.hasFollowupAfterRoot
-                              ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展。"
-                              : "任务因应用关闭或重启而中断，以上为中断前的阶段进展，可直接发送消息继续或从右侧信息栏重启。")
+                            ? "任务因应用关闭或重启而中断，以上为中断前的阶段进展。"
                             : isRootStopped
                               ? "任务已停止，未完成最终交付。"
                               : "任务未能完成，以上为失败前的阶段输出。"
@@ -2428,6 +2448,18 @@ export const MatterXrayView = memo(function MatterXrayView({
                       </p>
                     )}
                   </div>
+                  {showRootRecoveryCard && (
+                    <RuntimeRecoveryCard
+                      status={isRootFailed ? "failed" : "interrupted"}
+                      error={matter.task.error}
+                      onContinue={() => onRetryTask(matter.task.id)}
+                      availableProviders={availableRetryProviders}
+                      currentProviderId={ownerProvider?.id}
+                      onRetryWithProvider={onRetryWithRuntime
+                        ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                        : undefined}
+                    />
+                  )}
                   {rootReportArtifacts.length > 0 && (
                     <div className="agent-artifacts">
                       {rootReportArtifacts.map((art) => (
@@ -2652,73 +2684,94 @@ export const MatterXrayView = memo(function MatterXrayView({
                   ) : (
                     <div className="pp-assistant-header">{followupHeader}</div>
                   )}
-                  {followupBody ? (
-                    <div className="pp-assistant-body">
-                      <AgentMarkdown text={ev.body} incomplete={isFollowupActive} onOpenLink={onOpenLink} />
-                      {isFollowupIncompleteTerminal && (
-                        <p className="pp-assistant-terminal-note" role="status">
-                          {followupError?.trim() || (
-                            isFollowupInterrupted
-                              ? (hasSubsequentConversation
-                                ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展。"
-                                : "跟进因应用关闭或重启而中断，以上为中断前的阶段进展，可点击下方「继续运行」接着推进。")
-                              : isFollowupStopped
-                                ? "已停止此次跟进。"
-                                : "跟进未能完成，以上为失败前的阶段输出。"
-                          )}
-                        </p>
-                      )}
-                    </div>
-                  ) : isFollowupActive && !followupRun ? (
-                    isFollowupSwitching ? (
-                      <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                        正在切入你的补充要求…
-                      </div>
-                    ) : followupStatus === "queued" ? (
-                      <div className="pp-assistant-body pp-queued-followup-row" role="status">
-                        <span className="pp-assistant-terminal-note">已收到补充要求，排队等待执行…</span>
-                        {ev.taskId && (onPrioritizeFollowup || onCancelFollowup) && (
-                          <div className="pp-queued-followup-actions">
-                            {onPrioritizeFollowup && (
-                              <button
-                                type="button"
-                                className="pp-xray-mini-btn pp-queued-prioritize-btn"
-                                disabled={busyFollowupId === ev.taskId}
-                                onClick={() => { void handlePrioritizeFollowup(ev.taskId!); }}
-                              >
-                                {busyFollowupId === ev.taskId ? "切换中…" : "插队立即执行"}
-                              </button>
-                            )}
-                            {onCancelFollowup && (
-                              <button
-                                type="button"
-                                className="pp-xray-mini-btn"
-                                data-destructive=""
-                                disabled={busyFollowupId === ev.taskId}
-                                onClick={() => { void handleCancelFollowup(ev.taskId!); }}
-                              >
-                                取消排队
-                              </button>
+                  {(() => {
+                    const showFollowupRecoveryCard = (isFollowupInterrupted || isFollowupFailed)
+                      && Boolean(ev.taskId)
+                      && !hasSubsequentConversation
+                      && interactionState === "needs_review";
+                    const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+                    return (
+                      <>
+                        {followupBody ? (
+                          <div className="pp-assistant-body">
+                            <AgentMarkdown text={ev.body} incomplete={isFollowupActive} onOpenLink={onOpenLink} />
+                            {isFollowupIncompleteTerminal && !showFollowupRecoveryCard && (
+                              <p className="pp-assistant-terminal-note" role="status">
+                                {followupError?.trim() || (
+                                  isFollowupInterrupted
+                                    ? "跟进因应用关闭或重启而中断，以上为中断前的阶段进展。"
+                                    : isFollowupStopped
+                                      ? "已停止此次跟进。"
+                                      : "跟进未能完成，以上为失败前的阶段输出。"
+                                )}
+                              </p>
                             )}
                           </div>
+                        ) : isFollowupActive && !followupRun ? (
+                          isFollowupSwitching ? (
+                            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                              正在切入你的补充要求…
+                            </div>
+                          ) : followupStatus === "queued" ? (
+                            <div className="pp-assistant-body pp-queued-followup-row" role="status">
+                              <span className="pp-assistant-terminal-note">已收到补充要求，排队等待执行…</span>
+                              {ev.taskId && (onPrioritizeFollowup || onCancelFollowup) && (
+                                <div className="pp-queued-followup-actions">
+                                  {onPrioritizeFollowup && (
+                                    <button
+                                      type="button"
+                                      className="pp-xray-mini-btn pp-queued-prioritize-btn"
+                                      disabled={busyFollowupId === ev.taskId}
+                                      onClick={() => { void handlePrioritizeFollowup(ev.taskId!); }}
+                                    >
+                                      {busyFollowupId === ev.taskId ? "切换中…" : "插队立即执行"}
+                                    </button>
+                                  )}
+                                  {onCancelFollowup && (
+                                    <button
+                                      type="button"
+                                      className="pp-xray-mini-btn"
+                                      data-destructive=""
+                                      disabled={busyFollowupId === ev.taskId}
+                                      onClick={() => { void handleCancelFollowup(ev.taskId!); }}
+                                    >
+                                      取消排队
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                              正在处理你的补充要求…
+                            </div>
+                          )
+                        ) : isFollowupIncompleteTerminal && !showFollowupRecoveryCard ? (
+                          <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                            {followupError?.trim() || (
+                              isFollowupStopped
+                                ? "已停止此次跟进"
+                                : isFollowupFailed
+                                  ? "跟进响应未能完成"
+                                  : "运行已中断"
+                            )}
+                          </div>
+                        ) : null}
+                        {showFollowupRecoveryCard && ev.taskId && (
+                          <RuntimeRecoveryCard
+                            status={isFollowupFailed ? "failed" : "interrupted"}
+                            error={followupError}
+                            onContinue={() => onRetryTask(ev.taskId!)}
+                            availableProviders={availableRetryProviders}
+                            currentProviderId={ownerProvider?.id}
+                            onRetryWithProvider={onRetryWithRuntime
+                              ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                              : undefined}
+                          />
                         )}
-                      </div>
-                    ) : (
-                      <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                        正在处理你的补充要求…
-                      </div>
-                    )
-                  ) : isFollowupIncompleteTerminal ? (
-                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                      {followupError?.trim() || (
-                        isFollowupStopped
-                          ? "已停止此次跟进"
-                          : isFollowupFailed
-                            ? "跟进响应未能完成"
-                            : "运行已中断"
-                      )}
-                    </div>
-                  ) : null}
+                      </>
+                    );
+                  })()}
                   {followupArtifacts.length > 0 && (
                     <div className="agent-artifacts">
                       {followupArtifacts.map((art) => (
@@ -2748,7 +2801,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {isFollowupIncompleteTerminal && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review" && (
+                        {isFollowupStopped && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review" && (
                           <button
                             type="button"
                             className="pp-xray-mini-btn"
