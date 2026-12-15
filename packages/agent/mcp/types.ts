@@ -85,6 +85,7 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
+import type { MatterRelayIntent } from "../matter-relay.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -134,6 +135,21 @@ export interface McpBridgeCallbacks {
   hostCall: (method: string, args: object) => Promise<unknown>;
   onTaskCreated: (taskId: string, channelId: string) => void;
   onMailSent: (mailId: string, channelId: string, toAgentId?: string, autoWake?: boolean) => void;
+  onMatterHandoff?: (input: {
+    channelId: string;
+    rootTaskId: string;
+    sourceTaskId?: string;
+    fromAgentId: string;
+    toAgentId: string;
+    subject: string;
+    summary: string;
+    nextAction?: string;
+    intent: MatterRelayIntent;
+    freshContext?: boolean;
+    returnToAgentId?: string;
+    artifactIds?: string[];
+    autoWake: boolean;
+  }) => unknown;
   onSubmitReview: (args: {
     taskId: string;
     reviewerAgentId: string;

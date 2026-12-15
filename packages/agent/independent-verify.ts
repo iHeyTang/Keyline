@@ -18,6 +18,11 @@ export interface IndependentVerifyRequest {
   reviewerAgentId?: string;
   reviewerProviderId?: string;
   /**
+   * Optional agentId that should automatically receive control back once this review finishes
+   * without handing off further.
+   */
+  returnToAgentId?: string;
+  /**
    * Optional strict read-only sandbox flag.
    * Inside a Matter group chat this defaults to false so the reviewer keeps their normal
    * inspection commands/MCP tools (git/MR CLIs, project tools, etc.) while prompt discipline
@@ -61,6 +66,9 @@ export type IndependentVerifyResult =
     sameProviderAsCaller?: boolean;
     checkedDocuments: IndependentVerifyCheckedDoc[];
     checkedPaths: string[];
+    hopCount?: number;
+    maxHops?: number;
+    remainingHops?: number;
     message: string;
   }
   | {
@@ -112,6 +120,9 @@ export function normalizeIndependentVerifyInput(raw: Record<string, unknown>): I
   const reviewerProviderId = typeof raw.reviewerProviderId === "string" && raw.reviewerProviderId.trim()
     ? raw.reviewerProviderId.trim()
     : undefined;
+  const returnToAgentId = typeof raw.returnToAgentId === "string" && raw.returnToAgentId.trim()
+    ? raw.returnToAgentId.trim()
+    : undefined;
   const readOnly = typeof raw.readOnly === "boolean" ? raw.readOnly : undefined;
   const synchronous = typeof raw.synchronous === "boolean" ? raw.synchronous : undefined;
 
@@ -123,6 +134,7 @@ export function normalizeIndependentVerifyInput(raw: Record<string, unknown>): I
     ...(documentIds.length ? { documentIds } : {}),
     ...(reviewerAgentId ? { reviewerAgentId } : {}),
     ...(reviewerProviderId ? { reviewerProviderId } : {}),
+    ...(returnToAgentId ? { returnToAgentId } : {}),
     ...(readOnly !== undefined ? { readOnly } : {}),
     ...(synchronous !== undefined ? { synchronous } : {}),
   };

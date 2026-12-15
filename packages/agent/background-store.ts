@@ -1375,6 +1375,13 @@ export class BackgroundStore {
     return Boolean(row);
   }
 
+  getTaskRequestId(id: string): string | undefined {
+    const row = this.db.prepare("SELECT request_id AS requestId FROM background_tasks WHERE id = ?").get(id) as
+      | { requestId?: string | null }
+      | undefined;
+    return typeof row?.requestId === "string" && row.requestId ? row.requestId : undefined;
+  }
+
   retry(id: string, at: number) {
     this.ensureQueueCapacity();
     let targetId = id;

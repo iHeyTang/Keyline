@@ -87,8 +87,10 @@ export function buildMatterGroupRoster(params: {
     recordState(ownerId, "queued", matter.task.title);
   }
 
+  const participatedIds = new Set<string>();
   for (const sub of subtasks) {
     if (!sub.assigneeAgentId) continue;
+    participatedIds.add(sub.assigneeAgentId);
     const isReview = sub.taskKind === "review";
     if (isReview) reviewedByAgent.add(sub.assigneeAgentId);
     if (sub.status === "running") {
@@ -100,6 +102,7 @@ export function buildMatterGroupRoster(params: {
 
   for (const ev of timeline) {
     if (ev.kind === "followup" && ev.fromAgentId) {
+      participatedIds.add(ev.fromAgentId);
       const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
       if (status === "running" || ev.subKind === "followup_running") {
         recordState(ev.fromAgentId, "working", ev.title);
@@ -108,7 +111,11 @@ export function buildMatterGroupRoster(params: {
       }
     }
     if (ev.kind === "review" && ev.fromAgentId) {
+      participatedIds.add(ev.fromAgentId);
       reviewedByAgent.add(ev.fromAgentId);
+    }
+    if (ev.kind === "subtask_event" && ev.fromAgentId) {
+      participatedIds.add(ev.fromAgentId);
     }
   }
 
@@ -124,6 +131,9 @@ export function buildMatterGroupRoster(params: {
   }
   for (const cid of matter.collaboratorIds ?? []) {
     if (agentsById.has(cid)) memberIds.add(cid);
+  }
+  for (const pid of participatedIds) {
+    if (agentsById.has(pid)) memberIds.add(pid);
   }
   for (const aid of liveByAgent.keys()) {
     if (agentsById.has(aid)) memberIds.add(aid);

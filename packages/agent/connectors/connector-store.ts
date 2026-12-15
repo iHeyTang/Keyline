@@ -347,6 +347,13 @@ export class ConnectorStore {
       ? this.listBindingsForAgent(agentId)
       : (this.db.prepare("SELECT * FROM partner_bindings ORDER BY updated_at DESC").all() as Record<string, unknown>[])
         .map((r) => this.rowToBinding(r));
+    const knownGroupsStmt = this.db.prepare(`
+      SELECT external_title AS title
+      FROM external_channel_links
+      WHERE endpoint_id = ? AND agent_id = ? AND source_kind = 'group' AND trim(external_title) != ''
+      ORDER BY last_message_at DESC
+      LIMIT 16
+    `);
     const results: PartnerConnectorRecord[] = [];
     for (const binding of bindings) {
       const endpoint = this.getEndpoint(binding.endpointId);
@@ -359,7 +366,23 @@ export class ConnectorStore {
         (this.db.prepare("SELECT COUNT(*) AS cnt FROM external_events WHERE endpoint_id = ? AND digested_at IS NULL AND triage_level != 'P3'")
           .get(endpoint.id) as { cnt?: number } | undefined)?.cnt ?? 0,
       );
-      results.push({ binding, endpoint, channelCount, undigestedCount });
+      const groupRows = knownGroupsStmt.all(endpoint.id, binding.agentId) as { title?: string }[];
+      const seenGroups = new Set<string>();
+      const knownGroups: string[] = [];
+      for (const gr of groupRows) {
+        const cleanTitle = typeof gr.title === "string" ? gr.title.trim() : "";
+        if (!cleanTitle || seenGroups.has(cleanTitle)) continue;
+        seenGroups.add(cleanTitle);
+        knownGroups.push(cleanTitle);
+        if (knownGroups.length >= 6) break;
+      }
+      results.push({
+        binding,
+        endpoint,
+        channelCount,
+        undigestedCount,
+        ...(knownGroups.length > 0 ? { knownGroups } : {}),
+      });
     }
     return results;
   }

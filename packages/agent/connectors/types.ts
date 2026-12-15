@@ -334,6 +334,8 @@ export interface PartnerConnectorRecord {
   endpoint: PlatformEndpoint;
   channelCount: number;
   undigestedCount: number;
+  /** Recently discovered external group chat names linked to this partner binding. */
+  knownGroups?: string[];
 }
 
 export interface PartnerConnectorUpsertInput {
