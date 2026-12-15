@@ -5035,7 +5035,8 @@
   gap: 2px;
 }
 
-/* Completed tasks archive drawer aligned to the exact 9px/16px/33px item grid */
+/* Shelved & Completed task archive drawers aligned to the exact 9px/16px/33px item grid */
+.pp-task-rail-waiting-group[data-has-open="true"],
 .pp-task-rail-closed-group[data-has-open="true"] {
   margin-top: 6px;
 }
@@ -5125,6 +5126,7 @@
   font-weight: var(--keyline-font-weight-semibold);
 }
 
+.pp-task-rail-item[data-waiting="true"]:not(:hover):not([data-selected="true"]) .pp-task-rail-title,
 .pp-task-rail-item[data-closed="true"]:not(:hover):not([data-selected="true"]) .pp-task-rail-title {
   color: var(--keyline-text-secondary);
 }
@@ -5334,6 +5336,16 @@
 .pp-task-rail-icon-btn[data-tone="ready"]:hover {
   background: color-mix(in srgb, var(--keyline-status-success) 14%, transparent);
   color: var(--keyline-status-success);
+}
+
+.pp-task-rail-icon-btn[data-tone="warn"]:hover {
+  background: color-mix(in srgb, var(--keyline-status-warning) 16%, transparent);
+  color: var(--keyline-status-warning);
+}
+
+.pp-task-rail-icon-btn[data-tone="busy"]:hover {
+  background: color-mix(in srgb, var(--keyline-status-info) 14%, transparent);
+  color: var(--keyline-status-info);
 }
 
 .pp-task-rail-icon-btn[data-destructive="true"]:hover {

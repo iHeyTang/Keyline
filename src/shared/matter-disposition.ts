@@ -78,6 +78,14 @@ export function canMarkMatterComplete(state: MatterInteractionState): boolean {
   return state === "needs_review" || state === "waiting";
 }
 
+/**
+ * Only post-turn reviewable matters (`needs_review`) can be shelved into `waiting`;
+ * already-shelved matters edit wait conditions instead of re-shelving.
+ */
+export function canShelveMatter(state: MatterInteractionState): boolean {
+  return state === "needs_review";
+}
+
 export function resolveMatterDisposition(matter: MatterSummary): MatterDisposition {
   const state = resolveMatterInteractionState(matter);
   if (state === "awaiting_approval" || state === "needs_review") return "needs_action";
@@ -143,14 +151,15 @@ export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
  * Partitions and sorts matters for the Tasks left rail by user-attention priority:
  * 1. `awaiting_approval` (mid-run permission/input/decision pauses, always pinned first)
  * 2. `needs_review` (unseen urgent -> unseen normal -> seen urgent -> seen normal)
- * 3. `waiting` (soonest scheduled wakeAt first, unset last)
- * 4. `in_progress` (autonomous background work needing no immediate user attention sits at the bottom of open tasks, newest updatedAt first)
+ * 3. `in_progress` (autonomous background work needing no immediate user attention sits at the bottom of active tasks, newest updatedAt first)
+ * 4. `waiting` (separate collapsible Shelved drawer, soonest scheduled wakeAt first, unset last)
  * 5. `closed` (separate collapsible Completed drawer, newest closedAt/updatedAt first)
  */
 export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
   myTurn: ReturnType<typeof partitionMyTurnMatters>;
   waiting: MatterSummary[];
   inProgress: MatterSummary[];
+  activeOrdered: MatterSummary[];
   openOrdered: MatterSummary[];
   closed: MatterSummary[];
 } {
@@ -173,6 +182,7 @@ export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
     myTurn,
     waiting,
     inProgress,
+    activeOrdered: [...myTurn.allMyTurn, ...inProgress],
     openOrdered: [...myTurn.allMyTurn, ...waiting, ...inProgress],
     closed,
   };
@@ -407,7 +417,7 @@ export interface MatterSidebarStatusPresentation {
  *   - blocked (`needs_boss` with no live approval) -> bright amber ("warn", 「待确认」)
  *   - unseen -> bright green ("ready", 「新回复」)
  *   - seen -> bright purple ("purple", 「已看未处理」)
- * - `waiting` -> faint neutral gray ("muted", 「等待中」)
+ * - `waiting` -> faint neutral gray ("muted", 「已搁置」)
  * - `in_progress` -> fixed bright blue ("busy", 「推进中」/ phaseLabel)
  * - `closed` -> calm neutral gray checkmark ("done", 「已完成」) or dash ("muted", 「已终止」)
  */
@@ -441,8 +451,8 @@ export function resolveMatterSidebarStatus(
     return {
       iconKind,
       iconTone: "muted",
-      railTag: { label: "等待中", tone: "muted" },
-      statusLabel: "等待中",
+      railTag: { label: "已搁置", tone: "muted" },
+      statusLabel: "已搁置",
       statusTone: "muted",
     };
   }

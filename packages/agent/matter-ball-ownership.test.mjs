@@ -205,10 +205,38 @@ if (prompt.includes("自动续跑验证")) {
   assert.equal(closeRes.disposition, "closed");
   assert.ok(closeRes.closedAt && closeRes.closedAt > 0);
 
-  // 6. Sending a follow-up instruction on Task B (like clicking an inline A2UI send_prompt button) reopens & runs it!
+  // 6. Sending a follow-up instruction on closed Task B automatically reopens & runs it!
   const instructRes = engine.handle("matter_instruct", {
     taskId: createdB.task.id,
     instruction: "请补充 curl 验证示例",
   });
   assert.equal(instructRes.matter.disposition, "in_progress");
+  assert.equal(instructRes.matter.closedAt, undefined);
+
+  // 7. Shelving Task A and directly sending an instruction automatically clears waitingMeta and resumes!
+  const futureWake = Date.now() + 60 * 60 * 1000;
+  const shelvedA = engine.handle("matter_set_disposition", {
+    taskId: createdA.task.id,
+    disposition: "waiting",
+    waitingMeta: { reason: "等产品确认", wakeAt: futureWake, onWakeAction: "notify_user" },
+  });
+  assert.equal(shelvedA.disposition, "waiting");
+  assert.equal(shelvedA.waitingMeta?.reason, "等产品确认");
+
+  const resumedFromWait = engine.handle("matter_instruct", {
+    taskId: createdA.task.id,
+    instruction: "产品已确认，直接按方案一实现",
+  });
+  assert.equal(resumedFromWait.matter.disposition, "in_progress");
+  assert.equal(resumedFromWait.matter.matterPhase, "running");
+  assert.equal(resumedFromWait.matter.waitingMeta, undefined);
+
+  // 8. Reopening a cancelled matter via matter_set_disposition clears cancelled matterPhase cleanly
+  store.updateMatterMeta(createdC.task.id, { matterPhase: "cancelled", disposition: "closed" });
+  const reopenedCancelled = engine.handle("matter_set_disposition", {
+    taskId: createdC.task.id,
+    disposition: "needs_action",
+  });
+  assert.equal(reopenedCancelled.disposition, "needs_action");
+  assert.notEqual(reopenedCancelled.matterPhase, "cancelled");
 });

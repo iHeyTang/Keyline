@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   canMarkMatterComplete,
+  canShelveMatter,
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
@@ -307,7 +308,13 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
     "已完成",
   );
   assert.equal(waiting.iconTone, "muted");
-  assert.deepEqual(waiting.railTag, { label: "等待中", tone: "muted" });
+  assert.deepEqual(waiting.railTag, { label: "已搁置", tone: "muted" });
+  assert.equal(waiting.statusLabel, "已搁置");
+  assert.equal(canShelveMatter("needs_review"), true);
+  assert.equal(canShelveMatter("waiting"), false);
+  assert.equal(canShelveMatter("in_progress"), false);
+  assert.equal(canShelveMatter("awaiting_approval"), false);
+  assert.equal(canShelveMatter("closed"), false);
 
   const cancelled = resolveMatterSidebarStatus(
     makeMatter("cancelled", { disposition: "closed", matterPhase: "cancelled" }),
@@ -429,6 +436,24 @@ test("partitionTaskRailMatters orders needs_action -> waiting -> in_progress so 
     unseenUrgent,
   ]);
 
+  assert.deepEqual(
+    partitioned.activeOrdered.map((m) => m.task.id),
+    [
+      "u-urgent",
+      "u-reply",
+      "s-pending",
+      "r-new",
+      "r-old",
+    ],
+  );
+  assert.deepEqual(
+    partitioned.waiting.map((m) => m.task.id),
+    [
+      "w-soon",
+      "w-later",
+      "w-none",
+    ],
+  );
   assert.deepEqual(
     partitioned.openOrdered.map((m) => m.task.id),
     [

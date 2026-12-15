@@ -25,6 +25,7 @@ import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
 export { MatterStatusGlyph };
 import {
   canMarkMatterComplete,
+  canShelveMatter,
   formatWaitingSummary,
   getMatterCurrentStateLine,
   isMatterUnseen,
@@ -517,6 +518,7 @@ export const TasksView = memo(function TasksView({
   onOpenMatterXray,
   onOpenChannel,
   onSetMatterDisposition,
+  onRequestWaitMatter,
   onMoveMatterToProject,
   onRenameMatter,
   onDeleteMatter,
@@ -609,6 +611,7 @@ export const TasksView = memo(function TasksView({
   onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; queueIds?: string[] }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
+  onRequestWaitMatter?: (matter: MatterSummary) => void;
   onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
   onRenameMatter?: (matterId: string, title: string) => Promise<void> | void;
   onDeleteMatter?: (matter: MatterSummary) => void;
@@ -758,6 +761,7 @@ export const TasksView = memo(function TasksView({
   }, []);
 
   const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
+  const [waitingOpenOverride, setWaitingOpenOverride] = useState<boolean | null>(null);
   const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
 
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
@@ -933,6 +937,7 @@ export const TasksView = memo(function TasksView({
     () => partitionTaskRailMatters(agentScopedMatters),
     [agentScopedMatters],
   );
+  const waitingMatters = railPartition.waiting;
   const closedMatters = railPartition.closed;
 
   const scopedExternalPending = useMemo(() => {
@@ -1270,10 +1275,11 @@ export const TasksView = memo(function TasksView({
     scanWatcherInAutomation,
     pollGitHubWatcherInAutomation,
   ]);
-  const openTasksCount = scopedExternalPending.length + railPartition.openOrdered.length;
-  const totalVisibleTasks = openTasksCount + closedMatters.length;
+  const openTasksCount = scopedExternalPending.length + railPartition.activeOrdered.length;
+  const totalVisibleTasks = openTasksCount + waitingMatters.length + closedMatters.length;
 
-  const firstMatterId = railPartition.openOrdered[0]?.task.id
+  const firstMatterId = railPartition.activeOrdered[0]?.task.id
+    ?? waitingMatters[0]?.task.id
     ?? closedMatters[0]?.task.id
     ?? null;
 
@@ -1437,6 +1443,7 @@ export const TasksView = memo(function TasksView({
         aria-selected={isSelected}
         data-selected={isSelected || undefined}
         data-unseen={needsAttentionBold || undefined}
+        data-waiting={state === "waiting" || undefined}
         data-closed={state === "closed" || undefined}
         data-menu-open={isMenuOpen || undefined}
         data-renaming={isRenamingRow || undefined}
@@ -1457,7 +1464,7 @@ export const TasksView = memo(function TasksView({
         }}
         onContextMenu={(e) => {
           if (isRenamingRow) return;
-          if (!canMoveProject && !onSetMatterDisposition && !onRenameMatter && !onDeleteMatter) return;
+          if (!canMoveProject && !onSetMatterDisposition && !onRequestWaitMatter && !onRenameMatter && !onDeleteMatter) return;
           e.preventDefault();
           setMovePopover(null);
           setContextMenu({ matterId: matter.task.id, x: e.clientX, y: e.clientY });
@@ -1561,6 +1568,47 @@ export const TasksView = memo(function TasksView({
                 </button>
               )}
             />
+          )}
+          {canShelveMatter(state) && onRequestWaitMatter && (
+            <Tooltip content="搁置任务" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="pp-task-rail-icon-btn"
+                data-tone="warn"
+                aria-label={`搁置任务 ${matter.task.title}`}
+                disabled={Boolean(busyActionKey)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRequestWaitMatter(matter);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.7" />
+                  <path d="M8 5v3.1l2.1 1.2" />
+                </svg>
+              </button>
+            )} />
+          )}
+          {state === "waiting" && onSetMatterDisposition && (
+            <Tooltip content="恢复处理" placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="pp-task-rail-icon-btn"
+                data-tone="busy"
+                aria-label={`恢复处理 ${matter.task.title}`}
+                disabled={Boolean(busyActionKey)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runQuickDisposition(matter.task.id, "needs_action");
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
+                </svg>
+              </button>
+            )} />
           )}
           {canMarkMatterComplete(state) && onSetMatterDisposition && (
             <Tooltip content="标记完成" placement="down" renderAnchor={(props) => (
@@ -1679,7 +1727,8 @@ export const TasksView = memo(function TasksView({
     />
   ) : null;
 
-  const closedGroupExpanded = closedOpenOverride ?? (openTasksCount === 0);
+  const waitingGroupExpanded = waitingOpenOverride ?? (openTasksCount === 0 || Boolean(normalizedQuery));
+  const closedGroupExpanded = closedOpenOverride ?? ((openTasksCount === 0 && waitingMatters.length === 0) || Boolean(normalizedQuery));
   const hideProjectFilterChrome = Boolean(projectScopedBySidebar && selectedProject);
   const activeFilterChips = useMemo(
     () => buildTaskRailFilterChips({
@@ -2041,14 +2090,52 @@ export const TasksView = memo(function TasksView({
                           </div>
                         );
                       })}
-                      {railPartition.openOrdered.map(renderSidebarMatterItem)}
+                      {railPartition.activeOrdered.map(renderSidebarMatterItem)}
+                    </div>
+                  )}
+
+                  {waitingMatters.length > 0 && (
+                    <div
+                      className="pp-task-rail-group pp-task-rail-waiting-group"
+                      data-has-open={openTasksCount > 0 || undefined}
+                    >
+                      <button
+                        type="button"
+                        className="pp-task-rail-closed-toggle pp-task-rail-waiting-toggle"
+                        aria-expanded={waitingGroupExpanded}
+                        onClick={() => setWaitingOpenOverride(!waitingGroupExpanded)}
+                      >
+                        <span className="pp-task-rail-tool-glyph" aria-hidden="true">
+                          <svg
+                            className="pp-task-rail-chevron"
+                            data-expanded={waitingGroupExpanded || undefined}
+                            width="9"
+                            height="9"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.55"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
+                          </svg>
+                        </span>
+                        <span className="pp-task-rail-group-title">已搁置</span>
+                        <span className="pp-project-rail-count" data-muted="true">{waitingMatters.length}</span>
+                      </button>
+                      {waitingGroupExpanded && (
+                        <div className="pp-task-rail-group-list">
+                          {waitingMatters.map(renderSidebarMatterItem)}
+                        </div>
+                      )}
                     </div>
                   )}
 
                   {closedMatters.length > 0 && (
                     <div
                       className="pp-task-rail-group pp-task-rail-closed-group"
-                      data-has-open={openTasksCount > 0 || undefined}
+                      data-has-open={(openTasksCount > 0 || waitingMatters.length > 0) || undefined}
                     >
                       <button
                         type="button"
@@ -2706,6 +2793,7 @@ export const TasksView = memo(function TasksView({
           onMoveMatterToProject && (activeProjects.length > 0 || ctxMatter.task.projectId || canCreateProjectFromPicker),
         );
         const canCloseCtx = canMarkMatterComplete(ctxState);
+        const canShelveCtx = canShelveMatter(ctxState);
         const leadingActions = (
           <>
             {onRenameMatter && (
@@ -2723,6 +2811,59 @@ export const TasksView = memo(function TasksView({
                   <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
                 </svg>
                 <span className="pp-task-filter-label">重命名</span>
+              </button>
+            )}
+            {canShelveCtx && onRequestWaitMatter && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  onRequestWaitMatter(ctxMatter);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.7" />
+                  <path d="M8 5v3.1l2.1 1.2" />
+                </svg>
+                <span className="pp-task-filter-label">搁置任务</span>
+              </button>
+            )}
+            {ctxState === "waiting" && onSetMatterDisposition && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  void runQuickDisposition(ctxMatter.task.id, "needs_action");
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
+                </svg>
+                <span className="pp-task-filter-label">恢复处理</span>
+              </button>
+            )}
+            {ctxState === "waiting" && onRequestWaitMatter && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  onRequestWaitMatter(ctxMatter);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.7" />
+                  <path d="M8 5v3.1l2.1 1.2" />
+                </svg>
+                <span className="pp-task-filter-label">修改搁置条件</span>
               </button>
             )}
             {canCloseCtx && onSetMatterDisposition && (
@@ -2763,7 +2904,9 @@ export const TasksView = memo(function TasksView({
           </>
         );
         const hasLeading = Boolean(
-          onRenameMatter || (onSetMatterDisposition && (canCloseCtx || ctxState === "closed")),
+          onRenameMatter
+          || (onRequestWaitMatter && (canShelveCtx || ctxState === "waiting"))
+          || (onSetMatterDisposition && (canCloseCtx || ctxState === "waiting" || ctxState === "closed")),
         );
         const trailingActions = onDeleteMatter ? (
           <button

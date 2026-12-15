@@ -6,6 +6,7 @@ import {
   isCloseMatterA2UIAction,
   isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
+  isWaitMatterA2UIAction,
   resolveActionContext,
   type A2UIActionSpec,
   type A2UISurfaceState,
@@ -142,6 +143,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   }, [liveSurface]);
 
   const isMatterClosed = Boolean(interaction.matterClosed || closedLocally);
+  const isMatterWaiting = Boolean(interaction.matterWaiting);
 
   const resolveActionState = useCallback((
     spec: A2UIActionSpec,
@@ -226,6 +228,39 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       };
     }
 
+    // Wait/shelve-matter action (only valid inside an open, non-shelved latest Matter turn)
+    if (isWaitMatterA2UIAction(name)) {
+      if (!interaction.matterId) {
+        return { disabled: true, title: "仅可在任务会话中搁置任务", actionKind: "wait" };
+      }
+      if (isMatterClosed) {
+        return { disabled: true, title: "该任务已标记完成", actionKind: "wait" };
+      }
+      if (isMatterWaiting) {
+        return { disabled: true, labelOverride: "已搁置", title: "该任务已搁置", actionKind: "wait" };
+      }
+      if (superseded) {
+        return { disabled: true, title: "已有新对话，历史轮次操作已锁定", actionKind: "wait" };
+      }
+      if (sending || interaction.busy || !interaction.onWaitMatter) {
+        return { disabled: true, actionKind: "wait" };
+      }
+      const ctx = resolveActionContext(spec.context, dm);
+      const rawReason = typeof ctx.reason === "string"
+        ? ctx.reason.trim()
+        : (typeof ctx.note === "string" ? ctx.note.trim() : "");
+      return {
+        actionKind: "wait",
+        tooltip: {
+          heading: "搁置当前任务",
+          preview: rawReason
+            ? `预设备注：${formatA2UIActionPreview(rawReason, { maxLines: 2, maxChars: 120 })}（可设置定时或依赖唤醒）`
+            : "移入「已搁置」，可设置定时提醒或前置任务依赖",
+          tone: "wait",
+        },
+      };
+    }
+
     // Prompt-sending / prefill / other mutating actions lock once superseded by a newer turn or after closing
     if (superseded) {
       return { disabled: true, title: "已有新对话，历史轮次操作已锁定" };
@@ -300,7 +335,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       };
     }
     return undefined;
-  }, [interaction, isMatterClosed, sending, superseded, surface.surfaceId]);
+  }, [interaction, isMatterClosed, isMatterWaiting, sending, superseded, surface.surfaceId]);
 
   const handleUserAction = useCallback((action: A2UIUserAction) => {
     const name = action.actionName.trim().toLowerCase();
@@ -361,6 +396,18 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return;
     }
 
+    if (isWaitMatterA2UIAction(name)) {
+      if (isMatterWaiting || !interaction.onWaitMatter) return;
+      const rawReason = typeof ctx.reason === "string"
+        ? ctx.reason.trim()
+        : (typeof ctx.note === "string" ? ctx.note.trim() : "");
+      void Promise.resolve(interaction.onWaitMatter(rawReason ? { reason: rawReason } : undefined))
+        .catch(() => {
+          flashFeedback("操作失败，请稍后重试", "warn");
+        });
+      return;
+    }
+
     if (name === "prefill_prompt" || name === "prefill") {
       const prompt = resolvePromptPayload(action);
       if (!prompt) return;
@@ -415,7 +462,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         .then(() => flashFeedback("已发送", "ok"))
         .finally(() => setSending(false));
     }
-  }, [flashFeedback, interaction, isMatterClosed, onOpenLink, sending, superseded]);
+  }, [flashFeedback, interaction, isMatterClosed, isMatterWaiting, onOpenLink, sending, superseded]);
 
   return (
     <A2UIErrorBoundary resetKey={surfaceResetKey} contextLabel="InlineA2UICard" fallback={fallback}>

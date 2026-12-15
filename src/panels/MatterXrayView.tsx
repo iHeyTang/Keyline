@@ -12,6 +12,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import {
   canMarkMatterComplete,
+  canShelveMatter,
   formatWaitingSummary,
   isMatterUnseen,
   resolveMatterInteractionState,
@@ -497,7 +498,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onOpenLink: (url: string) => void;
   onMarkViewed?: (rootTaskId: string) => void;
   onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition) => Promise<void> | void;
-  onRequestWait?: (matter: MatterSummary) => void;
+  onRequestWait?: (matter: MatterSummary, preset?: { reason?: string }) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
   onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
   queueContext?: {
@@ -1495,6 +1496,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     hasActiveLeadTurn,
   };
   const interactionState = resolveMatterInteractionState(matter, interactionCtx);
+  const matterSidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
   const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
 
   const handleInstructionSubmit = async (
@@ -2143,6 +2145,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       matterId={matter.task.id}
       projectId={matter.task.projectId ?? undefined}
       matterClosed={interactionState === "closed"}
+      matterWaiting={interactionState === "waiting"}
       workingLedger={workingLedger}
       busy={ledgerBusy || instructing}
       onPatchLedger={handlePatchLedger}
@@ -2152,6 +2155,9 @@ export const MatterXrayView = memo(function MatterXrayView({
       onOpenLedger={handleOpenLedgerOverview}
       onCloseMatter={onSetDisposition && canMarkMatterComplete(interactionState)
         ? () => onSetDisposition(matter.task.id, "closed")
+        : undefined}
+      onWaitMatter={onRequestWait && canShelveMatter(interactionState)
+        ? (preset) => onRequestWait(matter, preset)
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
@@ -3005,10 +3011,87 @@ export const MatterXrayView = memo(function MatterXrayView({
               }))}
           />
         )}
+        {(() => {
+          const composerStateTone: "waiting" | "closed" | "cancelled" | undefined = interactionState === "waiting"
+            ? "waiting"
+            : interactionState === "closed"
+              ? (matter.matterPhase === "cancelled" ? "cancelled" : "closed")
+              : undefined;
+          const waitingSummaryText = interactionState === "waiting"
+            ? formatWaitingSummary(matter.waitingMeta, allMattersById)
+            : "";
+          const composerHintText = composerStateTone === "waiting"
+            ? (waitingSummaryText && waitingSummaryText !== "已搁置，等待后续继续"
+                ? `${waitingSummaryText} · 直接发送将自动解除搁置并推进`
+                : "直接发送消息将自动解除搁置并继续推进")
+            : composerStateTone === "cancelled"
+              ? "直接发送消息将自动重新打开并继续推进"
+              : composerStateTone === "closed"
+                ? "直接发送消息将自动重新打开并继续推进"
+                : "";
+          const composerStatusBanner = composerStateTone ? (
+            <div
+              className="pp-composer-state-strip"
+              data-tone={composerStateTone}
+              role="status"
+            >
+              <div className="pp-composer-state-main">
+                <span className="pp-composer-state-badge" data-tone={composerStateTone}>
+                  {composerStateTone === "waiting" ? (
+                    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.6" />
+                      <path d="M8 5v3.1l2.1 1.2" />
+                    </svg>
+                  ) : composerStateTone === "closed" ? (
+                    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.8" />
+                      <path d="M5.4 8.2 7.2 10l3.5-3.7" />
+                    </svg>
+                  ) : (
+                    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.8" />
+                      <path d="M5.5 8h5" />
+                    </svg>
+                  )}
+                  <span>
+                    {composerStateTone === "waiting" ? "已搁置" : composerStateTone === "cancelled" ? "已终止" : "已完成"}
+                  </span>
+                </span>
+                <span className="pp-composer-state-hint" title={composerHintText}>
+                  {composerHintText}
+                </span>
+              </div>
+              <div className="pp-composer-state-actions">
+                {composerStateTone === "waiting" && onRequestWait && (
+                  <button
+                    type="button"
+                    className="pp-composer-state-action"
+                    disabled={instructing}
+                    onClick={() => onRequestWait(matter)}
+                  >
+                    修改条件
+                  </button>
+                )}
+                {onSetDisposition && (
+                  <button
+                    type="button"
+                    className="pp-composer-state-action"
+                    disabled={instructing}
+                    onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}
+                  >
+                    {composerStateTone === "waiting" ? "恢复" : "重新打开"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : undefined;
+          return (
         <IsolatedAgentComposer
           className="pp-matter-composer"
           composer={composerRef}
           draftStore={instructionDraftStore}
+          stateTone={composerStateTone}
+          statusBanner={composerStatusBanner}
           leadingAction={onSelectSafetyMode ? (
             <div className="pp-composer-leading-group">
               <ExecutionSafetyModePicker
@@ -3060,12 +3143,20 @@ export const MatterXrayView = memo(function MatterXrayView({
             ? formatRunningSendPlaceholder(defaultRunningSendMode, isMac)
             : hasWakeAsyncCommands
               ? `后台命令执行中，完成后自动续跑；也可随时补充指示给 ${owner?.name ?? "负责人"}…`
-              : matter.matterPhase === "cancelled"
-                ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
-                : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
+              : interactionState === "waiting"
+                ? `任务已搁置 — 直接输入并发送，将自动解除搁置并交给 ${owner?.name ?? "负责人"} 继续推进…`
+                : interactionState === "closed"
+                  ? (matter.matterPhase === "cancelled"
+                      ? `任务已终止 — 直接输入并发送，将自动重新打开并交给 ${owner?.name ?? "负责人"} 继续推进…`
+                      : `任务已完成 — 直接输入并发送，将自动重新打开并交给 ${owner?.name ?? "负责人"} 继续推进…`)
+                  : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
           submitTooltip={hasActiveLeadTurn
             ? formatRunningSendSubmitTooltip(defaultRunningSendMode, isMac)
-            : undefined}
+            : interactionState === "waiting"
+              ? "发送并自动解除搁置"
+              : interactionState === "closed"
+                ? "发送并自动重新打开任务"
+                : undefined}
           submitKeyShortcuts={hasActiveLeadTurn
             ? (isMac ? "Enter Meta+Enter" : "Enter Control+Enter")
             : undefined}
@@ -3096,6 +3187,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           onOpenTask={() => {}}
           onOpenMessage={() => {}}
         />
+          );
+        })()}
       </div>
     </div>
     </MatterReplyInteractionProvider>
@@ -3524,7 +3617,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               <div className="pp-xray-card">
                 <div className="pp-kv-row">
                   <span className="pp-kv-key">状态</span>
-                  <span className="pp-kv-val">{phaseMeta.label}</span>
+                  <span className="pp-kv-val">{matterSidebarStatus.statusLabel}</span>
                 </div>
                 <div className="pp-kv-row">
                   <span className="pp-kv-key">负责人</span>
@@ -3578,9 +3671,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </span>
                   </div>
                 )}
-                {interactionState === "waiting" && matter.waitingMeta && (
+                {interactionState === "waiting" && (
                   <div className="pp-kv-row">
-                    <span className="pp-kv-key">等待条件</span>
+                    <span className="pp-kv-key">搁置条件</span>
                     <span className="pp-kv-val">{formatWaitingSummary(matter.waitingMeta, allMattersById)}</span>
                   </div>
                 )}
@@ -3597,6 +3690,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     && interactionState === "needs_review";
                   const canSnooze = Boolean(onRequestWait)
                     && (interactionState === "needs_review" || interactionState === "waiting");
+                  const canResumeFromInfo = interactionState === "waiting" && Boolean(onSetDisposition);
                   const runInfoAction = async (key: string, fn: () => Promise<void> | void) => {
                     if (infoBusyKey) return;
                     setInfoBusyKey(key);
@@ -3606,7 +3700,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       setInfoBusyKey((curr) => (curr === key ? null : curr));
                     }
                   };
-                  const hasAnyAction = isActiveMatter || canRetryMatter || canSnooze || canSwitchEngine || Boolean(onDeleteTask);
+                  const hasAnyAction = isActiveMatter || canRetryMatter || canResumeFromInfo || canSnooze || canSwitchEngine || Boolean(onDeleteTask);
                   if (!hasAnyAction) return null;
                   return (
                     <>
@@ -3635,13 +3729,22 @@ export const MatterXrayView = memo(function MatterXrayView({
                             换引擎重做
                           </Button>
                         )}
+                        {canResumeFromInfo && onSetDisposition && (
+                          <Button
+                            variant="glass"
+                            disabled={Boolean(infoBusyKey)}
+                            onClick={() => { void runInfoAction("resume", () => onSetDisposition(matter.task.id, "needs_action")); }}
+                          >
+                            {infoBusyKey === "resume" ? "恢复中…" : "恢复处理"}
+                          </Button>
+                        )}
                         {canSnooze && onRequestWait && (
                           <Button
                             variant="glass"
                             disabled={Boolean(infoBusyKey)}
                             onClick={() => onRequestWait(matter)}
                           >
-                            {interactionState === "waiting" ? "修改等待条件" : "搁置等待"}
+                            {interactionState === "waiting" ? "修改搁置条件" : "搁置任务"}
                           </Button>
                         )}
                         {onDeleteTask && (
@@ -3845,7 +3948,10 @@ export const MatterXrayView = memo(function MatterXrayView({
           );
         })()}
         actions={(() => {
+          const showShelveAction = canShelveMatter(interactionState) && Boolean(onRequestWait);
           const showResumeWaitingAction = interactionState === "waiting" && Boolean(onSetDisposition);
+          const showEditWaitingAction = interactionState === "waiting" && Boolean(onRequestWait);
+          const showReopenClosedAction = interactionState === "closed" && Boolean(onSetDisposition);
           const showMarkCompleteAction = canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
           const currentHeaderProj = matter.task.projectId
             ? projects.find((p) => p.id === matter.task.projectId)
@@ -3855,7 +3961,10 @@ export const MatterXrayView = memo(function MatterXrayView({
             onChangeProject && (selectableHeaderProjects.length > 0 || currentHeaderProj || onCreateProject),
           );
           const hasOverflowTaskActions = showHeaderProjectBtn
+            || showShelveAction
             || showResumeWaitingAction
+            || showEditWaitingAction
+            || showReopenClosedAction
             || showMarkCompleteAction
             || matterDocs.length > 0;
           if (compactHeaderActions) {
@@ -3916,6 +4025,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </span>
                           </button>
                         )}
+                        {showShelveAction && onRequestWait && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              onRequestWait(matter);
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">搁置任务</span>
+                            </span>
+                          </button>
+                        )}
                         {showResumeWaitingAction && onSetDisposition && (
                           <button
                             type="button"
@@ -3928,6 +4052,36 @@ export const MatterXrayView = memo(function MatterXrayView({
                           >
                             <span className="pp-header-menu-copy">
                               <span className="pp-header-menu-title">恢复任务</span>
+                            </span>
+                          </button>
+                        )}
+                        {showEditWaitingAction && onRequestWait && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              onRequestWait(matter);
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">修改搁置条件</span>
+                            </span>
+                          </button>
+                        )}
+                        {showReopenClosedAction && onSetDisposition && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              void onSetDisposition(matter.task.id, "needs_action");
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">重新打开</span>
                             </span>
                           </button>
                         )}
@@ -4035,9 +4189,19 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                 />
               )}
+              {showShelveAction && onRequestWait && (
+                <Button variant="glass" onClick={() => onRequestWait(matter)}>
+                  搁置
+                </Button>
+              )}
               {showResumeWaitingAction && onSetDisposition && (
                 <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
                   恢复
+                </Button>
+              )}
+              {showReopenClosedAction && onSetDisposition && (
+                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
+                  重新打开
                 </Button>
               )}
               {showMarkCompleteAction && onSetDisposition && (

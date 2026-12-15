@@ -170,9 +170,29 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 
-  // Open rail tasks render and pick default selection from unified attention-ordered partition (waiting before in_progress)
+  // Active open rail tasks render above separate collapsible 已搁置 and 已完成 groups
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
-  assert.match(viewsSrc, /railPartition\.openOrdered\.map\(renderSidebarMatterItem\)/);
+  assert.match(viewsSrc, /railPartition\.activeOrdered\.map\(renderSidebarMatterItem\)/);
+  assert.match(viewsSrc, /pp-task-rail-waiting-group/);
+  assert.match(viewsSrc, /pp-task-rail-waiting-toggle/);
+  assert.match(viewsSrc, /<span className="pp-task-rail-group-title">已搁置<\/span>/);
+  assert.match(viewsSrc, /waitingMatters\.map\(renderSidebarMatterItem\)/);
+  assert.match(viewsSrc, /aria-label=\{`搁置任务 \$\{matter\.task\.title\}`\}/);
+  assert.match(viewsSrc, /aria-label=\{`恢复处理 \$\{matter\.task\.title\}`\}/);
+  assert.match(viewsSrc, /<span className="pp-task-filter-label">修改搁置条件<\/span>/);
+
+  // Task topbar, Info tab status label, and distinct shelved/completed composer borders + auto-resume wiring
+  assert.match(xraySrc, /\{showShelveAction && onRequestWait && \(/);
+  assert.match(xraySrc, /<span className="pp-kv-key">状态<\/span>\s*<span className="pp-kv-val">\{matterSidebarStatus\.statusLabel\}<\/span>/);
+  assert.match(xraySrc, /stateTone=\{composerStateTone\}/);
+  assert.match(xraySrc, /statusBanner=\{composerStatusBanner\}/);
+  assert.match(xraySrc, /pp-composer-state-strip/);
+  assert.match(cssSrc, /\.pp-matter-composer \.agent-composer-box\[data-state-tone="waiting"\]/);
+  assert.match(cssSrc, /\.pp-matter-composer \.agent-composer-box\[data-state-tone="closed"\]/);
+  assert.match(cssSrc, /\.pp-matter-composer \.agent-composer-box\[data-state-tone="cancelled"\]/);
+  assert.match(workspaceSrc, /onRequestWaitMatter=\{\(m\) => setWaitModalRequest\(\{ matter: m \}\)\}/);
+  assert.match(workspaceSrc, /已自动解除搁置，继续推进/);
+  assert.match(workspaceSrc, /已自动重新打开，继续推进/);
 });
 
 test("task rail vertical split model clamps heights safely, expands bottom dock on upward drag, and persists preference", () => {

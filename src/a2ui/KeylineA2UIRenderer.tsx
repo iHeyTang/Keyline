@@ -51,7 +51,7 @@ import "./a2ui.css";
 export interface A2UIActionTooltipSpec {
   heading: string;
   preview?: string;
-  tone?: "prefill" | "send" | "link" | "copy" | "close" | "muted";
+  tone?: "prefill" | "send" | "link" | "copy" | "close" | "wait" | "muted";
 }
 
 export interface A2UIResolvedActionState {
@@ -107,6 +107,13 @@ function renderActionKindGlyph(kind: A2UIInlineActionKind | "muted", size = 11.5
           <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
         </svg>
       );
+    case "wait":
+      return (
+        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.6" />
+          <path d="M8 5.1v3.1l2.1 1.2" />
+        </svg>
+      );
     case "prefill":
       return (
         <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -139,6 +146,9 @@ function resolveButtonGlyph(kind: A2UIInlineActionKind, label: string, inline: b
   }
   if (kind === "close") {
     return label.includes("✓") ? null : renderActionKindGlyph("close", 11);
+  }
+  if (kind === "wait") {
+    return label.includes("⏸") ? null : renderActionKindGlyph("wait", 11);
   }
   if (!inline) return null;
   if (kind === "prefill") {
