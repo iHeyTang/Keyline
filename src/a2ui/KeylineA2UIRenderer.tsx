@@ -58,9 +58,12 @@ import {
   shouldAutoFormatCode,
 } from "../../packages/agent/code-syntax.ts";
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
+import { AgentChartTooltip, type ChartHover } from "../panels/AgentChartTooltip";
 import { visualKind } from "../panels/agent-visual-source";
 import { splitMarkdownDisclosures } from "../panels/markdown-disclosure";
 import { renderHighlightedCode } from "../shared/code-highlight";
+import "../../packages/ui/tooltip.css";
+import "../panels/agent-visual.css";
 import "./a2ui.css";
 
 export interface A2UIActionTooltipSpec {
@@ -2350,14 +2353,16 @@ function A2UITableView({
   );
 }
 
-function readA2UIVisualPalette() {
-  const style = getComputedStyle(document.documentElement);
+function readA2UIVisualPalette(element?: HTMLElement | null) {
+  const style = getComputedStyle(element ?? document.documentElement);
   return {
     ink: style.getPropertyValue("--keyline-text-primary").trim() || "#1f2937",
     muted: style.getPropertyValue("--keyline-text-secondary").trim() || "#6b7280",
     accent: style.getPropertyValue("--keyline-accent").trim() || "#2563eb",
-    canvas: style.getPropertyValue("--keyline-surface-elevated").trim() || "#ffffff",
-    font: style.getPropertyValue("--keyline-font-sans").trim() || "system-ui, sans-serif",
+    canvas: style.getPropertyValue("--a2ui-surface-input").trim()
+      || style.getPropertyValue("--keyline-surface-elevated").trim()
+      || "#ffffff",
+    font: style.getPropertyValue("--keyline-font-sans").trim() || style.fontFamily || "system-ui, sans-serif",
   };
 }
 
@@ -2372,8 +2377,13 @@ function A2UIChartView({
   title?: string;
   height?: number;
 }) {
-  const hostRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<HTMLDivElement>(null);
+  const lastPaletteSigRef = useRef("");
   const [svgHtml, setSvgHtml] = useState<string | null>(null);
+  const [hover, setHover] = useState<ChartHover>();
+  const [width, setWidth] = useState(0);
+  const [theme, setTheme] = useState(0);
   const [error, setError] = useState("");
   const serialized = useMemo(() => {
     if (typeof spec === "string") return spec;
@@ -2384,32 +2394,94 @@ function A2UIChartView({
   }, [spec]);
 
   useEffect(() => {
+    const target = viewportRef.current;
+    if (!target) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const measure = () => {
+      const next = Math.floor(target.clientWidth);
+      setWidth(next > 0 ? (kind === "mermaid" ? 1 : next) : 0);
+    };
+    const readPaletteSig = () => {
+      const palette = readA2UIVisualPalette(target);
+      return `${palette.ink}|${palette.muted}|${palette.accent}|${palette.canvas}|${palette.font}`;
+    };
+    lastPaletteSigRef.current = readPaletteSig();
+    measure();
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(measure, 100);
+    });
+    observer.observe(target);
+    const mode = matchMedia("(prefers-color-scheme: dark)");
+    const refresh = () => {
+      const nextSig = readPaletteSig();
+      if (nextSig === lastPaletteSigRef.current) return;
+      lastPaletteSigRef.current = nextSig;
+      setTheme((n) => n + 1);
+    };
+    mode.addEventListener("change", refresh);
+    const appearance = new MutationObserver(refresh);
+    appearance.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-keyline-appearance", "style"],
+    });
+    return () => {
+      observer.disconnect();
+      appearance.disconnect();
+      clearTimeout(timer);
+      mode.removeEventListener("change", refresh);
+    };
+  }, [kind]);
+
+  useEffect(() => {
     if (!serialized.trim()) {
       setSvgHtml(null);
+      setHover(undefined);
       setError("");
       return;
     }
+    if (kind === "vega-lite" && width === 0) return;
+
     let cancelled = false;
     let dispose: (() => void) | undefined;
+    let stage: HTMLDivElement | undefined;
+    setHover(undefined);
 
     void (async () => {
       try {
         setError("");
-        const palette = readA2UIVisualPalette();
+        const palette = readA2UIVisualPalette(viewportRef.current);
         if (kind === "mermaid") {
           const mod = await import("../panels/agent-diagram-renderer");
           const rendered = await mod.renderDiagram(serialized, palette);
           if (!cancelled) setSvgHtml(rendered.svg);
-        } else if (hostRef.current) {
-          hostRef.current.innerHTML = "";
-          const width = Math.max(260, hostRef.current.clientWidth || 440);
+        } else if (chartRef.current) {
           const mod = await import("../panels/agent-chart-renderer");
-          const rendered = await mod.renderChart(serialized, width, palette, hostRef.current, () => {});
+          if (cancelled || !chartRef.current) return;
+          stage = document.createElement("div");
+          chartRef.current.append(stage);
+          const rendered = await mod.renderChart(
+            serialized,
+            Math.max(120, width),
+            palette,
+            stage,
+            (event, value) => {
+              if (!cancelled) {
+                setHover(event && value != null ? { x: event.clientX, y: event.clientY, value } : undefined);
+              }
+            },
+          );
+          if (cancelled) {
+            rendered.dispose();
+            stage.remove();
+            return;
+          }
           dispose = rendered.dispose;
-          if (cancelled) dispose();
         }
       } catch (err) {
+        stage?.remove();
         if (!cancelled) {
+          setHover(undefined);
           setError(err instanceof Error ? err.message : "图表渲染失败。");
         }
       }
@@ -2418,26 +2490,63 @@ function A2UIChartView({
     return () => {
       cancelled = true;
       dispose?.();
+      stage?.remove();
     };
-  }, [kind, serialized]);
+  }, [kind, serialized, width, theme]);
+
+  const hovering = hover !== undefined;
+  useEffect(() => {
+    if (!hovering) return;
+    const hide = () => setHover(undefined);
+    const dismiss = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        hide();
+      }
+    };
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("blur", hide);
+    window.addEventListener("keydown", dismiss, true);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("keydown", dismiss, true);
+    };
+  }, [hovering]);
 
   return (
     <div className="a2ui-chart-card">
       {title && <div className="a2ui-chart-title">{title}</div>}
-      {error ? (
-        <div className="a2ui-empty" style={{ padding: "18px 12px" }}>
-          <span className="a2ui-empty-desc">{error}</span>
-        </div>
-      ) : kind === "mermaid" ? (
-        <div
-          className="a2ui-chart-mermaid"
-          style={height ? { maxHeight: height } : undefined}
-          // Mermaid runs with securityLevel: "strict" and htmlLabels: false
-          dangerouslySetInnerHTML={svgHtml ? { __html: svgHtml } : undefined}
-        />
-      ) : (
-        <div ref={hostRef} className="a2ui-chart-vega" style={height ? { minHeight: height } : undefined} />
-      )}
+      <div
+        ref={viewportRef}
+        className="a2ui-chart-viewport"
+        data-kind={kind}
+        data-hovering={hovering || undefined}
+        onPointerLeave={hovering ? () => setHover(undefined) : undefined}
+      >
+        {kind === "vega-lite" && (
+          <div
+            ref={chartRef}
+            className="a2ui-chart-vega"
+            hidden={Boolean(error)}
+            style={height ? { minHeight: height } : undefined}
+          />
+        )}
+        {error ? (
+          <div className="a2ui-empty" style={{ padding: "18px 12px" }}>
+            <span className="a2ui-empty-desc">{error}</span>
+          </div>
+        ) : kind === "mermaid" ? (
+          <div
+            className="a2ui-chart-mermaid"
+            style={height ? { maxHeight: height } : undefined}
+            // Mermaid runs with securityLevel: "strict" and htmlLabels: false
+            dangerouslySetInnerHTML={svgHtml ? { __html: svgHtml } : undefined}
+          />
+        ) : null}
+        {kind === "vega-lite" && !error && hover && <AgentChartTooltip hover={hover} />}
+      </div>
     </div>
   );
 }
