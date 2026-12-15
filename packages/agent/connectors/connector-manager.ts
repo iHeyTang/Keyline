@@ -141,6 +141,8 @@ export interface ConnectorTriggerPayload {
   channelLink: ExternalChannelLink;
   event: NormalizedInboundEvent;
   eventRecord: ExternalEventRecord;
+  /** Whether the inbound message sender matched the workspace owner (distinct from channel trustScope). */
+  senderIsOwner?: boolean;
   relayContext?: RelayRuntimeContext;
   sameGroupPeers: SameGroupPeerInfo[];
   /** Recent prior events observed in this group channel (for ambient group context). */
@@ -819,8 +821,9 @@ export class ConnectorManager {
         ...(existingLink?.metadata ?? {}),
         ...(chat.metadata ?? {}),
       };
-      const trustScope: ConnectorTrustScope = existingLink?.trustScope
-        ?? (chat.sourceKind === "owner_dm" ? "owner" : "trusted_external");
+      const trustScope: ConnectorTrustScope = chat.sourceKind === "group"
+        ? "trusted_external"
+        : (existingLink?.trustScope ?? (chat.sourceKind === "owner_dm" ? "owner" : "trusted_external"));
       const lastMessageAt = existingLink?.lastMessageAt ?? Date.now();
 
       this.store.upsertChannelLink({
@@ -1241,9 +1244,13 @@ export class ConnectorManager {
     binding: PartnerBinding,
     event: NormalizedInboundEvent,
   ): ConnectorTrustScope {
-    if (sourceKind === "owner_dm" || isOwner) return "owner";
+    // Group chats are shared multi-party spaces: always enforce non-owner isolation
+    // even when the triggering message comes from the workspace owner.
+    if (sourceKind === "group") return "trusted_external";
+    if (sourceKind === "owner_dm") return "owner";
     if (sourceKind === "forum_thread" || sourceKind === "feed") return "untrusted_external";
     if (sourceKind === "peer_dm") {
+      if (isOwner) return "owner";
       const allowed = new Set(binding.scope.allowSenderIds ?? []);
       const isAllowed = Boolean(
         (event.senderCanonicalId && allowed.has(event.senderCanonicalId))
@@ -1757,6 +1764,7 @@ export class ConnectorManager {
             channelLink,
             event: { ...event, sourceKind: effectiveSourceKind },
             eventRecord: record,
+            senderIsOwner: isOwner,
             relayContext,
             sameGroupPeers,
             ...(recentGroupEvents.length > 0 ? { recentGroupEvents } : {}),
