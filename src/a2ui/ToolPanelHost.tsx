@@ -11,6 +11,7 @@ import {
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { Button } from "../../packages/ui/index.js";
 import { getBuiltinA2UIController } from "./builtin-controllers";
+import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { KeylineA2UIRenderer } from "./KeylineA2UIRenderer";
 
 export interface ToolPanelHostProps {
@@ -414,12 +415,24 @@ export function ToolPanelHost({
   return (
     <div className="a2ui-root">
       {surface && (
-        <KeylineA2UIRenderer
-          surface={surface}
-          busy={busy}
-          onDataChange={handleDataChange}
-          onUserAction={(action) => { void handleUserAction(action); }}
-        />
+        <A2UIErrorBoundary
+          resetKey={surface}
+          contextLabel={`ToolPanel:${toolId}`}
+          fallback={(err, reset) => (
+            <div className="a2ui-empty">
+              <div className="a2ui-empty-title">微工具界面渲染异常</div>
+              <div className="a2ui-empty-desc">{err.message || "该工具返回了不兼容的界面数据。"}</div>
+              <Button variant="capsule" size="small" onClick={() => { reset(); setRetryNonce((n) => n + 1); }}>重新加载</Button>
+            </div>
+          )}
+        >
+          <KeylineA2UIRenderer
+            surface={surface}
+            busy={busy}
+            onDataChange={handleDataChange}
+            onUserAction={(action) => { void handleUserAction(action); }}
+          />
+        </A2UIErrorBoundary>
       )}
       {secretPrompt && (
         <div

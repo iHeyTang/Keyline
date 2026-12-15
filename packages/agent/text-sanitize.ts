@@ -1,4 +1,6 @@
 import {
+  coerceA2UIBadge,
+  coerceA2UIText,
   isCloseMatterA2UIAction,
   isSafeA2UIHref,
   parseInlineA2UIBlock,
@@ -123,18 +125,18 @@ function summarizeA2UISurfaceToMarkdown(surface: A2UISurfaceState): string {
 
     switch (comp.type) {
       case "Column":
-        for (const cid of comp.children) visit(cid, nextVisited);
+        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
         break;
       case "Row": {
         const inlineParts: string[] = [];
         const restIds: string[] = [];
-        for (const cid of comp.children) {
+        for (const cid of Array.isArray(comp.children) ? comp.children : []) {
           const child = surface.components[cid];
           if (child?.type === "Text") {
-            const t = String(resolveA2UIValue<string>(child.text, dm) ?? "").trim();
+            const t = (coerceA2UIText(resolveA2UIValue(child.text, dm)) ?? "").trim();
             if (t) inlineParts.push(t);
           } else if (child?.type === "Badge") {
-            const b = String(resolveA2UIValue<string>(child.label, dm) ?? "").trim();
+            const b = coerceA2UIBadge(resolveA2UIValue(child.label, dm), resolveA2UIValue(child.tone, dm)).label ?? "";
             if (b) inlineParts.push(`[${b}]`);
           } else {
             restIds.push(cid);
@@ -145,81 +147,90 @@ function summarizeA2UISurfaceToMarkdown(surface: A2UISurfaceState): string {
         break;
       }
       case "Card": {
-        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "").trim();
-        const badge = String(resolveA2UIValue<string>(comp.badge, dm) ?? "").trim();
-        const sub = String(resolveA2UIValue<string>(comp.subtitle, dm) ?? "").trim();
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
+        const badge = coerceA2UIBadge(resolveA2UIValue(comp.badge, dm), resolveA2UIValue(comp.badgeTone, dm)).label ?? "";
+        const sub = (coerceA2UIText(resolveA2UIValue(comp.subtitle, dm)) ?? "").trim();
         if (title || badge) {
           lines.push(`**${[title, badge ? `[${badge}]` : ""].filter(Boolean).join(" ")}**`);
         }
         if (sub) lines.push(sub);
-        for (const cid of comp.children) visit(cid, nextVisited);
+        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
         break;
       }
       case "Collapsible": {
-        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "").trim();
-        const badge = String(resolveA2UIValue<string>(comp.badge, dm) ?? "").trim();
-        const content = String(resolveA2UIValue<string>(comp.content, dm) ?? "").trim();
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
+        const badge = coerceA2UIBadge(resolveA2UIValue(comp.badge, dm), resolveA2UIValue(comp.badgeTone, dm)).label ?? "";
+        const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm)) ?? "").trim();
         if (title) {
           lines.push(`**${title}${badge ? `（${badge}）` : ""}**`);
         }
         if (content) lines.push(content);
-        for (const cid of comp.children ?? []) visit(cid, nextVisited);
+        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
         break;
       }
       case "Text": {
-        const t = String(resolveA2UIValue<string>(comp.text, dm) ?? "").trim();
+        const t = (coerceA2UIText(resolveA2UIValue(comp.text, dm)) ?? "").trim();
         if (t) lines.push(t);
         break;
       }
       case "Callout": {
-        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "").trim();
-        const msg = String(resolveA2UIValue<string>(comp.message, dm) ?? "").trim();
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
+        const msg = (coerceA2UIText(resolveA2UIValue(comp.message, dm)) ?? "").trim();
         if (title || msg) lines.push(`> ${title ? `**${title}**：` : ""}${msg}`);
         break;
       }
       case "KeyValue": {
-        const items = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm) ?? [];
+        const rawItems = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm);
+        const items = Array.isArray(rawItems) ? rawItems : [];
         for (const item of items) {
-          const note = item.note ? `（${item.note}）` : "";
-          lines.push(`- **${item.label}**：${item.value}${note}`);
+          if (!item || typeof item !== "object") continue;
+          const label = (coerceA2UIText(item.label) ?? "").trim();
+          const value = (coerceA2UIText(item.value) ?? "").trim();
+          const noteText = (coerceA2UIText(item.note) ?? "").trim();
+          const note = noteText ? `（${noteText}）` : "";
+          if (label || value) {
+            lines.push(`- **${label}**：${value}${note}`);
+          }
         }
         break;
       }
       case "Timeline": {
-        const items = resolveA2UIValue<A2UITimelineItem[]>(comp.items, dm) ?? [];
+        const rawItems = resolveA2UIValue<A2UITimelineItem[]>(comp.items, dm);
+        const items = Array.isArray(rawItems) ? rawItems : [];
         for (const item of items) {
-          const tail = [item.time, item.detail].filter(Boolean).join(" · ");
-          lines.push(`- ${item.title}${tail ? `：${tail}` : ""}`);
+          if (!item || typeof item !== "object") continue;
+          const title = (coerceA2UIText(item.title) ?? "").trim();
+          const tail = [coerceA2UIText(item.time)?.trim(), coerceA2UIText(item.detail)?.trim()].filter(Boolean).join(" · ");
+          if (title || tail) {
+            lines.push(`- ${title}${tail ? `：${tail}` : ""}`);
+          }
         }
         break;
       }
       case "Table": {
-        const rows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm) ?? [];
-        if (comp.columns.length > 0 && rows.length > 0) {
-          const cellText = (raw: unknown): string => {
-            if (raw === null || raw === undefined) return "";
-            if (typeof raw === "object" && !Array.isArray(raw)) {
-              const o = raw as Record<string, unknown>;
-              return String(o.text ?? o.label ?? o.value ?? "").replace(/\|/g, "\\|").trim();
-            }
-            return String(raw).replace(/\|/g, "\\|").trim();
-          };
-          lines.push(`| ${comp.columns.map((c) => c.label).join(" | ")} |`);
-          lines.push(`| ${comp.columns.map(() => "---").join(" | ")} |`);
+        const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm);
+        const rows = Array.isArray(rawRows) ? rawRows : [];
+        const columns = Array.isArray(comp.columns) ? comp.columns : [];
+        if (columns.length > 0 && rows.length > 0) {
+          const cellText = (raw: unknown): string => (coerceA2UIText(raw) ?? "").replace(/\|/g, "\\|").trim();
+          lines.push(`| ${columns.map((c) => coerceA2UIText(c.label) ?? c.key).join(" | ")} |`);
+          lines.push(`| ${columns.map(() => "---").join(" | ")} |`);
           for (const row of rows.slice(0, 20)) {
-            lines.push(`| ${comp.columns.map((c) => cellText(row[c.key])).join(" | ")} |`);
+            if (!row || typeof row !== "object") continue;
+            lines.push(`| ${columns.map((c) => cellText(row[c.key])).join(" | ")} |`);
           }
         }
         break;
       }
       case "Markdown": {
-        const content = String(resolveA2UIValue<string>(comp.content, dm) ?? "").trim();
+        const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm)) ?? "").trim();
         if (content) lines.push(content);
         break;
       }
       case "Button": {
-        const label = String(resolveA2UIValue<string>(comp.label, dm) ?? "").trim();
-        const name = comp.action.name.trim().toLowerCase();
+        const label = (coerceA2UIText(resolveA2UIValue(comp.label, dm)) ?? "").trim();
+        const name = typeof comp.action?.name === "string" ? comp.action.name.trim().toLowerCase() : "";
+        if (!name) break;
         if (name === "open_link" || name === "open_url" || name === "open") {
           const ctx = resolveActionContext(comp.action.context, dm);
           const href = isSafeA2UIHref(ctx.href ?? ctx.url);

@@ -6,6 +6,7 @@ import remend from "remend";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { AgentSnippetBlock } from "./AgentSnippetCard";
 import { isSnippetFenceLanguage, parseAgentSnippetBlock } from "./agent-snippets";
+import { A2UIErrorBoundary } from "../a2ui/A2UIErrorBoundary";
 import { InlineA2UICard } from "../a2ui/InlineA2UICard";
 import { isA2UIFenceLanguage, parseInlineA2UIBlock } from "../../packages/agent/a2ui.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
@@ -153,7 +154,14 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     }
     const surface = parseInlineA2UIBlock(source, `inline-${node?.position?.start.line ?? 0}`);
     if (surface && onOpenLink) {
-      return <InlineA2UICard surface={surface} onOpenLink={onOpenLink} superseded={superseded} />;
+      return (
+        <InlineA2UICard
+          surface={surface}
+          onOpenLink={onOpenLink}
+          superseded={superseded}
+          fallback={<pre {...props}>{children}</pre>}
+        />
+      );
     }
     return <pre {...props}>{children}</pre>;
   }
@@ -165,7 +173,15 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     }
     const cards = parseAgentSnippetBlock(source);
     if (cards && onOpenLink) {
-      return <AgentSnippetBlock cards={cards} onOpenLink={onOpenLink} />;
+      return (
+        <A2UIErrorBoundary
+          resetKey={source}
+          contextLabel="AgentSnippetBlock"
+          fallback={<pre {...props}>{children}</pre>}
+        >
+          <AgentSnippetBlock cards={cards} onOpenLink={onOpenLink} />
+        </A2UIErrorBoundary>
+      );
     }
     return <pre {...props}>{children}</pre>;
   }
@@ -176,7 +192,15 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     if (unclosed) {
       return <p className="agent-visual-pending" role="status">正在生成图表…</p>;
     }
-    return <AgentVisual visual={{ kind, source }} onOpenVisual={onOpenVisual} />;
+    return (
+      <A2UIErrorBoundary
+        resetKey={source}
+        contextLabel={`AgentVisual:${kind}`}
+        fallback={<pre {...props}>{children}</pre>}
+      >
+        <AgentVisual visual={{ kind, source }} onOpenVisual={onOpenVisual} />
+      </A2UIErrorBoundary>
+    );
   }
 
   // 3. Regular code fence with unobtrusive Copy + in-place JSON / Diff 0-Token tool buttons
