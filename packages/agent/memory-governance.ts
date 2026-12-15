@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { AgentStore } from "./store.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
-import { ensureProjectWikiScaffold, writeProjectWikiFile } from "./project-wiki.ts";
+import {
+  appendWikiLinkToAgentsFile,
+  ensureProjectWikiScaffold,
+  extractMarkdownTitle,
+  writeProjectWikiFile,
+} from "./project-wiki.ts";
 import { boundText, type Memory, type VibeMicroToolDraft } from "./protocol.ts";
 
 export interface MemoryConflictEntry {
@@ -422,9 +427,16 @@ export function extractMatterWikiAdr(
     }
     const project = store.workspace.listProjects(true).find((p) => p.id === projectId);
     if (!project) throw new Error(`未找到项目：${projectId}`);
-    ensureProjectWikiScaffold(store.dataDir, project);
-    writeProjectWikiFile(store.dataDir, project, suggestedPath, markdown);
-    writtenPath = suggestedPath;
+    const orgWorkspaceDir = store.orgWorkspaceRoot(project.orgId);
+    const { agentsPath } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+    const saved = writeProjectWikiFile(orgWorkspaceDir, project, suggestedPath, markdown);
+    appendWikiLinkToAgentsFile(agentsPath, saved.relativePath, extractMarkdownTitle(markdown, saved.relativePath));
+    try {
+      store.syncProjectWikiFts(project);
+    } catch {
+      // Non-fatal FTS update
+    }
+    writtenPath = saved.relativePath;
   }
 
   return {

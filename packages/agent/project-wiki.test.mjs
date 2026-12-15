@@ -56,6 +56,13 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       assert.equal(repoAgentsDoc.readonly, true);
       assert.match(repoAgentsDoc.content, /禁止直接推送 main 分支/);
 
+      // Empty project Wiki still instructs agents that project_wiki_write is available
+      const emptyWikiPrompt = buildProjectContextPromptSection({
+        orgWorkspaceDir: store.orgWorkspaceRoot(org.id),
+        project: proj,
+      });
+      assert.match(emptyWikiPrompt, /project_wiki_write/);
+
       // Write Wiki doc, rename, mkdir, and verify path traversal rejection
       const archDoc = await engine.handle("project_wiki_write", {
         projectId: proj.id,

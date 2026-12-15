@@ -11,11 +11,11 @@ import {
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
-  type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
+  type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
@@ -111,6 +111,24 @@ import {
   shouldAutoCurateMatterOverview,
   type OverviewCuratorTurnInput,
 } from "./matter-overview-curator.ts";
+import {
+  cleanProseForWikiSignal,
+  computeWikiCurationDelayMs,
+  curateProjectWikiWithCompleter,
+  DEFAULT_WIKI_COOLDOWN_MS,
+  DEFAULT_WIKI_DEBOUNCE_CLOSE_MS,
+  DEFAULT_WIKI_DEBOUNCE_HIGH_MS,
+  DEFAULT_WIKI_DEBOUNCE_LOW_MS,
+  evaluateProjectWikiSignal,
+  normalizeProjectWikiCuratorState,
+  projectWikiCuratorStateKey,
+  pruneProjectWikiCuratorState,
+  type ProjectWikiCuratorState,
+  type ProjectWikiEvidenceItem,
+  type ProjectWikiMatterWatermark,
+  type ProjectWikiSignalInput,
+  type ProjectWikiSignalPriority,
+} from "./project-wiki-curator.ts";
 import {
   SYSTEM_ASSISTANT_SETTING_KEY,
   mergeSystemAssistantSettingsPatch,
@@ -404,6 +422,26 @@ export class AgentEngine {
   private readonly lastCuratedTurnByMatter = new Map<string, { taskId: string; at: number }>();
   private readonly generatingTitleMatterIds = new Set<string>();
   private readonly titleGenerationControllers = new Map<string, AbortController>();
+  private readonly curatingWikiProjectIds = new Set<string>();
+  private readonly wikiCurationControllers = new Map<string, AbortController>();
+  private readonly wikiCurationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingWikiBatchByProject = new Map<string, {
+    matterIds: Set<string>;
+    priority: ProjectWikiSignalPriority;
+    hasCloseOrApproval: boolean;
+    reasons: Set<string>;
+    firstQueuedAt: number;
+  }>();
+  private readonly lastWikiCurateAttemptByProject = new Map<string, number>();
+  private readonly projectWikiRevisionById = new Map<string, number>();
+  private readonly wikiWrittenTaskIds = new Set<string>();
+  private wikiCurationTiming = {
+    debounceHighMs: DEFAULT_WIKI_DEBOUNCE_HIGH_MS,
+    debounceCloseMs: DEFAULT_WIKI_DEBOUNCE_CLOSE_MS,
+    debounceLowMs: DEFAULT_WIKI_DEBOUNCE_LOW_MS,
+    cooldownMs: DEFAULT_WIKI_COOLDOWN_MS,
+    maxBatchWaitMs: 30_000,
+  };
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -502,11 +540,22 @@ export class AgentEngine {
       },
       onApprovalResolved: (approval, meta) => {
         void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
+        this.scheduleProjectWikiSignalForApproval(approval);
+      },
+      onSubtaskCompleted: ({ rootTaskId, subtask, resultText }) => {
+        this.scheduleProjectWikiSignalForTask(rootTaskId, {
+          kind: "subtask_completed",
+          sourceTaskId: subtask.id,
+          text: resultText || subtask.result?.text,
+          agentAlreadyWroteWiki: this.wikiWrittenTaskIds.has(subtask.id),
+          at: subtask.finishedAt ?? Date.now(),
+        });
       },
       onMatterDelivered: (matter) => {
         void this.connectors.notifyMatterHandoffReady(matter);
         this.scheduleMatterOverviewCuration(matter.task.id);
         this.scheduleMatterTitleGeneration(matter.task.id, { phase: "completed" });
+        this.scheduleProjectWikiSignalForDeliveredMatter(matter.task.id);
       },
     });
     this.connectors = new ConnectorManager({
@@ -803,6 +852,13 @@ export class AgentEngine {
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
+      onMatterDocumentWritten: (doc, meta) => {
+        this.scheduleProjectWikiSignalForDocument(doc, "doc_written", meta.taskId);
+      },
+      onProjectWikiWritten: ({ projectId, rootTaskId, taskId }) => {
+        this.recordAgentWikiWrite([taskId, rootTaskId]);
+        this.markProjectWikiMutated(projectId, { publish: false });
+      },
       onCurateMatterOverview: async (params) => {
         const xray = await this.curateMatterOverviewNow(params.rootTaskId, {
           sourceTaskId: params.sourceTaskId,
@@ -2035,10 +2091,9 @@ export class AgentEngine {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
           : (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        return this.store.workspace.listProjects(Boolean(args.includeArchived), orgId).map((p) => {
-          const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
-          return summary ? { ...p, summary } : p;
-        });
+        return this.store.workspace.listProjects(Boolean(args.includeArchived), orgId).map((p) => (
+          this.decorateProjectWithRuntimeMeta(p)
+        ));
       }
       case "project_upsert": {
         const saved = this.store.workspace.upsertProject(args as unknown as TaskProjectInput);
@@ -2054,8 +2109,7 @@ export class AgentEngine {
           }
         }
         this.publish(this.snapshot());
-        const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(saved.orgId), saved);
-        return summary ? { ...saved, summary } : saved;
+        return this.decorateProjectWithRuntimeMeta(saved);
       }
       case "project_bootstrap_task": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
@@ -2144,12 +2198,15 @@ export class AgentEngine {
         if (typeof args.content !== "string") throw new Error("文档内容必须是字符串。");
         const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relativePath, args.content);
         this.store.syncProjectWikiFts(project);
+        this.markProjectWikiMutated(project.id);
         return doc;
       }
       case "project_wiki_mkdir": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const relativePath = validation(args.relativePath, "文件夹路径", 2_048);
-        return createProjectWikiFolder(this.store.orgWorkspaceRoot(project.orgId), project, relativePath);
+        const created = createProjectWikiFolder(this.store.orgWorkspaceRoot(project.orgId), project, relativePath);
+        this.markProjectWikiMutated(project.id);
+        return created;
       }
       case "project_wiki_rename": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
@@ -2157,6 +2214,7 @@ export class AgentEngine {
         const toPath = validation(args.toPath, "目标路径", 2_048);
         const res = renameProjectWikiEntry(this.store.orgWorkspaceRoot(project.orgId), project, fromPath, toPath);
         this.store.syncProjectWikiFts(project);
+        this.markProjectWikiMutated(project.id);
         return res;
       }
       case "project_wiki_delete": {
@@ -2164,6 +2222,7 @@ export class AgentEngine {
         const relativePath = validation(args.relativePath, "文档路径", 2_048);
         const res = deleteProjectWikiEntry(this.store.orgWorkspaceRoot(project.orgId), project, relativePath);
         this.store.syncProjectWikiFts(project);
+        this.markProjectWikiMutated(project.id);
         return res;
       }
       case "project_wiki_promote_doc": {
@@ -2173,20 +2232,23 @@ export class AgentEngine {
         // Also ensure pinnedDocIds records it for seamless backward-compat UI badges
         this.store.workspace.pinDocumentToProject(project.id, doc.id, true);
         this.store.syncProjectWikiFts(project);
-        this.publish(this.snapshot());
+        this.markProjectWikiMutated(project.id);
         return promoted;
       }
       case "project_set_archived": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
         if (typeof args.archived !== "boolean") throw new Error("项目归档状态无效。");
         const saved = this.store.workspace.setProjectArchived(projectId, args.archived);
+        if (args.archived) this.cancelProjectWikiCurationForProject(projectId);
         this.publish(this.snapshot());
         return saved;
       }
       case "project_delete": {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
+        this.cancelProjectWikiCurationForProject(projectId);
         const res = this.store.workspace.deleteProject(projectId);
         this.store.removeProjectWikiFts(projectId);
+        this.projectWikiRevisionById.delete(projectId);
         this.publish(this.snapshot());
         return res;
       }
@@ -2433,10 +2495,9 @@ export class AgentEngine {
             this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
           )),
           projects: orgScope
-            ? this.store.workspace.listProjects(true, orgScope).map((p) => {
-                const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
-                return summary ? { ...p, summary } : p;
-              })
+            ? this.store.workspace.listProjects(true, orgScope).map((p) => (
+                this.decorateProjectWithRuntimeMeta(p)
+              ))
             : [],
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
           schedules: this.store.listTaskSchedules(undefined, orgScope),
@@ -2490,6 +2551,7 @@ export class AgentEngine {
           updatedAt: saved.updatedAt,
         });
         this.publish(this.snapshot(undefined, saved.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
+        this.scheduleProjectWikiSignalForDocument(saved, "doc_written");
         return saved;
       }
       case "doc_revisions":
@@ -2521,6 +2583,9 @@ export class AgentEngine {
           } catch { /* non-fatal if matter already finished */ }
         }
         this.publish(this.snapshot(undefined, updated.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
+        if (status === "approved") {
+          this.scheduleProjectWikiSignalForDocument(updated, "doc_approved");
+        }
         return updated;
       }
       case "doc_delete": {
@@ -3334,6 +3399,11 @@ export class AgentEngine {
         }
         if (disposition === "closed") {
           this.orchestrator.wakeDependentMatters(rootId);
+          this.scheduleProjectWikiSignalForTask(rootId, {
+            kind: "matter_closed",
+            sourceTaskId: rootId,
+            at: Date.now(),
+          });
         }
         this.publish(this.snapshot(undefined, updated.task.channelId));
         this.tickBackground();
@@ -3834,7 +3904,11 @@ export class AgentEngine {
           customMarkdown: typeof args.customMarkdown === "string" ? args.customMarkdown : undefined,
           writeToWiki: args.writeToWiki === true,
         });
-        if (result.writtenPath) this.publish(this.snapshot());
+        if (result.writtenPath && result.projectId) {
+          this.markProjectWikiMutated(result.projectId);
+        } else if (result.writtenPath) {
+          this.publish(this.snapshot());
+        }
         return result;
       }
       case "matter_get_trace_for_distill": {
@@ -4209,6 +4283,7 @@ export class AgentEngine {
             model: next.model ?? null,
             autoGenerateTitle: next.autoGenerateTitle,
             autoCurateOverview: next.autoCurateOverview,
+            autoCurateProjectWiki: next.autoCurateProjectWiki,
           },
         });
         return this.getSystemAssistantState();
@@ -5437,6 +5512,524 @@ export class AgentEngine {
       if (this.titleGenerationControllers.get(rootId) === controller) {
         this.titleGenerationControllers.delete(rootId);
         this.generatingTitleMatterIds.delete(rootId);
+      }
+    }
+  }
+
+  private decorateProjectWithRuntimeMeta(project: TaskProject): TaskProject {
+    const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(project.orgId), project);
+    const wikiCurating = this.curatingWikiProjectIds.has(project.id);
+    const wikiRevision = this.projectWikiRevisionById.get(project.id);
+    if (!summary && !wikiCurating && wikiRevision === undefined) return project;
+    return {
+      ...project,
+      ...(summary ? { summary } : {}),
+      ...(wikiCurating ? { wikiCurating: true } : {}),
+      ...(wikiRevision !== undefined ? { wikiRevision } : {}),
+    };
+  }
+
+  private markProjectWikiMutated(projectId: string, opts?: { publish?: boolean; channelId?: string }) {
+    const prev = this.projectWikiRevisionById.get(projectId) ?? 0;
+    this.projectWikiRevisionById.set(projectId, Math.max(Date.now(), prev + 1));
+    if (opts?.publish !== false && !this.closed) {
+      this.publish(this.snapshot(undefined, opts?.channelId));
+    }
+  }
+
+  private recordAgentWikiWrite(taskIds: Array<string | undefined>) {
+    for (const rawId of taskIds) {
+      const id = rawId?.trim();
+      if (!id) continue;
+      this.wikiWrittenTaskIds.add(id);
+      if (this.wikiWrittenTaskIds.size > 200) {
+        const oldest = this.wikiWrittenTaskIds.values().next().value;
+        if (oldest) this.wikiWrittenTaskIds.delete(oldest);
+      }
+    }
+  }
+
+  private resolveActiveProjectForTask(taskOrRootId?: string | null): { project: TaskProject; rootTask: BackgroundTask } | null {
+    const cleanId = typeof taskOrRootId === "string" ? taskOrRootId.trim() : "";
+    if (!cleanId) return null;
+    const task = this.store.background.findTask(cleanId);
+    if (!task) return null;
+    const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
+    const rootTask = rootId === task.id ? task : this.store.background.findTask(rootId);
+    if (!rootTask) return null;
+    const projectId = task.projectId ?? rootTask.projectId;
+    if (!projectId) return null;
+    const project = this.store.workspace.findProject(projectId);
+    if (!project || project.archived) return null;
+    return { project, rootTask };
+  }
+
+  private scheduleProjectWikiSignalForTask(
+    taskOrRootId: string,
+    extra: Omit<ProjectWikiSignalInput, "projectId" | "rootTaskId" | "taskTitle">,
+  ) {
+    const resolved = this.resolveActiveProjectForTask(taskOrRootId);
+    if (!resolved) return;
+    this.scheduleProjectWikiCuration({
+      ...extra,
+      projectId: resolved.project.id,
+      rootTaskId: resolved.rootTask.id,
+      taskTitle: resolved.rootTask.title,
+    });
+  }
+
+  private scheduleProjectWikiSignalForDeliveredMatter(rootId: string) {
+    const resolved = this.resolveActiveProjectForTask(rootId);
+    if (!resolved) return;
+    try {
+      const xray = this.store.getMatterXray(resolved.rootTask.id);
+      const followups = this.store.listMatterFollowupsWithResults(resolved.rootTask.id);
+      const latestCompletedFollowup = [...followups]
+        .reverse()
+        .find((f) => f.status === "completed" && f.result?.text?.trim());
+      const latestTurnTask = latestCompletedFollowup ?? xray.matter.task;
+      const latestText = latestTurnTask.result?.text ?? "";
+      this.scheduleProjectWikiCuration({
+        kind: "turn_delivered",
+        projectId: resolved.project.id,
+        rootTaskId: resolved.rootTask.id,
+        sourceTaskId: latestTurnTask.id,
+        taskTitle: resolved.rootTask.title,
+        text: latestText,
+        agentAlreadyWroteWiki: this.wikiWrittenTaskIds.has(latestTurnTask.id) || this.wikiWrittenTaskIds.has(resolved.rootTask.id),
+        at: latestTurnTask.finishedAt ?? Date.now(),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private scheduleProjectWikiSignalForDocument(
+    doc: MatterDocument,
+    kind: "doc_written" | "doc_approved",
+    sourceTaskId?: string,
+  ) {
+    if (!doc.rootTaskId) return;
+    const resolved = this.resolveActiveProjectForTask(doc.rootTaskId);
+    if (!resolved) return;
+    this.scheduleProjectWikiCuration({
+      kind,
+      projectId: resolved.project.id,
+      rootTaskId: resolved.rootTask.id,
+      ...(sourceTaskId ? { sourceTaskId } : {}),
+      taskTitle: resolved.rootTask.title,
+      docId: doc.id,
+      docKind: doc.kind,
+      docTitle: doc.title,
+      docStatus: doc.status,
+      docRevision: doc.currentRevision,
+      text: doc.content,
+      at: doc.updatedAt,
+    });
+  }
+
+  private scheduleProjectWikiSignalForApproval(approval: ApprovalRequest) {
+    if (!approval.rootTaskId) return;
+    const resolved = this.resolveActiveProjectForTask(approval.rootTaskId);
+    if (!resolved) return;
+    const chosenOption = approval.chosenOptionId
+      ? approval.options?.find((o) => o.id === approval.chosenOptionId)
+      : undefined;
+    this.scheduleProjectWikiCuration({
+      kind: "decision_resolved",
+      projectId: resolved.project.id,
+      rootTaskId: resolved.rootTask.id,
+      sourceTaskId: approval.taskId ?? resolved.rootTask.id,
+      taskTitle: resolved.rootTask.title,
+      approvalActionKind: approval.actionKind,
+      approvalStatus: approval.status,
+      approvalTitle: approval.title,
+      approvalChoice: chosenOption?.label ?? approval.chosenOptionId,
+      approvalNote: approval.decisionNote,
+      at: approval.resolvedAt ?? approval.createdAt,
+    });
+  }
+
+  private cancelProjectWikiCurationForProject(projectId: string) {
+    const timer = this.wikiCurationTimers.get(projectId);
+    if (timer) {
+      clearTimeout(timer);
+      this.wikiCurationTimers.delete(projectId);
+    }
+    const ctrl = this.wikiCurationControllers.get(projectId);
+    if (ctrl) {
+      ctrl.abort();
+      this.wikiCurationControllers.delete(projectId);
+    }
+    this.curatingWikiProjectIds.delete(projectId);
+    this.pendingWikiBatchByProject.delete(projectId);
+  }
+
+  private readProjectWikiCuratorState(projectId: string): ProjectWikiCuratorState {
+    const raw = this.store.workspace.getWorkspaceSettingJson<unknown>(projectWikiCuratorStateKey(projectId));
+    return normalizeProjectWikiCuratorState(raw);
+  }
+
+  private saveProjectWikiCuratorState(projectId: string, state: ProjectWikiCuratorState) {
+    this.store.workspace.setWorkspaceSettingJson(
+      projectWikiCuratorStateKey(projectId),
+      pruneProjectWikiCuratorState(state),
+    );
+  }
+
+  private scheduleProjectWikiCuration(signal: ProjectWikiSignalInput) {
+    if (this.closed) return;
+    const settings = this.readSystemAssistantSettings();
+    if (!settings.autoCurateProjectWiki) return;
+    const project = this.store.workspace.findProject(signal.projectId);
+    if (!project || project.archived) return;
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) return;
+
+    const evaluation = evaluateProjectWikiSignal(signal);
+    if (!evaluation.eligible) return;
+
+    const now = Date.now();
+    const prev = this.pendingWikiBatchByProject.get(project.id);
+    const priorityRank = (p: ProjectWikiSignalPriority) => (p === "high" ? 2 : p === "normal" ? 1 : 0);
+    const matterIds = prev ? new Set(prev.matterIds) : new Set<string>();
+    if (signal.rootTaskId?.trim()) matterIds.add(signal.rootTaskId.trim());
+    const reasons = prev ? new Set(prev.reasons) : new Set<string>();
+    reasons.add(evaluation.reason);
+    const nextPriority: ProjectWikiSignalPriority =
+      prev && priorityRank(prev.priority) > priorityRank(evaluation.priority)
+        ? prev.priority
+        : evaluation.priority;
+    const hasCloseOrApproval = Boolean(
+      prev?.hasCloseOrApproval || signal.kind === "matter_closed" || signal.kind === "doc_approved",
+    );
+
+    this.pendingWikiBatchByProject.set(project.id, {
+      matterIds,
+      priority: nextPriority,
+      hasCloseOrApproval,
+      reasons,
+      firstQueuedAt: prev?.firstQueuedAt ?? now,
+    });
+
+    if (this.curatingWikiProjectIds.has(project.id)) {
+      return;
+    }
+
+    this.armProjectWikiCurationTimer(project.id, now);
+  }
+
+  private armProjectWikiCurationTimer(projectId: string, now = Date.now()) {
+    const batch = this.pendingWikiBatchByProject.get(projectId);
+    if (!batch || this.closed || this.curatingWikiProjectIds.has(projectId)) return;
+
+    const existingTimer = this.wikiCurationTimers.get(projectId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.wikiCurationTimers.delete(projectId);
+    }
+
+    const state = this.readProjectWikiCuratorState(projectId);
+    const lastAttemptAt = Math.max(
+      state.lastCuratedAt ?? 0,
+      this.lastWikiCurateAttemptByProject.get(projectId) ?? 0,
+    );
+    const baseDelay = computeWikiCurationDelayMs({
+      priority: batch.priority,
+      hasCloseOrApproval: batch.hasCloseOrApproval,
+      lastCuratedAt: lastAttemptAt,
+      now,
+      debounceHighMs: this.wikiCurationTiming.debounceHighMs,
+      debounceCloseMs: this.wikiCurationTiming.debounceCloseMs,
+      debounceLowMs: this.wikiCurationTiming.debounceLowMs,
+      cooldownMs: this.wikiCurationTiming.cooldownMs,
+    });
+    const cooldownRemaining = lastAttemptAt > 0
+      ? Math.max(0, lastAttemptAt + this.wikiCurationTiming.cooldownMs - now)
+      : 0;
+    const maxWaitRemaining = Math.max(0, batch.firstQueuedAt + this.wikiCurationTiming.maxBatchWaitMs - now);
+    const delayMs = batch.priority === "low" && !batch.hasCloseOrApproval
+      ? baseDelay
+      : Math.max(cooldownRemaining, Math.min(baseDelay, maxWaitRemaining));
+
+    const timer = setTimeout(() => {
+      this.wikiCurationTimers.delete(projectId);
+      const pending = this.pendingWikiBatchByProject.get(projectId);
+      if (!pending || this.closed) return;
+      this.pendingWikiBatchByProject.delete(projectId);
+      void this.runProjectWikiCuration(projectId, pending).catch(() => {
+        // Non-fatal background project wiki curation
+      });
+    }, delayMs);
+    timer.unref?.();
+    this.wikiCurationTimers.set(projectId, timer);
+  }
+
+  private collectUnseenProjectWikiEvidence(
+    project: TaskProject,
+    matterIds: ReadonlySet<string>,
+    state: ProjectWikiCuratorState,
+  ): {
+    evidence: ProjectWikiEvidenceItem[];
+    nextMatters: Record<string, ProjectWikiMatterWatermark>;
+    watermarksAdvanced: boolean;
+  } {
+    const nextMatters: Record<string, ProjectWikiMatterWatermark> = {};
+    for (const [id, wm] of Object.entries(state.matters)) {
+      nextMatters[id] = {
+        ...wm,
+        ...(wm.docRevisions ? { docRevisions: { ...wm.docRevisions } } : {}),
+      };
+    }
+
+    const items: ProjectWikiEvidenceItem[] = [];
+    let watermarksAdvanced = false;
+
+    for (const matterId of matterIds) {
+      let xray;
+      try {
+        xray = this.store.getMatterXray(matterId);
+      } catch {
+        continue;
+      }
+      const rootTask = xray.matter.task;
+      if (rootTask.projectId !== project.id) continue;
+      if (/^初始化项目「/.test(rootTask.title.trim())) continue;
+
+      const prevWm = nextMatters[matterId] ?? {};
+      const nextWm: ProjectWikiMatterWatermark = {
+        ...prevWm,
+        docRevisions: { ...(prevWm.docRevisions ?? {}) },
+      };
+
+      // 1. Unseen / updated Matter documents (highest signal for mid-task specs/plans/reviews)
+      for (const doc of xray.documents ?? []) {
+        if (doc.status === "archived") continue;
+        const seenRev = nextWm.docRevisions?.[doc.id] ?? 0;
+        if (doc.currentRevision <= seenRev) continue;
+        nextWm.docRevisions![doc.id] = doc.currentRevision;
+        watermarksAdvanced = true;
+        const cleaned = cleanProseForWikiSignal(doc.content);
+        if (Array.from(cleaned).length >= 160 || doc.status === "approved") {
+          items.push({
+            kind: "doc",
+            matterId,
+            matterTitle: rootTask.title,
+            at: doc.updatedAt,
+            headline: `《${doc.title}》(${doc.kind} · v${doc.currentRevision} · ${doc.status})`,
+            body: boundText(cleaned, 1_600),
+            docId: doc.id,
+            docRevision: doc.currentRevision,
+          });
+        }
+      }
+
+      // 2. Newly resolved owner decisions / plan approvals
+      const approvals = this.store.workspace.listApprovals({ rootTaskId: matterId, limit: 20 });
+      for (const ap of approvals) {
+        if (ap.status !== "approved" && ap.status !== "rejected") continue;
+        if (ap.actionKind !== "owner_escalation" && ap.actionKind !== "plan_approval") continue;
+        const ts = ap.resolvedAt ?? ap.createdAt;
+        if (ts <= (prevWm.lastDecisionAt ?? 0)) continue;
+        nextWm.lastDecisionAt = Math.max(nextWm.lastDecisionAt ?? 0, ts);
+        watermarksAdvanced = true;
+        const chosenOpt = ap.chosenOptionId
+          ? ap.options?.find((o) => o.id === ap.chosenOptionId)
+          : undefined;
+        const lines = [
+          `决策主题：${ap.title}`,
+          ...(ap.summary ? [`背景说明：${boundText(ap.summary, 420)}`] : []),
+          `结果：${ap.status}${chosenOpt ? ` / 选择「${chosenOpt.label}」${chosenOpt.description ? `（${chosenOpt.description}）` : ""}` : (ap.chosenOptionId ? ` / 选择 ${ap.chosenOptionId}` : "")}`,
+          ...(ap.decisionNote?.trim() ? [`老板补充意见：${boundText(ap.decisionNote.trim(), 400)}`] : []),
+        ];
+        items.push({
+          kind: "decision",
+          matterId,
+          matterTitle: rootTask.title,
+          at: ts,
+          headline: ap.title,
+          body: lines.join("\n"),
+        });
+      }
+
+      // 3. Newly completed substantive subtasks (mid-task progress!)
+      for (const sub of xray.subtasks ?? []) {
+        if (sub.taskKind !== "subtask" || sub.status !== "completed") continue;
+        const ts = sub.finishedAt ?? sub.updatedAt;
+        if (ts <= (prevWm.lastSubtaskAt ?? 0)) continue;
+        nextWm.lastSubtaskAt = Math.max(nextWm.lastSubtaskAt ?? 0, ts);
+        watermarksAdvanced = true;
+        if (this.wikiWrittenTaskIds.has(sub.id)) continue;
+        const rawText = sub.result?.text ?? "";
+        const evalSub = evaluateProjectWikiSignal({
+          kind: "subtask_completed",
+          projectId: project.id,
+          rootTaskId: matterId,
+          sourceTaskId: sub.id,
+          taskTitle: rootTask.title,
+          text: rawText,
+        });
+        if (!evalSub.eligible) continue;
+        const cleaned = cleanProseForWikiSignal(rawText);
+        items.push({
+          kind: "subtask",
+          matterId,
+          matterTitle: rootTask.title,
+          at: ts,
+          headline: sub.title,
+          body: boundText(cleaned, 1_100),
+          taskId: sub.id,
+        });
+      }
+
+      // 4. Newly completed root/followup turns
+      const followups = this.store.listMatterFollowupsWithResults(matterId);
+      const turns: BackgroundTask[] = [rootTask, ...followups];
+      for (const turn of turns) {
+        if (turn.status !== "completed" || !turn.result?.text?.trim()) continue;
+        const ts = turn.finishedAt ?? turn.updatedAt;
+        const prevTurnAt = prevWm.lastTurnAt ?? 0;
+        if (ts < prevTurnAt || (ts === prevTurnAt && prevWm.lastTurnTaskId === turn.id)) continue;
+        if (ts > (nextWm.lastTurnAt ?? 0) || (ts === (nextWm.lastTurnAt ?? 0) && nextWm.lastTurnTaskId !== turn.id)) {
+          nextWm.lastTurnAt = ts;
+          nextWm.lastTurnTaskId = turn.id;
+          watermarksAdvanced = true;
+        }
+        if (this.wikiWrittenTaskIds.has(turn.id)) continue;
+        const cleaned = cleanProseForWikiSignal(turn.result.text);
+        if (Array.from(cleaned).length < 160) continue;
+        items.push({
+          kind: "turn",
+          matterId,
+          matterTitle: rootTask.title,
+          at: ts,
+          headline: turn.taskKind === "followup" ? "跟进轮次交付" : "首轮交付",
+          body: boundText(cleaned, 1_500),
+          taskId: turn.id,
+        });
+      }
+
+      if (nextWm.docRevisions && Object.keys(nextWm.docRevisions).length === 0) {
+        delete nextWm.docRevisions;
+      }
+      nextMatters[matterId] = nextWm;
+    }
+
+    // Sort chronologically and cap total evidence budget to keep System Assistant fast & cheap
+    const sorted = items.sort((a, b) => a.at - b.at);
+    const bounded: ProjectWikiEvidenceItem[] = [];
+    let totalChars = 0;
+    for (let i = sorted.length - 1; i >= 0 && bounded.length < 10; i -= 1) {
+      const item = sorted[i]!;
+      const cost = item.body.length + item.headline.length;
+      if (bounded.length > 0 && totalChars + cost > 6_800) continue;
+      bounded.unshift(item);
+      totalChars += cost;
+    }
+
+    return { evidence: bounded, nextMatters, watermarksAdvanced };
+  }
+
+  private async runProjectWikiCuration(
+    projectId: string,
+    batch: {
+      matterIds: Set<string>;
+      priority: ProjectWikiSignalPriority;
+      hasCloseOrApproval: boolean;
+      reasons: Set<string>;
+      firstQueuedAt: number;
+    },
+  ): Promise<void> {
+    if (this.closed) return;
+    const settings = this.readSystemAssistantSettings();
+    if (!settings.autoCurateProjectWiki) return;
+    const project = this.store.workspace.findProject(projectId);
+    if (!project || project.archived) return;
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) return;
+
+    const prevState = this.readProjectWikiCuratorState(project.id);
+    const { evidence, nextMatters, watermarksAdvanced } = this.collectUnseenProjectWikiEvidence(
+      project,
+      batch.matterIds,
+      prevState,
+    );
+    if (evidence.length === 0) {
+      if (watermarksAdvanced) {
+        this.saveProjectWikiCuratorState(project.id, { ...prevState, matters: nextMatters });
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45_000);
+    timeout.unref?.();
+    this.curatingWikiProjectIds.add(project.id);
+    this.wikiCurationControllers.set(project.id, controller);
+    this.publish(this.snapshot());
+
+    try {
+      const now = Date.now();
+      this.lastWikiCurateAttemptByProject.set(project.id, now);
+      const result = await curateProjectWikiWithCompleter(
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: 45_000 }),
+        {
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          evidence,
+          previousEvidenceHash: prevState.lastEvidenceHash,
+          signal: controller.signal,
+        },
+      );
+      if (this.closed || controller.signal.aborted) return;
+
+      if (result.ok) {
+        const nextState: ProjectWikiCuratorState = {
+          version: 1,
+          lastCuratedAt: now,
+          lastEvidenceHash: result.evidenceHash || prevState.lastEvidenceHash,
+          lastWriteAt: result.writtenPaths.length > 0 ? now : prevState.lastWriteAt,
+          lastWrittenPaths: result.writtenPaths.length > 0 ? result.writtenPaths : prevState.lastWrittenPaths,
+          matters: nextMatters,
+        };
+        this.saveProjectWikiCuratorState(project.id, nextState);
+
+        if (result.writtenPaths.length > 0) {
+          try {
+            this.store.syncProjectWikiFts(project);
+          } catch {
+            // Best-effort FTS refresh
+          }
+          this.markProjectWikiMutated(project.id, { publish: false });
+          this.store.audit.record({
+            category: "memory_governance",
+            action: "project_wiki_auto_curate",
+            actorType: "system",
+            actorId: "system:project_wiki_curator",
+            target: project.id,
+            riskLevel: "low",
+            outcome: "allowed",
+            detail: {
+              projectName: project.name,
+              writtenPaths: result.writtenPaths,
+              createdPaths: result.createdPaths,
+              reason: result.reason,
+              evidenceCount: evidence.length,
+            },
+          });
+        }
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (this.wikiCurationControllers.get(project.id) === controller) {
+        this.wikiCurationControllers.delete(project.id);
+        this.curatingWikiProjectIds.delete(project.id);
+      }
+      if (!this.closed) {
+        this.publish(this.snapshot());
+        if (this.pendingWikiBatchByProject.has(project.id)) {
+          this.armProjectWikiCurationTimer(project.id, Date.now());
+        }
       }
     }
   }
@@ -10030,6 +10623,18 @@ export class AgentEngine {
     }
     this.titleGenerationControllers.clear();
     this.generatingTitleMatterIds.clear();
+    for (const timer of this.wikiCurationTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.wikiCurationTimers.clear();
+    for (const controller of this.wikiCurationControllers.values()) {
+      controller.abort();
+    }
+    this.wikiCurationControllers.clear();
+    this.curatingWikiProjectIds.clear();
+    this.pendingWikiBatchByProject.clear();
+    this.lastWikiCurateAttemptByProject.clear();
+    this.wikiWrittenTaskIds.clear();
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();

@@ -186,6 +186,8 @@ export function ProjectWikiView({
   const [promotingDocId, setPromotingDocId] = useState<string | null>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const lastSeenWikiRevisionRef = useRef<number | undefined>(project.wikiRevision);
+  const lastSeenProjectIdRef = useRef<string>(project.id);
 
   const isDirty = Boolean(doc && !doc.readonly && draftContent !== doc.content);
 
@@ -258,6 +260,23 @@ export function ProjectWikiView({
     );
     onConsumeRevealRequest?.();
   }, [revealRequest?.nonce, revealRequest?.projectId, revealRequest?.relativePath, revealRequest?.rootKey, project.id, loadTree, loadDoc, onConsumeRevealRequest]);
+
+  // Live auto-refresh when background Project Wiki Curator or an agent updates this project's Wiki
+  useEffect(() => {
+    if (lastSeenProjectIdRef.current !== project.id) {
+      lastSeenProjectIdRef.current = project.id;
+      lastSeenWikiRevisionRef.current = project.wikiRevision;
+      return;
+    }
+    if (project.wikiRevision === undefined || project.wikiRevision === lastSeenWikiRevisionRef.current) {
+      return;
+    }
+    lastSeenWikiRevisionRef.current = project.wikiRevision;
+    void loadTree();
+    if (!isDirty && viewMode === "read" && activeSelection.rootKey === "wiki" && activeSelection.relativePath) {
+      void loadDoc(activeSelection.rootKey, activeSelection.relativePath);
+    }
+  }, [project.id, project.wikiRevision, isDirty, viewMode, activeSelection.rootKey, activeSelection.relativePath, loadTree, loadDoc]);
 
   useEffect(() => {
     if (inlineAction) {
@@ -827,9 +846,14 @@ export function ProjectWikiView({
             <div className="pw-tree-section">
               <div className="pw-tree-section-head">
                 <span className="pw-tree-section-title">Wiki 文档</span>
-                {allWikiFiles.length > 0 && (
-                  <span className="pw-tree-count">{allWikiFiles.length}</span>
-                )}
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {project.wikiCurating && (
+                    <span className="pw-tree-pill" title="系统正在后台增量提炼项目资料">沉淀中…</span>
+                  )}
+                  {allWikiFiles.length > 0 && (
+                    <span className="pw-tree-count">{allWikiFiles.length}</span>
+                  )}
+                </div>
               </div>
 
               {filteredWikiNodes.length > 0 ? (
@@ -839,7 +863,7 @@ export function ProjectWikiView({
               ) : (
                 <div className="pw-tree-starters">
                   <div className="pw-tree-empty-hint">
-                    用 Markdown 沉淀项目架构、决策与复盘，伙伴会自动索引查阅。
+                    任务推进中会自动提炼架构、决策与排查要点落库，也可随时手写或套用模板。
                   </div>
                   <div className="pw-starter-chips">
                     {STARTER_TEMPLATES.map((tpl) => (

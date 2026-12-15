@@ -85,9 +85,21 @@ test("Agent-driven memory consolidation, Project Wiki ADR extraction, trace dist
     });
     assert.ok(adr.writtenPath);
     assert.match(adr.writtenPath, /^wiki\/adr\/ADR-/);
-    const savedDoc = readProjectWikiFile(store.dataDir, project, "wiki", adr.writtenPath);
+    const savedDoc = readProjectWikiFile(store.orgWorkspaceRoot(project.orgId), project, "wiki", adr.writtenPath);
     assert.match(savedDoc.content, /Migrate Sync Engine to BYO Storage/);
     assert.match(savedDoc.content, /BYO-Storage/);
+    // Verify ADR is visible via project_wiki_read RPC and indexed in FTS search
+    const viaRpc = engine.handle("project_wiki_read", {
+      projectId: project.id,
+      rootKey: "wiki",
+      relativePath: adr.writtenPath,
+    });
+    assert.match(viaRpc.content, /BYO-Storage/);
+    const ftsHits = store.workspaceFulltextSearch("BYO-Storage", org.id, 8);
+    assert.ok(
+      ftsHits.wiki.some((h) => h.projectId === project.id && h.relativePath === adr.writtenPath),
+      "Expected ADR written by matter_extract_wiki_adr to be indexed in project Wiki FTS",
+    );
 
     // 3. Trace-based distillation extracts detected URLs & pre-populated 0-Token script
     const trace = buildMatterTraceForDistill(store, matter.id);

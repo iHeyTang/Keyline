@@ -65,7 +65,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KltoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
+  type KltoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
   type RuntimeProviderRecord, type ScheduleWorkflowMode,
@@ -218,6 +218,14 @@ export interface McpBridgeCallbacks {
     preferenceKey?: string;
   }) => unknown;
   onMatterChanged?: (channelId: string) => void;
+  onMatterDocumentWritten?: (doc: MatterDocument, meta: { agentId: string; runId?: string; taskId?: string }) => void;
+  onProjectWikiWritten?: (params: {
+    projectId: string;
+    relativePath: string;
+    rootTaskId?: string;
+    taskId?: string;
+    runId?: string;
+  }) => void;
   onCurateMatterOverview?: (params: {
     rootTaskId: string;
     sourceTaskId?: string;
