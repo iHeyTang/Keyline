@@ -1767,7 +1767,6 @@ function __createHostKeyline() {
       get: (taskIdOrOpts) => invoke("keyline.tasks.get", wrapId(taskIdOrOpts, "taskId")),
       inbox: (opts) => invoke("keyline.tasks.inbox", opts),
       activity: (opts) => invoke("keyline.tasks.activity", opts),
-      create: (opts) => invoke("keyline.tasks.create", opts),
       instruct: (taskIdOrOpts, instruction, opts) => invoke(
         "keyline.tasks.instruct",
         typeof taskIdOrOpts === "string"

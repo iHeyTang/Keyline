@@ -31,7 +31,7 @@ export const MICRO_TOOL_PERMISSION_META: Record<string, MicroToolPermissionMeta>
 
   // Keyline Host SDK capabilities
   "keyline:tasks:read": { label: "读取 Keyline 任务、收件箱与动态", elevated: false, category: "keyline" },
-  "keyline:tasks:write": { label: "创建与更新 Keyline 任务（发任务/补指示/改状态）", elevated: true, category: "keyline" },
+  "keyline:tasks:write": { label: "更新已有 Keyline 任务（补指示/重命名/改状态/项目/账本）", elevated: true, category: "keyline" },
   "keyline:projects:read": { label: "读取 Keyline 项目、Wiki、文档与产物", elevated: false, category: "keyline" },
   "keyline:projects:write": { label: "写入 Keyline 项目 Wiki 与版本化文档", elevated: true, category: "keyline" },
   "keyline:workspace:read": { label: "全局检索与读取伙伴、工具、技能与记忆", elevated: false, category: "keyline" },
@@ -115,14 +115,7 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     description: "读取工作台近期活动动态",
   },
 
-  // Tasks (write)
-  {
-    method: "keyline.tasks.create",
-    permission: "keyline:tasks:write",
-    kind: "write",
-    auditCategory: "capability_grant",
-    description: "发起新任务（项目工具默认归属当前项目）",
-  },
+  // Tasks (write — updating existing tasks only; creating new tasks always goes through the native modal)
   {
     method: "keyline.tasks.instruct",
     permission: "keyline:tasks:write",
@@ -853,6 +846,12 @@ export function createMicroToolHostApiBridge(
   return async (call: MicroToolHostApiCall): Promise<unknown> => {
     const method = normalizeHostApiMethodName(call.method);
     const params = isPlainObject(call.params) ? call.params : {};
+    if (method === "keyline.tasks.create") {
+      emitAudit({ ...call, method }, undefined, "denied", { reason: "silent_task_create_disabled" });
+      throw new Error(
+        "微工具不允许静默直接创建任务。请改用 A2UI effect `{ type: \"open_new_task\", text, projectId?, agentId? }` 或 `{ type: \"open_url\", url: \"keyline://task/new?text=...&projectId=...&agentId=...\" }` 拉起 Keyline 原生「新建任务」弹窗并预填内容，由用户确认派发。",
+      );
+    }
     const spec = MICRO_TOOL_HOST_API_BY_METHOD.get(method);
     if (!spec) {
       emitAudit({ ...call, method }, undefined, "denied", { reason: "unknown_method" });
@@ -1001,28 +1000,7 @@ async function dispatchHostMethod(
       });
     }
 
-    /* ---------- Tasks (write) ---------- */
-    case "keyline.tasks.create": {
-      const text = trimmedString(params.text, 32_000);
-      if (!text) throw new Error("请提供任务说明（text）。");
-      const title = trimmedString(params.title, 240);
-      const projectId = resolveEffectiveProjectId(params, projectContext);
-      const ownerAgentId = trimmedString(params.ownerAgentId ?? params.agentId, 120);
-      const created = await deps.callEngine("matter_create", {
-        text,
-        ...(title ? { title } : {}),
-        ...(projectId ? { projectId } : {}),
-        ...(ownerAgentId ? { ownerAgentId } : {}),
-      }) as MatterSummary;
-      const projectNames = new Map<string, string>();
-      for (const p of deps.listProjects(true)) {
-        if (typeof p.id === "string" && typeof p.name === "string") projectNames.set(p.id, p.name);
-      }
-      const agentNames = new Map<string, string>();
-      for (const a of deps.listAgents(true)) agentNames.set(a.id, a.name);
-      return normalizeMatterItem(created, projectNames, agentNames);
-    }
-
+    /* ---------- Tasks (write — existing tasks only) ---------- */
     case "keyline.tasks.instruct": {
       const taskId = trimmedString(params.taskId ?? params.id, 120);
       const instruction = trimmedString(params.instruction ?? params.text, 32_000);

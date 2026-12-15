@@ -1,4 +1,5 @@
 const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
+const taskNewLink = /^keyline:\/\/task\/new(?:\?([^#\s]*))?$/u;
 const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
 const docLink = /^keyline:\/\/doc\/([a-zA-Z0-9._:-]{1,120})$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
@@ -13,6 +14,7 @@ export type AgentInternalLink =
   | { kind: "message"; id: string }
   | { kind: "artifact"; id: string }
   | { kind: "task"; id: string }
+  | { kind: "task_new"; text?: string; projectId?: string; agentId?: string }
   | { kind: "doc"; id: string }
   | { kind: "inbox" }
   | { kind: "tool"; id?: string }
@@ -170,6 +172,26 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
     } catch {
       return undefined;
     }
+  }
+
+  const taskNewMatch = taskNewLink.exec(trimmed);
+  if (taskNewMatch && taskNewMatch[0] === trimmed) {
+    const params = new URLSearchParams(taskNewMatch[1] ?? "");
+    const title = params.get("title")?.trim().slice(0, 160) || undefined;
+    const rawText = (params.get("text") ?? params.get("prompt") ?? params.get("description") ?? params.get("body"))
+      ?.replace(/\r\n?/g, "\n").trim().slice(0, 4_000) || undefined;
+    const text = title && rawText && !rawText.includes(title)
+      ? `${title}\n${rawText}`.slice(0, 4_000)
+      : (rawText || title);
+    const projectId = (params.get("projectId") ?? params.get("project"))?.trim().slice(0, 120) || undefined;
+    const agentId = (params.get("agentId") ?? params.get("assigneeId") ?? params.get("ownerAgentId"))
+      ?.trim().slice(0, 120) || undefined;
+    return {
+      kind: "task_new",
+      ...(text ? { text } : {}),
+      ...(projectId ? { projectId } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
   }
 
   const taskMatch = taskLink.exec(trimmed);

@@ -2447,6 +2447,19 @@ export function AgentWorkspaceWindow({
         }
         return;
       }
+      if (internal.kind === "task_new") {
+        const matchedAgent = internal.agentId
+          ? resolveAgentRef(bundle?.agents ?? [], internal.agentId)
+          : undefined;
+        const matchedProject = internal.projectId
+          ? activeProjects.find(
+              (p) => p.id === internal.projectId || p.slug === internal.projectId || p.name === internal.projectId,
+            )
+          : undefined;
+        setActiveMicroToolId(null);
+        openNewTaskModal(matchedAgent?.id, internal.text, matchedProject?.id);
+        return;
+      }
       if (internal.kind === "task") {
         if (section === "chat" && !partnerConfigMode) {
           openMatterInSidebar(internal.id);
@@ -3263,6 +3276,7 @@ export function AgentWorkspaceWindow({
       setTaskDraft((current) => ({
         ...current,
         text: initialText,
+        attachments: [],
         requestId: crypto.randomUUID(),
       }));
     }
