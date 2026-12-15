@@ -209,7 +209,7 @@
 .agent-media-card {
   display: flex;
   flex-direction: column;
-  width: min(100%, 300px);
+  width: min(100%, 260px);
   overflow: hidden;
   --keyline-card-padding: 0;
   --keyline-card-radius: 11px;
@@ -223,25 +223,89 @@
 }
 
 .agent-media-card[data-media="audio"] {
-  width: min(100%, 360px);
+  width: min(100%, 340px);
 }
 
 .agent-media-stage {
+  position: relative;
   display: grid;
   place-items: center;
   width: 100%;
-  max-height: 420px;
+  max-height: 208px;
   background: #0d0f13;
   overflow: hidden;
 }
 
 .agent-media-stage:not([data-sized="true"]) {
-  aspect-ratio: 16 / 10;
-  min-height: 150px;
+  aspect-ratio: 16 / 9;
+  min-height: 136px;
 }
 
 .agent-media-stage[data-sized="true"] {
   min-height: 0;
+}
+
+.agent-media-poster-stage {
+  appearance: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: #0d0f13;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.agent-media-poster-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(18px) brightness(0.44);
+  transform: scale(1.18);
+  pointer-events: none;
+}
+
+.agent-media-poster-img {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 160ms ease, transform 200ms ease;
+}
+
+.agent-media-poster-img[data-loaded="true"] {
+  opacity: 1;
+}
+
+.agent-media-poster-stage:hover .agent-media-poster-img[data-loaded="true"] {
+  transform: scale(1.015);
+}
+
+.agent-media-poster-stage .agent-video-center-play {
+  z-index: 2;
+  width: 36px;
+  height: 36px;
+  pointer-events: none;
+}
+
+.agent-media-poster-stage:hover .agent-video-center-play,
+.agent-media-poster-stage:focus-visible .agent-video-center-play {
+  transform: scale(1.07);
+  background: rgb(15 18 24 / 70%);
+}
+
+.agent-media-poster-stage:focus-visible {
+  outline: 2px solid var(--keyline-accent, #007aff);
+  outline-offset: -2px;
 }
 
 .agent-image-inline-stage {
@@ -249,11 +313,11 @@
   display: grid;
   place-items: center;
   width: 100%;
-  min-height: 110px;
-  max-height: 340px;
+  min-height: 96px;
+  max-height: 196px;
   padding: 0;
   border: 0;
-  background: repeating-conic-gradient(var(--glass-separator) 0% 25%, transparent 0% 50%) 0 0 / 12px 12px;
+  background: var(--pp-surface-subtle, color-mix(in srgb, var(--keyline-text-primary, #1d1d1f) 3.5%, transparent));
   cursor: pointer;
   overflow: hidden;
 }
@@ -265,7 +329,7 @@
 .agent-media-image {
   display: block;
   max-width: 100%;
-  max-height: 340px;
+  max-height: 196px;
   object-fit: contain;
 }
 
@@ -704,12 +768,30 @@
   color: var(--glass-label);
 }
 
+.agent-video-shell[data-variant="inline"] .agent-video-controls {
+  padding: 14px 6px 5px;
+}
+
+.agent-video-shell[data-variant="inline"] .agent-video-controls-row {
+  gap: 2px;
+  min-height: 22px;
+}
+
+.agent-video-shell[data-variant="inline"] .agent-video-ctl-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.agent-video-shell[data-variant="inline"] .agent-video-time {
+  font-size: 10.5px;
+}
+
 .agent-media-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px;
-  padding: 8px 8px 8px 10px;
+  gap: 4px;
+  padding: 6px 6px 6px 8px;
   border-top: 1px solid var(--glass-separator);
 }
 
@@ -722,7 +804,7 @@
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -731,6 +813,26 @@
   text-align: start;
   font: inherit;
   cursor: pointer;
+}
+
+.agent-media-bar-open .agent-file-mark {
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 7px;
+}
+
+.agent-media-bar-open .agent-file-meta {
+  gap: 1px;
+}
+
+.agent-media-bar-open .agent-file-meta strong {
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.agent-media-bar-open .agent-file-meta small {
+  font-size: 10.5px;
+  line-height: 1.25;
 }
 
 .agent-media-bar-open .agent-file-meta strong,

@@ -21,6 +21,7 @@ use crossbeam_channel::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::{
     http::{header, Method, Request, Response, StatusCode},
     path::BaseDirectory,
@@ -4327,6 +4328,115 @@ fn serve_tool_image_protocol(
     }
 }
 
+fn video_posters_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_directory(app)?.join("video-posters"))
+}
+
+fn workspace_poster_cache_key(target: &std::path::Path) -> Option<String> {
+    let meta = fs::metadata(target).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut hasher = Sha256::new();
+    hasher.update(target.to_string_lossy().as_bytes());
+    hasher.update(b"|");
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(modified_ns.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(35);
+    hex.push_str("ws-");
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Some(hex)
+}
+
+fn serve_artifact_poster_protocol(
+    app: &AppHandle,
+    method: &Method,
+    raw_segment: &str,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let id = raw_segment.strip_suffix(".jpg").unwrap_or(raw_segment);
+    if !valid_id(id) {
+        return empty_protocol_response(StatusCode::BAD_REQUEST);
+    }
+    let cached = match resolve_cached_artifact_path(app, id) {
+        Ok(item) => item,
+        Err(code) => return empty_protocol_response(code),
+    };
+    if !cached.mime_type.starts_with("video/") {
+        return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let Ok(cache_dir) = video_posters_dir(app) else {
+        return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let Some(poster_path) = crate::video_poster::ensure_video_poster_file(
+        &cache_dir,
+        &format!("art-{id}"),
+        &cached.path,
+        &cached.mime_type,
+    ) else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    serve_disk_file_response(
+        method,
+        &poster_path,
+        "image/jpeg",
+        range_header,
+        "private, max-age=86400",
+    )
+}
+
+fn serve_workspace_poster_protocol(
+    app: &AppHandle,
+    method: &Method,
+    query: &WorkspaceStreamQuery,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    let Ok((resolved, target)) = resolve_workspace_target_blocking(
+        app,
+        &query.scope,
+        query.agent_id.as_deref(),
+        query.task_id.as_deref(),
+        query.org_id.as_deref(),
+        None,
+        query.root_key.as_deref(),
+        Some(&query.relative_path),
+    ) else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    if resolved.is_dir || !target.is_file() {
+        return empty_protocol_response(StatusCode::BAD_REQUEST);
+    }
+    let mime_type = resolve_artifact_mime(&resolved.name, &resolved.mime_type);
+    if !mime_type.starts_with("video/") {
+        return empty_protocol_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let Ok(cache_dir) = video_posters_dir(app) else {
+        return empty_protocol_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let Some(cache_key) = workspace_poster_cache_key(&target) else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    let Some(poster_path) =
+        crate::video_poster::ensure_video_poster_file(&cache_dir, &cache_key, &target, &mime_type)
+    else {
+        return empty_protocol_response(StatusCode::NOT_FOUND);
+    };
+    serve_disk_file_response(
+        method,
+        &poster_path,
+        "image/jpeg",
+        range_header,
+        "private, max-age=3600",
+    )
+}
+
 pub(crate) fn serve_artifact_protocol(
     app: &AppHandle,
     webview_label: &str,
@@ -4359,6 +4469,18 @@ pub(crate) fn serve_artifact_protocol(
         .headers()
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
+
+    if let Some(rest) = request.uri().path().strip_prefix("/_poster/") {
+        let segment = rest.split('/').next().unwrap_or("");
+        return serve_artifact_poster_protocol(app, &method, segment, range_header);
+    }
+
+    if request.uri().path().starts_with("/_ws_poster/") {
+        let Some(query) = parse_workspace_stream_query(request.uri()) else {
+            return empty_protocol_response(StatusCode::BAD_REQUEST);
+        };
+        return serve_workspace_poster_protocol(app, &method, &query, range_header);
+    }
 
     if request.uri().path().starts_with("/_ws/") {
         let Some(query) = parse_workspace_stream_query(request.uri()) else {

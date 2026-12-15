@@ -407,7 +407,15 @@
 .agent-preview-label { margin-block-end: 3px; font-size: var(--keyline-font-size-caption); }
 .agent-thought-detail:focus-visible { box-shadow: inset 0 0 0 1px var(--glass-focus-background); }
 
-.agent-artifacts { margin-inline-start: var(--agent-glyph-space); display: grid; gap: 6px; }
+.agent-artifacts {
+  margin-inline-start: var(--agent-glyph-space);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.agent-artifacts > .agent-media-card { flex: 0 0 auto; }
+.agent-artifacts > .agent-file-card { flex: 0 1 100%; }
 .agent-artifact {
   display: flex;
   justify-content: space-between;
