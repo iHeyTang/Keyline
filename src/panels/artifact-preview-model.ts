@@ -918,3 +918,47 @@ export function formatMediaTime(seconds: number): string {
   }
   return `${m}:${ss}`;
 }
+
+/* --------------------------------------------------------------------------
+   Archive Explorer Split Layout Helpers
+   -------------------------------------------------------------------------- */
+
+export const ARCHIVE_VERTICAL_MIN_PX = 68;
+export const ARCHIVE_HORIZONTAL_MIN_PX = 150;
+export const ARCHIVE_HORIZONTAL_DEFAULT_PX = 240;
+
+/**
+ * Computes a tight initial height for the stacked archive file list so small archives
+ * (e.g. 2–4 files) don't leave empty white space above the preview pane.
+ */
+export function computeArchiveSidebarInitialHeight(
+  fileCount: number,
+  containerHeight?: number,
+): number {
+  const safeCount = Math.max(1, Math.floor(Number.isFinite(fileCount) ? fileCount : 1));
+  const summaryPx = 34;
+  const listPaddingPx = 12;
+  const rowPitchPx = 30;
+  const ideal = summaryPx + listPaddingPx + safeCount * rowPitchPx + 4;
+  const ceiling = Number.isFinite(containerHeight) && (containerHeight ?? 0) > 200
+    ? Math.max(ARCHIVE_VERTICAL_MIN_PX, Math.min(260, Math.round((containerHeight as number) * 0.36)))
+    : 240;
+  return Math.max(ARCHIVE_VERTICAL_MIN_PX, Math.min(ideal, ceiling));
+}
+
+export function clampArchiveSplitSize(
+  requestedPx: number,
+  containerSizePx: number,
+  orientation: "vertical" | "horizontal",
+): number {
+  const minPx = orientation === "vertical" ? ARCHIVE_VERTICAL_MIN_PX : ARCHIVE_HORIZONTAL_MIN_PX;
+  const maxRatio = orientation === "vertical" ? 0.78 : 0.6;
+  const minOtherPanePx = orientation === "vertical" ? 120 : 200;
+  const validContainer = Number.isFinite(containerSizePx) && containerSizePx > 0 ? containerSizePx : 600;
+  const maxPx = Math.max(
+    minPx,
+    Math.min(Math.round(validContainer * maxRatio), Math.round(validContainer - minOtherPanePx)),
+  );
+  const safeReq = Number.isFinite(requestedPx) ? requestedPx : minPx;
+  return Math.round(Math.min(maxPx, Math.max(minPx, safeReq)));
+}
