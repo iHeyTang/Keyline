@@ -2940,7 +2940,7 @@ export function AgentWorkspaceWindow({
       if (disposition === "closed") {
         showDotWhisper("任务已完成");
       } else if (disposition === "waiting") {
-        showDotWhisper("已移入「已搁置」");
+        showDotWhisper(priorState === "waiting" ? "已更新搁置条件" : "已移入「已搁置」");
       } else if (disposition === "needs_action") {
         showDotWhisper(
           priorState === "waiting"
@@ -5339,7 +5339,7 @@ export function AgentWorkspaceWindow({
                   onLoadLogs={(runId) => { void loadRunLogs(runId); }}
                   onOpenLink={openExternalLink}
                   onMarkViewed={handleMarkMatterViewed}
-                  onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
+                  onSetDisposition={(rootId, disp, waitingMeta) => handleSetMatterDisposition(rootId, disp, waitingMeta)}
                   onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
                   runtimeProviders={bundle.providers}
                   onRetryWithRuntime={handleRetryMatterWithRuntime}
