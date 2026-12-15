@@ -1320,6 +1320,7 @@ export function ToolsWorkspaceView({
                       initialInput={activeInitialInput}
                       projectId={effectivePreviewProjectId}
                       onOpenTool={handleOpenToolFromA2UI}
+                      onOpenLink={onOpenLink}
                       onUsageChanged={() => {
                         void loadTools();
                         onToolsChanged?.();

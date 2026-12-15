@@ -32,6 +32,7 @@ const hints: Record<ReferenceKind, string> = {
   artifact: "在侧边栏预览产物",
   record: "查看原记录",
   task: "查看任务或话题",
+  doc: "查看任务文档",
   agent: "跳转到伙伴对话",
   inbox: "打开任务 · 待我处理",
   tool: "在工具工作台打开",
@@ -41,7 +42,7 @@ const hints: Record<ReferenceKind, string> = {
 };
 
 function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
-  if (kind === "artifact") return <AgentFileGlyph size={16} />;
+  if (kind === "artifact" || kind === "doc") return <AgentFileGlyph size={16} />;
   if (kind === "task") return <AgentTopicGlyph create={false} />;
   if (kind === "inbox") {
     return (

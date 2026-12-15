@@ -53,6 +53,7 @@ import {
   validateToolSecretKeyName,
   type MicroToolSecretStore,
 } from "../micro-tool-runner.ts";
+import { hasElevatedMicroToolPermissions } from "../micro-tool-host-api.ts";
 import {
   isBuiltinAdminOnlySkill,
   renderSkillTemplateVars,
@@ -231,6 +232,7 @@ export async function handleToolsAndSkillsMcpTool(
               actor: "agent",
               rootDataDir: join(ctx.store.dataDir, "micro-tools-data"),
               ...(ctx.callbacks.toolSecretStore ? { secretStore: ctx.callbacks.toolSecretStore } : {}),
+              ...(ctx.callbacks.microToolHostBridge ? { hostApiBridge: ctx.callbacks.microToolHostBridge } : {}),
               ...(projectContext ? { projectContext } : {}),
             });
             const artifacts = ran.artifacts.map((art) =>
@@ -355,6 +357,7 @@ export async function handleToolsAndSkillsMcpTool(
             timeoutMs,
             waitForUpdateMs,
             ...(testProjectContext ? { projectContext: testProjectContext } : {}),
+            ...(ctx.callbacks.microToolTestHostBridge ? { hostApiBridge: ctx.callbacks.microToolTestHostBridge } : {}),
           });
         }
 
@@ -383,6 +386,7 @@ export async function handleToolsAndSkillsMcpTool(
           timeoutMs,
           waitForUpdateMs,
           ...(testProjectContext ? { projectContext: testProjectContext } : {}),
+          ...(ctx.callbacks.microToolTestHostBridge ? { hostApiBridge: ctx.callbacks.microToolTestHostBridge } : {}),
         });
       }
 
@@ -401,6 +405,37 @@ export async function handleToolsAndSkillsMcpTool(
         const permissions = Array.isArray(args.permissions)
           ? args.permissions.filter((p): p is string => typeof p === "string")
           : [];
+        const existingTools = ws.listTools();
+        const existingTool = existingTools.find((t) => t.id === `tool:${slug.toLowerCase()}` || t.slug === slug.toLowerCase());
+        if (hasElevatedMicroToolPermissions(permissions)) {
+          const decision = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "tool_publish",
+            title: existingTool
+              ? `允许「${grant.agent.name}」升级工具「${title}」（含高风险权限）？`
+              : `允许「${grant.agent.name}」上架工具「${title}」（含高风险权限）？`,
+            detail: {
+              toolName: `${title} (${slug})`,
+              toolId: `tool:${slug.toLowerCase()}`,
+              slug: slug.toLowerCase(),
+              isUpgrade: Boolean(existingTool),
+              riskLevel: "elevated",
+              permissions,
+              reason: `申请高风险权限：${permissions.join("、")}`,
+            },
+          });
+          if (decision !== "approved") {
+            return {
+              saved: false,
+              approved: false,
+              permissions,
+              message: "用户未批准保存包含高风险权限的微工具，已取消上架。",
+            };
+          }
+        }
         const showInLauncher = args.showInLauncher !== false;
         const rootToolsDir = join(ctx.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
         const rootSourcesDir = ensureToolSourcesRoot(ctx.store.dataDir);

@@ -27,7 +27,10 @@ metadata:
 - **首屏秒开与异步加载铁律（强制同步 `init` + `ctx.update`）**：
   - A2UI 面板的 `init(input, ctx)`（或 `render` / `onInit`）**必须是同步函数**，运行时与导入校验都会直接拒绝 `async function` 或返回 `Promise`；同时也**严禁在模块顶层用 `await` 执行网络请求、子进程或耗时 I/O**（顶层仅可放轻量同步初始化或静态资源读取）。
   - **零等待首帧**：在同步 `init()` 中直接用同步 `ctx.storage.get(key, fallback)`、`readFileSync` 或 `node:sqlite` (`DatabaseSync`) 读取本地缓存并立即返回完整界面（有缓存则展示上次结果 + 轻量「正在刷新…」状态；首次无缓存则渲染清晰的加载骨架/空状态，绝不让用户干等宿主通用加载页）。
-  - **异步数据自行处理并推送**：若需要调用网络接口、`ctx.exec` 或 `ctx.secrets`，在同步 `init()` 中启动后台异步函数（不 `await`，如 `void refreshInBackground(ctx)`），完成后写入本地缓存并调用 `ctx.update(nextSurface)` 推送最新面板；有多路数据源时可先到先推（渐进呈现），务必用自增序号防旧请求覆盖新结果，并用 `try / catch` 兜底异常通过 `ctx.update(...)` 呈现友好错误。
+  - **异步数据自行处理并推送**：若需要调用网络接口、`ctx.keyline.*` 本体接口、`ctx.exec` 或 `ctx.secrets`，在同步 `init()` 中启动后台异步函数（不 `await`，如 `void refreshInBackground(ctx)`），完成后写入本地缓存并调用 `ctx.update(nextSurface)` 推送最新面板；有多路数据源时可先到先推（渐进呈现），务必用自增序号防旧请求覆盖新结果，并用 `try / catch` 兜底异常通过 `ctx.update(...)` 呈现友好错误。
+- **优先直连 Keyline 本体 Host SDK（`ctx.keyline.*`）**：
+  - 需要读取/检索项目任务、关联任务并点击直达、读写项目 Wiki/文档、全局检索、查看或触发自动化，或复用 Keyline 已授权的飞书/GitHub/Apple 日历提醒时，**直接在 `manifest.json` 声明最小必要 `keyline:*` 权限并调用 `await ctx.keyline.*`**（完整接口目录见 `references/manifest-and-runtime.md`），**严禁**退化为让用户手动粘贴 `keyline://task/...` 链接或重复配置飞书/GitHub 令牌。
+  - A2UI 面板中的 `open_url` effect 与 `Markdown`/`Table` 链接原生支持 `keyline://task/<id>`、`keyline://doc/<id>`、`keyline://artifact/<id>`、`keyline://agent/<id>`、`keyline://tool/<id>`、`keyline://inbox` 内部跳转（内嵌面板与独立置顶窗均可用）。
   - **交互不卡死**：`onAction` 遇到耗时刷新时，也推荐先立即返回「刷新中」界面，再在后台完成后调用 `ctx.update(...)`，避免面板其他按钮在刷新期间被全局禁用。
 - **已安装运行槽（只读产物，禁止手改）**：`{{micro_tool_packages_dir}}/<slug>/`
   - 由 `keyline_save_micro_tool` 或 `keyline_import_tool_package` 自动原子同步；切勿直接修改此目录。
@@ -41,11 +44,11 @@ metadata:
    - **多文件插件包 / Python / 外部命令白名单 / 自定义图标**：必须在 `{{micro_tool_sources_dir}}/<slug>/` 内按 `.kltool` v2 规范组织 `manifest.json`、`command.mjs` 及附属脚本。A2UI 工具建议同时导出 `export default async function run(input, ctx)` 以支持伙伴无头调用。
 3. **编写清单与实现**：参照 `references/manifest-and-runtime.md` 写好 `manifest.json`（`schemaVersion: 2`、最小权限与 `exec` 白名单）和 `command.mjs`；需要交互面板时参照 `references/a2ui-components.md`。
 4. **沙箱自测**：
-   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction?, waitForUpdateMs? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（确认 `init` 为同步秒开、如需验证后台 `ctx.update(...)` 异步推送可传 `waitForUpdateMs`；同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
+   - 多文件包：调用 `keyline_test_micro_tool({ sourceDir: "{{micro_tool_sources_dir}}/<slug>", input, mode: "a2ui" | "schema", testAction?, waitForUpdateMs?, projectId? })` 在真实 Node `--permission` 沙箱与隔离临时数据目录中验证零报错（确认 `init` 为同步秒开、如需验证后台 `ctx.update(...)` 异步推送可传 `waitForUpdateMs`；只读 `ctx.keyline.*` 接口在沙盒试跑中实时可用，写操作会被安全拦截提示直至安装；同时支持面板与无头调用时，建议分别测 `mode: "a2ui"` 与 `mode: "schema"`）。
    - 单文件草稿：传 `slug`、`title`、`code` 调用 `keyline_test_micro_tool`。
 5. **校验、原生安装/升级与提交**：
-   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含 `process:exec` / `fs:write` / `net:write` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
-   - 单文件包：调 `keyline_save_micro_tool({ ..., projectId? })` 直接上架。
+   - 多文件包：先调 `keyline_inspect_tool_package({ sourceDir })` 校验清单与风险级别，再调 `keyline_import_tool_package({ sourceDir, projectId? })` 原生安装或升级（含高风险权限如 `process:exec` / `fs:write` / `net:write` / `keyline:*:write` / `keyline:tools:call` 时自动弹 Keyline 原生审批卡，严禁桌面操控点界面）。
+   - 单文件包：调 `keyline_save_micro_tool({ ..., projectId? })` 直接上架（含高风险权限时同样自动走原生审批卡）。
    - **作用域判定（三选一）**：
      - `scopeMode: "project"` + `projectId`：仅服务某个具体项目工作流（如某项目的专属分支看板、发布检查），上架到该项目「工具箱」；务必通过 `ctx.project?.defaultCwd` / `ctx.exec(..., { cwd: "project" })` 读取项目目录，禁止写死本地路径。
      - `scopeMode: "project_bound"`（不传 `projectId`）：**跨项目复用的通用项目工具**（如通用的 Git 分支管理、需求追踪看板），会自动出现在所有项目的「工具箱」中，运行时由宿主注入当前项目的 `ctx.project` 并自动隔离每个项目的 `ctx.dataDir` / `ctx.storage`。

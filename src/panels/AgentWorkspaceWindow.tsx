@@ -1632,6 +1632,10 @@ export function AgentWorkspaceWindow({
     const target = pendingTarget;
     setPendingTarget(null);
     void (async () => {
+      if (target.internalUrl) {
+        openExternalLinkImplRef.current(target.internalUrl);
+        return;
+      }
       if (target.section === "browser" || target.browserTabId) {
         openEmbeddedBrowserRef.current({
           tabId: target.browserTabId,
@@ -2449,6 +2453,20 @@ export function AgentWorkspaceWindow({
         } else {
           openMatterXray(internal.id);
         }
+        return;
+      }
+      if (internal.kind === "doc") {
+        void workspaceRpc<MatterDocument>("doc_get", { id: internal.id })
+          .then((doc) => {
+            if (doc?.rootTaskId) {
+              if (sectionRef.current === "chat" && !partnerConfigOpenRef.current) {
+                openMatterInSidebar(doc.rootTaskId);
+              } else {
+                openMatterXray(doc.rootTaskId);
+              }
+            }
+          })
+          .catch((failure) => setError(errorText(failure)));
         return;
       }
       if (internal.kind === "inbox") {

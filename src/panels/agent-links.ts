@@ -1,5 +1,6 @@
 const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$/u;
 const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
+const docLink = /^keyline:\/\/doc\/([a-zA-Z0-9._:-]{1,120})$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
 const toolsLink = /^keyline:\/\/tools\/?$/u;
 const toolLink = /^keyline:\/\/tool\/([^/?#\s]+)$/u;
@@ -12,6 +13,7 @@ export type AgentInternalLink =
   | { kind: "message"; id: string }
   | { kind: "artifact"; id: string }
   | { kind: "task"; id: string }
+  | { kind: "doc"; id: string }
   | { kind: "inbox" }
   | { kind: "tool"; id?: string }
   | {
@@ -175,6 +177,13 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
     const rawId = taskMatch[1]!;
     const isUuid = /^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.test(rawId);
     return { kind: "task", id: isUuid ? rawId.toLowerCase() : rawId };
+  }
+
+  const docMatch = docLink.exec(trimmed);
+  if (docMatch && docMatch[0] === trimmed) {
+    const rawId = docMatch[1]!;
+    const isUuid = /^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.test(rawId);
+    return { kind: "doc", id: isUuid ? rawId.toLowerCase() : rawId };
   }
 
   const match = uuidLink.exec(trimmed);

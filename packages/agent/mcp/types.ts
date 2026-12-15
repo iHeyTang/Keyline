@@ -51,6 +51,7 @@ import {
   testMicroToolDraft,
   testMicroToolPackageDir,
   validateToolSecretKeyName,
+  type MicroToolHostApiBridge,
   type MicroToolSecretStore,
 } from "../micro-tool-runner.ts";
 import {
@@ -205,6 +206,8 @@ export interface McpBridgeCallbacks {
     nextStep?: string;
   }) => void;
   toolSecretStore?: MicroToolSecretStore;
+  microToolHostBridge?: MicroToolHostApiBridge;
+  microToolTestHostBridge?: MicroToolHostApiBridge;
   onEscalateToBoss?: (params: {
     rootTaskId: string;
     taskId?: string;

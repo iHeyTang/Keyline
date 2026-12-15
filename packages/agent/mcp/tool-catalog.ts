@@ -43,6 +43,7 @@ import {
   importMicroToolArchive,
   importMicroToolPackage,
   inspectMicroToolImport,
+  MICRO_TOOL_ALLOWED_PERMISSIONS,
   MICRO_TOOL_DATA_DIR_NAME,
   MICRO_TOOL_PACKAGES_DIR_NAME,
   removeToolPackageDir,
@@ -975,7 +976,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         tools.push(
           {
             name: "keyline_test_micro_tool",
-            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Enforces that A2UI `init`/`render` is strictly synchronous (never async / never returns a Promise). Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`. Await directly without a short yield_time_ms or 1s polling loop.",
+            description: "Test a Keyline 0-Token Micro-Tool inside Node --permission sandbox with an isolated temporary data directory before saving/installing. Enforces that A2UI `init`/`render` is strictly synchronous (never async / never returns a Promise). Supports BOTH: (1) multi-file package directories via `sourceDir` (including `process:exec` whitelisted scripts/commands, `a2ui` and `schema` modes), and (2) single-file inline drafts via `slug` + `title` + `code`. Read-only `ctx.keyline.*` host SDK APIs (e.g. `ctx.keyline.tasks.list`, `ctx.keyline.projects.list`, `ctx.keyline.wiki.read`, `ctx.keyline.feishu.*`, `ctx.keyline.github.*`) work live during sandbox testing; write host APIs are safely blocked until installed. Await directly without a short yield_time_ms or 1s polling loop.",
             inputSchema: {
               type: "object",
               properties: {
@@ -988,7 +989,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
                 inputSchema: { type: "object" },
                 permissions: {
                   type: "array",
-                  items: { type: "string", enum: ["storage", "secrets", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
+                  items: { type: "string", enum: [...MICRO_TOOL_ALLOWED_PERMISSIONS].filter((p) => p !== "process:exec") },
                 },
                 code: { type: "string", description: "ESM JavaScript source for inline single-file command.mjs testing" },
                 input: { type: "object", description: "Sample JSON input passed to run(input, ctx) or init(input, ctx)" },
@@ -1028,7 +1029,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
                 inputSchema: { type: "object" },
                 permissions: {
                   type: "array",
-                  items: { type: "string", enum: ["storage", "secrets", "fs:read", "fs:write", "net:read", "net:write", "clipboard:write", "env:read"] },
+                  items: { type: "string", enum: [...MICRO_TOOL_ALLOWED_PERMISSIONS].filter((p) => p !== "process:exec") },
                 },
                 code: { type: "string", description: "Self-contained ESM JavaScript source for command.mjs (Node 22 built-ins only, zero external npm packages)" },
                 scopeMode: { type: "string", enum: ["global", "project", "project_bound"], description: "Scope mode: 'global' (everyday utility), 'project' (dedicated to projectId), or 'project_bound' (reusable across all projects with per-project isolated dataDir & ctx.project)." },
@@ -1041,7 +1042,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
           },
           {
             name: "keyline_import_tool_package",
-            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace or a specific Project's Toolbox. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (`process:exec`, `fs:write`, `net:write`) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs. This call may block for package validation or owner approval—await it directly without a short yield_time_ms or 1s polling loop.",
+            description: "Install or upgrade a multi-file Keyline micro-tool directory (authored in Keyline's global `sourcesRootDir/<slug>/` or an explicitly specified directory) or `.kltool` ZIP/JSON plugin package directly into Keyline's Tools workspace or a specific Project's Toolbox. Supports `process:exec` with `exec.scripts` / `exec.commands` whitelists, Keyline Host SDK permissions (`keyline:tasks:read/write`, `keyline:projects:read/write`, `keyline:workspace:read`, `keyline:memory:write`, `keyline:automations:read/write`, `keyline:connectors:read/write`, `keyline:tools:call`), custom icons, and multi-file assets. Automatically triggers Keyline's native owner approval card when elevated permissions (write/exec/cross-tool) or third-party upgrades are detected. Returns `toolUrl` (`keyline://tool/<id>`) and a ready-to-render `cardSnippet`. ALWAYS use this instead of driving Keyline UI or Finder dialogs. This call may block for package validation or owner approval—await it directly without a short yield_time_ms or 1s polling loop.",
             inputSchema: {
               type: "object",
               properties: {
