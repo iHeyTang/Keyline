@@ -123,8 +123,8 @@ test("MatterXrayView renders prominent speaker turn headers and inter-turn divid
   assert.doesNotMatch(viewSource, /size=\{isTurnActive \? "sm" : "xs"\}/);
   assert.doesNotMatch(viewSource, /size=\{isFollowupActive \? "sm" : "xs"\}/);
 
-  // Scoped Matter thread CSS enforces clear inter-turn hairline divider + clean borderless 30px speaker mark.
-  assert.match(cssSource, /\.pp-task-thread-inner > \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \+ \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\)/);
-  assert.match(cssSource, /width:\s*30px;\s*\n\s*height:\s*30px;/);
+  // Scoped Matter thread CSS keeps the original borderless look: scaled-up 32px speaker mark + top margin.
+  assert.match(cssSource, /\.pp-task-thread-inner > \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \+ \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \{\s*\n\s*margin-top:\s*18px;/);
+  assert.match(cssSource, /width:\s*32px;\s*\n\s*height:\s*32px;/);
   assert.doesNotMatch(cssSource, /data-turn-kind="review"\] \.pp-assistant-header/);
 });
