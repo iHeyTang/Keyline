@@ -225,7 +225,7 @@
 
 .pp-matter-approval-dock {
   width: 100%;
-  max-width: 700px;
+  max-width: 820px;
   margin: 0 auto 8px;
 }
 
@@ -234,7 +234,7 @@
 }
 
 .pp-ws-split-preview .pp-xray-embedded .pp-matter-approval-dock {
-  max-width: 700px;
+  max-width: 820px;
 }
 
 .pp-chat-async-dock-wrap {
@@ -247,7 +247,7 @@
 
 .pp-matter-async-dock {
   width: 100%;
-  max-width: 700px;
+  max-width: 820px;
   margin: 0 auto 8px;
   box-sizing: border-box;
 }
@@ -257,7 +257,7 @@
 }
 
 .pp-ws-split-preview .pp-xray-embedded .pp-matter-async-dock {
-  max-width: 700px;
+  max-width: 820px;
 }
 
 .pp-async-cmd-dock {
@@ -1076,7 +1076,7 @@
   position: relative;
   z-index: 1;
   width: 100%;
-  max-width: 700px;
+  max-width: 820px;
   margin: 0 auto;
   padding: 0 12px;
   box-sizing: border-box;
@@ -1087,7 +1087,7 @@
 }
 
 .pp-ws-split-preview .pp-xray-embedded .pp-matter-queue-tray-wrap {
-  max-width: 700px;
+  max-width: 820px;
 }
 
 [data-compact-stream="true"] .pp-matter-queue-tray-wrap {
