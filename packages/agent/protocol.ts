@@ -559,6 +559,10 @@ export interface TaskProject {
   sortOrder: number;
   activeMatterCount?: number;
   totalMatterCount?: number;
+  /** Live runtime hint: true while the background Project Wiki Curator is updating this project's Wiki. */
+  wikiCurating?: boolean;
+  /** Live runtime monotonic revision (ms timestamp) bumped whenever this project's Wiki files mutate. */
+  wikiRevision?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -1864,6 +1868,8 @@ export interface SystemAssistantSettings {
   autoGenerateTitle: boolean;
   /** Automatically curate and converge Matter Overviews in the background after each turn. */
   autoCurateOverview: boolean;
+  /** Automatically distill durable project knowledge into the Project Wiki in the background. */
+  autoCurateProjectWiki: boolean;
 }
 
 export type SystemAssistantResolutionSource =

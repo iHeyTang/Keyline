@@ -982,6 +982,20 @@ export default function AgentRuntimeSettings({
               }}
             />
           </SettingsRow>
+
+          <SettingsRow
+            label="自动增量维护项目资料库"
+            description="项目任务推进中（产出文档、拍板决策、子步骤或轮次完成）静默提炼高复用知识并增量合并进项目 Wiki；内置 0-Token 预筛、合并防抖与冷却节流。"
+          >
+            <SettingsSwitch
+              aria-label="自动增量维护项目资料库"
+              checked={systemAssistant.settings.autoCurateProjectWiki}
+              disabled={systemAssistantSaving}
+              onChange={(checked) => {
+                void saveSystemAssistantPatch({ autoCurateProjectWiki: checked });
+              }}
+            />
+          </SettingsRow>
         </SettingsGroup>
       )}
 

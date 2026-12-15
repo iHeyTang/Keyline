@@ -19,6 +19,7 @@ export interface OrchestratorCallbacks {
   getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string }>;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
+  onSubtaskCompleted?: (params: { rootTaskId: string; subtask: BackgroundTask; resultText: string }) => void;
   onMatterDelivered?: (matter: MatterSummary) => void;
 }
 
@@ -1611,6 +1612,11 @@ export class TeamOrchestrator {
     // Roll up Matter progress cleanly.
     if (isSubtask) {
       this.syncMatterAfterSubtaskProgress(rootId, `已完成「${task.title}」`);
+      try {
+        this.callbacks.onSubtaskCompleted?.({ rootTaskId: rootId, subtask: task, resultText });
+      } catch {
+        // Non-fatal subtask completion hook
+      }
     } else if (isMatter) {
       const subtasks = this.store.listSubtasksForMatter(task.id, false).filter((s) => s.taskKind === "subtask");
       const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: task.id, status: "pending", limit: 1 });

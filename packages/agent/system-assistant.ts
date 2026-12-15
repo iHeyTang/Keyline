@@ -12,6 +12,7 @@ export const SYSTEM_ASSISTANT_SETTING_KEY = "system_assistant_settings";
 export const DEFAULT_SYSTEM_ASSISTANT_SETTINGS: SystemAssistantSettings = {
   autoGenerateTitle: true,
   autoCurateOverview: true,
+  autoCurateProjectWiki: true,
 };
 
 function cleanOptionalString(value: unknown, maxLen: number): string | undefined {
@@ -32,11 +33,13 @@ export function normalizeSystemAssistantSettings(
   const model = providerId ? cleanOptionalString(rec.model, 160) : undefined;
   const autoGenerateTitle = rec.autoGenerateTitle === false ? false : true;
   const autoCurateOverview = rec.autoCurateOverview === false ? false : true;
+  const autoCurateProjectWiki = rec.autoCurateProjectWiki === false ? false : true;
   return {
     ...(providerId ? { providerId } : {}),
     ...(model ? { model } : {}),
     autoGenerateTitle,
     autoCurateOverview,
+    autoCurateProjectWiki,
   };
 }
 
@@ -61,11 +64,15 @@ export function mergeSystemAssistantSettingsPatch(
   const nextAutoCurate = typeof patch.autoCurateOverview === "boolean"
     ? patch.autoCurateOverview
     : current.autoCurateOverview;
+  const nextAutoCurateProjectWiki = typeof patch.autoCurateProjectWiki === "boolean"
+    ? patch.autoCurateProjectWiki
+    : current.autoCurateProjectWiki;
   return {
     ...(nextProviderId ? { providerId: nextProviderId } : {}),
     ...(nextModel ? { model: nextModel } : {}),
     autoGenerateTitle: nextAutoGenerateTitle,
     autoCurateOverview: nextAutoCurate,
+    autoCurateProjectWiki: nextAutoCurateProjectWiki,
   };
 }
 

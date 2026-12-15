@@ -672,7 +672,7 @@ export function buildProjectWikiTree(params: {
   };
 }
 
-function collectWikiFilesFlat(rootDir: string): Array<{ relativePath: string; absolutePath: string; updatedAt: number; size: number }> {
+export function collectWikiFilesFlat(rootDir: string): Array<{ relativePath: string; absolutePath: string; updatedAt: number; size: number }> {
   if (!existsSync(rootDir)) return [];
   const results: Array<{ relativePath: string; absolutePath: string; updatedAt: number; size: number }> = [];
   const walk = (dir: string, relBase: string, depth: number) => {
@@ -891,7 +891,7 @@ export function deleteProjectWikiEntry(
   return { deleted: true, relativePath: target.normalized };
 }
 
-function appendWikiLinkToAgentsFile(agentsPath: string, relativePath: string, title: string): void {
+export function appendWikiLinkToAgentsFile(agentsPath: string, relativePath: string, title: string): void {
   if (!existsSync(agentsPath)) return;
   try {
     const raw = readFileSync(agentsPath, "utf8");
@@ -1121,7 +1121,11 @@ export function buildProjectContextPromptSection(params: {
       return `- ${f.relativePath} — 《${title}》`;
     });
     lines.push(
-      `项目 Wiki 资料索引（按需使用 project_wiki_read / project_wiki_search 查阅正文，可用 project_wiki_write 更新沉淀）：\n${indexLines.join("\n")}`,
+      `项目 Wiki 资料索引（按需使用 project_wiki_read / project_wiki_search 查阅正文；如有重要长期架构/决策/踩坑沉淀，可直接调用 project_wiki_write 增量更新对应主题文档）：\n${indexLines.join("\n")}`,
+    );
+  } else {
+    lines.push(
+      "项目 Wiki 资料库当前尚无文档（`wiki/`）。若本任务产出可跨任务长期复用的架构设计、关键决策、环境/排查手册或业务约定，可顺手调用 `project_wiki_write` 写入 `wiki/<主题>.md`（勿写一次性过程流水账）。",
     );
   }
 

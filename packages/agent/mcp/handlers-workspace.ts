@@ -292,6 +292,11 @@ export async function handleWorkspaceMcpTool(
           sourceRunId: grant.runId,
         });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
+        ctx.callbacks.onMatterDocumentWritten?.(saved, {
+          agentId: grant.agentId,
+          runId: grant.runId,
+          taskId: grant.taskId,
+        });
         return saved;
       }
 
@@ -466,7 +471,7 @@ export async function handleWorkspaceMcpTool(
           ? args.rootTaskId.trim()
           : (grant.rootTaskId ?? grant.taskId ?? "");
         if (!rootTaskId) throw new Error("请提供要沉淀为 Wiki ADR 的事项标识（rootTaskId）。");
-        return extractMatterWikiAdr(ctx.store, {
+        const result = extractMatterWikiAdr(ctx.store, {
           rootTaskId,
           projectId: typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined,
           kind: args.kind === "postmortem" ? "postmortem" : "adr",
@@ -474,6 +479,17 @@ export async function handleWorkspaceMcpTool(
           customMarkdown: typeof args.customMarkdown === "string" ? args.customMarkdown : undefined,
           writeToWiki: args.writeToWiki === true,
         });
+        if (result.writtenPath && result.projectId) {
+          ctx.callbacks.onProjectWikiWritten?.({
+            projectId: result.projectId,
+            relativePath: result.writtenPath,
+            rootTaskId: grant.rootTaskId ?? rootTaskId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+          });
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+        }
+        return result;
       }
 
       case "matter_get_trace_for_distill": {
@@ -1096,6 +1112,13 @@ export async function handleWorkspaceMcpTool(
           args.content,
         );
         ctx.store.syncProjectWikiFts(project);
+        ctx.callbacks.onProjectWikiWritten?.({
+          projectId: project.id,
+          relativePath: savedDoc.relativePath,
+          rootTaskId: grant.rootTaskId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+        });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return { saved: true, document: savedDoc };
       }
