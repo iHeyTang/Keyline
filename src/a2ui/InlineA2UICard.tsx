@@ -97,6 +97,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   const [dataModel, setDataModel] = useState<Record<string, unknown>>(() => ({ ...surface.dataModel }));
   const [sending, setSending] = useState(false);
   const [closedLocally, setClosedLocally] = useState(false);
+  const [shelvedLocally, setShelvedLocally] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "info" | "warn"; text: string } | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialDmKey = useMemo(() => {
@@ -116,6 +117,12 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       setClosedLocally(false);
     }
   }, [interaction.matterClosed]);
+
+  useEffect(() => {
+    if (!interaction.matterWaiting) {
+      setShelvedLocally(false);
+    }
+  }, [interaction.matterWaiting]);
 
   useEffect(() => () => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -143,7 +150,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   }, [liveSurface]);
 
   const isMatterClosed = Boolean(interaction.matterClosed || closedLocally);
-  const isMatterWaiting = Boolean(interaction.matterWaiting);
+  const isMatterWaiting = Boolean(interaction.matterWaiting || shelvedLocally);
 
   const resolveActionState = useCallback((
     spec: A2UIActionSpec,
@@ -252,10 +259,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return {
         actionKind: "wait",
         tooltip: {
-          heading: "搁置当前任务",
+          heading: "移入「已搁置」",
           preview: rawReason
-            ? `预设备注：${formatA2UIActionPreview(rawReason, { maxLines: 2, maxChars: 120 })}（可设置定时或依赖唤醒）`
-            : "移入「已搁置」，可设置定时提醒或前置任务依赖",
+            ? `直接搁置并备注：${formatA2UIActionPreview(rawReason, { maxLines: 2, maxChars: 120 })}`
+            : "直接移入「已搁置」，不占眼前待办",
           tone: "wait",
         },
       };
@@ -401,9 +408,17 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       const rawReason = typeof ctx.reason === "string"
         ? ctx.reason.trim()
         : (typeof ctx.note === "string" ? ctx.note.trim() : "");
+      setSending(true);
       void Promise.resolve(interaction.onWaitMatter(rawReason ? { reason: rawReason } : undefined))
+        .then(() => {
+          setShelvedLocally(true);
+          flashFeedback("任务已移入「已搁置」", "ok");
+        })
         .catch(() => {
           flashFeedback("操作失败，请稍后重试", "warn");
+        })
+        .finally(() => {
+          setSending(false);
         });
       return;
     }

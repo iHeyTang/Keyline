@@ -181,8 +181,16 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /aria-label=\{`恢复处理 \$\{matter\.task\.title\}`\}/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">修改搁置条件<\/span>/);
 
-  // Task topbar, Info tab status label, and distinct shelved/completed composer borders + auto-resume wiring
-  assert.match(xraySrc, /\{showShelveAction && onRequestWait && \(/);
+  // Task topbar, Info tab status label, one-click shelving, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
+  const waitModalSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WaitMatterModal.tsx"), "utf8");
+  assert.match(xraySrc, /\{showShelveAction && onSetDisposition && \(/);
+  assert.match(xraySrc, /onSetDisposition\(matter\.task\.id,\s*"waiting"\)/);
+  assert.match(viewsSrc, /runQuickDisposition\(matter\.task\.id,\s*"waiting"\)/);
+  assert.match(viewsSrc, /<span className="pp-task-filter-label">设置搁置条件…<\/span>/);
+  assert.match(waitModalSrc, /className="pp-wait-dep-trigger"/);
+  assert.match(waitModalSrc, /role="listbox"/);
+  assert.doesNotMatch(waitModalSrc, /pp-wait-dep-list/);
+  assert.match(cssSrc, /\.pp-wait-datetime-input,\s*\.pp-wait-note-input\s*\{[\s\S]*?height:\s*34px;[\s\S]*?padding:\s*0 11px;/);
   assert.match(xraySrc, /<span className="pp-kv-key">状态<\/span>\s*<span className="pp-kv-val">\{matterSidebarStatus\.statusLabel\}<\/span>/);
   assert.match(xraySrc, /stateTone=\{composerStateTone\}/);
   assert.match(xraySrc, /statusBanner=\{composerStatusBanner\}/);

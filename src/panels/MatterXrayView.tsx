@@ -7,7 +7,7 @@ import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.j
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
-  MatterLedgerPatchInput, MatterRunSummary, MatterSummary, MatterXray,
+  MatterLedgerPatchInput, MatterRunSummary, MatterSummary, MatterWaitingMeta, MatterXray,
   QuickAction, Run, RuntimeProviderRecord, TaskProject, ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -497,7 +497,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onLoadLogs: (runId: string) => void;
   onOpenLink: (url: string) => void;
   onMarkViewed?: (rootTaskId: string) => void;
-  onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition) => Promise<void> | void;
+  onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onRequestWait?: (matter: MatterSummary, preset?: { reason?: string }) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
   onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
@@ -2156,8 +2156,12 @@ export const MatterXrayView = memo(function MatterXrayView({
       onCloseMatter={onSetDisposition && canMarkMatterComplete(interactionState)
         ? () => onSetDisposition(matter.task.id, "closed")
         : undefined}
-      onWaitMatter={onRequestWait && canShelveMatter(interactionState)
-        ? (preset) => onRequestWait(matter, preset)
+      onWaitMatter={onSetDisposition && canShelveMatter(interactionState)
+        ? (preset) => onSetDisposition(
+            matter.task.id,
+            "waiting",
+            preset?.reason ? { reason: preset.reason, setAt: Date.now() } : undefined,
+          )
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
@@ -3029,6 +3033,11 @@ export const MatterXrayView = memo(function MatterXrayView({
               : composerStateTone === "closed"
                 ? "直接发送消息将自动重新打开并继续推进"
                 : "";
+          const hasCustomWaitingCondition = Boolean(
+            matter.waitingMeta?.wakeAt
+            || (matter.waitingMeta?.waitForMatterIds && matter.waitingMeta.waitForMatterIds.length > 0)
+            || matter.waitingMeta?.reason?.trim(),
+          );
           const composerStatusBanner = composerStateTone ? (
             <div
               className="pp-composer-state-strip"
@@ -3069,7 +3078,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     disabled={instructing}
                     onClick={() => onRequestWait(matter)}
                   >
-                    修改条件
+                    {hasCustomWaitingCondition ? "修改条件" : "设置条件"}
                   </button>
                 )}
                 {onSetDisposition && (
@@ -3688,9 +3697,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                   const canSwitchEngine = Boolean(onRetryWithRuntime)
                     && availableRetryProviders.length >= 2
                     && interactionState === "needs_review";
-                  const canSnooze = Boolean(onRequestWait)
-                    && (interactionState === "needs_review" || interactionState === "waiting");
+                  const canShelveFromInfo = canShelveMatter(interactionState) && Boolean(onSetDisposition);
+                  const canEditWaitingFromInfo = interactionState === "waiting" && Boolean(onRequestWait);
                   const canResumeFromInfo = interactionState === "waiting" && Boolean(onSetDisposition);
+                  const hasCustomWaiting = Boolean(
+                    matter.waitingMeta?.wakeAt
+                    || (matter.waitingMeta?.waitForMatterIds && matter.waitingMeta.waitForMatterIds.length > 0)
+                    || matter.waitingMeta?.reason?.trim(),
+                  );
                   const runInfoAction = async (key: string, fn: () => Promise<void> | void) => {
                     if (infoBusyKey) return;
                     setInfoBusyKey(key);
@@ -3700,7 +3714,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       setInfoBusyKey((curr) => (curr === key ? null : curr));
                     }
                   };
-                  const hasAnyAction = isActiveMatter || canRetryMatter || canResumeFromInfo || canSnooze || canSwitchEngine || Boolean(onDeleteTask);
+                  const hasAnyAction = isActiveMatter || canRetryMatter || canResumeFromInfo || canShelveFromInfo || canEditWaitingFromInfo || canSwitchEngine || Boolean(onDeleteTask);
                   if (!hasAnyAction) return null;
                   return (
                     <>
@@ -3738,13 +3752,22 @@ export const MatterXrayView = memo(function MatterXrayView({
                             {infoBusyKey === "resume" ? "恢复中…" : "恢复处理"}
                           </Button>
                         )}
-                        {canSnooze && onRequestWait && (
+                        {canShelveFromInfo && onSetDisposition && (
+                          <Button
+                            variant="glass"
+                            disabled={Boolean(infoBusyKey)}
+                            onClick={() => { void runInfoAction("shelve", () => onSetDisposition(matter.task.id, "waiting")); }}
+                          >
+                            {infoBusyKey === "shelve" ? "搁置中…" : "搁置任务"}
+                          </Button>
+                        )}
+                        {canEditWaitingFromInfo && onRequestWait && (
                           <Button
                             variant="glass"
                             disabled={Boolean(infoBusyKey)}
                             onClick={() => onRequestWait(matter)}
                           >
-                            {interactionState === "waiting" ? "修改搁置条件" : "搁置任务"}
+                            {hasCustomWaiting ? "修改搁置条件" : "设置搁置条件"}
                           </Button>
                         )}
                         {onDeleteTask && (
@@ -3948,9 +3971,14 @@ export const MatterXrayView = memo(function MatterXrayView({
           );
         })()}
         actions={(() => {
-          const showShelveAction = canShelveMatter(interactionState) && Boolean(onRequestWait);
+          const showShelveAction = canShelveMatter(interactionState) && Boolean(onSetDisposition);
           const showResumeWaitingAction = interactionState === "waiting" && Boolean(onSetDisposition);
           const showEditWaitingAction = interactionState === "waiting" && Boolean(onRequestWait);
+          const hasHeaderWaitingCondition = Boolean(
+            matter.waitingMeta?.wakeAt
+            || (matter.waitingMeta?.waitForMatterIds && matter.waitingMeta.waitForMatterIds.length > 0)
+            || matter.waitingMeta?.reason?.trim(),
+          );
           const showReopenClosedAction = interactionState === "closed" && Boolean(onSetDisposition);
           const showMarkCompleteAction = canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
           const currentHeaderProj = matter.task.projectId
@@ -4025,14 +4053,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </span>
                           </button>
                         )}
-                        {showShelveAction && onRequestWait && (
+                        {showShelveAction && onSetDisposition && (
                           <button
                             type="button"
                             role="menuitem"
                             className="pp-header-menu-item"
                             onClick={() => {
                               setHeaderMoreOpen(false);
-                              onRequestWait(matter);
+                              void onSetDisposition(matter.task.id, "waiting");
                             }}
                           >
                             <span className="pp-header-menu-copy">
@@ -4066,7 +4094,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                             }}
                           >
                             <span className="pp-header-menu-copy">
-                              <span className="pp-header-menu-title">修改搁置条件</span>
+                              <span className="pp-header-menu-title">
+                                {hasHeaderWaitingCondition ? "修改搁置条件" : "设置搁置条件"}
+                              </span>
                             </span>
                           </button>
                         )}
@@ -4189,8 +4219,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                 />
               )}
-              {showShelveAction && onRequestWait && (
-                <Button variant="glass" onClick={() => onRequestWait(matter)}>
+              {showShelveAction && onSetDisposition && (
+                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "waiting"); }}>
                   搁置
                 </Button>
               )}

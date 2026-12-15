@@ -1569,7 +1569,7 @@ export const TasksView = memo(function TasksView({
               )}
             />
           )}
-          {canShelveMatter(state) && onRequestWaitMatter && (
+          {canShelveMatter(state) && onSetMatterDisposition && (
             <Tooltip content="搁置任务" placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -1580,7 +1580,7 @@ export const TasksView = memo(function TasksView({
                 disabled={Boolean(busyActionKey)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onRequestWaitMatter(matter);
+                  void runQuickDisposition(matter.task.id, "waiting");
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2813,6 +2813,24 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">重命名</span>
               </button>
             )}
+            {canShelveCtx && onSetMatterDisposition && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  void runQuickDisposition(ctxMatter.task.id, "waiting");
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.7" />
+                  <path d="M8 5v3.1l2.1 1.2" />
+                </svg>
+                <span className="pp-task-filter-label">搁置任务</span>
+              </button>
+            )}
             {canShelveCtx && onRequestWaitMatter && (
               <button
                 type="button"
@@ -2824,11 +2842,11 @@ export const TasksView = memo(function TasksView({
                   onRequestWaitMatter(ctxMatter);
                 }}
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.7" />
-                  <path d="M8 5v3.1l2.1 1.2" />
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.2 4.8h9.6M3.2 8h6.2M3.2 11.2h4.2" />
+                  <circle cx="11.6" cy="10.8" r="2.2" />
                 </svg>
-                <span className="pp-task-filter-label">搁置任务</span>
+                <span className="pp-task-filter-label">设置搁置条件…</span>
               </button>
             )}
             {ctxState === "waiting" && onSetMatterDisposition && (
