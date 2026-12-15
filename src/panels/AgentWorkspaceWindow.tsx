@@ -370,6 +370,7 @@ export function AgentWorkspaceWindow({
   const [loadingGhRepos, setLoadingGhRepos] = useState(false);
   const [taskModalIntent, setTaskModalIntent] = useState<"task" | "micro_tool">("task");
   const [taskModalSourceContext, setTaskModalSourceContext] = useState("");
+  const [pendingSplitCleanup, setPendingSplitCleanup] = useState<{ matterId: string; driftId: string } | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [guideModalTab, setGuideModalTab] = useState<GuideModalTab | null>(null);
   const [guideInitialStep, setGuideInitialStep] = useState<QuickStartStepId>("flash_launcher");
@@ -3147,12 +3148,14 @@ export function AgentWorkspaceWindow({
     const reducedMotion = typeof window !== "undefined"
       && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (reducedMotion) {
+      setPendingSplitCleanup(null);
       setModal((current) => (current === "task" ? null : current));
       return;
     }
     setTaskModalClosing(true);
     taskModalCloseTimerRef.current = window.setTimeout(() => {
       taskModalCloseTimerRef.current = null;
+      setPendingSplitCleanup(null);
       setModal((current) => (current === "task" ? null : current));
       setTaskModalClosing(false);
     }, 155);
@@ -3421,7 +3424,17 @@ export function AgentWorkspaceWindow({
     },
   });
 
-  const openNewTaskModal = (assigneeId?: string, initialText?: string, explicitProjectId?: string) => {
+  const openNewTaskModal = (
+    assigneeId?: string,
+    initialText?: string,
+    explicitProjectId?: string,
+    options?: {
+      attachments?: readonly Artifact[];
+      sourceMatterId?: string;
+      sourceDriftId?: string;
+      preferAutoProjectWhenUnset?: boolean;
+    },
+  ) => {
     if (taskModalCloseTimerRef.current !== null) {
       window.clearTimeout(taskModalCloseTimerRef.current);
       taskModalCloseTimerRef.current = null;
@@ -3429,26 +3442,52 @@ export function AgentWorkspaceWindow({
     setTaskModalClosing(false);
     setTaskModalIntent("task");
     setTaskModalSourceContext("");
-    if (typeof initialText === "string" && initialText.trim().length > 0) {
+    setPendingSplitCleanup(
+      options?.sourceMatterId && options?.sourceDriftId
+        ? { matterId: options.sourceMatterId, driftId: options.sourceDriftId }
+        : null,
+    );
+    const carriedAttachments: AgentDraftAttachment[] = (options?.attachments ?? [])
+      .slice(0, 6)
+      .map((art) => ({
+        id: art.id,
+        name: art.name,
+        type: art.mimeType,
+        size: art.size,
+        artifactId: art.id,
+      }));
+    if ((typeof initialText === "string" && initialText.trim().length > 0) || carriedAttachments.length > 0) {
       setTaskDraft((current) => ({
         ...current,
-        text: initialText,
-        attachments: [],
+        text: typeof initialText === "string" ? initialText : current.text,
+        attachments: carriedAttachments,
         requestId: crypto.randomUUID(),
       }));
     }
-    const inheritedProjectId = explicitProjectId !== undefined
-      ? explicitProjectId
-      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
-        && activeProjects.some((p) => p.id === taskProjectFilter))
-        ? taskProjectFilter
-        : (activeProjects.length > 0 ? "auto" : "");
+    const matchedExplicitProject = explicitProjectId
+      ? activeProjects.find(
+          (p) => p.id === explicitProjectId || p.slug === explicitProjectId || p.name === explicitProjectId,
+        )
+      : undefined;
+    const inheritedProjectId = matchedExplicitProject
+      ? matchedExplicitProject.id
+      : explicitProjectId !== undefined
+        ? (explicitProjectId === "" ? "" : (activeProjects.length > 0 ? "auto" : ""))
+        : options?.preferAutoProjectWhenUnset
+          ? (activeProjects.length > 0 ? "auto" : "")
+          : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
+            && activeProjects.some((p) => p.id === taskProjectFilter))
+            ? taskProjectFilter
+            : (activeProjects.length > 0 ? "auto" : "");
     setTaskProjectId(inheritedProjectId);
     const inheritedProject = inheritedProjectId && inheritedProjectId !== "auto"
       ? activeProjects.find((p) => p.id === inheritedProjectId)
       : undefined;
-    if (assigneeId) {
-      setTaskAssigneeId(assigneeId);
+    const resolvedAssignee = assigneeId
+      ? resolveAgentRef(activeAgents, assigneeId)
+      : undefined;
+    if (resolvedAssignee) {
+      setTaskAssigneeId(resolvedAssignee.id);
     } else if (inheritedProject?.defaultAgentId && activeAgents.some((a) => a.id === inheritedProject.defaultAgentId)) {
       setTaskAssigneeId(inheritedProject.defaultAgentId);
     } else {
@@ -3927,14 +3966,26 @@ export function AgentWorkspaceWindow({
         window.clearTimeout(taskModalCloseTimerRef.current);
         taskModalCloseTimerRef.current = null;
       }
+      const splitCleanup = pendingSplitCleanup;
       setTaskModalClosing(false);
       setTaskModalIntent("task");
       setTaskModalSourceContext("");
+      setPendingSplitCleanup(null);
       setTaskDraft(emptyAgentDraft());
       setTaskAssigneeId("");
       setTaskProjectId("");
       setNewTaskSafetyOverride(null);
       setModal(null);
+      if (splitCleanup) {
+        void workspaceRpc<MatterXray>("matter_ledger_patch", {
+          taskId: splitCleanup.matterId,
+          patch: { clearScopeDrift: true },
+        })
+          .then((updatedXray) => {
+            setXrayByMatter((prev) => ({ ...prev, [splitCleanup.matterId]: updatedXray }));
+          })
+          .catch(() => {});
+      }
       await focusCreatedMatter(created);
     } catch (failure) {
       setError(errorText(failure));
@@ -5477,6 +5528,15 @@ export function AgentWorkspaceWindow({
                   onMarkViewed={handleMarkMatterViewed}
                   onSetDisposition={(rootId, disp, waitingMeta) => handleSetMatterDisposition(rootId, disp, waitingMeta)}
                   onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
+                  onOpenNewTask={(prefill) => {
+                    const prefillText = prefill.text?.trim() || prefill.title?.trim() || "";
+                    openNewTaskModal(prefill.agentId, prefillText, prefill.projectId, {
+                      attachments: prefill.attachments,
+                      sourceMatterId: prefill.sourceMatterId,
+                      sourceDriftId: prefill.sourceDriftId,
+                      preferAutoProjectWhenUnset: true,
+                    });
+                  }}
                   runtimeProviders={bundle.providers}
                   onRetryWithRuntime={handleRetryMatterWithRuntime}
                   availableSkills={availableComposerSkills}

@@ -109,7 +109,7 @@ import {
   type PartnerPaletteUsage,
 } from "./mofli-appearance.ts";
 import { resolveOrgPromptVariables } from "./org-prompt.ts";
-import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch } from "./matter-ledger.ts";
+import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch, summarizeMatterWorkingLedger } from "./matter-ledger.ts";
 import {
   curateMatterOverviewWithCompleter,
   detectExplicitOverviewCurationInstruction,
@@ -323,6 +323,7 @@ import {
   buildCapabilityRequestTurnGuidance,
   buildDecisionPreferenceMemoryEntry,
   buildReplyPresentationTurnCue,
+  buildScopeGuardTurnCue,
   buildSecretRequestTurnGuidance,
   type AutonomyPromptMode,
 } from "./autonomy-protocol.ts";
@@ -5639,6 +5640,15 @@ export class AgentEngine {
     const latestUserPrompt = latestTurn?.userPrompt ?? rootTask.text;
     const latestAssistantText = latestTurn?.assistantText ?? rootTask.result?.text;
 
+    const activeProjects = this.store.workspace
+      .listProjects(false, rootTask.orgId ?? undefined)
+      .filter((p) => !p.archived)
+      .map((p) => ({ id: p.id, name: p.name }));
+    const activeAgents = this.store.workspace
+      .listAgents(false, rootTask.orgId ?? undefined)
+      .filter((a) => !a.archived)
+      .map((a) => ({ id: a.id, name: a.name, ...(a.roleTitle ? { roleTitle: a.roleTitle } : {}) }));
+
     return {
       xray,
       rootTask,
@@ -5655,6 +5665,8 @@ export class AgentEngine {
         subtasks: xray.subtasks.map((s) => ({ title: s.title, status: s.status })),
         documents: xray.documents ?? [],
         artifacts: xray.artifacts ?? [],
+        ...(activeProjects.length > 0 ? { activeProjects } : {}),
+        ...(activeAgents.length > 0 ? { activeAgents } : {}),
         fullHistory: opts.fullHistory,
         ...(opts.userInstruction?.trim() ? { userInstruction: opts.userInstruction.trim() } : {}),
         ...(opts.allowModifyUserLocked ? { allowModifyUserLocked: true } : {}),
@@ -7215,7 +7227,7 @@ export class AgentEngine {
     const steerRun = activeLeadRuns.find((run) => Boolean(run.steer) && run.agentId === targetAgentId);
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
     const canSteerAttachments = safeAttachments.every((att) => {
-      if (typeof att !== "object" || att === null || !/^image\//i.test(att.mimeType) || !steerRun?.inputsDir) {
+      if (typeof att !== "object" || att === null || "artifactId" in att || !/^image\//i.test(att.mimeType) || !steerRun?.inputsDir) {
         return false;
       }
       if ("stagedPath" in att && typeof att.stagedPath === "string" && att.stagedPath.trim().length > 0) {
@@ -7237,7 +7249,9 @@ export class AgentEngine {
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const ownerAgentId = targetAgentId;
     const cleanText = rawInstruction.trim();
-    const attachmentNames = safeAttachments.map((att) => (typeof att === "string" ? att : att.name)).filter(Boolean);
+    const attachmentNames = safeAttachments
+      .map((att) => (typeof att === "string" ? att : "artifactId" in att ? att.artifactId : att.name))
+      .filter(Boolean);
     const displayBody = cleanText
       || (attachmentNames.length > 0 ? `附上 ${attachmentNames.join("、")}，请结合这些文件继续推进。` : "请结合附件继续推进。");
     const mailBody = attachmentNames.length > 0 && cleanText
@@ -7249,7 +7263,7 @@ export class AgentEngine {
       try {
         mkdirSync(steerRun.inputsDir, { recursive: true, mode: 0o700 });
         for (const att of safeAttachments) {
-          if (typeof att === "string" || inlineImages.length >= 4) continue;
+          if (typeof att === "string" || "artifactId" in att || inlineImages.length >= 4) continue;
           const safeName = att.name.replace(/[\\/:\u0000-\u001F\u007F]/g, "_").slice(0, 120) || "image.png";
           const filePath = join(steerRun.inputsDir, `steer-${randomUUID().slice(0, 8)}-${safeName}`);
           let base64: string;
@@ -7459,7 +7473,11 @@ export class AgentEngine {
   }
 
   private taskTitle(text: string, attachment: NonNullable<Send["attachments"]>[number] | undefined) {
-    const name = typeof attachment === "string" ? this.store.artifact(attachment).name : attachment?.name;
+    const name = typeof attachment === "string"
+      ? this.store.artifact(attachment).name
+      : attachment && "artifactId" in attachment
+        ? this.store.artifact(attachment.artifactId).name
+        : attachment?.name;
     return boundText(text.trim().split(/\r?\n/, 1)[0] || name || "后台任务", 100);
   }
 
@@ -8991,18 +9009,57 @@ export class AgentEngine {
         ?? (task?.taskKind === "followup"
           ? "【本轮为任务跟进】用户在该任务下发来新的跟进消息，请基于已有进展、工作区与文档直接推进并清晰汇报。"
           : undefined);
+      const effectiveWorkingLedger = rootTaskId
+        ? this.store.getEffectiveMatterWorkingLedger(rootTaskId)
+        : undefined;
       const workingLedgerGuidance = rootTaskId
         ? formatWorkingLedgerPromptBlock(
-            this.store.getEffectiveMatterWorkingLedger(rootTaskId),
+            effectiveWorkingLedger,
             rootTaskEarly?.title,
           )
         : undefined;
+      const scopeGuardTurnCue = (() => {
+        if (effectiveTrustScope !== "owner" || task?.taskKind !== "followup" || !rootTaskId) {
+          return undefined;
+        }
+        const rootOwnerId = rootTaskEarly?.ownerAgentId ?? rootTaskEarly?.assigneeAgentId;
+        const isInterveningPartner = Boolean(rootOwnerId && rootOwnerId !== currentAgent.id);
+        const recentMails = this.store.workspace.listMail({ rootTaskId, limit: 40 });
+        const triggerMail = recentMails.find((m) => (
+          m.kind === "boss_instruction"
+          && m.metadata?.followupTaskId === task.id
+        ));
+        const rawPriorDisposition = triggerMail?.metadata?.priorDisposition;
+        const priorDisposition = rawPriorDisposition === "closed" || rawPriorDisposition === "waiting"
+          ? rawPriorDisposition
+          : undefined;
+        const rawUserText = typeof triggerMail?.body === "string" && triggerMail.body.trim()
+          ? triggerMail.body
+          : request.text;
+        const ledgerStats = effectiveWorkingLedger ? summarizeMatterWorkingLedger(effectiveWorkingLedger) : undefined;
+        const allLedgerItemsDone = Boolean(
+          ledgerStats
+          && ledgerStats.totalItems > 0
+          && ledgerStats.doneCount > 0
+          && ledgerStats.unfinishedCount === 0,
+        );
+        return buildScopeGuardTurnCue({
+          isMatterFollowup: true,
+          isInterveningPartner,
+          isExternalChannel: Boolean(externalLink),
+          userText: rawUserText,
+          priorDisposition,
+          allLedgerItemsDone,
+          hasAttachments: (task.attachmentIds?.length ?? 0) > 0,
+        });
+      })();
       const buildPerTurnContext = (targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord): string => {
         const capTurnGuidance = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider)
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
           : undefined;
         return [
           ...(followupTurnCue ? [followupTurnCue] : []),
+          ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
           ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
           ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
           ...explicitSkillBlocks,
@@ -9707,8 +9764,11 @@ export class AgentEngine {
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
           "4. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
-          "5. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          "5. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 `splitMatter` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
+          ...(projectRosterLines.length > 0
+            ? ["当前空间活跃项目/场景列表（仅在建议拆出新任务 `splitMatter.projectId` 时按需选用）：\n" + projectRosterLines.join("\n")]
+            : []),
         ];
       }
       if (task?.taskKind === "subtask") {

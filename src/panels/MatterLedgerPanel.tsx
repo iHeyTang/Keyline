@@ -6,6 +6,7 @@ import type {
   MatterLedgerItem,
   MatterLedgerItemStatus,
   MatterLedgerPatchInput,
+  MatterScopeDriftSuggestion,
   MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -96,12 +97,12 @@ export function MatterLedgerContextStrip({
     return [...active, ...rest];
   }, [ledger?.deliverables]);
 
-  if (!ledger || !stats.hasContent) return null;
+  if (!ledger || (!stats.hasContent && !ledger.scopeDrift)) return null;
 
   const visibleDeliverables = orderedDeliverables.slice(0, 3);
   const overflowDeliverables = Math.max(0, orderedDeliverables.length - visibleDeliverables.length);
   const focusItem = stats.activeFocusItem;
-  const primaryTab: MatterOverviewTabId = stats.totalItems > 0 ? "items" : "deliverables";
+  const primaryTab: MatterOverviewTabId = (stats.totalItems > 0 || Boolean(ledger.scopeDrift)) ? "items" : "deliverables";
 
   return (
     <section className="pp-ledger-strip" aria-label="任务全局态势条">
@@ -150,6 +151,24 @@ export function MatterLedgerContextStrip({
             </button>
           )}
         />
+
+        {ledger.scopeDrift && onOpenOverviewTab && (
+          <Tooltip
+            content={`检测到「${ledger.scopeDrift.suggestedTitle}」偏离当前主线：${ledger.scopeDrift.reason}\n点击在右侧概览查看拆分建议`}
+            placement="down"
+            renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="pp-ledger-drift-pill"
+                onClick={() => onOpenOverviewTab("items")}
+              >
+                <span className="pp-ledger-dot" data-tone="warn" aria-hidden="true" />
+                <span>偏离主线 · 可拆分</span>
+              </button>
+            )}
+          />
+        )}
 
         {visibleDeliverables.length > 0 && (
           <div className="pp-ledger-strip-deliverables" aria-label="累计外部产出">
@@ -202,6 +221,8 @@ export interface MatterLedgerOverviewBoardProps {
   onReconcileFromHistory: () => Promise<void>;
   onJumpToTurn?: (taskId: string) => void;
   onContinueItem?: (item: MatterLedgerItem, prompt: string) => void;
+  onSplitItem?: (item: MatterLedgerItem) => void;
+  onSplitDrift?: (drift: MatterScopeDriftSuggestion) => void;
   onSendLedgerPrompt?: (prompt: string) => Promise<void> | void;
   onOpenDeliverable: (deliverable: MatterLedgerDeliverable) => void;
 }
@@ -232,6 +253,8 @@ export function MatterLedgerOverviewBoard({
   onReconcileFromHistory,
   onJumpToTurn,
   onContinueItem,
+  onSplitItem,
+  onSplitDrift,
   onSendLedgerPrompt,
   onOpenDeliverable,
 }: MatterLedgerOverviewBoardProps) {
@@ -323,7 +346,7 @@ export function MatterLedgerOverviewBoard({
       id: "items",
       label: "事项",
       ...(stats.totalItems > 0 ? { badge: String(stats.totalItems) } : {}),
-      ...(stats.blockedCount > 0 ? { dotTone: "warn" as const } : {}),
+      ...((stats.blockedCount > 0 || Boolean(ledger?.scopeDrift)) ? { dotTone: "warn" as const } : {}),
     },
     {
       id: "deliverables",
@@ -472,31 +495,80 @@ export function MatterLedgerOverviewBoard({
       </div>
 
       {/* Tab 1: 事项 */}
-      {effectiveTab === "items" && (
+      {effectiveTab === "items" && (() => {
+        const drift = ledger?.scopeDrift;
+        const driftedItemIdSet = new Set(drift?.itemIds ?? []);
+        const driftedItems = drift?.itemIds?.length && ledger
+          ? drift.itemIds
+              .map((id) => ledger.items.find((it) => it.id === id))
+              .filter((it): it is MatterLedgerItem => Boolean(it))
+          : [];
+        const driftBannerNode = drift ? (
+          <div className="pp-ledger-drift-card" role="region" aria-label="偏离主线拆分建议">
+            <div className="pp-ledger-drift-head">
+              <span className="pp-ledger-drift-badge">检测到支线偏离</span>
+              <strong className="pp-ledger-drift-title">{drift.suggestedTitle}</strong>
+            </div>
+            <p className="pp-ledger-drift-reason">{drift.reason}</p>
+            {driftedItems.length > 0 && (
+              <div className="pp-ledger-drift-items" aria-label="涉及事项">
+                {driftedItems.map((it) => (
+                  <span key={it.id} className="pp-ledger-scope-tag">{it.title}</span>
+                ))}
+              </div>
+            )}
+            <div className="pp-ledger-drift-actions">
+              {onSplitDrift && (
+                <Button
+                  variant="filled"
+                  size="small"
+                  disabled={busy}
+                  onClick={() => onSplitDrift(drift)}
+                >
+                  拆为新任务
+                </Button>
+              )}
+              <Button
+                variant="text"
+                size="small"
+                disabled={busy}
+                onClick={() => { void onPatchLedger({ dismissScopeDrift: true }); }}
+              >
+                留在当前任务
+              </Button>
+            </div>
+          </div>
+        ) : null;
+
+        return (
         <div className="pp-overview-pane" role="tabpanel" aria-label="事项">
           {!ledger || ledger.items.length === 0 ? (
-            <div className="pp-xray-card pp-ledger-board">
-              <p className="pp-ledger-empty-hint">
-                每轮任务交付后，系统辅助模型会在后台自动提炼并去重核心事项与产出，你也可以随时手动整理或添加。
-              </p>
-              {addingItem ? addItemFormNode : (
-                <div className="pp-ledger-empty-actions">
-                  <Button
-                    variant="glass"
-                    size="small"
-                    disabled={busy || curating}
-                    onClick={() => { void onReconcileFromHistory(); }}
-                  >
-                    {curating ? "整理中…" : "整理概览"}
-                  </Button>
-                  <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
-                    + 添加事项
-                  </Button>
-                </div>
-              )}
+            <div className="pp-overview-pane-stack">
+              {driftBannerNode}
+              <div className="pp-xray-card pp-ledger-board">
+                <p className="pp-ledger-empty-hint">
+                  每轮任务交付后，系统辅助模型会在后台自动提炼并去重核心事项与产出，你也可以随时手动整理或添加。
+                </p>
+                {addingItem ? addItemFormNode : (
+                  <div className="pp-ledger-empty-actions">
+                    <Button
+                      variant="glass"
+                      size="small"
+                      disabled={busy || curating}
+                      onClick={() => { void onReconcileFromHistory(); }}
+                    >
+                      {curating ? "整理中…" : "整理概览"}
+                    </Button>
+                    <Button variant="text" size="small" onClick={() => setAddingItem(true)}>
+                      + 添加事项
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             <div className="pp-overview-pane-stack">
+              {driftBannerNode}
               {stats.totalItems >= 4 && (
                 <div className="pp-overview-pane-toolbar">
                   <div className="pp-ledger-board-filters" role="tablist" aria-label="按状态筛选事项">
@@ -533,6 +605,7 @@ export function MatterLedgerOverviewBoard({
               {visibleItems.map((item) => {
                 const meta = LEDGER_ITEM_STATUS_META[item.status] ?? LEDGER_ITEM_STATUS_META.in_progress;
                 const isFocused = ledger.activeFocusItemId === item.id;
+                const isDrifted = driftedItemIdSet.has(item.id);
                 const linkedDels = (item.deliverableIds ?? [])
                   .map((id) => delById.get(id))
                   .filter((d): d is MatterLedgerDeliverable => Boolean(d));
@@ -541,6 +614,7 @@ export function MatterLedgerOverviewBoard({
                     key={item.id}
                     className="pp-ledger-item-card"
                     data-focused={isFocused || undefined}
+                    data-drifted={isDrifted || undefined}
                     data-status={item.status}
                   >
                     <div className="pp-ledger-item-card-top">
@@ -548,6 +622,7 @@ export function MatterLedgerOverviewBoard({
                         <LedgerStatusIndicator tone={meta.tone} />
                         <span className="pp-ledger-row-title">{item.title}</span>
                         {isFocused && <span className="pp-ledger-focus-tag">聚焦</span>}
+                        {isDrifted && <span className="pp-ledger-drift-item-tag">支线</span>}
                       </div>
                       <select
                         className="pp-ledger-status-select"
@@ -611,6 +686,16 @@ export function MatterLedgerOverviewBoard({
                           聚焦继续
                         </button>
                       )}
+                      {onSplitItem && item.status !== "done" && (
+                        <button
+                          type="button"
+                          className="pp-ledger-strip-btn"
+                          title="将该事项拆出为独立新任务"
+                          onClick={() => onSplitItem(item)}
+                        >
+                          拆新任务
+                        </button>
+                      )}
                       {!isFocused && (
                         <button
                           type="button"
@@ -654,7 +739,8 @@ export function MatterLedgerOverviewBoard({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Tab 2: 产出（外部 MR/PR/分支/文档活状态） */}
       {effectiveTab === "deliverables" && (

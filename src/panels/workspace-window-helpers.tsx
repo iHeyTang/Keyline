@@ -157,9 +157,15 @@ export async function stageFileViaTauriChunks(file: File): Promise<{
 }
 
 export async function encodeDraftAttachments(attachments: AgentDraftAttachment[]) {
-  const encoded: ({ contextId: string; id: string } | { name: string; mime: string; base64: string })[] = [];
+  const encoded: (
+    | { contextId: string; id: string }
+    | { artifactId: string }
+    | { name: string; mime: string; base64: string }
+  )[] = [];
   for (const item of attachments) {
-    if (item.contextId) {
+    if (item.artifactId) {
+      encoded.push({ artifactId: item.artifactId });
+    } else if (item.contextId) {
       encoded.push({ contextId: item.contextId, id: item.id });
     } else if (item.file) {
       if (item.file.size <= 0) throw new Error("不能添加空文件。");

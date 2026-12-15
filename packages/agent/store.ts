@@ -1335,6 +1335,9 @@ export class AgentStore {
       if (typeof attachment === "string") {
         return this.artifact(attachment);
       }
+      if ("artifactId" in attachment) {
+        return this.artifact(attachment.artifactId);
+      }
       if ("stagedPath" in attachment) {
         return this.putArtifactFromStagedFile(
           runId,

@@ -175,6 +175,26 @@ export interface MatterWorkingLedgerCuratorMeta {
   curatedAt: number;
 }
 
+export interface MatterScopeDriftSuggestion {
+  /** Stable fingerprint derived from the drifted topic so user dismissal persists across re-curations. */
+  id: string;
+  /** Concise suggested title for the spun-off task (<= 48 chars). */
+  suggestedTitle: string;
+  /** 1-sentence explanation of how this workstream diverges from the original Matter goal (<= 140 chars). */
+  reason: string;
+  /** Self-contained prefilled brief for the New Task modal (<= 1200 chars). */
+  suggestedBrief: string;
+  /** Optional ledger item IDs in the current Matter that belong to this off-track workstream. */
+  itemIds?: string[];
+  /** Optional recommended project ID from active workspace projects. */
+  suggestedProjectId?: string;
+  /** Optional recommended partner/agent ID. */
+  suggestedAgentId?: string;
+  /** Most recent turn taskId where this drift was observed (for jumping or carrying turn attachments). */
+  sourceTaskId?: string;
+  detectedAt: number;
+}
+
 export interface MatterWorkingLedger {
   version: number;
   activeFocusItemId?: string;
@@ -183,6 +203,10 @@ export interface MatterWorkingLedger {
   deliverables: MatterLedgerDeliverable[];
   decisions: MatterLedgerDecision[];
   turnDeltas: MatterLedgerTurnDelta[];
+  /** Optional gradual multi-turn scope drift suggestion detected by the background Overview Curator. */
+  scopeDrift?: MatterScopeDriftSuggestion;
+  /** Dismissed scope drift IDs so routine re-curations do not repeatedly re-surface the same alert. */
+  dismissedDriftIds?: string[];
   /** True when ephemerally hydrated from historical turns before being explicitly persisted. */
   derived?: boolean;
   /** Metadata about the last System Assistant curation pass that converged this overview. */
@@ -223,6 +247,10 @@ export interface MatterLedgerPatchInput {
     approvalId?: string;
   }>;
   removeDecisionIds?: string[];
+  /** Dismiss the active scope drift suggestion and suppress re-surfacing that same suggestion ID. */
+  dismissScopeDrift?: boolean;
+  /** Clear the active scope drift suggestion (e.g. after splitting it out) without suppressing future drifts. */
+  clearScopeDrift?: boolean;
   deltaSummary?: string;
 }
 export type MailboxKind =
@@ -2159,6 +2187,7 @@ export interface Connection {
 
 export type SendAttachmentInput =
   | string
+  | { artifactId: string }
   | { name: string; mimeType: string; base64: string }
   | { name: string; mimeType: string; stagedPath: string };
 

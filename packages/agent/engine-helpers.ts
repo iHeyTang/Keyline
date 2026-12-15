@@ -36,6 +36,8 @@ export function submissionAttachments(attachments: Send["attachments"], text: st
   for (const upload of uploads) {
     if (typeof upload === "string") {
       validation(upload, "附件标识", 64);
+    } else if (upload && typeof upload === "object" && "artifactId" in upload) {
+      validation(upload.artifactId, "附件标识", 64);
     } else {
       validation(upload?.name, "文件名", 640);
       validation(upload?.mimeType, "文件类型", 128);

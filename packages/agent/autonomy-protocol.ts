@@ -8,6 +8,7 @@ import {
   type DecisionOption,
   type DecisionQuestionKind,
   type DecisionReversibility,
+  type MatterDisposition,
 } from "./protocol.ts";
 
 export type AutonomyPromptMode =
@@ -246,6 +247,72 @@ export function buildCapabilityRequestTurnGuidance(
   return hints.length > 0 ? hints.join("\n\n") : undefined;
 }
 
+const EXPLICIT_STAY_IN_MATTER_RE = /(?:就在(?:当前|这个|本)任务|继续在(?:当前|这个|本)任务|别开新任务|不开新任务|不用(?:开|另起)新任务|顺便一起(?:做了?|改了?|处理)|合并在这个任务里|stay in this (?:task|matter)|keep it in this (?:task|matter)|don'?t split)/i;
+
+/**
+ * True when the user has explicitly asked to stay in the current Matter (e.g. after clicking
+ * "就在本任务继续" on a split suggestion card), so the agent should proceed directly without
+ * re-prompting a scope split.
+ */
+export function isExplicitStayInMatterRequest(userText?: string | null): boolean {
+  if (!userText || !userText.trim()) return false;
+  return EXPLICIT_STAY_IN_MATTER_RE.test(userText);
+}
+
+/**
+ * Lightweight per-turn scope-drift guard injected on Matter follow-ups so partners compare
+ * each new user request against the Matter's original objective & overview before modifying
+ * the workspace, preventing accidental topic drift across long sessions or reopened tasks.
+ */
+export function buildScopeGuardTurnCue(params: {
+  isMatterFollowup?: boolean;
+  isInterveningPartner?: boolean;
+  isExternalChannel?: boolean;
+  userText?: string;
+  priorDisposition?: MatterDisposition;
+  allLedgerItemsDone?: boolean;
+  hasAttachments?: boolean;
+}): string | undefined {
+  if (!params.isMatterFollowup || params.isInterveningPartner) return undefined;
+
+  if (isExplicitStayInMatterRequest(params.userText)) {
+    return "【任务边界确认】用户已明确要求就在当前任务中继续处理本次诉求，无需再次建议拆出新任务，请直接高效推进。";
+  }
+
+  const sensitivityHint = params.priorDisposition === "closed"
+    ? "（特别注意：当前任务此前处于「已完成」状态，刚刚被本条消息重新唤醒；如果用户提的是全新需求而非对原交付物的返工/验收修正，请优先建议另开新任务。）"
+    : params.priorDisposition === "waiting"
+      ? "（特别注意：当前任务此前处于「已搁置」状态，刚刚被本条消息重新唤醒；若用户提的是与原搁置目标无关的新事项，请优先建议另开新任务。）"
+      : params.allLedgerItemsDone
+        ? "（特别注意：当前任务概览中原定事项已基本全部完成；若用户提的是新需求而非原交付收尾，请优先建议另开新任务。）"
+        : "";
+
+  const attachmentNote = params.hasAttachments
+    ? "（用户本轮附带了附件，点击 `splitMatter` 按钮时宿主会自动把本轮附件一并带入新建任务弹窗，无需让用户重传。）"
+    : "";
+
+  if (params.isExternalChannel) {
+    return [
+      `【任务目标边界自检】请先对照「原始任务要求」与「当前任务概览」，判断用户本条新消息是否仍属于当前任务目标。${sensitivityHint}`,
+      "1) 相关延伸、排查暴露的直接根因/阻塞，或 1~2 句能顺手答完的小问题：直接推进或简短答完拉回主线，不要过度打断；",
+      "2) 明显偏离当前目标的新需求/新项目/独立交付物且需要多步执行或改动文件：先暂停不动当前工作区，用 1~2 句话说明原任务目标与新诉求的差异，建议用户另开新任务处理（或明确回复「就在当前任务继续」后再接着做）。",
+    ].join(" ");
+  }
+
+  const extraCloseHint = (params.priorDisposition === "closed" || params.allLedgerItemsDone)
+    ? "若当前任务原目标确已收口，可再附 1 个次按钮 `{\"label\":\"结案并开新任务\",\"variant\":\"glass\",\"splitMatter\":{...,\"closeCurrent\":true}}`。"
+    : (params.priorDisposition === "waiting"
+      ? "可按需附第 3 个次按钮 `{\"label\":\"继续搁置并开新任务\",\"variant\":\"glass\",\"splitMatter\":{...,\"waitCurrent\":true}}`。"
+      : "");
+
+  return [
+    `【任务目标边界自检】动手前先快速对照「原始任务要求」与「当前任务概览」，判断本条消息是否仍服务于当前任务目标：${sensitivityHint}`,
+    "① 强相关延伸、排查中暴露的直接根因/阻塞，或 1~2 句就能答完的顺口插问：直接正常推进或简短答完拉回主线，**切勿过度打断**；",
+    `② **明显偏离当前目标的新需求/另一功能/另一项目或独立交付物，且需要多步执行、改代码、写文档或持续跟进**：**先停手不要修改当前工作区文件**（避免污染当前会话、分支与概览），也不要用 ` + "`team_escalate_to_boss`" + ` 把任务锁成红色阻塞态；改用 1~2 句话坦诚对比「当前任务目标」与「刚提的新诉求」，并在末尾附 1 张精简 ` + "```a2ui" + ` 分流卡（` + `{"type":"Card","title":"建议另开新任务处理","badge":"偏离当前目标","badgeTone":"warn","actions":[{"label":"移到新任务处理","variant":"filled","splitMatter":{"title":"简洁新任务标题","text":"帮用户整理好的完整自包含新任务描述（如有需要带上刚聊到的背景）","projectId":"可选推荐项目ID","agentId":"可选推荐伙伴ID"}},{"label":"就在本任务继续","variant":"glass","prompt":"就在当前任务里继续处理我刚才提的这件事"}]}` + `）。${extraCloseHint}${attachmentNote}`,
+    "③ 轻度关联、可拆可不拆的旁支探索：可先给简短结论/初步判断，再在结尾推进卡里附 1 个次按钮 `splitMatter`（如「拆成独立新任务深挖」），把决定权交给用户。",
+  ].join(" ");
+}
+
 /**
  * Lightweight anti-drift cue injected on Matter follow-ups and long resumed Keyline desktop
  * sessions so partners preserve conclusion-first hierarchy, collapsible details, and a proactive
@@ -330,6 +397,9 @@ export function buildAutonomyProtocolLines(params: {
           "     · 结尾推进卡：```a2ui\\n{\"type\":\"Card\",\"title\":\"一句话收口状态\",\"badge\":\"待验收\",\"badgeTone\":\"accent\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"填写拍板/微调项\",\"variant\":\"glass\",\"prefill\":\"以下几项我确认一下：\\n1. 项目一：\\n2. 项目二：\"}]}\\n```",
           "     · 如需表单控件、图表、`keyline://` 内部链接或分桶处置卡 `triage`，再查阅 `keyline-ui-cards` 技能。",
         ].join("\n"),
+      );
+      pushRule(
+        "守护任务目标边界（防止越聊越偏，宁缺毋滥）：收到任务跟进消息时，先对照原始任务要求与当前任务概览判断是否仍属于同一目标——同目标延伸、排查暴露的直接根因或一句话能顺手答完的小插问直接处理不打断；若是明显偏离当前目标且需要多步执行/改代码/独立跟踪的新需求，先停手不污染当前工作区，简短说明差异并给出含 `splitMatter` 主按钮与「就在本任务继续」次按钮的 ```a2ui 分流卡（外部渠道则用文字简短确认），由用户一键决定另开新任务还是继续在本任务推进。",
       );
     }
   } else if (params.mode === "foreground_chat") {

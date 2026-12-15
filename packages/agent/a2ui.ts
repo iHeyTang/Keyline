@@ -818,6 +818,15 @@ const WAIT_MATTER_INLINE_A2UI_ACTIONS = new Set([
   "defer_matter",
 ]);
 
+const NEW_TASK_INLINE_A2UI_ACTIONS = new Set([
+  "new_task",
+  "open_new_task",
+  "split_matter",
+  "new_matter",
+  "create_task",
+  "fork_matter",
+]);
+
 const PREFILL_INLINE_A2UI_ACTIONS = new Set([
   "prefill_prompt",
   "prefill",
@@ -847,7 +856,7 @@ const OVERVIEW_INLINE_A2UI_ACTIONS = new Set([
   "open_ledger",
 ]);
 
-export type A2UIInlineActionKind = "prefill" | "send" | "link" | "copy" | "close" | "wait" | "overview" | "other";
+export type A2UIInlineActionKind = "prefill" | "send" | "link" | "copy" | "close" | "wait" | "new_task" | "overview" | "other";
 
 export function isReadOnlyInlineA2UIAction(actionName: string): boolean {
   return READ_ONLY_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
@@ -861,6 +870,10 @@ export function isWaitMatterA2UIAction(actionName: string): boolean {
   return WAIT_MATTER_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
 }
 
+export function isNewTaskA2UIAction(actionName: string): boolean {
+  return NEW_TASK_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
+}
+
 export function classifyInlineA2UIAction(actionName: string): A2UIInlineActionKind {
   const normalized = actionName.trim().toLowerCase();
   if (PREFILL_INLINE_A2UI_ACTIONS.has(normalized)) return "prefill";
@@ -869,6 +882,7 @@ export function classifyInlineA2UIAction(actionName: string): A2UIInlineActionKi
   if (COPY_INLINE_A2UI_ACTIONS.has(normalized)) return "copy";
   if (CLOSE_MATTER_INLINE_A2UI_ACTIONS.has(normalized)) return "close";
   if (WAIT_MATTER_INLINE_A2UI_ACTIONS.has(normalized)) return "wait";
+  if (NEW_TASK_INLINE_A2UI_ACTIONS.has(normalized)) return "new_task";
   if (OVERVIEW_INLINE_A2UI_ACTIONS.has(normalized)) return "overview";
   return "other";
 }
@@ -942,6 +956,49 @@ const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
   "ToolEmbed",
 ]);
 
+function extractNewTaskContext(source: Record<string, unknown>): Record<string, A2UIValue<unknown>> {
+  const ctx: Record<string, A2UIValue<unknown>> = {};
+  const rawText = typeof source.text === "string"
+    ? source.text
+    : typeof source.brief === "string"
+      ? source.brief
+      : typeof source.prompt === "string"
+        ? source.prompt
+        : undefined;
+  if (rawText !== undefined && rawText.trim()) {
+    ctx.text = rawText.replace(/\r\n?/g, "\n").trim();
+  }
+  if (typeof source.title === "string" && source.title.trim()) {
+    ctx.title = source.title.replace(/\s+/g, " ").trim().slice(0, 120);
+  }
+  if (typeof source.projectId === "string" && source.projectId.trim()) {
+    ctx.projectId = source.projectId.trim().slice(0, 120);
+  }
+  if (typeof source.agentId === "string" && source.agentId.trim()) {
+    ctx.agentId = source.agentId.trim().slice(0, 120);
+  } else if (typeof source.ownerAgentId === "string" && source.ownerAgentId.trim()) {
+    ctx.agentId = source.ownerAgentId.trim().slice(0, 120);
+  }
+  if (typeof source.reason === "string" && source.reason.trim()) {
+    ctx.reason = source.reason.replace(/\s+/g, " ").trim().slice(0, 200);
+  }
+  if (source.carryAttachments === false) {
+    ctx.carryAttachments = false;
+  } else if (source.carryAttachments === true) {
+    ctx.carryAttachments = true;
+  }
+  if (source.closeCurrent === true || source.closeMatter === true) {
+    ctx.closeCurrent = true;
+  }
+  const waitCurrent = source.waitCurrent ?? source.waitMatter ?? source.shelveCurrent;
+  if (waitCurrent === true) {
+    ctx.waitCurrent = true;
+  } else if (typeof waitCurrent === "string" && waitCurrent.trim()) {
+    ctx.waitCurrent = waitCurrent.replace(/\s+/g, " ").trim().slice(0, 160);
+  }
+  return ctx;
+}
+
 function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec | undefined {
   const rawAction = obj.action;
   if (rawAction && typeof rawAction === "object" && !Array.isArray(rawAction)) {
@@ -955,17 +1012,39 @@ function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec
     }
   }
   if (typeof rawAction === "string" && rawAction.trim()) {
+    const actionName = rawAction.trim();
     const ctx: Record<string, A2UIValue<unknown>> = {};
     if (obj.context && typeof obj.context === "object" && !Array.isArray(obj.context)) {
       Object.assign(ctx, obj.context);
     }
-    if (typeof obj.href === "string") ctx.href = obj.href;
-    if (typeof obj.url === "string") ctx.url = obj.url;
-    if (typeof obj.prompt === "string") ctx.prompt = obj.prompt;
-    if (typeof obj.text === "string") ctx.text = obj.text;
-    if (typeof obj.reason === "string" && obj.reason.trim()) ctx.reason = obj.reason.trim();
-    if (typeof obj.note === "string" && obj.note.trim()) ctx.note = obj.note.trim();
-    return Object.keys(ctx).length > 0 ? { name: rawAction.trim(), context: ctx } : { name: rawAction.trim() };
+    if (isNewTaskA2UIAction(actionName)) {
+      Object.assign(ctx, extractNewTaskContext(obj));
+    } else {
+      if (typeof obj.href === "string") ctx.href = obj.href;
+      if (typeof obj.url === "string") ctx.url = obj.url;
+      if (typeof obj.prompt === "string") ctx.prompt = obj.prompt;
+      if (typeof obj.text === "string") ctx.text = obj.text;
+      if (typeof obj.reason === "string" && obj.reason.trim()) ctx.reason = obj.reason.trim();
+      if (typeof obj.note === "string" && obj.note.trim()) ctx.note = obj.note.trim();
+    }
+    return Object.keys(ctx).length > 0 ? { name: actionName, context: ctx } : { name: actionName };
+  }
+  const newTaskShorthand = obj.splitMatter ?? obj.newTask ?? obj.newMatter ?? obj.openNewTask;
+  if (newTaskShorthand === true) {
+    const ctx = extractNewTaskContext(obj);
+    return Object.keys(ctx).length > 0 ? { name: "split_matter", context: ctx } : { name: "split_matter" };
+  }
+  if (typeof newTaskShorthand === "string" && newTaskShorthand.trim()) {
+    const ctx = extractNewTaskContext(obj);
+    ctx.text = newTaskShorthand.replace(/\r\n?/g, "\n").trim();
+    return { name: "split_matter", context: ctx };
+  }
+  if (newTaskShorthand && typeof newTaskShorthand === "object" && !Array.isArray(newTaskShorthand)) {
+    const ctx = {
+      ...extractNewTaskContext(obj),
+      ...extractNewTaskContext(newTaskShorthand as Record<string, unknown>),
+    };
+    return Object.keys(ctx).length > 0 ? { name: "split_matter", context: ctx } : { name: "split_matter" };
   }
   const href = isSafeA2UIHref(obj.href ?? obj.url);
   if (href) {
@@ -1465,6 +1544,10 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
         || next.waitMatter !== undefined
         || next.shelveMatter !== undefined
         || next.snoozeMatter !== undefined
+        || next.splitMatter !== undefined
+        || next.newTask !== undefined
+        || next.newMatter !== undefined
+        || next.openNewTask !== undefined
       ) {
         const spec = normalizeInlineActionSpec(next);
         if (spec) next.action = spec;
@@ -1486,14 +1569,28 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
         || next.waitMatter !== undefined
         || next.shelveMatter !== undefined
         || next.snoozeMatter !== undefined
+        || next.splitMatter !== undefined
+        || next.newTask !== undefined
+        || next.newMatter !== undefined
+        || next.openNewTask !== undefined
       ) {
         const spec = normalizeInlineActionSpec(next);
         if (spec) next.action = spec;
       }
       break;
     case "Button": {
+      const hasNewTaskHint = (
+        next.splitMatter !== undefined
+        || next.newTask !== undefined
+        || next.newMatter !== undefined
+        || next.openNewTask !== undefined
+        || (typeof next.action === "string" && isNewTaskA2UIAction(next.action))
+        || (next.action && typeof next.action === "object" && !Array.isArray(next.action)
+          && typeof (next.action as Record<string, unknown>).name === "string"
+          && isNewTaskA2UIAction(String((next.action as Record<string, unknown>).name)))
+      );
       if (next.label === undefined) {
-        next.label = next.text ?? "";
+        next.label = hasNewTaskHint ? "" : (next.text ?? "");
       }
       if (!isPathBinding(next.label)) {
         next.label = coerceA2UIText(next.label) ?? "";
@@ -1505,6 +1602,13 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
         next.label = "确认完成";
       } else if (isWaitMatterA2UIAction(spec.name) && (!next.label || (typeof next.label === "string" && !next.label.trim()))) {
         next.label = "先搁置";
+      } else if (isNewTaskA2UIAction(spec.name) && (!next.label || (typeof next.label === "string" && !next.label.trim()))) {
+        const ctx = spec.context ?? {};
+        next.label = ctx.closeCurrent === true
+          ? "结案并开新任务"
+          : ctx.waitCurrent
+            ? "搁置并开新任务"
+            : "移到新任务处理";
       }
       next.action = spec;
       delete next.href;
@@ -1516,7 +1620,23 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       delete next.waitMatter;
       delete next.shelveMatter;
       delete next.snoozeMatter;
+      delete next.splitMatter;
+      delete next.newTask;
+      delete next.newMatter;
+      delete next.openNewTask;
+      delete next.brief;
+      delete next.projectId;
+      delete next.agentId;
+      delete next.ownerAgentId;
+      delete next.carryAttachments;
+      delete next.closeCurrent;
+      delete next.waitCurrent;
+      delete next.shelveCurrent;
       delete next.reason;
+      if (hasNewTaskHint) {
+        delete next.text;
+        delete next.title;
+      }
       break;
     }
     case "Timeline":
@@ -1933,4 +2053,33 @@ export function parseInlineA2UIBlock(
   }
 
   return null;
+}
+
+const A2UI_FENCE_EXTRACT_RE = /```(?:a2ui|keyline-a2ui)\s*\n([\s\S]*?)```/gi;
+
+/**
+ * Detect whether an assistant reply contains an inline A2UI scope-split / new-task suggestion card
+ * (e.g. a `split_matter` / `open_new_task` action). Used by the background Overview Curator to
+ * avoid polluting the current Matter's ledger with unaccepted off-topic split-pause turns.
+ */
+export function replyContainsScopeSplitAction(replyText?: string | null): boolean {
+  if (!replyText || !replyText.includes("```")) return false;
+  let match: RegExpExecArray | null;
+  A2UI_FENCE_EXTRACT_RE.lastIndex = 0;
+  while ((match = A2UI_FENCE_EXTRACT_RE.exec(replyText)) !== null) {
+    const source = match[1]?.trim();
+    if (!source) continue;
+    const surface = parseInlineA2UIBlock(source, "scope-check");
+    if (!surface) continue;
+    for (const comp of Object.values(surface.components)) {
+      if (
+        (comp.type === "Button" || comp.type === "Callout" || comp.type === "EmptyState")
+        && comp.action?.name
+        && isNewTaskA2UIAction(comp.action.name)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

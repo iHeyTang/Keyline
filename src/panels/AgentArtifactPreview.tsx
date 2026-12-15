@@ -1887,6 +1887,7 @@ export function DraftAttachmentPreview({
 }) {
   const nativeId = target.nativeId || target.id;
   const hasContextGrant = Boolean(target.contextId && nativeId && isTauri());
+  const hasArtifactRef = Boolean(target.artifactId && isTauri());
   const effectiveMime = useMemo(
     () => inferPreviewMimeType({ name: target.name, mimeType: target.type || target.file?.type || "" }),
     [target.name, target.type, target.file],
@@ -1894,7 +1895,7 @@ export function DraftAttachmentPreview({
   const effectiveSize = target.size
     ?? target.file?.size
     ?? (target.base64 ? Math.floor((target.base64.length * 3) / 4) : 0);
-  const key = `draft:${target.id}:${target.contextId ?? ""}:${nativeId}:${target.name}:${effectiveSize}`;
+  const key = `draft:${target.id}:${target.contextId ?? ""}:${target.artifactId ?? ""}:${nativeId}:${target.name}:${effectiveSize}`;
   const file = useMemo<AgentArtifactFile>(() => ({
     id: key,
     name: target.name,
@@ -1940,6 +1941,12 @@ export function DraftAttachmentPreview({
     if (target.file) return localObjectUrl;
     if (target.previewUrl && kind === "image") return target.previewUrl;
     if (localObjectUrl) return localObjectUrl;
+    if (hasArtifactRef) {
+      return artifactStreamUrl({
+        id: target.artifactId!,
+        name: target.name,
+      });
+    }
     if (hasContextGrant) {
       return draftAttachmentStreamUrl({
         contextId: target.contextId!,
@@ -1948,7 +1955,7 @@ export function DraftAttachmentPreview({
       });
     }
     return "";
-  }, [hasContextGrant, kind, localObjectUrl, nativeId, target.contextId, target.file, target.name, target.previewUrl]);
+  }, [hasArtifactRef, hasContextGrant, kind, localObjectUrl, nativeId, target.artifactId, target.contextId, target.file, target.name, target.previewUrl]);
 
   const loadBlob = useCallback(async (signal: AbortSignal): Promise<Blob> => {
     if (target.file) {
@@ -1960,6 +1967,14 @@ export function DraftAttachmentPreview({
       const bytes = base64ToBytes(target.base64);
       return new Blob([bytes.slice().buffer], { type: effectiveMime });
     }
+    if (hasArtifactRef) {
+      return readAgentArtifactBlob({
+        id: target.artifactId!,
+        name: target.name,
+        mimeType: effectiveMime,
+        size: effectiveSize,
+      }, signal);
+    }
     if (hasContextGrant) {
       return readDraftAttachmentBlob({
         contextId: target.contextId!,
@@ -1970,7 +1985,7 @@ export function DraftAttachmentPreview({
       }, signal);
     }
     throw new Error("找不到该待发送附件内容。");
-  }, [effectiveMime, effectiveSize, hasContextGrant, nativeId, target.base64, target.contextId, target.file, target.name]);
+  }, [effectiveMime, effectiveSize, hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.name]);
 
   const loadBytes = useCallback(async (signal: AbortSignal): Promise<Uint8Array> => {
     if (target.file) {
@@ -1985,6 +2000,14 @@ export function DraftAttachmentPreview({
     if (target.base64) {
       return base64ToBytes(target.base64);
     }
+    if (hasArtifactRef) {
+      return readAgentArtifactBytes({
+        id: target.artifactId!,
+        name: target.name,
+        mimeType: effectiveMime,
+        size: effectiveSize,
+      }, signal);
+    }
     if (hasContextGrant) {
       return readDraftAttachmentBytes({
         contextId: target.contextId!,
@@ -1998,7 +2021,7 @@ export function DraftAttachmentPreview({
       return new TextEncoder().encode(target.textExcerpt);
     }
     throw new Error("找不到该待发送附件内容。");
-  }, [effectiveMime, effectiveSize, hasContextGrant, nativeId, target.base64, target.contextId, target.file, target.name, target.textExcerpt]);
+  }, [effectiveMime, effectiveSize, hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.name, target.textExcerpt]);
 
   const readTextSlice = useCallback(async (length: number): Promise<{ base64: string; nextOffset: number | null }> => {
     if (target.file) {
@@ -2017,6 +2040,14 @@ export function DraftAttachmentPreview({
         nextOffset: all.length > length ? length : null,
       };
     }
+    if (hasArtifactRef) {
+      const res = await invoke<{ base64: string; nextOffset: number | null }>("agent_artifact_read", {
+        id: target.artifactId!,
+        offset: 0,
+        length,
+      });
+      return { base64: res.base64, nextOffset: res.nextOffset };
+    }
     if (hasContextGrant) {
       const res = await readDraftAttachmentSliceRpc(
         { contextId: target.contextId!, id: nativeId },
@@ -2033,7 +2064,7 @@ export function DraftAttachmentPreview({
       };
     }
     throw new Error("找不到该待发送附件内容。");
-  }, [hasContextGrant, nativeId, target.base64, target.contextId, target.file, target.textExcerpt, target.truncated]);
+  }, [hasArtifactRef, hasContextGrant, nativeId, target.artifactId, target.base64, target.contextId, target.file, target.textExcerpt, target.truncated]);
 
   const combinedHeaderActions = (
     <>

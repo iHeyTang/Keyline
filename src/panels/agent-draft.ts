@@ -8,6 +8,7 @@ export interface AgentDraftAttachment {
   size?: number;
   file?: File;
   contextId?: string;
+  artifactId?: string;
 }
 
 export interface AgentDraftCommand {

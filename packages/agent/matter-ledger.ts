@@ -383,6 +383,16 @@ export function normalizeMatterLedgerPatch(raw: unknown): MatterLedgerPatchInput
     hasAny = true;
   }
 
+  if (obj.dismissScopeDrift === true) {
+    patch.dismissScopeDrift = true;
+    hasAny = true;
+  }
+
+  if (obj.clearScopeDrift === true) {
+    patch.clearScopeDrift = true;
+    hasAny = true;
+  }
+
   if (typeof obj.deltaSummary === "string" && obj.deltaSummary.trim()) {
     patch.deltaSummary = clipLedgerText(obj.deltaSummary, 140);
     hasAny = true;
@@ -802,6 +812,40 @@ export function applyMatterLedgerPatch(
     }
   }
 
+  let scopeDrift = base.scopeDrift
+    ? {
+        ...base.scopeDrift,
+        ...(base.scopeDrift.itemIds ? { itemIds: [...base.scopeDrift.itemIds] } : {}),
+      }
+    : undefined;
+  let dismissedDriftIds = base.dismissedDriftIds ? [...base.dismissedDriftIds] : [];
+
+  if (patch.dismissScopeDrift) {
+    if (scopeDrift) {
+      if (!dismissedDriftIds.includes(scopeDrift.id)) {
+        dismissedDriftIds = [...dismissedDriftIds, scopeDrift.id].slice(-12);
+      }
+      scopeDrift = undefined;
+      changed = true;
+    }
+  } else if (patch.clearScopeDrift) {
+    if (scopeDrift) {
+      scopeDrift = undefined;
+      changed = true;
+    }
+  } else if (scopeDrift?.itemIds?.length) {
+    const remainingDriftItemIds = scopeDrift.itemIds
+      .map((id) => itemIdAlias.get(id) ?? id)
+      .filter((id) => itemById.has(id));
+    if (remainingDriftItemIds.length === 0) {
+      scopeDrift = undefined;
+      changed = true;
+    } else if (remainingDriftItemIds.length !== scopeDrift.itemIds.length) {
+      scopeDrift = { ...scopeDrift, itemIds: remainingDriftItemIds };
+      changed = true;
+    }
+  }
+
   const nextLedger: MatterWorkingLedger = {
     version: changed ? (base.version || 0) + 1 : (base.version || 1),
     ...(activeFocusItemId ? { activeFocusItemId } : {}),
@@ -810,6 +854,8 @@ export function applyMatterLedgerPatch(
     deliverables,
     decisions,
     turnDeltas,
+    ...(scopeDrift ? { scopeDrift } : {}),
+    ...(dismissedDriftIds.length > 0 ? { dismissedDriftIds } : {}),
     ...(ctx.preserveDerivedFlag && base.derived ? { derived: true } : {}),
     ...(base.curatedBy ? { curatedBy: base.curatedBy } : {}),
     updatedAt: changed ? now : base.updatedAt,

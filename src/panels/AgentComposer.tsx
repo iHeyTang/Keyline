@@ -16,7 +16,7 @@ import {
   type SetStateAction,
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
-import { draftAttachmentStreamUrl } from "./agent-image";
+import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
@@ -85,13 +85,20 @@ function ComposerAttachmentChip({
   }, [attachment.file, attachment.contextId, attachment.id, isImage]);
 
   const contextThumbUrl = useMemo(() => {
-    if (!isImage || attachment.file || !attachment.contextId || !isTauri()) return null;
+    if (!isImage || attachment.file || !isTauri()) return null;
+    if (attachment.artifactId) {
+      return artifactStreamUrl({
+        id: attachment.artifactId,
+        name: attachment.name,
+      });
+    }
+    if (!attachment.contextId) return null;
     return draftAttachmentStreamUrl({
       contextId: attachment.contextId,
       id: attachment.id,
       name: attachment.name,
     });
-  }, [attachment.contextId, attachment.file, attachment.id, attachment.name, isImage]);
+  }, [attachment.artifactId, attachment.contextId, attachment.file, attachment.id, attachment.name, isImage]);
 
   const thumbUrl = !thumbFailed ? (fileThumbUrl ?? contextThumbUrl) : null;
 
