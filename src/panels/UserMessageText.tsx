@@ -17,6 +17,11 @@ import type {
   ComposerSlashCommand,
   PlaybookLike,
 } from "../../packages/agent/composer-commands.ts";
+import {
+  detectUnfencedCodeBlock,
+  normalizeCodeLanguage,
+} from "../../packages/agent/code-syntax.ts";
+import { renderHighlightedCode } from "../shared/code-highlight";
 import { parseUserBubbleContent } from "../shared/composer-syntax";
 import {
   remarkUserMessageMarkdown,
@@ -48,14 +53,25 @@ function hasActiveTextSelection(): boolean {
 
 function UserMarkdownCodeBlock({
   source,
+  language,
   children,
   preProps,
 }: {
   source: string;
+  language?: string;
   children: ReactNode;
   preProps: Record<string, unknown>;
 }) {
   const [copied, setCopied] = useState(false);
+  const effectiveLang = useMemo(() => {
+    const normalized = normalizeCodeLanguage(language);
+    if (normalized !== "plain") return normalized;
+    return detectUnfencedCodeBlock(source)?.language ?? "plain";
+  }, [language, source]);
+  const highlighted = useMemo(
+    () => (effectiveLang !== "plain" ? renderHighlightedCode(source, effectiveLang) : null),
+    [effectiveLang, source],
+  );
 
   const handleCopy = () => {
     const run = isTauri()
@@ -68,7 +84,7 @@ function UserMarkdownCodeBlock({
   };
 
   return (
-    <div className="pp-user-md-code-block">
+    <div className="pp-user-md-code-block" data-language={effectiveLang !== "plain" ? effectiveLang : undefined}>
       {source.trim().length > 0 && (
         <div className="pp-user-md-code-actions" role="toolbar" aria-label="代码块操作">
           <button
@@ -80,7 +96,9 @@ function UserMarkdownCodeBlock({
           </button>
         </div>
       )}
-      <pre {...preProps}>{children}</pre>
+      <pre {...preProps}>
+        {highlighted ? <code className={`language-${effectiveLang}`}>{highlighted}</code> : children}
+      </pre>
     </div>
   );
 }
@@ -90,12 +108,16 @@ const UserMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   if (code?.type !== "element" || code.tagName !== "code") {
     return <pre {...props}>{children}</pre>;
   }
+  const classes = code.properties?.className;
+  const primaryLang = Array.isArray(classes)
+    ? classes.map((name) => String(name).replace(/^language-/, "")).find((lang) => lang.trim().length > 0)
+    : undefined;
   const source = code.children
     .map((part) => (part.type === "text" ? part.value : ""))
     .join("")
     .trimEnd();
   return (
-    <UserMarkdownCodeBlock source={source} preProps={props as Record<string, unknown>}>
+    <UserMarkdownCodeBlock source={source} language={primaryLang} preProps={props as Record<string, unknown>}>
       {children}
     </UserMarkdownCodeBlock>
   );

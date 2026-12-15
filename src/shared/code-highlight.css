@@ -1,0 +1,62 @@
+/* Tasteful syntax highlight colors shared across AgentMarkdown, A2UI, and UserMessageText */
+
+.kl-tok-kw { color: #7c3aed; font-weight: 560; }
+.kl-tok-type { color: #0f766e; }
+.kl-tok-fn { color: #0369a1; }
+.kl-tok-str { color: #15803d; }
+.kl-tok-num { color: #b45309; }
+.kl-tok-comment { color: #6b7280; font-style: italic; }
+.kl-tok-prop { color: #0b5cab; }
+.kl-tok-bool { color: #9333ea; }
+.kl-tok-null { color: #9333ea; }
+.kl-tok-op { color: #64748b; }
+.kl-tok-tag { color: #c2410c; }
+.kl-tok-diff-add { color: #15803d; background: color-mix(in srgb, #22c55e 12%, transparent); }
+.kl-tok-diff-del { color: #b91c1c; background: color-mix(in srgb, #ef4444 12%, transparent); }
+.kl-tok-diff-hunk { color: #0b5cab; font-weight: 560; }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .kl-tok-kw { color: #c4b5fd; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-type { color: #5eead4; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-fn { color: #67e8f9; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-str { color: #7ee2a8; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-num { color: #f6c177; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-comment { color: #94a3b8; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-prop { color: #7cc4fa; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-bool { color: #e879f9; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-null { color: #e879f9; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-op { color: #94a3b8; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-tag { color: #fda4af; }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-diff-add { color: #7ee2a8; background: color-mix(in srgb, #22c55e 16%, transparent); }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-diff-del { color: #fca5a5; background: color-mix(in srgb, #ef4444 16%, transparent); }
+  :root:not([data-keyline-appearance="light"]) .kl-tok-diff-hunk { color: #7cc4fa; }
+}
+
+:root[data-keyline-appearance="dark"] .kl-tok-kw,
+.pp-user-bubble-markdown .kl-tok-kw { color: #c4b5fd; }
+:root[data-keyline-appearance="dark"] .kl-tok-type,
+.pp-user-bubble-markdown .kl-tok-type { color: #5eead4; }
+:root[data-keyline-appearance="dark"] .kl-tok-fn,
+.pp-user-bubble-markdown .kl-tok-fn { color: #67e8f9; }
+:root[data-keyline-appearance="dark"] .kl-tok-str,
+.pp-user-bubble-markdown .kl-tok-str { color: #7ee2a8; }
+:root[data-keyline-appearance="dark"] .kl-tok-num,
+.pp-user-bubble-markdown .kl-tok-num { color: #f6c177; }
+:root[data-keyline-appearance="dark"] .kl-tok-comment,
+.pp-user-bubble-markdown .kl-tok-comment { color: #94a3b8; }
+:root[data-keyline-appearance="dark"] .kl-tok-prop,
+.pp-user-bubble-markdown .kl-tok-prop { color: #7cc4fa; }
+:root[data-keyline-appearance="dark"] .kl-tok-bool,
+.pp-user-bubble-markdown .kl-tok-bool { color: #e879f9; }
+:root[data-keyline-appearance="dark"] .kl-tok-null,
+.pp-user-bubble-markdown .kl-tok-null { color: #e879f9; }
+:root[data-keyline-appearance="dark"] .kl-tok-op,
+.pp-user-bubble-markdown .kl-tok-op { color: #94a3b8; }
+:root[data-keyline-appearance="dark"] .kl-tok-tag,
+.pp-user-bubble-markdown .kl-tok-tag { color: #fda4af; }
+:root[data-keyline-appearance="dark"] .kl-tok-diff-add,
+.pp-user-bubble-markdown .kl-tok-diff-add { color: #7ee2a8; background: color-mix(in srgb, #22c55e 16%, transparent); }
+:root[data-keyline-appearance="dark"] .kl-tok-diff-del,
+.pp-user-bubble-markdown .kl-tok-diff-del { color: #fca5a5; background: color-mix(in srgb, #ef4444 16%, transparent); }
+:root[data-keyline-appearance="dark"] .kl-tok-diff-hunk,
+.pp-user-bubble-markdown .kl-tok-diff-hunk { color: #7cc4fa; }

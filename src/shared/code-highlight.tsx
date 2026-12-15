@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { tokenizeCode, type CodeTokenKind } from "../../packages/agent/code-syntax.ts";
+import "./code-highlight.css";
 
 const TOKEN_CLASS_MAP: Record<Exclude<CodeTokenKind, "plain">, string> = {
   keyword: "kl-tok-kw",

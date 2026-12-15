@@ -1,9 +1,33 @@
-.agent-view {
+.agent-view,
+.agent-markdown {
   --agent-column-width: 760px;
   --agent-glyph-space: 29px;
-  --agent-answer-fill: color-mix(in srgb, var(--glass-control) 58%, var(--glass-selection));
-  --agent-code-fill: var(--glass-selection);
-  --agent-scroll-thumb: color-mix(in srgb, var(--glass-secondary) 43%, transparent);
+  --agent-answer-fill: #f6f7f9;
+  --agent-code-fill: #f5f6f8;
+  --agent-code-header-bg: #eef0f4;
+  --agent-code-border: rgb(15 23 42 / 9%);
+  --agent-inline-code-fill: rgb(15 23 42 / 6%);
+  --agent-scroll-thumb: color-mix(in srgb, var(--keyline-text-secondary, #71717a) 40%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-view,
+  :root:not([data-keyline-appearance="light"]) .agent-markdown {
+    --agent-answer-fill: #26262a;
+    --agent-code-fill: #242529;
+    --agent-code-header-bg: #2c2d33;
+    --agent-code-border: rgb(255 255 255 / 10%);
+    --agent-inline-code-fill: rgb(255 255 255 / 9%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .agent-view,
+:root[data-keyline-appearance="dark"] .agent-markdown {
+  --agent-answer-fill: #26262a;
+  --agent-code-fill: #242529;
+  --agent-code-header-bg: #2c2d33;
+  --agent-code-border: rgb(255 255 255 / 10%);
+  --agent-inline-code-fill: rgb(255 255 255 / 9%);
 }
 
 .agent-header-actions { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -225,40 +249,41 @@
 .agent-markdown-link:focus-visible { outline: 2px solid var(--keyline-text-secondary); outline-offset: 1px; }
 .agent-markdown-image { color: var(--glass-secondary); }
 .agent-markdown :not(pre) > code {
-  padding: .12em .3em;
+  padding: .12em .34em;
   border-radius: 4px;
-  background: var(--agent-code-fill);
+  background: var(--agent-inline-code-fill);
   font: .88em var(--keyline-font-mono);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
 .agent-markdown pre {
-  margin: 0;
-  padding: 10px 12px;
+  margin: 0 0 10px;
+  padding: 11px 13px;
   overflow: auto;
-  border-radius: var(--keyline-radius-control);
+  border-radius: 10px;
+  border: 1px solid var(--agent-code-border);
   background: var(--agent-code-fill);
   font: var(--keyline-font-size-label)/1.62 var(--keyline-font-mono);
+  tab-size: 2;
 }
-.agent-markdown pre { margin-bottom: 10px; }
 .agent-markdown pre code { font: inherit; }
 .agent-code-block {
   position: relative;
   margin-bottom: 10px;
-}
-.agent-code-block > pre {
-  margin-bottom: 0;
-}
-.agent-code-block[data-has-header="true"] {
-  border: 1px solid var(--pp-hairline, var(--keyline-surface-border, var(--glass-separator)));
-  border-radius: var(--keyline-radius-control, 9px);
+  border: 1px solid var(--agent-code-border);
+  border-radius: 10px;
   background: var(--agent-code-fill);
   overflow: hidden;
 }
-.agent-code-block[data-has-header="true"] > pre {
+.agent-markdown .agent-code-block > pre {
+  margin: 0;
+  border: 0;
   border-radius: 0;
   background: transparent;
-  padding: 10px 12px 11px;
+  padding: 11px 13px;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .agent-code-header {
   display: flex;
@@ -266,8 +291,8 @@
   justify-content: space-between;
   gap: 8px;
   padding: 5px 8px 5px 12px;
-  border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border, var(--glass-separator)));
-  background: color-mix(in srgb, var(--keyline-text-primary) 2.2%, transparent);
+  border-bottom: 1px solid var(--agent-code-border);
+  background: var(--agent-code-header-bg);
 }
 .agent-code-lang {
   font-family: var(--keyline-font-mono);
@@ -284,7 +309,7 @@
 }
 .agent-code-actions {
   position: absolute;
-  top: 6px;
+  top: 7px;
   right: 8px;
   z-index: 2;
   display: inline-flex;
@@ -303,9 +328,9 @@
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--glass-separator, rgba(128, 128, 128, 0.22));
-  background: color-mix(in srgb, var(--keyline-bg-canvas, #ffffff) 96%, transparent);
-  color: var(--keyline-fg-secondary, #52525b);
+  border: 1px solid var(--agent-code-border);
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas, #ffffff));
+  color: var(--keyline-text-secondary, #52525b);
   font-size: 11px;
   font-weight: 500;
   font-family: inherit;
@@ -324,8 +349,8 @@
   color: var(--keyline-text-primary);
 }
 .agent-code-action-btn:hover {
-  color: var(--keyline-fg, #18181b);
-  border-color: var(--keyline-border, rgba(128, 128, 128, 0.36));
+  color: var(--keyline-text-primary, #18181b);
+  border-color: var(--pp-hairline-strong, rgba(128, 128, 128, 0.28));
 }
 .agent-markdown-table {
   overflow-x: auto;
