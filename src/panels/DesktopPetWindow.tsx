@@ -26,7 +26,10 @@ import { DraftAttachmentPreview } from "./AgentArtifactPreview";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
-import { computeTasksNavBadgeSummary } from "../shared/matter-disposition";
+import {
+  computeTasksNavBadgeSummary,
+  isActionableUrgentInboxItem,
+} from "../shared/matter-disposition";
 import { formatApprovalDisplayTitle } from "../shared/approval-presentation";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import {
@@ -661,7 +664,7 @@ export function DesktopPetWindow() {
     [bundle?.inbox],
   );
   const urgentInboxItems = useMemo(
-    () => pendingInboxItems.filter((item) => item.kind === "decision" || item.kind === "plan_review"),
+    () => pendingInboxItems.filter(isActionableUrgentInboxItem),
     [pendingInboxItems],
   );
   const tasksNavBadge = useMemo(
