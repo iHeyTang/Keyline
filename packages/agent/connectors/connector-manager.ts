@@ -70,15 +70,19 @@ import {
   type PendingRemoteApprovalRef,
 } from "./remote-approval.ts";
 import {
+  FEISHU_MATTER_HANDOFF_CARD_ACTION,
+  buildFeishuMatterHandoffCard,
   buildRemoteHandoffOptions,
   formatRemoteDigestSummary,
   formatRemoteMatterHandoffPrompt,
+  formatRemoteMatterHandoffResolutionNotice,
   formatRemotePlateSummary,
   getDesktopIdleSeconds,
   parseOwnerHandoffReply,
   parseOwnerRemoteCommand,
   type PendingRemoteMatterHandoffRef,
   type RemoteHandoffOption,
+  type RemoteMatterHandoffResolutionKind,
 } from "./remote-task-control.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
@@ -221,8 +225,13 @@ export interface ConnectorManagerDeps {
     rootTaskId: string,
     disposition: MatterDisposition,
     note?: string,
+    source?: "desktop" | "mobile",
   ) => Promise<unknown> | unknown;
-  onInstructMatter?: (rootTaskId: string, instruction: string) => Promise<unknown> | unknown;
+  onInstructMatter?: (
+    rootTaskId: string,
+    instruction: string,
+    source?: "desktop" | "mobile",
+  ) => Promise<unknown> | unknown;
   onCreateMobileTask?: (params: {
     text: string;
     agentId?: string;
@@ -307,12 +316,16 @@ interface RemoteMatterHandoffDelivery {
   rootTaskId: string;
   shortCode: string;
   taskTitle: string;
+  matterPhase?: MatterSummary["matterPhase"];
+  bossSummary?: string;
   agentName?: string;
   options: RemoteHandoffOption[];
   endpointId: string;
   platform: ConnectorPlatform;
   externalChatId: string;
   externalThreadId?: string;
+  externalMessageId?: string;
+  isInteractiveCard?: boolean;
   replyContext?: Record<string, unknown>;
   deliveredAt: number;
   createdAt: number;
@@ -2305,12 +2318,58 @@ export class ConnectorManager {
     }
   }
 
+  private isAuthorizedCardActionOperator(
+    action: ConnectorCardActionEvent,
+    target: { externalChatId: string; externalMessageId?: string },
+  ): boolean {
+    const endpoint = this.store.getEndpoint(action.endpointId);
+    if (!endpoint) return true;
+    const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
+    const hasExplicitOwnerIds = Boolean(
+      endpoint.config.ownerOpenIds?.length
+      || endpoint.config.ownerCanonicalIds?.length
+      || bindings.some((b) => b.scope.ownerCanonicalIds?.length),
+    );
+    const syntheticEvent: NormalizedInboundEvent = {
+      externalEventId: action.eventId ?? `card-${Date.now()}`,
+      platform: action.platform,
+      endpointId: action.endpointId,
+      sourceKind: "owner_dm",
+      externalChatId: action.externalChatId ?? target.externalChatId,
+      ...(action.operatorOpenId ? { senderOpenId: action.operatorOpenId } : {}),
+      ...(action.operatorUnionId ? { senderCanonicalId: action.operatorUnionId } : {}),
+      ...(action.operatorUserId ? { senderUserId: action.operatorUserId } : {}),
+      text: "",
+      mentions: [],
+      mentionsBotSelf: false,
+      mentionsAll: false,
+      timestamp: action.timestamp,
+    };
+    const matchedOwner = bindings.some((binding) => this.resolveIsOwner(endpoint, binding, syntheticEvent));
+    if (hasExplicitOwnerIds && !matchedOwner) {
+      return false;
+    }
+    if (!hasExplicitOwnerIds && !matchedOwner) {
+      const sameTarget = Boolean(
+        (action.externalChatId && action.externalChatId === target.externalChatId)
+        || (action.externalMessageId && target.externalMessageId && action.externalMessageId === target.externalMessageId),
+      );
+      if (!sameTarget) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Handles interactive card button callbacks (e.g. Feishu `card.action.trigger` over WebSocket).
    */
   async handleCardAction(action: ConnectorCardActionEvent): Promise<ConnectorCardActionResult | void> {
     if (this.closed) return;
     const klAction = typeof action.actionValue?.kl_action === "string" ? action.actionValue.kl_action.trim() : "";
+    if (klAction === FEISHU_MATTER_HANDOFF_CARD_ACTION) {
+      return this.handleMatterHandoffCardAction(action);
+    }
     if (klAction !== FEISHU_APPROVAL_CARD_ACTION) return;
 
     const approvalId = typeof action.actionValue.approval_id === "string" ? action.actionValue.approval_id.trim() : "";
@@ -2336,42 +2395,8 @@ export class ConnectorManager {
     }
 
     // Verify owner authorization before resolving
-    const endpoint = this.store.getEndpoint(action.endpointId);
-    if (endpoint) {
-      const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
-      const hasExplicitOwnerIds = Boolean(
-        endpoint.config.ownerOpenIds?.length
-        || endpoint.config.ownerCanonicalIds?.length
-        || bindings.some((b) => b.scope.ownerCanonicalIds?.length),
-      );
-      const syntheticEvent: NormalizedInboundEvent = {
-        externalEventId: action.eventId ?? `card-${Date.now()}`,
-        platform: action.platform,
-        endpointId: action.endpointId,
-        sourceKind: "owner_dm",
-        externalChatId: action.externalChatId ?? matchedDelivery.externalChatId,
-        ...(action.operatorOpenId ? { senderOpenId: action.operatorOpenId } : {}),
-        ...(action.operatorUnionId ? { senderCanonicalId: action.operatorUnionId } : {}),
-        ...(action.operatorUserId ? { senderUserId: action.operatorUserId } : {}),
-        text: "",
-        mentions: [],
-        mentionsBotSelf: false,
-        mentionsAll: false,
-        timestamp: action.timestamp,
-      };
-      const matchedOwner = bindings.some((binding) => this.resolveIsOwner(endpoint, binding, syntheticEvent));
-      if (hasExplicitOwnerIds && !matchedOwner) {
-        return { toast: { type: "warning", content: "仅管理员本人可操作此拍板卡片" } };
-      }
-      if (!hasExplicitOwnerIds && !matchedOwner) {
-        const sameTarget = Boolean(
-          (action.externalChatId && action.externalChatId === matchedDelivery.externalChatId)
-          || (action.externalMessageId && action.externalMessageId === matchedDelivery.externalMessageId),
-        );
-        if (!sameTarget) {
-          return { toast: { type: "warning", content: "仅管理员本人可操作此拍板卡片" } };
-        }
-      }
+    if (!this.isAuthorizedCardActionOperator(action, matchedDelivery)) {
+      return { toast: { type: "warning", content: "仅管理员本人可操作此拍板卡片" } };
     }
 
     const optionId = typeof action.actionValue.option_id === "string" && action.actionValue.option_id.trim()
@@ -2429,6 +2454,63 @@ export class ConnectorManager {
       this.remoteApprovalsById.delete(approvalId);
       console.warn(`[connectors] card approval resolution failed (${approvalId}):`, err);
       return { toast: { type: "info", content: "该待拍板已处理" } };
+    }
+  }
+
+  private async handleMatterHandoffCardAction(
+    action: ConnectorCardActionEvent,
+  ): Promise<ConnectorCardActionResult> {
+    const rootTaskId = typeof action.actionValue.root_task_id === "string"
+      ? action.actionValue.root_task_id.trim()
+      : "";
+    const rawKind = typeof action.actionValue.action_kind === "string"
+      ? action.actionValue.action_kind.trim()
+      : "";
+    if (!rootTaskId || (rawKind !== "close" && rawKind !== "wait") || !this.deps.onSetMatterDisposition) {
+      return { toast: { type: "warning", content: "该任务卡片已失效" } };
+    }
+
+    const delivery = this.remoteHandoffsByTaskId.get(rootTaskId);
+    if (!delivery) {
+      return { toast: { type: "info", content: "该待处理任务已处理或已过期" } };
+    }
+    if (delivery.endpointId !== action.endpointId) {
+      return { toast: { type: "warning", content: "未找到对应的待处理任务" } };
+    }
+    if (action.externalMessageId && delivery.externalMessageId && action.externalMessageId !== delivery.externalMessageId) {
+      return { toast: { type: "info", content: "该卡片已有更新，请查看最新消息" } };
+    }
+    if (!this.isAuthorizedCardActionOperator(action, delivery)) {
+      return { toast: { type: "warning", content: "仅管理员本人可操作此任务卡片" } };
+    }
+
+    const note = typeof action.formValue?.note === "string" && action.formValue.note.trim()
+      ? action.formValue.note.trim()
+      : undefined;
+    const disposition: MatterDisposition = rawKind === "close" ? "closed" : "waiting";
+    const shortTitle = delivery.taskTitle.replace(/\s+/g, " ").trim().slice(0, 28);
+
+    try {
+      await this.deps.onSetMatterDisposition(rootTaskId, disposition, note, "mobile");
+      if (this.remoteHandoffsByTaskId.has(rootTaskId)) {
+        await this.notifyMatterHandoffHandled(rootTaskId, {
+          outcome: rawKind,
+          source: "mobile",
+          ...(note ? { note } : {}),
+        });
+      }
+      return {
+        toast: {
+          type: "success",
+          content: rawKind === "close"
+            ? `已标记完成：${shortTitle}`
+            : `已移入等待中：${shortTitle}`,
+        },
+      };
+    } catch (err) {
+      await this.notifyMatterHandoffHandled(rootTaskId, { outcome: "handled", source: "mobile" });
+      console.warn(`[connectors] card handoff action failed (${rootTaskId}):`, err);
+      return { toast: { type: "info", content: "该任务状态已变化" } };
     }
   }
 
@@ -2514,9 +2596,72 @@ export class ConnectorManager {
     this.pendingHandoffTimers.set(rootTaskId, timer);
   }
 
-  notifyMatterHandoffHandled(rootTaskId: string): void {
+  private async patchFeishuMatterHandoffCard(
+    delivery: RemoteMatterHandoffDelivery,
+    options: {
+      outcome: RemoteMatterHandoffResolutionKind;
+      source: "desktop" | "mobile";
+      note?: string;
+    },
+  ): Promise<void> {
+    if (
+      this.closed
+      || delivery.platform !== "feishu"
+      || !delivery.isInteractiveCard
+      || !delivery.externalMessageId
+      || !this.plugins.get(delivery.platform)?.updateMessage
+    ) {
+      return;
+    }
+    const updatedCard = buildFeishuMatterHandoffCard({
+      shortCode: delivery.shortCode,
+      rootTaskId: delivery.rootTaskId,
+      taskTitle: delivery.taskTitle,
+      matterPhase: delivery.matterPhase,
+      bossSummary: delivery.bossSummary,
+      agentName: delivery.agentName,
+      state: "resolved",
+      outcome: options.outcome,
+      source: options.source,
+      ...(options.note ? { note: options.note } : {}),
+    });
+    const noticeText = formatRemoteMatterHandoffResolutionNotice({
+      shortCode: delivery.shortCode,
+      taskTitle: delivery.taskTitle,
+      outcome: options.outcome,
+      source: options.source,
+      ...(options.note ? { note: options.note } : {}),
+    });
+    try {
+      await this.updateMessageViaEndpoint(
+        delivery.endpointId,
+        delivery.externalMessageId,
+        { text: noticeText, title: delivery.taskTitle, format: "card", cardPayload: updatedCard },
+      );
+    } catch (err) {
+      if (this.closed) return;
+      console.warn(`[connectors] feishu handoff card in-place update failed (${delivery.endpointId}):`, err);
+    }
+  }
+
+  async notifyMatterHandoffHandled(
+    rootTaskId: string,
+    options?: {
+      outcome?: RemoteMatterHandoffResolutionKind;
+      source?: "desktop" | "mobile";
+      note?: string;
+    },
+  ): Promise<void> {
     this.cancelPendingHandoffTimer(rootTaskId);
+    const delivery = this.remoteHandoffsByTaskId.get(rootTaskId);
+    if (!delivery) return;
+    // Remove synchronously before any await so concurrent notifications never duplicate
     this.remoteHandoffsByTaskId.delete(rootTaskId);
+    await this.patchFeishuMatterHandoffCard(delivery, {
+      outcome: options?.outcome ?? "handled",
+      source: options?.source ?? "desktop",
+      ...(options?.note ? { note: options.note } : {}),
+    });
   }
 
   private async dispatchScheduledMatterHandoff(
@@ -2569,11 +2714,18 @@ export class ConnectorManager {
     const shortCode = existing?.shortCode ?? `#T${this.nextRemoteHandoffSeq++}`;
     const options = buildRemoteHandoffOptions();
     const agentName = this.deps.getAgentName(matter.ownerAgentId);
+    const existingOtherCount = this.listPendingRemoteHandoffsForChat(
+      target.endpoint.id,
+      target.link.externalChatId,
+    ).filter((item) => item.rootTaskId !== rootTaskId).length;
+    const totalPendingCount = existingOtherCount + 1;
     const replyContext = this.buildProactiveReplyContext(target.endpoint.platform, target.link.metadata);
     const delivery: RemoteMatterHandoffDelivery = {
       rootTaskId,
       shortCode,
       taskTitle: matter.task.title,
+      matterPhase: matter.matterPhase,
+      ...(matter.bossSummary ? { bossSummary: matter.bossSummary } : {}),
       agentName,
       options,
       endpointId: target.endpoint.id,
@@ -2592,8 +2744,23 @@ export class ConnectorManager {
       agentName,
       options,
     });
+    const useFeishuCard = target.endpoint.platform === "feishu";
+    const cardPayload = useFeishuCard
+      ? buildFeishuMatterHandoffCard({
+          shortCode,
+          rootTaskId,
+          taskTitle: matter.task.title,
+          matterPhase: matter.matterPhase,
+          bossSummary: matter.bossSummary,
+          agentName,
+          options,
+          totalPendingCount,
+          state: "pending",
+        })
+      : undefined;
+
     try {
-      await this.sendViaEndpoint(
+      const sent = await this.sendViaEndpoint(
         target.endpoint.id,
         {
           externalChatId: target.link.externalChatId,
@@ -2601,10 +2768,51 @@ export class ConnectorManager {
           sourceKind: "owner_dm",
           ...(replyContext ? { replyContext } : {}),
         },
-        { text: promptText, format: "markdown" },
+        useFeishuCard
+          ? { text: promptText, title: matter.task.title, format: "card", cardPayload }
+          : { text: promptText, format: "markdown" },
       );
+      if (sent.externalMessageId && !sent.externalMessageId.startsWith("feishu-")) {
+        delivery.externalMessageId = sent.externalMessageId;
+      }
+      if (useFeishuCard) {
+        delivery.isInteractiveCard = true;
+      }
+      // If an older interactive card for this same task existed, clear its stale buttons now that the newer card landed.
+      if (
+        existing
+        && existing.isInteractiveCard
+        && existing.externalMessageId
+        && existing.externalMessageId !== delivery.externalMessageId
+      ) {
+        void this.patchFeishuMatterHandoffCard(existing, { outcome: "superseded", source: "desktop" });
+      }
+      // Race guard: if the matter was already handled/viewed while the IM send was in-flight, immediately patch the Feishu card so stale buttons disappear.
+      if (
+        this.remoteHandoffsByTaskId.get(rootTaskId) !== delivery
+        && useFeishuCard
+        && delivery.externalMessageId
+      ) {
+        const latest = this.deps.getMatterSummary?.(rootTaskId);
+        const raceOutcome: RemoteMatterHandoffResolutionKind = latest?.disposition === "closed"
+          ? "close"
+          : latest?.disposition === "waiting"
+            ? "wait"
+            : latest?.disposition === "in_progress"
+              ? "followup"
+              : (latest?.lastViewedAt && latest.lastViewedAt >= deliveredAt)
+                ? "viewed"
+                : "handled";
+        await this.patchFeishuMatterHandoffCard(delivery, {
+          outcome: raceOutcome,
+          source: "desktop",
+          ...(latest?.waitingMeta?.reason ? { note: latest.waitingMeta.reason } : {}),
+        });
+      }
     } catch (err) {
-      this.remoteHandoffsByTaskId.delete(rootTaskId);
+      if (this.remoteHandoffsByTaskId.get(rootTaskId) === delivery) {
+        this.remoteHandoffsByTaskId.delete(rootTaskId);
+      }
       console.warn(`[connectors] remote handoff push failed (${target.endpoint.id}):`, err);
     }
   }
@@ -2721,8 +2929,14 @@ export class ConnectorManager {
 
     try {
       if (match.kind === "close" && this.deps.onSetMatterDisposition) {
-        await this.deps.onSetMatterDisposition(match.rootTaskId, "closed", match.note);
-        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.deps.onSetMatterDisposition(match.rootTaskId, "closed", match.note, "mobile");
+        if (this.remoteHandoffsByTaskId.has(match.rootTaskId)) {
+          await this.notifyMatterHandoffHandled(match.rootTaskId, {
+            outcome: "close",
+            source: "mobile",
+            ...(match.note ? { note: match.note } : {}),
+          });
+        }
         await this.replyInOwnerDm(
           endpoint,
           channelLink,
@@ -2733,8 +2947,14 @@ export class ConnectorManager {
         return true;
       }
       if (match.kind === "wait" && this.deps.onSetMatterDisposition) {
-        await this.deps.onSetMatterDisposition(match.rootTaskId, "waiting", match.note);
-        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.deps.onSetMatterDisposition(match.rootTaskId, "waiting", match.note, "mobile");
+        if (this.remoteHandoffsByTaskId.has(match.rootTaskId)) {
+          await this.notifyMatterHandoffHandled(match.rootTaskId, {
+            outcome: "wait",
+            source: "mobile",
+            ...(match.note ? { note: match.note } : {}),
+          });
+        }
         await this.replyInOwnerDm(
           endpoint,
           channelLink,
@@ -2745,8 +2965,14 @@ export class ConnectorManager {
         return true;
       }
       if (match.kind === "followup" && match.note && this.deps.onInstructMatter) {
-        await this.deps.onInstructMatter(match.rootTaskId, match.note);
-        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+        await this.deps.onInstructMatter(match.rootTaskId, match.note, "mobile");
+        if (this.remoteHandoffsByTaskId.has(match.rootTaskId)) {
+          await this.notifyMatterHandoffHandled(match.rootTaskId, {
+            outcome: "followup",
+            source: "mobile",
+            note: match.note,
+          });
+        }
         await this.replyInOwnerDm(
           endpoint,
           channelLink,
@@ -2758,7 +2984,7 @@ export class ConnectorManager {
       }
       return false;
     } catch (err) {
-      this.remoteHandoffsByTaskId.delete(match.rootTaskId);
+      await this.notifyMatterHandoffHandled(match.rootTaskId, { outcome: "handled", source: "mobile" });
       console.warn(`[connectors] mobile handoff action failed (${match.rootTaskId}):`, err);
       await this.replyInOwnerDm(
         endpoint,
