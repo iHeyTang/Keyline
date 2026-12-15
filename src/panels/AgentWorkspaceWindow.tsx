@@ -93,6 +93,7 @@ import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
   countPendingChatApprovalsByChannel,
+  formatApprovalDisplayTitle,
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation";
@@ -4114,14 +4115,18 @@ export function AgentWorkspaceWindow({
       for (const ap of pendingApprovals) {
         if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
+        const matterTitle = ap.rootTaskId
+          ? matters.find((m) => m.task.id === ap.rootTaskId)?.task.title?.trim()
+          : undefined;
+        const displayTitle = formatApprovalDisplayTitle(ap, { contextTitle: matterTitle });
         const engineLabel = typeof ap.detail?.engine === "string" && ap.detail.engine.trim()
           ? ap.detail.engine.trim()
           : (typeof ap.detail?.runtimeName === "string" ? ap.detail.runtimeName : "");
         void invoke("desktop_notify", {
           id: `live-approval:${ap.id}`,
           title: "需要审批确认",
-          subtitle: [agent?.name, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
-          body: ap.title,
+          subtitle: [agent?.name, matterTitle, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
+          body: displayTitle,
           target: { section: "inbox" },
         }).catch(() => {});
       }
@@ -4132,7 +4137,7 @@ export function AgentWorkspaceWindow({
     if (bundle) {
       approvalsHydratedRef.current = true;
     }
-  }, [agentsById, bundle, pendingApprovals]);
+  }, [agentsById, bundle, matters, pendingApprovals]);
   const inboxItems = bundle?.inbox ?? [];
   const tasksNavBadge = useMemo(
     () => computeTasksNavBadgeSummary(matters, inboxItems),

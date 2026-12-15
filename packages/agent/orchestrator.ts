@@ -987,11 +987,18 @@ export class TeamOrchestrator {
     });
 
     if (exceeded) {
+      const failedSubtaskTitle = failedTask.id !== matter.id
+        && failedTask.title.trim()
+        && failedTask.title.trim() !== matter.title.trim()
+        ? failedTask.title.trim()
+        : "";
       this.escalateMatterToBoss({
         rootTaskId: matter.id,
         taskId: failedTask.id,
         ownerAgentId,
-        title: `「${matter.title}」在「${failedTask.title}」受阻，待你拍板`,
+        title: failedSubtaskTitle
+          ? `子步骤「${failedSubtaskTitle}」执行受阻，待你拍板`
+          : "执行受阻，待你拍板",
         summary: `负责人在内部已完成 ${maxAttempts} 次自救仍无法自动恢复。最后一次失败原因：${boundText(reason, 280)}`,
       });
       return;
@@ -1479,7 +1486,7 @@ export class TeamOrchestrator {
                 rootTaskId: rootId,
                 taskId: task.id,
                 ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-                title: `「${matter.title}」跟进执行受阻，待你拍板`,
+                title: "跟进执行受阻，待你拍板",
                 summary: task.error || `跟进响应未能顺利完成（${status}）`,
               });
               this.callbacks.scheduleTick();
@@ -1519,7 +1526,7 @@ export class TeamOrchestrator {
             rootTaskId: rootId,
             taskId: task.id,
             ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-            title: `「${matter.title}」负责人排查失败，待你拍板`,
+            title: "负责人排查失败，待你拍板",
             summary: task.error || "牵头负责人在内部自救时执行中断，请确认下一步方案。",
           });
         } else {
@@ -1559,7 +1566,7 @@ export class TeamOrchestrator {
               rootTaskId: task.id,
               taskId: task.id,
               ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: `「${task.title}」执行受阻，待你拍板`,
+              title: "执行受阻，待你拍板",
               summary: task.error || `执行未能顺利完成（${status}）`,
             });
             return;
@@ -1731,7 +1738,7 @@ export class TeamOrchestrator {
               rootTaskId: rootId,
               taskId: task.id,
               ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: `「${matter.title}」排查后仍有步骤被前置异常阻塞，待你拍板`,
+              title: "排查后仍有步骤被前置异常阻塞，待你拍板",
               summary: summaryLine,
             });
           } else {

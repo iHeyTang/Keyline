@@ -7,6 +7,7 @@ import type {
 import { extractReadableSummary, stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
+  formatApprovalDisplayTitle,
   formatInboxItemCompactLabel,
   groupPendingInboxItems,
   resolveInboxItemSource,
@@ -503,7 +504,11 @@ export function InboxView({
                     const sourceShortLabel = source.kind === "partner_chat" && agent && source.name === agent.name
                       ? source.typeLabel
                       : source.fullLabel;
-                    const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
+                    const cleanTitle = item.kind === "decision" && item.approval
+                      ? formatApprovalDisplayTitle(item.approval, {
+                          contextTitle: source.kind === "task" ? source.name : undefined,
+                        })
+                      : item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
                     const cleanSummary = extractReadableSummary(item.summary, 96);
                     return (
                       <button
@@ -579,7 +584,7 @@ export function InboxView({
                         {visiblePreviews.map((item, idx) => (
                           <div key={item.id} className="pp-inbox-group-preview-line">
                             <span className="pp-inbox-group-preview-idx">{idx + 1}.</span>
-                            <span>{formatInboxItemCompactLabel(item)}</span>
+                            <span>{formatInboxItemCompactLabel(item, { contextTitle: source.kind === "task" ? source.name : undefined })}</span>
                           </div>
                         ))}
                         {hiddenCount > 0 && (
@@ -625,7 +630,11 @@ export function InboxView({
                   : source.fullLabel;
                 const isResolved = item.status === "resolved";
                 const badgeLabel = isResolved ? meta.resolvedLabel : meta.pendingLabel;
-                const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
+                const cleanTitle = item.kind === "decision" && item.approval
+                  ? formatApprovalDisplayTitle(item.approval, {
+                      contextTitle: source.kind === "task" ? source.name : undefined,
+                    })
+                  : item.title.replace(/^(?:已交付|审阅计划)：\s*/, "");
                 const cleanSummary = extractReadableSummary(item.summary, 96);
                 return (
                   <button
@@ -779,6 +788,7 @@ export function InboxView({
                             <DecisionCard
                               approval={ap}
                               agent={apAgent}
+                              contextTitle={groupSource.kind === "task" ? groupSource.name : undefined}
                               onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
                               onOpenLink={onOpenLink}
                             />
@@ -1003,7 +1013,11 @@ export function InboxView({
                       </div>
                       {!isPending && (
                         <>
-                          <h2 className="pp-inbox-doc-title">{approval.title}</h2>
+                          <h2 className="pp-inbox-doc-title">
+                            {formatApprovalDisplayTitle(approval, {
+                              contextTitle: selectedSource?.kind === "task" ? selectedSource.name : undefined,
+                            })}
+                          </h2>
                           {agent && (
                             <div className="pp-inbox-doc-meta">
                               <span className="pp-inbox-meta-actor">
@@ -1020,6 +1034,7 @@ export function InboxView({
                       <DecisionCard
                         approval={approval}
                         agent={agent}
+                        contextTitle={selectedSource?.kind === "task" ? selectedSource.name : undefined}
                         onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
                         onOpenLink={onOpenLink}
                       />

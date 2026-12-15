@@ -8,6 +8,7 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 import { formatApprovalDecisionOutcome } from "../../packages/agent/execution-trace.ts";
+import { formatApprovalDisplayTitle } from "./approval-presentation.ts";
 
 export type SystemNoticeTone = "muted" | "accent" | "ready" | "warn" | "error" | "purple";
 
@@ -47,6 +48,7 @@ export type MatterTimelinePresentation =
 
 export interface MatterTimelinePresentationContext {
   rootTaskId: string;
+  matterTitle?: string;
   decisions?: readonly ApprovalRequest[];
   timeline?: readonly MatterTimelineItem[];
   foldedDecisionIds?: ReadonlySet<string>;
@@ -557,12 +559,20 @@ export function classifyMatterTimelineItem(
       decisionNote && !ev.body.includes(decisionNote) ? `批注：${decisionNote}` : "",
     ].filter(Boolean);
 
+    const displayTitle = formatApprovalDisplayTitle(
+      {
+        title: ev.title,
+        actionKind: actionKind ?? "owner_escalation",
+      },
+      { contextTitle: ctx.matterTitle },
+    );
+
     return {
       kind: "system_notice",
       icon: actionKind === "browser_takeover" ? "action" : "shield",
       tone: outcome.tone,
       badge: { label: outcome.label, tone: outcome.tone },
-      label: ev.title,
+      label: displayTitle || ev.title,
       ...(decisionNote ? { note: decisionNote } : {}),
       ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
       displayAt: ev.at,

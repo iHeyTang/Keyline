@@ -1284,6 +1284,7 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
     assert.equal(buttons[2].behaviors[0].value.status, "rejected");
 
     // 4-option escalation card keeps every label completely untruncated in full-width rows
+    // and surfaces matterTitle as compact context when approval.title omits the enclosing task title
     const escalationCard = buildFeishuApprovalCard({
       shortCode: "#A2",
       approval: {
@@ -1291,7 +1292,7 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
         channelId: "ch-1",
         agentId: "agent:liaison",
         actionKind: "owner_escalation",
-        title: "「跟进需求」跟进执行受阻，待你拍板",
+        title: "跟进执行受阻，待你拍板",
         summary: "本地 CLI 执行超时。",
         status: "pending",
         createdAt: Date.now(),
@@ -1303,8 +1304,12 @@ describe("Part C: Feishu Interactive Approval Card (JSON 2.0) & Button Callbacks
         ],
       },
       agentName: "飞书事务助理",
+      matterTitle: "跟进需求",
       state: "pending",
     });
+    const escPreview = escalationCard.body.elements.find((el) => el.tag === "markdown");
+    assert.ok(escPreview?.content.includes("跟进执行受阻，待你拍板"));
+    assert.ok(escPreview?.content.includes("任务：跟进需求"));
     const escButtons = escalationCard.body.elements.filter((el) => el.tag === "button");
     assert.equal(escButtons.length, 4);
     assert.deepEqual(

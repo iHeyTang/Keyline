@@ -47,6 +47,7 @@ import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import {
   APPROVAL_ACTION_KIND_LABELS,
   extractApprovalDetailSummary,
+  formatApprovalDisplayTitle,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
   resolveApprovalOptions,
@@ -233,6 +234,7 @@ export function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
 export function DecisionCard({
   approval,
   agent,
+  contextTitle,
   compact = false,
   onResolve,
   onOpenMatter,
@@ -240,6 +242,7 @@ export function DecisionCard({
 }: {
   approval: ApprovalRequest;
   agent?: AgentProfile;
+  contextTitle?: string | null;
   compact?: boolean;
   onResolve: (
     approvalId: string,
@@ -267,6 +270,7 @@ export function DecisionCard({
   }, [approval.id, meta.initialDraftText]);
 
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? "操作审批";
+  const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle });
   const options = useMemo(
     () => resolveApprovalOptions(approval, "批准执行", "驳回"),
     [approval],
@@ -339,7 +343,7 @@ export function DecisionCard({
         </div>
         <div className="pp-decision-title-wrap">
           <span className="pp-dot" data-state="warn" />
-          <span className="pp-decision-title">{approval.title}</span>
+          <span className="pp-decision-title">{displayTitle}</span>
         </div>
       </div>
 
@@ -2284,6 +2288,7 @@ export const TasksView = memo(function TasksView({
                   <DecisionCard
                     approval={item.approval}
                     agent={itemAgent}
+                    contextTitle={source.kind === "task" ? source.name : undefined}
                     onResolve={onResolveApproval}
                     onOpenMatter={item.approval.rootTaskId ? ((rootId) => handleSelectMatterItem(rootId)) : undefined}
                     onOpenLink={onOpenLink}

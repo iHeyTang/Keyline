@@ -261,6 +261,7 @@ interface RemoteApprovalDelivery {
   shortCode: string;
   approval: ApprovalRequest;
   agentName?: string;
+  matterTitle?: string;
   endpointId: string;
   platform: ConnectorPlatform;
   externalChatId: string;
@@ -2134,6 +2135,9 @@ export class ConnectorManager {
     const { endpoint, link } = target;
     const shortCode = `#A${this.nextRemoteApprovalSeq++}`;
     const agentName = this.deps.getAgentName(approval.agentId);
+    const matterTitle = approval.rootTaskId
+      ? this.deps.getMatterSummary?.(approval.rootTaskId)?.task.title?.trim() || undefined
+      : undefined;
     const createdAt = Date.now();
     const existingCount = this.listPendingRemoteApprovalsForChat(endpoint.id, link.externalChatId).length;
     const totalPendingCount = existingCount + 1;
@@ -2143,6 +2147,7 @@ export class ConnectorManager {
       shortCode,
       approval,
       agentName,
+      ...(matterTitle ? { matterTitle } : {}),
       endpointId: endpoint.id,
       platform: endpoint.platform,
       externalChatId: link.externalChatId,
@@ -2158,6 +2163,7 @@ export class ConnectorManager {
       shortCode,
       approval,
       agentName,
+      ...(matterTitle ? { matterTitle } : {}),
       totalPendingCount,
     });
     const useFeishuCard = endpoint.platform === "feishu";
@@ -2166,6 +2172,7 @@ export class ConnectorManager {
           shortCode,
           approval,
           agentName,
+          ...(matterTitle ? { matterTitle } : {}),
           totalPendingCount,
           state: "pending",
         })

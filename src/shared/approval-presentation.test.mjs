@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   countPendingChatApprovalsByChannel,
   extractApprovalDetailSummary,
+  formatApprovalDisplayTitle,
   formatApprovalTabLabel,
   formatInboxItemCompactLabel,
   groupPendingInboxItems,
@@ -472,6 +473,84 @@ test("approval cards stack metadata badges above full-width titles so badges nev
     paperclipSrc.indexOf('className="pp-decision-meta"') < paperclipSrc.indexOf('className="pp-decision-title-wrap"'),
     "DecisionCard should place metadata badges in a dedicated row above the title",
   );
+});
+
+test("formatApprovalDisplayTitle and formatApprovalTabLabel omit redundant matter titles while preserving non-task brackets", async () => {
+  const legacyFollowup = makeApproval({
+    id: "ap-legacy-followup",
+    actionKind: "owner_escalation",
+    title: "「苹果审核被拒绝了，看下是什么情况」跟进执行受阻，待你拍板",
+    summary: "ACP 执行超时。",
+    detail: { questionKind: "choice" },
+  });
+  assert.equal(formatApprovalDisplayTitle(legacyFollowup), "跟进执行受阻，待你拍板");
+  assert.equal(
+    formatApprovalDisplayTitle(legacyFollowup, { contextTitle: "已改名后的新任务标题" }),
+    "跟进执行受阻，待你拍板",
+  );
+  const legacyTab = formatApprovalTabLabel(legacyFollowup, { contextTitle: "苹果审核被拒绝了，看下是什么情况" });
+  assert.equal(legacyTab.tabLabel, "拍板 · 跟进执行受阻");
+  assert.equal(legacyTab.tooltip, "事项拍板 — 跟进执行受阻，待你拍板");
+
+  const legacySubtask = makeApproval({
+    id: "ap-legacy-subtask",
+    actionKind: "owner_escalation",
+    title: "「苹果审核被拒绝了」在「打包上传」受阻，待你拍板",
+    summary: "多次重试失败",
+    detail: {},
+  });
+  assert.equal(formatApprovalDisplayTitle(legacySubtask), "子步骤「打包上传」执行受阻，待你拍板");
+  assert.equal(formatApprovalTabLabel(legacySubtask).tabLabel, "拍板 · 子步骤「打包上传」执行受阻");
+
+  const customWithContext = makeApproval({
+    id: "ap-custom-ctx",
+    actionKind: "owner_escalation",
+    title: "「苹果审核被拒绝了，看下是什么情况」是否允许重新提交审核？",
+    summary: "请确认",
+    detail: {},
+  });
+  assert.equal(
+    formatApprovalDisplayTitle(customWithContext, { contextTitle: "苹果审核被拒绝了，看下是什么情况" }),
+    "是否允许重新提交审核？",
+  );
+  assert.equal(
+    formatApprovalDisplayTitle(customWithContext, { contextTitle: "其他任务" }),
+    "「苹果审核被拒绝了，看下是什么情况」是否允许重新提交审核？",
+  );
+
+  const nonTaskBrackets = makeApproval({
+    id: "ap-cap-keep",
+    actionKind: "capability_grant",
+    title: "允许「superun 飞书事务助理」开启「Keyline 微工具与扩展」权限？",
+    summary: "需要开启权限",
+    detail: {},
+  });
+  assert.equal(
+    formatApprovalDisplayTitle(nonTaskBrackets, { contextTitle: "苹果审核被拒绝了，看下是什么情况" }),
+    "允许「superun 飞书事务助理」开启「Keyline 微工具与扩展」权限？",
+  );
+
+  const exactContextOnly = makeApproval({
+    id: "ap-exact-only",
+    actionKind: "owner_escalation",
+    title: "「苹果审核被拒绝了」",
+    summary: "兜底不清空",
+    detail: {},
+  });
+  assert.equal(
+    formatApprovalDisplayTitle(exactContextOnly, { contextTitle: "苹果审核被拒绝了" }),
+    "「苹果审核被拒绝了」",
+  );
+
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dockSrc = readFileSync(join(here, "../panels/ComposerApprovalDock.tsx"), "utf8");
+  const xraySrc = readFileSync(join(here, "../panels/MatterXrayView.tsx"), "utf8");
+  assert.match(dockSrc, /formatApprovalDisplayTitle\(current,\s*\{\s*contextTitle\s*\}\)/);
+  assert.match(dockSrc, /formatApprovalTabLabel\(ap,\s*\{\s*contextTitle\s*\}\)/);
+  assert.match(xraySrc, /contextTitle=\{matter\.task\.title\}/);
 });
 
 
