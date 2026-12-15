@@ -20,9 +20,13 @@ import {
   Tooltip,
 } from "../../packages/ui/index.js";
 import {
+  coerceA2UIBadge,
+  coerceA2UIText,
   isCloseMatterA2UIAction,
   isPathBinding,
   isSafeA2UIHref,
+  normalizeA2UICalloutTone,
+  normalizeA2UITone,
   resolveA2UIValue,
   resolveActionContext,
   setDataAtPath,
@@ -35,6 +39,7 @@ import {
   type A2UITimelineItem,
   type A2UITone,
   type A2UIUserAction,
+  type A2UIValue,
 } from "../../packages/agent/a2ui.ts";
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
 import "./a2ui.css";
@@ -52,6 +57,24 @@ export interface KeylineA2UIRendererProps {
   onOpenLink?: (href: string) => void;
   resolveActionState?: (spec: A2UIActionSpec, dataModel: Record<string, unknown>) => A2UIResolvedActionState | undefined;
   busy?: boolean;
+}
+
+function resolveA2UIText(
+  spec: A2UIValue<unknown> | undefined,
+  dataModel: Record<string, unknown>,
+): string | undefined {
+  return coerceA2UIText(resolveA2UIValue(spec, dataModel));
+}
+
+function resolveA2UIBadge(
+  badgeSpec: A2UIValue<unknown> | undefined,
+  toneSpec: A2UIValue<unknown> | undefined,
+  dataModel: Record<string, unknown>,
+): { label?: string; tone?: A2UITone } {
+  return coerceA2UIBadge(
+    resolveA2UIValue(badgeSpec, dataModel),
+    resolveA2UIValue(toneSpec, dataModel),
+  );
 }
 
 function renderGlyph(kind?: string): ReactNode {
@@ -827,9 +850,10 @@ export function KeylineA2UIRenderer({
           comp.grow ? "a2ui-grow" : "",
           comp.scroll ? "a2ui-scroll" : "",
         ].filter(Boolean).join(" ");
+        const children = Array.isArray(comp.children) ? comp.children : [];
         return (
           <div key={comp.id} className={cls}>
-            {comp.children.map((cid) => renderNode(cid, nextVisited))}
+            {children.map((cid) => renderNode(cid, nextVisited))}
           </div>
         );
       }
@@ -843,9 +867,10 @@ export function KeylineA2UIRenderer({
           comp.justify ? `a2ui-justify-${comp.justify}` : "",
           comp.grow ? "a2ui-grow" : "",
         ].filter(Boolean).join(" ");
+        const children = Array.isArray(comp.children) ? comp.children : [];
         return (
           <div key={comp.id} className={cls} data-wrap={comp.wrap ? "true" : undefined}>
-            {comp.children.map((cid) => renderNode(cid, nextVisited))}
+            {children.map((cid) => renderNode(cid, nextVisited))}
           </div>
         );
       }
@@ -870,11 +895,13 @@ export function KeylineA2UIRenderer({
       }
 
       case "Card": {
-        const title = resolveA2UIValue<string>(comp.title, dm);
-        const subtitle = resolveA2UIValue<string>(comp.subtitle, dm);
-        const badge = resolveA2UIValue<string>(comp.badge, dm);
-        const badgeTone = resolveA2UIValue<A2UITone>(comp.badgeTone, dm) ?? "neutral";
-        const hasChildren = comp.children.length > 0;
+        const title = resolveA2UIText(comp.title, dm);
+        const subtitle = resolveA2UIText(comp.subtitle, dm);
+        const resolvedBadge = resolveA2UIBadge(comp.badge, comp.badgeTone, dm);
+        const badge = resolvedBadge.label;
+        const badgeTone = resolvedBadge.tone ?? "neutral";
+        const children = Array.isArray(comp.children) ? comp.children : [];
+        const hasChildren = children.length > 0;
         return (
           <section
             key={comp.id}
@@ -901,7 +928,7 @@ export function KeylineA2UIRenderer({
                 className={`a2ui-card-body${comp.scroll ? " a2ui-scroll" : ""}`}
                 data-pad={comp.padding ?? "md"}
               >
-                {comp.children.map((cid) => renderNode(cid, nextVisited))}
+                {children.map((cid) => renderNode(cid, nextVisited))}
               </div>
             )}
           </section>
@@ -909,12 +936,13 @@ export function KeylineA2UIRenderer({
       }
 
       case "Collapsible": {
-        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "查看详情");
-        const subtitle = resolveA2UIValue<string>(comp.subtitle, dm);
-        const badge = resolveA2UIValue<string>(comp.badge, dm);
-        const badgeTone = resolveA2UIValue<A2UITone>(comp.badgeTone, dm) ?? "neutral";
-        const content = resolveA2UIValue<string>(comp.content, dm);
-        const childNodes = (comp.children ?? []).map((cid) => renderNode(cid, nextVisited));
+        const title = resolveA2UIText(comp.title, dm) ?? "查看详情";
+        const subtitle = resolveA2UIText(comp.subtitle, dm);
+        const resolvedBadge = resolveA2UIBadge(comp.badge, comp.badgeTone, dm);
+        const badge = resolvedBadge.label;
+        const badgeTone = resolvedBadge.tone ?? "neutral";
+        const content = resolveA2UIText(comp.content, dm);
+        const childNodes = (Array.isArray(comp.children) ? comp.children : []).map((cid) => renderNode(cid, nextVisited));
         return (
           <A2UICollapsibleView
             key={comp.id}
@@ -932,21 +960,24 @@ export function KeylineA2UIRenderer({
       }
 
       case "Toolbar": {
+        const leftIds = Array.isArray(comp.leftIds) ? comp.leftIds : [];
+        const centerIds = Array.isArray(comp.centerIds) ? comp.centerIds : [];
+        const rightIds = Array.isArray(comp.rightIds) ? comp.rightIds : [];
         return (
           <div key={comp.id} className="a2ui-toolbar" data-border={comp.border ?? "bottom"}>
-            {comp.leftIds && comp.leftIds.length > 0 && (
+            {leftIds.length > 0 && (
               <div className="a2ui-toolbar-slot" data-slot="left">
-                {comp.leftIds.map((cid) => renderNode(cid, nextVisited))}
+                {leftIds.map((cid) => renderNode(cid, nextVisited))}
               </div>
             )}
-            {comp.centerIds && comp.centerIds.length > 0 && (
+            {centerIds.length > 0 && (
               <div className="a2ui-toolbar-slot" data-slot="center">
-                {comp.centerIds.map((cid) => renderNode(cid, nextVisited))}
+                {centerIds.map((cid) => renderNode(cid, nextVisited))}
               </div>
             )}
-            {comp.rightIds && comp.rightIds.length > 0 && (
+            {rightIds.length > 0 && (
               <div className="a2ui-toolbar-slot" data-slot="right">
-                {comp.rightIds.map((cid) => renderNode(cid, nextVisited))}
+                {rightIds.map((cid) => renderNode(cid, nextVisited))}
               </div>
             )}
           </div>
@@ -954,34 +985,39 @@ export function KeylineA2UIRenderer({
       }
 
       case "Tabs": {
-        const activeVal = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const activeVal = resolveA2UIText(comp.value, dm) ?? "";
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+        const options = Array.isArray(comp.options) ? comp.options : [];
         return (
           <div key={comp.id} className="a2ui-tabs-wrap">
             <SegmentedCapsule>
-              {comp.options.map((opt) => (
-                <Button
-                  key={opt.value}
-                  variant="capsule"
-                  size="small"
-                  aria-pressed={activeVal === opt.value}
-                  onClick={() => {
-                    const nextDm = boundPath ? setDataAtPath(dm, boundPath, opt.value) : dm;
-                    if (boundPath) {
-                      latestDataRef.current = nextDm;
-                      onDataChange(nextDm);
-                    }
-                    if (comp.action) {
-                      triggerAction(comp.id, comp.action, nextDm, { value: opt.value });
-                    }
-                  }}
-                >
-                  {opt.label}
-                  {typeof opt.count === "number" && (
-                    <span className="a2ui-tab-count">{opt.count}</span>
-                  )}
-                </Button>
-              ))}
+              {options.map((opt, idx) => {
+                const optValue = coerceA2UIText(opt?.value) ?? String(idx);
+                const optLabel = coerceA2UIText(opt?.label) ?? optValue;
+                return (
+                  <Button
+                    key={optValue}
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={activeVal === optValue}
+                    onClick={() => {
+                      const nextDm = boundPath ? setDataAtPath(dm, boundPath, optValue) : dm;
+                      if (boundPath) {
+                        latestDataRef.current = nextDm;
+                        onDataChange(nextDm);
+                      }
+                      if (comp.action) {
+                        triggerAction(comp.id, comp.action, nextDm, { value: optValue });
+                      }
+                    }}
+                  >
+                    {optLabel}
+                    {typeof opt?.count === "number" && (
+                      <span className="a2ui-tab-count">{opt.count}</span>
+                    )}
+                  </Button>
+                );
+              })}
             </SegmentedCapsule>
           </div>
         );
@@ -997,7 +1033,7 @@ export function KeylineA2UIRenderer({
         );
 
       case "Text": {
-        const text = String(resolveA2UIValue<string>(comp.text, dm) ?? "");
+        const text = resolveA2UIText(comp.text, dm) ?? "";
         const style = comp.clamp
           ? {
               display: "-webkit-box",
@@ -1020,8 +1056,9 @@ export function KeylineA2UIRenderer({
       }
 
       case "Badge": {
-        const label = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
-        const tone = resolveA2UIValue(comp.tone, dm) ?? "neutral";
+        const resolvedBadge = resolveA2UIBadge(comp.label, comp.tone, dm);
+        const label = resolvedBadge.label ?? "";
+        const tone = resolvedBadge.tone ?? "neutral";
         if (!label) return null;
         return (
           <span key={comp.id} className="a2ui-badge" data-tone={tone}>
@@ -1031,31 +1068,49 @@ export function KeylineA2UIRenderer({
       }
 
       case "KeyValue": {
-        const items = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm) ?? [];
-        if (!Array.isArray(items) || items.length === 0) return null;
+        const rawItems = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm);
+        const items = Array.isArray(rawItems)
+          ? rawItems.filter((it): it is A2UIKeyValueItem => Boolean(it && typeof it === "object"))
+          : [];
+        if (items.length === 0) return null;
         return (
           <div key={comp.id} className="a2ui-kv" data-layout={comp.layout ?? "inline"}>
-            {items.map((item, idx) => (
-              <div key={`${item.label}-${idx}`} className="a2ui-kv-item" data-tone={item.tone}>
-                <span className="a2ui-kv-label">{item.label}</span>
-                <span
-                  className="a2ui-kv-value"
-                  data-mono={item.mono ? "true" : undefined}
-                  data-tone={item.tone}
-                >
-                  {item.value}
-                </span>
-                {item.note && <span className="a2ui-kv-note">{item.note}</span>}
-              </div>
-            ))}
+            {items.map((item, idx) => {
+              const label = coerceA2UIText(item.label) ?? "";
+              const rawVal = item.value as unknown;
+              const valObj = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)
+                ? (rawVal as Record<string, unknown>)
+                : null;
+              const value = coerceA2UIText(rawVal) ?? "";
+              const tone = normalizeA2UITone(item.tone ?? valObj?.tone ?? valObj?.status);
+              const note = coerceA2UIText(item.note);
+              return (
+                <div key={`${label}-${idx}`} className="a2ui-kv-item" data-tone={tone}>
+                  <span className="a2ui-kv-label">{label}</span>
+                  <span
+                    className="a2ui-kv-value"
+                    data-mono={item.mono ? "true" : undefined}
+                    data-tone={tone}
+                  >
+                    {value}
+                  </span>
+                  {note && <span className="a2ui-kv-note">{note}</span>}
+                </div>
+              );
+            })}
           </div>
         );
       }
 
       case "CodeBlock": {
-        const code = String(resolveA2UIValue<string>(comp.code, dm) ?? "");
-        const title = resolveA2UIValue<string>(comp.title, dm);
-        const meta = resolveA2UIValue<string>(comp.meta, dm);
+        const rawCode = resolveA2UIValue<unknown>(comp.code, dm);
+        const code = typeof rawCode === "string"
+          ? rawCode
+          : rawCode && typeof rawCode === "object"
+            ? JSON.stringify(rawCode, null, 2)
+            : String(rawCode ?? "");
+        const title = resolveA2UIText(comp.title, dm);
+        const meta = resolveA2UIText(comp.meta, dm);
         return (
           <A2UICodeBlockView
             key={comp.id}
@@ -1066,7 +1121,7 @@ export function KeylineA2UIRenderer({
             copyable={comp.copyable}
             maxHeight={comp.maxHeight}
             grow={comp.grow}
-            emptyText={comp.emptyText}
+            emptyText={coerceA2UIText(comp.emptyText)}
           />
         );
       }
@@ -1077,21 +1132,21 @@ export function KeylineA2UIRenderer({
           return (
             <div key={comp.id} className="a2ui-json-tree">
               <div className="a2ui-empty">
-                <span className="a2ui-empty-desc">{comp.emptyText || "输入合法 JSON 后在此展开树形结构"}</span>
+                <span className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || "输入合法 JSON 后在此展开树形结构"}</span>
               </div>
             </div>
           );
         }
         return (
           <div key={comp.id} className="a2ui-json-tree">
-            <JsonTreeNode name={comp.rootLabel || "$"} value={data} path="$" depth={0} />
+            <JsonTreeNode name={coerceA2UIText(comp.rootLabel) || "$"} value={data} path="$" depth={0} />
           </div>
         );
       }
 
       case "DiffView": {
-        const before = String(resolveA2UIValue<string>(comp.before, dm) ?? "");
-        const after = String(resolveA2UIValue<string>(comp.after, dm) ?? "");
+        const before = resolveA2UIText(comp.before, dm) ?? "";
+        const after = resolveA2UIText(comp.after, dm) ?? "";
         const mode = (resolveA2UIValue(comp.mode, dm) ?? "side-by-side") as "side-by-side" | "unified";
         const ignoreWhitespace = Boolean(resolveA2UIValue<boolean>(comp.ignoreWhitespace, dm));
         const changesOnly = Boolean(resolveA2UIValue<boolean>(comp.changesOnly, dm));
@@ -1103,17 +1158,17 @@ export function KeylineA2UIRenderer({
             mode={mode}
             ignoreWhitespace={ignoreWhitespace}
             changesOnly={changesOnly}
-            beforeLabel={comp.beforeLabel}
-            afterLabel={comp.afterLabel}
+            beforeLabel={coerceA2UIText(comp.beforeLabel)}
+            afterLabel={coerceA2UIText(comp.afterLabel)}
           />
         );
       }
 
       case "ImageView": {
-        const src = String(resolveA2UIValue<string>(comp.src, dm) ?? "");
-        const caption = resolveA2UIValue<string>(comp.caption, dm);
+        const src = resolveA2UIText(comp.src, dm) ?? "";
+        const caption = resolveA2UIText(comp.caption, dm);
         const frame = comp.frame ?? "default";
-        const footerNodes = (comp.footerIds ?? [])
+        const footerNodes = (Array.isArray(comp.footerIds) ? comp.footerIds : [])
           .map((cid) => renderNode(cid, nextVisited))
           .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node));
         return (
@@ -1129,7 +1184,7 @@ export function KeylineA2UIRenderer({
                   <img
                     className="a2ui-image-img"
                     src={src}
-                    alt={comp.alt || "二维码"}
+                    alt={coerceA2UIText(comp.alt) || "二维码"}
                     style={{ width: 224, height: 224 }}
                   />
                 </div>
@@ -1137,14 +1192,14 @@ export function KeylineA2UIRenderer({
                 <img
                   className="a2ui-image-img"
                   src={src}
-                  alt={comp.alt || "预览图片"}
+                  alt={coerceA2UIText(comp.alt) || "预览图片"}
                   style={comp.maxHeight ? { maxHeight: comp.maxHeight } : undefined}
                 />
               )
             ) : (
               <div className="a2ui-empty">
                 <div className="a2ui-empty-icon">{renderGlyph(frame === "qr" ? "qr" : "image")}</div>
-                <div className="a2ui-empty-desc">{comp.emptyText || "暂无预览图片"}</div>
+                <div className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || "暂无预览图片"}</div>
               </div>
             )}
             {caption && <div className="a2ui-image-caption">{caption}</div>}
@@ -1156,8 +1211,11 @@ export function KeylineA2UIRenderer({
       }
 
       case "List": {
-        const items = resolveA2UIValue<A2UIListItem[]>(comp.items, dm) ?? [];
-        const selectedId = String(resolveA2UIValue<string>(comp.selectedId, dm) ?? "");
+        const rawItems = resolveA2UIValue<A2UIListItem[]>(comp.items, dm);
+        const items = Array.isArray(rawItems)
+          ? rawItems.filter((it): it is A2UIListItem => Boolean(it && typeof it === "object"))
+          : [];
+        const selectedId = resolveA2UIText(comp.selectedId, dm) ?? "";
         const boundSelected = isPathBinding(comp.selectedId) ? comp.selectedId.path : undefined;
 
         const selectItem = (item: A2UIListItem) => {
@@ -1191,12 +1249,13 @@ export function KeylineA2UIRenderer({
           }
         };
 
-        if (!Array.isArray(items) || items.length === 0) {
+        if (items.length === 0) {
+          const emptyDesc = coerceA2UIText(comp.emptyDescription);
           return (
             <div key={comp.id} className="a2ui-empty">
               <div className="a2ui-empty-icon">{renderGlyph("clipboard")}</div>
-              <div className="a2ui-empty-title">{comp.emptyTitle || "暂无记录"}</div>
-              {comp.emptyDescription && <div className="a2ui-empty-desc">{comp.emptyDescription}</div>}
+              <div className="a2ui-empty-title">{coerceA2UIText(comp.emptyTitle) || "暂无记录"}</div>
+              {emptyDesc && <div className="a2ui-empty-desc">{emptyDesc}</div>}
             </div>
           );
         }
@@ -1209,11 +1268,17 @@ export function KeylineA2UIRenderer({
             tabIndex={comp.keyboardNav ? 0 : undefined}
             onKeyDown={handleKeyDown}
           >
-            {items.map((item) => {
-              const selected = item.id === selectedId || Boolean(item.active);
+            {items.map((item, idx) => {
+              const itemId = coerceA2UIText(item.id) ?? `${comp.id}-item-${idx}`;
+              const selected = itemId === selectedId || Boolean(item.active);
+              const itemTitle = coerceA2UIText(item.title) ?? "";
+              const itemSubtitle = coerceA2UIText(item.subtitle);
+              const itemMeta = coerceA2UIText(item.meta);
+              const itemBadge = coerceA2UIBadge(item.badge, item.badgeTone);
+              const thumbnailSrc = typeof item.thumbnailSrc === "string" ? item.thumbnailSrc : undefined;
               return (
                 <button
-                  key={item.id}
+                  key={itemId}
                   type="button"
                   role="option"
                   aria-selected={selected}
@@ -1222,27 +1287,27 @@ export function KeylineA2UIRenderer({
                   onClick={() => selectItem(item)}
                   onDoubleClick={() => {
                     if (comp.activateAction) {
-                      triggerAction(comp.id, comp.activateAction, dm, { id: item.id, item });
+                      triggerAction(comp.id, comp.activateAction, dm, { id: itemId, item });
                     }
                   }}
                 >
                   <span className="a2ui-list-icon" aria-hidden="true">
-                    {item.thumbnailSrc ? (
-                      <img src={item.thumbnailSrc} alt="" />
+                    {thumbnailSrc ? (
+                      <img src={thumbnailSrc} alt="" />
                     ) : (
                       renderGlyph(item.icon)
                     )}
                   </span>
                   <span className="a2ui-list-copy">
-                    <span className="a2ui-list-title">{item.title}</span>
+                    <span className="a2ui-list-title">{itemTitle}</span>
                     <span className="a2ui-list-sub">
-                      {item.subtitle && <span>{item.subtitle}</span>}
-                      {item.meta && <span style={{ marginLeft: "auto", fontVariantNumeric: "tabular-nums" }}>{item.meta}</span>}
+                      {itemSubtitle && <span>{itemSubtitle}</span>}
+                      {itemMeta && <span style={{ marginLeft: "auto", fontVariantNumeric: "tabular-nums" }}>{itemMeta}</span>}
                     </span>
                   </span>
-                  {item.badge && (
-                    <span className="a2ui-badge" data-tone={item.badgeTone ?? "neutral"}>
-                      {item.badge}
+                  {itemBadge.label && (
+                    <span className="a2ui-badge" data-tone={itemBadge.tone ?? "neutral"}>
+                      {itemBadge.label}
                     </span>
                   )}
                 </button>
@@ -1253,10 +1318,10 @@ export function KeylineA2UIRenderer({
       }
 
       case "Callout": {
-        const tone = resolveA2UIValue(comp.tone, dm) ?? "info";
-        const title = resolveA2UIValue<string>(comp.title, dm);
-        const message = String(resolveA2UIValue<string>(comp.message, dm) ?? "");
-        const actionLabel = resolveA2UIValue<string>(comp.actionLabel, dm);
+        const tone = normalizeA2UICalloutTone(resolveA2UIValue(comp.tone, dm));
+        const title = resolveA2UIText(comp.title, dm);
+        const message = resolveA2UIText(comp.message, dm) ?? "";
+        const actionLabel = resolveA2UIText(comp.actionLabel, dm);
         return (
           <div key={comp.id} className="a2ui-callout" data-tone={tone} role={tone === "danger" ? "alert" : "status"}>
             <div className="a2ui-callout-copy">
@@ -1282,9 +1347,9 @@ export function KeylineA2UIRenderer({
       }
 
       case "EmptyState": {
-        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "");
-        const desc = resolveA2UIValue<string>(comp.description, dm);
-        const actionLabel = resolveA2UIValue<string>(comp.actionLabel, dm);
+        const title = resolveA2UIText(comp.title, dm) ?? "";
+        const desc = resolveA2UIText(comp.description, dm);
+        const actionLabel = resolveA2UIText(comp.actionLabel, dm);
         return (
           <div key={comp.id} className="a2ui-empty" data-standalone="true">
             <div className="a2ui-empty-icon">{renderGlyph(comp.icon)}</div>
@@ -1309,7 +1374,9 @@ export function KeylineA2UIRenderer({
       }
 
       case "TextField": {
-        const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const val = resolveA2UIText(comp.value, dm) ?? "";
+        const fieldLabel = coerceA2UIText(comp.label);
+        const placeholder = coerceA2UIText(comp.placeholder);
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
         const isSearch = comp.inputType === "search";
         const isPassword = comp.inputType === "password";
@@ -1331,7 +1398,7 @@ export function KeylineA2UIRenderer({
             value={val}
             autoFocus={comp.autoFocus}
             autoComplete={isPassword ? "new-password" : undefined}
-            placeholder={comp.placeholder}
+            placeholder={placeholder}
             spellCheck={false}
             style={comp.mono ? { fontFamily: "var(--keyline-font-mono)" } : undefined}
             onChange={(e) => updateVal(e.target.value)}
@@ -1368,16 +1435,17 @@ export function KeylineA2UIRenderer({
 
         return (
           <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`}>
-            {comp.label && <label className="a2ui-field-label">{comp.label}</label>}
+            {fieldLabel && <label className="a2ui-field-label">{fieldLabel}</label>}
             {inputNode}
           </div>
         );
       }
 
       case "TextArea": {
-        const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
-        const label = resolveA2UIValue<string>(comp.label, dm);
-        const meta = resolveA2UIValue<string>(comp.meta, dm);
+        const val = resolveA2UIText(comp.value, dm) ?? "";
+        const label = resolveA2UIText(comp.label, dm);
+        const meta = resolveA2UIText(comp.meta, dm);
+        const placeholder = coerceA2UIText(comp.placeholder);
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
 
         return (
@@ -1396,7 +1464,7 @@ export function KeylineA2UIRenderer({
               data-mono={comp.mono ? "true" : undefined}
               data-grow={comp.grow ? "true" : undefined}
               value={val}
-              placeholder={comp.placeholder}
+              placeholder={placeholder}
               onChange={(e) => {
                 const nextVal = e.target.value;
                 const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
@@ -1414,16 +1482,17 @@ export function KeylineA2UIRenderer({
       }
 
       case "Select": {
-        const val = String(resolveA2UIValue<string>(comp.value, dm) ?? "");
+        const val = resolveA2UIText(comp.value, dm) ?? "";
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
-        const selectedLabel = comp.options.find((o) => o.value === val)?.label ?? val;
+        const options = Array.isArray(comp.options) ? comp.options : [];
+        const selectedLabel = coerceA2UIText(options.find((o) => o?.value === val)?.label) ?? val;
         return (
           <CapsuleSelect
             key={comp.id}
             variant="compact"
             value={val}
             selectedLabel={selectedLabel}
-            aria-label={comp.label || "选择"}
+            aria-label={coerceA2UIText(comp.label) || "选择"}
             onChange={(e) => {
               const nextVal = e.target.value;
               const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
@@ -1436,16 +1505,18 @@ export function KeylineA2UIRenderer({
               }
             }}
           >
-            {comp.options.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
+            {options.map((opt, idx) => {
+              const optValue = coerceA2UIText(opt?.value) ?? String(idx);
+              const optLabel = coerceA2UIText(opt?.label) ?? optValue;
+              return <option key={optValue} value={optValue}>{optLabel}</option>;
+            })}
           </CapsuleSelect>
         );
       }
 
       case "Switch": {
         const checked = Boolean(resolveA2UIValue<boolean>(comp.checked, dm));
-        const label = resolveA2UIValue<string>(comp.label, dm);
+        const label = resolveA2UIText(comp.label, dm);
         const boundPath = isPathBinding(comp.checked) ? comp.checked.path : undefined;
         return (
           <label key={comp.id} className="a2ui-switch-label">
@@ -1470,7 +1541,8 @@ export function KeylineA2UIRenderer({
       }
 
       case "Button": {
-        const rawLabel = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
+        if (!comp.action || typeof comp.action.name !== "string") return null;
+        const rawLabel = resolveA2UIText(comp.label, dm) ?? "";
         const resolvedState = resolveActionState?.(comp.action, dm);
         const label = resolvedState?.labelOverride ?? rawLabel;
         const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm))
@@ -1506,10 +1578,10 @@ export function KeylineA2UIRenderer({
       }
 
       case "FileDrop": {
-        const label = resolveA2UIValue<string>(comp.label, dm);
-        const hint = resolveA2UIValue<string>(comp.hint, dm);
-        const previewSrc = resolveA2UIValue<string>(comp.previewSrc, dm);
-        const footerNodes = (comp.footerIds ?? [])
+        const label = resolveA2UIText(comp.label, dm);
+        const hint = resolveA2UIText(comp.hint, dm);
+        const previewSrc = resolveA2UIText(comp.previewSrc, dm);
+        const footerNodes = (Array.isArray(comp.footerIds) ? comp.footerIds : [])
           .map((cid) => renderNode(cid, nextVisited))
           .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node));
         return (
@@ -1520,7 +1592,7 @@ export function KeylineA2UIRenderer({
             hint={hint}
             previewSrc={previewSrc}
             pickNativeImage={comp.pickNativeImage}
-            clearLabel={comp.clearLabel}
+            clearLabel={coerceA2UIText(comp.clearLabel)}
             onClear={comp.clearAction ? () => triggerAction(comp.id, comp.clearAction!, dm) : undefined}
             footer={footerNodes.length > 0 ? footerNodes : undefined}
             onFileData={(payload) => triggerAction(comp.id, comp.action, dm, payload)}
@@ -1529,17 +1601,20 @@ export function KeylineA2UIRenderer({
       }
 
       case "Table": {
+        const columns = Array.isArray(comp.columns) ? comp.columns : [];
         const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm);
-        const rows = Array.isArray(rawRows) ? rawRows : [];
+        const rows = Array.isArray(rawRows)
+          ? rawRows.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object" && !Array.isArray(r)))
+          : [];
         return (
           <A2UITableView
             key={comp.id}
-            columns={comp.columns}
+            columns={columns}
             rows={rows}
             searchable={comp.searchable}
             sortable={comp.sortable}
-            searchPlaceholder={comp.searchPlaceholder}
-            emptyText={comp.emptyText}
+            searchPlaceholder={coerceA2UIText(comp.searchPlaceholder)}
+            emptyText={coerceA2UIText(comp.emptyText)}
             maxHeight={comp.maxHeight}
             grow={comp.grow}
             onOpenLink={onOpenLink}
@@ -1550,7 +1625,7 @@ export function KeylineA2UIRenderer({
 
       case "Chart": {
         const spec = resolveA2UIValue<string | Record<string, unknown>>(comp.spec, dm);
-        const title = resolveA2UIValue<string>(comp.title, dm);
+        const title = resolveA2UIText(comp.title, dm);
         return (
           <A2UIChartView
             key={comp.id}
@@ -1563,7 +1638,7 @@ export function KeylineA2UIRenderer({
       }
 
       case "Markdown": {
-        const content = String(resolveA2UIValue<string>(comp.content, dm) ?? "");
+        const content = resolveA2UIText(comp.content, dm) ?? "";
         return (
           <div
             key={comp.id}
@@ -1602,9 +1677,9 @@ export function KeylineA2UIRenderer({
         const rawVal = Number(resolveA2UIValue<number>(comp.value, dm) ?? 0);
         const max = typeof comp.max === "number" && comp.max > 0 ? comp.max : 100;
         const pct = Math.max(0, Math.min(100, Number.isFinite(rawVal) ? (rawVal / max) * 100 : 0));
-        const label = resolveA2UIValue<string>(comp.label, dm);
-        const detail = resolveA2UIValue<string>(comp.detail, dm);
-        const tone = resolveA2UIValue<A2UITone>(comp.tone, dm) ?? "accent";
+        const label = resolveA2UIText(comp.label, dm);
+        const detail = resolveA2UIText(comp.detail, dm);
+        const tone = normalizeA2UITone(resolveA2UIValue(comp.tone, dm)) ?? "accent";
         return (
           <div key={comp.id} className="a2ui-progress">
             {(label || detail) && (
@@ -1622,28 +1697,36 @@ export function KeylineA2UIRenderer({
 
       case "Timeline": {
         const rawItems = resolveA2UIValue<A2UITimelineItem[]>(comp.items, dm);
-        const items = Array.isArray(rawItems) ? rawItems : [];
+        const items = Array.isArray(rawItems)
+          ? rawItems.filter((it): it is A2UITimelineItem => Boolean(it && typeof it === "object"))
+          : [];
         if (items.length === 0) {
           return (
             <div key={comp.id} className="a2ui-empty" style={{ padding: "16px 12px" }}>
-              <span className="a2ui-empty-desc">{comp.emptyText || "暂无时间线记录"}</span>
+              <span className="a2ui-empty-desc">{coerceA2UIText(comp.emptyText) || "暂无时间线记录"}</span>
             </div>
           );
         }
         return (
           <ol key={comp.id} className="a2ui-timeline">
-            {items.map((item) => (
-              <li key={item.id} className="a2ui-timeline-item" data-status={item.status ?? "ok"}>
-                <span className="a2ui-timeline-dot" aria-hidden="true" />
-                <div className="a2ui-timeline-body">
-                  <div className="a2ui-timeline-head">
-                    <span className="a2ui-timeline-title">{item.title}</span>
-                    {item.time && <time className="a2ui-timeline-time">{item.time}</time>}
+            {items.map((item, idx) => {
+              const itemId = coerceA2UIText(item.id) ?? `${comp.id}-tl-${idx}`;
+              const itemTitle = coerceA2UIText(item.title) ?? "";
+              const itemTime = coerceA2UIText(item.time);
+              const itemDetail = coerceA2UIText(item.detail);
+              return (
+                <li key={itemId} className="a2ui-timeline-item" data-status={item.status ?? "ok"}>
+                  <span className="a2ui-timeline-dot" aria-hidden="true" />
+                  <div className="a2ui-timeline-body">
+                    <div className="a2ui-timeline-head">
+                      <span className="a2ui-timeline-title">{itemTitle}</span>
+                      {itemTime && <time className="a2ui-timeline-time">{itemTime}</time>}
+                    </div>
+                    {itemDetail && <div className="a2ui-timeline-detail">{itemDetail}</div>}
                   </div>
-                  {item.detail && <div className="a2ui-timeline-detail">{item.detail}</div>}
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ol>
         );
       }
@@ -1658,13 +1741,7 @@ export function KeylineA2UIRenderer({
 }
 
 function extractA2UITableCellText(raw: unknown): string {
-  if (raw === undefined || raw === null) return "";
-  if (typeof raw === "object" && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>;
-    const val = obj.text ?? obj.label ?? obj.value ?? "";
-    return val === undefined || val === null ? "" : String(val);
-  }
-  return String(raw);
+  return coerceA2UIText(raw) ?? "";
 }
 
 function A2UITableView({
@@ -1759,7 +1836,7 @@ function A2UITableView({
                       data-sortable={canSort ? "true" : undefined}
                       onClick={canSort ? () => toggleSort(col.key) : undefined}
                     >
-                      <span>{col.label}</span>
+                      <span>{coerceA2UIText(col.label) ?? col.key}</span>
                       {canSort && sortKey === col.key && (
                         <span className="a2ui-table-sort">{sortAsc ? " ↑" : " ↓"}</span>
                       )}

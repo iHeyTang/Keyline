@@ -781,7 +781,7 @@ function canonicalizeInlineA2UIType(raw: unknown): A2UIComponentProps["type"] | 
   return INLINE_A2UI_TYPE_ALIASES[trimmed.toLowerCase()] ?? null;
 }
 
-function normalizeInlineA2UITone(raw: unknown): A2UITone | undefined {
+export function normalizeA2UITone(raw: unknown): A2UITone | undefined {
   if (typeof raw !== "string") return undefined;
   const v = raw.trim().toLowerCase();
   if (v === "ok" || v === "success" || v === "ready" || v === "green") return "ok";
@@ -792,12 +792,179 @@ function normalizeInlineA2UITone(raw: unknown): A2UITone | undefined {
   return undefined;
 }
 
+export function normalizeA2UICalloutTone(raw: unknown): "info" | "ok" | "warn" | "danger" {
+  const normalized = normalizeA2UITone(raw);
+  if (normalized === "ok" || normalized === "warn" || normalized === "danger") {
+    return normalized;
+  }
+  return "info";
+}
+
+const TEXT_CARRIER_KEYS = [
+  "label",
+  "text",
+  "value",
+  "title",
+  "name",
+  "content",
+  "message",
+  "summary",
+  "description",
+  "detail",
+] as const;
+
+/**
+ * Safely extract plain text from an untrusted/LLM-authored A2UI value so plain objects
+ * (e.g. `{ label, tone }`) or arrays never reach React JSX children (React error #31)
+ * or stringify to `[object Object]`.
+ */
+export function coerceA2UIText(raw: unknown, depth = 0): string | undefined {
+  if (raw === undefined || raw === null || depth > 4) return undefined;
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "number") return Number.isFinite(raw) ? String(raw) : undefined;
+  if (typeof raw === "boolean") return String(raw);
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((entry) => coerceA2UIText(entry, depth + 1)?.trim())
+      .filter((part): part is string => Boolean(part));
+    return parts.length > 0 ? parts.join(" · ") : undefined;
+  }
+  if (typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    let emptyFallback: string | undefined;
+    for (const key of TEXT_CARRIER_KEYS) {
+      if (obj[key] !== undefined && obj[key] !== null) {
+        const extracted = coerceA2UIText(obj[key], depth + 1);
+        if (extracted !== undefined) {
+          if (extracted.trim().length > 0) return extracted;
+          if (emptyFallback === undefined) emptyFallback = extracted;
+        }
+      }
+    }
+    return emptyFallback;
+  }
+  return undefined;
+}
+
+/**
+ * Normalize either a plain badge string or an embedded badge object (`{ label, tone }`,
+ * `{ text, status }`, `{ type: "Badge", label, tone }`, etc.) together with an optional
+ * sibling tone field.
+ */
+export function coerceA2UIBadge(
+  rawBadge: unknown,
+  rawTone?: unknown,
+): { label?: string; tone?: A2UITone } {
+  let label: string | undefined;
+  let embeddedTone: A2UITone | undefined;
+  if (rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge)) {
+    const obj = rawBadge as Record<string, unknown>;
+    label = coerceA2UIText(obj.label ?? obj.text ?? obj.value ?? obj.title ?? obj.name)?.trim() || undefined;
+    embeddedTone = normalizeA2UITone(obj.tone ?? obj.status ?? obj.color ?? obj.variant);
+  } else {
+    label = coerceA2UIText(rawBadge)?.trim() || undefined;
+  }
+  const tone = normalizeA2UITone(rawTone) ?? embeddedTone;
+  return {
+    ...(label ? { label } : {}),
+    ...(tone ? { tone } : {}),
+  };
+}
+
 function normalizeButtonVariant(raw: unknown): "filled" | "capsule" | "glass" | "text" {
   if (raw === "filled" || raw === "capsule" || raw === "glass" || raw === "text") return raw;
   if (raw === "primary") return "filled";
   if (raw === "secondary" || raw === "default" || raw === "outline") return "glass";
   if (raw === "ghost" || raw === "link") return "text";
   return "glass";
+}
+
+function normalizeStringIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0);
+}
+
+function normalizeOptionalTextField(obj: Record<string, unknown>, key: string): void {
+  const val = obj[key];
+  if (val === undefined || isPathBinding(val)) return;
+  const text = coerceA2UIText(val);
+  if (text !== undefined && text.length > 0) {
+    obj[key] = text;
+  } else {
+    delete obj[key];
+  }
+}
+
+function normalizeBadgeAndToneFields(
+  obj: Record<string, unknown>,
+  badgeKey: string,
+  toneKey: string,
+  extraToneKey?: string,
+): void {
+  const rawBadge = obj[badgeKey];
+  const rawTone = obj[toneKey];
+  const extraTone = extraToneKey ? obj[extraToneKey] : undefined;
+  const toneSource = rawTone !== undefined ? rawTone : extraTone;
+
+  if (rawBadge !== undefined && !isPathBinding(rawBadge)) {
+    const parsed = coerceA2UIBadge(rawBadge, isPathBinding(toneSource) ? undefined : toneSource);
+    if (parsed.label) {
+      obj[badgeKey] = parsed.label;
+    } else {
+      delete obj[badgeKey];
+    }
+    if (!isPathBinding(rawTone)) {
+      if (parsed.tone) {
+        obj[toneKey] = parsed.tone;
+      } else if (rawTone !== undefined) {
+        delete obj[toneKey];
+      }
+    }
+  } else if (!isPathBinding(rawTone) && toneSource !== undefined) {
+    const normalizedTone = normalizeA2UITone(toneSource);
+    if (normalizedTone) {
+      obj[toneKey] = normalizedTone;
+    } else if (rawTone !== undefined) {
+      delete obj[toneKey];
+    }
+  }
+
+  if (extraToneKey) {
+    delete obj[extraToneKey];
+  }
+}
+
+function normalizeOptionsList(raw: unknown): A2UIOption[] {
+  if (!Array.isArray(raw)) return [];
+  const options: A2UIOption[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim()) {
+      options.push({ value: entry.trim(), label: entry.trim() });
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const opt = entry as Record<string, unknown>;
+    const value = coerceA2UIText(opt.value ?? opt.id ?? opt.label)?.trim();
+    const label = coerceA2UIText(opt.label ?? opt.title ?? opt.value)?.trim();
+    if (!value || !label) continue;
+    options.push({
+      value,
+      label,
+      ...(typeof opt.count === "number" && Number.isFinite(opt.count) ? { count: opt.count } : {}),
+    });
+  }
+  return options;
+}
+
+function normalizeTimelineStatus(raw: unknown): A2UITimelineItem["status"] | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "pending" || v === "todo" || v === "queued") return "pending";
+  if (v === "running" || v === "active" || v === "in_progress") return "running";
+  if (v === "ok" || v === "success" || v === "done" || v === "ready") return "ok";
+  if (v === "warn" || v === "warning") return "warn";
+  if (v === "danger" || v === "error" || v === "failed") return "danger";
+  return undefined;
 }
 
 function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2UIComponent | null {
@@ -808,36 +975,50 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
   const next: Record<string, unknown> = { ...rec, id, type };
 
   switch (type) {
+    case "Column":
+      next.children = normalizeStringIdList(next.children);
+      break;
     case "Row":
+      next.children = normalizeStringIdList(next.children);
       if (next.wrap === undefined) next.wrap = true;
       break;
-    case "Card":
-      if (next.badgeTone !== undefined && !isPathBinding(next.badgeTone)) {
-        const normalizedTone = normalizeInlineA2UITone(next.badgeTone);
-        if (normalizedTone) next.badgeTone = normalizedTone;
-      } else if (next.badgeTone === undefined && next.statusTone !== undefined) {
-        const normalizedTone = normalizeInlineA2UITone(next.statusTone);
-        if (normalizedTone) next.badgeTone = normalizedTone;
+    case "SplitPane":
+      if (typeof next.leftId !== "string" || !next.leftId.trim() || typeof next.rightId !== "string" || !next.rightId.trim()) {
+        return null;
       }
-      delete next.statusTone;
+      break;
+    case "Toolbar":
+      if (next.leftIds !== undefined) next.leftIds = normalizeStringIdList(next.leftIds);
+      if (next.centerIds !== undefined) next.centerIds = normalizeStringIdList(next.centerIds);
+      if (next.rightIds !== undefined) next.rightIds = normalizeStringIdList(next.rightIds);
+      break;
+    case "Card":
+      next.children = normalizeStringIdList(next.children);
+      normalizeOptionalTextField(next, "title");
+      normalizeOptionalTextField(next, "subtitle");
+      normalizeBadgeAndToneFields(next, "badge", "badgeTone", "statusTone");
       break;
     case "Collapsible":
       if (next.title === undefined) {
         next.title = next.summary ?? next.label ?? "查看详情";
       }
-      if (next.content === undefined) {
-        if (typeof next.markdown === "string") next.content = next.markdown;
-        else if (typeof next.text === "string") next.content = next.text;
-        else if (typeof next.body === "string") next.content = next.body;
+      if (!isPathBinding(next.title)) {
+        next.title = coerceA2UIText(next.title)?.trim() || "查看详情";
       }
+      normalizeOptionalTextField(next, "subtitle");
+      if (next.content === undefined) {
+        if (next.markdown !== undefined) next.content = next.markdown;
+        else if (next.text !== undefined) next.content = next.text;
+        else if (next.body !== undefined) next.content = next.body;
+      }
+      normalizeOptionalTextField(next, "content");
       if (next.defaultOpen === undefined && typeof next.open === "boolean") {
         next.defaultOpen = next.open;
       }
-      if (next.badgeTone !== undefined && !isPathBinding(next.badgeTone)) {
-        const normalizedTone = normalizeInlineA2UITone(next.badgeTone);
-        if (normalizedTone) next.badgeTone = normalizedTone;
-      }
-      if (!Array.isArray(next.children)) {
+      normalizeBadgeAndToneFields(next, "badge", "badgeTone", "statusTone");
+      if (Array.isArray(next.children)) {
+        next.children = normalizeStringIdList(next.children);
+      } else {
         delete next.children;
       }
       delete next.summary;
@@ -851,22 +1032,30 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       if (next.text === undefined) {
         next.text = next.content ?? next.value ?? "";
       }
+      if (!isPathBinding(next.text)) {
+        next.text = coerceA2UIText(next.text) ?? "";
+      }
       break;
     case "Badge":
       if (next.label === undefined) {
-        next.label = next.text ?? "";
+        next.label = next.text ?? next.value ?? "";
       }
-      if (next.tone !== undefined && !isPathBinding(next.tone)) {
-        const normalizedTone = normalizeInlineA2UITone(next.tone);
-        if (normalizedTone) next.tone = normalizedTone;
-      }
+      normalizeBadgeAndToneFields(next, "label", "tone", "status");
+      if (next.label === undefined) next.label = "";
       break;
     case "Callout":
       if (next.message === undefined) {
         next.message = next.text ?? next.body ?? "";
       }
+      if (!isPathBinding(next.message)) {
+        next.message = coerceA2UIText(next.message) ?? "";
+      }
+      normalizeOptionalTextField(next, "title");
+      normalizeOptionalTextField(next, "actionLabel");
       if (next.tone === undefined) {
         next.tone = "info";
+      } else if (!isPathBinding(next.tone)) {
+        next.tone = normalizeA2UICalloutTone(next.tone);
       }
       if (next.action !== undefined || next.href !== undefined || next.url !== undefined || next.prompt !== undefined || next.prefill !== undefined) {
         const spec = normalizeInlineActionSpec(next);
@@ -874,6 +1063,11 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       }
       break;
     case "EmptyState":
+      if (!isPathBinding(next.title)) {
+        next.title = coerceA2UIText(next.title) ?? "";
+      }
+      normalizeOptionalTextField(next, "description");
+      normalizeOptionalTextField(next, "actionLabel");
       if (next.action !== undefined || next.href !== undefined || next.url !== undefined || next.prompt !== undefined || next.prefill !== undefined) {
         const spec = normalizeInlineActionSpec(next);
         if (spec) next.action = spec;
@@ -882,6 +1076,9 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
     case "Button": {
       if (next.label === undefined) {
         next.label = next.text ?? "";
+      }
+      if (!isPathBinding(next.label)) {
+        next.label = coerceA2UIText(next.label) ?? "";
       }
       next.variant = normalizeButtonVariant(next.variant);
       const spec = normalizeInlineActionSpec(next);
@@ -899,26 +1096,51 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       break;
     }
     case "Timeline":
-      if (Array.isArray(next.items)) {
+      if (!Array.isArray(next.items) && !isPathBinding(next.items)) {
+        next.items = [];
+      } else if (Array.isArray(next.items)) {
         next.items = next.items
           .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
-          .map((item, idx) => ({
-            ...item,
-            id: typeof item.id === "string" && item.id.trim() ? item.id : `${id}-tl-${idx}`,
-            title: typeof item.title === "string" ? item.title : String(item.label ?? ""),
-          }));
+          .map((item, idx) => {
+            const title = coerceA2UIText(item.title ?? item.label) ?? "";
+            const detail = coerceA2UIText(item.detail ?? item.description)?.trim() || undefined;
+            const time = coerceA2UIText(item.time ?? item.timestamp)?.trim() || undefined;
+            const status = normalizeTimelineStatus(item.status ?? item.tone);
+            return {
+              id: typeof item.id === "string" && item.id.trim() ? item.id : `${id}-tl-${idx}`,
+              title,
+              ...(detail ? { detail } : {}),
+              ...(time ? { time } : {}),
+              ...(status ? { status } : {}),
+            };
+          });
       }
+      normalizeOptionalTextField(next, "emptyText");
       break;
     case "List":
-      if (Array.isArray(next.items)) {
+      if (!Array.isArray(next.items) && !isPathBinding(next.items)) {
+        next.items = [];
+      } else if (Array.isArray(next.items)) {
         next.items = next.items
           .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
-          .map((item, idx) => ({
-            ...item,
-            id: typeof item.id === "string" && item.id.trim() ? item.id : `${id}-li-${idx}`,
-            title: typeof item.title === "string" ? item.title : String(item.label ?? ""),
-          }));
+          .map((item, idx) => {
+            const title = coerceA2UIText(item.title ?? item.label) ?? "";
+            const subtitle = coerceA2UIText(item.subtitle ?? item.description)?.trim() || undefined;
+            const meta = coerceA2UIText(item.meta)?.trim() || undefined;
+            const badge = coerceA2UIBadge(item.badge, item.badgeTone ?? item.statusTone);
+            return {
+              ...item,
+              id: typeof item.id === "string" && item.id.trim() ? item.id : `${id}-li-${idx}`,
+              title,
+              ...(subtitle ? { subtitle } : { subtitle: undefined }),
+              ...(meta ? { meta } : { meta: undefined }),
+              ...(badge.label ? { badge: badge.label } : { badge: undefined }),
+              ...(badge.tone ? { badgeTone: badge.tone } : { badgeTone: undefined }),
+            };
+          });
       }
+      normalizeOptionalTextField(next, "emptyTitle");
+      normalizeOptionalTextField(next, "emptyDescription");
       break;
     case "Table":
       if (Array.isArray(next.columns)) {
@@ -929,12 +1151,19 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
               const c = col as Record<string, unknown>;
               const key = typeof c.key === "string" ? c.key : "";
               if (!key) return null;
-              return { ...c, key, label: typeof c.label === "string" ? c.label : key };
+              return { ...c, key, label: coerceA2UIText(c.label) ?? key };
             }
             return null;
           })
           .filter(Boolean);
+      } else {
+        next.columns = [];
       }
+      if (!Array.isArray(next.rows) && !isPathBinding(next.rows)) {
+        next.rows = [];
+      }
+      normalizeOptionalTextField(next, "emptyText");
+      normalizeOptionalTextField(next, "searchPlaceholder");
       break;
     case "KeyValue":
       if (!Array.isArray(next.items) && !isPathBinding(next.items)) {
@@ -943,13 +1172,14 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
         next.items = next.items
           .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
           .map((item) => {
-            const label = typeof item.label === "string" ? item.label : String(item.key ?? item.title ?? "");
+            const label = coerceA2UIText(item.label ?? item.key ?? item.title) ?? "";
             const rawVal = item.value ?? item.text ?? "";
-            const value = typeof rawVal === "string" ? rawVal : String(rawVal);
-            const tone = normalizeInlineA2UITone(item.tone ?? item.status);
-            const note = typeof item.note === "string" && item.note.trim()
-              ? item.note.trim()
-              : (typeof item.detail === "string" && item.detail.trim() ? item.detail.trim() : undefined);
+            const valObj = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)
+              ? (rawVal as Record<string, unknown>)
+              : null;
+            const value = coerceA2UIText(rawVal) ?? "";
+            const tone = normalizeA2UITone(item.tone ?? item.status ?? valObj?.tone ?? valObj?.status);
+            const note = coerceA2UIText(item.note ?? item.detail)?.trim() || undefined;
             return {
               label,
               value,
@@ -960,6 +1190,67 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
           })
           .filter((item) => item.label || item.value);
       }
+      break;
+    case "Tabs":
+      next.options = normalizeOptionsList(next.options);
+      break;
+    case "Select":
+      next.options = normalizeOptionsList(next.options);
+      normalizeOptionalTextField(next, "label");
+      break;
+    case "Switch":
+      normalizeOptionalTextField(next, "label");
+      break;
+    case "TextField":
+      normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "placeholder");
+      break;
+    case "TextArea":
+      normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "meta");
+      normalizeOptionalTextField(next, "placeholder");
+      break;
+    case "CodeBlock":
+      if (next.code !== undefined && !isPathBinding(next.code) && typeof next.code !== "string") {
+        next.code = typeof next.code === "object" && next.code !== null
+          ? JSON.stringify(next.code, null, 2)
+          : String(next.code);
+      }
+      normalizeOptionalTextField(next, "title");
+      normalizeOptionalTextField(next, "meta");
+      normalizeOptionalTextField(next, "emptyText");
+      break;
+    case "Markdown":
+      if (next.content === undefined) {
+        next.content = next.markdown ?? next.text ?? "";
+      }
+      if (!isPathBinding(next.content)) {
+        next.content = coerceA2UIText(next.content) ?? "";
+      }
+      break;
+    case "Progress":
+      normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "detail");
+      if (next.tone !== undefined && !isPathBinding(next.tone)) {
+        const normalizedTone = normalizeA2UITone(next.tone);
+        if (normalizedTone) next.tone = normalizedTone;
+        else delete next.tone;
+      }
+      break;
+    case "ImageView":
+      normalizeOptionalTextField(next, "caption");
+      normalizeOptionalTextField(next, "alt");
+      normalizeOptionalTextField(next, "emptyText");
+      if (next.footerIds !== undefined) next.footerIds = normalizeStringIdList(next.footerIds);
+      break;
+    case "FileDrop":
+      normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "hint");
+      normalizeOptionalTextField(next, "clearLabel");
+      if (next.footerIds !== undefined) next.footerIds = normalizeStringIdList(next.footerIds);
+      break;
+    case "Chart":
+      normalizeOptionalTextField(next, "title");
       break;
     default:
       break;

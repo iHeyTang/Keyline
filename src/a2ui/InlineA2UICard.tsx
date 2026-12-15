@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   getDataAtPath,
   isCloseMatterA2UIAction,
@@ -10,6 +10,7 @@ import {
   type A2UIUserAction,
 } from "../../packages/agent/a2ui.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { KeylineA2UIRenderer, type A2UIResolvedActionState } from "./KeylineA2UIRenderer";
 
 export interface InlineA2UICardProps {
@@ -17,6 +18,8 @@ export interface InlineA2UICardProps {
   onOpenLink: (href: string) => void;
   /** True when subsequent conversation turns exist after this message, locking mutating actions while keeping links & copy usable. */
   superseded?: boolean;
+  /** Optional fallback rendered if this card throws during React rendering. */
+  fallback?: ReactNode;
 }
 
 function interpolateTemplate(
@@ -83,6 +86,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   surface,
   onOpenLink,
   superseded = false,
+  fallback,
 }: InlineA2UICardProps) {
   const interaction = useMatterReplyInteraction();
   const [dataModel, setDataModel] = useState<Record<string, unknown>>(() => ({ ...surface.dataModel }));
@@ -125,6 +129,13 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     () => ({ ...surface, dataModel }),
     [surface, dataModel],
   );
+  const surfaceResetKey = useMemo(() => {
+    try {
+      return JSON.stringify(liveSurface);
+    } catch {
+      return `${liveSurface.surfaceId}:${liveSurface.rootId}`;
+    }
+  }, [liveSurface]);
 
   const isMatterClosed = Boolean(interaction.matterClosed || closedLocally);
 
@@ -289,19 +300,21 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   }, [flashFeedback, interaction, isMatterClosed, onOpenLink, sending, superseded]);
 
   return (
-    <div className="a2ui-root a2ui-inline-host" data-superseded={superseded ? "true" : undefined}>
-      <KeylineA2UIRenderer
-        surface={liveSurface}
-        onDataChange={setDataModel}
-        onUserAction={handleUserAction}
-        onOpenLink={onOpenLink}
-        resolveActionState={resolveActionState}
-      />
-      {feedback && (
-        <div className="a2ui-inline-feedback" data-tone={feedback.tone} role="status">
-          {feedback.text}
-        </div>
-      )}
-    </div>
+    <A2UIErrorBoundary resetKey={surfaceResetKey} contextLabel="InlineA2UICard" fallback={fallback}>
+      <div className="a2ui-root a2ui-inline-host" data-superseded={superseded ? "true" : undefined}>
+        <KeylineA2UIRenderer
+          surface={liveSurface}
+          onDataChange={setDataModel}
+          onUserAction={handleUserAction}
+          onOpenLink={onOpenLink}
+          resolveActionState={resolveActionState}
+        />
+        {feedback && (
+          <div className="a2ui-inline-feedback" data-tone={feedback.tone} role="status">
+            {feedback.text}
+          </div>
+        )}
+      </div>
+    </A2UIErrorBoundary>
   );
 });

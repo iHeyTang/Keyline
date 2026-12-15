@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from
 import { Button, CapsuleSelect, Modal, SegmentedCapsule, Switch, TextField } from "../../packages/ui/index.js";
 import { applyA2UIMessages, type A2UIResponse } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
+import { A2UIErrorBoundary } from "../a2ui/A2UIErrorBoundary";
 import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
@@ -302,11 +303,13 @@ export function ToolSchemaForm({
 
           {inlineA2UISurface ? (
             <div style={{ marginBottom: 8 }}>
-              <KeylineA2UIRenderer
-                surface={inlineA2UISurface}
-                onDataChange={() => {}}
-                onUserAction={() => {}}
-              />
+              <A2UIErrorBoundary resetKey={inlineA2UISurface} contextLabel="ToolSchemaForm">
+                <KeylineA2UIRenderer
+                  surface={inlineA2UISurface}
+                  onDataChange={() => {}}
+                  onUserAction={() => {}}
+                />
+              </A2UIErrorBoundary>
             </div>
           ) : result.viewHtml ? (
             <iframe

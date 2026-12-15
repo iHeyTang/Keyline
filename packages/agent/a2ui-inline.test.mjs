@@ -4,6 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  coerceA2UIBadge,
+  coerceA2UIText,
   isA2UIFenceLanguage,
   isCloseMatterA2UIAction,
   isMutatingInlineA2UIAction,
@@ -319,4 +321,133 @@ test("external outbound renderers degrade inline a2ui and <details> blocks to re
   const wechat = renderWeChatPayloads({ text: reply, format: "markdown" });
   assert.equal(wechat[0]?.includes("badgeTone"), false);
   assert.ok(wechat[0]?.includes("建议下一步：装到手机上看效果"));
+});
+
+test("A2UI coercion and inline parser unwrap { label, tone } badge objects and malformed fields safely", () => {
+  assert.deepEqual(coerceA2UIBadge({ label: "验证通过", tone: "ok" }), { label: "验证通过", tone: "ok" });
+  assert.deepEqual(coerceA2UIBadge({ text: "待确认", status: "warning" }), { label: "待确认", tone: "warn" });
+  assert.deepEqual(coerceA2UIBadge({ label: "已阻塞", tone: "warn" }, "danger"), { label: "已阻塞", tone: "danger" });
+  assert.deepEqual(coerceA2UIBadge({ unknownKey: 123 }), {});
+  assert.equal(coerceA2UIText({ label: "标题文本", tone: "accent" }), "标题文本");
+  assert.equal(coerceA2UIText(["项 A", { label: "项 B", tone: "ok" }]), "项 A · 项 B");
+  assert.equal(coerceA2UIText({ unrelated: true }), undefined);
+
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "Column",
+    children: [
+      {
+        type: "Card",
+        title: { label: "构建与单测完成", tone: "ok" },
+        subtitle: { text: "全部通过", tone: "neutral" },
+        badge: { label: "验证通过", tone: "success" },
+        actions: [
+          { label: { label: "装到手机", tone: "primary" }, variant: "filled", prompt: "装到手机" },
+        ],
+      },
+      {
+        type: "Collapsible",
+        title: { label: "展开查看验收步骤" },
+        badge: { label: "2 步", tone: "info" },
+        content: { text: "1. 打开应用\n2. 验证效果" },
+      },
+      {
+        type: "List",
+        items: [
+          {
+            title: { label: "Keyline 本体" },
+            subtitle: { text: "dev 分支" },
+            badge: { label: "已合入", tone: "ok" },
+          },
+        ],
+      },
+      {
+        type: "KeyValue",
+        layout: "grid",
+        items: [
+          { label: "状态", value: { label: "全部通过", tone: "success" }, note: { text: "0 失败" } },
+        ],
+      },
+      {
+        type: "Badge",
+        label: { label: "高风险", tone: "destructive" },
+      },
+    ],
+  }), "hardened-1");
+
+  assert.ok(surface);
+  const root = surface.components[surface.rootId];
+  assert.equal(root?.type, "Column");
+  assert.equal(root.children.length, 5);
+
+  const card = surface.components[root.children[0]];
+  assert.equal(card?.type, "Card");
+  assert.equal(card.title, "构建与单测完成");
+  assert.equal(card.subtitle, "全部通过");
+  assert.equal(card.badge, "验证通过");
+  assert.equal(card.badgeTone, "ok");
+
+  const actionRow = surface.components[card.children[0]];
+  const btn = surface.components[actionRow.children[0]];
+  assert.equal(btn?.label, "装到手机");
+
+  const collapsible = surface.components[root.children[1]];
+  assert.equal(collapsible?.type, "Collapsible");
+  assert.equal(collapsible.title, "展开查看验收步骤");
+  assert.equal(collapsible.badge, "2 步");
+  assert.equal(collapsible.badgeTone, "accent");
+  assert.equal(collapsible.content, "1. 打开应用\n2. 验证效果");
+
+  const list = surface.components[root.children[2]];
+  assert.equal(list?.type, "List");
+  assert.equal(list.items[0]?.title, "Keyline 本体");
+  assert.equal(list.items[0]?.subtitle, "dev 分支");
+  assert.equal(list.items[0]?.badge, "已合入");
+  assert.equal(list.items[0]?.badgeTone, "ok");
+
+  const kv = surface.components[root.children[3]];
+  assert.equal(kv?.type, "KeyValue");
+  assert.equal(kv.items[0]?.value, "全部通过");
+  assert.equal(kv.items[0]?.tone, "ok");
+  assert.equal(kv.items[0]?.note, "0 失败");
+
+  const badgeComp = surface.components[root.children[4]];
+  assert.equal(badgeComp?.type, "Badge");
+  assert.equal(badgeComp.label, "高风险");
+  assert.equal(badgeComp.tone, "danger");
+
+  // Standard messages with path-bound { label, tone } badge degrade cleanly without [object Object]
+  const pathBoundReply = [
+    "结论如下：",
+    "```a2ui",
+    JSON.stringify({
+      root: {
+        type: "Card",
+        title: "状态汇总",
+        badge: { path: "/statusBadge" },
+      },
+      dataModel: {
+        statusBadge: { label: "已同步", tone: "ok" },
+      },
+    }),
+    "```",
+  ].join("\n");
+  const degraded = renderInlineBlocksForExternalText(pathBoundReply);
+  assert.equal(degraded.includes("[object Object]"), false);
+  assert.match(degraded, /状态汇总 \[已同步\]/);
+
+  // Guard renderer & error boundary isolation wiring across all A2UI host surfaces
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const inlineCardSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
+  const rendererSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/KeylineA2UIRenderer.tsx"), "utf8");
+  const toolHostSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/ToolPanelHost.tsx"), "utf8");
+  const schemaFormSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ToolSchemaForm.tsx"), "utf8");
+  const markdownSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentMarkdown.tsx"), "utf8");
+
+  assert.match(inlineCardSrc, /A2UIErrorBoundary/, "InlineA2UICard isolates render errors locally");
+  assert.match(toolHostSrc, /A2UIErrorBoundary/, "ToolPanelHost isolates micro-tool A2UI render errors");
+  assert.match(schemaFormSrc, /A2UIErrorBoundary/, "ToolSchemaForm isolates A2UI preview render errors");
+  assert.match(markdownSrc, /A2UIErrorBoundary/, "AgentMarkdown isolates inline cards and visuals");
+  assert.match(rendererSrc, /resolveA2UIBadge\(/, "KeylineA2UIRenderer normalizes badge objects at render time");
+  assert.match(rendererSrc, /resolveA2UIText\(/, "KeylineA2UIRenderer coerces text fields safely at render time");
 });
