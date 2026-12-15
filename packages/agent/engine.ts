@@ -117,6 +117,7 @@ import {
   normalizeSystemAssistantSettings,
   resolveSystemAssistantRuntime,
 } from "./system-assistant.ts";
+import { extractMentionTokens, resolveMentionToken } from "./agent-mention.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
@@ -3161,13 +3162,23 @@ export class AgentEngine {
         }
         const matterTaskId = validation(args.taskId, "事项标识", 64);
         const deliveryMode = parseOptionalDeliveryMode(args.deliveryMode) ?? "queue";
+        const explicitAssigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
+          ? validation(args.assigneeAgentId, "目标伙伴标识", 64)
+          : undefined;
         if (args.executionSafetyMode !== undefined) {
           const overrideMode = args.executionSafetyMode === null || args.executionSafetyMode === ""
             ? null
             : parseOptionalSafetyMode(args.executionSafetyMode) ?? null;
           this.store.setMatterSafetyMode(matterTaskId, overrideMode);
         }
-        return this.handleMatterInstruct(matterTaskId, rawInstruction, attachments, deliveryMode);
+        return this.handleMatterInstruct(
+          matterTaskId,
+          rawInstruction,
+          attachments,
+          deliveryMode,
+          undefined,
+          explicitAssigneeAgentId,
+        );
       }
       case "matter_prioritize_followup": {
         const followupId = validation(args.taskId, "跟进任务标识", 64);
@@ -5950,15 +5961,48 @@ export class AgentEngine {
     return stoppedAny;
   }
 
+  private resolveMatterMentionedAssignee(
+    rootTask: { orgId?: string | null },
+    rawInstruction: string,
+    explicitAssigneeAgentId?: string,
+  ): string | undefined {
+    const explicit = explicitAssigneeAgentId?.trim();
+    if (explicit) {
+      const target = this.store.workspace.findAgent(explicit);
+      if (target && !target.archived) return target.id;
+    }
+    const clean = rawInstruction.trim();
+    if (!clean || !clean.includes("@")) return undefined;
+    const orgAgents = this.store.workspace
+      .listAgents(false, rootTask.orgId ?? undefined)
+      .filter((a) => !a.archived);
+    if (orgAgents.length === 0) return undefined;
+    const tokens = extractMentionTokens(clean, orgAgents);
+    if (tokens.length === 0) return undefined;
+    const matchedIds: string[] = [];
+    for (const token of tokens) {
+      const agent = resolveMentionToken(orgAgents, token);
+      if (agent && !matchedIds.includes(agent.id)) {
+        matchedIds.push(agent.id);
+      }
+    }
+    return matchedIds.length === 1 ? matchedIds[0] : undefined;
+  }
+
   private handleMatterInstruct(
     matterTaskId: string,
     rawInstruction: string,
     attachments: Send["attachments"] = [],
     deliveryMode: MatterInstructionDeliveryMode = "queue",
     triggerMeta?: Record<string, unknown>,
+    explicitAssigneeAgentId?: string,
   ): MatterXray | Promise<MatterXray> {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const matter = this.store.backgroundDetail(rootId, false).task;
+    const defaultOwnerId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
+    const resolvedAssigneeId = this.resolveMatterMentionedAssignee(matter, rawInstruction, explicitAssigneeAgentId);
+    const targetAgentId = resolvedAssigneeId ?? defaultOwnerId;
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
 
@@ -5966,6 +6010,7 @@ export class AgentEngine {
       this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
         deliveryMode: "queue",
         deferTick: true,
+        ...(resolvedAssigneeId ? { assigneeAgentId: resolvedAssigneeId } : {}),
         ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.tickBackground();
@@ -5979,6 +6024,7 @@ export class AgentEngine {
         deliveryMode: "interrupt",
         deferTick: true,
         priorityBoost: 10,
+        ...(resolvedAssigneeId ? { assigneeAgentId: resolvedAssigneeId } : {}),
         ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.interruptActiveMatterLeadTurns(rootId);
@@ -5992,9 +6038,10 @@ export class AgentEngine {
       return interruptAndEnqueue();
     }
 
-    // deliveryMode === "steer" | "auto": try native in-turn steering (e.g. Codex turn/steer),
-    // falling back seamlessly to interrupt + immediate follow-up if steering is unavailable or rejected.
-    const steerRun = activeLeadRuns.find((run) => Boolean(run.steer));
+    // deliveryMode === "steer" | "auto": try native in-turn steering (e.g. Codex turn/steer)
+    // ONLY when the active run belongs to the target partner; when the user @mentions another
+    // partner to intervene in this matter, fall back cleanly to interrupt + immediate follow-up.
+    const steerRun = activeLeadRuns.find((run) => Boolean(run.steer) && run.agentId === targetAgentId);
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
     const canSteerAttachments = safeAttachments.every((att) => {
       if (typeof att !== "object" || att === null || !/^image\//i.test(att.mimeType) || !steerRun?.inputsDir) {
@@ -6016,9 +6063,8 @@ export class AgentEngine {
       return interruptAndEnqueue();
     }
 
-    const matter = this.store.backgroundDetail(rootId, false).task;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
-    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
+    const ownerAgentId = targetAgentId;
     const cleanText = rawInstruction.trim();
     const attachmentNames = safeAttachments.map((att) => (typeof att === "string" ? att : att.name)).filter(Boolean);
     const displayBody = cleanText
@@ -8114,10 +8160,17 @@ export class AgentEngine {
           : task;
         const matterId = rootTask?.id ?? task.rootTaskId ?? task.id;
         const matterTitle = rootTask?.title ?? task.title;
+        const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
+        const isInterveningFollowup = task.taskKind === "followup" && Boolean(rootOwnerId && rootOwnerId !== agentProfile.id);
+        const rootOwnerName = isInterveningFollowup && rootOwnerId
+          ? (this.store.workspace.findAgent(rootOwnerId)?.name ?? rootOwnerId)
+          : undefined;
         return [
           ...orgPrefix,
           ...projectPrefix,
-          `【任务负责人协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对最终交付结果负全责。`,
+          isInterveningFollowup
+            ? `【任务协作介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，原负责人：${rootOwnerName}）中介入协助的伙伴，负责高质量完成用户本轮交办的具体事项。`
+            : `【任务负责人协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对最终交付结果负全责。`,
           "1. 凭自身能力可高质量完成时直接推进并交付，无需强行拆分子任务；",
           ...(canTeam
             ? [

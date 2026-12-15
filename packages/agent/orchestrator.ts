@@ -679,10 +679,17 @@ export class TeamOrchestrator {
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.backgroundDetail(rootId, false).task;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
-    const ownerAgentId = options?.assigneeAgentId?.trim()
-      || matter.ownerAgentId
+    const matterOwnerId = matter.ownerAgentId
       || matter.assigneeAgentId
       || this.store.workspace.getSecretaryAgent().id;
+    const ownerAgentId = options?.assigneeAgentId?.trim() || matterOwnerId;
+    const isInterveningPartner = ownerAgentId !== matterOwnerId;
+    const matterOwnerProfile = this.store.workspace.findAgent(matterOwnerId);
+    const assigneeProfile = isInterveningPartner
+      ? this.store.workspace.findAgent(ownerAgentId)
+      : matterOwnerProfile;
+    const matterOwnerName = matterOwnerProfile?.name ?? matterOwnerId;
+    const assigneeName = assigneeProfile?.name ?? ownerAgentId;
 
     const existingFollowups = this.store.listFollowupsForMatter(rootId, false);
     const latestCompletedFollowup = [...existingFollowups]
@@ -690,9 +697,13 @@ export class TeamOrchestrator {
       .find((f) => f.status === "completed" && f.result?.text?.trim());
     const previousConclusion = latestCompletedFollowup?.result?.text?.trim() || matter.result?.text?.trim() || "";
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
+    const titlePrefix = options?.titlePrefix?.trim() || (isInterveningPartner ? `${assigneeName}介入` : "跟进响应");
+    const mailSubjectPrefix = options?.titlePrefix?.trim() || (isInterveningPartner ? `协作介入（${assigneeName}）` : "补充指示");
 
     const promptSections = [
-      options?.promptLead?.trim() || `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`,
+      options?.promptLead?.trim() || (isInterveningPartner
+        ? `用户邀请你在任务「${matter.title}」（rootTaskId: ${rootId}，原负责人：${matterOwnerName}）中介入，协助完成以下具体事项：`
+        : `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`),
       displayBody,
       ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
       `---`,
@@ -703,13 +714,16 @@ export class TeamOrchestrator {
       ...(docs.length > 0
         ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
         : []),
-      `请你作为任务负责人直接响应用户的最新消息：若可独立完成，直接执行并输出更新后的完整回复；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若需拆分步骤或请其他伙伴协助，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
+      isInterveningPartner
+        ? `你是被用户叫来在本任务中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，专注高质量完成用户交代给你的这一步，并在当前任务中输出清晰的执行结果与回执；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
+        : `请你作为任务负责人直接响应用户的最新消息：若可独立完成，直接执行并输出更新后的完整回复；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若需拆分步骤或请其他伙伴协助，可调用 team_plan_subtasks / team_handoff / team_send_mail / team_retry_subtask；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
     ];
 
     const followup = this.store.createBackgroundTask({
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
+      ...(matter.projectId ? { projectId: matter.projectId } : {}),
       requestId: options?.requestId?.trim() || `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
-      title: `${options?.titlePrefix?.trim() || "跟进响应"}：${matter.title}`,
+      title: `${titlePrefix}：${matter.title}`,
       text: promptSections.join("\n\n"),
       ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       channelId,
@@ -735,12 +749,13 @@ export class TeamOrchestrator {
       rootTaskId: rootId,
       toAgentId: ownerAgentId,
       kind: "boss_instruction",
-      subject: `${options?.titlePrefix?.trim() || "补充指示"}：${matter.title}`,
+      subject: `${mailSubjectPrefix}：${matter.title}`,
       body: mailBody,
       ...(followupArtifactIds.length > 0 ? { artifactIds: followupArtifactIds } : {}),
       metadata: {
         ...(options?.triggerMeta ?? {}),
         followupTaskId: followup.id,
+        ...(isInterveningPartner ? { interveningAgentId: ownerAgentId } : {}),
         ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
         ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
         ...(followupArtifactIds.length > 0 && !cleanText ? { emptyText: true } : {}),
@@ -756,7 +771,10 @@ export class TeamOrchestrator {
       disposition: "in_progress",
       waitingMeta: null,
       closedAt: null,
-      bossSummary: options?.bossSummary?.trim() || `已收到你的指示：${boundText(displayBody, 100)}`,
+      bossSummary: options?.bossSummary?.trim()
+        || (isInterveningPartner
+          ? `已请「${assigneeName}」介入：${boundText(displayBody, 90)}`
+          : `已收到你的指示：${boundText(displayBody, 100)}`),
     });
 
     if (!options?.deferTick) {

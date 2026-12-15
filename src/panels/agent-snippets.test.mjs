@@ -178,16 +178,27 @@ test("parseAgentSnippetBlock parses connector_qr cards and rejects unsafe URLs o
   })), null);
 });
 
-test("resolveAgentRef matches partners by id, slug, @slug, or exact Chinese name", () => {
+test("resolveAgentRef matches partners by id, stripped agent: id, unique id prefix, slug, @slug, exact name, or archived fallback", () => {
   const agents = [
     { id: "agent:chief", slug: "chief", name: "幕僚长", archived: false },
     { id: "agent:video-91a", slug: "motion-director", name: "动效导演", archived: false },
+    { id: "agent:43d36d85-541", slug: "superun-ops", name: "superun 运维工程师", archived: false },
+    { id: "agent:99aa1100-111", slug: "peer-a", name: "同行A", archived: false },
+    { id: "agent:99aa1100-222", slug: "peer-b", name: "同行B", archived: false },
+    { id: "agent:legacy-ops", slug: "legacy-ops", name: "旧运维", archived: true },
   ];
   assert.equal(resolveAgentRef(agents, "agent:video-91a")?.name, "动效导演");
+  assert.equal(resolveAgentRef(agents, "43d36d85-541")?.id, "agent:43d36d85-541");
+  assert.equal(resolveAgentRef(agents, "43d36d85")?.id, "agent:43d36d85-541");
+  assert.equal(resolveAgentRef(agents, "43d36d85-541c-4abc-9def-0123456789ab")?.id, "agent:43d36d85-541");
+  assert.equal(resolveAgentRef(agents, "99aa1100"), undefined, "ambiguous id prefix must not match");
   assert.equal(resolveAgentRef(agents, "motion-director")?.id, "agent:video-91a");
   assert.equal(resolveAgentRef(agents, "@motion-director")?.id, "agent:video-91a");
   assert.equal(resolveAgentRef(agents, "动效导演")?.id, "agent:video-91a");
+  assert.equal(resolveAgentRef(agents, "@superun 运维工程师")?.id, "agent:43d36d85-541");
+  assert.equal(resolveAgentRef(agents, { agentId: "missing-id", name: "superun 运维工程师" })?.id, "agent:43d36d85-541");
   assert.equal(resolveAgentRef(agents, { name: "幕僚长" })?.id, "agent:chief");
+  assert.equal(resolveAgentRef(agents, "legacy-ops")?.id, "agent:legacy-ops");
   assert.equal(resolveAgentRef(agents, "不存在的伙伴"), undefined);
 });
 
