@@ -55,6 +55,7 @@ import {
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
+  isActionableUrgentInboxItem,
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -4278,7 +4279,7 @@ export function AgentWorkspaceWindow({
   );
   const inboxPendingCount = tasksNavBadge.total;
   const inboxUrgentCount = useMemo(
-    () => inboxItems.filter((item) => item.kind === "decision" || item.kind === "plan_review").length,
+    () => inboxItems.filter(isActionableUrgentInboxItem).length,
     [inboxItems],
   );
   const channelDocs = bundle?.documents ?? [];

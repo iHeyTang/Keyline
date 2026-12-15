@@ -10,6 +10,7 @@ import {
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
   formatWaitingSummary,
+  isActionableUrgentInboxItem,
   isMatterUnseen,
   isMatterViewedPending,
   partitionMyTurnMatters,
@@ -18,6 +19,7 @@ import {
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
+  selectExternalPendingInboxItems,
 } from "./matter-disposition.ts";
 
 function makeMatter(id, overrides = {}) {
@@ -592,4 +594,133 @@ test("Matters waiting on active host async commands stay in_progress and display
   const midTurnStatus = resolveMatterSidebarStatus(waitingOnHostCmd, "执行中", { hasActiveLeadTurn: true });
   assert.equal(midTurnStatus.statusTone, "busy");
   assert.equal(midTurnStatus.statusLabel, "执行中");
+});
+
+test("matter-owned plan_review items never leak into external task-rail rows or urgent tray/pet badges", () => {
+  const runningMatter = makeMatter("m-running", {
+    matterPhase: "running",
+    disposition: "in_progress",
+    task: { status: "running", updatedAt: 4_000 },
+  });
+  const waitingMatter = makeMatter("m-waiting", {
+    disposition: "waiting",
+    waitingMeta: { reason: "schedule", wakeAt: 9_000 },
+  });
+  const closedMatter = makeMatter("m-closed", {
+    disposition: "closed",
+    closedAt: 5_000,
+  });
+  const awaitingApprovalMatter = makeMatter("m-approval", {
+    matterPhase: "needs_boss",
+    pendingDecisionCount: 1,
+    disposition: "needs_action",
+  });
+
+  const matterPlanRunning = {
+    id: "inbox:plan:doc-1:v1",
+    kind: "plan_review",
+    title: "superun 外链流量归因与转化统计标准化方案",
+    summary: "标准化方案",
+    status: "pending",
+    rootTaskId: "m-running",
+    createdAt: 2_000,
+    updatedAt: 2_000,
+  };
+  const matterPlanWaiting = {
+    ...matterPlanRunning,
+    id: "inbox:plan:doc-2:v1",
+    rootTaskId: "m-waiting",
+  };
+  const matterPlanClosed = {
+    ...matterPlanRunning,
+    id: "inbox:plan:doc-3:v1",
+    rootTaskId: "m-closed",
+  };
+  const matterPlanOrphan = {
+    ...matterPlanRunning,
+    id: "inbox:plan:doc-4:v1",
+    rootTaskId: "m-archived-outside-page",
+  };
+  const standaloneChatPlan = {
+    id: "inbox:plan:doc-chat:v1",
+    kind: "plan_review",
+    title: "直聊独立方案",
+    summary: "来自 1:1 对话",
+    status: "pending",
+    channelId: "channel:general",
+    createdAt: 3_000,
+    updatedAt: 3_000,
+  };
+  const matterDecision = {
+    id: "inbox:decision:ap-matter",
+    kind: "decision",
+    title: "任务内审批",
+    summary: "待确认",
+    status: "pending",
+    rootTaskId: "m-approval",
+    createdAt: 3_500,
+    updatedAt: 3_500,
+  };
+  const externalDecision = {
+    id: "inbox:decision:ap-ext",
+    kind: "decision",
+    title: "飞书外发审批",
+    summary: "待确认",
+    status: "pending",
+    channelId: "channel:feishu",
+    createdAt: 3_800,
+    updatedAt: 3_800,
+  };
+
+  assert.equal(isActionableUrgentInboxItem(matterPlanRunning), false);
+  assert.equal(isActionableUrgentInboxItem(matterPlanWaiting), false);
+  assert.equal(isActionableUrgentInboxItem(matterPlanClosed), false);
+  assert.equal(isActionableUrgentInboxItem(matterPlanOrphan), false);
+  assert.equal(isActionableUrgentInboxItem(standaloneChatPlan), true);
+  assert.equal(isActionableUrgentInboxItem(matterDecision), true);
+  assert.equal(isActionableUrgentInboxItem(externalDecision), true);
+  assert.equal(isActionableUrgentInboxItem({ ...standaloneChatPlan, status: "resolved" }), false);
+
+  const matters = [runningMatter, waitingMatter, closedMatter, awaitingApprovalMatter];
+  const external = selectExternalPendingInboxItems(
+    [
+      matterPlanRunning,
+      matterPlanWaiting,
+      matterPlanClosed,
+      matterPlanOrphan,
+      standaloneChatPlan,
+      matterDecision,
+      externalDecision,
+    ],
+    matters,
+  );
+  assert.deepEqual(
+    external.map((item) => item.id),
+    ["inbox:plan:doc-chat:v1", "inbox:decision:ap-ext"],
+  );
+
+  // Badge counts only m-approval (awaitingApproval) + 2 genuine external items, never matter-owned plans
+  const badge = computeTasksNavBadgeSummary(matters, [
+    matterPlanRunning,
+    matterPlanClosed,
+    matterDecision,
+  ]);
+  assert.equal(badge.externalPendingCount, 0);
+  assert.equal(badge.awaitingApprovalCount, 1);
+  assert.equal(badge.total, 1);
+
+  const badgeNoUrgent = computeTasksNavBadgeSummary([runningMatter, closedMatter], [
+    matterPlanRunning,
+    matterPlanClosed,
+  ]);
+  assert.equal(badgeNoUrgent.total, 0);
+  assert.equal(badgeNoUrgent.hasUrgent, false);
+
+  // Wiring guard: both workspace window and desktop pet use isActionableUrgentInboxItem
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const petSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DesktopPetWindow.tsx"), "utf8");
+  assert.match(workspaceSrc, /inboxItems\.filter\(isActionableUrgentInboxItem\)/);
+  assert.match(petSrc, /pendingInboxItems\.filter\(isActionableUrgentInboxItem\)/);
 });
