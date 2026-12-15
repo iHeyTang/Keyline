@@ -812,6 +812,9 @@ test("Codex App Server applies low effort in quickMode (with fallback), appends 
   const normalDev = composeCodexDeveloperInstructions("BASE_ROLE", false);
   assert.ok(normalDev.includes("BASE_ROLE"));
   assert.ok(normalDev.includes(CODEX_EXECUTION_EFFICIENCY_GUIDANCE));
+  assert.ok(CODEX_EXECUTION_EFFICIENCY_GUIDANCE.includes("async_command_start"));
+  assert.ok(CODEX_EXECUTION_EFFICIENCY_GUIDANCE.includes('fork_turns="none"'));
+  assert.equal(CODEX_EXECUTION_EFFICIENCY_GUIDANCE.includes("退避"), false, "Codex addendum should not encourage unbounded backoff");
   assert.equal(composeCodexDeveloperInstructions(normalDev, false), normalDev, "efficiency guidance must be idempotent");
   assert.equal(composeCodexDeveloperInstructions("BASE_ROLE", true), "BASE_ROLE", "quickMode must skip efficiency block");
 

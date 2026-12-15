@@ -2454,6 +2454,53 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
       );
 
+      if (ctx.callbacks.asyncCommands) {
+        tools.push(
+          {
+            name: "async_command_start",
+            description: "Run a long-running local shell command (build, archive, test suite, deploy, or capped-interval remote CI/status watcher script expected to take >20-30s) inside Keyline's host process with 0-token event-driven wakeup. Returns immediately with jobId and logPath. After calling this tool, briefly tell the user what is running and FINISH your turn immediately—do NOT poll or wait. Keyline listens for process exit (or timeout) and wakes you automatically within milliseconds with exitCode and trailing output. For short commands (<20-30s), run them synchronously in your normal shell instead.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                command: { type: "string", description: "Shell command or script to execute in Keyline's host process." },
+                label: { type: "string", description: "Short human-readable task label shown in UI status and wakeup notices (e.g. 'iOS Release 构建')." },
+                cwd: { type: "string", description: "Optional working directory (absolute or relative to workspace cwd; defaults to current workspace cwd)." },
+                timeoutSec: { type: "integer", description: "Maximum runtime in seconds before Keyline terminates the process tree and wakes you (1-7200, default 1800)." },
+                wakeNote: { type: "string", description: "Optional concise reminder for yourself upon wakeup (e.g. '构建成功后继续上传 TestFlight，失败则分析报错')." },
+                wakeOnComplete: { type: "boolean", description: "Automatically wake you when the command exits or times out (default true)." },
+              },
+              required: ["command"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "async_command_status",
+            description: "Inspect one host async command by jobId, or list active/recent async commands in the current task/channel. Do NOT call this in a polling loop after async_command_start—Keyline wakes you automatically on completion.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                jobId: { type: "string", description: "Optional jobId returned by async_command_start; omit to list jobs in this task/channel." },
+                tailChars: { type: "integer", description: "Max trailing output characters to include (0-12000, default 3000)." },
+              },
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "async_command_cancel",
+            description: "Terminate a running host async command (and its entire process tree) by jobId and suppress its completion wakeup.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                jobId: { type: "string", description: "The jobId returned by async_command_start." },
+                reason: { type: "string", description: "Optional reason for cancelling the background command." },
+              },
+              required: ["jobId"],
+              additionalProperties: false,
+            },
+          },
+        );
+      }
+
       if (process.platform === "darwin") {
         tools.push(
           {
@@ -2557,6 +2604,8 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         "connector_upsert",
         "connector_delete",
         "connector_update_binding",
+        "async_command_start",
+        "async_command_cancel",
       ])
       : undefined;
 

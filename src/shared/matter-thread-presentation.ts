@@ -387,7 +387,21 @@ function classifyBossInstruction(
     };
   }
 
-  // 4. Waiting auto-resume (dependency completed or scheduled reminder arrived).
+  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, or host async command finished).
+  if (triggerKind === "async_command_completed") {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    const cmdStatus = asTrimmedString(meta?.asyncCommandStatus);
+    const isAbnormal = cmdStatus === "failed" || cmdStatus === "timed_out";
+    return {
+      kind: "system_notice",
+      icon: isAbnormal ? "alert" : "clock",
+      tone: isAbnormal ? "warn" : "accent",
+      label: triggerLabel || (isAbnormal ? "后台命令执行异常，已自动唤醒处理" : "后台命令已完成，已自动续跑"),
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
   if (
     triggerKind === "auto_resume_dependency"
     || triggerKind === "auto_resume_schedule"

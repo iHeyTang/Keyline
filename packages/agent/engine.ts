@@ -179,6 +179,12 @@ import {
 } from "./connectors/apple-ecosystem.ts";
 import { WebWatcherService, type WebWatcherExtractMode } from "./web-watcher.ts";
 import {
+  AsyncCommandManager,
+  buildAsyncCommandTriggerLabel,
+  buildAsyncCommandWakeupPrompt,
+  type AsyncCommandJobSnapshot,
+} from "./async-command-manager.ts";
+import {
   auditMemoryHealth,
   buildMatterTraceForDistill,
   executeMemoryConsolidation,
@@ -375,6 +381,7 @@ export class AgentEngine {
   private readonly toolSecretStore: MicroToolSecretStore;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
   private readonly browser: ControlledBrowserManager;
+  readonly asyncCommands: AsyncCommandManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   private readonly runtimeLifecycle: RuntimeLifecycleService;
@@ -469,12 +476,19 @@ export class AgentEngine {
       loadPersistedState: () => store.workspace.getWorkspaceSettingJson<PersistedRuntimeQuotaState>(RUNTIME_QUOTA_CACHE_SETTING_KEY),
       savePersistedState: (state) => store.workspace.setWorkspaceSettingJson(RUNTIME_QUOTA_CACHE_SETTING_KEY, state),
     });
+    this.asyncCommands = new AsyncCommandManager({
+      logDir: join(store.dataDir, "async-commands"),
+      onJobFinished: (job) => {
+        this.handleAsyncCommandFinished(job);
+      },
+    });
     this.orchestrator = new TeamOrchestrator(store, {
       onStateChange: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       scheduleTick: () => setImmediate(() => {
         if (!this.closed) this.tickBackground();
       }),
       isRunActive: (runId) => Boolean(this.activeByRunId(runId)),
+      getActiveAsyncCommandsForMatter: (rootTaskId) => this.asyncCommands.listActiveForMatter(rootTaskId),
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
       },
@@ -776,6 +790,8 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, event.channelId));
       },
       toolSecretStore: this.toolSecretStore,
+      asyncCommands: this.asyncCommands,
+      onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onCurateMatterOverview: async (params) => {
@@ -3258,6 +3274,7 @@ export class AgentEngine {
           }
         }
         for (const idToDelete of subtreeIds) {
+          this.asyncCommands.cancelForMatter(idToDelete, "所属任务已删除");
           this.prioritizedFollowupIds.delete(idToDelete);
           this.pendingOverviewRecurate.delete(idToDelete);
           this.curatingOverviewMatterIds.delete(idToDelete);
@@ -3657,6 +3674,9 @@ export class AgentEngine {
             }
           }
           if (this.orchestrator.cancelPendingApprovalsForMatter(id)) {
+            changed = true;
+          }
+          if (this.asyncCommands.cancelForMatter(id, "用户已停止该事项") > 0) {
             changed = true;
           }
           if (task.matterPhase && task.matterPhase !== "completed" && task.matterPhase !== "cancelled") {
@@ -7697,6 +7717,9 @@ export class AgentEngine {
       }
       this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
+      if (status === "stopped") {
+        this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
+      }
       this.orchestrator.onRunEnded(runId, status);
       const extMetaDone = this.externalRunMeta.get(runId);
       if (extMetaDone) {
@@ -9623,9 +9646,84 @@ export class AgentEngine {
     }
   }
 
+  private handleAsyncCommandFinished(job: AsyncCommandJobSnapshot) {
+    if (
+      this.closed
+      || !job.wakeOnComplete
+      || job.status === "cancelled"
+      || this.asyncCommands.isWakeAcknowledged(job.jobId)
+    ) {
+      return;
+    }
+
+    const wakeupPrompt = buildAsyncCommandWakeupPrompt(job);
+    const triggerLabel = buildAsyncCommandTriggerLabel(job);
+
+    // 1. Matter / Background Task wakeup: enqueue a serialized follow-up on the root Matter.
+    // Single-flight scheduling ensures that if the originating turn is still finishing,
+    // the wakeup runs cleanly right after it ends with zero race condition.
+    const rootId = job.rootTaskId ?? job.taskId;
+    if (rootId) {
+      const matter = this.store.background.findTask(rootId);
+      if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+        return;
+      }
+      this.asyncCommands.markWakeTriggered(job.jobId);
+      try {
+        this.orchestrator.instructMatter(rootId, wakeupPrompt, [], {
+          assigneeAgentId: job.agentId,
+          requestId: `async-cmd:${job.jobId}`,
+          titlePrefix: job.status === "completed" ? "命令完成续跑" : "命令异常唤醒",
+          promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的宿主后台异步命令已结束，Keyline 已自动唤醒你继续推进：`,
+          bossSummary: triggerLabel,
+          triggerMeta: {
+            triggerKind: "async_command_completed",
+            triggerLabel,
+            asyncCommandJobId: job.jobId,
+            asyncCommandLabel: job.label,
+            asyncCommandStatus: job.status,
+            asyncCommandExitCode: job.exitCode ?? null,
+          },
+        });
+      } catch {
+        // Non-fatal if Matter was deleted concurrently
+      }
+      return;
+    }
+
+    // 2. Direct foreground chat wakeup: wait for any active foreground turn on this channel to finish,
+    // then immediately wake the partner in the same channel/session.
+    void (async () => {
+      if (this.foregroundRuns.has(job.channelId)) {
+        const idle = await this.waitForForegroundIdle(job.channelId, 300_000);
+        if (!idle || this.closed) return;
+      }
+      if (this.closed || this.asyncCommands.isWakeAcknowledged(job.jobId)) return;
+      this.asyncCommands.markWakeTriggered(job.jobId);
+      try {
+        this.send({
+          requestId: `async-cmd-wake:${job.jobId}`,
+          channelId: job.channelId,
+          agentId: job.agentId,
+          text: wakeupPrompt,
+          connection: {
+            provider: "compatible",
+            model: "external-runtime",
+            baseUrl: "",
+            apiKey: null,
+            primaryLanguage: "zh-CN",
+          },
+        });
+      } catch {
+        // Non-fatal if channel/agent became unavailable
+      }
+    })();
+  }
+
   close() {
     this.closed = true;
     clearImmediate(this.memoryJob);
+    this.asyncCommands.close();
     for (const controller of this.quickRunControllers.values()) {
       controller.abort();
     }
