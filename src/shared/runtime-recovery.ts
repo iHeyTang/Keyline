@@ -1,4 +1,4 @@
-import { CONTENT_FILTER_REASON } from "../../packages/agent/protocol.ts";
+import { CONTENT_FILTER_REASON, buildDirectChatInterruptedResumePrompt } from "../../packages/agent/protocol.ts";
 
 export type RuntimeAnomalyStatus = "interrupted" | "failed";
 
@@ -128,9 +128,7 @@ export function buildDirectChatResumePrompt(
 ): string {
   const cleanOriginal = (originalUserText ?? "").trim();
   if (status === "interrupted") {
-    return cleanOriginal
-      ? `上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成我的问题：${cleanOriginal}`
-      : "上次回复在执行过程中意外中断了，请承接刚才的上下文与进展继续完成。";
+    return buildDirectChatInterruptedResumePrompt(cleanOriginal);
   }
   return cleanOriginal || "上次执行遇到异常，请继续完成刚才的回复。";
 }

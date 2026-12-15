@@ -2,12 +2,33 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { AgentEngine } from "./engine.ts";
-import { errorMessage } from "./protocol.ts";
-import { AgentStore } from "./store.ts";
+import { errorMessage, type AbnormalExitReason } from "./protocol.ts";
+import { AgentStore, type AgentStoreOptions } from "./store.ts";
 
-const at = process.argv.indexOf("--data-dir");
-const directory = at < 0 ? "" : process.argv[at + 1];
+function readArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx < 0) return undefined;
+  const val = process.argv[idx + 1];
+  return typeof val === "string" && val.length > 0 && !val.startsWith("--") ? val : undefined;
+}
+
+const directory = readArg("--data-dir") ?? "";
 if (!directory || !isAbsolute(directory)) throw new Error("Agent requires an absolute private data directory.");
+
+const rawAbnormalReason = readArg("--abnormal-exit-reason");
+const abnormalExitReason: AbnormalExitReason | "none" = rawAbnormalReason === "app_crash" || rawAbnormalReason === "worker_crash"
+  ? rawAbnormalReason
+  : "none";
+const launchSessionId = readArg("--launch-session-id");
+const previousSessionId = readArg("--previous-session-id");
+const rawPrevStartedAt = readArg("--previous-session-started-at");
+const parsedPrevStartedAt = rawPrevStartedAt ? Number(rawPrevStartedAt) : NaN;
+const storeOptions: AgentStoreOptions = {
+  abnormalExitReason,
+  ...(launchSessionId ? { launchSessionId } : {}),
+  ...(previousSessionId ? { previousSessionId } : {}),
+  ...(Number.isFinite(parsedPrevStartedAt) && parsedPrevStartedAt > 0 ? { previousSessionStartedAt: parsedPrevStartedAt } : {}),
+};
 
 const stdin = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const inFlight = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
@@ -17,7 +38,7 @@ function write(value: object) {
   if (!closed) process.stdout.write(JSON.stringify(value) + "\n");
 }
 
-const agent = new AgentEngine(new AgentStore(directory), (method, args) => new Promise((resolve, reject) => {
+const agent = new AgentEngine(new AgentStore(directory, storeOptions), (method, args) => new Promise((resolve, reject) => {
   if (closed) {
     reject(new Error("Agent 主进程已经断开。"));
     return;

@@ -10,7 +10,8 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, errorMessage,
+  type AbnormalExitRecoveryResumeResult,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
@@ -2565,6 +2566,7 @@ export class AgentEngine {
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
           activeAsyncCommands: this.asyncCommands.listActiveSummaries(),
+          abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           snapshot: hasActiveChannel
             ? this.snapshot(undefined, activeChannel)
             : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
@@ -4679,6 +4681,24 @@ export class AgentEngine {
           version: KEYLINE_APP_VERSION,
           updateFeedUrl: typeof stored?.feedUrl === "string" ? stored.feedUrl : "",
         };
+      }
+      case "abnormal_exit_recovery_get": {
+        return this.store.getPendingAbnormalExitRecovery();
+      }
+      case "abnormal_exit_recovery_dismiss": {
+        const recoveryId = typeof args.recoveryId === "string" && args.recoveryId.trim()
+          ? validation(args.recoveryId, "恢复批次标识", 128)
+          : undefined;
+        return { dismissed: this.store.dismissAbnormalExitRecovery(recoveryId) };
+      }
+      case "abnormal_exit_recovery_resume": {
+        const recoveryId = typeof args.recoveryId === "string" && args.recoveryId.trim()
+          ? validation(args.recoveryId, "恢复批次标识", 128)
+          : undefined;
+        const requestedItemIds = Array.isArray(args.itemIds)
+          ? args.itemIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          : undefined;
+        return this.resumeAbnormalExitRecovery(recoveryId, requestedItemIds);
       }
       case "apple_ecosystem_status": {
         return (async () => {
@@ -7046,6 +7066,129 @@ export class AgentEngine {
   private interruptRunForShutdown(active: ActiveRun) {
     active.interruptedByShutdown = true;
     active.externalAbort?.abort();
+  }
+
+  private resumeAbnormalExitRecovery(
+    recoveryId?: string,
+    requestedItemIds?: string[],
+  ): AbnormalExitRecoveryResumeResult {
+    const pending = this.store.getPendingAbnormalExitRecovery();
+    if (!pending || (recoveryId && pending.recoveryId !== recoveryId)) {
+      return {
+        recoveryId: recoveryId ?? "",
+        resumedIds: [],
+        skippedIds: [],
+        failed: [],
+        remainingRecovery: pending,
+      };
+    }
+
+    const targetSet = requestedItemIds ? new Set(requestedItemIds) : null;
+    const targets = targetSet
+      ? pending.items.filter((item) => targetSet.has(item.id))
+      : pending.items;
+
+    const resumedIds: string[] = [];
+    const skippedIds: string[] = [];
+    const failed: { id: string; title: string; error: string }[] = [];
+    const failedItemIds = new Set<string>();
+    let hasRetriedBackground = false;
+
+    for (const item of targets) {
+      if (item.kind === "matter") {
+        const rootId = item.rootTaskId;
+        const taskIds = item.interruptedTaskIds ?? [];
+        let retriedCount = 0;
+        let lastError: unknown = null;
+
+        for (const tid of taskIds) {
+          const current = this.store.background.findTask(tid);
+          if (!current || current.status !== "interrupted" || current.mode) continue;
+          try {
+            this.store.retryBackgroundTask(tid);
+            retriedCount += 1;
+          } catch (err) {
+            lastError = err;
+          }
+        }
+
+        if (retriedCount > 0) {
+          if (rootId) {
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "running",
+              disposition: "in_progress",
+              waitingMeta: null,
+              closedAt: null,
+              bossSummary: "已从异常退出中恢复，正在继续推进",
+            });
+          }
+          hasRetriedBackground = true;
+          resumedIds.push(item.id);
+        } else if (lastError) {
+          failed.push({ id: item.id, title: item.title, error: errorMessage(lastError) });
+          failedItemIds.add(item.id);
+        } else {
+          skippedIds.push(item.id);
+        }
+      } else if (item.kind === "direct_chat") {
+        if (this.foregroundRuns.has(item.channelId)) {
+          failed.push({
+            id: item.id,
+            title: item.title,
+            error: "当前对话频道正在回复另一条消息，请稍后重试。",
+          });
+          failedItemIds.add(item.id);
+          continue;
+        }
+        try {
+          const runIdSeed = item.runIds[0] ?? randomUUID();
+          const prompt = buildDirectChatInterruptedResumePrompt(item.originalUserText);
+          this.send({
+            requestId: `abnormal-exit-resume:${pending.recoveryId}:${runIdSeed}`,
+            text: prompt,
+            attachments: [],
+            connection: {
+              provider: "compatible",
+              model: "local-cli",
+              apiKey: null,
+              baseUrl: "http://127.0.0.1:1/v1",
+            },
+            channelId: item.channelId,
+            ...(item.agentId ? { agentId: item.agentId } : {}),
+            ...(item.topicId ? { taskId: item.topicId } : {}),
+          });
+          resumedIds.push(item.id);
+        } catch (err) {
+          failed.push({ id: item.id, title: item.title, error: errorMessage(err) });
+          failedItemIds.add(item.id);
+        }
+      }
+    }
+
+    if (failedItemIds.size > 0) {
+      const remainingItems = pending.items.filter((item) => failedItemIds.has(item.id));
+      this.store.savePendingAbnormalExitRecovery({
+        ...pending,
+        items: remainingItems,
+      });
+    } else {
+      this.store.dismissAbnormalExitRecovery(pending.recoveryId);
+    }
+
+    if (hasRetriedBackground) {
+      this.tickBackground();
+    }
+    if (resumedIds.length > 0) {
+      this.publish(this.snapshot());
+    }
+
+    return {
+      recoveryId: pending.recoveryId,
+      resumedIds,
+      skippedIds,
+      failed,
+      remainingRecovery: this.store.getPendingAbnormalExitRecovery(),
+    };
   }
 
   private taskTitle(text: string, attachment: NonNullable<Send["attachments"]>[number] | undefined) {

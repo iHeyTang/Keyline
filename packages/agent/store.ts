@@ -17,6 +17,7 @@ import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
   type ActiveAsyncCommandSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
@@ -31,6 +32,14 @@ import { extractReadableSummary } from "./text-sanitize.ts";
 
 const FILE_COMPARE_CHUNK_BYTES = 256 * 1024;
 const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
+const ABNORMAL_EXIT_RECOVERY_SETTING_KEY = "abnormal_exit_recovery_v1";
+
+export interface AgentStoreOptions {
+  abnormalExitReason?: AbnormalExitReason | "none";
+  launchSessionId?: string;
+  previousSessionId?: string;
+  previousSessionStartedAt?: number;
+}
 
 function filesEqualStreaming(pathA: string, pathB: string): boolean {
   const fdA = openSync(pathA, "r");
@@ -365,7 +374,7 @@ export class AgentStore {
     this.completedRunCache.delete(`${runId}|1`);
   }
 
-  constructor(directory: string) {
+  constructor(directory: string, options: AgentStoreOptions = {}) {
     this.dataDir = directory;
     this.blobs = join(directory, "artifacts");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -625,7 +634,7 @@ export class AgentStore {
       // on both fresh and upgraded databases (idempotent via quick_actions.unified_v1_migrated).
       this.workspace.seedQuickActions(Date.now());
     });
-    this.recover();
+    this.recover(options);
     this.cleanupStaleStagedUploads();
   }
 
@@ -712,14 +721,38 @@ export class AgentStore {
     }
   }
 
-  private recover() {
+  private recover(options: AgentStoreOptions = {}) {
     const running = this.db.prepare(`
-      SELECT r.id, u.id AS userId, r.assistant_id AS assistantId, u.text, u.attachments, a.text AS assistantText
+      SELECT r.id, r.channel_id AS channelId, r.agent_id AS agentId,
+             r.background_task_id AS backgroundTaskId, r.background_only AS backgroundOnly,
+             r.topic_id AS topicId, u.id AS userId, r.assistant_id AS assistantId,
+             u.text, u.attachments, a.text AS assistantText
       FROM runs r JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
       WHERE r.status = 'running'
+      ORDER BY r.rowid ASC
     `).all() as unknown as {
-      id: string; userId: string; assistantId: string; text: string; attachments: string; assistantText: string | null;
+      id: string;
+      channelId: string | null;
+      agentId: string | null;
+      backgroundTaskId: string | null;
+      backgroundOnly: number;
+      topicId: string | null;
+      userId: string;
+      assistantId: string;
+      text: string;
+      attachments: string;
+      assistantText: string | null;
     }[];
+    const recoveredRuns: {
+      runId: string;
+      channelId: string;
+      agentId: string | null;
+      backgroundTaskId: string | null;
+      backgroundOnly: boolean;
+      topicId: string | null;
+      userText: string;
+      interruptedAt: number;
+    }[] = [];
     for (const interrupted of running) {
       this.transaction(() => {
         const { id, text, attachments, assistantText } = interrupted;
@@ -728,6 +761,16 @@ export class AgentStore {
         const run = this.db.prepare(`UPDATE runs SET status = 'interrupted', error = ?, updated_at = ?
           WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id`).get(message, at, id);
         if (!run) return;
+        recoveredRuns.push({
+          runId: id,
+          channelId: interrupted.channelId ?? DEFAULT_CHANNEL_ID,
+          agentId: interrupted.agentId ?? null,
+          backgroundTaskId: run.background_task_id ? String(run.background_task_id) : null,
+          backgroundOnly: interrupted.backgroundOnly === 1,
+          topicId: run.topic_id ? String(run.topic_id) : null,
+          userText: text,
+          interruptedAt: at,
+        });
         this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
           .run("执行结果未知。", id);
         const tools = this.db.prepare("SELECT name, status, error FROM tool_executions WHERE run_id = ? ORDER BY rowid")
@@ -769,8 +812,72 @@ export class AgentStore {
         if (!run.background_task_id && !run.topic_id) this.memory.enqueue(id);
       });
     }
+    const orphanRunningTasks = this.db.prepare(`
+      SELECT id, run_id AS runId
+      FROM background_tasks
+      WHERE status = 'running' AND mode IS NULL
+      ORDER BY rowid ASC
+    `).all() as unknown as { id: string; runId: string | null }[];
+    const recoveredOrphanTasks: { taskId: string; runId: string | null; interruptedAt: number }[] = [];
+    for (const orphan of orphanRunningTasks) {
+      this.transaction(() => {
+        const at = Date.now();
+        const message = "上次运行因进程退出而中断。已有内容已保留。";
+        const updated = this.db.prepare(`UPDATE background_tasks
+          SET status = 'interrupted', error = ?, finished_at = ?, updated_at = ?
+          WHERE id = ? AND status = 'running'`).run(message, at, at, orphan.id);
+        if (updated.changes !== 1) return;
+        recoveredOrphanTasks.push({ taskId: orphan.id, runId: orphan.runId, interruptedAt: at });
+        const bgTask = this.background.findTask(orphan.id);
+        if (!bgTask) return;
+        if (bgTask.taskKind === "matter") {
+          this.background.updateMatterMeta(bgTask.id, {
+            matterPhase: "interrupted",
+            disposition: "needs_action",
+            lastDeliveredAt: at,
+            waitingMeta: null,
+            bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
+          }, at);
+        } else if (bgTask.rootTaskId) {
+          const root = this.background.findTask(bgTask.rootTaskId);
+          const activeSiblings = this.db.prepare(`SELECT 1 FROM background_tasks
+            WHERE root_task_id = ? AND id != ? AND status IN ('queued', 'running') LIMIT 1`)
+            .get(bgTask.rootTaskId, bgTask.id);
+          if (root && root.matterPhase !== "completed" && root.matterPhase !== "cancelled" && !activeSiblings) {
+            this.background.updateMatterMeta(root.id, {
+              matterPhase: "interrupted",
+              disposition: "needs_action",
+              lastDeliveredAt: at,
+              waitingMeta: null,
+              bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+            }, at);
+          }
+        }
+      });
+    }
     this.reconcileStaleActiveMatters();
     this.backfillMatterDispositions();
+    if (options.abnormalExitReason === "app_crash" || options.abnormalExitReason === "worker_crash") {
+      const items = this.buildAbnormalExitRecoveryItems(recoveredRuns, recoveredOrphanTasks);
+      if (items.length > 0) {
+        this.savePendingAbnormalExitRecovery({
+          recoveryId: randomUUID(),
+          reason: options.abnormalExitReason,
+          detectedAt: Date.now(),
+          ...(options.launchSessionId ? { launchSessionId: options.launchSessionId } : {}),
+          ...(options.previousSessionId ? { previousSessionId: options.previousSessionId } : {}),
+          ...(options.previousSessionStartedAt ? { previousSessionStartedAt: options.previousSessionStartedAt } : {}),
+          items,
+        });
+      }
+    } else if (options.launchSessionId) {
+      const existing = this.workspace.getWorkspaceSettingJson<AbnormalExitRecoveryRecord>(
+        ABNORMAL_EXIT_RECOVERY_SETTING_KEY,
+      );
+      if (existing && existing.launchSessionId !== options.launchSessionId) {
+        this.workspace.deleteWorkspaceSetting(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+      }
+    }
     const exists = this.db.prepare("SELECT 1 FROM artifacts WHERE id = ?");
     const sweepBlobDir = (dir: string) => {
       if (!existsSync(dir)) return;
@@ -782,6 +889,317 @@ export class AgentStore {
     for (const org of this.workspace.listOrganizations(false)) {
       if (org.stateDir) sweepBlobDir(join(org.stateDir, "artifacts"));
     }
+  }
+
+  private safeFindChannel(channelId: string) {
+    try {
+      return this.workspace.getChannel(channelId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private describeInterruptedMatterTasks(rootTask: BackgroundTask, interruptedTasks: BackgroundTask[]): string {
+    const childTasks = interruptedTasks.filter((t) => t.id !== rootTask.id);
+    if (childTasks.length === 0) return "主任务执行中中断";
+    const hasFollowup = childTasks.some((t) => t.taskKind === "followup");
+    const nonFollowup = childTasks.filter((t) => t.taskKind !== "followup");
+    if (hasFollowup && nonFollowup.length === 0) {
+      return childTasks.length > 1 ? `${childTasks.length} 轮跟进执行中中断` : "跟进执行中中断";
+    }
+    if (childTasks.length === 1) {
+      const only = childTasks[0]!;
+      const label = CREDENTIAL_IN_MEMORY.test(only.title) ? "子步骤" : boundText(only.title, 48);
+      if (only.taskKind === "review") return `复核「${label}」执行中中断`;
+      if (only.taskKind === "recovery") return "异常恢复执行中中断";
+      return `子步骤「${label}」执行中中断`;
+    }
+    const names = childTasks
+      .slice(0, 2)
+      .map((t) => (CREDENTIAL_IN_MEMORY.test(t.title) ? "子步骤" : boundText(t.title, 28)));
+    const suffix = childTasks.length > 2 ? ` 等 ${childTasks.length} 项` : "";
+    return `${childTasks.length} 个步骤执行中中断（${names.join("、")}${suffix}）`;
+  }
+
+  private buildAbnormalExitRecoveryItems(
+    recoveredRuns: readonly {
+      runId: string;
+      channelId: string;
+      agentId: string | null;
+      backgroundTaskId: string | null;
+      backgroundOnly: boolean;
+      topicId: string | null;
+      userText: string;
+      interruptedAt: number;
+    }[],
+    recoveredOrphanTasks: readonly { taskId: string; runId: string | null; interruptedAt: number }[],
+  ): AbnormalExitRecoveryItem[] {
+    const matterGroups = new Map<string, {
+      rootTask: BackgroundTask;
+      taskIds: Set<string>;
+      tasksById: Map<string, BackgroundTask>;
+      runIds: Set<string>;
+      interruptedAt: number;
+    }>();
+
+    const addBackgroundTask = (taskId: string, runId: string | null, interruptedAt: number) => {
+      const bgTask = this.background.findTask(taskId);
+      if (!bgTask) return;
+      const rootId = bgTask.taskKind === "matter" ? bgTask.id : (bgTask.rootTaskId ?? bgTask.id);
+      const rootTask = this.background.findTask(rootId) ?? bgTask;
+      let group = matterGroups.get(rootTask.id);
+      if (!group) {
+        group = {
+          rootTask,
+          taskIds: new Set<string>(),
+          tasksById: new Map<string, BackgroundTask>(),
+          runIds: new Set<string>(),
+          interruptedAt,
+        };
+        matterGroups.set(rootTask.id, group);
+      }
+      group.taskIds.add(bgTask.id);
+      group.tasksById.set(bgTask.id, bgTask);
+      if (runId) group.runIds.add(runId);
+      if (interruptedAt > group.interruptedAt) group.interruptedAt = interruptedAt;
+    };
+
+    const directChatGroups = new Map<string, {
+      runId: string;
+      channelId: string;
+      agentId: string | null;
+      topicId: string | null;
+      userText: string;
+      interruptedAt: number;
+    }>();
+
+    for (const run of recoveredRuns) {
+      if (run.backgroundTaskId) {
+        addBackgroundTask(run.backgroundTaskId, run.runId, run.interruptedAt);
+      } else if (!run.backgroundOnly) {
+        const key = `${run.channelId}::${run.topicId ?? ""}`;
+        directChatGroups.set(key, {
+          runId: run.runId,
+          channelId: run.channelId,
+          agentId: run.agentId,
+          topicId: run.topicId,
+          userText: run.userText,
+          interruptedAt: run.interruptedAt,
+        });
+      }
+    }
+
+    for (const orphan of recoveredOrphanTasks) {
+      addBackgroundTask(orphan.taskId, orphan.runId, orphan.interruptedAt);
+    }
+
+    const items: AbnormalExitRecoveryItem[] = [];
+
+    for (const group of matterGroups.values()) {
+      const { rootTask } = group;
+      const org = rootTask.orgId ? this.workspace.findOrganization(rootTask.orgId) : undefined;
+      const project = rootTask.projectId ? this.workspace.findProject(rootTask.projectId) : undefined;
+      const ownerAgentId = rootTask.ownerAgentId ?? rootTask.assigneeAgentId;
+      const agent = ownerAgentId ? this.workspace.findAgent(ownerAgentId) : undefined;
+      const safeTitle = CREDENTIAL_IN_MEMORY.test(rootTask.title)
+        ? "未命名任务"
+        : (boundText(rootTask.title.trim(), 120) || "未命名任务");
+      const interruptedTasks = [...group.tasksById.values()];
+      items.push({
+        id: `matter:${rootTask.id}`,
+        kind: "matter",
+        title: safeTitle,
+        detail: this.describeInterruptedMatterTasks(rootTask, interruptedTasks),
+        ...(rootTask.orgId ? { orgId: rootTask.orgId } : {}),
+        ...(org?.name ? { orgName: org.name } : {}),
+        ...(rootTask.projectId ? { projectId: rootTask.projectId } : {}),
+        ...(project?.name ? { projectName: project.name } : {}),
+        channelId: rootTask.channelId ?? DEFAULT_CHANNEL_ID,
+        ...(ownerAgentId ? { agentId: ownerAgentId } : {}),
+        ...(agent?.name ? { agentName: agent.name } : {}),
+        rootTaskId: rootTask.id,
+        interruptedTaskIds: [...group.taskIds],
+        runIds: [...group.runIds],
+        interruptedAt: group.interruptedAt,
+      });
+    }
+
+    for (const chat of directChatGroups.values()) {
+      const channel = this.safeFindChannel(chat.channelId);
+      if (!channel || channel.archived) continue;
+      const agentId = chat.agentId ?? channel.primaryAgentId;
+      const agent = agentId ? this.workspace.findAgent(agentId) : undefined;
+      const orgId = channel.orgId ?? agent?.orgId;
+      const org = orgId ? this.workspace.findOrganization(orgId) : undefined;
+      const hasSecret = CREDENTIAL_IN_MEMORY.test(chat.userText);
+      const cleanLine = hasSecret ? "" : chat.userText.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+      const title = cleanLine
+        ? boundText(cleanLine, 96)
+        : (agent?.name ? `与 ${agent.name} 的对话` : (channel.title || "未完成对话"));
+      items.push({
+        id: `direct_chat:${chat.runId}`,
+        kind: "direct_chat",
+        title,
+        detail: agent?.name ? `与 ${agent.name} 的对话回复中中断` : "对话回复中中断",
+        ...(orgId ? { orgId } : {}),
+        ...(org?.name ? { orgName: org.name } : {}),
+        channelId: channel.id,
+        ...(agentId ? { agentId } : {}),
+        ...(agent?.name ? { agentName: agent.name } : {}),
+        runIds: [chat.runId],
+        ...(!hasSecret && chat.userText.trim() ? { originalUserText: boundText(chat.userText.trim(), 4_000) } : {}),
+        ...(chat.topicId ? { topicId: chat.topicId } : {}),
+        interruptedAt: chat.interruptedAt,
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "matter" ? -1 : 1;
+      return b.interruptedAt - a.interruptedAt;
+    });
+    return items;
+  }
+
+  savePendingAbnormalExitRecovery(record: AbnormalExitRecoveryRecord | null): void {
+    if (!record || !Array.isArray(record.items) || record.items.length === 0) {
+      this.workspace.deleteWorkspaceSetting(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+      return;
+    }
+    this.workspace.setWorkspaceSettingJson(ABNORMAL_EXIT_RECOVERY_SETTING_KEY, record);
+  }
+
+  dismissAbnormalExitRecovery(recoveryId?: string): boolean {
+    const raw = this.workspace.getWorkspaceSettingJson<AbnormalExitRecoveryRecord>(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+    if (!raw) return false;
+    if (recoveryId && raw.recoveryId !== recoveryId) return false;
+    this.workspace.deleteWorkspaceSetting(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+    return true;
+  }
+
+  getPendingAbnormalExitRecovery(): AbnormalExitRecoveryRecord | null {
+    const raw = this.workspace.getWorkspaceSettingJson<AbnormalExitRecoveryRecord>(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+    if (!raw || typeof raw !== "object" || typeof raw.recoveryId !== "string" || !Array.isArray(raw.items)) {
+      return null;
+    }
+
+    const liveItems: AbnormalExitRecoveryItem[] = [];
+    let mutated = false;
+
+    for (const item of raw.items) {
+      if (!item || typeof item !== "object" || typeof item.id !== "string") {
+        mutated = true;
+        continue;
+      }
+      if (item.kind === "matter") {
+        const rootId = item.rootTaskId;
+        if (!rootId) {
+          mutated = true;
+          continue;
+        }
+        const root = this.background.findTask(rootId);
+        if (!root || root.matterPhase === "completed" || root.matterPhase === "cancelled") {
+          mutated = true;
+          continue;
+        }
+        const candidateIds = new Set<string>(item.interruptedTaskIds ?? []);
+        if (root.status === "interrupted") candidateIds.add(root.id);
+        const liveTaskIds: string[] = [];
+        const liveTasks: BackgroundTask[] = [];
+        for (const tid of candidateIds) {
+          const found = this.background.findTask(tid);
+          if (found && found.status === "interrupted" && !found.mode) {
+            liveTaskIds.push(found.id);
+            liveTasks.push(found);
+          }
+        }
+        if (liveTaskIds.length === 0) {
+          mutated = true;
+          continue;
+        }
+        if (liveTaskIds.length !== (item.interruptedTaskIds?.length ?? 0)) {
+          mutated = true;
+        }
+        const org = root.orgId ? this.workspace.findOrganization(root.orgId) : undefined;
+        const project = root.projectId ? this.workspace.findProject(root.projectId) : undefined;
+        const ownerAgentId = root.ownerAgentId ?? root.assigneeAgentId;
+        const agent = ownerAgentId ? this.workspace.findAgent(ownerAgentId) : undefined;
+        const safeTitle = CREDENTIAL_IN_MEMORY.test(root.title)
+          ? "未命名任务"
+          : (boundText(root.title.trim(), 120) || item.title);
+        liveItems.push({
+          ...item,
+          title: safeTitle,
+          detail: this.describeInterruptedMatterTasks(root, liveTasks),
+          ...(root.orgId ? { orgId: root.orgId } : {}),
+          ...(org?.name ? { orgName: org.name } : {}),
+          ...(root.projectId ? { projectId: root.projectId } : {}),
+          ...(project?.name ? { projectName: project.name } : {}),
+          channelId: root.channelId ?? item.channelId,
+          ...(ownerAgentId ? { agentId: ownerAgentId } : {}),
+          ...(agent?.name ? { agentName: agent.name } : {}),
+          interruptedTaskIds: liveTaskIds,
+        });
+      } else if (item.kind === "direct_chat") {
+        const runId = item.runIds?.[0];
+        if (!runId) {
+          mutated = true;
+          continue;
+        }
+        const channel = this.safeFindChannel(item.channelId);
+        if (!channel || channel.archived) {
+          mutated = true;
+          continue;
+        }
+        const runRow = this.db.prepare("SELECT rowid, status FROM runs WHERE id = ?")
+          .get(runId) as { rowid: number; status: string } | undefined;
+        if (!runRow || runRow.status !== "interrupted") {
+          mutated = true;
+          continue;
+        }
+        const newerRun = this.db.prepare(`
+          SELECT 1 FROM runs
+          WHERE channel_id = ?
+            AND background_task_id IS NULL
+            AND COALESCE(background_only, 0) = 0
+            AND COALESCE(topic_id, '') = COALESCE(?, '')
+            AND rowid > ?
+          LIMIT 1
+        `).get(channel.id, item.topicId ?? null, runRow.rowid);
+        if (newerRun) {
+          mutated = true;
+          continue;
+        }
+        const agentId = item.agentId ?? channel.primaryAgentId;
+        const agent = agentId ? this.workspace.findAgent(agentId) : undefined;
+        const orgId = channel.orgId ?? agent?.orgId ?? item.orgId;
+        const org = orgId ? this.workspace.findOrganization(orgId) : undefined;
+        liveItems.push({
+          ...item,
+          ...(orgId ? { orgId } : {}),
+          ...(org?.name ? { orgName: org.name } : {}),
+          ...(agentId ? { agentId } : {}),
+          ...(agent?.name ? { agentName: agent.name } : {}),
+          detail: agent?.name ? `与 ${agent.name} 的对话回复中中断` : "对话回复中中断",
+        });
+      } else {
+        mutated = true;
+      }
+    }
+
+    if (liveItems.length === 0) {
+      this.workspace.deleteWorkspaceSetting(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+      return null;
+    }
+
+    const result: AbnormalExitRecoveryRecord = {
+      ...raw,
+      reason: raw.reason === "worker_crash" ? "worker_crash" : "app_crash",
+      items: liveItems,
+    };
+    if (mutated) {
+      this.workspace.setWorkspaceSettingJson(ABNORMAL_EXIT_RECOVERY_SETTING_KEY, result);
+    }
+    return result;
   }
 
   event(runId: string, kind: string, payload: unknown = {}) {
