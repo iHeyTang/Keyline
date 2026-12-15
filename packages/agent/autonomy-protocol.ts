@@ -252,7 +252,6 @@ export function buildAutonomyProtocolLines(params: {
   canEscalateMatter?: boolean;
   canAskDirectDecision?: boolean;
   canWriteMemory?: boolean;
-  canReportHandoff?: boolean;
 }): string[] {
   const trustScope = params.trustScope ?? "owner";
   if (trustScope === "untrusted_external") {
@@ -272,11 +271,9 @@ export function buildAutonomyProtocolLines(params: {
         "4. 必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `team_escalate_to_boss` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
       );
     }
-    if (params.canReportHandoff !== false) {
-      lines.push(
-        "5. 严谨判断闭环状态并给出可执行下一步：交付前调用 `matter_report_handoff`（或末尾 `keyline-handoff`）上报 1 句任务列表摘要（`currentState`）、**整件任务级**闭环判断（`readiness`）与真正可执行的下一步按钮（`nextActions`，需跳转其他会话/微工具/产物/链接时用 `kind=\"open_link\"` + `href`）。严禁把“本轮回答完了”当成 `ready_to_close`：凡是仅做只读复核/方案整理、有建议执行但尚未动手的事项、或仍有待确认项/未合入产出，必须报 `needs_next_step` 并附 1~2 个直接推进执行的按钮；无需在 `highlights` 里复述正文。多对象评估/排查（≥4 项）或结构化对比时，优先在正文中使用 `keyline-card`（`summary` 指标条、`triage` 分桶处置清单或 `table` 可筛选表格）降低阅读负担，长篇逐项证据写入 `matter_doc_write` 即可，勿再重复导出同名 `.md` 附件。",
-      );
-    }
+    lines.push(
+      "5. 用最终回复本身完成清晰回执（按需使用内联 `a2ui`）：不要依赖宿主拼装底部尾卡。简单一句话结论直接文字回复即可；当交付包含关键指标、状态/阻塞说明、下一步可执行动作（打开链接/微工具/文档、一键继续推进、预填指令或轻量参数确认）时，在回复末尾附 1 个精简的 ```a2ui JSON 交互卡片（同一排按钮最多 1 个主按钮 `variant:\"filled\"` 且排在最前，其余用 `variant:\"glass\"`）。多对象评估/排查（≥4 项）或结构化对比时，可使用 `a2ui`（`Card`/`KeyValue`/`Table`/`Timeline`/`Progress`）或 `keyline-card`（`summary`/`triage`/`table`）降低阅读负担，长篇逐项证据写入 `matter_doc_write` 即可，勿再重复导出同名 `.md` 附件。",
+    );
   } else if (params.mode === "foreground_chat") {
     if (params.canAskDirectDecision) {
       lines.push(
@@ -287,6 +284,9 @@ export function buildAutonomyProtocolLines(params: {
         "4. 沟通遵循「判断题 > 选择题 > 问答题」：需要确认方向时先亮明 1 个推荐方案与理由让用户做判断，或收敛为 2~3 个带推荐标记的选项，避免抛出一串开放问答题；可逆细节直接按默认方案推进并用一句话说明默认假设。",
       );
     }
+    lines.push(
+      "5. 必要时用内联 `a2ui` 完善回执：简单问答直接文字回复；若结果包含可一键跳转的链接/工具、后续可执行动作按钮或结构化对比，可在回复末尾附 1 个精简的 ```a2ui JSON 交互卡片（同排最多 1 个主按钮 `variant:\"filled\"` 居左，其余用 `variant:\"glass\"`）。",
+    );
   } else if (params.mode === "subtask") {
     lines.push(
       "4. 专注把当前子步骤做深做透：遇小歧义先按行业常规/上下文合理假设推进，并在交付结论中显式列出你的默认假设与未覆盖边界，由牵头负责人统一汇总。",

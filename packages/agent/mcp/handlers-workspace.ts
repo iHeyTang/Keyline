@@ -11,7 +11,6 @@ import {
   isDecisionReversibility,
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
-import { guardHandoffBriefReadiness, normalizeHandoffBriefInput } from "../handoff-brief.ts";
 import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
 import {
   auditMemoryHealth,
@@ -341,45 +340,6 @@ export async function handleWorkspaceMcpTool(
         });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return { ok: true, rootTaskId: rootId, workingLedger: updated.ledger };
-      }
-
-      case "matter_report_handoff": {
-        const targetId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
-          ? args.rootTaskId.trim()
-          : grant.rootTaskId;
-        if (!targetId) throw new Error("当前不在顶层任务上下文中，无法上报交付尾卡。");
-        const target = ctx.store.background.findTask(targetId);
-        if (!target) throw new Error("找不到对应的任务。");
-        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-        const brief = normalizeHandoffBriefInput(args, "agent_tool", Date.now());
-        if (!brief) throw new Error("交付尾卡缺少有效的 currentState。");
-        let updatedLedger;
-        if (args.ledgerPatch) {
-          const patch = normalizeMatterLedgerPatch(args.ledgerPatch);
-          if (patch) {
-            updatedLedger = ctx.store.patchMatterWorkingLedger(rootId, patch, {
-              source: "agent",
-              sourceTaskId: grant.taskId ?? rootId,
-              now: Date.now(),
-            }).ledger;
-          }
-        }
-        const effectiveLedger = updatedLedger ?? ctx.store.getEffectiveMatterWorkingLedger(rootId);
-        const guardedBrief = guardHandoffBriefReadiness(brief, {
-          workingLedger: effectiveLedger,
-        });
-        ctx.store.updateMatterMeta(rootId, {
-          handoffBrief: guardedBrief,
-          bossSummary: guardedBrief.currentState,
-          touchUpdatedAt: false,
-        });
-        ctx.callbacks.onMatterChanged?.(grant.channelId);
-        return {
-          ok: true,
-          rootTaskId: rootId,
-          handoffBrief: guardedBrief,
-          ...(updatedLedger ? { workingLedger: updatedLedger } : {}),
-        };
       }
 
       case "memory_search": {

@@ -27,7 +27,6 @@ import {
   mergeUsage,
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
-import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { buildFeishuActionCardSnippet, buildOfficialLarkMcpConfig, parseStoredUserOAuthState } from "./connectors/feishu-workspace.ts";
 import { inspectGhCliStatus, parseGitHubRepoSlug, readGhCliToken } from "./connectors/github-workspace.ts";
@@ -605,7 +604,6 @@ export class AgentEngine {
         }
       },
       listMattersForRemote: () => this.store.listMatters({ limit: 60 }),
-      onTriggerMatterNextAction: (rootTaskId, actionId) => this.handle("matter_trigger_next_action", { taskId: rootTaskId, actionId }),
       onSetMatterDisposition: (rootTaskId, disposition, note) => this.handle("matter_set_disposition", {
         taskId: rootTaskId,
         disposition,
@@ -3375,58 +3373,6 @@ export class AgentEngine {
         this.tickBackground();
         return updated;
       }
-      case "matter_trigger_next_action": {
-        const id = validation(args.taskId, "任务标识", 64);
-        const target = this.store.background.task(id);
-        const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-        const rootTask = this.store.background.task(rootId);
-        const actionId = typeof args.actionId === "string" && args.actionId.trim() ? args.actionId.trim() : undefined;
-        const customPrompt = typeof args.customPrompt === "string" && args.customPrompt.trim()
-          ? validation(args.customPrompt, "后续指令", MAX_TEXT_BYTES)
-          : undefined;
-        let action = actionId
-          ? rootTask.handoffBrief?.nextActions?.find((item) => item.id === actionId)
-          : undefined;
-        if (!action && actionId === RESUME_INTERRUPTED_ACTION_ID) {
-          action = buildHeuristicHandoffBrief({
-            bossSummary: rootTask.bossSummary,
-            matterPhase: "interrupted",
-          }).nextActions.find((item) => item.id === RESUME_INTERRUPTED_ACTION_ID);
-        }
-        if (action?.kind === "close") {
-          const closed = this.store.setMatterDisposition(rootId, "closed");
-          this.orchestrator.wakeDependentMatters(rootId);
-          this.publish(this.snapshot(undefined, closed.task.channelId));
-          this.tickBackground();
-          return { kind: "closed", matter: closed };
-        }
-        if (action?.kind === "wait") {
-          const waiting = this.store.setMatterDisposition(rootId, "waiting", {
-            waitingMeta: { reason: action.description || action.label, setAt: Date.now() },
-          });
-          this.publish(this.snapshot(undefined, waiting.task.channelId));
-          return { kind: "waiting", matter: waiting };
-        }
-        const resolvedPrompt = customPrompt || action?.prompt || action?.label;
-        if (!resolvedPrompt) {
-          throw new Error("未找到可执行的下一步指令。");
-        }
-        const triggerMeta: Record<string, unknown> | undefined = !customPrompt && action
-          ? {
-              triggerKind: action.id === RESUME_INTERRUPTED_ACTION_ID ? "resume_interrupted" : "suggested_action",
-              actionId: action.id,
-              actionLabel: action.label,
-            }
-          : (!customPrompt && actionId === RESUME_INTERRUPTED_ACTION_ID
-            ? {
-                triggerKind: "resume_interrupted",
-                actionId: RESUME_INTERRUPTED_ACTION_ID,
-                actionLabel: "继续运行",
-              }
-            : undefined);
-        const xray = this.handleMatterInstruct(rootId, resolvedPrompt, [], "queue", triggerMeta);
-        return { kind: "followup", xray };
-      }
       case "matter_retry_with_runtime": {
         const id = validation(args.taskId, "任务标识", 64);
         const runtimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
@@ -3727,7 +3673,6 @@ export class AgentEngine {
             disposition: "in_progress",
             waitingMeta: null,
             closedAt: null,
-            handoffBrief: null,
           });
         }
         this.publish(this.snapshot());
@@ -6915,7 +6860,6 @@ export class AgentEngine {
         canEscalateMatter: Boolean(rootTaskId),
         canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider),
         canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
-        canReportHandoff: Boolean(rootTaskId),
       });
       const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
       const briefLines = [
@@ -7506,7 +7450,6 @@ export class AgentEngine {
             canEscalateMatter: Boolean(rootTaskId),
             canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(currentProvider),
             canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
-            canReportHandoff: Boolean(rootTaskId),
           });
           v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
           perTurnContext = buildPerTurnContext(currentAgent, currentProvider);
@@ -7894,7 +7837,7 @@ export class AgentEngine {
             ]
             : []),
           "3. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
-          "4. 交付前按上方汇报准则调用 `matter_report_handoff` 上报摘要、整件任务级闭环判断与可执行下一步；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          "4. 最终回复即你的完整交付回执：当需要结构化呈现结论、状态、待办或下一步交互按钮（打开链接/微工具/文档、一键继续推进或填表单确认）时，直接在回复末尾输出一个 `a2ui` 卡片块；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }

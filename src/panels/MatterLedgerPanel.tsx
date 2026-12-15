@@ -6,7 +6,6 @@ import type {
   MatterLedgerItem,
   MatterLedgerItemStatus,
   MatterLedgerPatchInput,
-  MatterLedgerTurnDelta,
   MatterWorkingLedger,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -39,15 +38,6 @@ function LedgerStatusIndicator({ tone }: { tone: LedgerTone }) {
     );
   }
   return <span className="pp-ledger-dot" data-tone={tone} aria-hidden="true" />;
-}
-
-function LedgerBoardGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="2.2" />
-      <path d="M5.2 6h5.6M5.2 9h3.8M5.2 11.6h2.6" />
-    </svg>
-  );
 }
 
 function DeliverableStatusChip({
@@ -780,33 +770,5 @@ export function MatterLedgerOverviewBoard({
         </div>
       )}
     </div>
-  );
-}
-
-/**
- * Quiet 1-line global anchor rendered beneath turns that updated task progress.
- * Eliminates local-vs-global scope confusion right inside the chat stream.
- */
-export function MatterTurnLedgerDeltaBadge({
-  delta,
-  globalLabel,
-  onOpenLedger,
-}: {
-  delta: MatterLedgerTurnDelta;
-  globalLabel: string;
-  onOpenLedger: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="pp-turn-ledger-anchor"
-      onClick={onOpenLedger}
-    >
-      <LedgerBoardGlyph />
-      <span className="pp-turn-ledger-anchor-text">进度更新：{delta.summary}</span>
-      {globalLabel && (
-        <span className="pp-turn-ledger-anchor-global">· {globalLabel}</span>
-      )}
-    </button>
   );
 }

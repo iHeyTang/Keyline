@@ -19,13 +19,12 @@ import {
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type Artifact, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
-  type MatterDisposition, type MatterHandoffBrief, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
-import { buildHeuristicHandoffBrief, RESUME_INTERRUPTED_ACTION_ID } from "./handoff-brief.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
@@ -722,12 +721,6 @@ export class AgentStore {
                 disposition: "needs_action",
                 lastDeliveredAt: at,
                 waitingMeta: null,
-                handoffBrief: buildHeuristicHandoffBrief({
-                  resultText: assistantText ?? undefined,
-                  bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
-                  matterPhase: "interrupted",
-                  now: at,
-                }),
                 bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
               }, at);
             } else if (bgTask.rootTaskId) {
@@ -741,12 +734,6 @@ export class AgentStore {
                   disposition: "needs_action",
                   lastDeliveredAt: at,
                   waitingMeta: null,
-                  handoffBrief: buildHeuristicHandoffBrief({
-                    resultText: bgTask.taskKind === "followup" ? (assistantText ?? undefined) : undefined,
-                    bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
-                    matterPhase: "interrupted",
-                    now: at,
-                  }),
                   bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
                 }, at);
               }
@@ -1104,7 +1091,6 @@ export class AgentStore {
     disposition: MatterDisposition,
     opts?: {
       waitingMeta?: MatterWaitingMeta | null;
-      handoffBrief?: MatterHandoffBrief | null;
       bossSummary?: string | null;
       at?: number;
     },
@@ -1116,7 +1102,6 @@ export class AgentStore {
       const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
         disposition,
         ...(opts?.bossSummary !== undefined ? { bossSummary: opts.bossSummary } : {}),
-        ...(opts?.handoffBrief !== undefined ? { handoffBrief: opts.handoffBrief } : {}),
       };
       if (disposition === "waiting") {
         patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };
@@ -1456,19 +1441,6 @@ export class AgentStore {
       ? "needs_action"
       : interactionState;
 
-    const effectiveHandoffBrief = effectiveMatterPhase === "interrupted"
-      ? (
-        enriched.handoffBrief?.nextActions?.some((a) => a.id === RESUME_INTERRUPTED_ACTION_ID)
-          ? enriched.handoffBrief
-          : buildHeuristicHandoffBrief({
-              resultText: enriched.result?.text,
-              bossSummary: cleanBossSummary || fallbackSummary,
-              matterPhase: "interrupted",
-              now: enriched.updatedAt,
-            })
-      )
-      : enriched.handoffBrief;
-
     return {
       task: enriched,
       ownerAgentId,
@@ -1480,7 +1452,6 @@ export class AgentStore {
       ...(enriched.lastViewedAt !== undefined ? { lastViewedAt: enriched.lastViewedAt } : {}),
       ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
       ...(enriched.waitingMeta ? { waitingMeta: enriched.waitingMeta } : {}),
-      ...(effectiveHandoffBrief ? { handoffBrief: effectiveHandoffBrief } : {}),
       ...(enriched.workingLedger ? { workingLedger: enriched.workingLedger } : {}),
       progressDone,
       progressTotal,
@@ -2088,7 +2059,7 @@ export class AgentStore {
         id,
         kind: "matter_completed",
         title: matter.task.title,
-        summary: extractReadableSummary(matter.handoffBrief?.currentState || matter.bossSummary, 160)
+        summary: extractReadableSummary(matter.bossSummary, 160)
           || extractReadableSummary(matter.task.result?.text, 160)
           || "负责人已完成该事项，点击查看交付成果",
         status: isPending ? "pending" : "resolved",
@@ -4169,13 +4140,13 @@ export class AgentStore {
     }
     for (const m of allMatters) {
       if (taskIds.has(m.task.id)) continue;
-      const hay = `${m.task.title} ${m.task.text} ${m.bossSummary} ${m.handoffBrief?.currentState ?? ""}`.toLowerCase();
+      const hay = `${m.task.title} ${m.task.text} ${m.bossSummary}`.toLowerCase();
       if (hay.includes(lowerQ)) orderedMatters.push(m);
     }
     const tasks = orderedMatters.slice(0, cap).map((m) => ({
       taskId: m.task.id,
       title: m.task.title,
-      snippet: buildExcerpt(m.handoffBrief?.currentState || m.bossSummary || m.task.text),
+      snippet: buildExcerpt(m.bossSummary || m.task.text),
       disposition: m.disposition ?? "in_progress",
       updatedAt: m.lastDeliveredAt ?? m.task.updatedAt,
     }));

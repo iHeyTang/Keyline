@@ -719,7 +719,6 @@ test("detached browser_takeover resumes via continuation follow-up instead of fl
   const xrayAfter = store.getMatterXray(matter.id);
   assert.equal(xrayAfter.matter.matterPhase, "running");
   assert.equal(xrayAfter.matter.disposition, "in_progress");
-  assert.equal(xrayAfter.matter.handoffBrief, undefined);
   assert.match(xrayAfter.matter.bossSummary, /已完成网页接管/);
 });
 
@@ -783,7 +782,6 @@ test("cancelling a detached browser_takeover pauses with needs_next_step without
   const xray = store.getMatterXray(matter.id);
   assert.notEqual(xray.matter.matterPhase, "cancelled", "cancelling a browser step must not cancel the parent Matter");
   assert.equal(xray.matter.disposition, "needs_action");
-  assert.equal(xray.matter.handoffBrief?.readiness, "needs_next_step");
   assert.match(xray.matter.bossSummary, /已停止当前网页操作/);
   assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
 });

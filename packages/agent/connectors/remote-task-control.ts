@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
-import type { MatterDisposition, MatterHandoffBrief, MatterSuggestedAction, MatterSummary } from "../protocol.ts";
+import type { MatterDisposition, MatterSummary } from "../protocol.ts";
 
 export interface RemoteHandoffOption {
   index: number;
-  kind: "next_action" | "close" | "wait";
-  actionId?: string;
+  kind: "close" | "wait";
   label: string;
   description?: string;
 }
@@ -22,8 +21,7 @@ export interface ParsedOwnerHandoffReply {
   shortCode: string;
   rootTaskId: string;
   taskTitle: string;
-  kind: "next_action" | "close" | "wait" | "followup";
-  actionId?: string;
+  kind: "close" | "wait" | "followup";
   label?: string;
   note?: string;
 }
@@ -48,32 +46,19 @@ function normalizeFullWidth(input: string): string {
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
 }
 
-export function buildRemoteHandoffOptions(brief?: MatterHandoffBrief | null): RemoteHandoffOption[] {
-  const out: RemoteHandoffOption[] = [];
-  const nextActions: MatterSuggestedAction[] = (brief?.nextActions ?? [])
-    .filter((a) => a.kind === "followup" || a.kind === "review")
-    .slice(0, 2);
-
-  for (const act of nextActions) {
-    out.push({
-      index: out.length + 1,
-      kind: "next_action",
-      actionId: act.id,
-      label: act.label.trim() || "继续下一步",
-      ...(act.description?.trim() ? { description: act.description.trim() } : {}),
-    });
-  }
-  out.push({
-    index: out.length + 1,
-    kind: "close",
-    label: "标记完成",
-  });
-  out.push({
-    index: out.length + 1,
-    kind: "wait",
-    label: "搁置等待",
-  });
-  return out;
+export function buildRemoteHandoffOptions(): RemoteHandoffOption[] {
+  return [
+    {
+      index: 1,
+      kind: "close",
+      label: "标记完成",
+    },
+    {
+      index: 2,
+      kind: "wait",
+      label: "搁置等待",
+    },
+  ];
 }
 
 export function formatRemoteMatterHandoffPrompt(params: {
@@ -83,35 +68,23 @@ export function formatRemoteMatterHandoffPrompt(params: {
   options?: RemoteHandoffOption[];
 }): string {
   const { shortCode, matter, agentName } = params;
-  const brief = matter.handoffBrief;
-  const options = params.options ?? buildRemoteHandoffOptions(brief);
-  const stateLine = brief?.currentState?.trim() || matter.bossSummary?.trim() || "本轮处理已结束，等待你查看。";
-  const readinessHint = brief?.readiness === "ready_to_close"
-    ? "（建议：可直接标记完成）"
-    : brief?.readiness === "blocked"
-      ? "（需要你的确认）"
+  const options = params.options ?? buildRemoteHandoffOptions();
+  const stateLine = matter.bossSummary?.trim() || "本轮处理已结束，等待你查看。";
+  const phaseHint = matter.matterPhase === "needs_boss"
+    ? "（需要你的确认）"
+    : matter.matterPhase === "interrupted"
+      ? "（运行已中断）"
       : "";
 
   const lines: string[] = [
-    `[待你处理 ${shortCode}]${agentName?.trim() ? ` ${agentName.trim()}` : ""}${readinessHint}`,
+    `[待你处理 ${shortCode}]${agentName?.trim() ? ` ${agentName.trim()}` : ""}${phaseHint}`,
     `任务：${truncate(matter.task.title, 120)}`,
     `现况：${truncate(stateLine, 260)}`,
   ];
 
-  if (brief?.highlights?.length) {
-    for (const h of brief.highlights.slice(0, 3)) {
-      const icon = h.status === "done" ? "✓" : h.status === "pending" ? "○" : h.status === "warn" ? "!" : "·";
-      lines.push(`${icon} ${truncate(h.label, 20)}：${truncate(h.value, 100)}`);
-    }
-  }
-
-  if (brief?.riskFlags?.length) {
-    lines.push(`留意：${truncate(brief.riskFlags.slice(0, 2).join("；"), 180)}`);
-  }
-
   lines.push("");
   for (const opt of options) {
-    const icon = opt.kind === "next_action" ? "▶ " : opt.kind === "close" ? "✓ " : "⏸ ";
+    const icon = opt.kind === "close" ? "✓ " : "⏸ ";
     const desc = opt.description ? ` — ${truncate(opt.description, 60)}` : "";
     lines.push(`${opt.index}. ${icon}${opt.label}${desc}`);
   }
@@ -170,7 +143,6 @@ export function parseOwnerHandoffReply(
         rootTaskId: target.rootTaskId,
         taskTitle: target.taskTitle,
         kind: opt.kind,
-        ...(opt.actionId ? { actionId: opt.actionId } : {}),
         label: opt.label,
         ...(note ? { note } : {}),
       };
@@ -289,7 +261,7 @@ export function formatRemotePlateSummary(
       const prefix = code ? `[${code}] ` : "• ";
       const state = isAwaitingApproval(m)
         ? "执行暂停，等待你的授权或确认"
-        : truncate(m.handoffBrief?.currentState || m.bossSummary || "等待查看", 60);
+        : truncate(m.bossSummary || "等待查看", 60);
       lines.push(`${prefix}${truncate(m.task.title, 44)}（${getAgentName(m.ownerAgentId)}）— ${state}`);
     }
     if (needsAction.length > 6) lines.push(`… 其余 ${needsAction.length - 6} 项`);
@@ -332,7 +304,7 @@ export function formatRemoteDigestSummary(
   if (needs.length > 0) {
     lines.push("", "待你确认/推进：");
     for (const m of needs.slice(0, 5)) {
-      const summary = truncate(m.handoffBrief?.currentState || m.bossSummary || "已有新进展", 80);
+      const summary = truncate(m.bossSummary || "已有新进展", 80);
       lines.push(`- ${truncate(m.task.title, 44)}（${getAgentName(m.ownerAgentId)}）：${summary}`);
     }
   }

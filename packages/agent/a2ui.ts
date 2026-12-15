@@ -630,3 +630,401 @@ export function normalizeA2UIResponse(
 
   return null;
 }
+
+export const A2UI_FENCE_LANGUAGES = new Set(["a2ui", "keyline-a2ui"]);
+
+export function isA2UIFenceLanguage(lang: string): boolean {
+  return A2UI_FENCE_LANGUAGES.has(lang.trim().toLowerCase());
+}
+
+const SAFE_A2UI_HREF_RE = /^(?:https?:\/\/|keyline:\/\/)/i;
+
+export function isSafeA2UIHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4_096) return undefined;
+  if (!SAFE_A2UI_HREF_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
+  "Column",
+  "Row",
+  "SplitPane",
+  "Card",
+  "Toolbar",
+  "Tabs",
+  "Divider",
+  "Text",
+  "Badge",
+  "KeyValue",
+  "CodeBlock",
+  "JsonTree",
+  "DiffView",
+  "ImageView",
+  "List",
+  "Callout",
+  "EmptyState",
+  "TextField",
+  "TextArea",
+  "Select",
+  "Switch",
+  "Button",
+  "FileDrop",
+  "Table",
+  "Chart",
+  "Markdown",
+  "Progress",
+  "Timeline",
+]);
+
+function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec | undefined {
+  const rawAction = obj.action;
+  if (rawAction && typeof rawAction === "object" && !Array.isArray(rawAction)) {
+    const rec = rawAction as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (name) {
+      const ctx = rec.context && typeof rec.context === "object" && !Array.isArray(rec.context)
+        ? (rec.context as Record<string, A2UIValue<unknown>>)
+        : undefined;
+      return ctx ? { name, context: ctx } : { name };
+    }
+  }
+  if (typeof rawAction === "string" && rawAction.trim()) {
+    const ctx: Record<string, A2UIValue<unknown>> = {};
+    if (obj.context && typeof obj.context === "object" && !Array.isArray(obj.context)) {
+      Object.assign(ctx, obj.context);
+    }
+    if (typeof obj.href === "string") ctx.href = obj.href;
+    if (typeof obj.url === "string") ctx.url = obj.url;
+    if (typeof obj.prompt === "string") ctx.prompt = obj.prompt;
+    if (typeof obj.text === "string") ctx.text = obj.text;
+    return Object.keys(ctx).length > 0 ? { name: rawAction.trim(), context: ctx } : { name: rawAction.trim() };
+  }
+  const href = isSafeA2UIHref(obj.href ?? obj.url);
+  if (href) {
+    return { name: "open_link", context: { href } };
+  }
+  if (typeof obj.prompt === "string" && obj.prompt.trim()) {
+    return { name: "send_prompt", context: { prompt: obj.prompt.trim() } };
+  }
+  if (typeof obj.prefill === "string" && obj.prefill.trim()) {
+    return { name: "prefill_prompt", context: { prompt: obj.prefill.trim() } };
+  }
+  if (typeof obj.copy === "string" && obj.copy.trim()) {
+    return { name: "copy_text", context: { text: obj.copy } };
+  }
+  return undefined;
+}
+
+function normalizeButtonVariant(raw: unknown): "filled" | "capsule" | "glass" | "text" {
+  if (raw === "filled" || raw === "capsule" || raw === "glass" || raw === "text") return raw;
+  if (raw === "primary") return "filled";
+  if (raw === "secondary" || raw === "default" || raw === "outline") return "glass";
+  if (raw === "ghost" || raw === "link") return "text";
+  return "glass";
+}
+
+function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2UIComponent | null {
+  const rawType = typeof rec.type === "string" ? rec.type.trim() : "";
+  if (!KNOWN_A2UI_TYPES.has(rawType as A2UIComponentProps["type"])) {
+    return null;
+  }
+  const type = rawType as A2UIComponentProps["type"];
+  const next: Record<string, unknown> = { ...rec, id, type };
+
+  switch (type) {
+    case "Row":
+      if (next.wrap === undefined) next.wrap = true;
+      break;
+    case "Text":
+      if (next.text === undefined) {
+        next.text = next.content ?? next.value ?? "";
+      }
+      break;
+    case "Badge":
+      if (next.label === undefined) {
+        next.label = next.text ?? "";
+      }
+      break;
+    case "Callout":
+      if (next.message === undefined) {
+        next.message = next.text ?? next.body ?? "";
+      }
+      if (next.tone === undefined) {
+        next.tone = "info";
+      }
+      if (next.action !== undefined || next.href !== undefined || next.url !== undefined || next.prompt !== undefined || next.prefill !== undefined) {
+        const spec = normalizeInlineActionSpec(next);
+        if (spec) next.action = spec;
+      }
+      break;
+    case "EmptyState":
+      if (next.action !== undefined || next.href !== undefined || next.url !== undefined || next.prompt !== undefined || next.prefill !== undefined) {
+        const spec = normalizeInlineActionSpec(next);
+        if (spec) next.action = spec;
+      }
+      break;
+    case "Button": {
+      if (next.label === undefined) {
+        next.label = next.text ?? "";
+      }
+      next.variant = normalizeButtonVariant(next.variant);
+      const spec = normalizeInlineActionSpec(next);
+      if (!spec) return null;
+      next.action = spec;
+      delete next.href;
+      delete next.url;
+      delete next.prompt;
+      delete next.prefill;
+      delete next.copy;
+      break;
+    }
+    case "Timeline":
+      if (Array.isArray(next.items)) {
+        next.items = next.items
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+          .map((item, idx) => ({
+            ...item,
+            id: typeof item.id === "string" && item.id.trim() ? item.id : `${id}-tl-${idx}`,
+            title: typeof item.title === "string" ? item.title : String(item.label ?? ""),
+          }));
+      }
+      break;
+    case "List":
+      if (Array.isArray(next.items)) {
+        next.items = next.items
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+          .map((item, idx) => ({
+            ...item,
+            id: typeof item.id === "string" && item.id.trim() ? item.id : `${id}-li-${idx}`,
+            title: typeof item.title === "string" ? item.title : String(item.label ?? ""),
+          }));
+      }
+      break;
+    case "Table":
+      if (Array.isArray(next.columns)) {
+        next.columns = next.columns
+          .map((col) => {
+            if (typeof col === "string") return { key: col, label: col };
+            if (col && typeof col === "object" && !Array.isArray(col)) {
+              const c = col as Record<string, unknown>;
+              const key = typeof c.key === "string" ? c.key : "";
+              if (!key) return null;
+              return { ...c, key, label: typeof c.label === "string" ? c.label : key };
+            }
+            return null;
+          })
+          .filter(Boolean);
+      }
+      break;
+    case "KeyValue":
+      if (!Array.isArray(next.items) && !isPathBinding(next.items)) {
+        next.items = [];
+      }
+      break;
+    default:
+      break;
+  }
+
+  return next as A2UIComponent;
+}
+
+const MAX_INLINE_TREE_DEPTH = 24;
+
+function compileNestedTreeToComponents(
+  rootNode: unknown,
+): { rootId: string; components: A2UIComponent[] } | null {
+  const components: A2UIComponent[] = [];
+  const usedIds = new Set<string>();
+  let seq = 0;
+
+  const allocId = (preferred?: unknown): string => {
+    if (typeof preferred === "string" && preferred.trim() && !usedIds.has(preferred.trim())) {
+      const id = preferred.trim();
+      usedIds.add(id);
+      return id;
+    }
+    while (usedIds.has(`n${seq}`)) seq += 1;
+    const id = `n${seq++}`;
+    usedIds.add(id);
+    return id;
+  };
+
+  const visit = (node: unknown, depth: number): string | null => {
+    if (depth > MAX_INLINE_TREE_DEPTH || components.length >= MAX_COMPONENTS_PER_SURFACE) {
+      return null;
+    }
+    if (typeof node === "string" && node.trim()) {
+      return node.trim();
+    }
+    if (!node || typeof node !== "object" || Array.isArray(node)) {
+      return null;
+    }
+    const rec = { ...(node as Record<string, unknown>) };
+    const rawType = typeof rec.type === "string" ? rec.type.trim() : "";
+    if (!KNOWN_A2UI_TYPES.has(rawType as A2UIComponentProps["type"])) {
+      return null;
+    }
+    const id = allocId(rec.id);
+
+    const resolveList = (raw: unknown): string[] => {
+      if (!Array.isArray(raw)) return [];
+      const ids: string[] = [];
+      for (const child of raw) {
+        const cid = visit(child, depth + 1);
+        if (cid) ids.push(cid);
+      }
+      return ids;
+    };
+
+    if (rawType === "Column" || rawType === "Row" || rawType === "Card") {
+      rec.children = resolveList(rec.children);
+    } else if (rawType === "SplitPane") {
+      const leftId = visit(rec.left ?? rec.leftId, depth + 1);
+      const rightId = visit(rec.right ?? rec.rightId, depth + 1);
+      if (!leftId || !rightId) return null;
+      rec.leftId = leftId;
+      rec.rightId = rightId;
+      delete rec.left;
+      delete rec.right;
+    } else if (rawType === "Toolbar") {
+      if (rec.left !== undefined || rec.leftIds !== undefined) {
+        rec.leftIds = resolveList(rec.left ?? rec.leftIds);
+        delete rec.left;
+      }
+      if (rec.center !== undefined || rec.centerIds !== undefined) {
+        rec.centerIds = resolveList(rec.center ?? rec.centerIds);
+        delete rec.center;
+      }
+      if (rec.right !== undefined || rec.rightIds !== undefined) {
+        rec.rightIds = resolveList(rec.right ?? rec.rightIds);
+        delete rec.right;
+      }
+    } else if (rawType === "ImageView" || rawType === "FileDrop") {
+      if (rec.footer !== undefined || rec.footerIds !== undefined) {
+        rec.footerIds = resolveList(rec.footer ?? rec.footerIds);
+        delete rec.footer;
+      }
+    }
+
+    const normalized = normalizeInlineLeafFields(rec, id);
+    if (!normalized) return null;
+    components.push(normalized);
+    return id;
+  };
+
+  const rootId = visit(rootNode, 0);
+  if (!rootId || components.length === 0) return null;
+  return { rootId, components };
+}
+
+/**
+ * Parse an inline ```a2ui (or ```keyline-a2ui) fenced JSON block from an Agent reply
+ * into a canonical A2UISurfaceState ready for KeylineA2UIRenderer.
+ *
+ * Accepts:
+ * 1. Standard A2UI messages (`{ messages: [...] }`)
+ * 2. Flat surface shorthand (`{ surfaceId?, rootId?, components: [...], dataModel? }`)
+ * 3. Nested component tree (`{ type: "Card", children: [...] }` or `{ root: { ... }, dataModel? }`)
+ * 4. Array of nested components (`[{ type: "Callout", ... }, { type: "Row", ... }]`)
+ */
+export function parseInlineA2UIBlock(
+  source: string,
+  fallbackSurfaceId = "inline",
+): A2UISurfaceState | null {
+  const trimmed = source.trim();
+  if (!trimmed) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+
+  // 4. Array of components -> wrap in vertical Column
+  if (Array.isArray(parsed)) {
+    const compiled = compileNestedTreeToComponents({
+      type: "Column",
+      gap: "sm",
+      children: parsed,
+    });
+    if (!compiled) return null;
+    const componentsMap: Record<string, A2UIComponent> = {};
+    for (const c of compiled.components) componentsMap[c.id] = c;
+    return {
+      surfaceId: fallbackSurfaceId,
+      rootId: compiled.rootId,
+      layout: "compact",
+      components: componentsMap,
+      dataModel: {},
+    };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const surfaceId = typeof obj.surfaceId === "string" && obj.surfaceId.trim()
+    ? obj.surfaceId.trim()
+    : fallbackSurfaceId;
+
+  // 1 & 2. Standard A2UI messages or flat components array
+  if (Array.isArray(obj.messages) || Array.isArray(obj.components)) {
+    const response = normalizeA2UIResponse(obj, surfaceId);
+    if (!response) return null;
+    const rawState = applyA2UIMessages(null, response.messages);
+    if (!rawState) return null;
+    const cleanComponents: Record<string, A2UIComponent> = {};
+    for (const [id, comp] of Object.entries(rawState.components)) {
+      const normalized = normalizeInlineLeafFields(comp as unknown as Record<string, unknown>, id);
+      if (normalized) cleanComponents[id] = normalized;
+    }
+    if (!cleanComponents[rawState.rootId]) return null;
+    return {
+      ...rawState,
+      layout: rawState.layout ?? "compact",
+      components: cleanComponents,
+    };
+  }
+
+  // 3a. Wrapped nested tree: `{ root: { type: ... }, dataModel?, title?, layout? }`
+  if (obj.root && typeof obj.root === "object" && !Array.isArray(obj.root)) {
+    const compiled = compileNestedTreeToComponents(obj.root);
+    if (!compiled) return null;
+    const componentsMap: Record<string, A2UIComponent> = {};
+    for (const c of compiled.components) componentsMap[c.id] = c;
+    const dataModel = obj.dataModel && typeof obj.dataModel === "object" && !Array.isArray(obj.dataModel)
+      ? { ...(obj.dataModel as Record<string, unknown>) }
+      : {};
+    return {
+      surfaceId,
+      rootId: compiled.rootId,
+      ...(typeof obj.title === "string" ? { title: obj.title } : {}),
+      layout: obj.layout === "panel" || obj.layout === "compact" || obj.layout === "split"
+        ? obj.layout
+        : "compact",
+      components: componentsMap,
+      dataModel,
+    };
+  }
+
+  // 3b. Direct nested component tree: `{ type: "Card" | "Column" | ..., children: [...] }`
+  if (typeof obj.type === "string" && KNOWN_A2UI_TYPES.has(obj.type.trim() as A2UIComponentProps["type"])) {
+    const { dataModel: rawDm, surfaceId: _sid, ...nodeFields } = obj;
+    const compiled = compileNestedTreeToComponents(nodeFields);
+    if (!compiled) return null;
+    const componentsMap: Record<string, A2UIComponent> = {};
+    for (const c of compiled.components) componentsMap[c.id] = c;
+    const dataModel = rawDm && typeof rawDm === "object" && !Array.isArray(rawDm)
+      ? { ...(rawDm as Record<string, unknown>) }
+      : {};
+    return {
+      surfaceId,
+      rootId: compiled.rootId,
+      layout: "compact",
+      components: componentsMap,
+      dataModel,
+    };
+  }
+
+  return null;
+}

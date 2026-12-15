@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
-import { buildHeuristicHandoffBrief, extractInlineHandoffBrief } from "./handoff-brief.ts";
 import { AgentStore } from "./store.ts";
-import { stripAgentDirectives } from "./text-sanitize.ts";
+import { extractReadableSummary, stripAgentDirectives } from "./text-sanitize.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
 function tempDir(t) {
@@ -25,43 +24,24 @@ async function waitUntil(fn, timeoutMs = 10_000) {
   throw new Error("Timed out waiting for condition");
 }
 
-test("extractInlineHandoffBrief parses and strips trailing keyline-handoff blocks cleanly", () => {
-  const raw = [
+test("stripAgentDirectives strips legacy keyline-handoff blocks and extractReadableSummary skips a2ui fences", () => {
+  const legacyRaw = [
     "已完成登录模块的重构，改动集中在 `auth.ts` 与 `session.ts`。",
     "",
     "```keyline-handoff",
-    JSON.stringify({
-      currentState: "已重构登录鉴权逻辑，待运行集成测试",
-      readiness: "needs_next_step",
-      readinessReason: "还未在本地跑通完整集成测试",
-      nextActions: [
-        { id: "run-tests", label: "跑完整测试", kind: "followup", prompt: "请运行全量集成测试并汇报结果", tone: "primary" },
-        { id: "qa", label: "审校代码", kind: "review", prompt: "请做一次代码安全审校" },
-      ],
-      riskFlags: ["刷新 token 并发竞态需重点核对"],
-    }, null, 2),
+    JSON.stringify({ currentState: "legacy", readiness: "needs_next_step", nextActions: [] }),
     "```",
   ].join("\n");
+  assert.equal(stripAgentDirectives(legacyRaw), "已完成登录模块的重构，改动集中在 `auth.ts` 与 `session.ts`。");
 
-  const { cleanText, brief } = extractInlineHandoffBrief(raw, 1_700_000_000_000);
-  assert.equal(cleanText, "已完成登录模块的重构，改动集中在 `auth.ts` 与 `session.ts`。");
-  assert.equal(stripAgentDirectives(raw), "已完成登录模块的重构，改动集中在 `auth.ts` 与 `session.ts`。");
-  assert.ok(brief);
-  assert.equal(brief.source, "inline_block");
-  assert.equal(brief.currentState, "已重构登录鉴权逻辑，待运行集成测试");
-  assert.equal(brief.readiness, "needs_next_step");
-  assert.equal(brief.nextActions.length, 2);
-  assert.equal(brief.riskFlags?.[0], "刷新 token 并发竞态需重点核对");
-
-  const heuristic = buildHeuristicHandoffBrief({
-    resultText: "简报已输出，详见附件。",
-    matterPhase: "completed",
-    reviewerAgentId: "agent:reviewer",
-    reviewerName: "审校官",
-  });
-  assert.equal(heuristic.source, "heuristic");
-  assert.equal(heuristic.readiness, "ready_to_close");
-  assert.ok(heuristic.nextActions.some((a) => a.kind === "review" && a.targetAgentId === "agent:reviewer"));
+  const withA2UI = [
+    "已完成登录模块的重构，改动集中在 `auth.ts` 与 `session.ts`。",
+    "",
+    "```a2ui",
+    JSON.stringify({ type: "Card", children: [{ type: "Text", text: "内部卡片" }] }),
+    "```",
+  ].join("\n");
+  assert.equal(extractReadableSummary(withA2UI, 120), "已完成登录模块的重构，改动集中在 auth.ts 与 session.ts。");
 });
 
 test("matter_mark_viewed never clears needs_action, and dependency/timer wake-ups support notify and auto_resume", async (t) => {
@@ -73,14 +53,14 @@ const prompt = readFileSync(0, "utf8");
 if (prompt.includes("自动续跑验证")) {
   console.log("已自动承接任务B的接口文档，前端联调完成！");
 } else if (prompt.includes("任务B")) {
-  console.log(\`接口文档已补全。
+  console.log(\`任务B接口文档已补全，下游可以接入。
 
-\\\`\\\`\\\`keyline-handoff
+\\\`\\\`\\\`a2ui
 {
-  "currentState": "任务B接口文档已补全，下游可以接入",
-  "readiness": "ready_to_close",
-  "nextActions": [
-    { "id": "verify", "label": "校验示例请求", "kind": "followup", "prompt": "请补充 curl 验证示例", "tone": "primary" }
+  "type": "Card",
+  "children": [
+    { "type": "Text", "text": "接口文档已就绪" },
+    { "type": "Button", "label": "校验示例请求", "variant": "filled", "prompt": "请补充 curl 验证示例" }
   ]
 }
 \\\`\\\`\\\`\`);
@@ -127,8 +107,7 @@ if (prompt.includes("自动续跑验证")) {
   assert.equal(deliveredA.disposition, "needs_action");
   assert.ok(deliveredA.lastDeliveredAt && deliveredA.lastDeliveredAt > 0);
   assert.equal(deliveredA.lastViewedAt, undefined);
-  assert.ok(deliveredA.handoffBrief);
-  assert.equal(deliveredA.handoffBrief.source, "heuristic");
+  assert.match(deliveredA.bossSummary, /初版页面已完成/);
 
   // 2. Peeking at Task A sets lastViewedAt but NEVER clears disposition (`needs_action` -> viewedPending)
   const viewedA = engine.handle("matter_mark_viewed", { taskId: createdA.task.id });
@@ -155,7 +134,7 @@ if (prompt.includes("自动续跑验证")) {
   // `matter_set_disposition` calls tickBackground immediately so a past wakeAt wakes right back to needs_action!
   const wokeC = store.listMatters({}).find((x) => x.task.id === createdC.task.id);
   assert.equal(wokeC.disposition, "needs_action");
-  assert.match(wokeC.handoffBrief?.currentState ?? "", /晚点再看/);
+  assert.match(wokeC.bossSummary ?? "", /晚点再看/);
 
   // 4. Create Task B (with inline keyline-handoff block) and park Task A waiting on Task B with auto_resume!
   // Hold Task B queued briefly? No, create Task B and immediately set A waiting on B before/or wait for a paused B.
@@ -199,15 +178,13 @@ if (prompt.includes("自动续跑验证")) {
   });
   engine.handle("background_tick", {});
 
-  // Wait for Task B to finish with parsed inline_block handoff brief
+  // Wait for Task B to finish with readable bossSummary skipping the trailing a2ui block
   const deliveredB = await waitUntil(() => {
     const m = store.listMatters({}).find((x) => x.task.id === createdB.task.id);
     return m && m.matterPhase === "completed" ? m : null;
   });
   assert.equal(deliveredB.disposition, "needs_action");
-  assert.equal(deliveredB.handoffBrief?.source, "inline_block");
-  assert.equal(deliveredB.handoffBrief?.currentState, "任务B接口文档已补全，下游可以接入");
-  assert.equal(deliveredB.handoffBrief?.nextActions[0]?.id, "verify");
+  assert.equal(deliveredB.bossSummary, "任务B接口文档已补全，下游可以接入。");
 
   // Task A should have auto-resumed and completed its follow-up!
   const autoResumedA = await waitUntil(() => {
@@ -220,7 +197,7 @@ if (prompt.includes("自动续跑验证")) {
   assert.equal(autoResumedA.matter.disposition, "needs_action");
   assert.equal(autoResumedA.matter.waitingMeta, undefined);
 
-  // 5. Triggering a next action ("close") closes Task B cleanly
+  // 5. Closing Task B sets disposition=closed cleanly
   const closeRes = engine.handle("matter_set_disposition", {
     taskId: createdB.task.id,
     disposition: "closed",
@@ -228,11 +205,10 @@ if (prompt.includes("自动续跑验证")) {
   assert.equal(closeRes.disposition, "closed");
   assert.ok(closeRes.closedAt && closeRes.closedAt > 0);
 
-  // 6. Triggering a suggested followup action on Task B reopens & runs it!
-  const triggerRes = engine.handle("matter_trigger_next_action", {
+  // 6. Sending a follow-up instruction on Task B (like clicking an inline A2UI send_prompt button) reopens & runs it!
+  const instructRes = engine.handle("matter_instruct", {
     taskId: createdB.task.id,
-    actionId: "verify",
+    instruction: "请补充 curl 验证示例",
   });
-  assert.equal(triggerRes.kind, "followup");
-  assert.equal(triggerRes.xray.matter.disposition, "in_progress");
+  assert.equal(instructRes.matter.disposition, "in_progress");
 });

@@ -1408,7 +1408,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_cancel_followup",
     "matter_mark_viewed",
     "matter_set_disposition",
-    "matter_trigger_next_action",
     "matter_retry_with_runtime",
     "matter_distill_draft",
     "matter_delete",
