@@ -1762,6 +1762,7 @@ export interface BackgroundTask {
   topicReplyCount?: number;
   scheduleId?: string;
   scheduledAt?: number;
+  automationSource?: AutomationTaskSource;
   finishedAt?: number;
   error?: string;
   attachmentIds?: string[];
@@ -1993,6 +1994,13 @@ export interface WorkspaceResolvedTarget {
 }
 
 export type TaskScheduleCadence = "once" | "hourly" | "daily" | "weekdays" | "weekly";
+
+export type AutomationRuleKind = "schedule" | "watcher" | "github_watcher";
+
+export interface AutomationTaskSource {
+  kind: AutomationRuleKind;
+  ruleId: string;
+}
 
 export interface ScheduleRunHistoryItem {
   id: string;

@@ -3534,15 +3534,20 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const handleRunScheduleNow = async (scheduleId: string) => {
+  const handleRunScheduleNow = async (
+    scheduleId: string,
+    opts?: { skipNavigate?: boolean },
+  ): Promise<BackgroundTask | undefined> => {
     try {
       const created = await workspaceRpc<BackgroundTask>("schedule_run_now", { scheduleId });
       await loadBundle();
-      if (created?.id) {
+      if (created?.id && !opts?.skipNavigate) {
         openMatterXray(created.id);
       }
+      return created;
     } catch (failure) {
       setError(errorText(failure));
+      return undefined;
     }
   };
 
@@ -5225,16 +5230,18 @@ export function AgentWorkspaceWindow({
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
             revealListSeq={tasksRailRevealSeq}
-            renderMatterDetail={(matterId, { sidebarToggle, headerActions }) => {
-              const activeMatterSummary = xrayByMatter[matterId]?.matter ?? matters.find((m) => m.task.id === matterId);
+            renderMatterDetail={(matterId, { sidebarToggle, headerActions, fallbackMatter, onBack }) => {
+              const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
+              const activeMatterSummary = xrayByMatter[matterId]?.matter ?? resolvedFallback;
               const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
               const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
               return (
                 <MatterXrayView
                   headerLeading={sidebarToggle}
                   headerExtraActions={headerActions}
+                  onBack={onBack}
                   xray={xrayByMatter[matterId]}
-                  fallbackMatter={matters.find((m) => m.task.id === matterId)}
+                  fallbackMatter={resolvedFallback}
                   allMatters={matters}
                   agents={bundle?.agents ?? []}
                   projects={projects}
@@ -5332,7 +5339,7 @@ export function AgentWorkspaceWindow({
             onCreateTask={(assigneeId, projectId) => openNewTaskModal(assigneeId, undefined, projectId)}
             onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
             onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
-            onRunScheduleNow={(scheduleId) => handleRunScheduleNow(scheduleId)}
+            onRunScheduleNow={(scheduleId, opts) => handleRunScheduleNow(scheduleId, opts)}
             onToggleSchedule={(scheduleId, enabled) => {
               void workspaceRpc("schedule_set_enabled", { scheduleId, enabled })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));

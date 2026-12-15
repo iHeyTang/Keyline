@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  type AutomationToolGateMode,
+  type AutomationRuleKind, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
@@ -37,8 +37,9 @@ type TaskRow = Omit<BackgroundTask,
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
-  "scheduleId" | "scheduledAt" | "finishedAt" | "error" | "attachmentIds"
+  "scheduleId" | "scheduledAt" | "automationSource" | "finishedAt" | "error" | "attachmentIds"
 > & {
+  requestId: string;
   orgId: string | null;
   projectId: string | null;
   titleSource: MatterTitleSource | null;
@@ -134,7 +135,7 @@ type WatcherRow = {
 };
 
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
-const taskColumns = `id, org_id AS orgId, project_id AS projectId, title, title_source AS titleSource, text, status, run_id AS runId, source_run_id AS sourceRunId,
+const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS projectId, title, title_source AS titleSource, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
   reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId,
   task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
@@ -197,8 +198,28 @@ function parseJsonObject<T>(raw: string | null): T | undefined {
   }
 }
 
+export function deriveAutomationTaskSource(
+  scheduleId: string | null | undefined,
+  requestId: string | null | undefined,
+): AutomationTaskSource | undefined {
+  if (scheduleId && scheduleId.trim()) {
+    return { kind: "schedule", ruleId: scheduleId.trim() };
+  }
+  const req = requestId?.trim();
+  if (!req) return undefined;
+  const watcherMatch = req.match(/^watcher:(watch:[^:]+|[^:]+):/);
+  if (watcherMatch?.[1]) {
+    return { kind: "watcher", ruleId: watcherMatch[1] };
+  }
+  const ghMatch = req.match(/^ghwatch:(ghwatch:[^:]+|[^:]+):/);
+  if (ghMatch?.[1]) {
+    return { kind: "github_watcher", ruleId: ghMatch[1] };
+  }
+  return undefined;
+}
+
 function taskFromRow({
-  orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
+  requestId, orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson,
@@ -210,6 +231,7 @@ function taskFromRow({
   const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
+  const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
     ...task,
     ...(orgId ? { orgId } : {}),
@@ -251,6 +273,7 @@ function taskFromRow({
     ...(priority ? { priority } : {}),
     ...(scheduleId ? { scheduleId } : {}),
     ...(scheduledAt !== null ? { scheduledAt } : {}),
+    ...(automationSource ? { automationSource } : {}),
     ...(finishedAt !== null ? { finishedAt } : {}),
     ...(error ? { error } : {}),
     ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -1923,6 +1946,52 @@ export class BackgroundStore {
     const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
       WHERE schedule_id = ? AND ${HAS_VISIBLE_WORK}
       ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(scheduleId, cap) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  listAutomationMatters(filter: {
+    orgId?: string;
+    projectId?: string;
+    ruleKind?: AutomationRuleKind;
+    ruleId?: string;
+    limit?: number;
+  } = {}): BackgroundTask[] {
+    const conditions = ["task_kind = 'matter'", HAS_VISIBLE_WORK];
+    const params: (string | number)[] = [];
+    if (filter.orgId) {
+      conditions.push("org_id = ?");
+      params.push(filter.orgId);
+    }
+    if (filter.projectId === "__unassigned__") {
+      conditions.push("project_id IS NULL");
+    } else if (filter.projectId) {
+      conditions.push("project_id = ?");
+      params.push(filter.projectId);
+    }
+    if (filter.ruleKind === "schedule") {
+      if (filter.ruleId) {
+        conditions.push("schedule_id = ?");
+        params.push(filter.ruleId);
+      } else {
+        conditions.push("schedule_id IS NOT NULL");
+      }
+    } else if (filter.ruleKind === "watcher") {
+      const prefix = filter.ruleId ? `watcher:${filter.ruleId}:` : "watcher:";
+      conditions.push("substr(request_id, 1, ?) = ?");
+      params.push(prefix.length, prefix);
+    } else if (filter.ruleKind === "github_watcher") {
+      const prefix = filter.ruleId ? `ghwatch:${filter.ruleId}:` : "ghwatch:";
+      conditions.push("substr(request_id, 1, ?) = ?");
+      params.push(prefix.length, prefix);
+    } else {
+      conditions.push("(schedule_id IS NOT NULL OR substr(request_id, 1, 8) = 'watcher:' OR substr(request_id, 1, 8) = 'ghwatch:')");
+    }
+    const cap = Math.max(1, Math.min(120, Math.round(filter.limit ?? 60)));
+    params.push(cap);
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY COALESCE(scheduled_at, created_at) DESC, rowid DESC
+      LIMIT ?`).all(...params) as unknown as TaskRow[];
     return rows.map(taskFromRow);
   }
 

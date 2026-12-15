@@ -5626,6 +5626,334 @@
   --keyline-popover-z-index: 65;
 }
 
+.pp-auto-rule-row-clickable {
+  cursor: pointer;
+}
+
+.pp-auto-rule-row-clickable:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: -1px;
+}
+
+.pp-auto-section-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pp-auto-section-link {
+  font-size: 12px;
+}
+
+.pp-auto-focus-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+}
+
+.pp-auto-focus-lead {
+  min-width: 0;
+  flex: 1 1 260px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.pp-auto-focus-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-auto-focus-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-auto-badge-paused {
+  color: var(--pp-ink-faint);
+}
+
+.pp-auto-badge-source {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-auto-focus-sub {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-auto-focus-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-auto-rule-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-auto-rule-filter-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pp-auto-rule-filter-pill:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-auto-rule-filter-pill[data-active="true"] {
+  background: var(--pp-nav-active-bg);
+  border-color: var(--pp-hairline-strong);
+  color: var(--keyline-text-primary);
+}
+
+.pp-auto-rule-filter-pill:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 1px;
+}
+
+.pp-auto-rule-filter-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-auto-rule-filter-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pp-ink-faint);
+}
+
+.pp-auto-task-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pp-auto-task-row {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 14px;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.pp-auto-task-row + .pp-auto-task-row {
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-auto-task-row:hover {
+  background: var(--pp-row-hover);
+}
+
+.pp-auto-task-row:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: -2px;
+}
+
+.pp-auto-task-glyph {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pp-auto-task-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-auto-task-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pp-auto-task-title {
+  font-size: 13.5px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-text-primary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.pp-auto-task-row[data-unseen="true"] .pp-auto-task-title {
+  font-weight: var(--keyline-font-weight-semibold, 600);
+}
+
+.pp-auto-task-row[data-closed="true"] .pp-auto-task-title {
+  color: var(--keyline-text-secondary);
+}
+
+.pp-auto-task-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pp-auto-task-meta {
+  flex: none;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-auto-task-summary {
+  min-width: 0;
+  flex: 1;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-auto-task-err {
+  min-width: 0;
+  flex: 1;
+  color: var(--keyline-status-danger, #dc2626);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-auto-task-trail {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--pp-ink-faint);
+  opacity: 0.65;
+  transition: transform 120ms ease, opacity 120ms ease, color 120ms ease;
+}
+
+.pp-auto-task-row:hover .pp-auto-task-trail {
+  opacity: 1;
+  color: var(--keyline-text-primary);
+  transform: translateX(1.5px);
+}
+
+.pp-auto-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 36px 24px;
+}
+
+.pp-auto-empty-title {
+  font-size: 14px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-primary);
+}
+
+.pp-auto-empty-desc {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-auto-empty-actions {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-auto-detail-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pp-auto-back-btn {
+  appearance: none;
+  border: 0;
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border-radius: 7px;
+  background: var(--pp-surface-control);
+  color: var(--keyline-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  cursor: pointer;
+  max-width: 200px;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-auto-back-btn:hover {
+  background: var(--pp-nav-active-bg);
+}
+
+.pp-auto-back-btn:focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: 1px;
+}
+
+.pp-auto-back-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pp-shortcuts-stage {
   display: flex;
   flex-direction: column;

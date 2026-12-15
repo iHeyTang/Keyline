@@ -11,7 +11,7 @@ import {
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
@@ -3849,6 +3849,34 @@ export class AgentEngine {
         const scheduleId = validation(args.scheduleId, "计划标识", 64);
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 16;
         return this.store.scheduleHistory(scheduleId, limit);
+      }
+      case "automation_tasks_list": {
+        const orgId = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const projectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : undefined;
+        const rawKind = typeof args.ruleKind === "string" ? args.ruleKind.trim() : "";
+        const ruleKind: AutomationRuleKind | undefined = (
+          rawKind === "schedule" || rawKind === "watcher" || rawKind === "github_watcher"
+        )
+          ? rawKind
+          : undefined;
+        const ruleId = typeof args.ruleId === "string" && args.ruleId.trim()
+          ? args.ruleId.trim().slice(0, 120)
+          : undefined;
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 60;
+        const list = this.store.listAutomationMatters({
+          ...(orgId ? { orgId } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(ruleKind ? { ruleKind } : {}),
+          ...(ruleId ? { ruleId } : {}),
+          limit,
+        });
+        return list.map((m) => (
+          this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
+        ));
       }
       case "watcher_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()

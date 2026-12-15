@@ -324,6 +324,7 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   const deskCss = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
   const ledgerCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/matter-ledger.css"), "utf8");
   const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const glyphSrc = fs.readFileSync(path.join(repoRoot, "src/shared/MatterStatusGlyph.tsx"), "utf8");
   const partnerTasksSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PartnerTasksExtension.tsx"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const ledgerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterLedgerPanel.tsx"), "utf8");
@@ -350,9 +351,10 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   assert.match(ledgerCss, /\.pp-ledger-dot\[data-tone="busy"\][\s\S]*?--keyline-status-info-dot/);
   assert.match(ledgerCss, /\.pp-ledger-done-icon\s*\{[^}]*--keyline-text-secondary/);
 
-  assert.match(viewsSrc, /if \(kind === "closed"\)[\s\S]*?data-tone="done"/);
-  assert.match(viewsSrc, /if \(kind === "unseen_reply"\)[\s\S]*?data-tone="ready"/);
-  assert.match(viewsSrc, /if \(kind === "seen_pending"\)[\s\S]*?data-tone="purple"/);
+  assert.match(viewsSrc, /export \{ MatterStatusGlyph \}/);
+  assert.match(glyphSrc, /if \(kind === "closed"\)[\s\S]*?data-tone="done"/);
+  assert.match(glyphSrc, /if \(kind === "unseen_reply"\)[\s\S]*?data-tone="ready"/);
+  assert.match(glyphSrc, /if \(kind === "seen_pending"\)[\s\S]*?data-tone="purple"/);
   assert.match(partnerTasksSrc, /resolveMatterSidebarStatus/);
   assert.match(partnerTasksSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
   assert.match(xraySrc, /<SubtaskStatusGlyph status=/);

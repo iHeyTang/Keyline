@@ -1467,6 +1467,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "schedule_delete",
     "schedule_run_now",
     "schedule_history",
+    "automation_tasks_list",
     "memory_list",
     "memory_update",
     "memory_delete",
