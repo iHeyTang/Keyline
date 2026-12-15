@@ -81,6 +81,8 @@ import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { TurnDetailsButton } from "./TurnDetailsButton";
+import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import {
   MATTER_PHASE_META, MatterStatusGlyph, type CliLogEntry,
 } from "./PaperclipViews";
@@ -130,6 +132,7 @@ function matterRunSummaryToRun(
       taskId: summary.taskId,
       agentId: summary.agentId,
       runtimeKind: summary.runtimeKind,
+      runtimeProviderId: summary.runtimeProviderId,
       runtimeModel: summary.runtimeModel,
       usage: summary.usage,
       cliLogCount: summary.cliLogCount,
@@ -156,6 +159,7 @@ function matterRunSummaryToRun(
       taskId: summary.taskId,
       agentId: summary.agentId,
       runtimeKind: summary.runtimeKind,
+      runtimeProviderId: summary.runtimeProviderId,
       runtimeModel: summary.runtimeModel,
       cliLogCount: 0,
       ...(segment.thinking.length ? { thinking: segment.thinking } : {}),
@@ -176,6 +180,7 @@ function matterRunSummaryToRun(
     taskId: summary.taskId,
     agentId: summary.agentId,
     runtimeKind: summary.runtimeKind,
+    runtimeProviderId: summary.runtimeProviderId,
     runtimeModel: summary.runtimeModel,
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
@@ -814,6 +819,10 @@ export const MatterXrayView = memo(function MatterXrayView({
       .sort((a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt));
   }, [artifacts, inputArtifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.attachmentIds, matter?.task.createdAt, matter?.task.updatedAt]);
   const runsByTask = xray?.runsByTask ?? {};
+  const providersById = useMemo(
+    () => new Map(runtimeProviders.map((p) => [p.id, p])),
+    [runtimeProviders],
+  );
 
   const pendingDecisions = useMemo(() => {
     if (!matterId) return [];
@@ -2149,6 +2158,15 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                   {!isActiveMatter && (
                     <div className="pp-assistant-foot">
+                      {rootRunSummary && rootRunSummary.status !== "running" && (
+                        <div className="pp-assistant-actions">
+                          <TurnDetailsButton
+                            matterRun={rootRunSummary}
+                            provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
+                            agent={owner}
+                          />
+                        </div>
+                      )}
                       <div className="pp-msg-meta">
                         <time className="pp-msg-rel-time">{formatThreadTime(matter.task.updatedAt)}</time>
                         {rootDurationLabel && (
@@ -2211,6 +2229,15 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </div>
                   )}
                   <div className="pp-assistant-foot">
+                    {rootRunSummary && rootRunSummary.status !== "running" && (
+                      <div className="pp-assistant-actions">
+                        <TurnDetailsButton
+                          matterRun={rootRunSummary}
+                          provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
+                          agent={owner}
+                        />
+                      </div>
+                    )}
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
                       {rootDurationLabel && (
@@ -2325,6 +2352,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <CopyActionIcon copied={copiedId === "final-report"} />
                         </button>
                       )} />
+                      {rootRunSummary && rootRunSummary.status !== "running" && (
+                        <TurnDetailsButton
+                          matterRun={rootRunSummary}
+                          provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
+                          agent={owner}
+                        />
+                      )}
                     </div>
                     <div className="pp-msg-meta">
                       <time className="pp-msg-rel-time">{formatThreadTime(threadModel.rootReportAt)}</time>
@@ -2645,6 +2679,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
+                        {followupRunSummary && followupRunSummary.status !== "running" && (
+                          <TurnDetailsButton
+                            matterRun={followupRunSummary}
+                            provider={resolveTurnProvider(followupRunSummary.runtimeProviderId, providersById, followupAgent ?? owner, ownerProvider)}
+                            agent={followupAgent ?? owner}
+                          />
+                        )}
                         {isFollowupStopped && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review" && (
                           <button
                             type="button"
@@ -2752,6 +2793,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                         <CopyActionIcon copied={copiedId === ev.id} />
                       </button>
                     )} />
+                    {linkedRunSummary && linkedRunSummary.status !== "running" && (
+                      <TurnDetailsButton
+                        matterRun={linkedRunSummary}
+                        provider={resolveTurnProvider(linkedRunSummary.runtimeProviderId, providersById, fromAgent)}
+                        agent={fromAgent}
+                      />
+                    )}
                   </div>
                   <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
                 </div>

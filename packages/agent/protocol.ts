@@ -1818,6 +1818,7 @@ export interface MatterRunSummary {
   agentId?: string;
   status: RunStatus;
   runtimeKind?: RuntimeKind;
+  runtimeProviderId?: string;
   runtimeModel?: string;
   usage?: RunUsage;
   startedAt: number;

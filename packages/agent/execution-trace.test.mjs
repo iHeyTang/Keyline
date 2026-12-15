@@ -590,3 +590,103 @@ test("classifies image_view, image Read, browser_screenshot, and reference_read 
   assert.equal(logTrace.steps[0].title, "查看图片 image.png");
   assert.deepEqual(logTrace.steps[0].images, [{ kind: "path", path: inputPath, name: "image.png" }]);
 });
+
+test("AgentStore exposes runtimeProviderId on MatterRunSummary and tracks mid-run failover provider/model", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-matter-run-meta-"));
+  try {
+    const store = new AgentStore(dir);
+    try {
+      const codexAgent = store.workspace.listAgents().find((a) => a.runtimeProviderId === "rt:codex")
+        ?? store.workspace.listAgents()[0];
+      assert.ok(codexAgent);
+      const directChannel = store.workspace.ensureAgentDirectChannel(codexAgent);
+
+      const now = Date.now();
+      const task = store.background.createTask({
+        requestId: "req-matter-meta",
+        channelId: directChannel.id,
+        title: "核对账单",
+        text: "核对账单",
+        taskKind: "matter",
+        ownerAgentId: codexAgent.id,
+        assigneeAgentId: codexAgent.id,
+      }, now);
+      const sub = store.begin({
+        requestId: "req-matter-meta-run",
+        text: "核对账单",
+        channelId: directChannel.id,
+        agentId: codexAgent.id,
+        backgroundTaskId: task.id,
+        connection: { provider: "openai", model: "gpt-5.4", apiKey: null },
+      }, "核对账单");
+      store.background.start(task.id, sub.id, now + 1);
+      store.event(sub.id, "started", { provider: "rt:codex", runtimeKind: "cli_process", model: "gpt-5.4" });
+      store.event(sub.id, "runtime_failover", {
+        stage: "mid_run",
+        fromProviderId: "rt:codex",
+        toProviderId: "rt:claude",
+        reason: "限流",
+      });
+      store.event(sub.id, "run_usage", {
+        model: "claude-sonnet-4-6",
+        inputTokens: 1200,
+        cachedInputTokens: 400,
+        outputTokens: 320,
+        costUsd: 0.012,
+      });
+      store.saveAssistant(sub.id, sub.assistantId, "已核对完成。");
+      store.finish(sub.id, "completed");
+      store.background.updateMatterMeta(task.id, { status: "completed", finishedAt: now + 2 }, now + 2);
+
+      const xray = store.getMatterXray(task.id);
+      assert.ok(xray?.runsByTask?.[task.id]);
+      const summary = xray.runsByTask[task.id];
+      assert.equal(summary.runtimeProviderId, "rt:claude");
+      assert.equal(summary.runtimeModel, "claude-sonnet-4-6");
+      assert.equal(summary.usage?.inputTokens, 1200);
+      assert.equal(summary.usage?.cachedInputTokens, 400);
+      assert.equal(summary.usage?.outputTokens, 320);
+      assert.equal(summary.usage?.costUsd, 0.012);
+
+      // Verify failover to a provider without explicit model clears stale prior model
+      const task2 = store.background.createTask({
+        requestId: "req-matter-meta-2",
+        channelId: directChannel.id,
+        title: "核对账单 2",
+        text: "核对账单 2",
+        taskKind: "matter",
+        ownerAgentId: codexAgent.id,
+        assigneeAgentId: codexAgent.id,
+      }, now + 10);
+      const sub2 = store.begin({
+        requestId: "req-matter-meta-run-2",
+        text: "核对账单 2",
+        channelId: directChannel.id,
+        agentId: codexAgent.id,
+        backgroundTaskId: task2.id,
+        connection: { provider: "openai", model: "gpt-5.4", apiKey: null },
+      }, "核对账单 2");
+      store.background.start(task2.id, sub2.id, now + 11);
+      store.event(sub2.id, "started", { provider: "rt:codex", runtimeKind: "cli_process", model: "gpt-5.4" });
+      store.event(sub2.id, "run_usage", { model: "gpt-5.4", inputTokens: 100 });
+      store.event(sub2.id, "runtime_failover", {
+        stage: "mid_run",
+        fromProviderId: "rt:codex",
+        toProviderId: "rt:gemini",
+        reason: "限流",
+      });
+      store.finish(sub2.id, "completed");
+      store.background.updateMatterMeta(task2.id, { status: "completed", finishedAt: now + 12 }, now + 12);
+
+      const xray2 = store.getMatterXray(task2.id);
+      const summary2 = xray2?.runsByTask?.[task2.id];
+      assert.ok(summary2);
+      assert.equal(summary2.runtimeProviderId, "rt:gemini");
+      assert.equal(summary2.runtimeModel, undefined);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,316 @@
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Tooltip } from "../../packages/ui/index.js";
+import type {
+  AgentProfile,
+  MatterRunSummary,
+  Run,
+  RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
+import {
+  buildTurnDetailsFromMatterRun,
+  buildTurnDetailsFromRun,
+  computeTurnDetailsPopoverPosition,
+  type TurnDetailsPopoverPosition,
+} from "../shared/turn-details-presentation";
+
+export interface TurnDetailsButtonProps {
+  run?: Run;
+  matterRun?: MatterRunSummary;
+  provider?: RuntimeProviderRecord;
+  agent?: AgentProfile;
+}
+
+function TurnDetailsIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M8 7.3v3.3" />
+      <circle cx="8" cy="5.1" r="0.7" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export const TurnDetailsButton = memo(function TurnDetailsButton({
+  run,
+  matterRun,
+  provider,
+  agent,
+}: TurnDetailsButtonProps) {
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState<TurnDetailsPopoverPosition>({
+    bottom: 64,
+    left: 16,
+    maxHeight: 320,
+    placement: "up",
+  });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
+
+  const updatePosition = useCallback(() => {
+    const anchor = triggerRef.current;
+    if (!anchor) return false;
+    const rect = anchor.getBoundingClientRect();
+    if (
+      (rect.width === 0 && rect.height === 0)
+      || rect.bottom < 0
+      || rect.top > window.innerHeight
+    ) {
+      return false;
+    }
+    setPosition(
+      computeTurnDetailsPopoverPosition(rect, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
+    );
+    return true;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (!updatePosition()) {
+      setOpen(false);
+    }
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const handleScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) return;
+      if (!updatePosition()) {
+        setOpen(false);
+      }
+    };
+    const handleResize = () => {
+      if (!updatePosition()) {
+        setOpen(false);
+      }
+    };
+    const handleBlur = () => setOpen(false);
+
+    document.addEventListener("mousedown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [open, updatePosition]);
+
+  const details = useMemo(() => {
+    if (!open) return null;
+    if (matterRun) {
+      return buildTurnDetailsFromMatterRun(matterRun, { provider, agent });
+    }
+    if (run) {
+      return buildTurnDetailsFromRun(run, { provider, agent });
+    }
+    return null;
+  }, [open, matterRun, run, provider, agent]);
+
+  if (!run && !matterRun) return null;
+
+  const hasExecMeta = Boolean(
+    details?.durationLabel || details?.toolsSummary || details?.finishedAtLabel,
+  );
+
+  return (
+    <>
+      <Tooltip
+        content={open ? false : "本轮详情"}
+        placement="up"
+        renderAnchor={(tooltipProps) => (
+          <button
+            {...tooltipProps}
+            ref={triggerRef}
+            type="button"
+            className="pp-msg-action-btn pp-msg-icon-btn"
+            data-active={open || undefined}
+            aria-label="本轮详情"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={open ? popoverId : undefined}
+            onClick={() => setOpen((prev) => !prev)}
+          >
+            <TurnDetailsIcon />
+          </button>
+        )}
+      />
+
+      {open && details && createPortal(
+        <div
+          ref={popoverRef}
+          id={popoverId}
+          className="pp-turn-details-popover"
+          role="dialog"
+          aria-label="本轮任务详情"
+          data-placement={position.placement}
+          style={{
+            ...(position.top !== undefined ? { top: position.top } : {}),
+            ...(position.bottom !== undefined ? { bottom: position.bottom } : {}),
+            left: position.left,
+            maxHeight: position.maxHeight,
+          }}
+        >
+          <div className="pp-turn-details-head">
+            <span className="pp-turn-details-title">本轮详情</span>
+            <span className="pp-turn-details-status" data-tone={details.statusTone}>
+              <span className="pp-turn-details-status-dot" aria-hidden="true" />
+              <span>{details.statusLabel}</span>
+            </span>
+          </div>
+
+          <div className="pp-turn-details-section">
+            <div className="pp-turn-details-row">
+              <span className="pp-turn-details-key">模型</span>
+              <span
+                className="pp-turn-details-val pp-mono"
+                data-muted={details.modelIsFallback || undefined}
+                title={details.modelLabel}
+              >
+                {details.modelLabel}
+              </span>
+            </div>
+            {details.engineLabel && (
+              <div className="pp-turn-details-row">
+                <span className="pp-turn-details-key">引擎</span>
+                <span className="pp-turn-details-val" title={details.engineLabel}>
+                  {details.engineLabel}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="pp-turn-details-section" data-divided="">
+            <div className="pp-turn-details-subhead">
+              <span>Token 用量</span>
+              {details.tokens.totalCompactLabel && (
+                <span className="pp-turn-details-total pp-mono">
+                  共 {details.tokens.totalCompactLabel}
+                </span>
+              )}
+            </div>
+            {details.tokens.hasTokenUsage ? (
+              <>
+                <div className="pp-turn-details-token-grid">
+                  <div className="pp-turn-details-token-card">
+                    <span className="pp-turn-details-token-label">输入</span>
+                    <span className="pp-turn-details-token-num pp-mono">
+                      {details.tokens.inputLabel ?? "—"}
+                    </span>
+                  </div>
+                  <div className="pp-turn-details-token-card">
+                    <span className="pp-turn-details-token-label">输出</span>
+                    <span className="pp-turn-details-token-num pp-mono">
+                      {details.tokens.outputLabel ?? "—"}
+                    </span>
+                  </div>
+                </div>
+                {details.tokens.cachedInputLabel && (
+                  <div className="pp-turn-details-row">
+                    <span className="pp-turn-details-key">缓存命中</span>
+                    <span className="pp-turn-details-val pp-mono">
+                      {details.tokens.cachedInputLabel}
+                    </span>
+                  </div>
+                )}
+                {details.tokens.cacheWriteLabel && (
+                  <div className="pp-turn-details-row">
+                    <span className="pp-turn-details-key">缓存写入</span>
+                    <span className="pp-turn-details-val pp-mono">
+                      {details.tokens.cacheWriteLabel}
+                    </span>
+                  </div>
+                )}
+                {details.tokens.reasoningLabel && (
+                  <div className="pp-turn-details-row">
+                    <span className="pp-turn-details-key">推理思考</span>
+                    <span className="pp-turn-details-val pp-mono">
+                      {details.tokens.reasoningLabel}
+                    </span>
+                  </div>
+                )}
+                {details.tokens.costLabel && (
+                  <div className="pp-turn-details-row">
+                    <span className="pp-turn-details-key">预估费用</span>
+                    <span className="pp-turn-details-val pp-mono">
+                      {details.tokens.costLabel}
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {details.tokens.costLabel && (
+                  <div className="pp-turn-details-row">
+                    <span className="pp-turn-details-key">预估费用</span>
+                    <span className="pp-turn-details-val pp-mono">
+                      {details.tokens.costLabel}
+                    </span>
+                  </div>
+                )}
+                <div className="pp-turn-details-empty">本次执行未上报 Token 用量</div>
+              </>
+            )}
+          </div>
+
+          {hasExecMeta && (
+            <div className="pp-turn-details-section" data-divided="">
+              {details.durationLabel && (
+                <div className="pp-turn-details-row">
+                  <span className="pp-turn-details-key">耗时</span>
+                  <span className="pp-turn-details-val pp-mono">{details.durationLabel}</span>
+                </div>
+              )}
+              {details.toolsSummary && (
+                <div className="pp-turn-details-row">
+                  <span className="pp-turn-details-key">工具调用</span>
+                  <span className="pp-turn-details-val pp-mono">{details.toolsSummary}</span>
+                </div>
+              )}
+              {details.finishedAtLabel && (
+                <div className="pp-turn-details-row">
+                  <span className="pp-turn-details-key">完成时间</span>
+                  <span className="pp-turn-details-val pp-mono">{details.finishedAtLabel}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+});

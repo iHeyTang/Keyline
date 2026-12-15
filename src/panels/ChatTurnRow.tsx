@@ -43,6 +43,7 @@ import {
   InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { TurnDetailsButton } from "./TurnDetailsButton";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { clockFormatter, ExternalOriginGlyph } from "./workspace-window-helpers";
 
@@ -334,6 +335,13 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                           </button>
                         )}
                       />
+                      {run.status !== "running" && replyIdx === visibleReplies.length - 1 && (
+                        <TurnDetailsButton
+                          run={run}
+                          provider={runProvider}
+                          agent={runAgent}
+                        />
+                      )}
                       {run.status !== "running" && canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
                         <Tooltip
                           content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
@@ -527,6 +535,13 @@ export const ChatTurnRow = memo(function ChatTurnRow({
           )}
           {visibleReplies.length === 0 && run.status !== "running" && (
             <div className="pp-assistant-foot">
+              <div className="pp-assistant-actions">
+                <TurnDetailsButton
+                  run={run}
+                  provider={runProvider}
+                  agent={runAgent}
+                />
+              </div>
               <div className="pp-msg-meta">
                 <time className="pp-msg-rel-time">
                   {formatRelativeDay(run.updatedAt || run.createdAt)}
