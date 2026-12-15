@@ -1,3 +1,7 @@
+import {
+  extractFirstApprovalExternalUrl,
+  normalizeApprovalExternalUrl,
+} from "../../packages/agent/approval-links.ts";
 import type {
   AgentProfile,
   ApprovalActionKind,
@@ -79,6 +83,9 @@ export interface ApprovalSecretInputMeta {
   targetKind: SecretInputTargetKind;
   targetSummary: string;
   fields: SecretInputFieldSpec[];
+  actionUrl?: string;
+  actionLabel?: string;
+  guidanceMessageId?: string;
   toolId?: string;
   toolSlug?: string;
   toolTitle?: string;
@@ -226,10 +233,17 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
             : targetKind === "mcp_secret"
               ? `Keyline MCP 密钥库 · ${String(rawTarget?.serverName ?? rawTarget?.serverId ?? "")}`
               : `Keyline 连接器密钥库 · ${String(rawTarget?.endpointLabel ?? rawTarget?.endpointId ?? "")}`);
+      const actionUrl = normalizeApprovalExternalUrl(str("actionUrl"))
+        ?? extractFirstApprovalExternalUrl(approval.summary);
+      const actionLabel = str("actionLabel");
+      const guidanceMessageId = str("guidanceMessageId");
       secretInput = {
         targetKind,
         targetSummary,
         fields: parsedFields,
+        ...(actionUrl ? { actionUrl } : {}),
+        ...(actionLabel ? { actionLabel } : {}),
+        ...(guidanceMessageId ? { guidanceMessageId } : {}),
         ...(typeof rawTarget?.toolId === "string" ? { toolId: rawTarget.toolId } : {}),
         ...(typeof rawTarget?.toolSlug === "string" ? { toolSlug: rawTarget.toolSlug } : {}),
         ...(typeof rawTarget?.toolTitle === "string" ? { toolTitle: rawTarget.toolTitle } : {}),

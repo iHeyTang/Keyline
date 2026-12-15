@@ -75,6 +75,7 @@ export interface ChatTurnRowProps {
   canManualSendToExternal: boolean;
   currentExternalBotLabel: string;
   sentExternalMsgIds: Record<string, boolean>;
+  guidanceMessageIds?: ReadonlySet<string>;
   isHistorical: boolean;
   onOpenAgentById: (agentId: string) => void;
   onOpenLink: (url: string) => void;
@@ -108,6 +109,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   canManualSendToExternal,
   currentExternalBotLabel,
   sentExternalMsgIds,
+  guidanceMessageIds,
   isHistorical,
   onOpenAgentById,
   onOpenLink,
@@ -279,50 +281,56 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             headerLeading={headerLeading}
           />
 
-          {visibleReplies.map((msg, replyIdx) => (
-            <article
-              key={msg.id}
-              data-message-id={msg.id}
-              className="pp-assistant-msg"
-              aria-label={runAgentName}
-            >
-              <div className="pp-assistant-body">
-                <AgentMarkdown
-                  text={msg.text}
-                  incomplete={run.status === "running"}
-                  onOpenLink={onOpenLink}
-                />
-                {replyIdx === visibleReplies.length - 1
-                  && (run.status === "stopped" || run.status === "interrupted") && (
-                  <p className="pp-assistant-terminal-note" role="status">
-                    {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
-                  </p>
-                )}
-              </div>
-              {run.status !== "running" && (
-                <div className="pp-assistant-foot">
-                  <div className="pp-assistant-actions">
-                    <Tooltip
-                      content={copiedMsgId === msg.id ? "已复制" : "复制"}
-                      placement="up"
-                      renderAnchor={(props) => (
-                        <button
-                          {...props}
-                          type="button"
-                          className="pp-msg-action-btn pp-msg-icon-btn"
-                          data-copied={copiedMsgId === msg.id || undefined}
-                          aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
-                          onClick={() => { void onCopyMessage(msg.id, msg.text); }}
-                        >
-                          <CopyActionIcon copied={copiedMsgId === msg.id} />
-                        </button>
-                      )}
-                    />
-                    {canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
+          {visibleReplies.map((msg, replyIdx) => {
+            const isGuidanceMsg = Boolean(guidanceMessageIds?.has(msg.id));
+            const isMessageIncomplete = run.status === "running"
+              && !isGuidanceMsg
+              && replyIdx === visibleReplies.length - 1;
+            const showMessageFoot = run.status !== "running" || isGuidanceMsg || replyIdx < visibleReplies.length - 1;
+            return (
+              <article
+                key={msg.id}
+                data-message-id={msg.id}
+                className="pp-assistant-msg"
+                aria-label={runAgentName}
+              >
+                <div className="pp-assistant-body">
+                  <AgentMarkdown
+                    text={msg.text}
+                    incomplete={isMessageIncomplete}
+                    onOpenLink={onOpenLink}
+                  />
+                  {replyIdx === visibleReplies.length - 1
+                    && (run.status === "stopped" || run.status === "interrupted") && (
+                    <p className="pp-assistant-terminal-note" role="status">
+                      {run.error?.trim() || (run.status === "stopped" ? "已停止" : "运行已中断")}
+                    </p>
+                  )}
+                </div>
+                {showMessageFoot && (
+                  <div className="pp-assistant-foot">
+                    <div className="pp-assistant-actions">
                       <Tooltip
-                        content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
+                        content={copiedMsgId === msg.id ? "已复制" : "复制"}
                         placement="up"
-                        delay="slow"
+                        renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            data-copied={copiedMsgId === msg.id || undefined}
+                            aria-label={copiedMsgId === msg.id ? "已复制" : "复制"}
+                            onClick={() => { void onCopyMessage(msg.id, msg.text); }}
+                          >
+                            <CopyActionIcon copied={copiedMsgId === msg.id} />
+                          </button>
+                        )}
+                      />
+                      {run.status !== "running" && canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
+                        <Tooltip
+                          content={`预览并确认以机器人身份发送到${currentExternalHeaderBadge.platformLabel}`}
+                          placement="up"
+                          delay="slow"
                         renderAnchor={(props) => (
                           <button
                             {...props}
@@ -362,14 +370,15 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   </div>
                   <div className="pp-msg-meta">
                     <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
-                    {replyIdx === visibleReplies.length - 1 && runDurationLabel && (
+                    {run.status !== "running" && replyIdx === visibleReplies.length - 1 && runDurationLabel && (
                       <span className="pp-msg-duration">· 耗时 {runDurationLabel}</span>
                     )}
                   </div>
                 </div>
               )}
-            </article>
-          ))}
+              </article>
+            );
+          })}
 
           {/* Inline Paperclip-style Plan Pill & DOC Attachment Cards */}
           {runDocs.length > 0 && (

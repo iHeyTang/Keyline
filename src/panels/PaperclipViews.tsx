@@ -34,6 +34,7 @@ import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
+import { ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import {
   APPROVAL_ACTION_KIND_LABELS,
@@ -227,6 +228,7 @@ export function DecisionCard({
   compact = false,
   onResolve,
   onOpenMatter,
+  onOpenLink,
 }: {
   approval: ApprovalRequest;
   agent?: AgentProfile;
@@ -239,6 +241,7 @@ export function DecisionCard({
     extra?: ApprovalResolveExtra,
   ) => Promise<void> | void;
   onOpenMatter?: (rootTaskId: string) => void;
+  onOpenLink?: (href: string) => void;
 }) {
   const [note, setNote] = useState("");
   const [rememberPreference, setRememberPreference] = useState(false);
@@ -329,9 +332,11 @@ export function DecisionCard({
       </div>
 
       {meta.recommendation && (
-        <div className="pp-decision-recommendation">
+        <div className="pp-decision-recommendation" data-keyline-selectable="">
           <span className="pp-decision-rec-kicker">推荐建议</span>
-          <span className="pp-decision-rec-text">{meta.recommendation}</span>
+          <span className="pp-decision-rec-text">
+            <ApprovalRichText text={meta.recommendation} onOpenLink={onOpenLink} />
+          </span>
         </div>
       )}
 
@@ -358,11 +363,17 @@ export function DecisionCard({
               style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
             />
           ) : (
-            <p className="pp-decision-summary">{draftText || summaryText}</p>
+            <p className="pp-decision-summary" data-keyline-selectable="">
+              <ApprovalRichText text={draftText || summaryText || ""} onOpenLink={onOpenLink} />
+            </p>
           )}
         </div>
       ) : (
-        summaryText && <p className="pp-decision-summary">{summaryText}</p>
+        summaryText && (
+          <p className="pp-decision-summary" data-keyline-selectable="">
+            <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />
+          </p>
+        )
       )}
 
       {approval.actionKind === "secret_input" && meta.secretInput && !compact ? (
@@ -370,17 +381,18 @@ export function DecisionCard({
           approval={approval}
           secretMeta={meta.secretInput}
           onCancel={() => onResolve(approval.id, "rejected", "cancel")}
+          onOpenLink={onOpenLink}
         />
       ) : (
         <>
-          <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} />
+          <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} onOpenLink={onOpenLink} />
 
           {!compact && approval.attempted && approval.attempted.length > 0 && (
-            <details className="pp-decision-attempted">
+            <details className="pp-decision-attempted" data-keyline-selectable="">
               <summary>负责人已尝试 {approval.attempted.length} 次内部自救</summary>
               <ul>
                 {approval.attempted.map((item, idx) => (
-                  <li key={idx}>{item}</li>
+                  <li key={idx}><ApprovalRichText text={item} onOpenLink={onOpenLink} /></li>
                 ))}
               </ul>
             </details>
@@ -2154,6 +2166,7 @@ export const TasksView = memo(function TasksView({
                     agent={itemAgent}
                     onResolve={onResolveApproval}
                     onOpenMatter={item.approval.rootTaskId ? ((rootId) => handleSelectMatterItem(rootId)) : undefined}
+                    onOpenLink={onOpenLink}
                   />
                 ) : (
                   <div className="pp-wb-plan-card">

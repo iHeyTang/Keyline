@@ -15,16 +15,19 @@ import {
   type ApprovalDetailSummary,
   type ApprovalResolveExtra,
 } from "../shared/approval-presentation.ts";
+import { ApprovalExternalUrlLink, ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
 
 export function ApprovalDetailBlock({
   approval,
   meta: providedMeta,
   compact = false,
+  onOpenLink,
 }: {
   approval: ApprovalRequest;
   meta?: ApprovalDetailSummary;
   compact?: boolean;
+  onOpenLink?: (href: string) => void;
 }) {
   const meta = useMemo(
     () => providedMeta ?? extractApprovalDetailSummary(approval),
@@ -76,7 +79,7 @@ export function ApprovalDetailBlock({
   const maxVisiblePaths = compact ? 4 : 8;
 
   return (
-    <div className="pp-approval-detail-box" data-compact={compact || undefined}>
+    <div className="pp-approval-detail-box" data-compact={compact || undefined} data-keyline-selectable="">
       {meta.command && (
         <div className="pp-approval-detail-section">
           <div className="pp-approval-detail-label-row">
@@ -99,7 +102,11 @@ export function ApprovalDetailBlock({
       {meta.elicitationUrl && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">授权链接</span>
-          <span className="pp-mono pp-approval-path">{meta.elicitationUrl}</span>
+          <ApprovalExternalUrlLink
+            url={meta.elicitationUrl}
+            className="pp-mono pp-approval-path"
+            onOpenLink={onOpenLink}
+          />
         </div>
       )}
 
@@ -156,7 +163,11 @@ export function ApprovalDetailBlock({
           {meta.browserUrl && (
             <div className="pp-approval-detail-row">
               <span className="pp-approval-detail-label">页面地址</span>
-              <span className="pp-mono pp-approval-path">{meta.browserUrl}</span>
+              <ApprovalExternalUrlLink
+                url={meta.browserUrl}
+                className="pp-mono pp-approval-path"
+                onOpenLink={onOpenLink}
+              />
             </div>
           )}
           <div className="pp-approval-detail-row">
@@ -193,13 +204,16 @@ export function ApprovalDetailBlock({
           {meta.capabilityGrant.capabilityDescription && (
             <div className="pp-approval-detail-row">
               <span className="pp-approval-detail-label">权限范围</span>
-              <span>{meta.capabilityGrant.capabilityDescription}（可随时在伙伴设置中关闭）</span>
+              <span>
+                <ApprovalRichText text={meta.capabilityGrant.capabilityDescription} onOpenLink={onOpenLink} />
+                （可随时在伙伴设置中关闭）
+              </span>
             </div>
           )}
           {meta.capabilityGrant.nextStep && (
             <div className="pp-approval-detail-row">
               <span className="pp-approval-detail-label">开通后继续</span>
-              <span>{meta.capabilityGrant.nextStep}</span>
+              <span><ApprovalRichText text={meta.capabilityGrant.nextStep} onOpenLink={onOpenLink} /></span>
             </div>
           )}
         </>
@@ -215,7 +229,7 @@ export function ApprovalDetailBlock({
       {meta.reason && meta.reason !== approval.summary && approval.actionKind !== "browser_takeover" && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">申请说明</span>
-          <span>{meta.reason}</span>
+          <span><ApprovalRichText text={meta.reason} onOpenLink={onOpenLink} /></span>
         </div>
       )}
 
@@ -236,6 +250,8 @@ export function ComposerApprovalDock({
   onConsumeFocusedApproval,
   onResolve,
   onSecretSubmitted,
+  onOpenLink,
+  hideSecretSummary = true,
   showAgentBadge = false,
   className,
 }: {
@@ -251,6 +267,8 @@ export function ComposerApprovalDock({
     extra?: ApprovalResolveExtra,
   ) => Promise<void> | void;
   onSecretSubmitted?: () => Promise<void> | void;
+  onOpenLink?: (href: string) => void;
+  hideSecretSummary?: boolean;
   showAgentBadge?: boolean;
   className?: string;
 }) {
@@ -415,7 +433,7 @@ export function ComposerApprovalDock({
           role="tabpanel"
           data-secret={current.actionKind === "secret_input" ? "true" : undefined}
         >
-          <div className="pp-approval-dock-scroll">
+          <div className="pp-approval-dock-scroll" data-keyline-selectable="">
             <div className="pp-approval-dock-heading">
               <div className="pp-approval-dock-title">{current.title}</div>
               <div className="pp-approval-dock-pills">
@@ -440,7 +458,9 @@ export function ComposerApprovalDock({
             {meta.recommendation && (
               <div className="pp-decision-recommendation">
                 <span className="pp-decision-rec-kicker">推荐建议</span>
-                <span className="pp-decision-rec-text">{meta.recommendation}</span>
+                <span className="pp-decision-rec-text">
+                  <ApprovalRichText text={meta.recommendation} onOpenLink={onOpenLink} />
+                </span>
               </div>
             )}
 
@@ -467,11 +487,17 @@ export function ComposerApprovalDock({
                     style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
                   />
                 ) : (
-                  <p className="pp-approval-dock-summary">{draftText || summaryText}</p>
+                  <p className="pp-approval-dock-summary">
+                    <ApprovalRichText text={draftText || summaryText || ""} onOpenLink={onOpenLink} />
+                  </p>
                 )}
               </div>
             ) : (
-              summaryText && <p className="pp-approval-dock-summary">{summaryText}</p>
+              summaryText && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
+                <p className="pp-approval-dock-summary">
+                  <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />
+                </p>
+              )
             )}
 
             {current.actionKind === "secret_input" && meta.secretInput ? (
@@ -481,9 +507,10 @@ export function ComposerApprovalDock({
                 compact
                 onSubmitted={onSecretSubmitted}
                 onCancel={() => onResolve(current.id, "rejected", "cancel")}
+                onOpenLink={onOpenLink}
               />
             ) : (
-              <ApprovalDetailBlock approval={current} meta={meta} compact />
+              <ApprovalDetailBlock approval={current} meta={meta} compact onOpenLink={onOpenLink} />
             )}
 
             {current.attempted && current.attempted.length > 0 && (
@@ -491,7 +518,7 @@ export function ComposerApprovalDock({
                 <summary>负责人已尝试 {current.attempted.length} 次内部自救</summary>
                 <ul>
                   {current.attempted.map((item, idx) => (
-                    <li key={idx}>{item}</li>
+                    <li key={idx}><ApprovalRichText text={item} onOpenLink={onOpenLink} /></li>
                   ))}
                 </ul>
               </details>

@@ -710,3 +710,151 @@ test("redactSecretText and redactSecretValues handle nested objects and ignore s
   const cleaned = redactSecretValues({ a: ["x", { nested: "key=super_secret_token_12345" }] }, secrets);
   assert.deepEqual(cleaned, { a: ["x", { nested: "key=[REDACTED]" }] });
 });
+
+test("boss_request_secret publishes readable guidance to Matter mail and Direct Chat messages with clickable actionUrl", async (t) => {
+  const dir = tempDir(t, "keyline-secret-guide-");
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const chief = store.workspace.getAgent("agent:coordinator");
+  const engine = new AgentEngine(store, async () => null, () => {});
+  t.after(async () => {
+    await engine.close();
+    store.close();
+  });
+
+  // 1) Matter flow: guidance is posted as a persistent status mail linked via guidanceForApprovalId
+  const matter = store.createBackgroundTask({
+    requestId: "req-guide-matter",
+    title: "配置 Mofli 下载统计",
+    text: "帮我配置 GitHub 令牌",
+    attachments: [],
+    channelId: "channel:general",
+    assigneeAgentId: chief.id,
+  });
+  const matterRun = store.begin({
+    requestId: "req-guide-matter-run",
+    text: "帮我配置 GitHub 令牌",
+    channelId: "channel:general",
+    agentId: chief.id,
+  }, "帮我配置 GitHub 令牌");
+  const matterGrant = await engine.mcp.issueToken({
+    agentId: chief.id,
+    channelId: "channel:general",
+    runId: matterRun.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    role: "leader",
+    agent: chief,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+
+  const matterCall = mcpPost(matterGrant.url, matterGrant.token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "boss_request_secret",
+      arguments: {
+        title: "配置 Mofli 下载统计的 GitHub 只读令牌",
+        summary: "在 GitHub 页面（github.com/settings/personal-access-tokens/new）创建令牌，Repository access 选 Public repositories。",
+        actionUrl: "github.com/settings/personal-access-tokens/new",
+        actionLabel: "打开 GitHub 令牌页面",
+        targetKind: "keychain_generic",
+        service: "Mofli GitHub Read",
+        account: "github_read_token",
+        fields: [{ id: "github_read_token", label: "GitHub 只读令牌" }],
+      },
+    },
+  });
+
+  let matterPending;
+  for (let i = 0; i < 40; i++) {
+    matterPending = store.workspace.listApprovals({ status: "pending", limit: 10 })
+      .find((ap) => ap.rootTaskId === matter.id && ap.actionKind === "secret_input");
+    if (matterPending) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(matterPending, "should create Matter secret approval");
+  assert.equal(matterPending.detail.actionUrl, "https://github.com/settings/personal-access-tokens/new");
+  assert.equal(matterPending.detail.actionLabel, "打开 GitHub 令牌页面");
+
+  const matterMails = store.workspace.listMail({ rootTaskId: matter.id, limit: 20 });
+  const guidanceMail = matterMails.find((m) => m.metadata?.guidanceForApprovalId === matterPending.id);
+  assert.ok(guidanceMail, "should persist a guidance mail in Matter thread");
+  assert.equal(guidanceMail.kind, "status");
+  assert.equal(guidanceMail.subject, "配置 Mofli 下载统计的 GitHub 只读令牌");
+  assert.match(
+    guidanceMail.body,
+    /\[github\.com\/settings\/personal-access-tokens\/new\]\(https:\/\/github\.com\/settings\/personal-access-tokens\/new\)/,
+  );
+
+  await engine.handle("approval_resolve", {
+    approvalId: matterPending.id,
+    status: "rejected",
+    chosenOptionId: "cancel",
+  });
+  await matterCall;
+
+  // 2) Direct chat flow: guidance is persisted as an assistant message linked via detail.guidanceMessageId
+  const directRun = store.begin({
+    requestId: "req-guide-direct",
+    text: "帮我配置 OpenAI Key",
+    channelId: "channel:general",
+    agentId: chief.id,
+  }, "帮我配置 OpenAI Key");
+  const directGrant = await engine.mcp.issueToken({
+    agentId: chief.id,
+    channelId: "channel:general",
+    runId: directRun.id,
+    role: "leader",
+    agent: chief,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+
+  const directCall = mcpPost(directGrant.url, directGrant.token, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "boss_request_secret",
+      arguments: {
+        title: "配置 OpenAI API Key",
+        summary: "请创建只读模型访问权限的 API Key，并在下方盲填卡片中提交。",
+        actionUrl: "https://platform.openai.com/api-keys",
+        actionLabel: "打开 OpenAI 控制台",
+        targetKind: "keychain_generic",
+        service: "Demo OpenAI Key",
+        account: "openai_api_key",
+        fields: [{ id: "openai_api_key", label: "OpenAI API Key" }],
+      },
+    },
+  });
+
+  let directPending;
+  for (let i = 0; i < 40; i++) {
+    directPending = store.workspace.listApprovals({ status: "pending", limit: 10 })
+      .find((ap) => !ap.rootTaskId && ap.runId === directRun.id && ap.actionKind === "secret_input");
+    if (directPending) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(directPending, "should create Direct Chat secret approval");
+  assert.equal(typeof directPending.detail.guidanceMessageId, "string");
+
+  const snap = store.snapshot(undefined, "channel:general");
+  const guideMsg = snap.messages.find((m) => m.id === directPending.detail.guidanceMessageId);
+  assert.ok(guideMsg, "should persist guidance as a real assistant message in Direct Chat");
+  assert.equal(guideMsg.role, "assistant");
+  assert.match(guideMsg.text, /\*\*配置 OpenAI API Key\*\*/);
+  assert.match(guideMsg.text, /\[打开 OpenAI 控制台 ↗\]\(https:\/\/platform\.openai\.com\/api-keys\)/);
+
+  await engine.handle("approval_resolve", {
+    approvalId: directPending.id,
+    status: "rejected",
+    chosenOptionId: "cancel",
+  });
+  await directCall;
+});

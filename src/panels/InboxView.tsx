@@ -17,6 +17,7 @@ import {
 } from "../shared/approval-presentation";
 import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { ApprovalRichText } from "./ApprovalRichText";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
 import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
@@ -779,6 +780,7 @@ export function InboxView({
                               approval={ap}
                               agent={apAgent}
                               onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
+                              onOpenLink={onOpenLink}
                             />
                           </div>
                         );
@@ -1019,13 +1021,16 @@ export function InboxView({
                         approval={approval}
                         agent={agent}
                         onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
+                        onOpenLink={onOpenLink}
                       />
                     ) : (
-                      <div className="pp-inbox-resolved-body">
+                      <div className="pp-inbox-resolved-body" data-keyline-selectable="">
                         {approval.summary && (
-                          <p className="pp-decision-summary">{stripAgentDirectives(approval.summary)}</p>
+                          <p className="pp-decision-summary">
+                            <ApprovalRichText text={stripAgentDirectives(approval.summary)} onOpenLink={onOpenLink} />
+                          </p>
                         )}
-                        <ApprovalDetailBlock approval={approval} />
+                        <ApprovalDetailBlock approval={approval} onOpenLink={onOpenLink} />
                         {approval.chosenOptionId && (() => {
                           const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
                           const fallbackLabel = approval.chosenOptionId === "secret_saved"
@@ -1054,7 +1059,7 @@ export function InboxView({
                                 ? "实际发送正文"
                                 : "补充说明"}
                             </span>
-                            <p>{approval.decisionNote}</p>
+                            <p><ApprovalRichText text={approval.decisionNote} onOpenLink={onOpenLink} /></p>
                           </div>
                         )}
                       </div>
@@ -1249,9 +1254,11 @@ export function InboxView({
                         )}
                       </div>
                     )}
-                    <h2 className="pp-inbox-doc-title">{selected.title}</h2>
+                    <h2 className="pp-inbox-doc-title" data-keyline-selectable="">{selected.title}</h2>
                   </header>
-                  <p className="pp-decision-summary">{stripAgentDirectives(selected.summary)}</p>
+                  <p className="pp-decision-summary" data-keyline-selectable="">
+                    <ApprovalRichText text={stripAgentDirectives(selected.summary)} onOpenLink={onOpenLink} />
+                  </p>
                 </div>
               </div>
               {selectedSource?.target && (

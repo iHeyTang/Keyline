@@ -3354,6 +3354,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onConsumeFocusedApproval={onConsumeFocusedApproval}
             onResolve={onResolveApproval}
             onSecretSubmitted={() => onRefresh(matter.task.id)}
+            onOpenLink={onOpenLink}
             showAgentBadge
           />
         )}

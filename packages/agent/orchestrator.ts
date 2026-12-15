@@ -16,6 +16,7 @@ import {
   guardHandoffBriefReadiness,
 } from "./handoff-brief.ts";
 import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
+import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
 export interface OrchestratorCallbacks {
@@ -63,8 +64,74 @@ export class TeamOrchestrator {
     signal?: AbortSignal,
     onCreated?: (approval: ApprovalRequest) => void,
   ): Promise<ApprovalDecisionResult> {
-    const approval = this.store.workspace.createApproval(input);
+    const actionUrl = typeof input.detail?.actionUrl === "string" && input.detail.actionUrl.trim()
+      ? input.detail.actionUrl.trim()
+      : undefined;
+    const actionLabel = typeof input.detail?.actionLabel === "string" && input.detail.actionLabel.trim()
+      ? input.detail.actionLabel.trim()
+      : undefined;
+    const isDirectSecretGuidance = input.actionKind === "secret_input"
+      && !input.rootTaskId
+      && Boolean(input.runId && this.store.hasRun(input.runId));
+    const directSecretGuidanceBody = isDirectSecretGuidance
+      ? formatSecretGuidanceMarkdown({
+          title: input.title,
+          summary: input.summary,
+          actionUrl,
+          actionLabel,
+          includeTitle: true,
+        })
+      : "";
+    const directGuidanceMessageId = directSecretGuidanceBody ? randomUUID() : undefined;
+
+    const approvalInput: ApprovalRequestInput = directGuidanceMessageId
+      ? {
+          ...input,
+          detail: {
+            ...(input.detail ?? {}),
+            guidanceMessageId: directGuidanceMessageId,
+          },
+        }
+      : input;
+
+    const approval = this.store.workspace.createApproval(approvalInput);
     onCreated?.(approval);
+    if (approval.actionKind === "secret_input") {
+      if (approval.rootTaskId) {
+        const matterGuidanceBody = formatSecretGuidanceMarkdown({
+          summary: approval.summary,
+          actionUrl,
+          actionLabel,
+        });
+        if (matterGuidanceBody) {
+          try {
+            this.store.workspace.sendMail({
+              channelId: approval.channelId,
+              rootTaskId: approval.rootTaskId,
+              taskId: approval.taskId ?? approval.rootTaskId,
+              fromAgentId: approval.agentId,
+              kind: "status",
+              subject: approval.title,
+              body: matterGuidanceBody,
+              metadata: {
+                guidanceForApprovalId: approval.id,
+                actionKind: "secret_input",
+                ...(actionUrl ? { actionUrl } : {}),
+                ...(actionLabel ? { actionLabel } : {}),
+              },
+            });
+          } catch {
+            // Best-effort guidance delivery; never block the secret approval itself.
+          }
+        }
+      } else if (directGuidanceMessageId && approval.runId && directSecretGuidanceBody) {
+        try {
+          this.store.saveAssistant(approval.runId, directGuidanceMessageId, directSecretGuidanceBody);
+        } catch {
+          // Best-effort guidance delivery; never block the secret approval itself.
+        }
+      }
+    }
     if (approval.rootTaskId) {
       this.store.updateMatterMeta(approval.rootTaskId, {
         matterPhase: "needs_boss",

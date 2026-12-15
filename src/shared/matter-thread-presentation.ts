@@ -520,6 +520,16 @@ export function classifyMatterTimelineItem(
 
   if (ev.kind === "decision") {
     if (ev.subKind === "pending") {
+      const approvalId = extractApprovalIdFromDecisionItem(ev);
+      const record = decisionById.get(approvalId);
+      const actionKind = (record?.actionKind ?? asTrimmedString(ev.metadata?.actionKind)) as ApprovalActionKind | undefined;
+      const hasGuidanceMail = timeline.some(
+        (other) => other.kind === "mail" && asTrimmedString(other.metadata?.guidanceForApprovalId) === approvalId,
+      );
+      const bodyText = (ev.body || record?.summary || "").trim();
+      if (actionKind === "secret_input" && !hasGuidanceMail && bodyText) {
+        return { kind: "agent_message", badge: { label: "配置指引", tone: "warn" } };
+      }
       return { kind: "hidden" };
     }
     const approvalId = extractApprovalIdFromDecisionItem(ev);
@@ -601,6 +611,18 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "status") {
+    const guidanceApprovalId = asTrimmedString(ev.metadata?.guidanceForApprovalId);
+    if (guidanceApprovalId) {
+      const paired = decisionById.get(guidanceApprovalId);
+      if (paired?.status === "approved") {
+        return { kind: "agent_message", badge: { label: "配置指引 · 已配置", tone: "ready" } };
+      }
+      if (paired?.status === "rejected" || paired?.status === "expired") {
+        return { kind: "agent_message", badge: { label: "配置指引 · 暂未配置", tone: "muted" } };
+      }
+      return { kind: "agent_message", badge: { label: "配置指引", tone: "warn" } };
+    }
+
     const isCapRefresh = ev.metadata?.capabilityGrantRefresh === true || ev.title.startsWith("权限已开通：");
     if (isCapRefresh) {
       if (decisions.some((d) => d.actionKind === "capability_grant" && d.status === "approved")) {

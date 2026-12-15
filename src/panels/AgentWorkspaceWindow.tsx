@@ -38,6 +38,7 @@ import {
   type ScheduleDraftTiming,
 } from "../shared/schedule-helpers";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
+import { formatSecretGuidanceMarkdown } from "../../packages/agent/approval-links.ts";
 import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -68,7 +69,9 @@ import {
   type DraftUpdate,
 } from "./AgentComposer";
 import { AgentLoading } from "./AgentLoading";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
+import { CopyActionIcon } from "./RunExecutionTrace";
 import { KeylineMarkdownWorkspaceProvider } from "./AgentSnippetCard";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
@@ -4022,6 +4025,24 @@ export function AgentWorkspaceWindow({
     () => selectChannelPendingApprovals(pendingApprovals, currentChannel?.id),
     [pendingApprovals, currentChannel?.id],
   );
+  const { secretGuidanceIdsByRun, legacySecretGuidanceApprovals } = useMemo(() => {
+    const byRun = new Map<string, Set<string>>();
+    const legacy: ApprovalRequest[] = [];
+    for (const ap of currentChannelApprovals) {
+      if (ap.actionKind !== "secret_input") continue;
+      const msgId = typeof ap.detail?.guidanceMessageId === "string" && ap.detail.guidanceMessageId.trim()
+        ? ap.detail.guidanceMessageId.trim()
+        : undefined;
+      if (msgId && ap.runId) {
+        const set = byRun.get(ap.runId) ?? new Set<string>();
+        set.add(msgId);
+        byRun.set(ap.runId, set);
+      } else if (ap.summary?.trim()) {
+        legacy.push(ap);
+      }
+    }
+    return { secretGuidanceIdsByRun: byRun, legacySecretGuidanceApprovals: legacy };
+  }, [currentChannelApprovals]);
   const pendingChatApprovalsByChannel = useMemo(
     () => countPendingChatApprovalsByChannel(pendingApprovals),
     [pendingApprovals],
@@ -6219,6 +6240,7 @@ export function AgentWorkspaceWindow({
                             canManualSendToExternal={canManualSendToExternal}
                             currentExternalBotLabel={currentExternalBotLabel}
                             sentExternalMsgIds={turnSentExternal}
+                            guidanceMessageIds={secretGuidanceIdsByRun.get(run.id)}
                             isHistorical={allRuns.length >= 16 && runIdx < allRuns.length - 8 && run.status !== "running"}
                             onOpenAgentById={handleOpenAgentById}
                             onOpenLink={openExternalLink}
@@ -6233,6 +6255,57 @@ export function AgentWorkspaceWindow({
                         );
                       })
                     )}
+                    {legacySecretGuidanceApprovals.map((ap) => {
+                      const apAgent = agentsById.get(ap.agentId) ?? primaryAgent;
+                      const actionUrl = typeof ap.detail?.actionUrl === "string" ? ap.detail.actionUrl : undefined;
+                      const actionLabel = typeof ap.detail?.actionLabel === "string" ? ap.detail.actionLabel : undefined;
+                      const bodyMd = formatSecretGuidanceMarkdown({
+                        summary: ap.summary,
+                        actionUrl,
+                        actionLabel,
+                      });
+                      if (!bodyMd) return null;
+                      const copyKey = `legacy-secret-guide:${ap.id}`;
+                      return (
+                        <div key={copyKey} className="agent-turn pp-paperclip-turn">
+                          <div className="agent-reply pp-assistant-turn" aria-label={apAgent?.name ?? "伙伴"}>
+                            <article className="pp-assistant-msg" aria-label={apAgent?.name ?? "伙伴"}>
+                              <div className="pp-assistant-header">
+                                <PartnerAvatar agent={apAgent} size="xs" fallbackLabel="AI" />
+                                <strong className="pp-assistant-name">{apAgent?.name ?? "伙伴"}</strong>
+                                <span className="pp-handoff-kind-pill" data-tone="warn">配置指引</span>
+                              </div>
+                              {ap.title && (
+                                <div className="pp-thread-item-title">{ap.title}</div>
+                              )}
+                              <div className="pp-assistant-body">
+                                <AgentMarkdown text={bodyMd} incomplete={false} onOpenLink={openExternalLink} />
+                              </div>
+                              <div className="pp-assistant-foot">
+                                <div className="pp-assistant-actions">
+                                  <Tooltip
+                                    content={copiedMsgId === copyKey ? "已复制" : "复制"}
+                                    placement="up"
+                                    renderAnchor={(props) => (
+                                      <button
+                                        {...props}
+                                        type="button"
+                                        className="pp-msg-action-btn pp-msg-icon-btn"
+                                        data-copied={copiedMsgId === copyKey || undefined}
+                                        aria-label={copiedMsgId === copyKey ? "已复制" : "复制"}
+                                        onClick={() => { void handleCopyMessage(copyKey, bodyMd); }}
+                                      >
+                                        <CopyActionIcon copied={copiedMsgId === copyKey} />
+                                      </button>
+                                    )}
+                                  />
+                                </div>
+                              </div>
+                            </article>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -6308,6 +6381,7 @@ export function AgentWorkspaceWindow({
                       if (selectedTaskId) await loadMatterXray(selectedTaskId);
                       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
                     }}
+                    onOpenLink={openExternalLink}
                   />
                 </div>
               )}

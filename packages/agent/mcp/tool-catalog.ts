@@ -380,6 +380,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         name: "boss_request_secret",
         description: [
           "Pop Keyline's native password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",
+          "Keyline automatically posts your `summary` (and optional `actionUrl`) as a readable Markdown guidance message in the conversation/task thread with clickable links and copyable text, while keeping the bottom blind-input card focused cleanly on the password fields.",
           "Keyline's Rust desktop host writes the submitted secret directly to OS Keychain and returns ONLY `{ status: 'saved', configured: true, savedFieldIds }` (zero secret bytes ever enter the model context, SQLite, or logs).",
           "ALWAYS call this tool whenever the user needs to enter a secret. NEVER open Terminal.app, NEVER create .command/shell/osascript/swift prompt scripts, NEVER run interactive `security add-generic-password`, NEVER tell the user to manually open Keychain Access, and NEVER ask them to paste secrets in chat.",
           "Supports 4 targets: `tool_secret` (preferred for Keyline micro-tools with `secrets` permission reading `ctx.secrets`), `keychain_generic` (for legacy tools/CLIs reading a named OS Keychain service + account, e.g. service='Mofli Deskpet Stats', account='deskpet-stats'), `mcp_secret` (external MCP server env/header secrets), and `connector_secret` (connector credentials).",
@@ -389,7 +390,9 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
           type: "object",
           properties: {
             title: { type: "string", description: "Concise headline (<= 60 chars), e.g. '配置 Mofli 官网下载统计令牌'." },
-            summary: { type: "string", description: "1-2 clear sentences explaining what this secret is for and where the user can copy it from." },
+            summary: { type: "string", description: "Clear operational guide (posted into the conversation/task thread as Markdown) explaining what this secret is for, which permissions/scopes to select, and where to create or copy it (use full https:// URLs when referencing web pages)." },
+            actionUrl: { type: "string", description: "Optional HTTPS URL where the user creates or copies the token/secret (e.g. 'https://github.com/settings/personal-access-tokens/new'). Surfaced as a clickable link in the guidance message and a quick-open action on the card." },
+            actionLabel: { type: "string", description: "Optional concise label for actionUrl (<= 28 chars, e.g. '打开 GitHub 令牌页面')." },
             targetKind: {
               type: "string",
               enum: ["tool_secret", "keychain_generic", "mcp_secret", "connector_secret"],

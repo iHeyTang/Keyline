@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeApprovalExternalUrl } from "../approval-links.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import {
   inferDecisionQuestionKind,
@@ -749,7 +750,13 @@ export async function handleTeamMcpTool(
           throw new Error("当前运行环境暂不支持机密盲填卡片。");
         }
         const title = boundText(String(args.title ?? "").trim(), 80);
-        const summary = boundText(String(args.summary ?? "").trim(), 480);
+        const summary = boundText(String(args.summary ?? "").trim(), 1200);
+        const actionUrl = typeof args.actionUrl === "string"
+          ? normalizeApprovalExternalUrl(args.actionUrl)
+          : undefined;
+        const actionLabel = typeof args.actionLabel === "string" && args.actionLabel.trim()
+          ? boundText(args.actionLabel.trim(), 40)
+          : undefined;
         const targetKind = String(args.targetKind ?? "").trim();
         if (!title || !summary) throw new Error("机密录入卡的标题和说明不能为空。");
         const rawFields = Array.isArray(args.fields) ? args.fields : [];
@@ -899,6 +906,8 @@ export async function handleTeamMcpTool(
           target,
           targetSummary,
           fields,
+          ...(actionUrl ? { actionUrl } : {}),
+          ...(actionLabel ? { actionLabel } : {}),
         };
         const abortSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
         const decision = await ctx.callbacks.requestSecretInput(
