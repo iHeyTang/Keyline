@@ -187,6 +187,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   onResizingChange,
   ariaLabel,
   className,
+  bodyLayout = "scroll",
   header,
   footer,
   children,
@@ -201,6 +202,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
   onResizingChange: (resizing: boolean) => void;
   ariaLabel: string;
   className?: string;
+  bodyLayout?: "scroll" | "split";
   header?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
@@ -279,7 +281,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
         aria-label={ariaLabel}
       >
         {header && <div className="pp-list-rail-head">{header}</div>}
-        <div className="pp-list-rail-scroll">{children}</div>
+        <div className={bodyLayout === "split" ? "pp-list-rail-body-split" : "pp-list-rail-scroll"}>{children}</div>
         {footer && <div className="pp-list-rail-foot">{footer}</div>}
         <div
           className="pp-list-rail-resize-handle"

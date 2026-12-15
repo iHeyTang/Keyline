@@ -6,6 +6,12 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { Button, Switch } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsHeading, SettingsRow, SettingsSelect } from "./controls";
+import {
+  formatAlternateSendShortcut,
+  parseRunningSendMode,
+  RUNNING_SEND_MODE_META,
+} from "../shared/running-send-mode";
+import { useRunningSendMode } from "../shared/use-running-send-mode";
 
 type Binding = { kind: "doubleCommand" } | { kind: "chord"; accelerator: string };
 
@@ -144,6 +150,8 @@ export function ShortcutPreferences() {
   const { settings, draft } = form ?? {};
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
+  const [defaultRunningSendMode, setDefaultRunningSendMode] = useRunningSendMode();
+  const altSendShortcut = formatAlternateSendShortcut(isMac);
 
   useEffect(() => {
     let mounted = true;
@@ -903,6 +911,28 @@ export function ShortcutPreferences() {
       ) : loadError ? (
         <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重新读取</Button>
       ) : <p className="settings-note" role="status">正在读取快捷键…</p>}
+
+      <SettingsHeading title="任务对话" />
+      <SettingsGroup>
+        <SettingsRow
+          label="运行中默认发送方式"
+          description={defaultRunningSendMode === "queue"
+            ? `任务进行中按回车默认排队等待，按 ${altSendShortcut} 立即插入。`
+            : `任务进行中按回车默认立即插入（支持实时插话时直接注入，否则中止当前步并无缝续接），按 ${altSendShortcut} 排队等待。`}
+        >
+          <SettingsSelect
+            aria-label="运行中默认发送方式"
+            value={defaultRunningSendMode}
+            selectedLabel={RUNNING_SEND_MODE_META[defaultRunningSendMode].label}
+            onChange={(event) => {
+              setDefaultRunningSendMode(parseRunningSendMode(event.target.value));
+            }}
+          >
+            <option value="queue">排队等待（默认）</option>
+            <option value="insert">立即插入</option>
+          </SettingsSelect>
+        </SettingsRow>
+      </SettingsGroup>
 
       {isMac && (
         <>

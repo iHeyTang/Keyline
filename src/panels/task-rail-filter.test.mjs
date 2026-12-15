@@ -11,6 +11,14 @@ import {
   countActiveTaskRailFilters,
   toggleTaskRailFilterValue,
 } from "./task-rail-filter-model.ts";
+import {
+  clampTaskRailToolsMaxHeight,
+  DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT,
+  MIN_TASK_RAIL_TASKS_HEIGHT,
+  MIN_TASK_RAIL_TOOLS_HEIGHT,
+  readTaskRailToolsMaxHeight,
+  writeTaskRailToolsMaxHeight,
+} from "./task-rail-split-model.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -127,14 +135,22 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(xraySrc, /headerExtraActions\?: ReactNode/);
   assert.match(workspaceSrc, /headerExtraActions=\{headerActions\}/);
 
-  // Unified Tools & Automations and Tasks top-level headers share identical grammar with flat active tasks and a bottom Completed drawer
-  assert.match(viewsSrc, /className="pp-task-rail-group pp-task-rail-tools-section"/);
-  assert.match(viewsSrc, /className="pp-task-rail-tools-toggle"[\s\S]*?pp-task-rail-chevron[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>\s*<span className="pp-project-rail-count">\{totalCapabilityCount\}<\/span>[\s\S]*?pp-task-rail-tools-add-btn/);
-  assert.match(viewsSrc, /className="pp-task-rail-group pp-task-rail-tasks-section"/);
-  assert.match(viewsSrc, /className="pp-task-rail-tools-toggle"[\s\S]*?pp-task-rail-chevron[\s\S]*?<span className="pp-task-rail-group-title">任务<\/span>\s*<span className="pp-project-rail-count">\{totalVisibleTasks\}<\/span>[\s\S]*?pp-task-rail-tasks-add-btn/);
+  // Flat two-pane project rail: Tools & Automations (no collapse chevron, independently scrollable, no 3-item cap)
+  // separated by a draggable horizontal splitter from Tasks (no redundant Tasks section header; + create lives in header)
+  assert.match(viewsSrc, /bodyLayout="split"/);
+  assert.match(viewsSrc, /className="pp-task-rail-filter-trigger pp-task-rail-create-btn"/);
+  assert.match(viewsSrc, /className="pp-task-rail-tools-pane"/);
+  assert.match(viewsSrc, /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">工具与自动化<\/span>[\s\S]*?pp-task-rail-tools-add-btn/);
+  assert.match(viewsSrc, /className="pp-task-rail-split-handle"[\s\S]*?role="separator"[\s\S]*?aria-orientation="horizontal"/);
+  assert.match(viewsSrc, /className="pp-task-rail-tasks-pane"/);
+  assert.doesNotMatch(viewsSrc, /pp-task-rail-tools-toggle/);
+  assert.doesNotMatch(viewsSrc, /pp-task-rail-tasks-section/);
+  assert.doesNotMatch(viewsSrc, /projectRailAutomations\.slice\(0,\s*3\)/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-group-btn/);
   assert.match(viewsSrc, /pp-task-rail-closed-toggle/);
   assert.match(cssSrc, /\.pp-topbar-wiki-btn\s*\{/);
+  assert.match(cssSrc, /\.pp-task-rail-split-handle\s*\{/);
+  assert.match(cssSrc, /\.pp-task-rail-tools-pane\[data-has-items="true"\]\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
 
   // Wiki / automations / empty DeskHeaders and ProjectWikiView doc bar do not duplicate 项目设置 or + 新建任务
@@ -152,4 +168,23 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   // Open rail tasks render and pick default selection from unified attention-ordered partition (waiting before in_progress)
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
   assert.match(viewsSrc, /railPartition\.openOrdered\.map\(renderSidebarMatterItem\)/);
+});
+
+test("task rail vertical split model clamps heights safely and persists preference", () => {
+  assert.equal(clampTaskRailToolsMaxHeight(10, 500), MIN_TASK_RAIL_TOOLS_HEIGHT);
+  assert.equal(clampTaskRailToolsMaxHeight(450, 500), 500 - MIN_TASK_RAIL_TASKS_HEIGHT);
+  assert.equal(clampTaskRailToolsMaxHeight(200, 500), 200);
+  // Short container still honors minimum tools height without inverting bounds
+  assert.equal(clampTaskRailToolsMaxHeight(200, 100), MIN_TASK_RAIL_TOOLS_HEIGHT);
+
+  const map = new Map();
+  const storage = {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => { map.set(k, v); },
+  };
+  assert.equal(readTaskRailToolsMaxHeight(storage), DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT);
+  writeTaskRailToolsMaxHeight(240, storage);
+  assert.equal(readTaskRailToolsMaxHeight(storage), 240);
+  writeTaskRailToolsMaxHeight(12, storage);
+  assert.equal(readTaskRailToolsMaxHeight(storage), MIN_TASK_RAIL_TOOLS_HEIGHT);
 });

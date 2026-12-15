@@ -50,7 +50,14 @@ import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./User
 import {
   IsolatedAgentComposer,
   useIsolatedAgentDraft,
+  type AgentComposerSubmitOptions,
 } from "./AgentComposer";
+import {
+  formatRunningSendPlaceholder,
+  formatRunningSendSubmitTooltip,
+  resolveComposerSubmitDeliveryMode,
+} from "../shared/running-send-mode";
+import { useRunningSendMode } from "../shared/use-running-send-mode";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
@@ -178,180 +185,6 @@ function matterRunSummaryToRun(
   };
   segCache.normal = built;
   return built;
-}
-
-type ActiveDeliveryChoice = "steer" | "interrupt" | "queue";
-
-function DeliveryModeIcon({ mode }: { mode: ActiveDeliveryChoice }) {
-  if (mode === "steer") {
-    return (
-      <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M9.2 2.2 4.3 8.5h4l-1.5 5.3 4.9-6.3h-4l1.5-5.3Z" />
-      </svg>
-    );
-  }
-  if (mode === "interrupt") {
-    return (
-      <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M3.2 7.2a4.8 4.8 0 1 1 1.4 3.5" />
-        <path d="M3.2 3.8v3.4h3.4" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.5" />
-      <path d="M8 5v3.2l2.1 1.3" />
-    </svg>
-  );
-}
-
-function MatterDeliveryModePicker({
-  mode,
-  supportsLiveSteer,
-  disabled = false,
-  onChange,
-}: {
-  mode: ActiveDeliveryChoice;
-  supportsLiveSteer: boolean;
-  disabled?: boolean;
-  onChange: (next: ActiveDeliveryChoice) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
-
-  const effectiveMode: ActiveDeliveryChoice = mode === "steer" && !supportsLiveSteer ? "interrupt" : mode;
-  const options: {
-    id: ActiveDeliveryChoice;
-    label: string;
-    desc: string;
-    tone: "auto" | "danger" | "readonly";
-    badge?: string;
-  }[] = [
-    ...(supportsLiveSteer ? [{
-      id: "steer" as const,
-      label: "即时插话",
-      desc: "直接注入当前执行中的 Codex 轮次，不断上下文（不可插话时自动打断切入）",
-      tone: "auto" as const,
-      badge: "推荐",
-    }] : []),
-    {
-      id: "interrupt",
-      label: "打断并执行",
-      desc: "立刻中止当前正在跑的步骤，无缝续接同一会话立即执行你的补充要求",
-      tone: "danger",
-      ...(!supportsLiveSteer ? { badge: "推荐" } : {}),
-    },
-    {
-      id: "queue",
-      label: "排队等待",
-      desc: "不打断当前步骤，等本轮结束后再依次执行",
-      tone: "readonly",
-    },
-  ];
-  const current = options.find((opt) => opt.id === effectiveMode) ?? options[0]!;
-
-  return (
-    <div className="pp-safety-picker pp-delivery-picker" ref={rootRef}>
-      <button
-        type="button"
-        className="pp-safety-trigger"
-        data-tone={current.tone}
-        data-open={open || undefined}
-        disabled={disabled}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={`任务运行中消息方式：${current.label} — ${current.desc}`}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <DeliveryModeIcon mode={effectiveMode} />
-        <span className="pp-safety-trigger-label">{current.label}</span>
-        <svg
-          className="pp-safety-trigger-chevron"
-          width="11"
-          height="11"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
-        </svg>
-      </button>
-
-      {open && (
-        <div className="pp-safety-popover pp-delivery-popover" role="menu" aria-label="选择运行中消息投递方式">
-          <div className="pp-safety-popover-head">
-            <span className="pp-safety-popover-title">运行中发送方式</span>
-            <span className="pp-safety-popover-engine">{supportsLiveSteer ? "支持实时插话" : "单轮串行"}</span>
-          </div>
-          <div className="pp-safety-popover-list">
-            {options.map((opt) => {
-              const isSelected = opt.id === effectiveMode;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={isSelected}
-                  className="pp-safety-option"
-                  data-tone={opt.tone}
-                  data-selected={isSelected || undefined}
-                  onClick={() => {
-                    onChange(opt.id);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="pp-safety-option-icon" data-tone={opt.tone}>
-                    <DeliveryModeIcon mode={opt.id} />
-                  </span>
-                  <span className="pp-safety-option-copy">
-                    <span className="pp-safety-option-top">
-                      <span className="pp-safety-option-name">{opt.label}</span>
-                      {opt.badge && <span className="pp-safety-default-tag">{opt.badge}</span>}
-                    </span>
-                    <span className="pp-safety-option-desc">{opt.desc}</span>
-                  </span>
-                  <span className="pp-safety-option-check" aria-hidden="true">
-                    {isSelected && (
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="m3.5 8.5 3 3 6-6.5" />
-                      </svg>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 const exactClockFormatter = new Intl.DateTimeFormat("zh-CN", {
@@ -752,7 +585,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     onMarkViewed(currentMatterIdForViewHook);
   }, [onMarkViewed, currentMatterIdForViewHook, currentMatterDeliveredAt, currentMatterUnseen]);
   const [instructing, setInstructing] = useState(false);
-  const [deliveryPref, setDeliveryPref] = useState<ActiveDeliveryChoice>("steer");
+  const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -1529,12 +1362,12 @@ export const MatterXrayView = memo(function MatterXrayView({
     hasActiveLeadTurn,
   };
   const interactionState = resolveMatterInteractionState(matter, interactionCtx);
-  const supportsLiveSteer = Boolean(xray?.canSteerActiveTurn || ownerProvider?.preset === "codex");
-  const effectiveActiveDeliveryMode: ActiveDeliveryChoice = deliveryPref === "steer" && !supportsLiveSteer
-    ? "interrupt"
-    : deliveryPref;
+  const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
 
-  const handleInstructionSubmit = async (submission: AgentDraft) => {
+  const handleInstructionSubmit = async (
+    submission: AgentDraft,
+    options?: AgentComposerSubmitOptions,
+  ) => {
     if (instructing) return;
 
     let activeCommand = submission.command ?? null;
@@ -1599,9 +1432,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     setInstructing(true);
     threadScroll.scrollToBottom("instant");
     try {
-      const deliveryMode: MatterInstructionDeliveryMode = hasActiveLeadTurn
-        ? effectiveActiveDeliveryMode
-        : "queue";
+      const deliveryMode: MatterInstructionDeliveryMode = resolveComposerSubmitDeliveryMode({
+        hasActiveLeadTurn,
+        defaultMode: defaultRunningSendMode,
+        useAlternateMode: Boolean(options?.alternateSubmit),
+      });
       await onInstructMatter(matter.task.id, composedText, submission.attachments, deliveryMode);
       setInstructionDraft(emptyAgentDraft());
       requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
@@ -2098,9 +1933,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     setInstructing(true);
     threadScroll.scrollToBottom("instant");
     try {
-      const deliveryMode: MatterInstructionDeliveryMode = hasActiveLeadTurn
-        ? effectiveActiveDeliveryMode
-        : "queue";
+      const deliveryMode: MatterInstructionDeliveryMode = resolveComposerSubmitDeliveryMode({
+        hasActiveLeadTurn,
+        defaultMode: defaultRunningSendMode,
+        useAlternateMode: false,
+      });
       await onInstructMatter(matter.task.id, promptText.trim(), [], deliveryMode);
       requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
     } finally {
@@ -2579,7 +2416,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       <span className="pp-delivery-tag" data-tone="accent">已实时插话</span>
                     )}
                     {deliveryMode === "interrupt" && (
-                      <span className="pp-delivery-tag" data-tone="warn">已打断前轮</span>
+                      <span className="pp-delivery-tag" data-tone="accent">已立即插入</span>
                     )}
                     <time className="pp-msg-rel-time">{formatThreadTime(bossDisplayAt)}</time>
                   </div>
@@ -2966,34 +2803,24 @@ export const MatterXrayView = memo(function MatterXrayView({
           className="pp-matter-composer"
           composer={composerRef}
           draftStore={instructionDraftStore}
-          leadingAction={(onSelectSafetyMode || hasActiveLeadTurn) ? (
+          leadingAction={onSelectSafetyMode ? (
             <div className="pp-composer-leading-group">
-              {onSelectSafetyMode && (
-                <ExecutionSafetyModePicker
-                  partnerName={owner?.name}
-                  partnerDefaultMode={owner?.executionSafetyMode}
-                  sessionOverrideMode={safetyOverrideMode}
-                  scopeLabel="当前任务"
-                  provider={ownerProvider}
-                  disabled={instructing}
-                  savingDefault={savingPartnerSafetyMode}
-                  onSelectMode={onSelectSafetyMode}
-                  onResetToDefault={onResetSafetyMode}
-                  onSetAsPartnerDefault={
-                    owner && onSetPartnerDefaultSafetyMode
-                      ? (mode) => onSetPartnerDefaultSafetyMode(owner, mode)
-                      : undefined
-                  }
-                />
-              )}
-              {hasActiveLeadTurn && (
-                <MatterDeliveryModePicker
-                  mode={effectiveActiveDeliveryMode}
-                  supportsLiveSteer={supportsLiveSteer}
-                  disabled={instructing}
-                  onChange={setDeliveryPref}
-                />
-              )}
+              <ExecutionSafetyModePicker
+                partnerName={owner?.name}
+                partnerDefaultMode={owner?.executionSafetyMode}
+                sessionOverrideMode={safetyOverrideMode}
+                scopeLabel="当前任务"
+                provider={ownerProvider}
+                disabled={instructing}
+                savingDefault={savingPartnerSafetyMode}
+                onSelectMode={onSelectSafetyMode}
+                onResetToDefault={onResetSafetyMode}
+                onSetAsPartnerDefault={
+                  owner && onSetPartnerDefaultSafetyMode
+                    ? (mode) => onSetPartnerDefaultSafetyMode(owner, mode)
+                    : undefined
+                }
+              />
             </div>
           ) : undefined}
           mentionAgents={activeMentionAgents}
@@ -3022,14 +2849,16 @@ export const MatterXrayView = memo(function MatterXrayView({
           showCommandButtons
           label="任务补充指示"
           placeholder={hasActiveLeadTurn
-            ? (effectiveActiveDeliveryMode === "steer"
-              ? `任务进行中：发消息将实时插话给 ${owner?.name ?? "负责人"}…`
-              : effectiveActiveDeliveryMode === "interrupt"
-                ? `任务进行中：发消息将打断当前步骤并立即执行…`
-                : `任务进行中：发消息将在本轮结束后排队执行…`)
+            ? formatRunningSendPlaceholder(defaultRunningSendMode, isMac)
             : matter.matterPhase === "cancelled"
               ? `发送新指示给 ${owner?.name ?? "负责人"}，继续推进此任务…`
               : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
+          submitTooltip={hasActiveLeadTurn
+            ? formatRunningSendSubmitTooltip(defaultRunningSendMode, isMac)
+            : undefined}
+          submitKeyShortcuts={hasActiveLeadTurn
+            ? (isMac ? "Enter Meta+Enter" : "Enter Control+Enter")
+            : undefined}
           pending={instructing}
           available={!instructing}
           showStop={isActiveMatter && !instructionHasText && !instructionHasAttachments}
