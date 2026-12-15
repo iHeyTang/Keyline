@@ -37,6 +37,7 @@ import {
 import {
   classifyMatterTimelineItem,
   collectFoldedRunApprovals,
+  groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
   type MatterTimelinePresentation,
   type SystemNoticeIcon,
@@ -1150,6 +1151,37 @@ export const MatterXrayView = memo(function MatterXrayView({
     return result;
   }, [threadModel, matter, foldedApprovals.approvalsByRunId, rootRunSummary?.runId, runsByTask]);
 
+  const entryDocsById = useMemo(
+    () => (threadModel && matter
+      ? groupMatterDocsByThreadEntry({
+          documents: matterDocsForSidebar,
+          entries: threadModel.entries,
+          rootTaskId: matter.task.id,
+          rootRunId: rootRunSummary?.runId ?? matter.task.runId,
+          runsByTask,
+          presentationCtx: {
+            rootTaskId: matter.task.id,
+            matterTitle: matter.task.title,
+            decisions: xray?.decisions,
+            timeline,
+            foldedDecisionIds: foldedApprovals.foldedDecisionIds,
+            agentsById,
+          },
+        })
+      : new Map<string, MatterDocument[]>()),
+    [
+      threadModel,
+      matter,
+      matterDocsForSidebar,
+      rootRunSummary?.runId,
+      runsByTask,
+      xray?.decisions,
+      timeline,
+      foldedApprovals.foldedDecisionIds,
+      agentsById,
+    ],
+  );
+
   const threadEntryCount = threadModel?.entries.length ?? 0;
   const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(runsByTask)
@@ -1558,6 +1590,31 @@ export const MatterXrayView = memo(function MatterXrayView({
       setMatterDocOpenSeq((n) => n + 1);
       taskSidebar.openExtension("files");
     }
+  };
+  const renderInlineMatterDocs = (docs: readonly MatterDocument[] | undefined) => {
+    if (!docs?.length) return null;
+    return (
+      <div className="pp-inline-doc-stack" aria-label="本轮产出的计划与文档">
+        {docs.map((doc) => {
+          const isDocActive = (embedded ? docSidebarOpen : (taskSidebar.open && taskSidebar.activeExtensionId === "files")) && activeDocId === doc.id;
+          return doc.kind === "plan" ? (
+            <InlinePlanSidebarButton
+              key={doc.id}
+              doc={doc}
+              active={isDocActive}
+              onOpen={openMatterDoc}
+            />
+          ) : (
+            <InlineDocAttachmentCard
+              key={doc.id}
+              doc={doc}
+              active={isDocActive}
+              onOpen={openMatterDoc}
+            />
+          );
+        })}
+      </div>
+    );
   };
   const isSidebarArtifactActive = (artifactId: string) => (
     embedded
@@ -2121,29 +2178,6 @@ export const MatterXrayView = memo(function MatterXrayView({
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
-          {matterDocs.length > 0 && (
-            <div className="pp-inline-doc-stack" aria-label="任务关联的计划与文档">
-              {matterDocs.map((doc) => {
-                const isDocActive = (embedded ? docSidebarOpen : (taskSidebar.open && taskSidebar.activeExtensionId === "files")) && activeDocId === doc.id;
-                return doc.kind === "plan" ? (
-                  <InlinePlanSidebarButton
-                    key={doc.id}
-                    doc={doc}
-                    active={isDocActive}
-                    onOpen={openMatterDoc}
-                  />
-                ) : (
-                  <InlineDocAttachmentCard
-                    key={doc.id}
-                    doc={doc}
-                    active={isDocActive}
-                    onOpen={openMatterDoc}
-                  />
-                );
-              })}
-            </div>
-          )}
-
           {/* Initial User Prompt */}
           {(() => {
             const initialAttachments = (matter.task.attachmentIds ?? [])
@@ -2259,6 +2293,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       />
                     </div>
                   )}
+                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   {!isActiveMatter && (
                     <div className="pp-assistant-foot">
                       {rootRunSummary && rootRunSummary.status !== "running" && (
@@ -2331,6 +2366,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )}
                     </div>
                   )}
+                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   <div className="pp-assistant-foot">
                     {rootRunSummary && rootRunSummary.status !== "running" && (
                       <div className="pp-assistant-actions">
@@ -2441,6 +2477,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       ))}
                     </div>
                   )}
+                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       <Tooltip content={copiedId === "final-report" ? "已复制" : "复制正文"} placement="up" renderAnchor={(props) => (
@@ -2766,6 +2803,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       ))}
                     </div>
                   )}
+                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   {!isFollowupActive && (
                     <div className="pp-assistant-foot">
                       <div className="pp-assistant-actions">
@@ -2883,6 +2921,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     ))}
                   </div>
                 )}
+                {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                 <div className="pp-assistant-foot">
                   <div className="pp-assistant-actions">
                     <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (

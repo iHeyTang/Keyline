@@ -131,9 +131,6 @@ import { ChatConversationStage } from "./CompanionStageTransition";
 import { runtimeInstallManager } from "../settings/runtime-install-manager";
 import { RuntimeBackgroundUpdateCard, RuntimeInstallModal } from "../settings/RuntimeInstallModal";
 import {
-  InlineDocAttachmentCard, InlinePlanSidebarButton,
-} from "./DocumentSidebar";
-import {
   ConversationSidebar,
   ConversationSidebarDrawer,
   ConversationSidebarToggle,
@@ -4513,14 +4510,6 @@ export function AgentWorkspaceWindow({
     prevDocsBySourceRunRef.current = stabilized;
     return stabilized;
   }, [channelDocs]);
-  const visibleRunIdSet = useMemo(
-    () => new Set((bundle?.snapshot.runs ?? []).map((r) => r.id)),
-    [bundle?.snapshot.runs],
-  );
-  const standaloneChannelDocs = useMemo(
-    () => channelDocs.filter((d) => !d.sourceRunId || !visibleRunIdSet.has(d.sourceRunId)),
-    [channelDocs, visibleRunIdSet],
-  );
   const composerMentionDocs = useMemo<ComposerDocumentItem[]>(
     () => channelDocs.map((d) => {
       const firstLine = d.content
@@ -6314,28 +6303,6 @@ export function AgentWorkspaceWindow({
                         key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
                         className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
                       >
-                        {standaloneChannelDocs.length > 0 && (
-                          <div className="pp-chat-doc-strip" aria-label="本对话关联的计划与文档">
-                            {standaloneChannelDocs.map((doc) => (
-                              doc.kind === "plan" ? (
-                                <InlinePlanSidebarButton
-                                  key={doc.id}
-                                  doc={doc}
-                                  active={docSidebarOpen && activeDocId === doc.id}
-                                  onOpen={openDocumentInSidebar}
-                                />
-                              ) : (
-                                <InlineDocAttachmentCard
-                                  key={doc.id}
-                                  doc={doc}
-                                  active={docSidebarOpen && activeDocId === doc.id}
-                                  onOpen={openDocumentInSidebar}
-                                />
-                              )
-                            ))}
-                          </div>
-                        )}
-
                         {!bundle && !error ? (
                           <AgentLoading label="正在连接工作区…" />
                         ) : !hasRuns ? (

@@ -3848,16 +3848,16 @@
 }
 
 /* Inline Paperclip-style Plan Sidebar Pill & DOC Attachment Card */
-.pp-chat-doc-strip,
 .pp-inline-doc-stack {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+  max-width: 100%;
 }
 
-.pp-chat-doc-strip {
-  margin-bottom: 14px;
+.pp-assistant-msg > .pp-inline-doc-stack {
+  margin-top: 2px;
 }
 
 .pp-inline-plan-pill {
@@ -3865,6 +3865,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   padding: 7px 13px;
   border: 1px solid var(--pp-hairline-strong);
   border-radius: 10px;

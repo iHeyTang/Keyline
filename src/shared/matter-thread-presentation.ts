@@ -3,6 +3,7 @@ import type {
   ApprovalRequest,
   BackgroundTask,
   DecisionOption,
+  MatterDocument,
   MatterRunSummary,
   MatterSummary,
   MatterTimelineItem,
@@ -810,4 +811,99 @@ export function classifyMatterTimelineItem(
     kind: "agent_message",
     badge: { label: ev.subKind, tone: "muted" },
   };
+}
+
+/**
+ * Group matter documents onto the specific visible thread turn entry whose run
+ * produced or last updated each document (`doc.sourceRunId`).
+ *
+ * Documents without a `sourceRunId` (e.g. manually created in the sidebar) or
+ * whose run is no longer represented by a visible turn are intentionally
+ * omitted from the inline thread stream — they remain accessible via the
+ * header `文档 (N)` action and right-hand Document Sidebar, never hoisted
+ * above the initial user prompt.
+ */
+export function groupMatterDocsByThreadEntry(params: {
+  documents: readonly MatterDocument[];
+  entries: readonly ({
+    id: string;
+    kind: string;
+    item?: MatterTimelineItem;
+  })[];
+  rootTaskId: string;
+  rootRunId?: string;
+  runsByTask: Record<string, MatterRunSummary>;
+  presentationCtx?: MatterTimelinePresentationContext;
+}): Map<string, MatterDocument[]> {
+  const result = new Map<string, MatterDocument[]>();
+  const {
+    documents,
+    entries,
+    rootTaskId,
+    rootRunId,
+    runsByTask,
+    presentationCtx,
+  } = params;
+  if (documents.length === 0 || entries.length === 0) return result;
+
+  const ownerEntryByRunId = new Map<string, string>();
+  const resolvedRootRunId = runsByTask[rootTaskId]?.runId ?? rootRunId;
+
+  // Pass 1: primary turn ownership (lead root turn, follow-up turns, subtask completion turns).
+  for (const entry of entries) {
+    if (entry.kind === "root_report" || entry.kind === "root_terminal" || entry.kind === "root_interim") {
+      if (resolvedRootRunId) ownerEntryByRunId.set(resolvedRootRunId, entry.id);
+      if (rootRunId && rootRunId !== resolvedRootRunId) ownerEntryByRunId.set(rootRunId, entry.id);
+      continue;
+    }
+    if (entry.kind !== "timeline" || !entry.item) continue;
+    const item = entry.item;
+    const taskId = item.taskId;
+    if (!taskId) continue;
+    if (item.kind === "followup") {
+      const runId = runsByTask[taskId]?.runId;
+      if (runId) ownerEntryByRunId.set(runId, entry.id);
+      continue;
+    }
+    if (item.kind === "subtask_event" && taskId !== rootTaskId) {
+      const runId = runsByTask[taskId]?.runId;
+      if (runId && !ownerEntryByRunId.has(runId)) {
+        ownerEntryByRunId.set(runId, entry.id);
+      }
+    }
+  }
+
+  // Pass 2: secondary ownership for visible subtask agent_message entries (handoff/report/review)
+  // when a subtask has not emitted a `subtask_event` entry. Later entries win so the document
+  // sits beneath the subtask's latest deliverable.
+  const secondaryOwnerByRunId = new Map<string, string>();
+  const ctx: MatterTimelinePresentationContext = presentationCtx ?? { rootTaskId };
+  for (const entry of entries) {
+    if (entry.kind !== "timeline" || !entry.item) continue;
+    const item = entry.item;
+    const taskId = item.taskId;
+    if (!taskId || taskId === rootTaskId || item.kind === "followup" || item.kind === "subtask_event") continue;
+    const runId = runsByTask[taskId]?.runId;
+    if (!runId || ownerEntryByRunId.has(runId)) continue;
+    const presentation = classifyMatterTimelineItem(item, ctx);
+    if (presentation.kind === "agent_message") {
+      secondaryOwnerByRunId.set(runId, entry.id);
+    }
+  }
+
+  for (const [runId, entryId] of secondaryOwnerByRunId) {
+    ownerEntryByRunId.set(runId, entryId);
+  }
+
+  for (const doc of documents) {
+    const sourceRunId = doc.sourceRunId?.trim();
+    if (!sourceRunId) continue;
+    const entryId = ownerEntryByRunId.get(sourceRunId);
+    if (!entryId) continue;
+    const list = result.get(entryId) ?? [];
+    list.push(doc);
+    result.set(entryId, list);
+  }
+
+  return result;
 }
