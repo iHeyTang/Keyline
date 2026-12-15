@@ -30,6 +30,8 @@ export interface A2UIKeyValueItem {
   label: string;
   value: string;
   mono?: boolean;
+  tone?: A2UITone;
+  note?: string;
 }
 
 export interface A2UIListItem {
@@ -95,11 +97,23 @@ export type A2UIComponentProps =
       type: "Card";
       title?: A2UIValue<string>;
       subtitle?: A2UIValue<string>;
+      badge?: A2UIValue<string>;
+      badgeTone?: A2UIValue<A2UITone>;
       children: string[];
       padding?: "none" | "sm" | "md";
       layer?: "base" | "raised";
       grow?: boolean;
       scroll?: boolean;
+    }
+  | {
+      type: "Collapsible";
+      title: A2UIValue<string>;
+      subtitle?: A2UIValue<string>;
+      badge?: A2UIValue<string>;
+      badgeTone?: A2UIValue<A2UITone>;
+      defaultOpen?: boolean;
+      content?: A2UIValue<string>;
+      children?: string[];
     }
   | {
       type: "Toolbar";
@@ -681,6 +695,7 @@ const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
   "Row",
   "SplitPane",
   "Card",
+  "Collapsible",
   "Toolbar",
   "Tabs",
   "Divider",
@@ -749,6 +764,34 @@ function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec
   return undefined;
 }
 
+const INLINE_A2UI_TYPE_ALIASES: Record<string, A2UIComponentProps["type"]> = {
+  details: "Collapsible",
+  disclosure: "Collapsible",
+  accordion: "Collapsible",
+  collapsible: "Collapsible",
+};
+
+function canonicalizeInlineA2UIType(raw: unknown): A2UIComponentProps["type"] | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (KNOWN_A2UI_TYPES.has(trimmed as A2UIComponentProps["type"])) {
+    return trimmed as A2UIComponentProps["type"];
+  }
+  return INLINE_A2UI_TYPE_ALIASES[trimmed.toLowerCase()] ?? null;
+}
+
+function normalizeInlineA2UITone(raw: unknown): A2UITone | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "ok" || v === "success" || v === "ready" || v === "green") return "ok";
+  if (v === "warn" || v === "warning" || v === "amber" || v === "orange") return "warn";
+  if (v === "danger" || v === "error" || v === "red" || v === "destructive") return "danger";
+  if (v === "accent" || v === "info" || v === "blue" || v === "primary") return "accent";
+  if (v === "neutral" || v === "muted" || v === "default") return "neutral";
+  return undefined;
+}
+
 function normalizeButtonVariant(raw: unknown): "filled" | "capsule" | "glass" | "text" {
   if (raw === "filled" || raw === "capsule" || raw === "glass" || raw === "text") return raw;
   if (raw === "primary") return "filled";
@@ -758,16 +801,51 @@ function normalizeButtonVariant(raw: unknown): "filled" | "capsule" | "glass" | 
 }
 
 function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2UIComponent | null {
-  const rawType = typeof rec.type === "string" ? rec.type.trim() : "";
-  if (!KNOWN_A2UI_TYPES.has(rawType as A2UIComponentProps["type"])) {
+  const type = canonicalizeInlineA2UIType(rec.type);
+  if (!type) {
     return null;
   }
-  const type = rawType as A2UIComponentProps["type"];
   const next: Record<string, unknown> = { ...rec, id, type };
 
   switch (type) {
     case "Row":
       if (next.wrap === undefined) next.wrap = true;
+      break;
+    case "Card":
+      if (next.badgeTone !== undefined && !isPathBinding(next.badgeTone)) {
+        const normalizedTone = normalizeInlineA2UITone(next.badgeTone);
+        if (normalizedTone) next.badgeTone = normalizedTone;
+      } else if (next.badgeTone === undefined && next.statusTone !== undefined) {
+        const normalizedTone = normalizeInlineA2UITone(next.statusTone);
+        if (normalizedTone) next.badgeTone = normalizedTone;
+      }
+      delete next.statusTone;
+      break;
+    case "Collapsible":
+      if (next.title === undefined) {
+        next.title = next.summary ?? next.label ?? "查看详情";
+      }
+      if (next.content === undefined) {
+        if (typeof next.markdown === "string") next.content = next.markdown;
+        else if (typeof next.text === "string") next.content = next.text;
+        else if (typeof next.body === "string") next.content = next.body;
+      }
+      if (next.defaultOpen === undefined && typeof next.open === "boolean") {
+        next.defaultOpen = next.open;
+      }
+      if (next.badgeTone !== undefined && !isPathBinding(next.badgeTone)) {
+        const normalizedTone = normalizeInlineA2UITone(next.badgeTone);
+        if (normalizedTone) next.badgeTone = normalizedTone;
+      }
+      if (!Array.isArray(next.children)) {
+        delete next.children;
+      }
+      delete next.summary;
+      delete next.label;
+      delete next.markdown;
+      delete next.text;
+      delete next.body;
+      delete next.open;
       break;
     case "Text":
       if (next.text === undefined) {
@@ -777,6 +855,10 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
     case "Badge":
       if (next.label === undefined) {
         next.label = next.text ?? "";
+      }
+      if (next.tone !== undefined && !isPathBinding(next.tone)) {
+        const normalizedTone = normalizeInlineA2UITone(next.tone);
+        if (normalizedTone) next.tone = normalizedTone;
       }
       break;
     case "Callout":
@@ -857,6 +939,26 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
     case "KeyValue":
       if (!Array.isArray(next.items) && !isPathBinding(next.items)) {
         next.items = [];
+      } else if (Array.isArray(next.items)) {
+        next.items = next.items
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+          .map((item) => {
+            const label = typeof item.label === "string" ? item.label : String(item.key ?? item.title ?? "");
+            const rawVal = item.value ?? item.text ?? "";
+            const value = typeof rawVal === "string" ? rawVal : String(rawVal);
+            const tone = normalizeInlineA2UITone(item.tone ?? item.status);
+            const note = typeof item.note === "string" && item.note.trim()
+              ? item.note.trim()
+              : (typeof item.detail === "string" && item.detail.trim() ? item.detail.trim() : undefined);
+            return {
+              label,
+              value,
+              ...(item.mono === true ? { mono: true } : {}),
+              ...(tone ? { tone } : {}),
+              ...(note ? { note } : {}),
+            };
+          })
+          .filter((item) => item.label || item.value);
       }
       break;
     default:
@@ -898,10 +1000,11 @@ function compileNestedTreeToComponents(
       return null;
     }
     const rec = { ...(node as Record<string, unknown>) };
-    const rawType = typeof rec.type === "string" ? rec.type.trim() : "";
-    if (!KNOWN_A2UI_TYPES.has(rawType as A2UIComponentProps["type"])) {
+    const canonicalType = canonicalizeInlineA2UIType(rec.type);
+    if (!canonicalType) {
       return null;
     }
+    rec.type = canonicalType;
     const id = allocId(rec.id);
 
     const resolveList = (raw: unknown): string[] => {
@@ -914,9 +1017,34 @@ function compileNestedTreeToComponents(
       return ids;
     };
 
-    if (rawType === "Column" || rawType === "Row" || rawType === "Card") {
-      rec.children = resolveList(rec.children);
-    } else if (rawType === "SplitPane") {
+    if (canonicalType === "Column" || canonicalType === "Row" || canonicalType === "Card") {
+      const childIds = resolveList(rec.children);
+      // Ergonomic shorthand: allow `Card.actions` / `Card.buttons` array to compile directly into a trailing action Row
+      if (canonicalType === "Card") {
+        const rawActions = Array.isArray(rec.actions)
+          ? rec.actions
+          : (Array.isArray(rec.buttons) ? rec.buttons : null);
+        if (rawActions && rawActions.length > 0) {
+          const normalizedButtons = rawActions
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+            .map((item) => (item.type ? item : { type: "Button", ...item }));
+          const actionRowId = visit({
+            type: "Row",
+            gap: "sm",
+            wrap: true,
+            children: normalizedButtons,
+          }, depth + 1);
+          if (actionRowId) childIds.push(actionRowId);
+        }
+        delete rec.actions;
+        delete rec.buttons;
+      }
+      rec.children = childIds;
+    } else if (canonicalType === "Collapsible") {
+      if (rec.children !== undefined) {
+        rec.children = resolveList(rec.children);
+      }
+    } else if (canonicalType === "SplitPane") {
       const leftId = visit(rec.left ?? rec.leftId, depth + 1);
       const rightId = visit(rec.right ?? rec.rightId, depth + 1);
       if (!leftId || !rightId) return null;
@@ -924,7 +1052,7 @@ function compileNestedTreeToComponents(
       rec.rightId = rightId;
       delete rec.left;
       delete rec.right;
-    } else if (rawType === "Toolbar") {
+    } else if (canonicalType === "Toolbar") {
       if (rec.left !== undefined || rec.leftIds !== undefined) {
         rec.leftIds = resolveList(rec.left ?? rec.leftIds);
         delete rec.left;
@@ -937,7 +1065,7 @@ function compileNestedTreeToComponents(
         rec.rightIds = resolveList(rec.right ?? rec.rightIds);
         delete rec.right;
       }
-    } else if (rawType === "ImageView" || rawType === "FileDrop") {
+    } else if (canonicalType === "ImageView" || canonicalType === "FileDrop") {
       if (rec.footer !== undefined || rec.footerIds !== undefined) {
         rec.footerIds = resolveList(rec.footer ?? rec.footerIds);
         delete rec.footer;
@@ -1043,8 +1171,8 @@ export function parseInlineA2UIBlock(
     };
   }
 
-  // 3b. Direct nested component tree: `{ type: "Card" | "Column" | ..., children: [...] }`
-  if (typeof obj.type === "string" && KNOWN_A2UI_TYPES.has(obj.type.trim() as A2UIComponentProps["type"])) {
+  // 3b. Direct nested component tree: `{ type: "Card" | "Column" | "Collapsible" | ..., children: [...] }`
+  if (canonicalizeInlineA2UIType(obj.type)) {
     const { dataModel: rawDm, surfaceId: _sid, ...nodeFields } = obj;
     const compiled = compileNestedTreeToComponents(nodeFields);
     if (!compiled) return null;

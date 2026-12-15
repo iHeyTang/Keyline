@@ -22,6 +22,7 @@ import {
 import {
   isCloseMatterA2UIAction,
   isPathBinding,
+  isSafeA2UIHref,
   resolveA2UIValue,
   resolveActionContext,
   setDataAtPath,
@@ -651,6 +652,97 @@ function A2UIFileDropView({
   );
 }
 
+function A2UICollapsibleView({
+  title,
+  subtitle,
+  badge,
+  badgeTone,
+  defaultOpen = false,
+  content,
+  onOpenLink,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  badgeTone?: A2UITone;
+  defaultOpen?: boolean;
+  content?: string;
+  onOpenLink?: (href: string) => void;
+  children?: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const hasContent = Boolean(content && content.trim().length > 0);
+
+  return (
+    <div className="a2ui-collapsible" data-open={open ? "true" : undefined}>
+      <button
+        type="button"
+        className="a2ui-collapsible-trigger"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <svg
+          className="a2ui-collapsible-chevron"
+          width="12"
+          height="12"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M6 3.5 10.5 8 6 12.5" />
+        </svg>
+        <span className="a2ui-collapsible-copy">
+          <span className="a2ui-collapsible-title">{title || "查看详情"}</span>
+          {subtitle && <span className="a2ui-collapsible-sub">{subtitle}</span>}
+        </span>
+        {badge && (
+          <span className="a2ui-badge" data-tone={badgeTone ?? "neutral"}>
+            {badge}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="a2ui-collapsible-body">
+          {hasContent && (
+            <div className="a2ui-markdown a2ui-markdown-compact">
+              <ReactMarkdown
+                skipHtml
+                remarkPlugins={[remarkGfm]}
+                components={onOpenLink ? {
+                  a: ({ href, children: linkChildren, ...rest }) => {
+                    const safeHref = isSafeA2UIHref(href);
+                    if (!safeHref) return <span>{linkChildren}</span>;
+                    return (
+                      <a
+                        {...rest}
+                        href={safeHref}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onOpenLink(safeHref);
+                        }}
+                      >
+                        {linkChildren}
+                      </a>
+                    );
+                  },
+                } : undefined}
+              >
+                {content!}
+              </ReactMarkdown>
+            </div>
+          )}
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function KeylineA2UIRenderer({
   surface,
   onDataChange,
@@ -780,25 +872,62 @@ export function KeylineA2UIRenderer({
       case "Card": {
         const title = resolveA2UIValue<string>(comp.title, dm);
         const subtitle = resolveA2UIValue<string>(comp.subtitle, dm);
+        const badge = resolveA2UIValue<string>(comp.badge, dm);
+        const badgeTone = resolveA2UIValue<A2UITone>(comp.badgeTone, dm) ?? "neutral";
+        const hasChildren = comp.children.length > 0;
         return (
           <section
             key={comp.id}
             className={`a2ui-card${comp.grow ? " a2ui-grow" : ""}`}
             data-layer={comp.layer ?? "base"}
           >
-            {(title || subtitle) && (
-              <header className="a2ui-card-head">
-                {title && <div className="a2ui-card-title">{title}</div>}
-                {subtitle && <div className="a2ui-card-sub">{subtitle}</div>}
+            {(title || subtitle || badge) && (
+              <header className="a2ui-card-head" data-bodyless={!hasChildren ? "true" : undefined}>
+                <div className="a2ui-card-head-row">
+                  <div className="a2ui-card-head-copy">
+                    {title && <div className="a2ui-card-title">{title}</div>}
+                    {subtitle && <div className="a2ui-card-sub">{subtitle}</div>}
+                  </div>
+                  {badge && (
+                    <span className="a2ui-badge" data-tone={badgeTone}>
+                      {badge}
+                    </span>
+                  )}
+                </div>
               </header>
             )}
-            <div
-              className={`a2ui-card-body${comp.scroll ? " a2ui-scroll" : ""}`}
-              data-pad={comp.padding ?? "md"}
-            >
-              {comp.children.map((cid) => renderNode(cid, nextVisited))}
-            </div>
+            {hasChildren && (
+              <div
+                className={`a2ui-card-body${comp.scroll ? " a2ui-scroll" : ""}`}
+                data-pad={comp.padding ?? "md"}
+              >
+                {comp.children.map((cid) => renderNode(cid, nextVisited))}
+              </div>
+            )}
           </section>
+        );
+      }
+
+      case "Collapsible": {
+        const title = String(resolveA2UIValue<string>(comp.title, dm) ?? "查看详情");
+        const subtitle = resolveA2UIValue<string>(comp.subtitle, dm);
+        const badge = resolveA2UIValue<string>(comp.badge, dm);
+        const badgeTone = resolveA2UIValue<A2UITone>(comp.badgeTone, dm) ?? "neutral";
+        const content = resolveA2UIValue<string>(comp.content, dm);
+        const childNodes = (comp.children ?? []).map((cid) => renderNode(cid, nextVisited));
+        return (
+          <A2UICollapsibleView
+            key={comp.id}
+            title={title}
+            subtitle={subtitle}
+            badge={badge}
+            badgeTone={badgeTone}
+            defaultOpen={comp.defaultOpen === true}
+            content={content}
+            onOpenLink={onOpenLink}
+          >
+            {childNodes.length > 0 ? childNodes : null}
+          </A2UICollapsibleView>
         );
       }
 
@@ -907,11 +1036,16 @@ export function KeylineA2UIRenderer({
         return (
           <div key={comp.id} className="a2ui-kv" data-layout={comp.layout ?? "inline"}>
             {items.map((item, idx) => (
-              <div key={`${item.label}-${idx}`} className="a2ui-kv-item">
+              <div key={`${item.label}-${idx}`} className="a2ui-kv-item" data-tone={item.tone}>
                 <span className="a2ui-kv-label">{item.label}</span>
-                <span className="a2ui-kv-value" data-mono={item.mono ? "true" : undefined}>
+                <span
+                  className="a2ui-kv-value"
+                  data-mono={item.mono ? "true" : undefined}
+                  data-tone={item.tone}
+                >
                   {item.value}
                 </span>
+                {item.note && <span className="a2ui-kv-note">{item.note}</span>}
               </div>
             ))}
           </div>
@@ -1408,6 +1542,7 @@ export function KeylineA2UIRenderer({
             emptyText={comp.emptyText}
             maxHeight={comp.maxHeight}
             grow={comp.grow}
+            onOpenLink={onOpenLink}
             onRowClick={comp.rowAction ? (row, index) => triggerAction(comp.id, comp.rowAction!, dm, { row, index }) : undefined}
           />
         );
@@ -1436,21 +1571,25 @@ export function KeylineA2UIRenderer({
             style={comp.maxHeight ? { maxHeight: comp.maxHeight, overflowY: "auto" } : undefined}
           >
             <ReactMarkdown
+              skipHtml
               remarkPlugins={[remarkGfm]}
               components={onOpenLink ? {
-                a: ({ href, children, ...rest }) => (
-                  <a
-                    {...rest}
-                    href={href}
-                    onClick={(e) => {
-                      if (!href) return;
-                      e.preventDefault();
-                      onOpenLink(href);
-                    }}
-                  >
-                    {children}
-                  </a>
-                ),
+                a: ({ href, children, ...rest }) => {
+                  const safeHref = isSafeA2UIHref(href);
+                  if (!safeHref) return <span>{children}</span>;
+                  return (
+                    <a
+                      {...rest}
+                      href={safeHref}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onOpenLink(safeHref);
+                      }}
+                    >
+                      {children}
+                    </a>
+                  );
+                },
               } : undefined}
             >
               {content}
@@ -1518,6 +1657,16 @@ export function KeylineA2UIRenderer({
   );
 }
 
+function extractA2UITableCellText(raw: unknown): string {
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    const val = obj.text ?? obj.label ?? obj.value ?? "";
+    return val === undefined || val === null ? "" : String(val);
+  }
+  return String(raw);
+}
+
 function A2UITableView({
   columns,
   rows,
@@ -1527,6 +1676,7 @@ function A2UITableView({
   emptyText,
   maxHeight,
   grow,
+  onOpenLink,
   onRowClick,
 }: {
   columns: A2UITableColumn[];
@@ -1537,6 +1687,7 @@ function A2UITableView({
   emptyText?: string;
   maxHeight?: number;
   grow?: boolean;
+  onOpenLink?: (href: string) => void;
   onRowClick?: (row: Record<string, unknown>, index: number) => void;
 }) {
   const [filter, setFilter] = useState("");
@@ -1548,20 +1699,20 @@ function A2UITableView({
     let list = rows.map((row, idx) => ({ row, idx }));
     if (q) {
       list = list.filter(({ row }) =>
-        columns.some((col) => String(row[col.key] ?? "").toLowerCase().includes(q)),
+        columns.some((col) => extractA2UITableCellText(row[col.key]).toLowerCase().includes(q)),
       );
     }
     if (sortKey) {
       list = [...list].sort((a, b) => {
-        const av = a.row[sortKey];
-        const bv = b.row[sortKey];
+        const av = extractA2UITableCellText(a.row[sortKey]);
+        const bv = extractA2UITableCellText(b.row[sortKey]);
         const an = Number(av);
         const bn = Number(bv);
         let cmp = 0;
-        if (av !== "" && bv !== "" && av !== null && bv !== null && Number.isFinite(an) && Number.isFinite(bn)) {
+        if (av !== "" && bv !== "" && Number.isFinite(an) && Number.isFinite(bn)) {
           cmp = an - bn;
         } else {
-          cmp = String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true });
+          cmp = av.localeCompare(bv, undefined, { numeric: true });
         }
         return sortAsc ? cmp : -cmp;
       });
@@ -1624,15 +1775,55 @@ function A2UITableView({
                   data-clickable={onRowClick ? "true" : undefined}
                   onClick={onRowClick ? () => onRowClick(row, idx) : undefined}
                 >
-                  {columns.map((col) => (
-                    <td
-                      key={col.key}
-                      style={{ textAlign: col.align ?? "left" }}
-                      data-mono={col.mono ? "true" : undefined}
-                    >
-                      {row[col.key] === undefined || row[col.key] === null ? "" : String(row[col.key])}
-                    </td>
-                  ))}
+                  {columns.map((col) => {
+                    const cellRaw = row[col.key];
+                    const cellObj = cellRaw && typeof cellRaw === "object" && !Array.isArray(cellRaw)
+                      ? (cellRaw as Record<string, unknown>)
+                      : null;
+                    const cellText = extractA2UITableCellText(cellRaw);
+                    const cellHref = cellObj ? isSafeA2UIHref(cellObj.href ?? cellObj.url) : undefined;
+                    const rawTone = cellObj && typeof (cellObj.tone ?? cellObj.status) === "string"
+                      ? String(cellObj.tone ?? cellObj.status).trim().toLowerCase()
+                      : "";
+                    const cellTone: A2UITone | undefined = rawTone === "ok" || rawTone === "success" || rawTone === "ready"
+                      ? "ok"
+                      : rawTone === "warn" || rawTone === "warning"
+                        ? "warn"
+                        : rawTone === "danger" || rawTone === "error"
+                          ? "danger"
+                          : rawTone === "accent" || rawTone === "info"
+                            ? "accent"
+                            : rawTone === "neutral" || rawTone === "muted"
+                              ? "neutral"
+                              : undefined;
+                    return (
+                      <td
+                        key={col.key}
+                        style={{ textAlign: col.align ?? "left" }}
+                        data-mono={col.mono ? "true" : undefined}
+                      >
+                        {cellHref && onOpenLink ? (
+                          <a
+                            href={cellHref}
+                            className="a2ui-table-link"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onOpenLink(cellHref);
+                            }}
+                          >
+                            {cellText || cellHref}
+                          </a>
+                        ) : cellTone ? (
+                          <span className="a2ui-badge" data-tone={cellTone}>
+                            {cellText}
+                          </span>
+                        ) : (
+                          cellText
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>

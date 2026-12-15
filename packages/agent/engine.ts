@@ -290,6 +290,7 @@ import {
   buildAutonomyProtocolLines,
   buildCapabilityRequestTurnGuidance,
   buildDecisionPreferenceMemoryEntry,
+  buildReplyPresentationTurnCue,
   buildSecretRequestTurnGuidance,
   type AutonomyPromptMode,
 } from "./autonomy-protocol.ts";
@@ -6760,6 +6761,7 @@ export class AgentEngine {
       ...(extMeta.senderLabel ? [`- 本条消息发送者：${extMeta.senderLabel}`] : []),
       ...(extMeta.relayContext?.handoffSummary ? [`- 伙伴交接摘要：${extMeta.relayContext.handoffSummary}`] : []),
       "- 本渠道与你的 Keyline 桌面端及其他平台对话上下文相互独立，但共享长期记忆；如需查询其他渠道的历史聊天记录，请调用 `partner_list_channel_threads` / `partner_search_channel_history`。",
+      "- 外部聊天平台不渲染 Keyline 桌面端的 ```a2ui / ```keyline-card 交互块，请直接用结论先行、层次清晰的纯 Markdown/简洁文字回复，结尾用一句话明示建议下一步。",
     ];
     if (extMeta.trustScope !== "owner") {
       lines.push(
@@ -7050,6 +7052,7 @@ export class AgentEngine {
         canEscalateMatter: Boolean(rootTaskId),
         canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(provider),
         canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
+        isExternalChannel: Boolean(externalLink),
       });
       const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
       const briefLines = [
@@ -7355,9 +7358,17 @@ export class AgentEngine {
           "3) 需 `lark-cli` 或官方飞书 MCP 时调 `feishu_bridge_sync` 复用现有凭证。",
         ].join(" ")
         : undefined;
-      const followupTurnCue = task?.taskKind === "followup"
-        ? "【本轮为任务跟进】用户在该任务下发来新的跟进消息，请基于已有进展、工作区与文档直接推进并清晰汇报。"
+      const replyPresentationTurnCue = effectiveTrustScope === "owner"
+        ? buildReplyPresentationTurnCue({
+            isMatterFollowup: task?.taskKind === "followup",
+            isResumedDesktopTurn: Boolean(resumeSession) && !task?.taskKind && !externalLink,
+            isExternalChannel: Boolean(externalLink),
+          })
         : undefined;
+      const followupTurnCue = replyPresentationTurnCue
+        ?? (task?.taskKind === "followup"
+          ? "【本轮为任务跟进】用户在该任务下发来新的跟进消息，请基于已有进展、工作区与文档直接推进并清晰汇报。"
+          : undefined);
       const workingLedgerGuidance = rootTaskId
         ? formatWorkingLedgerPromptBlock(
             this.store.getEffectiveMatterWorkingLedger(rootTaskId),
@@ -7506,6 +7517,13 @@ export class AgentEngine {
               }
               break;
             case "thinking":
+              if (partial.trim() && event.detail.trim() && boundText(partial.trim(), 1_600) === event.detail.trim()) {
+                partial = "";
+                partialDirty = false;
+                partialFtsPending = false;
+                streamAssistantAnnounced = false;
+                this.store.saveAssistant(runId, submission.assistantId, "", { skipFts: true });
+              }
               if (openThinkingOrdinal !== undefined) {
                 closeOpenThinking(event.detail);
               } else {
@@ -7642,6 +7660,7 @@ export class AgentEngine {
             canEscalateMatter: Boolean(rootTaskId),
             canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(currentProvider),
             canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
+            isExternalChannel: Boolean(externalLink),
           });
           v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId, channel.id);
           perTurnContext = buildPerTurnContext(currentAgent, currentProvider);
@@ -8031,7 +8050,7 @@ export class AgentEngine {
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 在全新空白只读上下文中独立核验，避免被当前对话历史污染判断；",
             ]),
           "3. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
-          "4. 最终回复即你的完整交付回执：当需要结构化呈现结论、状态、待办或下一步交互按钮（打开链接/微工具/文档、一键继续推进或填表单确认）时，直接在回复末尾输出一个 `a2ui` 卡片块；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          "4. 最终回复即你的完整交付回执：严格结论先行（1~2 句给核心结果），超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳，多维指标用 `KeyValue(layout:\"grid\")` 或 `Table` 呈现；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }

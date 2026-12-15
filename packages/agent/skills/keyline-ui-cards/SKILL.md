@@ -1,92 +1,147 @@
 ---
 name: keyline-ui-cards
-description: 在 Keyline 对话回复中使用原生内联 `a2ui` 交互回执、`keyline://` 内部跳转链接与 `keyline-card` 交互卡片语法，打造清晰可操作的最终回复。
+description: 在 Keyline 对话回复中使用原生内联 `a2ui` 交互回执、折叠明细组件、`keyline://` 内部跳转链接与 `keyline-card` 交互卡片语法，打造重点突出、低认知负担、可一键推进下一步的回复。
 metadata:
   display-name: 交互卡片与内部跳转
 ---
 
-# Keyline 对话内联 A2UI 与交互卡片语法
+# Keyline 对话排版、内联 A2UI 与交互卡片规范
 
-Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`keyline://` 内部链接与 ```` ```keyline-card ```` 原生渲染为可点击界面。当你的最终回执需要向用户展示交付状态、关键指标、待办/阻塞说明或一键执行的下一步动作时，优先直接在回复末尾附 1 个精简的 ```` ```a2ui ```` 块，而不是只给纯文字步骤。
+Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><summary>` 折叠块、`keyline://` 内部链接与 ```` ```keyline-card ```` 原生渲染为可点击界面。
 
-## 1. 对话内联 A2UI 最终回执（```` ```a2ui ````）
+## 0. 回复信息架构：3 秒看懂重点，按需展开细节，一键推进下一步
 
-使用 ```` ```a2ui ````（或 ```` ```keyline-a2ui ````）代码块输出组件树 JSON（同时兼容标准 A2UI `{ "messages": [...] }` / `{ "components": [...] }` 格式），直接复用 Keyline 原生 A2UI 组件体系。
+1. **首屏 1~2 句结论先行**：先直接给出最终结果、状态或核心判断（用**加粗**突出最关键结论），禁止把中间排查过程、40 位完整 commit hash 或大段文件名平铺在主视区。
+2. **细节分层折叠**：超过 4~5 行的验收步骤、单测清单、多仓明细或参数说明，放进默认折叠的 `Collapsible`（或标准 Markdown `<details><summary>展开查看…（N 项）</summary>…</details>`），标题写明里面有什么与数量，让用户想查细节时精准直达；超长评审/报告写入 `matter_doc_write` 供右侧文档栏查阅。
+3. **完成实质工作后，主动附 1 张「结尾推进卡」**：纯寒暄或一句话终结的问答直接文字回复即可；凡完成构建/安装/测试/代码改动/排查/分析/方案产出，或存在明确验收与后续方向时，**不要以“有问题随时告诉我”纯文字收尾**，在末尾附 1 张精简 ```` ```a2ui ```` 推进卡，把最推荐的下一步做成最左侧主按钮（`variant: "filled"`），备选方向/微调/链接做次按钮（`variant: "glass"`）。
+
+## 1. 对话内联 A2UI（```` ```a2ui ````）
+
+使用 ```` ```a2ui ````（或 ```` ```keyline-a2ui ````）代码块输出组件树 JSON（同时兼容标准 A2UI `{ "messages": [...] }` / `{ "components": [...] }` 与数组简写），直接复用 Keyline 原生 A2UI 组件体系。
 
 ### 常用组件（支持直接嵌套 `children`）
-- 布局容器：`Card`（`title` / `subtitle` / `padding`: `"sm"|"md"` / `children`）、`Column`（`gap`: `"xs"|"sm"|"md"` / `children`）、`Row`（`gap` / `justify`: `"start"|"between"|"end"` / `wrap` / `children`）、`Divider`
-- 信息展示：`Callout`（`tone`: `"info"|"ok"|"warn"|"danger"` / `title` / `message`）、`Text`（`text` / `variant`: `"title"|"subtitle"|"body"|"caption"|"muted"|"mono"`）、`Badge`（`label` / `tone`: `"neutral"|"accent"|"ok"|"warn"|"danger"`）、`KeyValue`（`items: [{label, value, mono?}]` / `layout`: `"inline"|"grid"`）、`Progress`（`value` / `max` / `label` / `detail` / `tone`）、`Timeline`（`items: [{title, detail?, time?, status?}]`）、`Table`（`columns` / `rows` / `searchable` / `sortable`）、`Chart`（`kind`: `"vega-lite"|"mermaid"` / `spec`）
-- 交互控件：`Button`（`label` / `variant`: `"filled"|"glass"|"text"` / `tone`: `"default"|"danger"` / `action`）、`TextField`、`Select`、`Switch`、`Tabs`（配合顶层 `dataModel` 与 `{ "path": "/field" }` 绑定表单值）
+- **布局与折叠容器**：
+  - `Card`：`title` / `subtitle` / `badge` / `badgeTone`（`"neutral"|"accent"|"ok"|"warn"|"danger"`）/ `padding`（`"sm"|"md"`）/ `children` / 快捷 `actions`（按钮数组，自动排版为底部操作行）
+  - `Collapsible`（兼容别名 `Details` / `Disclosure` / `Accordion`）：`title` / `subtitle?` / `badge?` / `badgeTone?` / `defaultOpen?`（默认 `false` 折叠）/ `content?`（直接写 Markdown 字符串，最省心）/ `children?`（嵌套子组件）
+  - `Column`（`gap`: `"xs"|"sm"|"md"` / `children`）、`Row`（`gap` / `justify`: `"start"|"between"|"end"` / `wrap` / `children`）、`Divider`
+- **信息减负展示**：
+  - `KeyValue`：`items: [{ label, value, mono?, tone?, note? }]` / `layout`: `"inline"|"grid"`（`grid` 渲染为紧凑 KPI 指标砖，非常适合展示多仓验证/关键指标）
+  - `Callout`（`tone`: `"info"|"ok"|"warn"|"danger"` / `title` / `message`）、`Text`（`text` / `variant`: `"title"|"subtitle"|"body"|"caption"|"muted"|"mono"`）、`Badge`（`label` / `tone`: `"neutral"|"accent"|"ok"|"warn"|"danger"`）
+  - `Progress`（`value` / `max` / `label` / `detail` / `tone`）、`Timeline`（`items: [{ title, detail?, time?, status? }]`）
+  - `Table`（`columns` / `rows` / `searchable` / `sortable`；单元格支持纯文本或 `{ "text": "...", "tone": "ok|warn|danger|accent", "href": "https://..." }` 渲染状态徽章与可点击链接）
+  - `Chart`（`kind`: `"vega-lite"|"mermaid"` / `spec`）、`Markdown`（`content` / `compact`）
+- **交互控件**：`Button`（`label` / `variant`: `"filled"|"glass"|"text"` / `tone`: `"default"|"danger"` / `action`）、`TextField`、`Select`、`Switch`、`Tabs`（配合顶层 `dataModel` 与 `{ "path": "/field" }` 绑定表单值）
 
 ### 对话流标准动作（`Button.action`）
-- 打开外部链接或 Keyline 内部入口：`{"name":"open_link","context":{"href":"https://... 或 keyline://tool/..."}}`（也可简写为按钮字段 `"href":"..."`）
-- 一键发送继续指令给当前伙伴：`{"name":"send_prompt","context":{"prompt":"..."}}`（也可简写为 `"prompt":"..."`；支持 `{{field}}` 模板插值引用 `dataModel` 表单值）
-- 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（也可简写为 `"prefill":"..."`）
-- 复制内容到剪贴板：`{"name":"copy_text","context":{"text":"..."}}`（也可简写为 `"copy":"..."`）
-- 标记当前任务完成（仅任务会话生效，可选）：`{"name":"close_matter"}`（也可简写为 `"closeMatter":true`，仅当整件任务确已收尾闭环时按实际情况选用，不要在仍有未完成事项或简单过程回复时盲目放置）
+- 打开外部链接或 Keyline 内部入口：`{"name":"open_link","context":{"href":"https://... 或 keyline://tool/..."}}`（简写 `"href":"..."`）
+- 一键发送继续指令给当前伙伴：`{"name":"send_prompt","context":{"prompt":"..."}}`（简写 `"prompt":"..."`；支持 `{{field}}` 模板插值引用 `dataModel` 表单值）
+- 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（简写 `"prefill":"..."`）
+- 复制内容到剪贴板：`{"name":"copy_text","context":{"text":"..."}}`（简写 `"copy":"..."`）
+- 标记当前任务完成（仅任务会话生效，可选）：`{"name":"close_matter"}`（简写 `"closeMatter":true`，仅当整件任务确已收尾闭环时按需放入，尚待验收或还有后续步骤时不要盲目放置）
 
 ### 设计约束（必须遵守）
-1. **按需使用、宁缺毋滥**：简单问答不需要画卡片；当需要展示结构化状态回执、可执行下一步按钮、选项确认，或整件任务收尾需要给用户一个收口卡（可按需附带「确认完成」按钮）时输出 1 张精简卡片。
-2. **主次按钮层级清晰**：同一行按钮里**最多只有 1 个主按钮**（`variant: "filled"`）且**放在最左侧**，其余按钮一律用次按钮（`variant: "glass"`）或文字按钮（`variant: "text"`），避免两个主按钮争抢视线。
-3. **不要复述正文**：卡片只放精炼状态与真正可点击的下一步，不把正文段落再抄一遍。
+1. **重点与详情分离**：正文只放 1~2 句核心结论与最关键 2~3 条要点；详细清单、验收步骤、技术参数全部收进 `Collapsible` 或 `<details>`。
+2. **主次按钮层级清晰**：同一行按钮里**最多只有 1 个主按钮**（`variant: "filled"`）且**放在最左侧**，清晰传达“最建议接下来做这件事”，其余 1~2 个按钮用次按钮（`variant: "glass"`）或文字按钮（`variant: "text"`）。
+3. **不要复述正文**：结尾推进卡只放凝练收口状态与可点击下一步，不把正文段落再抄一遍。
 4. **历史轮次自动保护**：当该条消息后面产生新对话后，宿主会自动锁定历史卡片里的派发/结案类按钮（`send_prompt` / `prefill_prompt` / `close_matter`），同时保留链接打开与复制按钮继续可用。
 
-### 典型示例：交付状态与下一步回执卡
+### 典型示例 1：多仓验证/交付简报（KPI 指标 + 折叠明细 + 结尾推进卡）
+
+正文先给 1 句结论，然后直接用紧凑 A2UI 呈现重点与折叠明细，末尾给出明确下一步：
 
 ```a2ui
 {
-  "type": "Card",
-  "padding": "md",
+  "type": "Column",
+  "gap": "sm",
   "children": [
     {
-      "type": "Row",
-      "justify": "between",
-      "children": [
-        { "type": "Text", "variant": "subtitle", "text": "插件已升级到 v1.8.1，待保存 GitHub 令牌后验收认证刷新" },
-        { "type": "Badge", "label": "待补充凭据", "tone": "warn" }
+      "type": "KeyValue",
+      "layout": "grid",
+      "items": [
+        { "label": "uxarts-glow !2613", "value": "11,948 全过", "tone": "ok", "note": "788/788 文件 · 0 新增 TS 错误" },
+        { "label": "superun-ios !35", "value": "48/48 全过", "tone": "ok", "note": "8 个核心单测套件" },
+        { "label": "下游兼容性", "value": "无冲突", "tone": "accent", "note": "!2620 与最新 pre 干净合并" }
       ]
     },
     {
-      "type": "Row",
-      "gap": "sm",
-      "children": [
-        { "type": "Button", "label": "创建 GitHub 只读令牌", "variant": "filled", "href": "https://github.com/settings/personal-access-tokens/new" },
-        { "type": "Button", "label": "保存令牌并验收认证刷新", "variant": "glass", "prompt": "我已创建 GitHub 只读令牌，请弹出机密卡让我保存并验收认证刷新。" },
-        { "type": "Button", "label": "打开下载统计卡片", "variant": "glass", "href": "keyline://tool/mofli-downloads" }
+      "type": "Collapsible",
+      "title": "展开查看提交基线与测试覆盖明细",
+      "badge": "2 个仓库",
+      "content": "- **uxarts-glow**：`pre` (`db350b3`)，直接关联 13 文件（167/167）+ 依赖回归 788 文件（11,948/11,948，2 固有 skipped）。\n- **superun-ios**：`master` (`91e099a`)，核心单测 8 套件全过。"
+    },
+    {
+      "type": "Card",
+      "title": "双仓合并与单测全部通过，可直接进入真机验收",
+      "badge": "验证通过",
+      "badgeTone": "ok",
+      "actions": [
+        { "label": "装到手机上看效果", "variant": "filled", "prompt": "帮我把最新 superun-ios 装到手机上看看效果" },
+        { "label": "继续处理下游 !2620", "variant": "glass", "prompt": "帮我检查并推进下游分支 uxarts-glow !2620" },
+        { "label": "清理本次隔离工作树", "variant": "glass", "prompt": "把刚才验证用的隔离工作树清理掉" }
       ]
     }
   ]
 }
 ```
 
-### 典型示例：整件任务收尾时的可选结案回执卡
+### 典型示例 2：真机构建交付 + 折叠验收指南 + 推进卡
 
 ```a2ui
 {
-  "type": "Card",
-  "padding": "md",
+  "type": "Column",
+  "gap": "sm",
   "children": [
     {
-      "type": "Row",
-      "justify": "between",
-      "children": [
-        { "type": "Text", "variant": "subtitle", "text": "隔离工作树已清理，本次文档更新与验收全部完成" },
-        { "type": "Badge", "label": "已收尾", "tone": "ok" }
-      ]
+      "type": "Collapsible",
+      "title": "手机上验收速查",
+      "subtitle": "切正式/预发版与英文视角",
+      "badge": "2 步",
+      "content": "1. **切非开发版**：侧边栏 → 设置 → 连续点「设置」标题 5 次 → 切换为 **正式版** 或 **预发版**，杀后台重开。\n2. **测英文视角**：iPhone 系统设置 → App → superun → 语言切为 **English**，进入算力值页确认可唤起 Apple 支付面板。"
     },
     {
-      "type": "Row",
-      "gap": "sm",
-      "children": [
-        { "type": "Button", "label": "确认完成", "variant": "filled", "action": { "name": "close_matter" } },
-        { "type": "Button", "label": "打开线上文档", "variant": "glass", "href": "https://docs.example.com" }
+      "type": "Card",
+      "title": "已安装到张德辉的iPhone（Debug · 91e099a）",
+      "badge": "待手机验收",
+      "badgeTone": "accent",
+      "actions": [
+        { "label": "验收通过，准备提审打包", "variant": "filled", "prompt": "手机验收通过了，帮我准备下一步提审与打包清单" },
+        { "label": "有需要微调的地方", "variant": "glass", "prefill": "手机上试了一下，需要调整：" }
       ]
     }
   ]
 }
 ```
 
-## 2. 行内内部跳转链接
+### 典型示例 3：整件任务收尾时的可选结案回执卡
+
+```a2ui
+{
+  "type": "Card",
+  "title": "隔离工作树已清理，本次文档更新与验收全部完成",
+  "badge": "已收尾",
+  "badgeTone": "ok",
+  "actions": [
+    { "label": "确认完成", "variant": "filled", "closeMatter": true },
+    { "label": "打开线上文档", "variant": "glass", "href": "https://docs.example.com" }
+  ]
+}
+```
+
+## 2. 安全 Markdown 折叠块（`<details>`）
+
+除 `a2ui` `Collapsible` 外，正文 Markdown 中也原生支持标准的 `<details><summary>标题</summary>...</details>`，Keyline 会安全渲染为与 A2UI 一致的原生折叠面板（默认收起，支持嵌套列表/表格/代码/链接）：
+
+```markdown
+<details>
+<summary>展开查看完整变更文件清单（6 个文件）</summary>
+
+- `src/a.ts`：...
+- `src/b.ts`：...
+
+</details>
+```
+
+## 3. 行内内部跳转链接
 
 - 跳转伙伴对话：`[伙伴名](keyline://agent/<agentId>)`（支持 `?prefill=预填开场内容`）
 - 跳转伙伴配置：`[配置](keyline://agent/<agentId>/config)`
@@ -96,7 +151,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`keyline://` �
 - 引用交付产物：`[文件名](keyline://artifact/<artifactId>)`（仅在正文句子里顺手引用某个文件、或回指历史轮次产物时使用；本轮通过 `artifact_publish` 或 `outputs/` 发布的产物均走磁盘流式存储、无 16/64 MB 上限，且会自动在回复下方渲染为原生卡片，**不要再把它们逐条罗列成一排胶囊链接**；也不要把本地绝对路径或 `file://` 写成 Markdown 链接，会被过滤成纯文本，提及本地目录请用反引号行内代码）
 - 跳转收件箱：`[收件箱](keyline://inbox)`
 
-## 3. 原生领域卡片块（`keyline-card`）
+## 4. 原生领域卡片块（`keyline-card`）
 
 使用 ```` ```keyline-card ```` 代码块输出单条 JSON 对象或数组，适合 Keyline 专用入口/系统卡片：
 - **入口与系统动作类**：`partner`、`task`、`action`、`connector_qr`、`playbook`、`micro_tool`、`schedule`

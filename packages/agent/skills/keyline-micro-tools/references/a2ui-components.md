@@ -7,7 +7,8 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 - `Column`: `{ id, type: "Column", children: string[], gap?: "none"|"xs"|"sm"|"md"|"lg", padding?: "none"|"sm"|"md"|"lg", align?: "start"|"center"|"end"|"stretch", justify?: "start"|"center"|"end"|"between", grow?: boolean, scroll?: boolean }`
 - `Row`: `{ id, type: "Row", children: string[], gap?, padding?, align?, justify?, wrap?: boolean, grow?: boolean }`
 - `SplitPane`: `{ id, type: "SplitPane", leftId: string, rightId: string, ratio?: number, direction?: "horizontal"|"vertical", minLeftPx?: number, minRightPx?: number }`
-- `Card`: `{ id, type: "Card", title?, subtitle?, children: string[], padding?: "none"|"sm"|"md", layer?: "base"|"raised", grow?: boolean, scroll?: boolean }`
+- `Card`: `{ id, type: "Card", title?, subtitle?, badge?, badgeTone?, children: string[], padding?: "none"|"sm"|"md", layer?: "base"|"raised", grow?: boolean, scroll?: boolean }`
+- `Collapsible`: `{ id, type: "Collapsible", title, subtitle?, badge?, badgeTone?, defaultOpen?: boolean, content?, children?: string[] }`（默认收起的原生折叠面板，可传 Markdown `content` 或子组件 `children`）
 - `Toolbar`: `{ id, type: "Toolbar", leftIds?: string[], centerIds?: string[], rightIds?: string[], border?: "bottom"|"top"|"none" }`
 - `Tabs`: `{ id, type: "Tabs", value, options: [{ value, label, count? }], action? }`
 - `Divider`: `{ id, type: "Divider", orientation?: "horizontal"|"vertical" }`
@@ -16,7 +17,7 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 
 - `Text`: `{ id, type: "Text", text, variant?: "title"|"subtitle"|"body"|"caption"|"mono"|"muted", clamp?: number, selectable?: boolean }`
 - `Badge`: `{ id, type: "Badge", label, tone?: "neutral"|"accent"|"ok"|"warn"|"danger" }`
-- `KeyValue`: `{ id, type: "KeyValue", items: [{ label, value, mono? }], layout?: "inline"|"grid" }`
+- `KeyValue`: `{ id, type: "KeyValue", items: [{ label, value, mono?, tone?, note? }], layout?: "inline"|"grid" }`
 - `CodeBlock`: `{ id, type: "CodeBlock", code, language?: "json"|"text"|"diff"|"plain", title?, meta?, copyable?: boolean, maxHeight?: number, grow?: boolean, emptyText? }`
 - `JsonTree`: `{ id, type: "JsonTree", data, rootLabel?, emptyText? }`
 - `DiffView`: `{ id, type: "DiffView", before, after, mode?: "side-by-side"|"unified", ignoreWhitespace?, changesOnly?, beforeLabel?, afterLabel? }`

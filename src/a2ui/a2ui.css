@@ -170,15 +170,111 @@
   flex-shrink: 0;
 }
 
+.a2ui-card-head[data-bodyless="true"] {
+  border-bottom: 0;
+  padding-bottom: 10px;
+}
+
+.a2ui-card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.a2ui-card-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .a2ui-card-title {
   font-size: var(--keyline-font-size-label);
   font-weight: var(--keyline-font-weight-semibold);
   color: var(--keyline-text-primary);
+  line-height: 1.4;
 }
 
 .a2ui-card-sub {
   font-size: var(--keyline-font-size-caption);
   color: var(--keyline-text-secondary);
+  line-height: 1.45;
+}
+
+/* ---------- Collapsible ---------- */
+
+.a2ui-collapsible {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid var(--a2ui-border-soft);
+  background: var(--a2ui-surface-input);
+  overflow: hidden;
+}
+
+.a2ui-collapsible-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  text-align: left;
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.a2ui-collapsible-trigger:hover {
+  background: var(--pp-row-hover, var(--keyline-state-hover));
+}
+
+.a2ui-collapsible-chevron {
+  flex-shrink: 0;
+  color: var(--keyline-text-secondary);
+  transition: transform 140ms ease;
+}
+
+.a2ui-collapsible[data-open="true"] .a2ui-collapsible-chevron {
+  transform: rotate(90deg);
+}
+
+.a2ui-collapsible-copy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.a2ui-collapsible-title {
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  line-height: 1.4;
+}
+
+.a2ui-collapsible-sub {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  line-height: 1.4;
+}
+
+.a2ui-collapsible-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--keyline-space-8);
+  padding: 9px 12px 11px;
+  border-top: 1px solid var(--a2ui-border-soft);
+  background: var(--a2ui-surface-muted);
+  min-width: 0;
 }
 
 .a2ui-card-body {
@@ -295,8 +391,9 @@
 
 .a2ui-kv[data-layout="grid"] {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
   gap: 8px;
+  align-items: stretch;
 }
 
 .a2ui-kv-item {
@@ -307,9 +404,21 @@
   min-width: 0;
 }
 
+.a2ui-kv[data-layout="grid"] .a2ui-kv-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--a2ui-border-soft);
+  background: var(--a2ui-surface-input);
+}
+
 .a2ui-kv-label {
   color: var(--keyline-text-secondary);
   flex-shrink: 0;
+  font-size: 11px;
 }
 
 .a2ui-kv-value {
@@ -319,10 +428,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
+}
+
+.a2ui-kv[data-layout="grid"] .a2ui-kv-value {
+  font-size: 13.5px;
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .a2ui-kv-value[data-mono="true"] {
   font-family: var(--keyline-font-mono);
+}
+
+.a2ui-kv-value[data-tone="ok"] { color: var(--keyline-status-success); }
+.a2ui-kv-value[data-tone="warn"] { color: var(--keyline-status-warning); }
+.a2ui-kv-value[data-tone="danger"] { color: var(--keyline-status-destructive); }
+.a2ui-kv-value[data-tone="accent"] { color: var(--keyline-accent); }
+
+.a2ui-kv-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
 }
 
 /* ---------- Inputs ---------- */
@@ -1552,6 +1681,17 @@
   background: var(--keyline-state-hover);
 }
 
+.a2ui-table-link {
+  color: var(--keyline-accent);
+  text-decoration: none;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.a2ui-table-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .a2ui-chart-card {
   border: 1px solid var(--a2ui-border-soft);
   border-radius: 10px;
@@ -1584,8 +1724,14 @@
 
 .a2ui-markdown-compact {
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
+
+.a2ui-markdown > :first-child { margin-top: 0; }
+.a2ui-markdown > :last-child { margin-bottom: 0; }
+.a2ui-markdown :where(p, ul, ol, pre, blockquote) { margin: 0 0 7px; }
+.a2ui-markdown :is(ul, ol) { padding-left: 1.35em; }
+.a2ui-markdown li + li { margin-top: 2px; }
 
 .a2ui-markdown pre {
   padding: 10px 12px;
