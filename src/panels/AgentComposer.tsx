@@ -43,6 +43,7 @@ import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAt
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
+import { isAlternateSubmitKeyEvent } from "../shared/running-send-mode";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { tokenizeComposerSyntax } from "../shared/composer-syntax";
 
@@ -262,6 +263,10 @@ function parentDirOf(relativePath: string): string {
   return idx > 0 ? relativePath.slice(0, idx) : "工作区根目录";
 }
 
+export interface AgentComposerSubmitOptions {
+  alternateSubmit?: boolean;
+}
+
 export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
@@ -292,6 +297,8 @@ export const AgentComposer = memo(function AgentComposer({
   showCommandButtons = false,
   popoverPlacement = "up",
   submitLabel,
+  submitTooltip,
+  submitKeyShortcuts,
   className,
 }: {
   draft: AgentDraft;
@@ -301,7 +308,7 @@ export const AgentComposer = memo(function AgentComposer({
   placeholder: string;
   pending: boolean;
   available: boolean;
-  onSubmit(draft: AgentDraft): Promise<void>;
+  onSubmit(draft: AgentDraft, options?: AgentComposerSubmitOptions): Promise<void>;
   onOpenTask(id: string): void;
   onOpenMessage(id: string): void;
   leadingAction?: ReactNode;
@@ -323,6 +330,8 @@ export const AgentComposer = memo(function AgentComposer({
   showCommandButtons?: boolean;
   popoverPlacement?: "up" | "down";
   submitLabel?: string;
+  submitTooltip?: string;
+  submitKeyShortcuts?: string;
   className?: string;
 }) {
   const [picking, setPicking] = useState(false);
@@ -1144,11 +1153,11 @@ export const AgentComposer = memo(function AgentComposer({
     };
   }, [composer, fitHeight]);
 
-  function send() {
+  function send(options?: AgentComposerSubmitOptions) {
     if (!canSend) return;
     if (voice.listening) voice.stop();
     setError("");
-    void onSubmit(draft).catch((failure) => setError(displayError(failure)));
+    void onSubmit(draft, options).catch((failure) => setError(displayError(failure)));
   }
 
   function addFiles(files: File[]) {
@@ -1899,7 +1908,7 @@ export const AgentComposer = memo(function AgentComposer({
                 }
                 if (
                   paletteItems.length > 0
-                  && ((event.key === "Enter" && !event.shiftKey && !event.altKey) || event.key === "Tab")
+                  && ((event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) || event.key === "Tab")
                 ) {
                   event.preventDefault();
                   const chosen = paletteItems[clampedActiveIdx];
@@ -1946,7 +1955,9 @@ export const AgentComposer = memo(function AgentComposer({
 
               if (event.key !== "Enter" || event.shiftKey || event.altKey || event.defaultPrevented) return;
               event.preventDefault();
-              if (!event.repeat) void send();
+              const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
+              const alternateSubmit = isAlternateSubmitKeyEvent(event, isMac);
+              if (!event.repeat) void send(alternateSubmit ? { alternateSubmit: true } : undefined);
             }}
           />
         </div>
@@ -2028,20 +2039,20 @@ export const AgentComposer = memo(function AgentComposer({
                   </Button>
                 )} />
                 {submitLabel ? (
-                  <Tooltip content="回车提交 · Shift+回车换行" placement="up" delay="slow" renderAnchor={(props) => (
+                  <Tooltip content={submitTooltip ?? "回车提交 · Shift+回车换行"} placement="up" delay="slow" renderAnchor={(props) => (
                     <Button
                       {...props}
                       variant="filled"
                       type="submit"
                       className="agent-composer-submit-label"
                       disabled={!canSend}
-                      aria-keyshortcuts="Enter"
+                      aria-keyshortcuts={submitKeyShortcuts ?? "Enter"}
                     >
                       {submitLabel}
                     </Button>
                   )} />
                 ) : (
-                  <Tooltip content="回车发送 · Shift+回车换行" placement="up" renderAnchor={(props) => (
+                  <Tooltip content={submitTooltip ?? "回车发送 · Shift+回车换行"} placement="up" renderAnchor={(props) => (
                     <Button
                       {...props}
                       variant="filled"
@@ -2049,7 +2060,7 @@ export const AgentComposer = memo(function AgentComposer({
                       type="submit"
                       disabled={!canSend}
                       aria-label="发送"
-                      aria-keyshortcuts="Enter"
+                      aria-keyshortcuts={submitKeyShortcuts ?? "Enter"}
                     >
                       <svg
                         aria-hidden="true"
