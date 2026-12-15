@@ -91,6 +91,10 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
+import {
+  isExternalSendShellCommand,
+  isHighRiskDestructiveCommand,
+} from "../runtime-permissions.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -1138,6 +1142,143 @@ export async function handleWorkspaceMcpTool(
           limit,
         });
         return { query, hits };
+      }
+
+      case "async_command_start": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前外部会话权限不允许启动宿主异步后台命令。");
+        }
+        if (grant.agent.executionSafetyMode === "readonly") {
+          throw new Error("当前伙伴处于只读安全模式（readonly），禁止启动宿主后台命令。");
+        }
+        const manager = ctx.callbacks.asyncCommands;
+        if (!manager) {
+          throw new Error("当前运行时未启用宿主异步命令服务。");
+        }
+        const command = typeof args.command === "string" ? args.command.trim() : "";
+        if (!command) {
+          throw new Error("请提供要执行的 shell 命令（command）。");
+        }
+        const label = typeof args.label === "string" && args.label.trim() ? args.label.trim() : undefined;
+        const rawCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : "";
+        const resolvedCwd = rawCwd ? (isAbsolute(rawCwd) ? rawCwd : resolve(grant.cwd, rawCwd)) : grant.cwd;
+        const timeoutSec = typeof args.timeoutSec === "number" && Number.isFinite(args.timeoutSec)
+          ? Math.round(args.timeoutSec)
+          : undefined;
+        const wakeNote = typeof args.wakeNote === "string" && args.wakeNote.trim() ? args.wakeNote.trim() : undefined;
+        const wakeOnComplete = typeof args.wakeOnComplete === "boolean" ? args.wakeOnComplete : true;
+
+        const safetyMode = grant.agent.executionSafetyMode ?? "workspace_write";
+        const isExternalSend = isExternalSendShellCommand(command);
+        const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command.toLowerCase());
+        if (isDestructive || isExternalSend) {
+          const verdict = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: isExternalSend ? "external_send" : "destructive_command",
+            title: isExternalSend
+              ? `允许后台执行对外发送命令：${label ?? boundText(command, 80)}`
+              : `允许后台执行高风险命令：${label ?? boundText(command, 80)}`,
+            detail: {
+              toolName: "async_command_start",
+              command: boundText(command, 1_600),
+              cwd: resolvedCwd,
+              ...(label ? { label } : {}),
+            },
+          });
+          if (verdict !== "approved") {
+            throw new Error("用户拒绝了该后台命令的执行请求。");
+          }
+        }
+
+        const rootId = grant.rootTaskId ?? grant.taskId;
+        const job = manager.start({
+          command,
+          ...(label ? { label } : {}),
+          cwd: resolvedCwd,
+          ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+          wakeOnComplete,
+          ...(wakeNote ? { wakeNote } : {}),
+          runId: grant.runId,
+          channelId: grant.channelId,
+          agentId: grant.agentId,
+          ...(grant.taskId ? { taskId: grant.taskId } : {}),
+          ...(rootId ? { rootTaskId: rootId } : {}),
+        });
+        ctx.callbacks.onAsyncCommandChanged?.(grant.channelId);
+        return {
+          ok: true,
+          job,
+          instruction: wakeOnComplete
+            ? "后台命令已由 Keyline 宿主启动。请向用户简述正在后台执行的命令并立刻结束本轮回复，切勿轮询等待；命令退出或超时后 Keyline 会自动唤醒你并附带退出码与输出尾部日志。"
+            : "后台命令已由 Keyline 宿主启动（wakeOnComplete=false，不会自动唤醒）。",
+        };
+      }
+
+      case "async_command_status": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前外部会话权限不允许查询宿主异步后台命令。");
+        }
+        const manager = ctx.callbacks.asyncCommands;
+        if (!manager) {
+          throw new Error("当前运行时未启用宿主异步命令服务。");
+        }
+        const tailChars = typeof args.tailChars === "number" && Number.isFinite(args.tailChars)
+          ? Math.max(0, Math.min(12_000, Math.round(args.tailChars)))
+          : 3_000;
+        const jobId = typeof args.jobId === "string" && args.jobId.trim() ? args.jobId.trim() : "";
+        const scopeRootId = grant.rootTaskId ?? grant.taskId;
+        if (jobId) {
+          const job = manager.getStatus(jobId, { tailChars, acknowledgeByRunId: grant.runId });
+          if (!job) throw new Error(`找不到后台命令：${jobId}`);
+          const sameScope = scopeRootId
+            ? (job.rootTaskId === scopeRootId || job.taskId === scopeRootId || job.channelId === grant.channelId)
+            : job.channelId === grant.channelId;
+          if (!sameScope) {
+            throw new Error("无权访问其他会话或任务的后台命令。");
+          }
+          return {
+            job,
+            ...(job.status === "running"
+              ? { note: "命令仍在宿主后台运行中。请勿循环轮询，结束本轮后 Keyline 会在命令退出时自动唤醒你。" }
+              : {}),
+          };
+        }
+        const jobs = manager.listJobs({
+          ...(scopeRootId ? { rootTaskId: scopeRootId } : { channelId: grant.channelId }),
+          tailChars,
+        });
+        return { jobs, runningCount: jobs.filter((j) => j.status === "running").length };
+      }
+
+      case "async_command_cancel": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前外部会话权限不允许取消宿主异步后台命令。");
+        }
+        if (grant.agent.executionSafetyMode === "readonly") {
+          throw new Error("当前伙伴处于只读安全模式（readonly），禁止取消宿主后台命令。");
+        }
+        const manager = ctx.callbacks.asyncCommands;
+        if (!manager) {
+          throw new Error("当前运行时未启用宿主异步命令服务。");
+        }
+        const jobId = typeof args.jobId === "string" && args.jobId.trim() ? args.jobId.trim() : "";
+        if (!jobId) throw new Error("请提供要取消的后台命令 jobId。");
+        const existing = manager.getStatus(jobId, { tailChars: 0 });
+        if (!existing) throw new Error(`找不到后台命令：${jobId}`);
+        const scopeRootId = grant.rootTaskId ?? grant.taskId;
+        const sameScope = scopeRootId
+          ? (existing.rootTaskId === scopeRootId || existing.taskId === scopeRootId || existing.channelId === grant.channelId)
+          : existing.channelId === grant.channelId;
+        if (!sameScope) {
+          throw new Error("无权取消其他会话或任务的后台命令。");
+        }
+        const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : "由伙伴主动取消";
+        const result = manager.cancel(jobId, { reason, suppressWakeup: true });
+        ctx.callbacks.onAsyncCommandChanged?.(grant.channelId);
+        return result;
       }
 
     default:

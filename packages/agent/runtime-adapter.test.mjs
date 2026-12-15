@@ -7,6 +7,7 @@ import {
   AcpLocalAdapter,
   BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
+  SHARED_EXECUTION_EFFICIENCY_GUIDANCE,
   buildCliProcessArgs,
   buildDshRuntimePatchYaml,
   classifyAcpPermissionRequest,
@@ -1232,7 +1233,16 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
   const sys2 = composeSystemInstructions({ ...baseReq, runId: "run-2", taskDir: "/tmp/state/runs/run-2", prompt: "follow-up" });
   assert.equal(sys1, sys2, "systemInstructions must be free of runId/taskDir for cache stability");
   assert.ok(sys1.includes(skillsDir));
+  assert.ok(sys1.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), "all runtimes receive shared execution & async wakeup discipline");
+  assert.ok(sys1.includes("async_command_start"), "shared discipline directs long commands to host async_command_start");
+  assert.ok(sys1.includes("≤30 秒"), "shared discipline caps remote polling interval instead of unbounded backoff");
   assert.equal(sys1.includes("per-turn explicit skill"), false);
+
+  // Non-Codex runtimes (e.g. Claude Code / ACP) receive the exact same shared guidance; quickMode skips it
+  const claudeSys = composeSystemInstructions({ ...baseReq, provider: { id: "rt:claude", preset: "claude" } });
+  assert.ok(claudeSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE));
+  const quickSys = composeSystemInstructions({ ...baseReq, quickMode: true });
+  assert.equal(quickSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "quickMode must omit shared efficiency block");
 
   const turnOnly = composeTurnPrompt(baseReq, { includeSystemContext: false });
   assert.equal(turnOnly.includes("<available_skills>"), false);

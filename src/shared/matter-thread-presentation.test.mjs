@@ -129,6 +129,45 @@ test("classifies system-synthesized boss_instruction items (new metadata and leg
   assert.equal(schedPres.kind, "system_notice");
   assert.equal(schedPres.label, "提醒到期（检查构建结果），已自动续跑");
 
+  // A3b: Host async command completion wakeup (success + failure)
+  const asyncOk = {
+    id: "mail:async-ok",
+    kind: "mail",
+    at: 3_450,
+    subKind: "boss_instruction",
+    title: "命令完成续跑：示例任务",
+    body: "【Keyline 异步后台命令完成通知】\n- 任务标签：生产包构建",
+    metadata: {
+      triggerKind: "async_command_completed",
+      triggerLabel: "后台命令已完成（生产包构建，退出码 0，耗时 12s），已自动续跑",
+      asyncCommandStatus: "completed",
+    },
+  };
+  const asyncOkPres = classifyMatterTimelineItem(asyncOk, ctx);
+  assert.equal(asyncOkPres.kind, "system_notice");
+  assert.equal(asyncOkPres.icon, "clock");
+  assert.equal(asyncOkPres.tone, "accent");
+  assert.equal(asyncOkPres.label, "后台命令已完成（生产包构建，退出码 0，耗时 12s），已自动续跑");
+
+  const asyncFail = {
+    id: "mail:async-fail",
+    kind: "mail",
+    at: 3_460,
+    subKind: "boss_instruction",
+    title: "命令异常唤醒：示例任务",
+    body: "【Keyline 异步后台命令完成通知】\n- 任务标签：iOS 构建",
+    metadata: {
+      triggerKind: "async_command_completed",
+      triggerLabel: "后台命令执行失败（iOS 构建，退出码 65，耗时 48s），已自动唤醒排查",
+      asyncCommandStatus: "failed",
+    },
+  };
+  const asyncFailPres = classifyMatterTimelineItem(asyncFail, ctx);
+  assert.equal(asyncFailPres.kind, "system_notice");
+  assert.equal(asyncFailPres.icon, "alert");
+  assert.equal(asyncFailPres.tone, "warn");
+  assert.match(asyncFailPres.label, /退出码 65/);
+
   // A5: Plan document approval / changes requested (legacy + new)
   const planLegacy = {
     id: "mail:plan-legacy",

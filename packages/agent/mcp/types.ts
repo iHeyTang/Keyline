@@ -73,6 +73,7 @@ import {
   type SecretInputFieldSpec, type SecretInputTarget,
   type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
 } from "../protocol.ts";
+import type { AsyncCommandManager } from "../async-command-manager.ts";
 import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
 import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
 import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
@@ -366,6 +367,8 @@ export interface McpBridgeCallbacks {
   onGitHubWatchersChanged?: () => void;
   onGitHubWatcherPollNow?: (watcherId: string) => Promise<{ triggered: number; seeded: boolean; error?: string }>;
   browser?: ControlledBrowserManager;
+  asyncCommands?: AsyncCommandManager;
+  onAsyncCommandChanged?: (channelId: string) => void;
   getRunAbortSignal?: (runId: string) => AbortSignal | undefined;
   onToolChanged?: (toolId: string) => void;
   onScheduleTriggered?: () => void;
@@ -448,6 +451,7 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "browser_snapshot",
   "browser_screenshot",
   "browser_diagnostics",
+  "async_command_status",
 ]);
 
 export const MCP_OPEN_WORLD_TOOLS = new Set([

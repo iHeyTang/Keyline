@@ -37,15 +37,13 @@ const MAX_OUTPUT_BYTES = 128 * 1024;
 const MAX_THREAD_USAGE_CACHE_ENTRIES = 500;
 
 /**
- * Compact, session-stable execution discipline appended to non-quickMode Codex threads:
- * - Eliminates 1-second empty `wait` polling storms (especially around blocking Keyline MCP tools
- *   and long-running build/test/deploy scripts).
- * - Prevents sub-agents from blindly forking hundreds of thousands of parent context tokens.
+ * Compact, session-stable Codex-specific tool parameter addendum appended on top of
+ * `SHARED_EXECUTION_EFFICIENCY_GUIDANCE` for non-quickMode Codex threads.
  */
 export const CODEX_EXECUTION_EFFICIENCY_GUIDANCE = [
-  "【Codex 执行与上下文效率约束】",
-  "1. 严禁 1 秒高频空轮询：执行构建、测试、部署、扫描或调用阻塞/耗时 Keyline MCP 工具（如 `boss_request_secret`、`boss_ask_decision`、`boss_request_capability`、`browser_request_takeover`、`keyline_import_tool_package`、`keyline_test_micro_tool`、`keyline_run_tool`、`matter_overview_curate`）时，优先在脚本内等待完成或直接 await，不要设置 `yield_time_ms: 1000` 反复调用 `wait` 确认“仍在运行”；确需分阶段等待长任务时，使用 ≥15000~30000ms 等待窗口并逐步退避。",
-  "2. 子代理默认轻量派生：仅在确有独立并行子任务时派生子代理；调用 `spawn_agent` 时默认传 `fork_turns=\"none\"` 并附上精炼的任务简报与目标路径，避免无故复制数十万 token 的父会话历史。",
+  "【Codex 工具参数补充】",
+  "- 使用内置 exec/wait 工具时：禁止 `yield_time_ms: 1000` 高频空等；`yield_time_ms` 是最长等待超时上限（进程退出会立刻返回），请直接给足 ≥30000ms 窗口，长耗时任务优先改用 Keyline `async_command_start` 零 Token 异步唤醒。",
+  "- 调用 `spawn_agent` 时默认传 `fork_turns=\"none\"` 并附精炼任务简报与目标路径，避免无故复制数十万 token 的父会话历史。",
 ].join("\n");
 
 export interface CodexTokenTotals {
@@ -226,7 +224,7 @@ export function composeCodexDeveloperInstructions(
 ): string {
   const trimmed = systemInstructions?.trim() || "";
   if (!trimmed || quickMode) return trimmed;
-  if (trimmed.includes("【Codex 执行与上下文效率约束】")) return trimmed;
+  if (trimmed.includes("【Codex 工具参数补充】")) return trimmed;
   return `${trimmed}\n\n${CODEX_EXECUTION_EFFICIENCY_GUIDANCE}`;
 }
 

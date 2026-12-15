@@ -248,6 +248,20 @@ function searchPaths(): string[] {
   return [...new Set([...fromEnv, ...readLoginShellPaths(), ...extraManagedBinDirs, ...USER_BIN_DIRS, ...readNvmBinDirs()])];
 }
 
+/**
+ * Returns a child-process environment with the user's login-shell and common developer tool
+ * directories merged into PATH (essential when Keyline runs from a macOS .app bundle).
+ */
+export function buildEnhancedShellEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sep = process.platform === "win32" ? ";" : ":";
+  const mergedPath = searchPaths().join(sep);
+  return {
+    ...process.env,
+    ...extra,
+    PATH: mergedPath,
+  };
+}
+
 function isExecutable(filePath: string): boolean {
   try {
     accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
@@ -1857,6 +1871,25 @@ function recordDeliveredSystemContext(
 }
 
 /**
+ * Universal, session-stable execution & context efficiency discipline applied to ALL runtimes
+ * (Codex, Claude Code, Gemini CLI, Cursor, ACP, etc.) in non-quickMode runs:
+ * - Eliminates 1-second empty polling loops while preserving low latency on job completion.
+ * - Directs long-running (>20-30s) builds/deploys/watches to Keyline's 0-token host-side
+ *   `async_command_start` wake-up tool (or single-script completion) rather than model polling.
+ * - Requires capped intervals (<=30s) whenever polling remote APIs/CI inside a script.
+ * - Keeps sub-agent delegation lightweight (concise task brief instead of cloning full history).
+ */
+export const SHARED_EXECUTION_EFFICIENCY_GUIDANCE = [
+  "【执行与上下文效率规范】",
+  "1. 禁止高频空轮询：严禁以 1 秒级间隔反复查询构建、测试、部署或工具状态只为确认“仍在运行”。",
+  "   - 短命令（预计 ≤20–30 秒）：直接同步执行到结束，不要后台化后再反复查状态。",
+  "   - 长耗时命令（构建、打包、测试、部署、批处理等预计 >30 秒）：若可用 Keyline 原生 `async_command_start` 工具，优先提交到宿主后台运行并立刻结束本轮——等待期间 0 Token，命令退出瞬间 Keyline 会自动唤醒你并带回退出码与日志；否则在单条脚本内等待完成。",
+  "   - 需轮询外部远端状态（如 CI / 审核 / 远端部署）时：把轮询循环写进单条脚本交给 `async_command_start`（或单次执行），脚本内用带封顶上限的间隔（如 5–15 秒，退避封顶 ≤30 秒），仅在完成、失败或状态变化时退出唤醒，禁止让模型逐轮退避或无上限等待。",
+  "   - 阻塞/耗时 Keyline MCP 工具（如 `boss_ask_decision`、`boss_request_secret`、`boss_request_capability`、`browser_request_takeover`、`keyline_run_tool` 等）：直接 await 或按提示立刻结束本轮等待自动唤醒，切勿外层短超时轮询。",
+  "2. 子代理默认轻量派生：仅在确有独立并行子任务时派生子代理；默认不复制完整父会话历史，只传精炼任务简报、目标路径与验收标准。",
+].join("\n");
+
+/**
  * Builds session-stable system/developer instructions (free of per-run IDs so prompt caches
  * stay warm and resumed sessions can skip redundant re-injection).
  */
@@ -1865,7 +1898,11 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
     return request.systemContext.trim();
   }
   const parts: string[] = [];
-  if (request.systemContext.trim()) parts.push(request.systemContext.trim());
+  const trimmedSystem = request.systemContext.trim();
+  if (trimmedSystem) parts.push(trimmedSystem);
+  if (!trimmedSystem.includes("【执行与上下文效率规范】")) {
+    parts.push(SHARED_EXECUTION_EFFICIENCY_GUIDANCE);
+  }
   parts.push(`Agent workspace (current working directory): ${request.cwd}`);
   if (request.orgSharedDir) {
     parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);

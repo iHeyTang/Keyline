@@ -1,0 +1,393 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  AsyncCommandManager,
+  buildAsyncCommandTriggerLabel,
+  buildAsyncCommandWakeupPrompt,
+  formatAsyncCommandDuration,
+  stripAnsi,
+} from "./async-command-manager.ts";
+import { AgentStore } from "./store.ts";
+import { AgentEngine } from "./engine.ts";
+import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
+
+async function mcpRpc(url, token, method, params = {}) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return res.json();
+}
+
+function parseMcpToolResult(rpcRes) {
+  if (rpcRes.error) {
+    throw new Error(rpcRes.error.message || JSON.stringify(rpcRes.error));
+  }
+  const text = rpcRes.result?.content?.[0]?.text ?? "{}";
+  if (rpcRes.result?.isError) {
+    throw new Error(text);
+  }
+  return JSON.parse(text);
+}
+
+function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 25) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs;
+    const tick = () => {
+      try {
+        const val = predicate();
+        if (val) {
+          resolve(val);
+          return;
+        }
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      if (Date.now() >= deadline) {
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for condition`));
+        return;
+      }
+      setTimeout(tick, intervalMs);
+    };
+    tick();
+  });
+}
+
+test("AsyncCommandManager executes shell command, flushes disk log, strips ANSI, and fires completion callback immediately", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-unit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const finished = [];
+  const manager = new AsyncCommandManager({
+    logDir: join(dir, "logs"),
+    onJobFinished: (snap) => finished.push(snap),
+  });
+  t.after(() => manager.close());
+
+  const started = manager.start({
+    command: "printf '\\033[32mBUILD_PASSED\\033[0m\\nline-2\\n'",
+    label: "快速构建",
+    cwd: dir,
+    runId: "run-1",
+    channelId: "channel:general",
+    agentId: "agent:dev",
+    wakeNote: "构建通过后继续部署",
+  });
+
+  assert.equal(started.status, "running");
+  assert.equal(started.label, "快速构建");
+  assert.equal(started.wakeOnComplete, true);
+  assert.ok(started.jobId.startsWith("acmd_"));
+
+  const done = await waitUntil(() => finished[0]);
+  assert.equal(done.jobId, started.jobId);
+  assert.equal(done.status, "completed");
+  assert.equal(done.exitCode, 0);
+  assert.ok(done.tailOutput.includes("BUILD_PASSED"));
+  assert.equal(done.tailOutput.includes("\x1b["), false, "ANSI codes should be stripped from tailOutput");
+
+  // Full log file must already be flushed on disk when onJobFinished fires
+  const diskLog = readFileSync(done.logPath, "utf8");
+  assert.ok(diskLog.includes("BUILD_PASSED"));
+  assert.ok(diskLog.includes("line-2"));
+
+  const triggerLabel = buildAsyncCommandTriggerLabel(done);
+  assert.match(triggerLabel, /后台命令已完成.*快速构建.*退出码 0/);
+
+  const wakeupPrompt = buildAsyncCommandWakeupPrompt(done);
+  assert.ok(wakeupPrompt.includes("快速构建"));
+  assert.ok(wakeupPrompt.includes("BUILD_PASSED"));
+  assert.ok(wakeupPrompt.includes("构建通过后继续部署"));
+  assert.ok(wakeupPrompt.includes(done.logPath));
+
+  assert.equal(stripAnsi("\x1b[31merr\x1b[0m"), "err");
+  assert.equal(formatAsyncCommandDuration(450), "450ms");
+  assert.equal(formatAsyncCommandDuration(125_000), "2m 5s");
+});
+
+test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup on cancel, and tracks acknowledgement", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-edge-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const finished = [];
+  const manager = new AsyncCommandManager({
+    logDir: join(dir, "logs"),
+    maxConcurrentPerScope: 2,
+    onJobFinished: (snap) => finished.push(snap),
+  });
+  t.after(() => manager.close());
+
+  // 1. Non-zero exit code -> failed + wakeup callback
+  const failJob = manager.start({
+    command: "echo FAIL_REASON >&2; exit 7",
+    label: "失败测试",
+    cwd: dir,
+    runId: "run-fail",
+    channelId: "ch-1",
+    agentId: "agent:dev",
+  });
+  const failedDone = await waitUntil(() => finished.find((j) => j.jobId === failJob.jobId));
+  assert.equal(failedDone.status, "failed");
+  assert.equal(failedDone.exitCode, 7);
+  assert.ok(failedDone.tailOutput.includes("FAIL_REASON"));
+  assert.match(buildAsyncCommandTriggerLabel(failedDone), /后台命令执行失败.*退出码 7/);
+
+  // 2. Timeout terminates stubborn child and wakes agent with timed_out
+  const timeoutJob = manager.start({
+    command: "sleep 30",
+    label: "超时任务",
+    cwd: dir,
+    timeoutSec: 1,
+    runId: "run-timeout",
+    channelId: "ch-2",
+    agentId: "agent:dev",
+  });
+  const timedOutDone = await waitUntil(() => finished.find((j) => j.jobId === timeoutJob.jobId), 5_000);
+  assert.equal(timedOutDone.status, "timed_out");
+  assert.match(buildAsyncCommandTriggerLabel(timedOutDone), /超时终止/);
+
+  // 3. Explicit cancel kills child and suppresses wakeup; also test per-scope concurrency cap
+  const longA = manager.start({
+    command: "sleep 30",
+    label: "长任务A",
+    cwd: dir,
+    runId: "run-cap",
+    channelId: "ch-cap",
+    agentId: "agent:dev",
+  });
+  const longB = manager.start({
+    command: "sleep 30",
+    label: "长任务B",
+    cwd: dir,
+    runId: "run-cap",
+    channelId: "ch-cap",
+    agentId: "agent:dev",
+  });
+  assert.throws(
+    () => manager.start({
+      command: "sleep 30",
+      label: "超限任务C",
+      cwd: dir,
+      runId: "run-cap",
+      channelId: "ch-cap",
+      agentId: "agent:dev",
+    }),
+    /上限 2 个/,
+  );
+
+  const cancelRes = manager.cancel(longA.jobId, { reason: "不再需要", suppressWakeup: true });
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.alreadyFinished, false);
+  assert.equal(cancelRes.job?.status, "cancelled");
+  manager.cancel(longB.jobId, { suppressWakeup: true });
+
+  // Give OS a moment to deliver close events and verify neither cancelled job triggered wakeup
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(finished.some((j) => j.jobId === longA.jobId || j.jobId === longB.jobId), false);
+
+  // 4. Same-run acknowledgement of terminal job marks wakeAcknowledged = true
+  const ackJob = manager.start({
+    command: "echo QUICK_ACK",
+    label: "快结束任务",
+    cwd: dir,
+    wakeOnComplete: false,
+    runId: "run-ack",
+    channelId: "ch-ack",
+    agentId: "agent:dev",
+  });
+  await waitUntil(() => manager.getStatus(ackJob.jobId)?.status === "completed");
+  const snap = manager.getStatus(ackJob.jobId, { acknowledgeByRunId: "run-ack" });
+  assert.equal(snap?.wakeAcknowledged, true);
+  assert.equal(manager.isWakeAcknowledged(ackJob.jobId), true);
+});
+
+test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety modes, keep Matter running while waiting, auto-wake on exit, and cancel on Matter stop", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-engine-"));
+  const store = new AgentStore(join(dir, "agent.sqlite"));
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
+  t.after(async () => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Permission classifier checks
+  assert.equal(classifyKeylineNativeMcpPermission("mcp__keyline__async_command_status", "readonly")?.decision, "allow");
+  assert.equal(classifyKeylineNativeMcpPermission("mcp__keyline__async_command_start", "readonly")?.decision, "reject");
+  assert.equal(classifyKeylineNativeMcpPermission("mcp__keyline__async_command_cancel", "readonly")?.decision, "reject");
+  assert.equal(classifyKeylineNativeMcpPermission("mcp__keyline__async_command_start", "workspace_write")?.decision, "allow");
+
+  const org = store.workspace.listOrganizations()[0];
+  const devAgent = store.workspace.upsertAgent({
+    orgId: org?.id,
+    name: "研发工程师",
+    description: "负责构建与发布",
+    systemPrompt: "你是研发工程师。",
+    executionSafetyMode: "workspace_write",
+  });
+  const readonlyAgent = store.workspace.upsertAgent({
+    orgId: org?.id,
+    name: "只读审校员",
+    description: "只读审查",
+    systemPrompt: "你是只读审校员。",
+    executionSafetyMode: "readonly",
+  });
+
+  // 1. Readonly partner cannot see or call async_command_start / async_command_cancel, can see async_command_status
+  const roIssued = await engine.mcp.issueToken({
+    runId: "run-ro-1",
+    channelId: "channel:general",
+    agentId: readonlyAgent.id,
+    role: "member",
+    agent: readonlyAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const roTools = (await mcpRpc(roIssued.url, roIssued.token, "tools/list")).result.tools.map((x) => x.name);
+  assert.ok(roTools.includes("async_command_status"));
+  assert.equal(roTools.includes("async_command_start"), false);
+  assert.equal(roTools.includes("async_command_cancel"), false);
+  const roStartRes = await mcpRpc(roIssued.url, roIssued.token, "tools/call", {
+    name: "async_command_start",
+    arguments: { command: "echo hi" },
+  });
+  assert.ok(roStartRes.error, "readonly partner calling async_command_start must be rejected with RPC error");
+  assert.match(String(roStartRes.error?.message ?? ""), /无权调用|只读/);
+
+  // 2. External trust scope cannot see or call any async_command_* tool
+  const extIssued = await engine.mcp.issueToken({
+    runId: "run-ext-1",
+    channelId: "channel:general",
+    agentId: devAgent.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "external_group",
+  });
+  const extTools = (await mcpRpc(extIssued.url, extIssued.token, "tools/list")).result.tools.map((x) => x.name);
+  assert.equal(extTools.includes("async_command_start"), false);
+  assert.equal(extTools.includes("async_command_status"), false);
+  assert.equal(extTools.includes("async_command_cancel"), false);
+
+  // 3. Owner writable Matter: start async command -> turn finishes cleanly -> Matter stays 'running' -> exits -> auto-wakes with followup + system_notice metadata
+  const matter = store.createBackgroundTask({
+    requestId: "req-acmd-matter-1",
+    orgId: org?.id,
+    title: "打包并验证发布",
+    text: "请执行构建并在完成后验收",
+    channelId: "channel:general",
+    assigneeAgentId: devAgent.id,
+    ownerAgentId: devAgent.id,
+    taskKind: "matter",
+  });
+  const matterIssued = await engine.mcp.issueToken({
+    runId: "run-matter-1",
+    channelId: "channel:general",
+    agentId: devAgent.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const ownerTools = (await mcpRpc(matterIssued.url, matterIssued.token, "tools/list")).result.tools.map((x) => x.name);
+  assert.ok(ownerTools.includes("async_command_start"));
+  assert.ok(ownerTools.includes("async_command_status"));
+  assert.ok(ownerTools.includes("async_command_cancel"));
+
+  const startedPayload = parseMcpToolResult(await mcpRpc(matterIssued.url, matterIssued.token, "tools/call", {
+    name: "async_command_start",
+    arguments: {
+      command: "sleep 0.35 && echo DIST_BUNDLE_OK",
+      label: "生产包构建",
+      wakeNote: "确认产物无报错后收尾汇报",
+    },
+  }));
+  assert.equal(startedPayload.ok, true);
+  assert.equal(startedPayload.job.status, "running");
+  assert.match(startedPayload.instruction, /立刻结束本轮/);
+
+  // Listing / inspecting status while running returns the running job with anti-polling note
+  const statusWhileRunning = parseMcpToolResult(await mcpRpc(matterIssued.url, matterIssued.token, "tools/call", {
+    name: "async_command_status",
+    arguments: { jobId: startedPayload.job.jobId },
+  }));
+  assert.equal(statusWhileRunning.job.status, "running");
+  assert.match(String(statusWhileRunning.note ?? ""), /请勿循环轮询/);
+
+  // Simulate originating Matter turn finishing while the host async command is still running:
+  // Orchestrator must keep Matter in 'running' (NOT prematurely 'completed')!
+  store.background.updateMatterMeta(matter.id, { status: "completed", finishedAt: Date.now() }, Date.now());
+  engine.orchestrator.onTaskRunFinished(matter.id, "completed", "已启动生产包构建，完成后会自动继续。");
+  const midMatter = store.background.task(matter.id);
+  assert.equal(midMatter.matterPhase, "running", "Matter must stay running while host async command is active");
+  assert.equal(midMatter.disposition, "in_progress");
+  assert.match(midMatter.bossSummary ?? "", /正在后台执行命令：生产包构建（完成后自动续跑）/);
+
+  // Wait for the host command to exit and auto-enqueue the wakeup followup
+  const followup = await waitUntil(() => {
+    const list = store.listFollowupsForMatter(matter.id, false);
+    return list.find((f) => f.text.includes(startedPayload.job.jobId));
+  }, 5_000);
+  assert.equal(store.background.hasTaskByRequestId(`async-cmd:${startedPayload.job.jobId}`), true);
+  assert.equal(followup.assigneeAgentId, devAgent.id);
+  assert.ok(followup.text.includes("DIST_BUNDLE_OK"));
+  assert.ok(followup.text.includes("确认产物无报错后收尾汇报"));
+  assert.ok(followup.text.includes(startedPayload.job.logPath));
+
+  const xray = store.getMatterXray(matter.id);
+  const wakeMail = xray.timeline.find(
+    (ev) => ev.kind === "mail" && ev.subKind === "boss_instruction" && ev.metadata?.triggerKind === "async_command_completed",
+  );
+  assert.ok(wakeMail, "wakeup must emit a boss_instruction mail tagged triggerKind=async_command_completed");
+  assert.equal(wakeMail.metadata?.asyncCommandStatus, "completed");
+  assert.match(String(wakeMail.metadata?.triggerLabel ?? ""), /后台命令已完成.*生产包构建/);
+
+  // 4. Stopping a Matter cancels active async commands immediately and suppresses wakeup
+  const matter2 = store.createBackgroundTask({
+    requestId: "req-acmd-matter-2",
+    orgId: org?.id,
+    title: "可取消的长任务",
+    text: "测试停止事项时清理后台进程",
+    channelId: "channel:general",
+    assigneeAgentId: devAgent.id,
+    ownerAgentId: devAgent.id,
+    taskKind: "matter",
+  });
+  const matter2Issued = await engine.mcp.issueToken({
+    runId: "run-matter-2",
+    channelId: "channel:general",
+    agentId: devAgent.id,
+    taskId: matter2.id,
+    rootTaskId: matter2.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const longPayload = parseMcpToolResult(await mcpRpc(matter2Issued.url, matter2Issued.token, "tools/call", {
+    name: "async_command_start",
+    arguments: { command: "sleep 30", label: "可终止构建" },
+  }));
+  store.background.updateMatterMeta(matter2.id, { status: "completed", matterPhase: "running", disposition: "in_progress" }, Date.now());
+
+  await engine.handle("background_stop", { taskId: matter2.id });
+  const stoppedJob = engine.asyncCommands.getStatus(longPayload.job.jobId);
+  assert.equal(stoppedJob?.status, "cancelled");
+  assert.equal(store.background.task(matter2.id).matterPhase, "cancelled");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(store.listFollowupsForMatter(matter2.id, false).length, 0, "cancelled async command must never enqueue a ghost wakeup");
+});

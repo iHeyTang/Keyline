@@ -22,6 +22,7 @@ export interface OrchestratorCallbacks {
   onStateChange: (channelId: string) => void;
   scheduleTick: () => void;
   isRunActive?: (runId: string) => boolean;
+  getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string }>;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
   onMatterDelivered?: (matter: MatterSummary) => void;
@@ -612,6 +613,11 @@ export class TeamOrchestrator {
       deferTick?: boolean;
       priorityBoost?: number;
       triggerMeta?: Record<string, unknown>;
+      assigneeAgentId?: string;
+      titlePrefix?: string;
+      requestId?: string;
+      promptLead?: string;
+      bossSummary?: string;
     },
   ) {
     const cleanText = instruction.trim();
@@ -624,7 +630,10 @@ export class TeamOrchestrator {
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.backgroundDetail(rootId, false).task;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
-    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
+    const ownerAgentId = options?.assigneeAgentId?.trim()
+      || matter.ownerAgentId
+      || matter.assigneeAgentId
+      || this.store.workspace.getSecretaryAgent().id;
 
     const existingFollowups = this.store.listFollowupsForMatter(rootId, false);
     const latestCompletedFollowup = [...existingFollowups]
@@ -634,7 +643,7 @@ export class TeamOrchestrator {
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
 
     const promptSections = [
-      `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`,
+      options?.promptLead?.trim() || `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`,
       displayBody,
       ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
       `---`,
@@ -650,8 +659,8 @@ export class TeamOrchestrator {
 
     const followup = this.store.createBackgroundTask({
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
-      requestId: `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
-      title: `跟进响应：${matter.title}`,
+      requestId: options?.requestId?.trim() || `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
+      title: `${options?.titlePrefix?.trim() || "跟进响应"}：${matter.title}`,
       text: promptSections.join("\n\n"),
       ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       channelId,
@@ -677,7 +686,7 @@ export class TeamOrchestrator {
       rootTaskId: rootId,
       toAgentId: ownerAgentId,
       kind: "boss_instruction",
-      subject: `补充指示：${matter.title}`,
+      subject: `${options?.titlePrefix?.trim() || "补充指示"}：${matter.title}`,
       body: mailBody,
       ...(followupArtifactIds.length > 0 ? { artifactIds: followupArtifactIds } : {}),
       metadata: {
@@ -699,7 +708,7 @@ export class TeamOrchestrator {
       waitingMeta: null,
       closedAt: null,
       handoffBrief: null,
-      bossSummary: `已收到你的指示：${boundText(displayBody, 100)}`,
+      bossSummary: options?.bossSummary?.trim() || `已收到你的指示：${boundText(displayBody, 100)}`,
     });
 
     if (!options?.deferTick) {
@@ -973,9 +982,17 @@ export class TeamOrchestrator {
     const hasActiveFollowups = this.store.listFollowupsForMatter(rootTaskId, true)
       .some((f) => f.status === "queued" || f.status === "running");
     const hasActiveReviews = this.store.hasActiveReviews(rootTaskId);
+    const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootTaskId) ?? [];
     const rootRunning = updated.status === "running";
 
-    if (subtasks.length > 0 && subtasks.every((s) => s.status === "completed") && !hasActiveFollowups && !hasActiveReviews && !rootRunning) {
+    if (
+      subtasks.length > 0
+      && subtasks.every((s) => s.status === "completed")
+      && !hasActiveFollowups
+      && !hasActiveReviews
+      && activeAsyncCommands.length === 0
+      && !rootRunning
+    ) {
       this.store.cancelQueuedRecoveries(rootTaskId, "全部子步骤已完成，取消冗余排查");
       const finalizeRequestId = `finalize:${rootTaskId}`;
       const alreadyFinalized = this.store.background.hasTaskByRequestId(finalizeRequestId);
@@ -1621,6 +1638,7 @@ export class TeamOrchestrator {
       const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: task.id, status: "pending", limit: 1 });
       const hasLiveWork = this.store.hasActiveMatterWork(task.id, task.id);
       const hasActiveRecovery = this.store.hasActiveRecovery(task.id, task.id);
+      const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(task.id) ?? [];
       this.store.recomputeMatterProgress(task.id);
       if (pendingDecisions.length > 0) {
         // Never overwrite an active Boss Decision Card back to running/completed when the escalating run wraps up.
@@ -1639,6 +1657,14 @@ export class TeamOrchestrator {
             ? `已拆分为 ${subtasks.length} 项协作步骤（已完成 ${done}/${subtasks.length}）`
             : "正在继续处理你的补充指示",
         });
+      } else if (activeAsyncCommands.length > 0) {
+        this.store.updateMatterMeta(task.id, {
+          matterPhase: "running",
+          disposition: "in_progress",
+          bossSummary: activeAsyncCommands.length === 1
+            ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
+            : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`,
+        });
       } else {
         this.finalizeMatterDelivery(task.id, {
           resultText,
@@ -1653,8 +1679,9 @@ export class TeamOrchestrator {
       const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
       if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0) {
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
+        const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
         const summaryLine = extractReadableSummary(resultText, 140) || "已完成跟进并更新交付";
-        if (!hasLiveWork) {
+        if (!hasLiveWork && activeAsyncCommands.length === 0) {
           this.finalizeMatterDelivery(rootId, {
             resultText,
             summaryFallback: summaryLine,
@@ -1667,7 +1694,11 @@ export class TeamOrchestrator {
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
             disposition: "in_progress",
-            bossSummary: summaryLine,
+            bossSummary: !hasLiveWork && activeAsyncCommands.length > 0
+              ? (activeAsyncCommands.length === 1
+                ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
+                : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
+              : summaryLine,
           });
         }
       }
@@ -1685,12 +1716,17 @@ export class TeamOrchestrator {
           body: boundText(resultText || "已完成排查并调整后续步骤。", 2_000),
         });
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
+        const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
         const summaryLine = extractReadableSummary(resultText, 140) || "负责人已完成排查并恢复推进";
-        if (hasLiveWork) {
+        if (hasLiveWork || activeAsyncCommands.length > 0) {
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
             disposition: "in_progress",
-            bossSummary: summaryLine,
+            bossSummary: !hasLiveWork && activeAsyncCommands.length > 0
+              ? (activeAsyncCommands.length === 1
+                ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
+                : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
+              : summaryLine,
           });
         } else {
           const blocked = this.store.hasBlockedQueuedSubtask(rootId);
