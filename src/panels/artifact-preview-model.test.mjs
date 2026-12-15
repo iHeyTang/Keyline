@@ -254,11 +254,17 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
   assert.equal(formatMediaTime(3661), "1:01:01");
   assert.equal(formatMediaTime(Number.NaN), "0:00");
 
-  // Multi-media container wraps horizontally so 16:9 + 9:16 videos sit side by side
+  // Multi-media container wraps horizontally so 16:9 + 9:16 videos sit side by side,
+  // while non-media file cards always claim their own full flex row without being clamped by max-width
   const agentCss = readFileSync(new URL("./agent.css", import.meta.url), "utf8");
   const artifactsRule = agentCss.match(/\.agent-artifacts\s*\{[^}]*\}/s)?.[0] ?? "";
   assert.match(artifactsRule, /display:\s*flex/);
   assert.match(artifactsRule, /flex-wrap:\s*wrap/);
+  const fileCardRowRule = agentCss.match(/\.agent-artifacts\s*>\s*\.agent-file-card-row\s*\{[^}]*\}/s)?.[0] ?? "";
+  assert.match(fileCardRowRule, /flex:\s*0\s+0\s+100%/);
+  assert.doesNotMatch(fileCardRowRule, /max-width:/);
+  const previewSrc = readFileSync(new URL("./AgentArtifactPreview.tsx", import.meta.url), "utf8");
+  assert.match(previewSrc, /<div className="agent-file-card-row">\s*<StreamCard[^>]*className="agent-file-card"/s);
 });
 
 test("shouldPreviewArtifactInSidebar routes all artifact badges and cards (including media) to the Files sidebar", () => {

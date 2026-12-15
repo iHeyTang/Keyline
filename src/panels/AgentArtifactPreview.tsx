@@ -1532,27 +1532,29 @@ export function AgentArtifactCard({
     return <InlineMediaArtifactCard artifact={artifact} kind={kind} active={active} onOpenPreview={onOpenPreview} />;
   }
   return (
-    <StreamCard category="resource" tone="neutral" size="compact" active={active} className="agent-file-card">
-      <StreamCardHeader
-        onPrimaryClick={() => onOpenPreview(artifact)}
-        primaryAriaLabel={`预览 ${artifact.name}`}
-        leading={(
-          <StreamCardIcon tone={fileKindIconTone(kind)}>
-            <FileTypeIcon kind={kind} />
-          </StreamCardIcon>
-        )}
-        title={artifact.name}
-        titleAttr={artifact.name}
-        subtitle={formatArtifactDetails(artifact)}
-        trailing={(
-          <>
-            <ArtifactExtensionButton artifact={artifact} />
-            <SaveArtifact file={artifact} compact onError={setSaveError} />
-          </>
-        )}
-      />
-      {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
-    </StreamCard>
+    <div className="agent-file-card-row">
+      <StreamCard category="resource" tone="neutral" size="compact" active={active} className="agent-file-card">
+        <StreamCardHeader
+          onPrimaryClick={() => onOpenPreview(artifact)}
+          primaryAriaLabel={`预览 ${artifact.name}`}
+          leading={(
+            <StreamCardIcon tone={fileKindIconTone(kind)}>
+              <FileTypeIcon kind={kind} />
+            </StreamCardIcon>
+          )}
+          title={artifact.name}
+          titleAttr={artifact.name}
+          subtitle={formatArtifactDetails(artifact)}
+          trailing={(
+            <>
+              <ArtifactExtensionButton artifact={artifact} />
+              <SaveArtifact file={artifact} compact onError={setSaveError} />
+            </>
+          )}
+        />
+        {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
+      </StreamCard>
+    </div>
   );
 }
 

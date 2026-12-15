@@ -470,6 +470,10 @@
   gap: 8px;
 }
 .agent-artifacts > .agent-media-card { flex: 0 0 auto; }
+.agent-artifacts > .agent-file-card-row {
+  flex: 0 0 100%;
+  min-width: 0;
+}
 .agent-artifacts > .agent-file-card { flex: 0 1 100%; }
 .agent-artifact {
   display: flex;
