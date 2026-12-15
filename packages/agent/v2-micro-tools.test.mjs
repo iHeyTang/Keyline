@@ -110,6 +110,50 @@ test("tool_registry CRUD, builtin sync preserves counters, and prevents deleting
   }
 });
 
+test("listTools keeps canonical builtin order and stable custom order even after runs increment usage counts", () => {
+  const dir = makeTempDir("keyline-tools-order-");
+  const store = new AgentStore(dir);
+  try {
+    const initialIds = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
+    assert.ok(initialIds.length >= 4);
+
+    // Clicking/running tools later in the list must NOT make them jump ahead in listTools()
+    const targetId = initialIds[initialIds.length - 1];
+    store.workspace.recordToolRun(targetId, "human", null);
+    store.workspace.recordToolRun(targetId, "human", null);
+    store.workspace.recordToolRun(targetId, "agent", null);
+
+    const afterRunIds = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
+    assert.deepEqual(afterRunIds, initialIds);
+    assert.equal(store.workspace.getTool(targetId).humanRunCount, 2);
+    assert.equal(store.workspace.getTool(targetId).agentRunCount, 1);
+
+    // Custom tools also keep stable creation order regardless of run count
+    const firstCustom = store.workspace.upsertTool({
+      slug: "alpha-helper",
+      title: "Alpha Helper",
+      description: "First custom tool",
+      sourceKind: "agent_authored",
+      inputSchema: { type: "object", properties: {} },
+    }, 1000);
+    const secondCustom = store.workspace.upsertTool({
+      slug: "beta-helper",
+      title: "Beta Helper",
+      description: "Second custom tool",
+      sourceKind: "agent_authored",
+      inputSchema: { type: "object", properties: {} },
+    }, 2000);
+    store.workspace.recordToolRun(secondCustom.id, "human", null);
+    store.workspace.recordToolRun(secondCustom.id, "human", null);
+
+    const customIds = store.workspace.listTools({ sourceKind: "agent_authored" }).map((t) => t.id);
+    assert.deepEqual(customIds, [firstCustom.id, secondCustom.id]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("importMicroToolPackage rejects symlinks & unsupported permissions, and sandbox blocks outside fs reads", async () => {
   const workDir = makeTempDir("keyline-micro-sec-");
   try {

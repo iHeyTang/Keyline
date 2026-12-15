@@ -123,7 +123,7 @@ test("Updater semver check & sanitized diagnostic bundle export (zero secrets)",
   }
 });
 
-test("End-to-End Desktop Workbench Regression: Org/Project/Memory/ToolHub/WebWatcher/Sandbox/BackupV2/CLI Bridge", async () => {
+test("End-to-End Desktop Workbench Regression: Org/Project/Memory/BuiltinTools/WebWatcher/Sandbox/BackupV2/CLI Bridge", async () => {
   const prevDisable = process.env.KEYLINE_DISABLE_CLI_BRIDGE;
   delete process.env.KEYLINE_DISABLE_CLI_BRIDGE;
 
@@ -199,17 +199,16 @@ test("End-to-End Desktop Workbench Regression: Org/Project/Memory/ToolHub/WebWat
     assert.ok(auditReport.conflicts.length >= 1);
     assert.ok(auditReport.totalChecked >= 2);
 
-    // 3. Tool Hub: install official template + clipboard trigger evaluation
-    const catalog = await engineA.handle("tool_hub_catalog", {});
-    assert.ok(catalog.tools.length >= 4);
-    const firstSlug = catalog.tools[0].slug;
-    const installed = await engineA.handle("tool_hub_install", { slug: firstSlug });
-    assert.equal(installed.tool.slug, firstSlug);
-    const trigMatch = await engineA.handle("tool_triggers_evaluate", {
-      kind: "clipboard_change",
-      text: '{"ok":true,"items":[1,2,3]}',
+    // 3. Built-in tools list stays stable and supports 0-Token local tool chain piping
+    const listedTools = await engineA.handle("tools_list", {});
+    assert.ok(listedTools.length >= 4);
+    const chainRes = await engineA.handle("tool_chain_run", {
+      initialInput: { text: '{"ok":true,"items":[1,2,3]}' },
+      steps: [
+        { toolId: "keyline.json-viewer", input: { operation: "format" } },
+      ],
     });
-    assert.ok(Array.isArray(trigMatch.matches));
+    assert.equal(chainRes.steps.length, 1);
 
     // 4. WebWatcher 0-Token gate: baseline -> unchanged skip -> changed diff trigger
     const watcher = await engineA.handle("web_watcher_create", {

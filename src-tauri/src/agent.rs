@@ -567,8 +567,6 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "partner_architect_draft"
         | "automation_draft_from_text"
         | "micro_tool_draft"
-        | "tool_hub_catalog"
-        | "tool_hub_install"
         | "tool_a2ui_init"
         | "tool_a2ui_action"
         | "matter_workspace_diff"
@@ -1511,9 +1509,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "micro_tool_draft",
     "micro_tool_test",
     "micro_tool_publish",
-    "tool_hub_catalog",
-    "tool_hub_install",
-    "tool_triggers_evaluate",
     "tool_chain_run",
     "memory_audit_conflicts",
     "memory_consolidate",

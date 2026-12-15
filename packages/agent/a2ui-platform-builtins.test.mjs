@@ -6,7 +6,6 @@ import test from "node:test";
 import { applyA2UIMessages, normalizeA2UIResponse } from "./a2ui.ts";
 import { BUILTIN_A2UI_TOOLS, runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { convertUnitBatch, evaluateSafeMathExpression, parseColorString } from "./local-utilities.ts";
-import { matchMicroToolTriggers, verifyArchiveSha256 } from "./tool-hub.ts";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
 
@@ -34,7 +33,7 @@ test("A2UI protocol reducer handles Table, Chart, Markdown, Progress, and Timeli
   assert.equal(surface.components.tl.type, "Timeline");
 });
 
-test("Local 0-Token utilities and new built-in tools (color-picker, calc-converter, image-compressor, quick-files)", () => {
+test("Local 0-Token utilities and built-in tools (color-picker, calc-converter, image-compressor, quick-files)", () => {
   assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.color-picker"));
   assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.calc-converter"));
   assert.ok(BUILTIN_A2UI_TOOLS.some((t) => t.id === "keyline.image-compressor"));
@@ -65,45 +64,12 @@ test("Local 0-Token utilities and new built-in tools (color-picker, calc-convert
   assert.equal(headlessCalc.output.formatted, "8760");
 });
 
-test("Tool Hub installs official multi-file templates, verifies SHA-256, matches triggers, and pipes tool chains", async () => {
-  const sampleBuf = Buffer.from("hello-kltool");
-  const validHash = verifyArchiveSha256(sampleBuf);
-  assert.equal(validHash.ok, true);
-  assert.equal(verifyArchiveSha256(sampleBuf, validHash.actual).ok, true);
-  assert.equal(verifyArchiveSha256(sampleBuf, "0000deadbeef").ok, false);
-
-  const dir = mkdtempSync(join(tmpdir(), "keyline-toolhub-test-"));
+test("Built-in tools support 0-Token tool chain piping and preserve stable list order", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-builtins-chain-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
   try {
-    const catalogBefore = await engine.handle("tool_hub_catalog", {});
-    assert.ok(catalogBefore.tools.length >= 4);
-    assert.equal(catalogBefore.tools.find((t) => t.slug === "csv-chart-explorer").installed, false);
-
-    // Install CSV explorer and JWT inspector official templates
-    const csvInstalled = await engine.handle("tool_hub_install", { slug: "csv-chart-explorer" });
-    assert.equal(csvInstalled.tool.slug, "csv-chart-explorer");
-    const jwtInstalled = await engine.handle("tool_hub_install", { slug: "jwt-http-inspector" });
-    assert.equal(jwtInstalled.tool.slug, "jwt-http-inspector");
-
-    // Verify catalog now marks them installed
-    const catalogAfter = await engine.handle("tool_hub_catalog", {});
-    assert.equal(catalogAfter.tools.find((t) => t.slug === "csv-chart-explorer").installed, true);
-
-    // Verify clipboard_change event trigger matching on JWT and CSV
-    const jwtMatches = engine.handle("tool_triggers_evaluate", {
-      kind: "clipboard_change",
-      text: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IktleWxpbmUifQ.sig123",
-    });
-    assert.ok(jwtMatches.matches.some((m) => m.slug === "jwt-http-inspector"));
-
-    const csvMatches = matchMicroToolTriggers(store.workspace.listTools(), {
-      kind: "clipboard_change",
-      text: "name,score\nalice,95\nbob,88",
-    });
-    assert.ok(csvMatches.some((m) => m.slug === "csv-chart-explorer"));
-
-    // Verify 0-Token tool chain piping: JSON formatter -> CSV/JSON explorer (or built-in tools chain)
+    const beforeOrder = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
     const chain = await engine.handle("tool_chain_run", {
       initialInput: { text: '{"a":1,"b":2}' },
       steps: [
@@ -113,6 +79,8 @@ test("Tool Hub installs official multi-file templates, verifies SHA-256, matches
     });
     assert.equal(chain.steps.length, 2);
     assert.equal(chain.finalOutput.formatted, "42");
+    const afterOrder = store.workspace.listTools({ sourceKind: "builtin" }).map((t) => t.id);
+    assert.deepEqual(afterOrder, beforeOrder);
   } finally {
     await engine.close();
     store.close();

@@ -12,7 +12,7 @@ import type {
   ToolRunResult,
   ToolScopeMode,
 } from "../../packages/agent/protocol.ts";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { effectiveToolScopeMode, partitionToolsByScope } from "../shared/capability-scope";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
@@ -227,41 +227,6 @@ export function ToolsWorkspaceView({
   const [busyMeta, setBusyMeta] = useState(false);
   const [toolDataInfo, setToolDataInfo] = useState<ToolDataInfo | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ToolRegistryRecord | null>(null);
-  const [toolHubOpen, setToolHubOpen] = useState(false);
-  const [toolHubLoading, setToolHubLoading] = useState(false);
-  const [toolHubRegistryUrl, setToolHubRegistryUrl] = useState("");
-  const [toolHubError, setToolHubError] = useState("");
-  const [toolHubBusySlug, setToolHubBusySlug] = useState<string | null>(null);
-  const [toolHubItems, setToolHubItems] = useState<{
-    slug: string;
-    title: string;
-    description: string;
-    version: string;
-    author: string;
-    category: string;
-    source: string;
-    tags: string[];
-    installed: boolean;
-    downloadUrl?: string;
-    sha256?: string;
-  }[]>([]);
-
-  const loadToolHub = useCallback(async (registryUrl = "") => {
-    setToolHubLoading(true);
-    setToolHubError("");
-    try {
-      const res = await invoke<{ tools: typeof toolHubItems; remoteError?: string }>("agent_workspace_rpc", {
-        method: "tool_hub_catalog",
-        args: registryUrl.trim() ? { registryUrl: registryUrl.trim() } : {},
-      });
-      setToolHubItems(res.tools ?? []);
-      if (res.remoteError) setToolHubError(res.remoteError);
-    } catch (err) {
-      setToolHubError(typeof err === "string" ? err : err instanceof Error ? err.message : "加载工具市场失败。");
-    } finally {
-      setToolHubLoading(false);
-    }
-  }, []);
   const [pendingImport, setPendingImport] = useState<
     | { kind: "archive"; archiveBase64: string; preview: KltoolImportPreview }
     | { kind: "directory"; sourceDir: string; preview: KltoolImportPreview }
@@ -840,16 +805,6 @@ export function ToolsWorkspaceView({
         ) : (
           <div className="pp-header-action-group">
             <CapabilityBoundaryButton current="micro_tool" />
-            <Button
-              variant="glass"
-              size="small"
-              onClick={() => {
-                setToolHubOpen(true);
-                void loadToolHub(toolHubRegistryUrl);
-              }}
-            >
-              工具市场
-            </Button>
             <Button variant="glass" size="small" onClick={onCreateMicroTool}>
               + 新建微工具
             </Button>
@@ -1464,83 +1419,6 @@ export function ToolsWorkspaceView({
         }}
         onConfirm={(purgeData) => { void handleConfirmDelete(purgeData); }}
       />
-
-      <Modal
-        open={toolHubOpen}
-        onCancel={() => { if (!toolHubBusySlug) setToolHubOpen(false); }}
-        title="Keyline 工具市场 (Tool Hub)"
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              type="url"
-              placeholder="可选：输入自定义 HTTPS Tool Hub 仓库 JSON 地址…"
-              value={toolHubRegistryUrl}
-              onChange={(e) => setToolHubRegistryUrl(e.target.value)}
-              style={{ flex: 1, padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)" }}
-            />
-            <Button variant="capsule" size="small" disabled={toolHubLoading} onClick={() => void loadToolHub(toolHubRegistryUrl)}>
-              {toolHubLoading ? "加载中…" : "刷新"}
-            </Button>
-          </div>
-          {toolHubError && <p className="keyline-error-text" role="alert" style={{ margin: 0, fontSize: 12 }}>{toolHubError}</p>}
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 420, overflowY: "auto" }}>
-            {toolHubItems.map((item) => (
-              <div
-                key={`${item.source}:${item.slug}`}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 12,
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  border: "1px solid var(--border-subtle, rgba(127,127,127,0.18))",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>
-                    {item.title} <span style={{ fontSize: 11, color: "var(--muted)", fontWeight: 400 }}>v{item.version} · {item.author}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>{item.description}</div>
-                </div>
-                <Button
-                  variant={item.installed ? "capsule" : "filled"}
-                  size="small"
-                  disabled={Boolean(toolHubBusySlug)}
-                  onClick={async () => {
-                    setToolHubBusySlug(item.slug);
-                    setToolHubError("");
-                    try {
-                      const res = await invoke<{ tool: ToolRegistryRecord }>("agent_workspace_rpc", {
-                        method: "tool_hub_install",
-                        args: {
-                          slug: item.slug,
-                          ...(item.downloadUrl ? { downloadUrl: item.downloadUrl } : {}),
-                          ...(item.sha256 ? { sha256: item.sha256 } : {}),
-                        },
-                      });
-                      await loadToolHub(toolHubRegistryUrl);
-                      void loadTools();
-                      onToolsChanged?.();
-                      if (res?.tool?.id) {
-                        selectTool(res.tool.id);
-                        setToolHubOpen(false);
-                      }
-                    } catch (err) {
-                      setToolHubError(typeof err === "string" ? err : err instanceof Error ? err.message : "安装失败。");
-                    } finally {
-                      setToolHubBusySlug(null);
-                    }
-                  }}
-                >
-                  {toolHubBusySlug === item.slug ? "安装中…" : item.installed ? "重新安装" : "一键安装"}
-                </Button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 }
