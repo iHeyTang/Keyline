@@ -27,6 +27,13 @@ export interface A2UIOption {
 }
 
 export type A2UIKeyValueLayout = "inline" | "grid" | "list";
+export type A2UIKeyValueListDensity = "compact" | "stacked";
+export type A2UIKeyValueListValueStyle = "pill" | "tag" | "plain";
+
+export interface A2UIKeyValueListPresentation {
+  density: A2UIKeyValueListDensity;
+  valueStyle: A2UIKeyValueListValueStyle;
+}
 
 export interface A2UIKeyValueItem {
   label: string;
@@ -1074,6 +1081,105 @@ export function resolveEffectiveKeyValueLayout(
     return note.length > 0 || label.length > 12 || value.length > 10;
   });
   return hasVerboseEntry ? "list" : "grid";
+}
+
+/**
+ * Estimate horizontal display width in half-width character units
+ * (ASCII ≈ 1, CJK / fullwidth punctuation / emoji ≈ 2).
+ */
+export function estimateA2UITextVisualWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      (code >= 0x1100 && code <= 0x115f)
+      || (code >= 0x2e80 && code <= 0xa4cf)
+      || (code >= 0xac00 && code <= 0xd7a3)
+      || (code >= 0xf900 && code <= 0xfaff)
+      || (code >= 0xfe10 && code <= 0xfe6f)
+      || (code >= 0xff00 && code <= 0xff60)
+      || (code >= 0xffe0 && code <= 0xffe6)
+      || code >= 0x1f300
+    ) {
+      width += 2;
+    } else {
+      width += 1;
+    }
+  }
+  return width;
+}
+
+/**
+ * Decide list-wide row density and semantic value styling for `KeyValue(layout: "list")`.
+ *
+ * - Keeps concise status rows (`label` + short `note` + short status `value`) on a single crisp line (`compact`).
+ * - Promotes the list to a two-tier `stacked` layout (header line `label` + `value`, full-width `note` below,
+ *   with automatic flex wrapping when `label` + `value` exceed one line) whenever any row carries verbose copy,
+ *   preventing horizontal squeezing across all three fields.
+ * - Keeps semantic `value` styling consistent across sibling rows in the same list (`pill` for short status badges,
+ *   soft wrapping `tag` for medium phrases, `plain` for multi-line or paragraph-length values).
+ */
+export function resolveKeyValueListPresentation(
+  items: readonly A2UIKeyValueItem[],
+): A2UIKeyValueListPresentation {
+  let hasNote = false;
+  let shouldStack = false;
+  let hasTonedValue = false;
+  let maxTonedValueWidth = 0;
+  let hasMultilineTonedValue = false;
+
+  for (const item of items) {
+    const label = (coerceA2UIText(item.label) ?? "").trim();
+    const rawVal = item.value as unknown;
+    const valObj = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)
+      ? (rawVal as Record<string, unknown>)
+      : null;
+    const value = (coerceA2UIText(rawVal) ?? "").trim();
+    const tone = normalizeA2UITone(item.tone ?? valObj?.tone ?? valObj?.status);
+    const note = (coerceA2UIText(item.note) ?? "").trim();
+
+    const labelWidth = estimateA2UITextVisualWidth(label);
+    const valueWidth = estimateA2UITextVisualWidth(value);
+    const noteWidth = estimateA2UITextVisualWidth(note);
+
+    if (note.length > 0) {
+      hasNote = true;
+    }
+
+    const hasNewline = label.includes("\n") || value.includes("\n") || note.includes("\n");
+    if (tone && tone !== "neutral" && value.length > 0) {
+      hasTonedValue = true;
+      if (valueWidth > maxTonedValueWidth) maxTonedValueWidth = valueWidth;
+      if (value.includes("\n")) hasMultilineTonedValue = true;
+    }
+
+    if (hasNewline) {
+      shouldStack = true;
+    } else if (note.length > 0) {
+      if (
+        labelWidth > 24
+        || valueWidth > 20
+        || noteWidth > 42
+        || labelWidth + noteWidth + valueWidth > 68
+      ) {
+        shouldStack = true;
+      }
+    } else if (labelWidth > 28 || valueWidth > 28 || labelWidth + valueWidth > 56) {
+      shouldStack = true;
+    }
+  }
+
+  let valueStyle: A2UIKeyValueListValueStyle = "plain";
+  if (hasTonedValue && !hasMultilineTonedValue) {
+    if (maxTonedValueWidth <= 20) {
+      valueStyle = "pill";
+    } else if (maxTonedValueWidth <= 64) {
+      valueStyle = "tag";
+    }
+  }
+
+  const density: A2UIKeyValueListDensity = shouldStack || !hasNote ? "stacked" : "compact";
+  return { density, valueStyle };
 }
 
 const TEXT_CARRIER_KEYS = [

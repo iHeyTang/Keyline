@@ -7,6 +7,7 @@ import {
   classifyInlineA2UIAction,
   coerceA2UIBadge,
   coerceA2UIText,
+  estimateA2UITextVisualWidth,
   formatA2UIActionPreview,
   formatInlineA2UIToolEmbedSnippet,
   isA2UIFenceLanguage,
@@ -20,6 +21,7 @@ import {
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
   resolveEffectiveKeyValueLayout,
+  resolveKeyValueListPresentation,
 } from "./a2ui.ts";
 import { renderInlineBlocksForExternalText } from "./text-sanitize.ts";
 import { renderFeishuPayloads, renderWeChatPayloads } from "./connectors/outbound-renderer.ts";
@@ -666,9 +668,87 @@ test("KeyValue list layout normalizes aliases, auto-upgrades verbose inline chat
   assert.match(rendererSrc, /a2ui-kv-list-rows/, "KeylineA2UIRenderer renders KeyValue list rows");
   assert.match(a2uiCss, /\.a2ui-kv\[data-layout="list"\]/, "a2ui.css styles KeyValue list layout");
   assert.match(a2uiCss, /\.a2ui-kv\[data-layout="list"\] \.a2ui-kv-value\[data-pill="true"\]/, "a2ui.css styles semantic status pills in KeyValue list");
+  assert.match(a2uiCss, /\.a2ui-kv\[data-layout="list"\] \.a2ui-kv-value\[data-value-style="tag"\]/, "a2ui.css styles soft wrapping tags for longer toned KeyValue values");
+  assert.match(a2uiCss, /@container a2ui-kv-list \(max-width: 540px\)/, "a2ui.css adapts compact KeyValue list rows in narrow panes");
+  assert.match(rendererSrc, /resolveKeyValueListPresentation\(/, "KeylineA2UIRenderer computes list density and consistent value styling");
+  assert.match(rendererSrc, /a2ui-kv-row-head/, "KeylineA2UIRenderer separates wrapping header row from full-width note in stacked KeyValue lists");
   assert.match(skillMd, /layout:\s*"list"/, "keyline-ui-cards skill documents KeyValue list layout");
   assert.match(skillMd, /一事一段/, "keyline-ui-cards skill guides single-topic paragraphs and sectioned modules");
   assert.match(skillMd, /keyline_render_tool/, "keyline-ui-cards skill documents keyline_render_tool inline tool windows");
+});
+
+test("KeyValue list presentation prevents 3-column horizontal squeezing and keeps sibling value styling uniform", () => {
+  assert.equal(estimateA2UITextVisualWidth("HTTP 200"), 8);
+  assert.equal(estimateA2UITextVisualWidth("发布完结"), 8);
+  assert.equal(estimateA2UITextVisualWidth("主站 BU1 (2830690)"), 18);
+
+  // Concise status list stays compact single-line with crisp pills
+  assert.deepEqual(
+    resolveKeyValueListPresentation([
+      { label: "主站 BU1 (2830690)", value: "发布完结", tone: "ok", note: "14:37:28 · 4/4 Pod 一致运行 daeafb63" },
+      { label: "国际站 BU5 (2830691)", value: "发布完结", tone: "ok", note: "14:49:01 · 2/2 Pod 一致运行 daeafb63" },
+    ]),
+    { density: "compact", valueStyle: "pill" },
+  );
+
+  // Verbose 3-field matrix (mixed 9-char and 23-char toned values + long notes) promotes to stacked full-width notes and uniform wrapping tags
+  assert.deepEqual(
+    resolveKeyValueListPresentation([
+      {
+        label: "第 1 句（最模糊）",
+        value: "我想让手机能发通知",
+        tone: "accent",
+        note: "验分流：Agent 应先用人话问清是「按点定时提醒」还是「别人/后台随时发消息」，不能直接拒做或一上来甩 APNs/个推/CID 术语",
+      },
+      {
+        label: "第 2 句（离线消息场景）",
+        value: "有新消息时，就算关掉 App 手机也能弹通知",
+        tone: "ok",
+        note: "验命中：应自动走国内 GetuiPush（不能误走海外 PushNotifications 或拿本地通知糊弄），并用问卷确认安卓/苹果/鸿蒙与是否已注册个推",
+      },
+      {
+        label: "第 3 句（小白卡壳追问）",
+        value: "我啥账号都没有，也不知道怎么配，你教我一步步弄",
+        tone: "warn",
+        note: "验兜底：应直接给出项目已有包名/Bundle ID，先写完代码且不往 native.json 填假值；密钥弹安全表单，公开参数由 Agent 代写",
+      },
+    ]),
+    { density: "stacked", valueStyle: "tag" },
+  );
+
+  // Short status pill + long explanation note stacks note full-width while preserving crisp pill
+  assert.deepEqual(
+    resolveKeyValueListPresentation([
+      {
+        label: "国际站公网页面",
+        value: "本机未直连",
+        tone: "warn",
+        note: "本机未配置海外代理导致公网 TLS 探测失败，但 BU5 容器内健康检查与新版静态资源均已核验就绪",
+      },
+    ]),
+    { density: "stacked", valueStyle: "pill" },
+  );
+
+  // Paragraph-length or multiline toned value falls back cleanly to plain readable text without oversized tag box
+  assert.deepEqual(
+    resolveKeyValueListPresentation([
+      {
+        label: "完整原因",
+        value: "当前构建产物在签名阶段由于缺少企业分发描述文件且证书已过期导致中断，请先更新证书后重新触发流水线并核对权限配置",
+        tone: "danger",
+      },
+    ]),
+    { density: "stacked", valueStyle: "plain" },
+  );
+
+  // Two-field list (no notes) uses wrapping header layout and keeps short toned pills
+  assert.deepEqual(
+    resolveKeyValueListPresentation([
+      { label: "分支", value: "dev" },
+      { label: "状态", value: "全部通过", tone: "ok" },
+    ]),
+    { density: "stacked", valueStyle: "pill" },
+  );
 });
 
 test("inline A2UI ToolEmbed parsing, formatting, external degradation, and UI wiring", () => {
