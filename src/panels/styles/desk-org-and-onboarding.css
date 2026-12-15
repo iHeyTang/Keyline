@@ -457,6 +457,63 @@
   padding: 0;
 }
 
+.pp-composer-routing-strip {
+  width: 100%;
+  max-width: 700px;
+  margin: 0 auto 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  background: color-mix(in srgb, var(--keyline-accent) 8%, var(--pp-paper-bg));
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 20%, transparent);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-composer-routing-strip[data-tone="purple"] {
+  background: color-mix(in srgb, #8b5cf6 9%, var(--pp-paper-bg));
+  border-color: color-mix(in srgb, #8b5cf6 24%, transparent);
+}
+
+.pp-composer-routing-badge {
+  flex: none;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-accent);
+  white-space: nowrap;
+}
+
+.pp-composer-routing-badge[data-tone="purple"] {
+  color: #7c3aed;
+}
+
+.pp-composer-routing-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-composer-routing-badge[data-tone="purple"] {
+    color: #c4b5fd;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-composer-routing-badge[data-tone="purple"] {
+  color: #c4b5fd;
+}
+
+.pp-xray-embedded .pp-composer-routing-strip {
+  max-width: 100%;
+}
+
+.pp-ws-split-preview .pp-xray-embedded .pp-composer-routing-strip {
+  max-width: 700px;
+}
+
 .pp-matter-composer .agent-composer-box {
   position: relative;
   z-index: 2;

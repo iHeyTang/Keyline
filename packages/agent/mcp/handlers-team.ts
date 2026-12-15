@@ -452,6 +452,8 @@ export async function handleTeamMcpTool(
             ? step.reviewerAgentId.trim() : undefined;
           if (reviewerAgentId) ws.getAgent(reviewerAgentId);
           const sub = ctx.store.createBackgroundTask({
+            ...(matter.orgId ? { orgId: matter.orgId } : {}),
+            ...(matter.projectId ? { projectId: matter.projectId } : {}),
             requestId: `plan:${rootTaskId}:${key}:${randomBytes(4).toString("hex")}`,
             title, text,
             channelId: grant.channelId,
@@ -461,6 +463,8 @@ export async function handleTeamMcpTool(
             parentTaskId: matter.id,
             rootTaskId: matter.id,
             taskKind: "subtask",
+            workspaceMode: matter.workspacePath ? (matter.workspaceMode ?? "shared") : "shared",
+            ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
             maxReviewRounds: channel.guardrails.maxReviewRounds,
             priority: typeof step.priority === "number" ? step.priority : 0,
           });

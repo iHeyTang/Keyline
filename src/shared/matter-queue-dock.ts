@@ -70,6 +70,7 @@ function isFollowupTriggerMail(ev: MatterTimelineItem): boolean {
   return ev.kind === "mail"
     && ev.subKind === "boss_instruction"
     && !ev.metadata?.approvalId
+    && !ev.metadata?.reviewTaskId
     && ev.metadata?.deliveryMode !== "steer";
 }
 

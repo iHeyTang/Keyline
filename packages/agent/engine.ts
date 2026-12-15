@@ -61,6 +61,7 @@ import {
   type IndependentVerifyRequest,
   type IndependentVerifyResult,
 } from "./independent-verify.ts";
+import { parseMatterReviewInstruction } from "./composer-commands.ts";
 import {
   buildProjectBootstrapTaskPrompt,
   buildProjectContextPromptSection,
@@ -5182,9 +5183,40 @@ export class AgentEngine {
   }
 
   /**
-   * Execute a fresh-context, strictly read-only independent verification run.
-   * Deliberately omits conversation history, `resumeSessionId`, Keyline MCP write tools,
-   * and never writes back to `channel_sessions` so neither side contaminates the other.
+   * Select the most suitable peer partner (excluding `excludeAgentId`) to join a Matter
+   * as an independent reviewer. Prefers dedicated QA/review/audit/architect/security partners
+   * when present, otherwise chooses the best domain-fit peer via `selectBestOwnerLocally`.
+   */
+  private selectBestIndependentReviewer(
+    orgId: string | null | undefined,
+    excludeAgentId: string,
+    title: string,
+    text: string,
+  ): AgentProfile | undefined {
+    const candidates = this.store.workspace
+      .listAgents(false, orgId ?? undefined)
+      .filter((a) => !a.archived && a.id !== excludeAgentId);
+    if (candidates.length === 0) return undefined;
+    if (candidates.length === 1) return candidates[0];
+
+    const reviewRoleRe = /(?:review|audit|qa|quality|test|architect|security|reviewer|审校|审查|复核|测试|质检|架构|安全)/i;
+    const reviewSpecialists = candidates.filter((a) => (
+      reviewRoleRe.test(`${a.name} ${a.roleTitle ?? ""} ${a.description ?? ""}`)
+    ));
+    const pool = reviewSpecialists.length > 0 ? reviewSpecialists : candidates;
+    const activeCounts = this.activeCounts().byAgent;
+    const capabilities = this.getPartnerCapabilities(pool);
+    return selectBestOwnerLocally(pool, `独立复核：${title}`, text, activeCounts, capabilities).owner;
+  }
+
+  /**
+   * Execute an independent verification run.
+   * - Inside a Matter (unless `synchronous: true`): dispatches a visible, non-blocking `taskKind: "review"`
+   *   group-chat turn so the reviewer partner joins under their own avatar & name, runs in a clean
+   *   unpolluted session with their normal tools/timeout (only enforcing `"readonly"` when `readOnly: true`),
+   *   and posts findings directly to the user and team without blocking the caller's turn.
+   * - Outside a Matter (direct foreground chat) or when `synchronous: true`: runs synchronously in a
+   *   brand-new blank session without inheriting or overwriting parent sessions.
    */
   private async executeIndependentVerify(
     grant: McpRunGrant,
@@ -5195,6 +5227,9 @@ export class AgentEngine {
     }
 
     const channel = this.store.workspace.getChannel(grant.channelId);
+    const rootMatter = grant.rootTaskId ? this.store.background.findTask(grant.rootTaskId) : undefined;
+    const useAsyncMatterTurn = Boolean(grant.rootTaskId && rootMatter && input.synchronous !== true);
+
     let reviewerAgent: AgentProfile = grant.agent;
     if (input.reviewerAgentId && input.reviewerAgentId !== grant.agentId) {
       const candidate = this.store.workspace.getAgent(input.reviewerAgentId);
@@ -5202,6 +5237,14 @@ export class AgentEngine {
         throw new Error(`指定的复核伙伴「${candidate.name}」已归档，无法执行复核。`);
       }
       reviewerAgent = candidate;
+    } else if (useAsyncMatterTurn && !input.reviewerAgentId) {
+      const autoPeer = this.selectBestIndependentReviewer(
+        rootMatter?.orgId ?? channel.orgId,
+        grant.agentId,
+        rootMatter?.title ?? "",
+        `${input.objective}\n${input.focusPoints ?? ""}`,
+      );
+      if (autoPeer) reviewerAgent = autoPeer;
     }
 
     const allProviders = this.store.workspace.listProviders();
@@ -5223,19 +5266,78 @@ export class AgentEngine {
         reviewerProvider = availableProviders[0];
       }
     }
-    if (!reviewerProvider) {
-      throw new Error("当前没有可用的执行引擎，无法发起独立上下文复核。请先在「设置 → 执行引擎」接入至少一个引擎。");
-    }
 
     const callerTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
     const callerProviderId = callerTask?.runtimeProviderId
       || grant.agent.runtimeProviderId
       || availableProviders[0]?.id;
     const sameAgentAsCaller = reviewerAgent.id === grant.agentId;
-    const sameProviderAsCaller = Boolean(callerProviderId && callerProviderId === reviewerProvider.id);
+    const sameProviderAsCaller = Boolean(callerProviderId && reviewerProvider && callerProviderId === reviewerProvider.id);
+
+    const checkedPaths = inspectTargetPaths(input.targetPaths ?? [], (rawPath) => resolveGrantPath(grant, rawPath));
+
+    if (useAsyncMatterTurn && grant.rootTaskId) {
+      const strictReadOnly = input.readOnly === true;
+      const dispatched = this.orchestrator.dispatchMatterReview({
+        rootTaskId: grant.rootTaskId,
+        reviewerAgentId: reviewerAgent.id,
+        ...(input.reviewerProviderId && reviewerProvider ? { reviewerProviderId: reviewerProvider.id } : {}),
+        requestedBy: "agent",
+        callerAgentId: grant.agentId,
+        objective: input.objective,
+        deliverable: input.deliverable,
+        focusPoints: input.focusPoints,
+        targetPaths: checkedPaths,
+        documentIds: input.documentIds,
+        readOnly: strictReadOnly,
+      });
+
+      this.store.audit.record({
+        category: "review",
+        action: "independent_verify",
+        actorType: "agent",
+        actorId: grant.agentId,
+        actorName: grant.agent.name,
+        target: grant.rootTaskId,
+        riskLevel: "low",
+        outcome: "allowed",
+        detail: {
+          dispatched: true,
+          reviewTaskId: dispatched.reviewTask.id,
+          isolatedContext: true,
+          readOnly: strictReadOnly,
+          reviewerAgentId: reviewerAgent.id,
+          reviewerAgentName: reviewerAgent.name,
+          ...(reviewerProvider ? { reviewerProviderId: reviewerProvider.id, reviewerProviderName: reviewerProvider.name } : {}),
+          sameAgentAsCaller,
+          sameProviderAsCaller,
+          checkedDocumentCount: dispatched.checkedDocuments.length,
+          checkedPathCount: dispatched.checkedPaths.length,
+        },
+      });
+
+      return {
+        ok: true,
+        dispatched: true,
+        isolatedContext: true,
+        readOnly: strictReadOnly,
+        reviewTaskId: dispatched.reviewTask.id,
+        reviewerAgentId: reviewerAgent.id,
+        reviewerAgentName: reviewerAgent.name,
+        ...(reviewerProvider ? { reviewerProviderId: reviewerProvider.id, reviewerProviderName: reviewerProvider.name } : {}),
+        sameAgentAsCaller,
+        sameProviderAsCaller,
+        checkedDocuments: dispatched.checkedDocuments,
+        checkedPaths: dispatched.checkedPaths,
+        message: `已邀请「${reviewerAgent.name}」以无污染独立上下文加入当前任务群聊开展复核（reviewTaskId: ${dispatched.reviewTask.id}）。无需阻塞等待，请简短告知用户并立即结束本轮，由「${reviewerAgent.name}」直接在对话流中展示核查过程并发表复核意见。`,
+      };
+    }
+
+    if (!reviewerProvider) {
+      throw new Error("当前没有可用的执行引擎，无法发起独立上下文复核。请先在「设置 → 执行引擎」接入至少一个引擎。");
+    }
 
     const loadedDocs = (input.documentIds ?? []).map((docId) => this.store.workspace.getDocument(docId));
-    const checkedPaths = inspectTargetPaths(input.targetPaths ?? [], (rawPath) => resolveGrantPath(grant, rawPath));
 
     let effectiveDeliverable = input.deliverable;
     if (!effectiveDeliverable && loadedDocs.length === 0 && checkedPaths.length === 0 && grant.rootTaskId) {
@@ -5253,11 +5355,13 @@ export class AgentEngine {
       throw new Error("请至少提供 deliverable（待复核内容）、documentIds（关联文档）或 targetPaths（工作区文件路径）之一。");
     }
 
+    const strictReadOnly = input.readOnly !== false;
     const resolvedRolePrompt = this.resolveAgentSystemPrompt(reviewerAgent, channel.orgId);
     const systemPrompt = buildIndependentVerifySystemPrompt({
       reviewerAgent,
       resolvedRolePrompt,
       sameAgentAsCaller,
+      readOnly: strictReadOnly,
     });
     const userPrompt = buildIndependentVerifyUserPrompt({
       objective: input.objective,
@@ -5270,7 +5374,7 @@ export class AgentEngine {
     const isolatedAgent: AgentProfile = {
       ...reviewerAgent,
       runtimeProviderId: reviewerProvider.id,
-      executionSafetyMode: "readonly",
+      ...(strictReadOnly ? { executionSafetyMode: "readonly" as const } : {}),
       mcpPolicy: {
         team: false,
         artifacts: false,
@@ -5312,7 +5416,7 @@ export class AgentEngine {
         prompt: userPrompt,
         systemContext: systemPrompt,
         attachments: [],
-        executionSafetyMode: "readonly",
+        executionSafetyMode: strictReadOnly ? "readonly" : (reviewerAgent.executionSafetyMode ?? "workspace_write"),
         taskDir: verifyDir,
         timeoutMs: INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
         signal: controller.signal,
@@ -5352,7 +5456,7 @@ export class AgentEngine {
         outcome: "allowed",
         detail: {
           isolatedContext: true,
-          readOnly: true,
+          readOnly: strictReadOnly,
           reviewerAgentId: reviewerAgent.id,
           reviewerAgentName: reviewerAgent.name,
           reviewerProviderId: reviewerProvider.id,
@@ -5368,7 +5472,7 @@ export class AgentEngine {
       return {
         ok: true,
         isolatedContext: true,
-        readOnly: true,
+        readOnly: strictReadOnly,
         reviewerAgentId: reviewerAgent.id,
         reviewerAgentName: reviewerAgent.name,
         reviewerProviderId: reviewerProvider.id,
@@ -6859,24 +6963,26 @@ export class AgentEngine {
     return stoppedAny;
   }
 
-  private resolveMatterMentionedAssignee(
+  private resolveMatterMentionedAgents(
     rootTask: { orgId?: string | null },
     rawInstruction: string,
     explicitAssigneeAgentId?: string,
-  ): string | undefined {
+  ): { mentionedIds: string[]; singleAssigneeId?: string } {
     const explicit = explicitAssigneeAgentId?.trim();
     if (explicit) {
       const target = this.store.workspace.findAgent(explicit);
-      if (target && !target.archived) return target.id;
+      if (target && !target.archived) {
+        return { mentionedIds: [target.id], singleAssigneeId: target.id };
+      }
     }
     const clean = rawInstruction.trim();
-    if (!clean || !clean.includes("@")) return undefined;
+    if (!clean || !clean.includes("@")) return { mentionedIds: [] };
     const orgAgents = this.store.workspace
       .listAgents(false, rootTask.orgId ?? undefined)
       .filter((a) => !a.archived);
-    if (orgAgents.length === 0) return undefined;
+    if (orgAgents.length === 0) return { mentionedIds: [] };
     const tokens = extractMentionTokens(clean, orgAgents);
-    if (tokens.length === 0) return undefined;
+    if (tokens.length === 0) return { mentionedIds: [] };
     const matchedIds: string[] = [];
     for (const token of tokens) {
       const agent = resolveMentionToken(orgAgents, token);
@@ -6884,7 +6990,10 @@ export class AgentEngine {
         matchedIds.push(agent.id);
       }
     }
-    return matchedIds.length === 1 ? matchedIds[0] : undefined;
+    return {
+      mentionedIds: matchedIds,
+      ...(matchedIds.length === 1 ? { singleAssigneeId: matchedIds[0] } : {}),
+    };
   }
 
   private handleMatterInstruct(
@@ -6905,7 +7014,41 @@ export class AgentEngine {
       ...(instructNote ? { note: instructNote } : {}),
     });
     const defaultOwnerId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
-    const resolvedAssigneeId = this.resolveMatterMentionedAssignee(matter, rawInstruction, explicitAssigneeAgentId);
+    const { mentionedIds, singleAssigneeId: resolvedAssigneeId } = this.resolveMatterMentionedAgents(
+      matter,
+      rawInstruction,
+      explicitAssigneeAgentId,
+    );
+
+    // Direct `/review` inside a Matter: invite a reviewer partner directly into the group chat
+    // as a visible clean-context `taskKind: "review"` turn (unless 2+ partners were @mentioned,
+    // in which case the lead owner coordinates multi-partner review per group-chat routing rules).
+    const reviewCmd = parseMatterReviewInstruction(rawInstruction);
+    if (reviewCmd.isReview && mentionedIds.length <= 1) {
+      const reviewerId = resolvedAssigneeId
+        ?? this.selectBestIndependentReviewer(
+          matter.orgId,
+          defaultOwnerId,
+          matter.title,
+          reviewCmd.focusText || matter.text,
+        )?.id
+        ?? defaultOwnerId;
+      this.orchestrator.dispatchMatterReview({
+        rootTaskId: rootId,
+        reviewerAgentId: reviewerId,
+        requestedBy: "boss",
+        focusPoints: reviewCmd.focusText || undefined,
+        rawUserText: rawInstruction,
+        attachments,
+        triggerMeta,
+        deferTick: true,
+      });
+      this.tickBackground();
+      const xray = this.getMatterXrayWithLiveState(rootId);
+      this.publish(this.snapshot(undefined, xray.matter.task.channelId));
+      return xray;
+    }
+
     const targetAgentId = resolvedAssigneeId ?? defaultOwnerId;
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
@@ -6915,6 +7058,7 @@ export class AgentEngine {
         deliveryMode: "queue",
         deferTick: true,
         ...(resolvedAssigneeId ? { assigneeAgentId: resolvedAssigneeId } : {}),
+        ...(mentionedIds.length > 1 ? { mentionedAgentIds: mentionedIds } : {}),
         ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.tickBackground();
@@ -6929,6 +7073,7 @@ export class AgentEngine {
         deferTick: true,
         priorityBoost: 10,
         ...(resolvedAssigneeId ? { assigneeAgentId: resolvedAssigneeId } : {}),
+        ...(mentionedIds.length > 1 ? { mentionedAgentIds: mentionedIds } : {}),
         ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.interruptActiveMatterLeadTurns(rootId);
@@ -9373,19 +9518,51 @@ export class AgentEngine {
           ...orgPrefix,
           ...projectPrefix,
           isInterveningFollowup
-            ? `【任务协作介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，原负责人：${rootOwnerName}）中介入协助的伙伴，负责高质量完成用户本轮交办的具体事项。`
-            : `【任务负责人协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对最终交付结果负全责。`,
-          "1. 凭自身能力可高质量完成时直接推进并交付，无需强行拆分子任务；",
+            ? `【任务群聊介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，负责人：${rootOwnerName}）群聊中介入协助的伙伴，你的实时工作过程与完整回复都会直接呈现在任务对话流中。`
+            : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           ...(canTeam
             ? [
-              "2. 需无污染只读复核时优先调用 `independent_verify`（自动使用干净空白上下文，支持沿用当前或按需指定其他伙伴/引擎）；需跨专长并行协作时用 `team_plan_subtasks` / `team_handoff` / `team_send_mail`，用 `team_retry_subtask` / `team_skip_subtask` 处理失败或过时子步骤，用 `team_list_agents` 查询伙伴实时状态与负载；",
+              "1. 积极发挥团队专长协同推进：先看一眼下方「当前可用伙伴列表」，只要任务涉及其他伙伴更擅长的领域（如代码/方案复核、测试验收、运维发布、飞书/外部沟通、视觉设计、数据分析等），或用户点名了多位伙伴，请主动通过 `team_plan_subtasks`（分工并行/依赖步骤）、`team_handoff`（设 `autoWake: true` 立刻请对方进群接力）或 `independent_verify`（邀请伙伴无污染独立复核）拉合适伙伴进群直接干活并发言，不要独自硬扛或替他人转述；纯属你自身主责的常规步骤则直接高效完成。",
+              "2. 独立复核与审查：当用户要求复核/审查/挑刺或重要产出需要第三方把关时，调用 `independent_verify`（优先填最合适其他伙伴的 `reviewerAgentId`）；系统会以无污染独立上下文立即邀请该伙伴进群实时核查并发言（非阻塞、不设短超时），调用后简短告知用户并立即结束本轮，由复核伙伴直接发言。",
+              "3. 协同调度与兜底：用 `team_retry_subtask` / `team_skip_subtask` 处理失败或过时子步骤，用 `team_list_agents` 查询伙伴实时状态与负载；",
             ]
             : [
-              "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 在全新空白只读上下文中独立核验，避免被当前对话历史污染判断；",
+              "1. 凭自身能力高效推进并交付当前任务；",
+              "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
-          "3. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
-          "4. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          "4. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
+          "5. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
+        ];
+      }
+      if (task?.taskKind === "subtask") {
+        const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
+        const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
+        const rootOwnerName = rootOwnerId ? (this.store.workspace.findAgent(rootOwnerId)?.name ?? rootOwnerId) : "任务负责人";
+        return [
+          ...orgPrefix,
+          ...projectPrefix,
+          `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}）负责子步骤「${task.title}」。`,
+          "1. 你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中，用户和任务负责人都会直接看到你的发言。",
+          "2. 请以清晰、直接、结论先行的方式汇报你的实测结果、改动/核实依据与遗留风险；若需进一步联动其他伙伴且你具备团队协作能力，也可通过 `team_handoff(autoWake: true)` 或 `team_plan_subtasks` 继续协同。",
+          ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
+        ];
+      }
+      if (task?.taskKind === "review") {
+        const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
+        const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
+        const sameAsOwner = Boolean(rootOwnerId && rootOwnerId === agentProfile.id);
+        const isStrictReadOnly = task.executionSafetyMode === "readonly";
+        const reviewSystemLines = buildIndependentVerifySystemPrompt({
+          reviewerAgent: agentProfile,
+          sameAgentAsCaller: sameAsOwner,
+          readOnly: isStrictReadOnly,
+        });
+        return [
+          ...orgPrefix,
+          ...projectPrefix,
+          `【任务群聊独立复核协议】你已受邀加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）开展独立复核，你的核查过程与完整复核意见将直接以你的身份发表在任务群聊对话流中。`,
+          reviewSystemLines,
         ];
       }
       if (task?.taskKind === "recovery") {

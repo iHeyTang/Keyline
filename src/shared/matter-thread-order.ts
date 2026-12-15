@@ -23,11 +23,22 @@ export function isBossInstructionItem(ev: MatterTimelineItem): boolean {
 export function isFollowupTriggerInstructionItem(ev: MatterTimelineItem): boolean {
   return isBossInstructionItem(ev)
     && !ev.metadata?.approvalId
+    && !ev.metadata?.reviewTaskId
     && ev.metadata?.deliveryMode !== "steer";
 }
 
 export function isActiveFollowupItem(ev: MatterTimelineItem): boolean {
   return ev.kind === "followup" && (ev.subKind === "followup_queued" || ev.subKind === "followup_running");
+}
+
+export function isActiveSubtaskOrReviewItem(ev: MatterTimelineItem): boolean {
+  if (ev.kind !== "subtask_event") return false;
+  const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
+  if (status === "queued" || status === "running") return true;
+  return ev.subKind === "queued"
+    || ev.subKind === "running"
+    || ev.subKind === "review_queued"
+    || ev.subKind === "review_running";
 }
 
 export interface MatterRunTraceSegment {
@@ -103,7 +114,9 @@ export interface MatterThreadModel {
 function isInTurnInterveningEntry(entry: MatterThreadEntry, rootTaskId: string): boolean {
   if (entry.kind !== "timeline") return false;
   if (entry.item.kind === "followup") return false;
+  if (isActiveSubtaskOrReviewItem(entry.item)) return false;
   if (isFollowupTriggerInstructionItem(entry.item)) return false;
+  if (isBossInstructionItem(entry.item) && Boolean(entry.item.metadata?.reviewTaskId)) return false;
   if (isQuietInTurnSystemTimelineItem(entry.item, rootTaskId)) return false;
   return true;
 }
@@ -170,12 +183,13 @@ export function buildMatterThreadModel(params: {
     (ev) => ev.kind === "followup" && ev.subKind === "followup_running",
   );
   const hasActiveFollowup = filteredTimeline.some(isActiveFollowupItem);
+  const hasActiveSubtaskOrReview = filteredTimeline.some(isActiveSubtaskOrReviewItem);
   const showInterimRootTurn = !hasRootReport
     && !isRootTerminalWithoutReport
     && !hasRunningFollowup
     && (
       isRootActive
-      || (!hasActiveFollowup && (isActiveMatterPhase(matter.matterPhase) || filteredTimeline.length === 0))
+      || (!hasActiveFollowup && !hasActiveSubtaskOrReview && (isActiveMatterPhase(matter.matterPhase) || filteredTimeline.length === 0))
     );
 
   // Anchor the root task's report to when the root run itself finished, never to a later follow-up's updatedAt.

@@ -44,7 +44,9 @@ import {
   type SystemNoticeIcon,
 } from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
+import { buildMatterGroupRoster } from "../shared/matter-group-members";
 import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
@@ -1467,9 +1469,56 @@ export const MatterXrayView = memo(function MatterXrayView({
     });
   }, [activeMentionAgents, setInstructionDraft]);
 
+  const handleInviteReviewPartner = useCallback((partner: AgentProfile) => {
+    const reviewCmd = BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.id === "review");
+    let finalText = "";
+    setInstructionDraft((prev) => {
+      finalText = buildMatterPartnerSummonDraft(prev.text, partner, activeMentionAgents, undefined, {
+        lastAutoText: lastAutoSummonTextRef.current,
+      });
+      return {
+        ...prev,
+        text: finalText,
+        ...(reviewCmd ? {
+          command: {
+            id: reviewCmd.id,
+            label: reviewCmd.label,
+            title: reviewCmd.title,
+            placeholderHint: reviewCmd.placeholderHint,
+            allowEmptyBody: reviewCmd.allowEmptyBody,
+          },
+        } : {}),
+        requestId: crypto.randomUUID(),
+      };
+    });
+    lastAutoSummonTextRef.current = finalText || undefined;
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const end = finalText ? finalText.length : el.value.length;
+      try {
+        el.setSelectionRange(end, end);
+      } catch { /* ignore unsupported selection range */ }
+    });
+  }, [activeMentionAgents, setInstructionDraft]);
+
   const handleContinueLedgerItem = useCallback((_item: MatterLedgerItem, promptText: string) => {
     handlePrefillComposerPrompt(promptText);
   }, [handlePrefillComposerPrompt]);
+
+  const groupRoster = useMemo(
+    () => (matter
+      ? buildMatterGroupRoster({
+          matter,
+          subtasks,
+          timeline,
+          runsByTask,
+          agents,
+        })
+      : { members: [], invitablePeers: [], activeMembers: [], activePeerMembers: [] }),
+    [matter, subtasks, timeline, runsByTask, agents],
+  );
 
   const dagLayout = useMemo(
     () => computeMatterDagLayout(subtasks, xray?.edges ?? []),
@@ -2729,6 +2778,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   .filter((a): a is Artifact => Boolean(a)),
                 { replyText: ev.body, matterDocs },
               );
+              const isInterveningFollowupAgent = Boolean(followupAgent && owner && followupAgent.id !== owner.id);
               const followupHeader = (
                 <>
                   <PartnerAvatar
@@ -2739,6 +2789,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                     fallbackLabel="PM"
                   />
                   <strong className="pp-assistant-name">{followupAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
+                  {isInterveningFollowupAgent && !followupPill && (
+                    <span className="pp-handoff-kind-pill" data-tone="accent">受邀介入</span>
+                  )}
                   {followupPill && (
                     <span className="pp-handoff-kind-pill" data-tone={followupPill.tone}>
                       {followupPill.label}
@@ -2902,22 +2955,72 @@ export const MatterXrayView = memo(function MatterXrayView({
             const fromAgent = ev.fromAgentId ? agentsById.get(ev.fromAgentId) : owner;
             const toAgent = ev.toAgentId ? agentsById.get(ev.toAgentId) : undefined;
             const kindMeta = presentation.badge;
-            const linkedArtifacts = dedupeTurnArtifacts(
-              (ev.artifactIds ?? [])
-                .map((id) => artifactsById.get(id))
-                .filter((a): a is Artifact => Boolean(a)),
-              { replyText: ev.body || ev.title, matterDocs },
-            );
-            const linkedRunSummary = ev.kind === "subtask_event" && ev.taskId && ev.taskId !== matter.task.id
+            const isSubtaskOrReviewTurn = ev.kind === "subtask_event";
+            const isReviewTurn = presentation.turnKind === "review";
+            const turnStatus = presentation.taskStatus;
+            const isTurnActive = isSubtaskOrReviewTurn && (turnStatus === "queued" || turnStatus === "running");
+            const isTurnFailed = isSubtaskOrReviewTurn && turnStatus === "failed";
+            const isTurnStopped = isSubtaskOrReviewTurn && turnStatus === "stopped";
+            const isTurnInterrupted = isSubtaskOrReviewTurn && turnStatus === "interrupted";
+            const isTurnIncompleteTerminal = isTurnFailed || isTurnStopped || isTurnInterrupted;
+            const linkedRunSummary = isSubtaskOrReviewTurn && ev.taskId && ev.taskId !== matter.task.id
               ? runsByTask[ev.taskId]
               : undefined;
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
             const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
             const linkedApprovals = entryApprovalsById.get(entry.id);
-            const bodyText = ev.body || ev.title;
+            const linkedDurationLabel = linkedRun ? formatRunElapsedDuration(linkedRun) : undefined;
+            const rawTurnBody = (ev.body ?? "").trim();
+            const bodyText = isSubtaskOrReviewTurn ? rawTurnBody : (rawTurnBody || ev.title);
+            const turnError = typeof ev.metadata?.error === "string" ? ev.metadata.error : linkedRunSummary?.error;
+            const turnDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
+            const turnScene: PartnerCompanionScene = !isSubtaskOrReviewTurn
+              ? "idle"
+              : turnStatus === "queued"
+                ? "thinking"
+                : turnStatus === "running"
+                  ? (rawTurnBody ? "responding" : "tooling")
+                  : isTurnFailed
+                    ? "failed"
+                    : isTurnStopped || isTurnInterrupted
+                      ? "interrupted"
+                      : "idle";
+            const linkedArtifacts = dedupeTurnArtifacts(
+              (ev.artifactIds ?? [])
+                .map((id) => artifactsById.get(id))
+                .filter((a): a is Artifact => Boolean(a)),
+              { replyText: bodyText || ev.title, matterDocs },
+            );
+            const showTrace = Boolean(
+              linkedRun && (
+                isTurnActive
+                || linkedRun.tools.length > 0
+                || (linkedRun.thinking?.length ?? 0) > 0
+                || (linkedRun.cliLogCount ?? 0) > 0
+                || (linkedApprovals?.length ?? 0) > 0
+              ),
+            );
+            const normalizedItemTitle = (ev.title ?? "").trim();
+            const redundantReviewTitle = isReviewTurn && (
+              normalizedItemTitle === `独立复核：${matter.task.title}`
+              || normalizedItemTitle === `独立复核：${matter.task.title}`.trim()
+            );
+            const showItemTitle = Boolean(
+              normalizedItemTitle
+              && normalizedItemTitle !== bodyText
+              && !redundantReviewTitle
+              && (isSubtaskOrReviewTurn || Boolean(ev.body)),
+            );
+            const isStoppingThisTurn = Boolean(ev.taskId && stoppingTaskId === ev.taskId);
             const actorHeader = (
               <>
-                <PartnerAvatar agent={fromAgent} size="xs" fallbackLabel="AI" />
+                <PartnerAvatar
+                  agent={fromAgent}
+                  size={isTurnActive ? "sm" : "xs"}
+                  animated={isTurnActive}
+                  scene={turnScene}
+                  fallbackLabel="AI"
+                />
                 <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? "伙伴"}</strong>
                 {toAgent && (
                   <span className="pp-thread-to-chip">→ {toAgent.name}</span>
@@ -2928,14 +3031,20 @@ export const MatterXrayView = memo(function MatterXrayView({
               </>
             );
             return (
-              <article key={ev.id} className="pp-assistant-msg" aria-label={fromAgent?.name ?? "伙伴"}>
-                {linkedRun && (linkedRun.tools.length > 0 || (linkedRun.cliLogCount ?? 0) > 0 || (linkedApprovals?.length ?? 0) > 0) ? (
+              <article
+                key={ev.id}
+                data-turn-task-id={ev.taskId}
+                data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
+                className="pp-assistant-msg"
+                aria-label={fromAgent?.name ?? "伙伴"}
+              >
+                {showTrace && linkedRun ? (
                   <RunExecutionTrace
                     run={linkedRun}
                     cliLogs={linkedLogs}
                     approvals={linkedApprovals}
-                    finalReplyText={bodyText}
-                    hasVisibleReply={Boolean(bodyText.trim())}
+                    finalReplyText={bodyText || undefined}
+                    hasVisibleReply={Boolean(bodyText)}
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
                     onPreviewArtifact={openArtifactPreview}
@@ -2945,46 +3054,90 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ) : (
                   <div className="pp-assistant-header">{actorHeader}</div>
                 )}
-                {ev.title && ev.body && ev.title !== ev.body && (
-                  <div className="pp-thread-item-title">{ev.title}</div>
+                {showItemTitle && (
+                  <div className="pp-thread-item-title">{normalizedItemTitle}</div>
                 )}
-                <div className="pp-assistant-body">
-                  <AgentMarkdown
-                    text={bodyText}
-                    incomplete={false}
-                    superseded={hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
-                    onOpenLink={onOpenLink}
-                  />
-                </div>
-                {linkedArtifacts.length > 0 && (
-                  <div className="pp-handoff-artifacts">
-                    {linkedArtifacts.map((art) => (
-                      <button
-                        key={art.id}
-                        type="button"
-                        className="pp-xray-mini-btn"
-                        onClick={() => openArtifactPreview(art)}
-                      >
-                        📎 {art.name}
-                      </button>
-                    ))}
+                {bodyText ? (
+                  <div className="pp-assistant-body">
+                    <AgentMarkdown
+                      text={bodyText}
+                      incomplete={isTurnActive}
+                      superseded={hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                      onOpenLink={onOpenLink}
+                    />
+                    {isTurnIncompleteTerminal && (
+                      <p className="pp-assistant-terminal-note" role="status">
+                        {turnError?.trim() || (
+                          isTurnInterrupted
+                            ? "该步骤因应用关闭或重启而中断，以上为中断前进展。"
+                            : isTurnStopped
+                              ? "已停止该步骤。"
+                              : "该步骤未能完成，以上为失败前输出。"
+                        )}
+                      </p>
+                    )}
                   </div>
+                ) : isTurnActive && !showTrace ? (
+                  <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                    {turnStatus === "queued"
+                      ? (isReviewTurn ? "已受邀加入本任务，排队等待开始独立复核…" : "已受邀加入本任务，排队等待开始执行…")
+                      : (isReviewTurn ? "正在全新独立上下文中核查当前交付成果…" : "正在执行指派的子步骤…")}
+                  </div>
+                ) : isTurnIncompleteTerminal ? (
+                  <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                    {turnError?.trim() || (
+                      isTurnStopped
+                        ? "已停止该步骤"
+                        : isTurnFailed
+                          ? (isReviewTurn ? "独立复核执行失败" : "子步骤执行失败")
+                          : "执行已中断"
+                    )}
+                  </div>
+                ) : null}
+                {linkedArtifacts.length > 0 && (
+                  isSubtaskOrReviewTurn ? (
+                    <div className="agent-artifacts">
+                      {linkedArtifacts.map((art) => (
+                        <AgentArtifactCard
+                          key={art.id}
+                          artifact={art}
+                          active={isSidebarArtifactActive(art.id)}
+                          onOpenPreview={openArtifactPreview}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="pp-handoff-artifacts">
+                      {linkedArtifacts.map((art) => (
+                        <button
+                          key={art.id}
+                          type="button"
+                          className="pp-xray-mini-btn"
+                          onClick={() => openArtifactPreview(art)}
+                        >
+                          📎 {art.name}
+                        </button>
+                      ))}
+                    </div>
+                  )
                 )}
                 {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                 <div className="pp-assistant-foot">
                   <div className="pp-assistant-actions">
-                    <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        type="button"
-                        className="pp-msg-action-btn pp-msg-icon-btn"
-                        data-copied={copiedId === ev.id || undefined}
-                        aria-label={copiedId === ev.id ? "已复制" : "复制"}
-                        onClick={() => { void handleCopyText(ev.id, bodyText); }}
-                      >
-                        <CopyActionIcon copied={copiedId === ev.id} />
-                      </button>
-                    )} />
+                    {bodyText && (
+                      <Tooltip content={copiedId === ev.id ? "已复制" : "复制"} placement="up" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          data-copied={copiedId === ev.id || undefined}
+                          aria-label={copiedId === ev.id ? "已复制" : "复制"}
+                          onClick={() => { void handleCopyText(ev.id, bodyText); }}
+                        >
+                          <CopyActionIcon copied={copiedId === ev.id} />
+                        </button>
+                      )} />
+                    )}
                     {linkedRunSummary && linkedRunSummary.status !== "running" && (
                       <TurnDetailsButton
                         matterRun={linkedRunSummary}
@@ -2992,8 +3145,32 @@ export const MatterXrayView = memo(function MatterXrayView({
                         agent={fromAgent}
                       />
                     )}
+                    {isTurnActive && ev.taskId && (
+                      <button
+                        type="button"
+                        className="pp-xray-mini-btn"
+                        disabled={isStoppingThisTurn}
+                        onClick={() => { void handleStopTask(ev.taskId!); }}
+                      >
+                        {isStoppingThisTurn ? "停止中…" : "停止"}
+                      </button>
+                    )}
+                    {isTurnIncompleteTerminal && ev.taskId && (
+                      <button
+                        type="button"
+                        className="pp-xray-mini-btn"
+                        onClick={() => onRetryTask(ev.taskId!)}
+                      >
+                        重试
+                      </button>
+                    )}
                   </div>
-                  <time className="pp-msg-rel-time">{formatThreadTime(ev.at)}</time>
+                  <div className="pp-msg-meta">
+                    <time className="pp-msg-rel-time">{formatThreadTime(turnDisplayAt)}</time>
+                    {linkedDurationLabel && !isTurnActive && (
+                      <span className="pp-msg-duration">· 耗时 {linkedDurationLabel}</span>
+                    )}
+                  </div>
                 </div>
               </article>
             );
@@ -3147,7 +3324,23 @@ export const MatterXrayView = memo(function MatterXrayView({
               </div>
             </div>
           ) : undefined;
+          const activePeerNames = groupRoster.activePeerMembers
+            .slice(0, 2)
+            .map((m) => m.agent.name)
+            .join("、");
+          const idlePlaceholder = activePeerNames
+            ? `${activePeerNames} 正在工作 · 输入补充消息，@ 点名伙伴，/review 独立复核…`
+            : groupRoster.members.length > 1
+              ? `在任务群聊中发言（默认 ${owner?.name ?? "负责人"} 响应），@ 点名伙伴，/review 独立复核…`
+              : `发消息给 ${owner?.name ?? "负责人"}，@ 拉其他伙伴进群协作，/review 独立复核…`;
           return (
+        <>
+          <MatterComposerRoutingStrip
+            draftStore={instructionDraftStore}
+            agents={activeMentionAgents}
+            ownerId={owner?.id ?? matter.ownerAgentId}
+            ownerName={owner?.name ?? "负责人"}
+          />
         <IsolatedAgentComposer
           className="pp-matter-composer"
           composer={composerRef}
@@ -3211,7 +3404,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   ? (matter.matterPhase === "cancelled"
                       ? `任务已终止 — 直接输入并发送，将自动重新打开并交给 ${owner?.name ?? "负责人"} 继续推进…`
                       : `任务已完成 — 直接输入并发送，将自动重新打开并交给 ${owner?.name ?? "负责人"} 继续推进…`)
-                  : `回复 ${owner?.name ?? "负责人"}，输入 / 唤起指令，@ 引用伙伴与文件…`}
+                  : idlePlaceholder}
           submitTooltip={hasActiveLeadTurn
             ? formatRunningSendSubmitTooltip(defaultRunningSendMode, isMac)
             : interactionState === "waiting"
@@ -3249,6 +3442,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           onOpenTask={() => {}}
           onOpenMessage={() => {}}
         />
+        </>
           );
         })()}
       </div>
@@ -3585,14 +3779,12 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             })()}
           </span>
-          <span className="pp-xray-embedded-meta-item">
-            负责：{owner?.name ?? matter.ownerAgentId}
-          </span>
-          {collaborators.length > 0 && (
-            <span className="pp-xray-embedded-meta-item">
-              协助：{collaborators.map((ag) => ag.name).join("、")}
-            </span>
-          )}
+          <MatterGroupMembersButton
+            roster={groupRoster}
+            disabled={instructing}
+            onMentionPartner={(partner) => handleSummonPartner(partner)}
+            onInviteReview={handleInviteReviewPartner}
+          />
           {rootRunSummary && (
             <span className="pp-xray-embedded-meta-item pp-mono">
               {formatDurationMs(rootRunSummary.durationMs)}
@@ -4005,10 +4197,16 @@ export const MatterXrayView = memo(function MatterXrayView({
             </span>
           );
           const isOverviewOpen = taskSidebar.open && taskSidebar.activeExtensionId === "overview";
-          if (subtasks.length === 0 && !ledgerStats.headerChipLabel) return statusPill;
           return (
             <>
               {statusPill}
+              <MatterGroupMembersButton
+                roster={groupRoster}
+                compact={compactHeaderActions}
+                disabled={instructing}
+                onMentionPartner={(partner) => handleSummonPartner(partner)}
+                onInviteReview={handleInviteReviewPartner}
+              />
               {subtasks.length > 0 && (
                 <Tooltip
                   content={isOverviewOpen ? "收起右侧概览与子任务" : "查看子任务（展开右侧概览）"}

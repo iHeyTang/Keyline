@@ -77,10 +77,10 @@ export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
     name: "review",
     label: "/review",
     title: "独立复核",
-    description: "在干净独立的上下文中复核方案、文档、结论或产出",
+    description: "邀请伙伴在全新无污染上下文中独立复核方案、文档、代码或产出",
     kind: "mode",
     allowEmptyBody: true,
-    placeholderHint: "可选补充重点检查项，直接回车在干净上下文中独立复核当前产出…",
+    placeholderHint: "可选 @指定复核伙伴 或补充检查重点，直接回车邀请伙伴进群独立复核…",
     aliases: ["audit", "复核", "审查", "检查", "复盘"],
     keywords: ["检查", "复核", "核验", "排查", "挑刺", "审查"],
   },
@@ -362,9 +362,9 @@ export function composeComposerPrompt(input: {
         break;
       case "review":
         if (!body) {
-          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立只读上下文中，对照原始目标客观复核当前成果（方案、文档、数据、结论或文件），按优先级列出问题与改进建议]");
+          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立上下文中，对照原始目标客观复核当前成果（方案、文档、数据、结论或代码），按优先级列出问题与改进建议]");
         } else {
-          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立只读上下文中，围绕以下范围与重点客观复核当前成果，按优先级列出问题与改进建议]");
+          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立上下文中，围绕以下范围与重点客观复核当前成果，按优先级列出问题与改进建议]");
         }
         break;
       case "summarize":
@@ -410,6 +410,32 @@ export function composeComposerPrompt(input: {
   if (body) parts.push(body);
   if (refLines.length > 0) parts.push(refLines.join("\n"));
   return parts.join("\n\n");
+}
+
+const COMPOSED_REVIEW_HEADER_RE = /^\[指令\s+\/review[：:][^\]]*\]\s*/u;
+
+/**
+ * Detects whether a Matter follow-up instruction was sent as a `/review` command
+ * (either via `composeComposerPrompt` or raw `/review ...` / `/复核 ...` / `/审查 ...`)
+ * and extracts the remaining user focus text.
+ */
+export function parseMatterReviewInstruction(rawText: string): { isReview: boolean; focusText: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { isReview: false, focusText: "" };
+  if (COMPOSED_REVIEW_HEADER_RE.test(trimmed)) {
+    return {
+      isReview: true,
+      focusText: trimmed.replace(COMPOSED_REVIEW_HEADER_RE, "").trim(),
+    };
+  }
+  const leading = parseLeadingSlashInput(trimmed, [], BUILTIN_SLASH_COMMANDS);
+  if (leading?.kind === "builtin" && leading.command.id === "review") {
+    return {
+      isReview: true,
+      focusText: leading.body.trim(),
+    };
+  }
+  return { isReview: false, focusText: trimmed };
 }
 
 /* ============================================================================

@@ -534,7 +534,13 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|matter_get_trace_for_distill|team_list_agents|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status)(?:$|[^a-z0-9_])/;
+  /(?:^|__|[^a-z0-9_])(keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|connector_list|connector_list_chats|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|artifact_list|artifact_read|artifact_materialize)(?:$|[^a-z0-9_])/;
+
+const KEYLINE_MCP_COLLAB_TOOLS_RE =
+  /(?:^|__|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate)(?:$|[^a-z0-9_])/;
+
+const KEYLINE_MCP_DOC_MEMORY_WRITE_RE =
+  /(?:^|__|[^a-z0-9_])(matter_doc_write|memory_propose)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_TOOL_WRITE_RE =
   /(?:^|__|[^a-z0-9_])(keyline_save_micro_tool|keyline_import_tool_package|keyline_manage_tool)(?:$|[^a-z0-9_])/;
@@ -573,6 +579,15 @@ export function classifyKeylineNativeMcpPermission(
   }
   if (KEYLINE_MCP_READ_TOOLS_RE.test(titleLower)) {
     return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (KEYLINE_MCP_COLLAB_TOOLS_RE.test(titleLower)) {
+    return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (KEYLINE_MCP_DOC_MEMORY_WRITE_RE.test(titleLower)) {
+    return {
+      decision: safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "extension_write",
+    };
   }
   if (KEYLINE_MCP_TOOL_WRITE_RE.test(titleLower)) {
     return {

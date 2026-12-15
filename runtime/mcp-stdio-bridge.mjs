@@ -41,10 +41,37 @@ async function forward(line) {
   }
 }
 
-let chain = Promise.resolve();
+let initDone = false;
+let initChain = Promise.resolve();
+const inflight = new Set();
+
+function track(promise) {
+  inflight.add(promise);
+  promise.finally(() => inflight.delete(promise));
+}
+
 input.on("line", (line) => {
-  chain = chain.then(() => forward(line));
+  if (!line.trim()) return;
+  let method = "";
+  try {
+    const parsed = JSON.parse(line);
+    if (typeof parsed?.method === "string") method = parsed.method;
+  } catch {
+    return;
+  }
+  if (!initDone || method === "initialize" || method === "notifications/initialized") {
+    initChain = initChain.then(async () => {
+      await forward(line);
+      if (method === "initialize" || method === "notifications/initialized") {
+        initDone = true;
+      }
+    });
+    track(initChain);
+    return;
+  }
+  const run = initChain.then(() => forward(line));
+  track(run);
 });
 input.on("close", () => {
-  void chain.finally(() => process.exit(0));
+  void Promise.allSettled([initChain, ...inflight]).finally(() => process.exit(0));
 });

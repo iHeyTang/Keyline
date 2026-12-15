@@ -34,6 +34,9 @@ export type MatterTimelinePresentation =
   | {
     kind: "agent_message";
     badge: { label: string; tone: SystemNoticeTone };
+    turnKind?: "subtask" | "review";
+    taskStatus?: BackgroundTask["status"];
+    isIndependentReview?: boolean;
   }
   | {
     kind: "system_notice";
@@ -585,20 +588,104 @@ export function classifyMatterTimelineItem(
     if (ev.subKind === "pending" && (!body || body === "等待审校结果")) {
       return { kind: "hidden" };
     }
+    const reviewId = ev.id.startsWith("review:") ? ev.id.slice("review:".length) : undefined;
+    const evRound = asNumber(ev.metadata?.round);
+    const hasMatchingReviewTurn = timeline.some((other) => {
+      if (other.kind !== "subtask_event") return false;
+      const isOtherReview = other.metadata?.taskKind === "review" || other.subKind.startsWith("review_");
+      if (!isOtherReview) return false;
+      const otherReviewId = asTrimmedString(other.metadata?.reviewId);
+      if (reviewId && otherReviewId && otherReviewId === reviewId) return true;
+      return Boolean(
+        ev.taskId
+        && asTrimmedString(other.metadata?.parentTaskId) === ev.taskId
+        && ev.fromAgentId
+        && other.fromAgentId === ev.fromAgentId
+        && (evRound === undefined || asNumber(other.metadata?.reviewRound) === evRound),
+      );
+    });
+    if (hasMatchingReviewTurn) {
+      return { kind: "hidden" };
+    }
     if (ev.subKind === "approved") {
-      return { kind: "agent_message", badge: { label: "审校通过", tone: "ready" } };
+      return { kind: "agent_message", badge: { label: "审校通过", tone: "ready" }, turnKind: "review" };
     }
     if (ev.subKind === "changes_requested") {
-      return { kind: "agent_message", badge: { label: "打回修改", tone: "warn" } };
+      return { kind: "agent_message", badge: { label: "打回修改", tone: "warn" }, turnKind: "review" };
     }
     if (ev.subKind === "escalated") {
-      return { kind: "agent_message", badge: { label: "审校升级", tone: "warn" } };
+      return { kind: "agent_message", badge: { label: "审校升级", tone: "warn" }, turnKind: "review" };
     }
-    return { kind: "agent_message", badge: { label: "审校中", tone: "purple" } };
+    return { kind: "agent_message", badge: { label: "审校中", tone: "purple" }, turnKind: "review" };
   }
 
   if (ev.kind === "subtask_event") {
-    return { kind: "agent_message", badge: { label: "阶段完成", tone: "ready" } };
+    const isReviewTurn = ev.metadata?.taskKind === "review" || ev.subKind.startsWith("review_");
+    const rawStatus = asTrimmedString(ev.metadata?.status)
+      ?? (ev.subKind.startsWith("review_") ? ev.subKind.slice("review_".length) : ev.subKind);
+    const taskStatus = (
+      rawStatus === "queued"
+      || rawStatus === "running"
+      || rawStatus === "completed"
+      || rawStatus === "failed"
+      || rawStatus === "stopped"
+      || rawStatus === "interrupted"
+    )
+      ? rawStatus
+      : "completed";
+    const isIndependentReview = isReviewTurn && ev.metadata?.independentReview === true;
+    const verdict = asTrimmedString(ev.metadata?.reviewVerdict);
+
+    if (isReviewTurn) {
+      let badge: { label: string; tone: SystemNoticeTone };
+      if (taskStatus === "queued") {
+        badge = { label: "独立复核 · 排队中", tone: "purple" };
+      } else if (taskStatus === "running") {
+        badge = { label: "独立复核 · 审查中", tone: "purple" };
+      } else if (taskStatus === "failed") {
+        badge = { label: "复核受阻", tone: "error" };
+      } else if (taskStatus === "interrupted") {
+        badge = { label: "复核中断", tone: "warn" };
+      } else if (taskStatus === "stopped") {
+        badge = { label: "已停止复核", tone: "muted" };
+      } else if (verdict === "approved") {
+        badge = { label: "审校通过", tone: "ready" };
+      } else if (verdict === "changes_requested") {
+        badge = { label: "打回修改", tone: "warn" };
+      } else if (verdict === "escalated") {
+        badge = { label: "审校升级", tone: "warn" };
+      } else {
+        badge = { label: "独立复核", tone: "purple" };
+      }
+      return {
+        kind: "agent_message",
+        badge,
+        turnKind: "review",
+        taskStatus,
+        ...(isIndependentReview ? { isIndependentReview: true } : {}),
+      };
+    }
+
+    let badge: { label: string; tone: SystemNoticeTone };
+    if (taskStatus === "queued") {
+      badge = { label: "子步骤 · 排队中", tone: "muted" };
+    } else if (taskStatus === "running") {
+      badge = { label: "子步骤 · 执行中", tone: "accent" };
+    } else if (taskStatus === "failed") {
+      badge = { label: "步骤受阻", tone: "error" };
+    } else if (taskStatus === "interrupted") {
+      badge = { label: "步骤中断", tone: "warn" };
+    } else if (taskStatus === "stopped") {
+      badge = { label: "已停止", tone: "muted" };
+    } else {
+      badge = { label: "阶段完成", tone: "ready" };
+    }
+    return {
+      kind: "agent_message",
+      badge,
+      turnKind: "subtask",
+      taskStatus,
+    };
   }
 
   // `ev.kind === "mail"`
