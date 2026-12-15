@@ -7,6 +7,7 @@ export interface DraftAttachmentTarget {
   size?: number;
   file?: File;
   contextId?: string;
+  artifactId?: string;
   nativeId?: string;
   base64?: string;
   previewUrl?: string;

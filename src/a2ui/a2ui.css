@@ -2478,6 +2478,11 @@
   color: var(--keyline-status-warning, #f59e0b);
 }
 
+.a2ui-action-tooltip[data-tone="new_task"] .a2ui-action-tooltip-glyph,
+.a2ui-action-tooltip[data-tone="new_task"] .a2ui-action-tooltip-heading {
+  color: var(--keyline-accent);
+}
+
 .a2ui-action-tooltip-preview {
   display: block;
   padding-top: 4px;

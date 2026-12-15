@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
+  Artifact,
   MatterLedgerPatchInput,
   MatterSummary,
   MatterWorkingLedger,
@@ -81,6 +82,18 @@ export function useKeylineMarkdownWorkspace() {
   return useContext(KeylineMarkdownWorkspaceContext);
 }
 
+export interface MatterNewTaskPrefill {
+  text?: string;
+  title?: string;
+  projectId?: string;
+  agentId?: string;
+  attachments?: readonly Artifact[];
+  sourceMatterId?: string;
+  sourceMatterTitle?: string;
+  /** Optional scope drift suggestion ID to clear once the user submits the spun-off task. */
+  sourceDriftId?: string;
+}
+
 export interface MatterReplyInteractionState {
   matterId?: string;
   projectId?: string;
@@ -95,6 +108,7 @@ export interface MatterReplyInteractionState {
   onOpenLedger?: () => void;
   onCloseMatter?: () => Promise<void> | void;
   onWaitMatter?: (preset?: { reason?: string }) => Promise<void> | void;
+  onOpenNewTask?: (prefill: MatterNewTaskPrefill) => void;
 }
 
 const MatterReplyInteractionContext = createContext<MatterReplyInteractionState>({});
@@ -113,6 +127,7 @@ export function MatterReplyInteractionProvider({
   onOpenLedger,
   onCloseMatter,
   onWaitMatter,
+  onOpenNewTask,
   children,
 }: MatterReplyInteractionState & { children: ReactNode }) {
   const value = useMemo(
@@ -130,8 +145,9 @@ export function MatterReplyInteractionProvider({
       onOpenLedger,
       onCloseMatter,
       onWaitMatter,
+      onOpenNewTask,
     }),
-    [matterId, projectId, matterClosed, matterWaiting, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter, onWaitMatter],
+    [matterId, projectId, matterClosed, matterWaiting, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onSummonPartner, onOpenLedger, onCloseMatter, onWaitMatter, onOpenNewTask],
   );
   return (
     <MatterReplyInteractionContext.Provider value={value}>

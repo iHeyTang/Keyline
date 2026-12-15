@@ -4,6 +4,7 @@ import {
   formatA2UIActionPreview,
   getDataAtPath,
   isCloseMatterA2UIAction,
+  isNewTaskA2UIAction,
   isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
   isWaitMatterA2UIAction,
@@ -12,6 +13,7 @@ import {
   type A2UISurfaceState,
   type A2UIUserAction,
 } from "../../packages/agent/a2ui.ts";
+import type { Artifact } from "../../packages/agent/protocol.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { InlineA2UIToolWindow } from "./InlineA2UIToolWindow";
@@ -22,6 +24,8 @@ export interface InlineA2UICardProps {
   onOpenLink: (href: string) => void;
   /** True when subsequent conversation turns exist after this message, locking mutating actions while keeping links & copy usable. */
   superseded?: boolean;
+  /** Optional input attachments from the user message that triggered this turn, carried over on `split_matter`. */
+  turnAttachments?: readonly Artifact[];
   /** Optional fallback rendered if this card throws during React rendering. */
   fallback?: ReactNode;
 }
@@ -91,6 +95,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   surface,
   onOpenLink,
   superseded = false,
+  turnAttachments,
   fallback,
 }: InlineA2UICardProps) {
   const interaction = useMatterReplyInteraction();
@@ -209,6 +214,40 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         };
       }
       return undefined;
+    }
+
+    // Split / open-new-task action: opens Keyline's native New Task modal prefilled with context (and turn attachments).
+    // Remains usable even when the original task is closed or historical turns exist.
+    if (isNewTaskA2UIAction(name)) {
+      if (sending) {
+        return { disabled: true, actionKind: "new_task" };
+      }
+      const ctx = resolveActionContext(spec.context, dm);
+      const rawText = typeof ctx.text === "string"
+        ? ctx.text.trim()
+        : (typeof ctx.brief === "string"
+          ? ctx.brief.trim()
+          : (typeof ctx.prompt === "string" ? ctx.prompt.trim() : ""));
+      const rawTitle = typeof ctx.title === "string" ? ctx.title.trim() : "";
+      const closeCurrent = ctx.closeCurrent === true && !isMatterClosed && !superseded && Boolean(interaction.onCloseMatter);
+      const waitCurrent = Boolean(ctx.waitCurrent) && !isMatterClosed && !isMatterWaiting && !superseded && Boolean(interaction.onWaitMatter);
+      const carryCount = ctx.carryAttachments === false ? 0 : (turnAttachments?.length ?? 0);
+      const heading = closeCurrent
+        ? "收口当前任务并打开「新建任务」弹窗"
+        : waitCurrent
+          ? "搁置当前任务并打开「新建任务」弹窗"
+          : (carryCount > 0
+            ? `打开「新建任务」弹窗（已预填并带入 ${carryCount} 个附件）`
+            : "打开「新建任务」弹窗（已预填内容）");
+      const previewSource = rawText || rawTitle;
+      return {
+        actionKind: "new_task",
+        tooltip: {
+          heading,
+          preview: previewSource ? formatA2UIActionPreview(previewSource, { maxLines: 4, maxChars: 180 }) : undefined,
+          tone: "new_task",
+        },
+      };
     }
 
     // Close-matter action (only valid inside an open, latest Matter turn)
@@ -342,11 +381,88 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       };
     }
     return undefined;
-  }, [interaction, isMatterClosed, isMatterWaiting, sending, superseded, surface.surfaceId]);
+  }, [interaction, isMatterClosed, isMatterWaiting, sending, superseded, surface.surfaceId, turnAttachments]);
 
   const handleUserAction = useCallback((action: A2UIUserAction) => {
     const name = action.actionName.trim().toLowerCase();
     const ctx = action.context ?? {};
+
+    if (isNewTaskA2UIAction(name)) {
+      if (sending) return;
+      const rawText = typeof ctx.text === "string"
+        ? ctx.text.replace(/\r\n?/g, "\n").trim()
+        : (typeof ctx.brief === "string"
+          ? ctx.brief.replace(/\r\n?/g, "\n").trim()
+          : (typeof ctx.prompt === "string" ? ctx.prompt.replace(/\r\n?/g, "\n").trim() : ""));
+      const rawTitle = typeof ctx.title === "string" ? ctx.title.trim() : "";
+      const text = rawText || rawTitle;
+      const projectId = typeof ctx.projectId === "string" && ctx.projectId.trim() ? ctx.projectId.trim() : undefined;
+      const agentId = typeof ctx.agentId === "string" && ctx.agentId.trim()
+        ? ctx.agentId.trim()
+        : (typeof ctx.ownerAgentId === "string" && ctx.ownerAgentId.trim() ? ctx.ownerAgentId.trim() : undefined);
+      const carriedAttachments = ctx.carryAttachments === false ? [] : (turnAttachments ? [...turnAttachments] : []);
+      const shouldCloseCurrent = ctx.closeCurrent === true && !isMatterClosed && !superseded && Boolean(interaction.onCloseMatter);
+      const rawWaitCurrent = ctx.waitCurrent;
+      const shouldWaitCurrent = Boolean(rawWaitCurrent) && !isMatterClosed && !isMatterWaiting && !superseded && Boolean(interaction.onWaitMatter);
+
+      const triggerModal = () => {
+        if (interaction.onOpenNewTask) {
+          interaction.onOpenNewTask({
+            ...(text ? { text } : {}),
+            ...(rawTitle ? { title: rawTitle } : {}),
+            ...(projectId ? { projectId } : {}),
+            ...(agentId ? { agentId } : {}),
+            ...(carriedAttachments.length > 0 ? { attachments: carriedAttachments } : {}),
+            ...(interaction.matterId ? { sourceMatterId: interaction.matterId } : {}),
+          });
+        } else {
+          const params = new URLSearchParams();
+          if (text) params.set("text", text);
+          if (projectId) params.set("projectId", projectId);
+          if (agentId) params.set("agentId", agentId);
+          const qs = params.toString();
+          onOpenLink(qs ? `keyline://task/new?${qs}` : "keyline://task/new");
+        }
+        flashFeedback(
+          carriedAttachments.length > 0
+            ? `已带入 ${carriedAttachments.length} 个附件并打开「新建任务」`
+            : "已打开「新建任务」并预填内容",
+          "ok",
+        );
+      };
+
+      if (shouldCloseCurrent && interaction.onCloseMatter) {
+        setSending(true);
+        void Promise.resolve(interaction.onCloseMatter())
+          .then(() => {
+            setClosedLocally(true);
+            triggerModal();
+          })
+          .catch(() => {
+            triggerModal();
+          })
+          .finally(() => setSending(false));
+        return;
+      }
+
+      if (shouldWaitCurrent && interaction.onWaitMatter) {
+        const waitReason = typeof rawWaitCurrent === "string" && rawWaitCurrent.trim() ? rawWaitCurrent.trim() : undefined;
+        setSending(true);
+        void Promise.resolve(interaction.onWaitMatter(waitReason ? { reason: waitReason } : undefined))
+          .then(() => {
+            setShelvedLocally(true);
+            triggerModal();
+          })
+          .catch(() => {
+            triggerModal();
+          })
+          .finally(() => setSending(false));
+        return;
+      }
+
+      triggerModal();
+      return;
+    }
 
     if (name === "open_link" || name === "open_url" || name === "open") {
       const href = isSafeA2UIHref(ctx.href ?? ctx.url);
@@ -477,7 +593,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         .then(() => flashFeedback("已发送", "ok"))
         .finally(() => setSending(false));
     }
-  }, [flashFeedback, interaction, isMatterClosed, isMatterWaiting, onOpenLink, sending, superseded]);
+  }, [flashFeedback, interaction, isMatterClosed, isMatterWaiting, onOpenLink, sending, superseded, turnAttachments]);
 
   return (
     <A2UIErrorBoundary resetKey={surfaceResetKey} contextLabel="InlineA2UICard" fallback={fallback}>

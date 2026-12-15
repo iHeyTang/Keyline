@@ -191,6 +191,10 @@ enum DraftAttachment {
         context_id: String,
         id: String,
     },
+    ArtifactRef {
+        #[serde(rename = "artifactId")]
+        artifact_id: String,
+    },
     Upload {
         name: String,
         mime: String,
@@ -204,6 +208,13 @@ struct StagedAttachment {
     name: String,
     mime_type: String,
     staged_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PreparedAttachment {
+    Staged(StagedAttachment),
+    ArtifactId(String),
 }
 
 fn write_staged_bytes(destination: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
@@ -240,9 +251,11 @@ fn staged_uploads_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn cleanup_staged_attachments(staged: &[StagedAttachment]) {
+fn cleanup_staged_attachments(staged: &[PreparedAttachment]) {
     for item in staged {
-        let _ = fs::remove_file(&item.staged_path);
+        if let PreparedAttachment::Staged(file) = item {
+            let _ = fs::remove_file(&file.staged_path);
+        }
     }
 }
 
@@ -313,9 +326,16 @@ impl AgentState {
         &self,
         staged_dir: &std::path::Path,
         draft: &DraftAttachment,
-    ) -> Result<StagedAttachment, String> {
+    ) -> Result<PreparedAttachment, String> {
+        if let DraftAttachment::ArtifactRef { artifact_id } = draft {
+            if !valid_id(artifact_id) {
+                return Err("附件标识无效。".into());
+            }
+            return Ok(PreparedAttachment::ArtifactId(artifact_id.clone()));
+        }
         let dest = staged_dir.join(format!("upload-{}", uuid::Uuid::new_v4()));
         let (name, mime_type) = match draft {
+            DraftAttachment::ArtifactRef { .. } => unreachable!(),
             DraftAttachment::Context { context_id, id } => match self.attachment(context_id, id)? {
                 NativeAttachment::Image(image) => {
                     if image.bytes.is_empty() {
@@ -344,25 +364,33 @@ impl AgentState {
                 (name.clone(), mime.clone())
             }
         };
-        Ok(StagedAttachment {
+        Ok(PreparedAttachment::Staged(StagedAttachment {
             name: files::sanitize_name(&name),
             mime_type: normalized_mime(&mime_type),
             staged_path: dest.to_string_lossy().into_owned(),
-        })
+        }))
     }
 
     fn stage_attachments(
         &self,
         app: &AppHandle,
         draft: &[DraftAttachment],
-    ) -> Result<Vec<StagedAttachment>, String> {
+    ) -> Result<Vec<PreparedAttachment>, String> {
         if draft.is_empty() {
             return Ok(Vec::new());
         }
-        let staged_dir = staged_uploads_dir(app)?;
+        let needs_dir = draft
+            .iter()
+            .any(|item| !matches!(item, DraftAttachment::ArtifactRef { .. }));
+        let staged_dir = if needs_dir {
+            Some(staged_uploads_dir(app)?)
+        } else {
+            None
+        };
         let mut staged = Vec::with_capacity(draft.len());
+        let fallback_dir = PathBuf::new();
         for attachment in draft {
-            match self.stage_attachment_to_dir(&staged_dir, attachment) {
+            match self.stage_attachment_to_dir(staged_dir.as_deref().unwrap_or(&fallback_dir), attachment) {
                 Ok(item) => staged.push(item),
                 Err(error) => {
                     cleanup_staged_attachments(&staged);
@@ -1794,7 +1822,7 @@ pub(crate) async fn agent_workspace_rpc(
         }
     }
     let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
-    let mut staged_attachments: Vec<StagedAttachment> = Vec::new();
+    let mut staged_attachments: Vec<PreparedAttachment> = Vec::new();
     if matches!(static_method, "matter_create" | "matter_instruct") {
         if let Some(raw_attachments) = payload.get("attachments").cloned() {
             if !raw_attachments.is_null() {

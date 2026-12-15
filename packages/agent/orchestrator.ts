@@ -750,12 +750,15 @@ export class TeamOrchestrator {
     const cleanText = instruction.trim();
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
     if (!cleanText && safeAttachments.length === 0) throw new Error("补充指示不能为空。");
-    const attachmentNames = safeAttachments.map((att) => (typeof att === "string" ? att : att.name)).filter(Boolean);
+    const attachmentNames = safeAttachments
+      .map((att) => (typeof att === "string" ? att : "artifactId" in att ? att.artifactId : att.name))
+      .filter(Boolean);
     const displayBody = cleanText
       || (attachmentNames.length > 0 ? `附上 ${attachmentNames.join("、")}，请结合这些文件继续推进。` : "请结合附件继续推进。");
     const target = this.store.background.task(rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.backgroundDetail(rootId, false).task;
+    const priorDisposition = matter.disposition;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const matterOwnerId = matter.ownerAgentId
       || matter.assigneeAgentId
@@ -799,7 +802,7 @@ export class TeamOrchestrator {
         : []),
       isInterveningPartner
         ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，专注高质量完成用户交代给你的这一步，并在当前任务对话流中直接输出清晰的执行结果与回执；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
-        : `请你作为任务负责人响应用户的最新消息：若任务涉及其他伙伴更擅长的环节、用户点名了多位伙伴、或需要独立复核，请积极调用 \`team_plan_subtasks\` / \`team_handoff(autoWake: true)\` / \`independent_verify\` 邀请对应伙伴直接进群执行并发言（他们会以自己的头像和实时进展出现在对话流中）；纯属你自身主责的事项直接高效完成并输出完整回复；若因缺少 Keyline 宿主权限（如微工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；若历史上存在已失效或被新步骤取代的失败/中断子任务，可调用 team_skip_subtask 标记关闭；如需更新计划或报告文档请调用 matter_doc_write。`,
+        : `请你作为任务负责人响应用户的最新消息：动手前先快速对照「原始任务要求」与「当前任务概览」，若新消息明显偏离当前任务目标且需要多步执行、改代码或独立跟踪（而非同目标延伸、关联根因排查或简短顺口插问），先停手不动当前工作区，简短说明差异并给出含 \`splitMatter\` 主按钮与「就在本任务继续」次按钮的 \`\`\`a2ui 分流建议卡；若属于当前任务目标范围（或用户已明确要求在当前任务继续），则高效推进：遇到需要其他伙伴专长或外部通道的环节，积极调用 \`team_plan_subtasks\` / \`team_handoff(autoWake: true)\` / \`independent_verify\` 邀请对应伙伴直接进群执行并发言；纯属你自身主责的事项直接完成并输出完整回复；缺宿主权限第一时间调 \`boss_request_capability\`，需机密凭据直接调 \`boss_request_secret\`；失效子任务可用 \`team_skip_subtask\` 关闭；重要计划或报告写入 \`matter_doc_write\`。`,
     ];
 
     const followup = this.store.createBackgroundTask({
@@ -838,6 +841,7 @@ export class TeamOrchestrator {
       metadata: {
         ...(options?.triggerMeta ?? {}),
         followupTaskId: followup.id,
+        ...(priorDisposition === "closed" || priorDisposition === "waiting" ? { priorDisposition } : {}),
         ...(isInterveningPartner ? { interveningAgentId: ownerAgentId } : {}),
         ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
         ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
@@ -1194,7 +1198,7 @@ export class TeamOrchestrator {
 
     const safeAttachments = Array.isArray(params.attachments) ? params.attachments : [];
     const attachmentNames = safeAttachments
-      .map((att) => (typeof att === "string" ? att : att.name))
+      .map((att) => (typeof att === "string" ? att : "artifactId" in att ? att.artifactId : att.name))
       .filter(Boolean);
     const requestPrefix = params.requestedBy === "boss" ? "boss-review" : "independent-review";
     const reviewTitle = `独立复核：${matter.title}`;

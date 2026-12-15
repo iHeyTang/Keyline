@@ -7,7 +7,7 @@ import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.j
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
-  MatterLedgerPatchInput, MatterRunSummary, MatterSummary, MatterWaitingMeta, MatterXray,
+  MatterLedgerPatchInput, MatterRunSummary, MatterScopeDriftSuggestion, MatterSummary, MatterWaitingMeta, MatterXray,
   QuickAction, Run, RuntimeProviderRecord, TaskProject, ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -68,7 +68,7 @@ import { useRunningSendMode } from "../shared/use-running-send-mode";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
-import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
+import { MatterReplyInteractionProvider, type MatterNewTaskPrefill } from "./AgentSnippetCard";
 import { buildMatterPartnerSummonDraft } from "./matter-partner-summon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
@@ -433,6 +433,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onMarkViewed,
   onSetDisposition,
   onRequestWait,
+  onOpenNewTask,
   runtimeProviders = [],
   onRetryWithRuntime,
   queueContext,
@@ -510,6 +511,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onMarkViewed?: (rootTaskId: string) => void;
   onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onRequestWait?: (matter: MatterSummary, preset?: { reason?: string }) => void;
+  onOpenNewTask?: (prefill: MatterNewTaskPrefill) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
   onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
   queueContext?: {
@@ -846,6 +848,47 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const artifactsById = useMemo(() => new Map(artifacts.map((a) => [a.id, a])), [artifacts]);
   const inputArtifactsById = useMemo(() => new Map(inputArtifacts.map((a) => [a.id, a])), [inputArtifacts]);
+  const turnInputAttachmentsByTaskId = useMemo(() => {
+    const map = new Map<string, Artifact[]>();
+    const resolveList = (ids?: readonly string[]): Artifact[] => {
+      if (!ids?.length) return [];
+      const seen = new Set<string>();
+      const out: Artifact[] = [];
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        const art = inputArtifactsById.get(id) ?? artifactsById.get(id);
+        if (art) {
+          seen.add(id);
+          out.push(art);
+        }
+      }
+      return out;
+    };
+    if (matter?.task.id) {
+      const rootAtts = resolveList(matter.task.attachmentIds);
+      if (rootAtts.length > 0) map.set(matter.task.id, rootAtts);
+    }
+    for (const sub of subtasks) {
+      if (sub.attachmentIds?.length) {
+        const list = resolveList(sub.attachmentIds);
+        if (list.length > 0) map.set(sub.id, list);
+      }
+    }
+    for (const ev of timeline) {
+      if (!isBossInstructionItem(ev) || !ev.artifactIds?.length) continue;
+      const followupTaskId = typeof ev.metadata?.followupTaskId === "string" ? ev.metadata.followupTaskId : undefined;
+      if (!followupTaskId) continue;
+      const resolved = resolveList(ev.artifactIds);
+      if (resolved.length === 0) continue;
+      const existing = map.get(followupTaskId) ?? [];
+      const merged = [...existing];
+      for (const art of resolved) {
+        if (!merged.some((item) => item.id === art.id)) merged.push(art);
+      }
+      map.set(followupTaskId, merged);
+    }
+    return map;
+  }, [artifactsById, inputArtifactsById, matter?.task.attachmentIds, matter?.task.id, subtasks, timeline]);
   const matterSharedArtifacts = useMemo<SharedArtifactItem[]>(() => {
     const ownerAgent = matter?.ownerAgentId ? agentsById.get(matter.ownerAgentId) : undefined;
     const metaById = new Map<string, { origin: "user" | "agent"; senderName?: string; timestamp?: number }>();
@@ -2281,6 +2324,40 @@ export const MatterXrayView = memo(function MatterXrayView({
     openOverviewOnTab(preferredTab);
   };
 
+  const handleOpenNewTaskFromMatter = useCallback((prefill: MatterNewTaskPrefill) => {
+    if (!onOpenNewTask) return;
+    onOpenNewTask({
+      ...prefill,
+      ...(matter?.task.id ? { sourceMatterId: prefill.sourceMatterId ?? matter.task.id } : {}),
+      ...(matter?.task.title ? { sourceMatterTitle: prefill.sourceMatterTitle ?? matter.task.title } : {}),
+    });
+  }, [matter?.task.id, matter?.task.title, onOpenNewTask]);
+
+  const handleSplitDriftToNewTask = useCallback((drift: MatterScopeDriftSuggestion) => {
+    const turnAtts = drift.sourceTaskId ? turnInputAttachmentsByTaskId.get(drift.sourceTaskId) : undefined;
+    handleOpenNewTaskFromMatter({
+      title: drift.suggestedTitle,
+      text: drift.suggestedBrief,
+      ...(drift.suggestedProjectId ? { projectId: drift.suggestedProjectId } : {}),
+      ...(drift.suggestedAgentId ? { agentId: drift.suggestedAgentId } : {}),
+      ...(turnAtts?.length ? { attachments: turnAtts } : {}),
+      sourceDriftId: drift.id,
+    });
+  }, [handleOpenNewTaskFromMatter, turnInputAttachmentsByTaskId]);
+
+  const handleSplitLedgerItemToNewTask = useCallback((item: MatterLedgerItem) => {
+    const turnAtts = item.sourceTaskId ? turnInputAttachmentsByTaskId.get(item.sourceTaskId) : undefined;
+    const parts = [item.title];
+    if (item.summary?.trim()) parts.push(item.summary.trim());
+    if (matter?.task.title) parts.push(`（拆自原任务「${matter.task.title}」）`);
+    handleOpenNewTaskFromMatter({
+      title: item.title,
+      text: parts.join("\n\n"),
+      ...(matter?.task.projectId ? { projectId: matter.task.projectId } : {}),
+      ...(turnAtts?.length ? { attachments: turnAtts } : {}),
+    });
+  }, [handleOpenNewTaskFromMatter, matter?.task.projectId, matter?.task.title, turnInputAttachmentsByTaskId]);
+
   const hasMultiTurnHistory = Boolean(
     matter.task.result?.text?.trim()
     || timeline.some((ev) => ev.kind === "followup" && ev.body.trim()),
@@ -2299,6 +2376,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       onPrefillPrompt={handlePrefillComposerPrompt}
       onSummonPartner={handleSummonPartner}
       onOpenLedger={handleOpenLedgerOverview}
+      onOpenNewTask={onOpenNewTask ? handleOpenNewTaskFromMatter : undefined}
       onCloseMatter={onSetDisposition && canMarkMatterComplete(interactionState)
         ? () => onSetDisposition(matter.task.id, "closed")
         : undefined}
@@ -2605,6 +2683,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       text={matter.task.result.text}
                       incomplete={false}
                       superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                      turnAttachments={turnInputAttachmentsByTaskId.get(matter.task.id)}
                       onOpenLink={onOpenLink}
                     />
                     {isRootIncompleteTerminal && !showRootRecoveryCard && (
@@ -2893,6 +2972,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               text={ev.body}
                               incomplete={isFollowupActive}
                               superseded={hasSubsequentConversation}
+                              turnAttachments={ev.taskId ? turnInputAttachmentsByTaskId.get(ev.taskId) : undefined}
                               onOpenLink={onOpenLink}
                             />
                             {isFollowupIncompleteTerminal && !showFollowupRecoveryCard && (
@@ -3955,6 +4035,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             onReconcileFromHistory={handleReconcileLedger}
             onJumpToTurn={handleJumpToTurn}
             onContinueItem={handleContinueLedgerItem}
+            onSplitItem={onOpenNewTask ? handleSplitLedgerItemToNewTask : undefined}
+            onSplitDrift={onOpenNewTask ? handleSplitDriftToNewTask : undefined}
             onSendLedgerPrompt={handleSendLedgerPrompt}
             onOpenDeliverable={handleOpenLedgerDeliverable}
             renderSubtasks={() => renderSubtaskAccordionList()}

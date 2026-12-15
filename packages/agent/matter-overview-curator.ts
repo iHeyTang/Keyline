@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { replyContainsScopeSplitAction } from "./a2ui.ts";
 import type {
   Artifact,
   BackgroundTask,
@@ -9,6 +10,7 @@ import type {
   MatterLedgerItem,
   MatterLedgerItemStatus,
   MatterLedgerTurnDelta,
+  MatterScopeDriftSuggestion,
   MatterWorkingLedger,
   MatterWorkingLedgerCuratorMeta,
 } from "./protocol.ts";
@@ -68,12 +70,22 @@ export interface CuratedOverviewDeliverableInput {
   itemIds?: string[];
 }
 
+export interface CuratedScopeDriftInput {
+  suggestedTitle: string;
+  reason: string;
+  suggestedBrief: string;
+  itemIds?: string[];
+  suggestedProjectId?: string;
+  suggestedAgentId?: string;
+}
+
 export interface CuratedOverviewSnapshot {
   skip?: boolean;
   goalSummary?: string;
   activeFocusItemId?: string | null;
   items: CuratedOverviewItemInput[];
   deliverables: CuratedOverviewDeliverableInput[];
+  scopeDrift?: CuratedScopeDriftInput | null;
   deltaSummary?: string;
 }
 
@@ -94,6 +106,8 @@ export interface OverviewCuratorContext {
   subtasks?: ReadonlyArray<{ title: string; status: string }>;
   documents?: readonly MatterDocument[];
   artifacts?: readonly Artifact[];
+  activeProjects?: ReadonlyArray<{ id: string; name: string }>;
+  activeAgents?: ReadonlyArray<{ id: string; name: string; roleTitle?: string }>;
   fullHistory?: boolean;
   /** Optional explicit user instruction / freshly verified facts to prioritize during curation. */
   userInstruction?: string;
@@ -210,13 +224,19 @@ export function shouldAutoCurateMatterOverview(params: {
   artifacts?: readonly Artifact[];
   latestResultText?: string;
 }): boolean {
+  const latestRaw = params.latestResultText ?? params.rootTask.result?.text ?? "";
+  // When the latest turn was purely a scope-split pause card and there is no existing ledger,
+  // skip auto-curation so we don't create a noisy overview from an unaccepted off-topic prompt.
+  if (!params.existingLedger && replyContainsScopeSplitAction(latestRaw) && params.followups.length <= 1) {
+    return false;
+  }
   if (params.existingLedger) return true;
   if (params.followups.length > 0) return true;
   if ((params.subtasks?.length ?? 0) > 0) return true;
   if ((params.documents ?? []).some((d) => d.status !== "archived")) return true;
   if ((params.artifacts?.length ?? 0) > 0) return true;
 
-  const text = stripAgentDirectives(params.latestResultText ?? params.rootTask.result?.text ?? "").trim();
+  const text = stripAgentDirectives(latestRaw).trim();
   if (!text) return false;
   if (Array.from(text).length >= 500) return true;
   if (/https?:\/\/[^\s)]+|(?:MR|PR)\s*[!#]\d+/i.test(text)) return true;
@@ -238,6 +258,7 @@ export const OVERVIEW_CURATOR_SYSTEM_PROMPT = [
   "   - **必须合并去重**：语义相同或属于同一工作项的条目必须合并为一条，尽量复用已有 `id`；已经过时、被取代或拆得过细的旧条目请直接合并或删掉，不要只增不减。",
   "   - 标题简短明确（≤ 24 字）；`summary` 最多 1 句（≤ 90 字）说清当前进展与剩余待办，无补充信息可省略。",
   "   - 状态必须诚实准确：`done`（明确完成）、`in_progress`（正在推进）、`partial`（只完成一部分且明确有剩余）、`todo`（明确列为待做但未开始）、`deferred`（用户明确说暂缓/先不做）、`blocked`（卡在待确认或外部依赖）。",
+  "   - **严禁误收未采纳的偏题分流轮次**：如果最新一轮回复带有「分流暂停轮次」标记（即伙伴判断用户新诉求偏离当前任务目标、已停手建议另开新任务，且用户尚未回复“就在本任务继续”），**绝对不要**把该偏题诉求写进 `items` 或改写 `goalSummary`，保持原有主线概览干净无污染。",
   "   - 如果整个任务只是一次普通问答/单轮咨询，没有需要追踪的工作项，请让 `items` 返回 `[]`，切勿为了凑数强行拆项。",
   "2. 【产出 deliverables — 只收本任务真正负责的产出】",
   "   - 只收录本任务实际创建、修改、推进或直接处置的核心外部产出（MR/PR、分支、提交、版本化文档 `keyline://doc/...`、明确交付链接），最多 10 条。",
@@ -247,10 +268,16 @@ export const OVERVIEW_CURATOR_SYSTEM_PROMPT = [
   "   - 已有概览中标记 `userLocked: true` 的事项或产出，必须保留其 `id`、`title`/`label` 与 `status`（除非用户在最新对话里明确要求修改）。",
   "4. 【简洁目标摘要 goalSummary】",
   "   - 用 1 句清晰精炼的话概括当前任务目标与整体态势（≤ 80 字）。如果纯粹是极短闲聊且无任何事项/产出，可设 `\"skip\": true`。",
-  "5. 【输出格式】",
+  "5. 【多轮渐进偏题识别 scopeDrift — 宁缺毋滥，严守高门槛】",
+  "   - 仅当对话已有 ≥2 轮（含至少 1 轮跟进），且你明确观察到任务里**已经长出了一个与原始任务目标（标题/原始需求）明显无关的独立支线工作流**（例如：在 A 任务里不知不觉开始推进 B 项目的新功能、另起一个全新交付物，或原目标已完成后又延续出一个完全不同的新话题）且该支线仍有待推进内容时，才输出 `scopeDrift` 对象提醒用户可一键拆出为新任务。",
+  "   - **以下情况一律设 `\"scopeDrift\": null`**：单轮对话、围绕原目标的正常延伸与根因排查、顺口一问且已答完的小插曲、或者已经全部完结无需继续推进的历史支线；把握不大时一律输出 `null`。",
+  "   - 若最新一轮伙伴已经发出了分流暂停卡且用户还没拍板，同样设 `\"scopeDrift\": null`（不要在概览重复弹一次）。",
+  "   - 输出 `scopeDrift` 时，`suggestedBrief` 必须是一段自包含、可直接派发给新任务的精炼说明（带上必要的上下文背景），`itemIds` 仅填当前 `items` 中确实属于该偏离支线的条目 id，`suggestedProjectId` / `suggestedAgentId` 仅在高度确定且存在于下方参考列表时填写。",
+  "6. 【输出格式】",
   "   - 严格只输出 1 个合法 JSON 对象，不要输出任何额外说明或 Markdown 代码块。",
   "   - Schema：",
-  '     {"skip":false,"goalSummary":"...","activeFocusItemId":"item-id-or-null","items":[{"id":"...","title":"...","status":"done|in_progress|partial|todo|deferred|blocked","summary":"...","scopes":["..."],"deliverableIds":["..."]}],"deliverables":[{"id":"...","kind":"mr|pr|branch|commit|doc|artifact|link","label":"...","scope":"...","status":"draft|open|merged|closed|ready|unknown","href":"...","note":"...","itemIds":["..."]}],"deltaSummary":"一句话说明本轮概览变化（可选，≤60字）"}',
+  '     {"skip":false,"goalSummary":"...","activeFocusItemId":"item-id-or-null","items":[{"id":"...","title":"...","status":"done|in_progress|partial|todo|deferred|blocked","summary":"...","scopes":["..."],"deliverableIds":["..."]}],"deliverables":[{"id":"...","kind":"mr|pr|branch|commit|doc|artifact|link","label":"...","scope":"...","status":"draft|open|merged|closed|ready|unknown","href":"...","note":"...","itemIds":["..."]}],"scopeDrift":null,"deltaSummary":"一句话说明本轮概览变化（可选，≤60字）"}',
+  '   - 当确认存在渐进偏题时，`scopeDrift` 格式为：{"suggestedTitle":"≤36字新任务标题","reason":"一句话说明为何偏离原任务目标（≤100字）","suggestedBrief":"整理好的自包含新任务描述（≤800字）","itemIds":["item-id"],"suggestedProjectId":"可选项目ID","suggestedAgentId":"可选伙伴ID"}',
 ].join("\n");
 
 export function buildOverviewCuratorUserPrompt(ctx: OverviewCuratorContext): string {
@@ -325,6 +352,23 @@ export function buildOverviewCuratorUserPrompt(ctx: OverviewCuratorContext): str
     sections.push(`【内部子任务参考】\n${subLines.join("\n")}`);
   }
 
+  if (ctx.turns.length >= 2) {
+    const refLines: string[] = [];
+    if (ctx.activeProjects && ctx.activeProjects.length > 0) {
+      refLines.push(
+        `可选项目：${ctx.activeProjects.slice(0, 12).map((p) => `${clipLedgerText(p.name, 32)} (id: ${p.id})`).join("、")}`,
+      );
+    }
+    if (ctx.activeAgents && ctx.activeAgents.length > 0) {
+      refLines.push(
+        `可选伙伴：${ctx.activeAgents.slice(0, 12).map((a) => `${clipLedgerText(a.name, 24)}${a.roleTitle ? `/${clipLedgerText(a.roleTitle, 20)}` : ""} (id: ${a.id})`).join("、")}`,
+      );
+    }
+    if (refLines.length > 0) {
+      sections.push(`【空间项目与伙伴参考（仅在输出 scopeDrift 时选用）】\n${refLines.join("\n")}`);
+    }
+  }
+
   // Select turns with bounded token budget
   const allTurns = [...ctx.turns].sort((a, b) => a.at - b.at);
   const fullMode = Boolean(ctx.fullHistory || !ctx.existingLedger);
@@ -345,7 +389,10 @@ export function buildOverviewCuratorUserPrompt(ctx: OverviewCuratorContext): str
     const promptBudget = isLatest ? 1_000 : 450;
     const replyBudget = isLatest ? 4_400 : (fullMode ? 1_600 : 1_200);
     const label = turn.kind === "matter" ? "首轮任务" : `跟进 #${idx + 1}`;
-    const lines = [`--- ${label} (taskId: ${turn.taskId}) ---`];
+    const isSplitPauseTurn = replyContainsScopeSplitAction(turn.assistantText);
+    const lines = [
+      `--- ${label} (taskId: ${turn.taskId})${isSplitPauseTurn ? " [系统注：该轮为伙伴提示偏离主线并建议另开新任务的分流暂停轮次]" : ""} ---`,
+    ];
     if (turn.userPrompt?.trim()) {
       lines.push(`用户：${clipBlock(turn.userPrompt, promptBudget)}`);
     }
@@ -522,12 +569,52 @@ export function parseCuratedOverviewOutput(rawText: string): CuratedOverviewSnap
     : undefined;
   const skip = obj.skip === true;
 
+  let scopeDrift: CuratedScopeDriftInput | null | undefined;
+  if (obj.scopeDrift === null) {
+    scopeDrift = null;
+  } else if (obj.scopeDrift && typeof obj.scopeDrift === "object" && !Array.isArray(obj.scopeDrift)) {
+    const rawDrift = obj.scopeDrift as Record<string, unknown>;
+    const suggestedTitle = typeof rawDrift.suggestedTitle === "string"
+      ? clipLedgerText(rawDrift.suggestedTitle, 64)
+      : (typeof rawDrift.title === "string" ? clipLedgerText(rawDrift.title, 64) : "");
+    const reason = typeof rawDrift.reason === "string" ? clipLedgerText(rawDrift.reason, 160) : "";
+    const rawBrief = typeof rawDrift.suggestedBrief === "string"
+      ? rawDrift.suggestedBrief
+      : (typeof rawDrift.brief === "string" ? rawDrift.brief : (typeof rawDrift.text === "string" ? rawDrift.text : ""));
+    const suggestedBrief = rawBrief.replace(/\r\n?/g, "\n").trim().slice(0, 1_200);
+    if (suggestedTitle && reason && suggestedBrief) {
+      const driftItemIds = Array.isArray(rawDrift.itemIds)
+        ? [...new Set(
+            rawDrift.itemIds
+              .filter((x): x is string => typeof x === "string")
+              .map((x) => x.trim().slice(0, 80))
+              .filter(Boolean),
+          )].slice(0, 8)
+        : undefined;
+      const suggestedProjectId = typeof rawDrift.suggestedProjectId === "string" && rawDrift.suggestedProjectId.trim()
+        ? rawDrift.suggestedProjectId.trim().slice(0, 120)
+        : undefined;
+      const suggestedAgentId = typeof rawDrift.suggestedAgentId === "string" && rawDrift.suggestedAgentId.trim()
+        ? rawDrift.suggestedAgentId.trim().slice(0, 120)
+        : undefined;
+      scopeDrift = {
+        suggestedTitle,
+        reason,
+        suggestedBrief,
+        ...(driftItemIds && driftItemIds.length > 0 ? { itemIds: driftItemIds } : {}),
+        ...(suggestedProjectId ? { suggestedProjectId } : {}),
+        ...(suggestedAgentId ? { suggestedAgentId } : {}),
+      };
+    }
+  }
+
   return {
     ...(skip ? { skip: true } : {}),
     ...(goalSummary ? { goalSummary } : {}),
     ...(activeFocusItemId !== undefined ? { activeFocusItemId } : {}),
     items,
     deliverables,
+    ...(scopeDrift !== undefined ? { scopeDrift } : {}),
     ...(deltaSummary ? { deltaSummary } : {}),
   };
 }
@@ -785,6 +872,46 @@ export function applyCuratedOverviewSnapshot(
   }
 
   const goalSummary = snapshot.goalSummary ?? existing?.goalSummary;
+  const dismissedDriftIds = existing?.dismissedDriftIds ? [...existing.dismissedDriftIds].slice(-12) : [];
+
+  let scopeDrift: MatterScopeDriftSuggestion | undefined;
+  if (snapshot.scopeDrift === null) {
+    scopeDrift = undefined;
+  } else if (snapshot.scopeDrift) {
+    const driftKey = normalizeMatchKey(snapshot.scopeDrift.suggestedTitle) || snapshot.scopeDrift.suggestedTitle;
+    const driftId = makeStableId("drift", driftKey);
+    const isDismissed = dismissedDriftIds.includes(driftId);
+    if (!isDismissed) {
+      const mappedDriftItemIds = (snapshot.scopeDrift.itemIds ?? [])
+        .map((id) => itemIdAlias.get(id) ?? id)
+        .filter((id) => itemById.has(id));
+      const dedupedItemIds = [...new Set(mappedDriftItemIds)];
+      scopeDrift = {
+        id: driftId,
+        suggestedTitle: clipLedgerText(snapshot.scopeDrift.suggestedTitle, 64),
+        reason: clipLedgerText(snapshot.scopeDrift.reason, 160),
+        suggestedBrief: snapshot.scopeDrift.suggestedBrief.replace(/\r\n?/g, "\n").trim().slice(0, 1_200),
+        ...(dedupedItemIds.length > 0 ? { itemIds: dedupedItemIds } : {}),
+        ...(snapshot.scopeDrift.suggestedProjectId ? { suggestedProjectId: snapshot.scopeDrift.suggestedProjectId } : {}),
+        ...(snapshot.scopeDrift.suggestedAgentId ? { suggestedAgentId: snapshot.scopeDrift.suggestedAgentId } : {}),
+        ...(ctx.sourceTaskId ? { sourceTaskId: ctx.sourceTaskId } : {}),
+        detectedAt: existing?.scopeDrift?.id === driftId ? existing.scopeDrift.detectedAt : now,
+      };
+    }
+  } else if (existing?.scopeDrift && !dismissedDriftIds.includes(existing.scopeDrift.id)) {
+    const prevDrift = existing.scopeDrift;
+    if (prevDrift.itemIds?.length) {
+      const remaining = prevDrift.itemIds
+        .map((id) => itemIdAlias.get(id) ?? id)
+        .filter((id) => itemById.has(id));
+      if (remaining.length > 0) {
+        scopeDrift = { ...prevDrift, itemIds: [...new Set(remaining)] };
+      }
+    } else {
+      scopeDrift = { ...prevDrift };
+    }
+  }
+
   const curatedBy: MatterWorkingLedgerCuratorMeta = {
     ...(ctx.curatorMeta?.providerId ? { providerId: ctx.curatorMeta.providerId } : {}),
     ...(ctx.curatorMeta?.providerName ? { providerName: ctx.curatorMeta.providerName } : {}),
@@ -800,6 +927,8 @@ export function applyCuratedOverviewSnapshot(
     deliverables,
     decisions,
     turnDeltas,
+    ...(scopeDrift ? { scopeDrift } : {}),
+    ...(dismissedDriftIds.length > 0 ? { dismissedDriftIds } : {}),
     curatedBy,
     updatedAt: now,
   };

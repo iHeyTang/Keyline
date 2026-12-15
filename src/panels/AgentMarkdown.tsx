@@ -28,12 +28,14 @@ import { visualKind } from "./agent-visual-source";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
+import type { Artifact } from "../../packages/agent/protocol.ts";
 import { renderHighlightedCode } from "../shared/code-highlight";
 
 interface AgentMarkdownProps {
   text: string;
   incomplete: boolean;
   superseded?: boolean;
+  turnAttachments?: readonly Artifact[];
   onOpenLink: (href: string) => void;
   onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
@@ -47,6 +49,7 @@ const VisualContext = createContext<{
   lines?: string[];
   markdownText?: string;
   superseded?: boolean;
+  turnAttachments?: readonly Artifact[];
   footnotePrefix: string;
   footnoteLabelId: string;
   onOpenLink?: (href: string) => void;
@@ -177,7 +180,7 @@ function MarkdownCodeBlock({
 }
 
 const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
-  const { lines, superseded, onOpenLink, onOpenVisual } = useContext(VisualContext);
+  const { lines, superseded, turnAttachments, onOpenLink, onOpenVisual } = useContext(VisualContext);
   const code = node?.children.length === 1 ? node.children[0] : undefined;
   if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
   const classes = code.properties.className;
@@ -216,6 +219,7 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
             surface={surface}
             onOpenLink={onOpenLink}
             superseded={superseded}
+            turnAttachments={turnAttachments}
             fallback={<pre {...props}>{children}</pre>}
           />
         );
@@ -338,6 +342,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   text,
   incomplete,
   superseded,
+  turnAttachments,
   footnotePrefix,
   footnoteLabelId,
   remarkRehypeOptions,
@@ -348,6 +353,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   text: string;
   incomplete: boolean;
   superseded?: boolean;
+  turnAttachments?: readonly Artifact[];
   footnotePrefix: string;
   footnoteLabelId: string;
   remarkRehypeOptions: {
@@ -365,12 +371,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
       lines: incomplete ? text.split("\n") : undefined,
       markdownText: text,
       superseded,
+      turnAttachments,
       footnotePrefix,
       footnoteLabelId,
       onOpenLink,
       onOpenVisual,
     }),
-    [incomplete, text, superseded, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
+    [incomplete, text, superseded, turnAttachments, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
   );
 
   return (
@@ -395,6 +402,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   unclosed,
   incomplete,
   superseded,
+  turnAttachments,
   footnotePrefix,
   footnoteLabelId,
   remarkRehypeOptions,
@@ -408,6 +416,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   unclosed: boolean;
   incomplete: boolean;
   superseded?: boolean;
+  turnAttachments?: readonly Artifact[];
   footnotePrefix: string;
   footnoteLabelId: string;
   remarkRehypeOptions: {
@@ -465,6 +474,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
               text={body}
               incomplete={incomplete && unclosed}
               superseded={superseded}
+              turnAttachments={turnAttachments}
               footnotePrefix={footnotePrefix}
               footnoteLabelId={footnoteLabelId}
               remarkRehypeOptions={remarkRehypeOptions}
@@ -479,7 +489,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   );
 });
 
-export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, turnAttachments, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
@@ -520,6 +530,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
                 unclosed={seg.unclosed}
                 incomplete={incomplete && isLast}
                 superseded={superseded}
+                turnAttachments={turnAttachments}
                 footnotePrefix={footnotePrefix}
                 footnoteLabelId={footnoteLabelId}
                 remarkRehypeOptions={remarkRehypeOptions}
@@ -535,6 +546,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
               text={seg.text}
               incomplete={incomplete && isLast}
               superseded={superseded}
+              turnAttachments={turnAttachments}
               footnotePrefix={footnotePrefix}
               footnoteLabelId={footnoteLabelId}
               remarkRehypeOptions={remarkRehypeOptions}
@@ -551,6 +563,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
             text={block}
             incomplete={index === streamingBlocks.length - 1}
             superseded={superseded}
+            turnAttachments={turnAttachments}
             footnotePrefix={footnotePrefix}
             footnoteLabelId={footnoteLabelId}
             remarkRehypeOptions={remarkRehypeOptions}
@@ -564,6 +577,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
           text={displayText}
           incomplete={incomplete}
           superseded={superseded}
+          turnAttachments={turnAttachments}
           footnotePrefix={footnotePrefix}
           footnoteLabelId={footnoteLabelId}
           remarkRehypeOptions={remarkRehypeOptions}
