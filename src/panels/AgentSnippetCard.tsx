@@ -79,37 +79,43 @@ export function useKeylineMarkdownWorkspace() {
 
 export interface MatterReplyInteractionState {
   matterId?: string;
+  matterClosed?: boolean;
   workingLedger?: MatterWorkingLedger;
   busy?: boolean;
   onPatchLedger?: (patch: MatterLedgerPatchInput) => Promise<void>;
   onSendPrompt?: (prompt: string) => Promise<void> | void;
   onPrefillPrompt?: (prompt: string) => void;
   onOpenLedger?: () => void;
+  onCloseMatter?: () => Promise<void> | void;
 }
 
 const MatterReplyInteractionContext = createContext<MatterReplyInteractionState>({});
 
 export function MatterReplyInteractionProvider({
   matterId,
+  matterClosed,
   workingLedger,
   busy,
   onPatchLedger,
   onSendPrompt,
   onPrefillPrompt,
   onOpenLedger,
+  onCloseMatter,
   children,
 }: MatterReplyInteractionState & { children: ReactNode }) {
   const value = useMemo(
     () => ({
       matterId,
+      matterClosed,
       workingLedger,
       busy,
       onPatchLedger,
       onSendPrompt,
       onPrefillPrompt,
       onOpenLedger,
+      onCloseMatter,
     }),
-    [matterId, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onOpenLedger],
+    [matterId, matterClosed, workingLedger, busy, onPatchLedger, onSendPrompt, onPrefillPrompt, onOpenLedger, onCloseMatter],
   );
   return (
     <MatterReplyInteractionContext.Provider value={value}>

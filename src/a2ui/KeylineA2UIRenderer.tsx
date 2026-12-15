@@ -20,6 +20,7 @@ import {
   Tooltip,
 } from "../../packages/ui/index.js";
 import {
+  isCloseMatterA2UIAction,
   isPathBinding,
   resolveA2UIValue,
   resolveActionContext,
@@ -37,11 +38,18 @@ import {
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
 import "./a2ui.css";
 
+export interface A2UIResolvedActionState {
+  disabled?: boolean;
+  title?: string;
+  labelOverride?: string;
+}
+
 export interface KeylineA2UIRendererProps {
   surface: A2UISurfaceState;
   onDataChange: (nextDataModel: Record<string, unknown>) => void;
   onUserAction: (action: A2UIUserAction) => void;
   onOpenLink?: (href: string) => void;
+  resolveActionState?: (spec: A2UIActionSpec, dataModel: Record<string, unknown>) => A2UIResolvedActionState | undefined;
   busy?: boolean;
 }
 
@@ -648,6 +656,7 @@ export function KeylineA2UIRenderer({
   onDataChange,
   onUserAction,
   onOpenLink,
+  resolveActionState,
   busy = false,
 }: KeylineA2UIRendererProps) {
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -1120,16 +1129,20 @@ export function KeylineA2UIRenderer({
               {title && <div className="a2ui-callout-title">{title}</div>}
               <div>{message}</div>
             </div>
-            {actionLabel && comp.action && (
-              <Button
-                variant="capsule"
-                size="small"
-                disabled={busy}
-                onClick={() => triggerAction(comp.id, comp.action!)}
-              >
-                {actionLabel}
-              </Button>
-            )}
+            {actionLabel && comp.action && (() => {
+              const resolvedState = resolveActionState?.(comp.action, dm);
+              return (
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={busy || Boolean(resolvedState?.disabled)}
+                  title={resolvedState?.title}
+                  onClick={() => triggerAction(comp.id, comp.action!)}
+                >
+                  {resolvedState?.labelOverride ?? actionLabel}
+                </Button>
+              );
+            })()}
           </div>
         );
       }
@@ -1143,11 +1156,20 @@ export function KeylineA2UIRenderer({
             <div className="a2ui-empty-icon">{renderGlyph(comp.icon)}</div>
             <div className="a2ui-empty-title">{title}</div>
             {desc && <div className="a2ui-empty-desc">{desc}</div>}
-            {actionLabel && comp.action && (
-              <Button variant="capsule" size="small" onClick={() => triggerAction(comp.id, comp.action!)}>
-                {actionLabel}
-              </Button>
-            )}
+            {actionLabel && comp.action && (() => {
+              const resolvedState = resolveActionState?.(comp.action, dm);
+              return (
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={busy || Boolean(resolvedState?.disabled)}
+                  title={resolvedState?.title}
+                  onClick={() => triggerAction(comp.id, comp.action!)}
+                >
+                  {resolvedState?.labelOverride ?? actionLabel}
+                </Button>
+              );
+            })()}
           </div>
         );
       }
@@ -1314,22 +1336,34 @@ export function KeylineA2UIRenderer({
       }
 
       case "Button": {
-        const label = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
-        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm)) || busy;
+        const rawLabel = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
+        const resolvedState = resolveActionState?.(comp.action, dm);
+        const label = resolvedState?.labelOverride ?? rawLabel;
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm))
+          || busy
+          || Boolean(resolvedState?.disabled);
         const isLinkAction = comp.action.name === "open_link" || comp.action.name === "open_url";
+        const isCloseAction = isCloseMatterA2UIAction(comp.action.name);
         const showLinkGlyph = isLinkAction && !label.includes("↗");
+        const showCheckGlyph = isCloseAction && !label.includes("✓");
         return (
           <Button
             key={comp.id}
             variant={comp.variant ?? "capsule"}
             size={comp.size ?? "small"}
             disabled={disabled}
+            title={resolvedState?.title}
             className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
             onClick={() => triggerAction(comp.id, comp.action)}
           >
             {showLinkGlyph && (
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M4.5 11.5 11.5 4.5M6.2 4.5h5.3v5.3" />
+              </svg>
+            )}
+            {showCheckGlyph && (
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3.5 8.4 6.6 11.5 12.7 4.9" />
               </svg>
             )}
             <span>{label}</span>

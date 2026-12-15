@@ -5,6 +5,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   isA2UIFenceLanguage,
+  isCloseMatterA2UIAction,
+  isMutatingInlineA2UIAction,
+  isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
   parseInlineA2UIBlock,
 } from "./a2ui.ts";
@@ -142,14 +145,55 @@ test("parseInlineA2UIBlock supports wrapped root+dataModel, flat components, sta
   assert.equal(isSafeA2UIHref("keyline://tool/mofli"), "keyline://tool/mofli");
 });
 
+test("inline A2UI action classification separates read-only navigation from mutating actions and supports close_matter", () => {
+  assert.equal(isReadOnlyInlineA2UIAction("open_link"), true);
+  assert.equal(isReadOnlyInlineA2UIAction("copy_text"), true);
+  assert.equal(isReadOnlyInlineA2UIAction("open_overview"), true);
+  assert.equal(isMutatingInlineA2UIAction("open_link"), false);
+  assert.equal(isMutatingInlineA2UIAction("send_prompt"), true);
+  assert.equal(isMutatingInlineA2UIAction("prefill_prompt"), true);
+  assert.equal(isMutatingInlineA2UIAction("close_matter"), true);
+  assert.equal(isCloseMatterA2UIAction("close_matter"), true);
+  assert.equal(isCloseMatterA2UIAction("mark_complete"), true);
+  assert.equal(isCloseMatterA2UIAction("send_prompt"), false);
+
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "Card",
+    children: [
+      {
+        type: "Row",
+        children: [
+          { type: "Button", variant: "filled", closeMatter: true },
+          { type: "Button", label: "结案", variant: "glass", action: "close_matter" },
+        ],
+      },
+    ],
+  }));
+  assert.ok(surface);
+  const rowId = surface.components[surface.rootId].children[0];
+  const [btn1Id, btn2Id] = surface.components[rowId].children;
+  assert.equal(surface.components[btn1Id]?.label, "确认完成");
+  assert.deepEqual(surface.components[btn1Id]?.action, { name: "close_matter" });
+  assert.equal(surface.components[btn2Id]?.label, "结案");
+  assert.deepEqual(surface.components[btn2Id]?.action, { name: "close_matter" });
+});
+
 test("inline A2UI wiring & retired handoff guards hold across frontend and backend", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = path.resolve(here, "../..");
   const catalogSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/mcp/tool-catalog.ts"), "utf8");
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const chatTurnSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ChatTurnRow.tsx"), "utf8");
+  const inlineCardSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
   const a2uiCss = fs.readFileSync(path.join(repoRoot, "src/a2ui/a2ui.css"), "utf8");
 
   assert.equal(catalogSrc.includes("matter_report_handoff"), false, "matter_report_handoff MCP tool is retired");
   assert.match(workspaceSrc, /MatterReplyInteractionProvider[\s\S]*?<ChatTurnRow/, "direct partner chat supports inline A2UI actions");
+  assert.match(xraySrc, /onCloseMatter=\{/, "MatterXrayView wires optional close_matter handler to inline A2UI");
+  assert.match(xraySrc, /superseded=\{hasSubsequentConversation\}/, "MatterXrayView marks historical followup replies as superseded");
+  assert.match(chatTurnSrc, /superseded=\{!isLatestRun \|\| replyIdx < visibleReplies\.length - 1\}/, "ChatTurnRow marks historical direct-chat replies as superseded");
+  assert.match(inlineCardSrc, /isReadOnlyInlineA2UIAction/, "InlineA2UICard preserves read-only links/copy when superseded");
+  assert.match(inlineCardSrc, /isCloseMatterA2UIAction/, "InlineA2UICard supports optional close_matter action");
   assert.match(a2uiCss, /\.a2ui-root\.a2ui-inline-host \.keyline-button:not\(\[data-icon-only\]\)[\s\S]*?height:\s*28px;/, "inline A2UI buttons enforce uniform height across variants");
 });
