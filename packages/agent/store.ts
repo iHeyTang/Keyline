@@ -255,7 +255,7 @@ export interface TaskComparisonRecord {
 
 interface ActivityEvent {
   seq: number;
-  kind: "started" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
+  kind: "started" | "runtime_failover" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
   createdAt: number;
   payload: string;
 }
@@ -266,6 +266,18 @@ function timeline(events: ActivityEvent[]) {
   let runtimeProviderId: string | undefined;
   let runtimeModel: string | undefined;
   let usage: RunUsage | undefined;
+  const resetProviderModel = (nextProvider: string | undefined) => {
+    if (nextProvider && runtimeProviderId && nextProvider !== runtimeProviderId) {
+      runtimeModel = undefined;
+      if (usage?.model) {
+        const { model: _staleModel, ...rest } = usage;
+        usage = Object.keys(rest).length > 0 ? rest : undefined;
+      }
+    }
+    if (nextProvider) {
+      runtimeProviderId = nextProvider;
+    }
+  };
   for (const { seq, kind, createdAt, payload } of events) {
     let data: Record<string, unknown> | null;
     try {
@@ -275,12 +287,20 @@ function timeline(events: ActivityEvent[]) {
     }
     if (!data || typeof data !== "object") continue;
     if (kind === "started") {
-      if (typeof data.provider === "string" && data.provider.trim()) {
-        runtimeProviderId = data.provider.trim();
-      }
+      const nextProvider = typeof data.provider === "string" && data.provider.trim()
+        ? data.provider.trim()
+        : undefined;
+      resetProviderModel(nextProvider);
       if (typeof data.model === "string" && data.model.trim()) {
         runtimeModel = data.model.trim();
       }
+      continue;
+    }
+    if (kind === "runtime_failover") {
+      const nextProvider = typeof data.toProviderId === "string" && data.toProviderId.trim()
+        ? data.toProviderId.trim()
+        : undefined;
+      resetProviderModel(nextProvider);
       continue;
     }
     if (kind === "run_usage") {
@@ -1552,7 +1572,7 @@ export class AgentStore {
         created_at AS createdAt, payload
         FROM events
         WHERE run_id IN (SELECT value FROM json_each(?))
-          AND kind IN ('started', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+          AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
         ORDER BY seq ASC`)
         .all(JSON.stringify(runIds)) as unknown as (ActivityEvent & { runId: string })[];
       const latestEventRows = this.db.prepare(`SELECT run_id AS runId, MAX(created_at) AS lastEventAt
@@ -1607,6 +1627,7 @@ export class AgentStore {
         const finishedAt = r.status === "running" ? undefined : (t.finishedAt ?? r.updatedAt);
         const runActivity = activityByRun.get(r.id);
         const runUsage = runActivity?.usage;
+        const runtimeProviderId = runActivity?.runtimeProviderId;
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = r.status === "running"
@@ -1623,6 +1644,7 @@ export class AgentStore {
           ...(r.agentId ? { agentId: r.agentId } : {}),
           status: r.status,
           ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
+          ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
@@ -3718,7 +3740,7 @@ export class AgentStore {
           CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
           created_at AS createdAt, payload FROM events
           WHERE run_id IN (${detailPlaceholders})
-            AND kind IN ('started', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+            AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
           ORDER BY seq`).all(...detailIds) as unknown as (ActivityEvent & { runId: string })[];
         for (const ev of activityRows) {
           const bucket = activitiesByRun.get(ev.runId);

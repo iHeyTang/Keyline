@@ -7542,6 +7542,8 @@ export class AgentEngine {
       let attemptRunCount = 0;
       let currentPrompt = request.text;
       let currentResumeSessionId = resumeSession?.externalSessionId;
+      let lastRecordedProviderId = provider.id;
+      let lastRecordedModel = configuredModel;
 
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
         const currentProvider = orderedChain[attemptIdx]!;
@@ -7556,6 +7558,28 @@ export class AgentEngine {
             runtimeOverride: { ...(baseAttemptAgent.runtimeOverride ?? {}), model: routedModelOverride },
           }
           : baseAttemptAgent;
+        const attemptConfiguredModel = typeof attemptAgent.runtimeOverride?.model === "string" && attemptAgent.runtimeOverride.model.trim()
+          ? attemptAgent.runtimeOverride.model.trim()
+          : (typeof currentProvider.config?.model === "string" && currentProvider.config.model.trim()
+            ? currentProvider.config.model.trim()
+            : undefined);
+        if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
+          const providerChanged = currentProvider.id !== lastRecordedProviderId;
+          lastRecordedProviderId = currentProvider.id;
+          lastRecordedModel = attemptConfiguredModel;
+          this.store.event(runId, "started", {
+            provider: currentProvider.id,
+            runtimeKind: currentProvider.kind,
+            ...(attemptConfiguredModel ? { model: attemptConfiguredModel } : {}),
+            cwd: executionWorkspace.cwd,
+          });
+          if (attemptConfiguredModel) {
+            externalUsage = mergeUsage(externalUsage, { model: attemptConfiguredModel });
+          } else if (providerChanged && externalUsage?.model) {
+            const { model: _staleModel, ...restUsage } = externalUsage;
+            externalUsage = Object.keys(restUsage).length > 0 ? restUsage : undefined;
+          }
+        }
 
         if (attemptRunCount > 0) {
           status = "completed";
