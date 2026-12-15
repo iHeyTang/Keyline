@@ -13,7 +13,7 @@ import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALI
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
@@ -253,6 +253,11 @@ import {
   resolveWorkspaceTargetInfo, searchWorkspaceFiles,
 } from "./workspace-files.ts";
 import { AgentStore, decodeUpload, makeCheckpoint } from "./store.ts";
+import {
+  generateMatterTitleWithCompleter,
+  hasSufficientContextForCreationTitle,
+  type MatterTitleGeneratorContext,
+} from "./matter-title-generator.ts";
 import { selectBestOwnerLocally, selectTaskOwnerWithRunner, type TaskRoutingDecision } from "./task-router.ts";
 import {
   buildPartnerCapabilityMap,
@@ -395,6 +400,8 @@ export class AgentEngine {
   private readonly overviewCurationControllers = new Map<string, AbortController>();
   private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean; userInstruction?: string; allowModifyUserLocked?: boolean }>();
   private readonly lastCuratedTurnByMatter = new Map<string, { taskId: string; at: number }>();
+  private readonly generatingTitleMatterIds = new Set<string>();
+  private readonly titleGenerationControllers = new Map<string, AbortController>();
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
 
@@ -497,6 +504,7 @@ export class AgentEngine {
       onMatterDelivered: (matter) => {
         void this.connectors.notifyMatterHandoffReady(matter);
         this.scheduleMatterOverviewCuration(matter.task.id);
+        this.scheduleMatterTitleGeneration(matter.task.id, { phase: "completed" });
       },
     });
     this.connectors = new ConnectorManager({
@@ -619,6 +627,7 @@ export class AgentEngine {
         }));
         const created = await Promise.resolve(this.handle("matter_create", {
           title: cleanTitle,
+          autoTitle: true,
           text,
           ...(agentId ? { ownerAgentId: agentId } : {}),
           ...(encodedAttachments.length > 0 ? { attachments: encodedAttachments } : {}),
@@ -3031,6 +3040,23 @@ export class AgentEngine {
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
       }
+      case "matter_rename": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const title = validation(args.title, "任务标题", 240).trim();
+        if (!title) throw new Error("任务标题不能为空。");
+        const existing = this.store.background.task(taskId);
+        const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+        const titleCtrl = this.titleGenerationControllers.get(rootId);
+        if (titleCtrl) {
+          titleCtrl.abort();
+          this.titleGenerationControllers.delete(rootId);
+        }
+        this.generatingTitleMatterIds.delete(rootId);
+        const updated = this.store.renameMatter(rootId, title);
+        this.browser.updateTaskTitle(updated.task.id, updated.task.title);
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        return updated;
+      }
       case "matter_set_project": {
         const taskId = validation(args.taskId, "任务标识", 64);
         const rawProjectId = args.projectId === null || args.projectId === undefined || args.projectId === ""
@@ -3064,9 +3090,15 @@ export class AgentEngine {
         if (!text && attachments.length === 0) {
           throw new Error("请填写事项说明或添加附件。");
         }
-        const title = typeof args.title === "string" && args.title.trim()
+        const explicitTitle = typeof args.title === "string" && args.title.trim()
           ? validation(args.title, "事项标题", 240).trim()
-          : this.taskTitle(text, attachments[0]);
+          : "";
+        const title = explicitTitle || this.taskTitle(text, attachments[0]);
+        const wantsAutoTitle = typeof args.autoTitle === "boolean"
+          ? args.autoTitle
+          : !explicitTitle;
+        const shouldAutoTitle = wantsAutoTitle && this.readSystemAssistantSettings().autoGenerateTitle;
+        const titleSource: MatterTitleSource = shouldAutoTitle ? "auto_pending" : "explicit";
         const explicitOrgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
         const explicitChannelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
         const explicitChannel = explicitChannelId ? this.store.workspace.getChannel(explicitChannelId) : undefined;
@@ -3132,6 +3164,7 @@ export class AgentEngine {
             ...(resolvedProject ? { projectId: resolvedProject.id } : {}),
             requestId,
             title,
+            titleSource,
             text,
             ...(attachments.length > 0 ? { attachments } : {}),
             channelId,
@@ -3159,6 +3192,9 @@ export class AgentEngine {
           });
           this.tickBackground();
           this.publish(this.snapshot(undefined, channelId));
+          if (shouldAutoTitle) {
+            this.scheduleMatterTitleGeneration(task.id, { phase: "created" });
+          }
           return this.store.getMatterXray(task.id).matter;
         };
 
@@ -3281,6 +3317,12 @@ export class AgentEngine {
           if (curationCtrl) {
             curationCtrl.abort();
             this.overviewCurationControllers.delete(idToDelete);
+          }
+          this.generatingTitleMatterIds.delete(idToDelete);
+          const titleCtrl = this.titleGenerationControllers.get(idToDelete);
+          if (titleCtrl) {
+            titleCtrl.abort();
+            this.titleGenerationControllers.delete(idToDelete);
           }
         }
         this.orchestrator.cancelPendingApprovalsForMatter(id);
@@ -4241,6 +4283,7 @@ export class AgentEngine {
           detail: {
             providerId: next.providerId ?? null,
             model: next.model ?? null,
+            autoGenerateTitle: next.autoGenerateTitle,
             autoCurateOverview: next.autoCurateOverview,
           },
         });
@@ -5198,6 +5241,110 @@ export class AgentEngine {
     }
   }
 
+  private scheduleMatterTitleGeneration(
+    taskOrRootId: string,
+    opts: { phase: "created" | "completed" },
+  ) {
+    if (this.closed) return;
+    const settings = this.readSystemAssistantSettings();
+    if (!settings.autoGenerateTitle) return;
+    const target = this.store.background.findTask(taskOrRootId);
+    if (!target) return;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = rootId === target.id ? target : this.store.background.findTask(rootId);
+    if (!rootTask || rootTask.taskKind !== "matter") return;
+    if (rootTask.titleSource !== "auto_pending") return;
+    if (this.generatingTitleMatterIds.has(rootId)) return;
+
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) return;
+
+    const attachmentNames: string[] = [];
+    for (const attId of rootTask.attachmentIds ?? []) {
+      try {
+        const name = this.store.artifact(attId).name?.trim();
+        if (name) attachmentNames.push(name);
+      } catch {
+        // Ignore missing artifact metadata
+      }
+    }
+    const projectName = rootTask.projectId
+      ? this.store.workspace.findProject(rootTask.projectId)?.name
+      : undefined;
+
+    let assistantReply: string | undefined;
+    if (opts.phase === "completed") {
+      try {
+        const xray = this.store.getMatterXray(rootId);
+        assistantReply = xray.matter.task.result?.text;
+        if (!assistantReply) {
+          const followups = this.store.listMatterFollowupsWithResults(rootId);
+          for (let i = followups.length - 1; i >= 0; i -= 1) {
+            if (followups[i]?.result?.text?.trim()) {
+              assistantReply = followups[i]!.result!.text;
+              break;
+            }
+          }
+        }
+      } catch {
+        assistantReply = undefined;
+      }
+    }
+
+    const ctx: MatterTitleGeneratorContext = {
+      text: rootTask.text,
+      placeholderTitle: rootTask.title,
+      ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+      ...(projectName ? { projectName } : {}),
+      ...(assistantReply?.trim() ? { assistantReply } : {}),
+    };
+
+    if (opts.phase === "created" && !hasSufficientContextForCreationTitle(ctx)) {
+      return;
+    }
+
+    void this.runMatterTitleGeneration(rootId, ctx).catch(() => {
+      // Non-fatal background title generation
+    });
+  }
+
+  private async runMatterTitleGeneration(
+    rootId: string,
+    ctx: MatterTitleGeneratorContext,
+  ): Promise<void> {
+    if (this.closed) return;
+    const rootBefore = this.store.background.findTask(rootId);
+    if (!rootBefore || rootBefore.titleSource !== "auto_pending") return;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    timeout.unref?.();
+    this.generatingTitleMatterIds.add(rootId);
+    this.titleGenerationControllers.set(rootId, controller);
+
+    try {
+      const result = await generateMatterTitleWithCompleter(
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs: 20_000 }),
+        ctx,
+        { signal: controller.signal },
+      );
+      if (this.closed || controller.signal.aborted) return;
+      if (!result.ok || !result.title) return;
+
+      const updated = this.store.applyAutoGeneratedMatterTitle(rootId, result.title);
+      if (updated) {
+        this.browser.updateTaskTitle(updated.id, updated.title);
+        this.publish(this.snapshot(undefined, updated.channelId));
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (this.titleGenerationControllers.get(rootId) === controller) {
+        this.titleGenerationControllers.delete(rootId);
+        this.generatingTitleMatterIds.delete(rootId);
+      }
+    }
+  }
+
   private async probeRuntimes(providerId?: string) {
     clearLoginShellPathCache();
     this.runtimeModelCache.clear();
@@ -5902,11 +6049,15 @@ export class AgentEngine {
     }
     if (active.interactiveOperation) throw new Error("请先完成当前操作，再转到后台。");
     if (active.stopRequested || active.phase === "answer") throw new Error("当前回复即将结束。");
-    const task = this.store.moveRunToBackground(runId, title);
+    const autoTitle = !title && this.readSystemAssistantSettings().autoGenerateTitle;
+    const task = this.store.moveRunToBackground(runId, title, { autoTitle });
     active.backgroundTaskId = task.id;
     this.backgroundRuns.set(active.id, active);
     this.releaseForegroundRun(active.channelId);
     this.publish(this.snapshot(undefined, active.channelId));
+    if (autoTitle && task.titleSource === "auto_pending") {
+      this.scheduleMatterTitleGeneration(task.id, { phase: "created" });
+    }
     return task;
   }
 
@@ -8679,6 +8830,9 @@ export class AgentEngine {
     const finalText = toolOutputText && !basePrompt.includes(toolOutputText)
       ? `${basePrompt}\n\n【本地工具预筛结果（${tool?.title ?? "0 Token"}）】\n${toolOutputText}`
       : basePrompt;
+    const hasExplicitTitle = Boolean(
+      (typeof args.title === "string" && args.title.trim()) || playbook?.title,
+    );
     const title = typeof args.title === "string" && args.title.trim()
       ? boundText(args.title.trim(), 120)
       : boundText(playbook?.title ?? explicitText.split(/\r?\n/)[0] ?? "外部触发任务", 120);
@@ -8690,6 +8844,7 @@ export class AgentEngine {
         ? args.requestId.trim()
         : `webhook:${Date.now()}:${randomUUID().slice(0, 8)}`,
       title,
+      autoTitle: !hasExplicitTitle,
       text: finalText,
       ...(playbook?.agentId ? { ownerAgentId: playbook.agentId } : {}),
     }) as { task?: { id: string } };
@@ -9678,6 +9833,11 @@ export class AgentEngine {
     this.curatingOverviewMatterIds.clear();
     this.pendingOverviewRecurate.clear();
     this.lastCuratedTurnByMatter.clear();
+    for (const controller of this.titleGenerationControllers.values()) {
+      controller.abort();
+    }
+    this.titleGenerationControllers.clear();
+    this.generatingTitleMatterIds.clear();
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();

@@ -1402,6 +1402,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_list",
     "matter_xray",
     "matter_create",
+    "matter_rename",
     "matter_set_project",
     "matter_set_safety_mode",
     "matter_instruct",

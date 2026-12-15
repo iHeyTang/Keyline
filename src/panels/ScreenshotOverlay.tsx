@@ -767,6 +767,7 @@ export function ScreenshotOverlay() {
         args: {
           requestId: crypto.randomUUID(),
           title: (typed || quickPeek?.displayPrompt || "处理截图").slice(0, 48),
+          autoTitle: true,
           text: body,
           ...(quickPeek?.agentId ? { ownerAgentId: quickPeek.agentId } : {}),
           attachments: [

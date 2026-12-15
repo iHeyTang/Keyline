@@ -906,6 +906,7 @@ export function DesktopPetWindow() {
         ...(bundle?.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
         requestId: crypto.randomUUID(),
         title: deriveQuickTaskTitle(titleSource),
+        autoTitle: true,
         text: body,
         ...(attachments.length > 0 ? { attachments } : {}),
       });
@@ -967,6 +968,7 @@ export function DesktopPetWindow() {
         ...(bundle?.activeOrgId ? { orgId: bundle.activeOrgId } : {}),
         requestId: crypto.randomUUID(),
         title: deriveQuickTaskTitle(text),
+        autoTitle: true,
         text,
       });
       await loadBundle();

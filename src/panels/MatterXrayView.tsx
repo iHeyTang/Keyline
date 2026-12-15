@@ -18,6 +18,7 @@ import {
   resolveMatterSidebarStatus,
 } from "../shared/matter-disposition";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
+import { createImeCompositionGuard } from "../shared/ime-guard";
 import {
   BUILTIN_SLASH_COMMANDS,
   applyPlaybookVariables,
@@ -390,6 +391,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask,
   onCreateTask,
   onChangeProject,
+  onRenameMatter,
   onCreateProject,
   headerLeading,
   headerExtraActions,
@@ -452,6 +454,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
+  onRenameMatter?: (taskId: string, title: string) => Promise<void> | void;
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
   headerExtraActions?: ReactNode;
@@ -530,6 +533,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
   const headerMoreRef = useRef<HTMLDivElement | null>(null);
   const headerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingTitle, setSavingTitle] = useState(false);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleCommitLockRef = useRef(false);
+  const titleImeGuardRef = useRef(createImeCompositionGuard());
   const [retryEnginePickerOpen, setRetryEnginePickerOpen] = useState(false);
   const [crossReviewOpen, setCrossReviewOpen] = useState(false);
   const [crossReviewProviderId, setCrossReviewProviderId] = useState("");
@@ -554,7 +563,46 @@ export const MatterXrayView = memo(function MatterXrayView({
     setCrossReviewOpen(false);
     setCrossReviewError("");
     setHeaderMoreOpen(false);
+    setEditingTitle(false);
   }, [currentMatterIdForViewHook]);
+
+  useEffect(() => {
+    if (!editingTitle) return;
+    const raf = requestAnimationFrame(() => {
+      const input = titleInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.select();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editingTitle]);
+
+  const startTitleEdit = useCallback(() => {
+    if (!onRenameMatter || !currentMatterForViewHook) return;
+    titleCommitLockRef.current = false;
+    setTitleDraft(currentMatterForViewHook.task.title);
+    setEditingTitle(true);
+  }, [currentMatterForViewHook, onRenameMatter]);
+
+  const cancelTitleEdit = useCallback(() => {
+    titleCommitLockRef.current = true;
+    setEditingTitle(false);
+  }, []);
+
+  const commitTitleEdit = useCallback(async (rawValue: string) => {
+    if (titleCommitLockRef.current) return;
+    titleCommitLockRef.current = true;
+    const trimmed = rawValue.trim();
+    const targetMatter = currentMatterForViewHook;
+    setEditingTitle(false);
+    if (!onRenameMatter || !targetMatter || !trimmed || trimmed === targetMatter.task.title) return;
+    setSavingTitle(true);
+    try {
+      await Promise.resolve(onRenameMatter(targetMatter.task.id, trimmed));
+    } finally {
+      setSavingTitle(false);
+    }
+  }, [currentMatterForViewHook, onRenameMatter]);
 
   useEffect(() => {
     if (!headerMoreOpen) return;
@@ -3614,7 +3662,48 @@ export const MatterXrayView = memo(function MatterXrayView({
             )}
           </div>
         ) : undefined)}
-        title={matter.task.title}
+        title={editingTitle ? (
+          <input
+            ref={titleInputRef}
+            type="text"
+            className="pp-shell-title-input"
+            aria-label="编辑任务标题"
+            maxLength={240}
+            disabled={savingTitle}
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onCompositionStart={() => titleImeGuardRef.current.onCompositionStart()}
+            onCompositionEnd={(e) => titleImeGuardRef.current.onCompositionEnd(e)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (titleImeGuardRef.current.shouldIgnoreKeyDown(e)) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void commitTitleEdit(titleDraft);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                cancelTitleEdit();
+              }
+            }}
+            onBlur={() => {
+              titleImeGuardRef.current.onBlur();
+              void commitTitleEdit(titleDraft);
+            }}
+          />
+        ) : onRenameMatter ? (
+          <span
+            className="pp-shell-title-editable"
+            title={`${matter.task.title}\n双击重命名`}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              startTitleEdit();
+            }}
+          >
+            {matter.task.title}
+          </span>
+        ) : (
+          matter.task.title
+        )}
         badge={(() => {
           const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
           const statusPill = (
@@ -3733,6 +3822,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                     )} />
                     {headerMoreOpen && (
                       <div className="pp-header-menu" role="menu" aria-label="任务操作">
+                        {onRenameMatter && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="pp-header-menu-item"
+                            onClick={() => {
+                              setHeaderMoreOpen(false);
+                              startTitleEdit();
+                            }}
+                          >
+                            <span className="pp-header-menu-copy">
+                              <span className="pp-header-menu-title">重命名任务</span>
+                            </span>
+                          </button>
+                        )}
                         {showHeaderProjectBtn && (
                           <button
                             type="button"

@@ -757,6 +757,31 @@ export function AgentWorkspaceWindow({
             silentBundleRetryTimerRef.current = null;
           }
           setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
+          if (next.matters?.length) {
+            setXrayByMatter((prev) => {
+              let changed = false;
+              let updated: Record<string, MatterXray> | null = null;
+              for (const fresh of next.matters!) {
+                const existing = prev[fresh.task.id];
+                if (existing && existing.matter.task.title !== fresh.task.title) {
+                  if (!updated) updated = { ...prev };
+                  updated[fresh.task.id] = {
+                    ...existing,
+                    matter: {
+                      ...existing.matter,
+                      task: {
+                        ...existing.matter.task,
+                        title: fresh.task.title,
+                        ...(fresh.task.titleSource ? { titleSource: fresh.task.titleSource } : {}),
+                      },
+                    },
+                  };
+                  changed = true;
+                }
+              }
+              return changed && updated ? updated : prev;
+            });
+          }
           setError("");
         }
         return next;
@@ -908,7 +933,11 @@ export function AgentWorkspaceWindow({
       const topicSig = snapshot.activeTopicRun
         ? `${snapshot.activeTopicRun.id}:${snapshot.activeTopicRun.status}:${snapshot.activeTopicRun.phase ?? ""}`
         : "";
-      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}`;
+      const tasksSig = (snapshot.tasks ?? [])
+        .slice(0, 12)
+        .map((t) => `${t.id}:${t.status}:${t.title}`)
+        .join(",");
+      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}`;
     };
     const scheduleEventBundleSync = (minIntervalMs = 320) => {
       const now = Date.now();
@@ -1519,6 +1548,7 @@ export function AgentWorkspaceWindow({
             ...(p.agent ? { ownerAgentId: p.agent } : {}),
             requestId: crypto.randomUUID(),
             title: (p.title || text.split(/\r?\n/)[0] || "外部派发任务").slice(0, 80),
+            autoTitle: !p.title?.trim(),
             text,
           });
           await loadBundle();
@@ -2301,7 +2331,7 @@ export function AgentWorkspaceWindow({
     ? matters.find((m) => m.task.id === activeTasksMatterId)
     : undefined;
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}`
     : "";
 
   useEffect(() => {
@@ -3045,6 +3075,42 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, showDotWhisper, taskProjectFilter]);
 
+  const handleRenameMatter = useCallback(async (matterId: string, nextTitle: string) => {
+    const cleanTitle = nextTitle.trim();
+    if (!cleanTitle) return;
+    const existingMatter = matters.find((m) => m.task.id === matterId);
+    if (existingMatter && existingMatter.task.title === cleanTitle) return;
+    try {
+      const updated = await workspaceRpc<MatterSummary>("matter_rename", {
+        taskId: matterId,
+        title: cleanTitle,
+      });
+      setBundle((prev) => {
+        if (!prev?.matters) return prev;
+        return {
+          ...prev,
+          matters: prev.matters.map((m) => (m.task.id === updated.task.id ? updated : m)),
+        };
+      });
+      setXrayByMatter((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const key of [matterId, updated.task.id]) {
+          const existing = next[key];
+          if (existing) {
+            next[key] = { ...existing, matter: updated };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      await loadBundle(undefined, undefined, { silent: true });
+      showDotWhisper("已更新任务标题");
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, matters, showDotWhisper]);
+
   const handleMoveMatterToProject = useCallback(async (matterId: string, projectId: string | null) => {
     const nextProjectId = normalizeTaskProjectId(projectId);
     const existingMatter = matters.find((m) => m.task.id === matterId);
@@ -3565,6 +3631,7 @@ export function AgentWorkspaceWindow({
         ...(matterProjectId ? { projectId: matterProjectId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
         title: finalTitle,
+        autoTitle: true,
         text: finalText,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
@@ -5085,6 +5152,7 @@ export function AgentWorkspaceWindow({
                   onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, null); }}
                   onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: matterId })}
                   onChangeProject={handleMoveMatterToProject}
+                  onRenameMatter={handleRenameMatter}
                   onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
                   onRefresh={(rootTaskId) => {
                     void loadBundle();
@@ -5152,6 +5220,7 @@ export function AgentWorkspaceWindow({
             onOpenChannel={openChannelTarget}
             onSetMatterDisposition={handleSetMatterDisposition}
             onMoveMatterToProject={handleMoveMatterToProject}
+            onRenameMatter={handleRenameMatter}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             draggingMatterId={taskProjectDrag.draggingMatterId}
             onTaskRowPointerDown={taskProjectDrag.handleTaskPointerDown}

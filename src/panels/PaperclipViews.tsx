@@ -8,6 +8,7 @@ import type {
   MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, ScheduleRunHistoryItem, TaskProject, TaskSchedule, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { filterPlaybooksForProject, selectToolsForProjectToolbox } from "../shared/capability-scope";
+import { createImeCompositionGuard } from "../shared/ime-guard";
 import { ProjectToolsView, type ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -563,6 +564,7 @@ export const TasksView = memo(function TasksView({
   onOpenChannel,
   onSetMatterDisposition,
   onMoveMatterToProject,
+  onRenameMatter,
   onDeleteMatter,
   draggingMatterId = null,
   onTaskRowPointerDown,
@@ -646,6 +648,7 @@ export const TasksView = memo(function TasksView({
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
+  onRenameMatter?: (matterId: string, title: string) => Promise<void> | void;
   onDeleteMatter?: (matter: MatterSummary) => void;
   draggingMatterId?: string | null;
   onTaskRowPointerDown?: (matter: DraggingTaskPayload, event: ReactPointerEvent<HTMLElement>) => void;
@@ -792,8 +795,52 @@ export const TasksView = memo(function TasksView({
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [movePopover, setMovePopover] = useState<{ matterId: string; anchorEl: HTMLElement } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ matterId: string; x: number; y: number } | null>(null);
+  const [renamingMatter, setRenamingMatter] = useState<{ matterId: string; value: string; original: string } | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameCommitLockRef = useRef(false);
+  const renameImeGuardRef = useRef(createImeCompositionGuard());
   const closeMovePopover = useCallback(() => setMovePopover(null), []);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  useEffect(() => {
+    if (!renamingMatter?.matterId) return;
+    const raf = requestAnimationFrame(() => {
+      const input = renameInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.select();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [renamingMatter?.matterId]);
+
+  const startRenameMatter = useCallback((matter: MatterSummary) => {
+    if (!onRenameMatter) return;
+    renameCommitLockRef.current = false;
+    setRenamingMatter({
+      matterId: matter.task.id,
+      value: matter.task.title,
+      original: matter.task.title,
+    });
+  }, [onRenameMatter]);
+
+  const cancelRenameMatter = useCallback(() => {
+    renameCommitLockRef.current = true;
+    setRenamingMatter(null);
+  }, []);
+
+  const commitRenameMatter = useCallback(async (target: { matterId: string; value: string; original: string }) => {
+    if (renameCommitLockRef.current) return;
+    renameCommitLockRef.current = true;
+    const trimmed = target.value.trim();
+    setRenamingMatter(null);
+    if (!onRenameMatter || !trimmed || trimmed === target.original) return;
+    setBusyActionKey(`rename:${target.matterId}`);
+    try {
+      await Promise.resolve(onRenameMatter(target.matterId, trimmed));
+    } finally {
+      setBusyActionKey(null);
+    }
+  }, [onRenameMatter]);
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1229,6 +1276,8 @@ export const TasksView = memo(function TasksView({
       return bits.join(" · ") || getMatterCurrentStateLine(matter);
     })();
 
+    const isRenamingRow = renamingMatter?.matterId === matter.task.id;
+
     return (
       <div
         key={matter.task.id}
@@ -1240,8 +1289,10 @@ export const TasksView = memo(function TasksView({
         data-unseen={needsAttentionBold || undefined}
         data-closed={state === "closed" || undefined}
         data-menu-open={isMenuOpen || undefined}
+        data-renaming={isRenamingRow || undefined}
         data-dragging-task={isDraggingRow || undefined}
         onPointerDown={(e) => {
+          if (isRenamingRow) return;
           if (onTaskRowPointerDown && activeProjects.length > 0) {
             onTaskRowPointerDown(
               { id: matter.task.id, title: matter.task.title, projectId: matter.task.projectId ?? null },
@@ -1250,17 +1301,19 @@ export const TasksView = memo(function TasksView({
           }
         }}
         onClick={() => {
+          if (isRenamingRow) return;
           if (consumeSuppressedTaskClick?.()) return;
           handleSelectMatterItem(matter.task.id);
         }}
         onContextMenu={(e) => {
-          if (!canMoveProject && !onSetMatterDisposition && !onDeleteMatter) return;
+          if (isRenamingRow) return;
+          if (!canMoveProject && !onSetMatterDisposition && !onRenameMatter && !onDeleteMatter) return;
           e.preventDefault();
           setMovePopover(null);
           setContextMenu({ matterId: matter.task.id, x: e.clientX, y: e.clientY });
         }}
         onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
+          if (e.target !== e.currentTarget || isRenamingRow) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             handleSelectMatterItem(matter.task.id);
@@ -1273,10 +1326,47 @@ export const TasksView = memo(function TasksView({
 
         <div className="pp-task-rail-copy">
           <div className="pp-task-rail-top">
-            <span className="pp-task-rail-title">{matter.task.title}</span>
-            <span className="pp-task-rail-time">
-              {formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}
-            </span>
+            {isRenamingRow && renamingMatter ? (
+              <input
+                ref={renameInputRef}
+                type="text"
+                className="pp-task-rail-rename-input"
+                aria-label="重命名任务"
+                data-no-task-drag="true"
+                maxLength={240}
+                value={renamingMatter.value}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setRenamingMatter((curr) => (curr && curr.matterId === matter.task.id ? { ...curr, value } : curr));
+                }}
+                onCompositionStart={() => renameImeGuardRef.current.onCompositionStart()}
+                onCompositionEnd={(e) => renameImeGuardRef.current.onCompositionEnd(e)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (renameImeGuardRef.current.shouldIgnoreKeyDown(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitRenameMatter(renamingMatter);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelRenameMatter();
+                  }
+                }}
+                onBlur={() => {
+                  renameImeGuardRef.current.onBlur();
+                  void commitRenameMatter(renamingMatter);
+                }}
+              />
+            ) : (
+              <span className="pp-task-rail-title">{matter.task.title}</span>
+            )}
+            {!isRenamingRow && (
+              <span className="pp-task-rail-time">
+                {formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}
+              </span>
+            )}
           </div>
           <div className="pp-task-rail-sub">
             {statusTag && (
@@ -2352,6 +2442,23 @@ export const TasksView = memo(function TasksView({
         const canCloseCtx = canMarkMatterComplete(ctxState);
         const leadingActions = (
           <>
+            {onRenameMatter && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeContextMenu();
+                  startRenameMatter(ctxMatter);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
+                </svg>
+                <span className="pp-task-filter-label">重命名</span>
+              </button>
+            )}
             {canCloseCtx && onSetMatterDisposition && (
               <button
                 type="button"
@@ -2390,7 +2497,7 @@ export const TasksView = memo(function TasksView({
           </>
         );
         const hasLeading = Boolean(
-          onSetMatterDisposition && (canCloseCtx || ctxState === "closed"),
+          onRenameMatter || (onSetMatterDisposition && (canCloseCtx || ctxState === "closed")),
         );
         const trailingActions = onDeleteMatter ? (
           <button

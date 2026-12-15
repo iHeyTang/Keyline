@@ -1106,6 +1106,7 @@ export function ContextPanel() {
           requestId: crypto.randomUUID(),
           contextId: payload.contextId,
           title: payload.title,
+          autoTitle: true,
           text: payload.text,
           ...(payload.ownerAgentId ? { ownerAgentId: payload.ownerAgentId } : {}),
           ...(payload.attachments.length > 0 ? { attachments: payload.attachments } : {}),

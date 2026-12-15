@@ -54,6 +54,7 @@ test("normalizeSystemAssistantSettings and mergeSystemAssistantSettingsPatch han
   assert.deepEqual(step1, {
     providerId: "claude-code",
     model: "haiku",
+    autoGenerateTitle: true,
     autoCurateOverview: true,
   });
 
@@ -63,23 +64,34 @@ test("normalizeSystemAssistantSettings and mergeSystemAssistantSettingsPatch han
   });
   assert.deepEqual(step2, {
     providerId: "gemini-cli",
+    autoGenerateTitle: true,
     autoCurateOverview: true,
   });
 
-  // Toggling autoCurateOverview keeps provider and model intact
+  // Toggling autoCurateOverview keeps provider, model, and autoGenerateTitle intact
   const step3 = mergeSystemAssistantSettingsPatch(
-    { providerId: "gemini-cli", model: "gemini-2.5-flash", autoCurateOverview: true },
+    { providerId: "gemini-cli", model: "gemini-2.5-flash", autoGenerateTitle: true, autoCurateOverview: true },
     { autoCurateOverview: false },
   );
   assert.deepEqual(step3, {
     providerId: "gemini-cli",
     model: "gemini-2.5-flash",
+    autoGenerateTitle: true,
+    autoCurateOverview: false,
+  });
+
+  // Toggling autoGenerateTitle independently keeps provider, model, and autoCurateOverview intact
+  const step3b = mergeSystemAssistantSettingsPatch(step3, { autoGenerateTitle: false });
+  assert.deepEqual(step3b, {
+    providerId: "gemini-cli",
+    model: "gemini-2.5-flash",
+    autoGenerateTitle: false,
     autoCurateOverview: false,
   });
 
   // Resetting providerId to null clears both providerId and model
-  const step4 = mergeSystemAssistantSettingsPatch(step3, { providerId: null });
-  assert.deepEqual(step4, { autoCurateOverview: false });
+  const step4 = mergeSystemAssistantSettingsPatch(step3b, { providerId: null });
+  assert.deepEqual(step4, { autoGenerateTitle: false, autoCurateOverview: false });
 });
 
 test("resolveSystemAssistantRuntime follows priority chain and isolates synthetic agent", () => {
@@ -90,7 +102,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
 
   // 1. Explicit configured provider + model takes top priority
   const configured = resolveSystemAssistantRuntime({
-    settings: { providerId: "claude-code", model: "haiku", autoCurateOverview: true },
+    settings: { providerId: "claude-code", model: "haiku", autoGenerateTitle: true, autoCurateOverview: true },
     providers: [claude, gemini, codex],
     agents: [agent],
   });
@@ -103,7 +115,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
 
   // 2. Explicit provider without model inherits provider's own default without injecting hardcoded alias
   const configuredDefaultModel = resolveSystemAssistantRuntime({
-    settings: { providerId: "gemini-cli", autoCurateOverview: true },
+    settings: { providerId: "gemini-cli", autoGenerateTitle: true, autoCurateOverview: true },
     providers: [claude, gemini],
     agents: [agent],
   });
@@ -115,7 +127,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
 
   // 3. Unavailable configured provider falls back to economy policy provider
   const economyFallback = resolveSystemAssistantRuntime({
-    settings: { providerId: "codex", model: "gpt-5-mini", autoCurateOverview: true },
+    settings: { providerId: "codex", model: "gpt-5-mini", autoGenerateTitle: true, autoCurateOverview: true },
     providers: [claude, gemini, codex],
     agents: [agent],
     budgetPolicy: {
@@ -130,7 +142,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
 
   // 4. Auto mode falls back to active agent provider, then first available
   const activeAgentFallback = resolveSystemAssistantRuntime({
-    settings: { autoCurateOverview: true },
+    settings: { autoGenerateTitle: true, autoCurateOverview: true },
     providers: [gemini, claude],
     agents: [agent],
   });
@@ -139,7 +151,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
 
   // 5. No available providers returns none
   const none = resolveSystemAssistantRuntime({
-    settings: { autoCurateOverview: true },
+    settings: { autoGenerateTitle: true, autoCurateOverview: true },
     providers: [codex],
     agents: [agent],
   });
