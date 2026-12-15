@@ -13,6 +13,12 @@ import {
   type A2UITimelineItem,
   type A2UIToolEmbedSpec,
 } from "./a2ui.ts";
+import {
+  detectUnfencedCodeBlock,
+  formatCode,
+  normalizeCodeLanguage,
+  shouldAutoFormatCode,
+} from "./code-syntax.ts";
 
 /**
  * Pure text sanitization utilities shared by the Agent backend and frontend UI.
@@ -179,6 +185,17 @@ function summarizeToolEmbedToMarkdown(
   return parts.join("");
 }
 
+function formatMarkdownCodeFence(code: string, language?: string): string {
+  const normalizedLang = normalizeCodeLanguage(language);
+  const langTag = normalizedLang !== "plain" ? normalizedLang : "";
+  const display = shouldAutoFormatCode(code, normalizedLang)
+    ? (formatCode(code, normalizedLang) ?? code)
+    : code;
+  const maxBackticks = Math.max(2, ...(display.match(/`+/g) ?? []).map((m) => m.length));
+  const fence = "`".repeat(maxBackticks + 1);
+  return `${fence}${langTag}\n${display.trimEnd()}\n${fence}`;
+}
+
 function summarizeA2UISurfaceToMarkdown(
   surface: A2UISurfaceState,
   options?: ExternalInlineRenderOptions,
@@ -233,11 +250,47 @@ function summarizeA2UISurfaceToMarkdown(
         const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
         const badge = coerceA2UIBadge(resolveA2UIValue(comp.badge, dm), resolveA2UIValue(comp.badgeTone, dm)).label ?? "";
         const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm)) ?? "").trim();
+        const rawCode = comp.code !== undefined ? resolveA2UIValue<unknown>(comp.code, dm) : undefined;
+        const code = rawCode === undefined || rawCode === null
+          ? ""
+          : typeof rawCode === "string"
+            ? rawCode.trim()
+            : typeof rawCode === "object"
+              ? JSON.stringify(rawCode, null, 2)
+              : String(rawCode).trim();
         if (title) {
           lines.push(`**${title}${badge ? `（${badge}）` : ""}**`);
         }
-        if (content) lines.push(content);
+        if (content) {
+          const explicitLang = comp.language && normalizeCodeLanguage(comp.language) !== "plain"
+            ? comp.language
+            : undefined;
+          const hasFences = /(?:^|\n)[ \t]{0,3}(?:`{3,}|~{3,})/.test(content);
+          if (!code && explicitLang && !hasFences) {
+            lines.push(formatMarkdownCodeFence(content, explicitLang));
+          } else if (!code) {
+            const detected = detectUnfencedCodeBlock(content, title);
+            lines.push(detected ? formatMarkdownCodeFence(detected.code, detected.language) : content);
+          } else {
+            lines.push(content);
+          }
+        }
+        if (code) {
+          lines.push(formatMarkdownCodeFence(code, comp.language));
+        }
         for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
+        break;
+      }
+      case "CodeBlock": {
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
+        const rawCode = resolveA2UIValue<unknown>(comp.code, dm);
+        const code = typeof rawCode === "string"
+          ? rawCode.trim()
+          : rawCode && typeof rawCode === "object"
+            ? JSON.stringify(rawCode, null, 2)
+            : String(rawCode ?? "").trim();
+        if (title) lines.push(`**${title}**`);
+        if (code) lines.push(formatMarkdownCodeFence(code, comp.language));
         break;
       }
       case "Text": {

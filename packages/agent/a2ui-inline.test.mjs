@@ -777,3 +777,101 @@ test("inline A2UI ToolEmbed parsing, formatting, external degradation, and UI wi
   assert.match(toolWinSrc, /presentation="inline"/, "InlineA2UIToolWindow mounts ToolPanelHost in inline presentation");
   assert.match(inlineCardSrc, /renderToolEmbed=/, "InlineA2UICard supports nested ToolEmbed components");
 });
+
+test("Collapsible and CodeBlock support multi-language syntax, SQL shorthand, rich Markdown, and external fenced fallback", () => {
+  const compactSql = "CREATE TABLE support_user_traffic_attribution (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '内部主键', user_id BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (id)) ENGINE=InnoDB;";
+
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "Column",
+    gap: "sm",
+    children: [
+      {
+        type: "Collapsible",
+        title: "展开查看完整建表 SQL",
+        badge: "23 列 · 4 索引",
+        lang: "SQL",
+        code: compactSql,
+      },
+      {
+        type: "Collapsible",
+        title: "展开查看嵌套 CodeBlock",
+        children: [
+          {
+            type: "CodeBlock",
+            lang: "TypeScript",
+            title: "schema.ts",
+            code: "export const tableName = 'support_user_traffic_attribution';",
+          },
+        ],
+      },
+    ],
+  }), "rich-collapsible-1");
+
+  assert.ok(surface);
+  const root = surface.components[surface.rootId];
+  assert.equal(root?.type, "Column");
+  const sqlCollapsible = surface.components[root.children[0]];
+  assert.equal(sqlCollapsible?.type, "Collapsible");
+  assert.equal(sqlCollapsible.language, "sql");
+  assert.equal(sqlCollapsible.code, compactSql);
+
+  const nestedCollapsible = surface.components[root.children[1]];
+  assert.equal(nestedCollapsible?.type, "Collapsible");
+  const codeBlock = surface.components[nestedCollapsible.children[0]];
+  assert.equal(codeBlock?.type, "CodeBlock");
+  assert.equal(codeBlock.language, "typescript");
+  assert.equal(codeBlock.title, "schema.ts");
+
+  // External text degradation wraps both Collapsible raw SQL and CodeBlock into fenced Markdown
+  const externalReply = [
+    "表结构如下：",
+    "```a2ui",
+    JSON.stringify({
+      type: "Column",
+      children: [
+        {
+          type: "Collapsible",
+          title: "展开查看完整建表 SQL",
+          badge: "23 列 · 4 索引",
+          content: compactSql,
+        },
+        {
+          type: "CodeBlock",
+          title: "校验脚本",
+          language: "bash",
+          code: "mysql -e 'SHOW CREATE TABLE support_user_traffic_attribution;'",
+        },
+      ],
+    }),
+    "```",
+  ].join("\n");
+
+  const degraded = renderInlineBlocksForExternalText(externalReply);
+  assert.equal(degraded.includes("```a2ui"), false);
+  assert.match(degraded, /\*\*展开查看完整建表 SQL（23 列 · 4 索引）\*\*/);
+  assert.match(degraded, /```sql\nCREATE TABLE support_user_traffic_attribution \(\n  id BIGINT UNSIGNED/);
+  assert.match(degraded, /\*\*校验脚本\*\*\n```bash\nmysql -e/);
+
+  // Wiring guards across renderer, AgentMarkdown, CSS, and skills
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const rendererSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/KeylineA2UIRenderer.tsx"), "utf8");
+  const mdSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentMarkdown.tsx"), "utf8");
+  const a2uiCss = fs.readFileSync(path.join(repoRoot, "src/a2ui/a2ui.css"), "utf8");
+  const agentCss = fs.readFileSync(path.join(repoRoot, "src/panels/agent.css"), "utf8");
+  const skillMd = fs.readFileSync(path.join(repoRoot, "packages/agent/skills/keyline-ui-cards/SKILL.md"), "utf8");
+
+  assert.match(rendererSrc, /function A2UIMarkdownView\(/, "KeylineA2UIRenderer provides rich A2UIMarkdownView");
+  assert.match(rendererSrc, /const A2UIMarkdownPre:/, "A2UIMarkdownView renders fenced code blocks and charts");
+  assert.match(rendererSrc, /const A2UIMarkdownTable:/, "A2UIMarkdownView wraps GFM tables cleanly");
+  assert.match(rendererSrc, /detectUnfencedCodeBlock\(/, "A2UICollapsibleView rescues unfenced SQL/JSON/Diff blocks");
+  assert.match(rendererSrc, /renderHighlightedCode\(/, "A2UICodeBlockView highlights all supported languages");
+  assert.match(rendererSrc, /formatCode\(/, "A2UICodeBlockView supports SQL/JSON formatting");
+  assert.match(mdSrc, /renderHighlightedCode\(/, "AgentMarkdown highlights fenced code blocks");
+  assert.match(mdSrc, /detectUnfencedCodeBlock\(/, "MarkdownDisclosure rescues unfenced SQL/JSON/Diff blocks");
+  assert.match(a2uiCss, /\.kl-tok-kw\b/, "a2ui.css defines syntax highlight palette");
+  assert.match(a2uiCss, /\.a2ui-markdown-table\b/, "a2ui.css styles Markdown tables inside A2UI surfaces");
+  assert.match(a2uiCss, /\.a2ui-collapsible-body \.a2ui-codeblock/, "a2ui.css elevates code blocks inside Collapsible");
+  assert.match(agentCss, /\.agent-code-header\b/, "agent.css styles Markdown code block headers");
+  assert.match(skillMd, /"language":\s*"sql"/, "keyline-ui-cards skill documents SQL folding syntax");
+});

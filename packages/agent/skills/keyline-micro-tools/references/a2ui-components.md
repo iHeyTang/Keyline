@@ -8,7 +8,7 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 - `Row`: `{ id, type: "Row", children: string[], gap?, padding?, align?, justify?, wrap?: boolean, grow?: boolean }`
 - `SplitPane`: `{ id, type: "SplitPane", leftId: string, rightId: string, ratio?: number, direction?: "horizontal"|"vertical", minLeftPx?: number, minRightPx?: number }`
 - `Card`: `{ id, type: "Card", title?, subtitle?, badge?, badgeTone?, children: string[], padding?: "none"|"sm"|"md", layer?: "base"|"raised", grow?: boolean, scroll?: boolean }`
-- `Collapsible`: `{ id, type: "Collapsible", title, subtitle?, badge?, badgeTone?, defaultOpen?: boolean, content?, children?: string[] }`（默认收起的原生折叠面板，可传 Markdown `content` 或子组件 `children`）
+- `Collapsible`: `{ id, type: "Collapsible", title, subtitle?, badge?, badgeTone?, defaultOpen?: boolean, content?, code?, language?, copyable?, children?: string[] }`（默认收起的原生折叠面板，支持完整 Markdown `content`（含表格/语法高亮代码块/图表）、`language`+`code` 快捷折叠代码，或嵌套 `CodeBlock`/`Table`/`KeyValue` 等子组件 `children`）
 - `Toolbar`: `{ id, type: "Toolbar", leftIds?: string[], centerIds?: string[], rightIds?: string[], border?: "bottom"|"top"|"none" }`
 - `Tabs`: `{ id, type: "Tabs", value, options: [{ value, label, count? }], action? }`
 - `Divider`: `{ id, type: "Divider", orientation?: "horizontal"|"vertical" }`
@@ -18,7 +18,7 @@ Keyline A2UI 面板完全使用原生组件渲染，**严禁输出原始 HTML/CS
 - `Text`: `{ id, type: "Text", text, variant?: "title"|"subtitle"|"body"|"caption"|"mono"|"muted", clamp?: number, selectable?: boolean }`
 - `Badge`: `{ id, type: "Badge", label, tone?: "neutral"|"accent"|"ok"|"warn"|"danger" }`
 - `KeyValue`: `{ id, type: "KeyValue", title?, subtitle?, items: [{ label, value, mono?, tone?, note? }], layout?: "inline"|"grid"|"list" }`
-- `CodeBlock`: `{ id, type: "CodeBlock", code, language?: "json"|"text"|"diff"|"plain", title?, meta?, copyable?: boolean, maxHeight?: number, grow?: boolean, emptyText? }`
+- `CodeBlock`: `{ id, type: "CodeBlock", code, language?: "sql"|"json"|"typescript"|"javascript"|"python"|"go"|"rust"|"java"|"swift"|"bash"|"yaml"|"toml"|"xml"|"css"|"diff"|"text"|"plain"|string, title?, meta?, copyable?: boolean, maxHeight?: number, grow?: boolean, emptyText? }`（多语言语法高亮，内置 SQL/JSON 格式化切换与一键复制）
 - `JsonTree`: `{ id, type: "JsonTree", data, rootLabel?, emptyText? }`
 - `DiffView`: `{ id, type: "DiffView", before, after, mode?: "side-by-side"|"unified", ignoreWhitespace?, changesOnly?, beforeLabel?, afterLabel? }`
 - `ImageView`: `{ id, type: "ImageView", src, alt?, caption?, fit?: "contain"|"cover", frame?: "default"|"qr"|"checkerboard", maxHeight?, emptyText?, footerIds? }`

@@ -115,6 +115,9 @@ export type A2UIComponentProps =
       badgeTone?: A2UIValue<A2UITone>;
       defaultOpen?: boolean;
       content?: A2UIValue<string>;
+      code?: A2UIValue<string>;
+      language?: string;
+      copyable?: boolean;
       children?: string[];
     }
   | {
@@ -156,7 +159,7 @@ export type A2UIComponentProps =
   | {
       type: "CodeBlock";
       code: A2UIValue<string>;
-      language?: "json" | "text" | "diff" | "plain";
+      language?: string;
       title?: A2UIValue<string>;
       meta?: A2UIValue<string>;
       copyable?: boolean;
@@ -1279,6 +1282,21 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
         next.title = coerceA2UIText(next.title)?.trim() || "查看详情";
       }
       normalizeOptionalTextField(next, "subtitle");
+      if (next.language === undefined && typeof next.lang === "string") {
+        next.language = next.lang;
+      }
+      if (typeof next.language === "string") {
+        const trimmedLang = next.language.trim().toLowerCase();
+        if (trimmedLang) next.language = trimmedLang;
+        else delete next.language;
+      } else {
+        delete next.language;
+      }
+      if (next.code !== undefined && !isPathBinding(next.code) && typeof next.code !== "string") {
+        next.code = typeof next.code === "object" && next.code !== null
+          ? JSON.stringify(next.code, null, 2)
+          : String(next.code);
+      }
       if (next.content === undefined) {
         if (next.markdown !== undefined) next.content = next.markdown;
         else if (next.text !== undefined) next.content = next.text;
@@ -1299,6 +1317,7 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       delete next.markdown;
       delete next.text;
       delete next.body;
+      delete next.lang;
       delete next.open;
       break;
     case "Text":
@@ -1526,6 +1545,17 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
           ? JSON.stringify(next.code, null, 2)
           : String(next.code);
       }
+      if (next.language === undefined && typeof next.lang === "string") {
+        next.language = next.lang;
+      }
+      if (typeof next.language === "string") {
+        const trimmedLang = next.language.trim().toLowerCase();
+        if (trimmedLang) next.language = trimmedLang;
+        else delete next.language;
+      } else {
+        delete next.language;
+      }
+      delete next.lang;
       normalizeOptionalTextField(next, "title");
       normalizeOptionalTextField(next, "meta");
       normalizeOptionalTextField(next, "emptyText");
