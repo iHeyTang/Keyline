@@ -26,6 +26,7 @@ import {
 } from "./agent-image";
 import {
   canOpenArtifactExternally,
+  canSniffAsPlainText,
   computeInlineMediaLayout,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
@@ -33,13 +34,44 @@ import {
   formatArtifactDetails,
   formatArtifactSize,
   formatMediaTime,
+  gunzipBytes,
   inferPreviewMimeType,
+  isLikelyUtf8Text,
   parseDelimitedTable,
+  parseTarArchive,
   parseZipDirectory,
   pickSmartVideoPreviewTime,
   type ArtifactPreviewKind,
+  type TarEntryInfo,
   type ZipEntryInfo,
 } from "./artifact-preview-model";
+import {
+  parseDocxBytes,
+  parseEmlBytes,
+  parseEpubBytes,
+  parseIworkBytes,
+  parseOdpBytes,
+  parseOdsBytes,
+  parseOdtBytes,
+  parsePptxBytes,
+  parseRtfBytes,
+  parseXlsxBytes,
+  sniffLegacyDocFormat,
+  type ParsedEmail,
+  type ParsedEpub,
+  type ParsedPresentation,
+  type ParsedRichDocument,
+  type ParsedSpreadsheet,
+} from "./rich-document-parsers";
+import {
+  ArchiveExplorerView,
+  EmailView,
+  EpubView,
+  FontSpecimenView,
+  PresentationView,
+  RichDocumentView,
+  SpreadsheetView,
+} from "./RichFileViewers";
 import {
   findArtifactToolHandoff,
   openArtifactInTool,
@@ -158,7 +190,54 @@ export function FileTypeIcon({ kind }: { kind: ArtifactPreviewKind }) {
           <path d="M7.2 12.6h5.6M7.2 15h3.8" />
         </svg>
       );
+    case "docx":
+    case "rtf":
+    case "legacy-doc":
+    case "iwork":
+      return (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5.4 2.8h6L15.8 7v10.2a1.4 1.4 0 0 1-1.4 1.4H5.6a1.4 1.4 0 0 1-1.4-1.4V4.2A1.4 1.4 0 0 1 5.4 2.8Z" />
+          <path d="M11.2 2.8V7h4.4" />
+          <path d="M7.1 10.4h5.8M7.1 13h5.8M7.1 15.4h3.6" />
+        </svg>
+      );
+    case "spreadsheet":
+    case "csv":
+      return (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="3.8" width="14" height="12.4" rx="2" />
+          <path d="M3 8h14M3 12h14M8.5 8v8.2" />
+        </svg>
+      );
+    case "presentation":
+      return (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.8" y="3.6" width="14.4" height="10" rx="2" />
+          <path d="M10 13.6v3.2M7.2 16.8h5.6M6.2 7.5h4.2M6.2 10.1h7.2" />
+        </svg>
+      );
+    case "epub":
+      return (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3.2 4.6A2.2 2.2 0 0 1 5.4 3.4H10v13.2H5.4a2.2 2.2 0 0 0-2.2 1.2V4.6Z" />
+          <path d="M16.8 4.6a2.2 2.2 0 0 0-2.2-1.2H10v13.2h4.6a2.2 2.2 0 0 1 2.2 1.2V4.6Z" />
+        </svg>
+      );
+    case "email":
+      return (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.8" y="4.4" width="14.4" height="11.2" rx="2" />
+          <path d="m3.6 5.6 6.4 5 6.4-5" />
+        </svg>
+      );
+    case "font":
+      return (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4.2 15.2 8.2 4.8l4 10.4M5.6 12h5.2M14.2 9.4c1.3 0 2.1.7 2.1 2v3.8M16.3 12.6c-.4-.3-1-.5-1.6-.5-1 0-1.7.6-1.7 1.5s.7 1.6 1.7 1.6c.7 0 1.2-.3 1.6-.8" />
+        </svg>
+      );
     case "zip":
+    case "archive":
       return (
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3" y="3.5" width="14" height="13" rx="2.4" />
@@ -170,13 +249,6 @@ export function FileTypeIcon({ kind }: { kind: ArtifactPreviewKind }) {
       return (
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
           <path d="M7.2 6.5 3.6 10l3.6 3.5M12.8 6.5 16.4 10l-3.6 3.5M10.9 5.5 9.1 14.5" />
-        </svg>
-      );
-    case "csv":
-      return (
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="3" y="3.8" width="14" height="12.4" rx="2" />
-          <path d="M3 8h14M3 12h14M8.5 8v8.2" />
         </svg>
       );
     default:
@@ -1381,12 +1453,21 @@ function InlineMediaArtifactCard({
 
 function fileKindIconTone(kind: ArtifactPreviewKind): StreamCardIconTone {
   switch (kind) {
+    case "docx":
+    case "rtf":
+    case "legacy-doc":
+    case "iwork":
     case "code":
     case "html":
     case "csv":
+    case "spreadsheet":
+    case "epub":
+    case "email":
       return "accent";
     case "pdf":
+    case "presentation":
     case "zip":
+    case "archive":
       return "warn";
     default:
       return "neutral";
@@ -1472,145 +1553,18 @@ type PreviewState =
   | { kind: "video"; url: string }
   | { kind: "audio"; url: string }
   | { kind: "pdf"; url: string }
+  | { kind: "rich-doc"; doc: ParsedRichDocument; rawText?: string }
+  | { kind: "legacy-html"; html: string }
+  | { kind: "spreadsheet"; data: ParsedSpreadsheet }
+  | { kind: "presentation"; data: ParsedPresentation }
+  | { kind: "epub"; data: ParsedEpub }
+  | { kind: "email"; data: ParsedEmail }
+  | { kind: "font"; bytes: Uint8Array }
   | { kind: "zip"; bytes: Uint8Array; entries: ZipEntryInfo[] }
-  | { kind: "text"; text: string; truncated: boolean }
+  | { kind: "tar"; bytes: Uint8Array; entries: TarEntryInfo[] }
+  | { kind: "text"; text: string; truncated: boolean; detectedKind?: ArtifactPreviewKind }
+  | { kind: "unsupported"; message?: string }
   | { kind: "error"; message: string };
-
-type ZipEntryPreviewState =
-  | { kind: "image"; url: string }
-  | { kind: "text"; text: string; entryKind: ArtifactPreviewKind; truncated: boolean }
-  | { kind: "error"; message: string };
-
-function ZipArchivePreview({
-  bytes,
-  entries,
-  onOpenLink,
-}: {
-  bytes: Uint8Array;
-  entries: ZipEntryInfo[];
-  onOpenLink(href: string): void;
-}) {
-  const fileEntries = useMemo(() => entries.filter((e) => !e.isDirectory), [entries]);
-  const totalUncompressed = useMemo(
-    () => fileEntries.reduce((sum, e) => sum + e.uncompressedSize, 0),
-    [fileEntries],
-  );
-  const [selectedName, setSelectedName] = useState<string>(() => fileEntries[0]?.name ?? "");
-  const [entryPreview, setEntryPreview] = useState<ZipEntryPreviewState | null>(null);
-  const [loadingEntry, setLoadingEntry] = useState(false);
-
-  const selectedEntry = useMemo(
-    () => fileEntries.find((e) => e.name === selectedName) ?? fileEntries[0],
-    [fileEntries, selectedName],
-  );
-
-  useEffect(() => {
-    if (!selectedEntry) {
-      setEntryPreview(null);
-      return;
-    }
-    const entryKind = detectArtifactPreviewKind({ name: selectedEntry.name, mimeType: "" });
-    if (entryKind === "unsupported" || entryKind === "zip" || entryKind === "video" || entryKind === "audio" || entryKind === "pdf") {
-      setEntryPreview({ kind: "error", message: "此条目格式不支持在压缩包内直接展开，可保存压缩包后解压查看。" });
-      return;
-    }
-    let cancelled = false;
-    let blobUrl: string | undefined;
-    setLoadingEntry(true);
-    setEntryPreview(null);
-    void extractZipEntryBytes(bytes, selectedEntry)
-      .then((extracted) => {
-        if (cancelled) return;
-        if (entryKind === "image") {
-          const blob = new Blob([extracted.slice().buffer], {
-            type: inferPreviewMimeType({ name: selectedEntry.name, mimeType: "" }),
-          });
-          blobUrl = URL.createObjectURL(blob);
-          setEntryPreview({ kind: "image", url: blobUrl });
-        } else {
-          const truncated = extracted.byteLength > TEXT_PREVIEW_BYTES;
-          const slice = truncated ? extracted.subarray(0, TEXT_PREVIEW_BYTES) : extracted;
-          const text = new TextDecoder("utf-8", { fatal: false }).decode(slice);
-          setEntryPreview({ kind: "text", text, entryKind, truncated });
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setEntryPreview({ kind: "error", message: errorText(err, "无法解压预览此文件。") });
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingEntry(false);
-      });
-    return () => {
-      cancelled = true;
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-    };
-  }, [bytes, selectedEntry]);
-
-  if (fileEntries.length === 0) {
-    return <p role="status">压缩包内没有可列出的文件，可保存到本地后解压查看。</p>;
-  }
-
-  return (
-    <div className="agent-zip-explorer">
-      <div className="agent-zip-sidebar">
-        <div className="agent-zip-summary">
-          共 {fileEntries.length} 个文件 · 解压约 {formatArtifactSize(totalUncompressed)}
-        </div>
-        <div className="agent-zip-list" role="listbox" aria-label="压缩包文件列表">
-          {fileEntries.map((entry) => {
-            const active = selectedEntry?.name === entry.name;
-            return (
-              <button
-                key={entry.name}
-                type="button"
-                role="option"
-                aria-selected={active}
-                className="agent-zip-entry"
-                data-active={active || undefined}
-                onClick={() => setSelectedName(entry.name)}
-              >
-                <span className="agent-zip-entry-name" title={entry.name}>{entry.name}</span>
-                <span className="agent-zip-entry-size">{formatArtifactSize(entry.uncompressedSize)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      <div className="agent-zip-pane">
-        {selectedEntry && (
-          <div className="agent-zip-pane-head">
-            <strong title={selectedEntry.name}>{selectedEntry.name}</strong>
-            <span>{formatArtifactSize(selectedEntry.uncompressedSize)}</span>
-          </div>
-        )}
-        <div className="agent-zip-pane-body">
-          {loadingEntry ? (
-            <p role="status">正在读取条目…</p>
-          ) : !entryPreview ? null : entryPreview.kind === "error" ? (
-            <p className="agent-file-notice">{entryPreview.message}</p>
-          ) : entryPreview.kind === "image" ? (
-            <div className="agent-zip-image-wrap">
-              <img src={entryPreview.url} alt={selectedEntry?.name ?? ""} />
-            </div>
-          ) : entryPreview.entryKind === "markdown" ? (
-            <div className="agent-file-document agent-zip-doc">
-              <AgentMarkdown text={entryPreview.text} incomplete={false} onOpenLink={onOpenLink} />
-            </div>
-          ) : (
-            <div className="agent-file-document agent-zip-doc">
-              <pre>{entryPreview.text || "（空文件）"}</pre>
-              {entryPreview.truncated && (
-                <p className="agent-file-notice">已显示前 {TEXT_PREVIEW_BYTES / 1024} KiB。</p>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
 
 interface PreviewProps {
   artifact: AgentArtifactFile;
@@ -1642,6 +1596,9 @@ export function AgentArtifactPreview({
       readTextSlice={async (length) => invoke<{ base64: string; nextOffset: number | null }>(
         "agent_artifact_read", { id: artifact.id, offset: 0, length },
       )}
+      convertLegacyDocHtml={isTauri()
+        ? () => invoke<string>("agent_artifact_preview_html", { id: artifact.id })
+        : undefined}
       headerActions={<>
         <OpenExternalArtifact file={artifact} compact={compact} />
         <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />
@@ -1687,6 +1644,9 @@ export function WorkspaceFilePreview({
       loadBlob={(signal) => readWorkspaceFileBlob(target, signal)}
       loadBytes={(signal) => readWorkspaceFileBytes(target, signal)}
       readTextSlice={(length) => readWorkspaceFileSliceRpc(target, 0, length)}
+      convertLegacyDocHtml={isTauri()
+        ? () => invoke<string>("agent_workspace_preview_html", workspaceCommandPayload(target))
+        : undefined}
       headerActions={<WorkspaceFileActions target={target} compact={compact} />}
       onOpenLink={onOpenLink}
     />
@@ -1779,6 +1739,7 @@ function FilePreviewCore({
   loadBlob,
   loadBytes,
   readTextSlice,
+  convertLegacyDocHtml,
   headerActions,
   onOpenLink,
 }: {
@@ -1793,6 +1754,7 @@ function FilePreviewCore({
   loadBlob: (signal: AbortSignal) => Promise<Blob>;
   loadBytes: (signal: AbortSignal) => Promise<Uint8Array>;
   readTextSlice: (length: number) => Promise<{ base64: string; nextOffset: number | null }>;
+  convertLegacyDocHtml?: () => Promise<string>;
   headerActions: ReactNode;
   onOpenLink(href: string): void;
 }) {
@@ -1800,8 +1762,12 @@ function FilePreviewCore({
   const [retry, setRetry] = useState(0);
   const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">("render");
   const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
+  const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">("formatted");
+  const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">("render");
+  const [showDocRevisions, setShowDocRevisions] = useState(false);
   const { name, mimeType, size } = file;
   const kind = detectArtifactPreviewKind(file);
+  const ext = fileExtension(name);
   const isStreamMediaKind = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
   const [mediaDimensions, setMediaDimensions] = useState<MediaDimensions | null>(
     () => mediaDimensionsCache.get(cacheKey) ?? null,
@@ -1810,9 +1776,14 @@ function FilePreviewCore({
   loadBytesRef.current = loadBytes;
   const readTextSliceRef = useRef(readTextSlice);
   readTextSliceRef.current = readTextSlice;
+  const convertLegacyDocHtmlRef = useRef(convertLegacyDocHtml);
+  convertLegacyDocHtmlRef.current = convertLegacyDocHtml;
 
   useEffect(() => {
     setMediaDimensions(mediaDimensionsCache.get(cacheKey) ?? null);
+    setShowDocRevisions(false);
+    setRtfViewMode("render");
+    setJsonViewMode("formatted");
   }, [cacheKey]);
 
   const handleModalMediaDimensions = useCallback((dims: MediaDimensions) => {
@@ -1832,24 +1803,203 @@ function FilePreviewCore({
     : TEXT_PREVIEW_BYTES;
 
   useEffect(() => {
-    if (kind === "unsupported" || isStreamMediaKind) return;
+    if (isStreamMediaKind) return;
     const controller = new AbortController();
+    let createdBlobUrl: string | undefined;
 
     async function read() {
       setPreview(undefined);
       try {
+        if (kind === "unsupported") {
+          if (!canSniffAsPlainText(name) || (size > 0 && size > TEXT_PREVIEW_BYTES)) {
+            setPreview({ kind: "unsupported" });
+            return;
+          }
+          const { base64, nextOffset } = await readTextSliceRef.current(previewBytes);
+          if (controller.signal.aborted) return;
+          const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+          if (!isLikelyUtf8Text(bytes)) {
+            setPreview({ kind: "unsupported" });
+            return;
+          }
+          const truncated = nextOffset != null;
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes, { stream: truncated });
+          setPreview({ kind: "text", text, truncated, detectedKind: "text" });
+          return;
+        }
+
+        if (kind === "docx") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const doc = ext === "odt" ? await parseOdtBytes(bytes) : await parseDocxBytes(bytes);
+          if (!controller.signal.aborted) setPreview({ kind: "rich-doc", doc });
+          return;
+        }
+
+        if (kind === "rtf") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const doc = parseRtfBytes(bytes);
+          const rawSlice = bytes.byteLength > TEXT_PREVIEW_BYTES ? bytes.subarray(0, TEXT_PREVIEW_BYTES) : bytes;
+          const rawText = new TextDecoder("utf-8", { fatal: false }).decode(rawSlice);
+          setPreview({ kind: "rich-doc", doc, rawText });
+          return;
+        }
+
+        if (kind === "legacy-doc") {
+          if (ext === "webarchive") {
+            if (convertLegacyDocHtmlRef.current) {
+              const html = await convertLegacyDocHtmlRef.current();
+              if (!controller.signal.aborted) setPreview({ kind: "legacy-html", html });
+              return;
+            }
+            setPreview({ kind: "unsupported" });
+            return;
+          }
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const sniffed = sniffLegacyDocFormat(bytes);
+          if (sniffed === "docx") {
+            const doc = await parseDocxBytes(bytes);
+            if (!controller.signal.aborted) setPreview({ kind: "rich-doc", doc });
+            return;
+          }
+          if (sniffed === "rtf") {
+            const doc = parseRtfBytes(bytes);
+            const rawSlice = bytes.byteLength > TEXT_PREVIEW_BYTES ? bytes.subarray(0, TEXT_PREVIEW_BYTES) : bytes;
+            setPreview({ kind: "rich-doc", doc, rawText: new TextDecoder("utf-8", { fatal: false }).decode(rawSlice) });
+            return;
+          }
+          if (sniffed === "html") {
+            const html = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+            setPreview({ kind: "legacy-html", html });
+            return;
+          }
+          if (sniffed === "text") {
+            const truncated = bytes.byteLength > TEXT_PREVIEW_BYTES;
+            const slice = truncated ? bytes.subarray(0, TEXT_PREVIEW_BYTES) : bytes;
+            setPreview({ kind: "text", text: new TextDecoder("utf-8", { fatal: false }).decode(slice), truncated, detectedKind: "text" });
+            return;
+          }
+          if (convertLegacyDocHtmlRef.current) {
+            try {
+              const html = await convertLegacyDocHtmlRef.current();
+              if (!controller.signal.aborted && html.trim()) {
+                setPreview({ kind: "legacy-html", html });
+                return;
+              }
+            } catch {
+              // Fall through to graceful unsupported state below
+            }
+          }
+          if (!controller.signal.aborted) {
+            setPreview({
+              kind: "unsupported",
+              message: "此旧版二进制 .doc 文档无法内置解析，请点击右上角「系统打开」或「保存」查看。",
+            });
+          }
+          return;
+        }
+
+        if (kind === "spreadsheet") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const data = ext === "ods" ? await parseOdsBytes(bytes) : await parseXlsxBytes(bytes);
+          if (!controller.signal.aborted) setPreview({ kind: "spreadsheet", data });
+          return;
+        }
+
+        if (kind === "presentation") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const data = ext === "odp" ? await parseOdpBytes(bytes) : await parsePptxBytes(bytes);
+          if (!controller.signal.aborted) setPreview({ kind: "presentation", data });
+          return;
+        }
+
+        if (kind === "iwork") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const parsed = await parseIworkBytes(bytes);
+          if (controller.signal.aborted) return;
+          if (parsed.kind === "pdf") {
+            createdBlobUrl = URL.createObjectURL(new Blob([parsed.bytes.slice().buffer], { type: "application/pdf" }));
+            setPreview({ kind: "pdf", url: createdBlobUrl });
+          } else if (parsed.kind === "image") {
+            createdBlobUrl = URL.createObjectURL(new Blob([parsed.bytes.slice().buffer], { type: parsed.mimeType }));
+            setPreview({ kind: "image", url: createdBlobUrl });
+          } else {
+            setPreview({
+              kind: "unsupported",
+              message: "该 Apple iWork 文件未包含内嵌预览，可直接用系统应用打开查看。",
+            });
+          }
+          return;
+        }
+
+        if (kind === "epub") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const data = await parseEpubBytes(bytes);
+          if (!controller.signal.aborted) setPreview({ kind: "epub", data });
+          return;
+        }
+
+        if (kind === "email") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          setPreview({ kind: "email", data: parseEmlBytes(bytes) });
+          return;
+        }
+
+        if (kind === "font") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          setPreview({ kind: "font", bytes });
+          return;
+        }
+
         if (kind === "zip") {
           const bytes = await loadBytesRef.current(controller.signal);
           if (controller.signal.aborted) return;
           setPreview({ kind: "zip", bytes, entries: parseZipDirectory(bytes) });
-        } else {
-          const { base64, nextOffset } = await readTextSliceRef.current(previewBytes);
-          if (controller.signal.aborted) return;
-          const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
-          const truncated = nextOffset != null;
-          const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes, { stream: truncated });
-          setPreview({ kind: "text", text, truncated });
+          return;
         }
+
+        if (kind === "archive") {
+          const bytes = await loadBytesRef.current(controller.signal);
+          if (controller.signal.aborted) return;
+          const lowerName = name.toLowerCase();
+          if (lowerName.endsWith(".tar")) {
+            setPreview({ kind: "tar", bytes, entries: parseTarArchive(bytes) });
+            return;
+          }
+          const decompressed = await gunzipBytes(bytes);
+          if (controller.signal.aborted) return;
+          if (lowerName.endsWith(".tar.gz") || lowerName.endsWith(".tgz")) {
+            setPreview({ kind: "tar", bytes: decompressed, entries: parseTarArchive(decompressed) });
+            return;
+          }
+          // Standalone .gz file (e.g. server.log.gz, dump.json.gz)
+          const innerName = name.replace(/\.gz$/i, "");
+          const innerKind = detectArtifactPreviewKind({ name: innerName, mimeType: "" });
+          if (innerKind === "csv" || innerKind === "html" || innerKind === "markdown" || innerKind === "code" || innerKind === "text" || isLikelyUtf8Text(decompressed)) {
+            const truncated = decompressed.byteLength > TEXT_PREVIEW_BYTES;
+            const slice = truncated ? decompressed.subarray(0, TEXT_PREVIEW_BYTES) : decompressed;
+            const text = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+            setPreview({ kind: "text", text, truncated, detectedKind: innerKind === "unsupported" ? "text" : innerKind });
+            return;
+          }
+          setPreview({ kind: "unsupported", message: "此 GZIP 文件解压后为二进制内容，请保存后解压查看。" });
+          return;
+        }
+
+        const { base64, nextOffset } = await readTextSliceRef.current(previewBytes);
+        if (controller.signal.aborted) return;
+        const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+        const truncated = nextOffset != null;
+        const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes, { stream: truncated });
+        setPreview({ kind: "text", text, truncated });
       } catch (error) {
         if (!controller.signal.aborted) {
           setPreview({ kind: "error", message: errorText(error, "读取文件失败。") });
@@ -1860,8 +2010,9 @@ function FilePreviewCore({
     void read();
     return () => {
       controller.abort();
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
-  }, [cacheKey, name, mimeType, size, kind, isStreamMediaKind, previewBytes, retry]);
+  }, [cacheKey, name, ext, mimeType, size, kind, isStreamMediaKind, previewBytes, retry]);
 
   const effectivePreview: PreviewState | undefined = useMemo(() => {
     if (!isStreamMediaKind) return preview;
@@ -1884,14 +2035,67 @@ function FilePreviewCore({
     return { kind: "pdf", url: mediaSource.url };
   }, [isStreamMediaKind, kind, mediaSource.error, mediaSource.stage, mediaSource.url, preview]);
 
+  const effectiveTextKind: ArtifactPreviewKind =
+    effectivePreview?.kind === "text" && effectivePreview.detectedKind
+      ? effectivePreview.detectedKind
+      : kind;
+
   const parsedCsv = useMemo(() => {
-    if (kind !== "csv" || effectivePreview?.kind !== "text") return null;
-    const delimiter = fileExtension(name) === "tsv" || mimeType.includes("tab-separated") ? "\t" : ",";
+    if (effectiveTextKind !== "csv" || effectivePreview?.kind !== "text") return null;
+    const innerName = kind === "archive" ? name.replace(/\.gz$/i, "") : name;
+    const delimiter = fileExtension(innerName) === "tsv" || mimeType.includes("tab-separated") ? "\t" : ",";
     return parseDelimitedTable(effectivePreview.text, delimiter, 200);
-  }, [kind, mimeType, name, effectivePreview]);
+  }, [effectiveTextKind, kind, mimeType, name, effectivePreview]);
+
+  const isJsonLike = useMemo(() => {
+    if (effectivePreview?.kind !== "text" || effectivePreview.truncated) return false;
+    const innerExt = kind === "archive" ? fileExtension(name.replace(/\.gz$/i, "")) : ext;
+    return innerExt === "json" || innerExt === "geojson" || innerExt === "webmanifest" || mimeType.includes("json");
+  }, [effectivePreview, ext, kind, mimeType, name]);
+
+  const formattedJson = useMemo(() => {
+    if (!isJsonLike || effectivePreview?.kind !== "text") return null;
+    try {
+      const pretty = JSON.stringify(JSON.parse(effectivePreview.text), null, 2);
+      return pretty !== effectivePreview.text ? pretty : null;
+    } catch {
+      return null;
+    }
+  }, [isJsonLike, effectivePreview]);
+
+  const zipEntries = useMemo(() => {
+    if (effectivePreview?.kind !== "zip") return [];
+    return effectivePreview.entries.map((entry) => ({
+      ...entry,
+      size: entry.uncompressedSize,
+    }));
+  }, [effectivePreview]);
+
+  const extractZipEntry = useCallback(
+    (entry: ZipEntryInfo & { size: number }) => {
+      if (effectivePreview?.kind !== "zip") return Promise.reject(new Error("压缩包不可用。"));
+      return extractZipEntryBytes(effectivePreview.bytes, entry);
+    },
+    [effectivePreview],
+  );
+
+  const extractTarEntry = useCallback(
+    (entry: TarEntryInfo) => {
+      if (effectivePreview?.kind !== "tar") return Promise.reject(new Error("归档不可用。"));
+      return Promise.resolve(effectivePreview.bytes.subarray(entry.dataOffset, entry.dataOffset + entry.size).slice());
+    },
+    [effectivePreview],
+  );
 
   const isMediaStage = effectivePreview?.kind === "image" || effectivePreview?.kind === "video" || effectivePreview?.kind === "audio";
-  const isFullBleed = effectivePreview?.kind === "pdf" || effectivePreview?.kind === "zip" || (kind === "html" && htmlViewMode === "render");
+  const isFullBleed = effectivePreview?.kind === "pdf"
+    || effectivePreview?.kind === "zip"
+    || effectivePreview?.kind === "tar"
+    || effectivePreview?.kind === "spreadsheet"
+    || effectivePreview?.kind === "epub"
+    || effectivePreview?.kind === "email"
+    || effectivePreview?.kind === "legacy-html"
+    || (effectiveTextKind === "html" && effectivePreview?.kind === "text" && htmlViewMode === "render");
 
   return (
     <section
@@ -1911,7 +2115,51 @@ function FilePreviewCore({
           </small>
         </div>
         <div className="agent-file-header-actions">
-          {kind === "html" && effectivePreview?.kind === "text" && (
+          {effectivePreview?.kind === "rich-doc" && effectivePreview.doc.hasRevisions && (
+            <div className="agent-file-mode-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!showDocRevisions}
+                className="agent-file-mode-tab"
+                onClick={() => setShowDocRevisions(false)}
+              >
+                最终稿
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={showDocRevisions}
+                className="agent-file-mode-tab"
+                onClick={() => setShowDocRevisions(true)}
+              >
+                修订
+              </button>
+            </div>
+          )}
+          {effectivePreview?.kind === "rich-doc" && effectivePreview.rawText !== undefined && (
+            <div className="agent-file-mode-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rtfViewMode === "render"}
+                className="agent-file-mode-tab"
+                onClick={() => setRtfViewMode("render")}
+              >
+                排版
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rtfViewMode === "raw"}
+                className="agent-file-mode-tab"
+                onClick={() => setRtfViewMode("raw")}
+              >
+                源码
+              </button>
+            </div>
+          )}
+          {effectiveTextKind === "html" && effectivePreview?.kind === "text" && (
             <div className="agent-file-mode-tabs" role="tablist">
               <button
                 type="button"
@@ -1933,7 +2181,7 @@ function FilePreviewCore({
               </button>
             </div>
           )}
-          {kind === "csv" && effectivePreview?.kind === "text" && (
+          {effectiveTextKind === "csv" && effectivePreview?.kind === "text" && (
             <div className="agent-file-mode-tabs" role="tablist">
               <button
                 type="button"
@@ -1950,6 +2198,28 @@ function FilePreviewCore({
                 aria-selected={csvViewMode === "raw"}
                 className="agent-file-mode-tab"
                 onClick={() => setCsvViewMode("raw")}
+              >
+                原文
+              </button>
+            </div>
+          )}
+          {formattedJson && effectivePreview?.kind === "text" && (
+            <div className="agent-file-mode-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={jsonViewMode === "formatted"}
+                className="agent-file-mode-tab"
+                onClick={() => setJsonViewMode("formatted")}
+              >
+                格式化
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={jsonViewMode === "raw"}
+                className="agent-file-mode-tab"
+                onClick={() => setJsonViewMode("raw")}
               >
                 原文
               </button>
@@ -1980,13 +2250,13 @@ function FilePreviewCore({
         role="region"
         aria-label="文件内容"
       >
-        {kind === "unsupported" ? (
+        {!effectivePreview ? (
+          <p role="status">正在读取文件…</p>
+        ) : effectivePreview.kind === "unsupported" ? (
           <div className="agent-file-empty-stage">
             <FileMark file={file} />
-            <p role="status">当前格式暂不支持内置渲染，可直接用系统应用打开或保存到电脑查看。</p>
+            <p role="status">{effectivePreview.message || "当前格式暂不支持内置渲染，可直接用系统应用打开或保存到电脑查看。"}</p>
           </div>
-        ) : !effectivePreview ? (
-          <p role="status">正在读取文件…</p>
         ) : effectivePreview.kind === "error" ? (
           <div className="agent-file-notice" role="alert">
             <span>{effectivePreview.message}</span>
@@ -2005,7 +2275,7 @@ function FilePreviewCore({
                 handleModalMediaDimensions({ width: el.naturalWidth, height: el.naturalHeight });
               }
             }}
-            onError={mediaSource.handleMediaError}
+            onError={isStreamMediaKind ? mediaSource.handleMediaError : undefined}
           />
         ) : effectivePreview.kind === "video" ? (
           <ArtifactVideoPlayer
@@ -2028,13 +2298,39 @@ function FilePreviewCore({
           </div>
         ) : effectivePreview.kind === "pdf" ? (
           <iframe className="agent-file-pdf" src={effectivePreview.url} title={name} />
+        ) : effectivePreview.kind === "rich-doc" ? (
+          rtfViewMode === "raw" && effectivePreview.rawText !== undefined ? (
+            <article className="agent-file-document">
+              <pre>{effectivePreview.rawText}</pre>
+            </article>
+          ) : (
+            <RichDocumentView
+              doc={effectivePreview.doc}
+              showRevisions={showDocRevisions}
+              onOpenLink={onOpenLink}
+            />
+          )
+        ) : effectivePreview.kind === "legacy-html" ? (
+          <iframe className="agent-file-html-frame" sandbox="" srcDoc={effectivePreview.html} title={name} />
+        ) : effectivePreview.kind === "spreadsheet" ? (
+          <SpreadsheetView data={effectivePreview.data} />
+        ) : effectivePreview.kind === "presentation" ? (
+          <PresentationView data={effectivePreview.data} onOpenLink={onOpenLink} />
+        ) : effectivePreview.kind === "epub" ? (
+          <EpubView data={effectivePreview.data} onOpenLink={onOpenLink} />
+        ) : effectivePreview.kind === "email" ? (
+          <EmailView data={effectivePreview.data} />
+        ) : effectivePreview.kind === "font" ? (
+          <FontSpecimenView bytes={effectivePreview.bytes} name={name} />
         ) : effectivePreview.kind === "zip" ? (
-          <ZipArchivePreview bytes={effectivePreview.bytes} entries={effectivePreview.entries} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView entries={zipEntries} extractEntry={extractZipEntry} onOpenLink={onOpenLink} />
+        ) : effectivePreview.kind === "tar" ? (
+          <ArchiveExplorerView entries={effectivePreview.entries} extractEntry={extractTarEntry} onOpenLink={onOpenLink} />
         ) : !effectivePreview.text ? (
           <p>文件为空。</p>
-        ) : kind === "html" && htmlViewMode === "render" ? (
+        ) : effectiveTextKind === "html" && htmlViewMode === "render" ? (
           <iframe className="agent-file-html-frame" sandbox="" srcDoc={effectivePreview.text} title={name} />
-        ) : kind === "csv" && csvViewMode === "table" && parsedCsv && parsedCsv.headers.length > 0 ? (
+        ) : effectiveTextKind === "csv" && csvViewMode === "table" && parsedCsv && parsedCsv.headers.length > 0 ? (
           <div className="agent-csv-wrap">
             <table className="agent-csv-table">
               <thead>
@@ -2058,14 +2354,16 @@ function FilePreviewCore({
               <p className="agent-file-notice">表格已截断显示前 200 行，保存文件可查看全部数据。</p>
             )}
           </div>
-        ) : (kind === "mermaid" || kind === "vega-lite") && !effectivePreview.truncated ? (
-          <AgentVisual visual={{ kind, source: effectivePreview.text }} />
+        ) : (effectiveTextKind === "mermaid" || effectiveTextKind === "vega-lite") && !effectivePreview.truncated ? (
+          <AgentVisual visual={{ kind: effectiveTextKind, source: effectivePreview.text }} />
         ) : (
           <article className="agent-file-document">
-            {kind === "markdown" ? (
+            {effectiveTextKind === "markdown" ? (
               <AgentMarkdown text={effectivePreview.text} incomplete={false} onOpenLink={onOpenLink} />
             ) : (
-              <pre data-plain-text={(kind === "text" && mimeType === "text/plain") || undefined}>{effectivePreview.text}</pre>
+              <pre data-plain-text={(effectiveTextKind === "text" && (mimeType === "text/plain" || effectivePreview.detectedKind === "text")) || undefined}>
+                {formattedJson && jsonViewMode === "formatted" ? formattedJson : effectivePreview.text}
+              </pre>
             )}
             {effectivePreview.truncated && (
               <p className="agent-file-notice">已显示前 {previewBytes / 1024} KiB，保存文件可查看全部内容。</p>

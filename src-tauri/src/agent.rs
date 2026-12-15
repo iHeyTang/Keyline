@@ -3580,12 +3580,53 @@ struct ResolvedArtifact {
 }
 
 const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "webm", "ogv",
-    "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac",
-    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tiff", "svg",
+    "mp4", "m4v", "mov", "webm", "ogv", "mkv",
+    "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff",
+    "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
     "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
-    "docx", "pptx", "xlsx", "rtf", "zip",
+    "doc", "docx", "dotx", "odt", "rtf",
+    "xls", "xlsx", "xlsm", "ods",
+    "ppt", "pptx", "ppsx", "odp",
+    "pages", "numbers", "key",
+    "epub", "eml", "ics", "vcf",
+    "zip", "tar", "tgz", "gz",
+    "ttf", "otf", "woff", "woff2",
 ];
+
+const LEGACY_HTML_PREVIEW_MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+const LEGACY_HTML_PREVIEW_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+fn convert_legacy_doc_to_html_blocking(path: &std::path::Path, ext: &str) -> Result<String, String> {
+    let format = match ext {
+        "doc" => "doc",
+        "webarchive" => "webarchive",
+        _ => return Err("不支持对该文件类型执行旧版文档转换。".into()),
+    };
+    let meta = std::fs::metadata(path).map_err(|_| "找不到要预览的文件。".to_owned())?;
+    if !meta.is_file() || meta.len() > LEGACY_HTML_PREVIEW_MAX_INPUT_BYTES {
+        return Err("文件过大或不可读，请用系统应用打开查看。".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("/usr/bin/textutil")
+            .args(["-format", format, "-convert", "html", "-encoding", "UTF-8", "-stdout"])
+            .arg(path)
+            .output()
+            .map_err(|_| "无法调用系统文档转换工具。".to_owned())?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return Err("系统无法转换此旧版文档，请用系统应用打开查看。".into());
+        }
+        if output.stdout.len() > LEGACY_HTML_PREVIEW_MAX_OUTPUT_BYTES {
+            return Err("转换后的预览内容过大，请用系统应用打开查看。".into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = format;
+        Err("当前系统暂不支持旧版 .doc 内置转换，请用系统应用打开查看。".into())
+    }
+}
 
 fn resolve_artifact_target_blocking(app: &AppHandle, id: &str) -> Result<(Artifact, PathBuf), String> {
     if !valid_id(id) {
@@ -3676,6 +3717,29 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
     })
     .await
     .map_err(|_| WORKER_ERROR)?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_artifact_preview_html(
+    window: WebviewWindow,
+    id: String,
+) -> Result<String, String> {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err("附件标识无效。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
+        let name = files::sanitize_name(&artifact.name);
+        let ext = std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        convert_legacy_doc_to_html_blocking(&blob_path, &ext)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
 }
 
 fn is_safe_protocol_mime(mime: &str) -> bool {
@@ -4117,6 +4181,48 @@ pub(crate) async fn agent_workspace_open_file(
         opened
             .then_some(())
             .ok_or_else(|| "无法使用系统应用打开该文件。".into())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_preview_html(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    relative_path: String,
+) -> Result<String, String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err("请指定要预览的工作区文件。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved, target) = resolve_workspace_target_blocking(
+            &app,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            project_id.as_deref(),
+            root_key.as_deref(),
+            Some(&relative_path),
+        )?;
+        if resolved.is_dir || !target.is_file() {
+            return Err("目标不是可预览的文件。".into());
+        }
+        let name = files::sanitize_name(&resolved.name);
+        let ext = std::path::Path::new(&name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        convert_legacy_doc_to_html_blocking(&target, &ext)
     })
     .await
     .map_err(|_| WORKER_ERROR.to_owned())?
@@ -4818,5 +4924,35 @@ mod tests {
         let io_err = rpc_timeout_error("runtime_probe", IO_RPC_TIMEOUT);
         assert!(io_err.contains("45s"));
         assert!(io_err.contains("runtime_probe"));
+    }
+
+    #[test]
+    fn legacy_doc_html_preview_enforces_allowlist_and_converts_real_doc() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_script = dir.path().join("evil.sh");
+        std::fs::write(&fake_script, "#!/bin/sh\necho hi\n").unwrap();
+        assert!(convert_legacy_doc_to_html_blocking(&fake_script, "sh").is_err());
+        assert!(convert_legacy_doc_to_html_blocking(&fake_script, "docx").is_err());
+
+        #[cfg(target_os = "macos")]
+        {
+            let html_src = dir.path().join("src.html");
+            let doc_blob = dir.path().join("extensionless-blob");
+            std::fs::write(
+                &html_src,
+                "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><h1>旧版文档预览</h1></body></html>",
+            )
+            .unwrap();
+            let status = Command::new("/usr/bin/textutil")
+                .args(["-convert", "doc", "-output"])
+                .arg(&doc_blob)
+                .arg(&html_src)
+                .status()
+                .expect("textutil should run on macOS");
+            assert!(status.success());
+            let html = convert_legacy_doc_to_html_blocking(&doc_blob, "doc")
+                .expect("legacy .doc blob should convert cleanly via textutil");
+            assert!(html.contains("旧版文档预览"));
+        }
     }
 }

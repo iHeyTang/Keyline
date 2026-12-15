@@ -4,12 +4,14 @@ import { deflateRawSync } from "node:zlib";
 import test from "node:test";
 import {
   canOpenArtifactExternally,
+  canSniffAsPlainText,
   computeInlineMediaLayout,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
   formatArtifactDetails,
   formatMediaTime,
   inferPreviewMimeType,
+  isLikelyUtf8Text,
   parseDelimitedTable,
   parseZipDirectory,
   pickSmartVideoPreviewTime,
@@ -95,9 +97,48 @@ test("detectArtifactPreviewKind and inferPreviewMimeType classify video, audio, 
   assert.equal(canOpenArtifactExternally("片头.mp4"), true);
   assert.equal(canOpenArtifactExternally("bgm.mp3"), true);
   assert.equal(canOpenArtifactExternally("slides.pptx"), true);
+  assert.equal(canOpenArtifactExternally("隐私说明.docx"), true);
+  assert.equal(canOpenArtifactExternally("budget.xlsx"), true);
+  assert.equal(canOpenArtifactExternally("book.epub"), true);
   assert.equal(canOpenArtifactExternally("run.sh"), false);
   assert.equal(canOpenArtifactExternally("installer.dmg"), false);
   assert.equal(canOpenArtifactExternally("script.command"), false);
+});
+
+test("detectArtifactPreviewKind classifies Office, RTF, iWork, EPUB, EML, TAR/GZ, fonts, and extensionless text files", () => {
+  assert.equal(detectArtifactPreviewKind({ name: "02-superun 隐私声明模块说明.docx", mimeType: "application/octet-stream" }), "docx");
+  assert.equal(detectArtifactPreviewKind({ name: "notes.odt", mimeType: "application/octet-stream" }), "docx");
+  assert.equal(detectArtifactPreviewKind({ name: "memo.rtf", mimeType: "application/rtf" }), "rtf");
+  assert.equal(detectArtifactPreviewKind({ name: "legacy.doc", mimeType: "application/msword" }), "legacy-doc");
+  assert.equal(detectArtifactPreviewKind({ name: "budget.xlsx", mimeType: "application/octet-stream" }), "spreadsheet");
+  assert.equal(detectArtifactPreviewKind({ name: "sheet.ods", mimeType: "application/octet-stream" }), "spreadsheet");
+  assert.equal(detectArtifactPreviewKind({ name: "deck.pptx", mimeType: "application/octet-stream" }), "presentation");
+  assert.equal(detectArtifactPreviewKind({ name: "talk.odp", mimeType: "application/octet-stream" }), "presentation");
+  assert.equal(detectArtifactPreviewKind({ name: "proposal.pages", mimeType: "application/octet-stream" }), "iwork");
+  assert.equal(detectArtifactPreviewKind({ name: "finance.numbers", mimeType: "application/octet-stream" }), "iwork");
+  assert.equal(detectArtifactPreviewKind({ name: "launch.key", mimeType: "application/octet-stream" }), "iwork");
+  assert.equal(detectArtifactPreviewKind({ name: "manual.epub", mimeType: "application/octet-stream" }), "epub");
+  assert.equal(detectArtifactPreviewKind({ name: "notice.eml", mimeType: "message/rfc822" }), "email");
+  assert.equal(detectArtifactPreviewKind({ name: "release.tar.gz", mimeType: "application/gzip" }), "archive");
+  assert.equal(detectArtifactPreviewKind({ name: "bundle.tgz", mimeType: "application/octet-stream" }), "archive");
+  assert.equal(detectArtifactPreviewKind({ name: "server.log.gz", mimeType: "application/gzip" }), "archive");
+  assert.equal(detectArtifactPreviewKind({ name: "Inter.woff2", mimeType: "application/octet-stream" }), "font");
+  assert.equal(detectArtifactPreviewKind({ name: "Dockerfile", mimeType: "application/octet-stream" }), "code");
+  assert.equal(detectArtifactPreviewKind({ name: "Makefile", mimeType: "application/octet-stream" }), "code");
+  assert.equal(detectArtifactPreviewKind({ name: "LICENSE", mimeType: "application/octet-stream" }), "text");
+  assert.equal(detectArtifactPreviewKind({ name: "events.jsonl", mimeType: "application/octet-stream" }), "code");
+
+  assert.match(formatArtifactDetails({ name: "说明.docx", mimeType: "application/octet-stream", size: 19_200 }), /Word 文档/);
+  assert.match(formatArtifactDetails({ name: "报表.xlsx", mimeType: "application/octet-stream", size: 40_000 }), /Excel 表格/);
+  assert.match(formatArtifactDetails({ name: "路演.pptx", mimeType: "application/octet-stream", size: 120_000 }), /PowerPoint 演示/);
+  assert.match(formatArtifactDetails({ name: "归档.tar.gz", mimeType: "application/gzip", size: 4096 }), /TAR\.GZ 压缩包/);
+
+  // Text sniffing guardrails
+  assert.equal(canSniffAsPlainText("custom.weirdext"), true);
+  assert.equal(canSniffAsPlainText("disk.dmg"), false);
+  assert.equal(canSniffAsPlainText("app.sqlite"), false);
+  assert.equal(isLikelyUtf8Text(new TextEncoder().encode("你好 Keyline\nline 2")), true);
+  assert.equal(isLikelyUtf8Text(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01])), false);
 });
 
 test("parseDelimitedTable parses RFC-4180 CSV with quoted commas and escaped quotes", () => {

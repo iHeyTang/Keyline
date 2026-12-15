@@ -62,7 +62,7 @@ const DOC_KIND_ZH: Record<MatterDocumentKind, string> = {
   doc: "文档",
 };
 
-const OFFICE_DOC_EXT_RE = /\.(?:docx?|rtf|pptx?|xlsx?|pages|numbers|key|odt|ods|odp)$/i;
+const OFFICE_DOC_EXT_RE = /\.(?:docx?|dotx|docm|rtf|pptx?|ppsx|potx|xlsx?|xlsm|xltx|pages|numbers|key|odt|ods|odp|epub|eml)$/i;
 
 function classifyArtifactCategory(art: Pick<Artifact, "name">, previewKind: ArtifactPreviewKind): SharedFileCategory {
   if (previewKind === "image" || previewKind === "video" || previewKind === "audio") {
@@ -70,6 +70,14 @@ function classifyArtifactCategory(art: Pick<Artifact, "name">, previewKind: Arti
   }
   if (
     previewKind === "pdf"
+    || previewKind === "docx"
+    || previewKind === "rtf"
+    || previewKind === "legacy-doc"
+    || previewKind === "spreadsheet"
+    || previewKind === "presentation"
+    || previewKind === "iwork"
+    || previewKind === "epub"
+    || previewKind === "email"
     || previewKind === "markdown"
     || previewKind === "text"
     || previewKind === "csv"

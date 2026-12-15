@@ -3,7 +3,17 @@ export type ArtifactPreviewKind =
   | "audio"
   | "image"
   | "pdf"
+  | "docx"
+  | "rtf"
+  | "legacy-doc"
+  | "spreadsheet"
+  | "presentation"
+  | "iwork"
+  | "epub"
+  | "email"
   | "zip"
+  | "archive"
+  | "font"
   | "html"
   | "csv"
   | "markdown"
@@ -19,18 +29,78 @@ export interface ArtifactLike {
   size?: number;
 }
 
-const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|ogv)$/i;
-const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|aac|ogg|oga|opus|flac)$/i;
-const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|heic|heif|tiff?|svg)$/i;
+const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|ogv|mkv)$/i;
+const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf|weba)$/i;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|jfif|gif|webp|avif|apng|bmp|ico|heic|heif|tiff?|svg)$/i;
 const PDF_EXT_RE = /\.pdf$/i;
+const DOCX_EXT_RE = /\.(?:docx|dotx|docm|odt)$/i;
+const RTF_EXT_RE = /\.rtf$/i;
+const LEGACY_DOC_EXT_RE = /\.(?:doc|webarchive)$/i;
+const SPREADSHEET_EXT_RE = /\.(?:xlsx|xlsm|xltx|ods)$/i;
+const PRESENTATION_EXT_RE = /\.(?:pptx|ppsx|potx|odp)$/i;
+const IWORK_EXT_RE = /\.(?:pages|numbers|key)$/i;
+const EPUB_EXT_RE = /\.epub$/i;
+const EMAIL_EXT_RE = /\.eml$/i;
 const ZIP_EXT_RE = /\.zip$/i;
+const ARCHIVE_EXT_RE = /(?:\.tar\.gz|\.(?:tar|tgz|gz))$/i;
+const FONT_EXT_RE = /\.(?:ttf|otf|woff2?)$/i;
 const HTML_EXT_RE = /\.html?$/i;
 const CSV_EXT_RE = /\.(?:csv|tsv)$/i;
 const MARKDOWN_EXT_RE = /\.(?:md|markdown|mdx)$/i;
 const MERMAID_EXT_RE = /\.(?:mmd|mermaid)$/i;
 const VEGA_EXT_RE = /\.(?:vl|vega-lite|vegalite)\.json$/i;
-const CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|swift|rb|php|c|cc|cpp|h|hpp|cs|css|scss|less|sql|sh|zsh|bash|yaml|yml|toml|json|xml|ini|cfg|conf|env|diff|patch)$/i;
-const TEXT_EXT_RE = /\.(?:txt|log|srt|vtt|ass|ssa|rtf)$/i;
+const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|pyi|rs|go|java|kt|kts|swift|rb|php|c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|sass|less|sql|sh|zsh|bash|fish|ps1|bat|cmd|ya?ml|toml|json|jsonc|json5|jsonl|ndjson|geojson|webmanifest|xml|xhtml|plist|ini|cfg|conf|env|properties|diff|patch|vue|svelte|astro|proto|graphql|gql|dart|lua|scala|zig|nix|r|m|mm|pl|pm|ex|exs|erl|clj|cljs|hs|ml|mli|tf|tfvars|hcl|prisma|gradle|cmake|mk|xcconfig|pbxproj|tex|bib|awk|sed|lock|dockerfile|makefile)$/i;
+const TEXT_EXT_RE = /\.(?:txt|log|srt|vtt|ass|ssa|lrc|ics|vcf|cue|nfo|rst|adoc|asciidoc|org|text)$/i;
+
+const KNOWN_TEXT_BASENAMES = new Set([
+  "readme",
+  "license",
+  "licence",
+  "changelog",
+  "contributing",
+  "authors",
+  "notice",
+  "version",
+  "makefile",
+  "gnumakefile",
+  "dockerfile",
+  "containerfile",
+  "procfile",
+  "gemfile",
+  "podfile",
+  "rakefile",
+  "brewfile",
+  "justfile",
+  "vagrantfile",
+  "caddyfile",
+  "cmakelists.txt",
+  ".env",
+  ".gitignore",
+  ".gitattributes",
+  ".gitmodules",
+  ".dockerignore",
+  ".editorconfig",
+  ".prettierrc",
+  ".eslintrc",
+  ".npmrc",
+  ".nvmrc",
+  ".yarnrc",
+  ".bashrc",
+  ".zshrc",
+  ".profile",
+  ".gitconfig",
+  "hosts",
+]);
+
+const KNOWN_BINARY_EXTS = new Set([
+  "dmg", "pkg", "iso", "img", "exe", "msi", "dll", "so", "dylib", "app",
+  "bin", "dat", "wasm", "class", "jar", "war", "o", "a", "pyc", "pyo",
+  "7z", "rar", "xz", "bz2", "zst", "lz4", "cab",
+  "sqlite", "sqlite3", "db", "mdb", "accdb", "parquet", "arrow", "feather",
+  "psd", "psb", "ai", "eps", "indd", "sketch", "fig", "xd", "blend", "fbx", "obj", "stl", "glb", "gltf",
+  "apk", "ipa", "aab", "deb", "rpm", "snap", "appimage",
+  "xls", "xlsb", "ppt",
+]);
 
 const MIME_BY_EXT: Record<string, string> = {
   mp4: "video/mp4",
@@ -38,6 +108,7 @@ const MIME_BY_EXT: Record<string, string> = {
   mov: "video/quicktime",
   webm: "video/webm",
   ogv: "video/ogg",
+  mkv: "video/x-matroska",
   mp3: "audio/mpeg",
   wav: "audio/wav",
   m4a: "audio/mp4",
@@ -46,12 +117,18 @@ const MIME_BY_EXT: Record<string, string> = {
   oga: "audio/ogg",
   opus: "audio/opus",
   flac: "audio/flac",
+  aif: "audio/aiff",
+  aiff: "audio/aiff",
+  caf: "audio/x-caf",
+  weba: "audio/webm",
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
+  jfif: "image/jpeg",
   gif: "image/gif",
   webp: "image/webp",
   avif: "image/avif",
+  apng: "image/apng",
   bmp: "image/bmp",
   ico: "image/x-icon",
   heic: "image/heic",
@@ -60,7 +137,35 @@ const MIME_BY_EXT: Record<string, string> = {
   tiff: "image/tiff",
   svg: "image/svg+xml",
   pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+  docm: "application/vnd.ms-word.document.macroenabled.12",
+  doc: "application/msword",
+  odt: "application/vnd.oasis.opendocument.text",
+  rtf: "application/rtf",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xlsm: "application/vnd.ms-excel.sheet.macroenabled.12",
+  xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+  xls: "application/vnd.ms-excel",
+  ods: "application/vnd.oasis.opendocument.spreadsheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ppsx: "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+  potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
+  ppt: "application/vnd.ms-powerpoint",
+  odp: "application/vnd.oasis.opendocument.presentation",
+  pages: "application/vnd.apple.pages",
+  numbers: "application/vnd.apple.numbers",
+  key: "application/vnd.apple.keynote",
+  epub: "application/epub+zip",
+  eml: "message/rfc822",
   zip: "application/zip",
+  tar: "application/x-tar",
+  tgz: "application/gzip",
+  gz: "application/gzip",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  woff: "font/woff",
+  woff2: "font/woff2",
   html: "text/html",
   htm: "text/html",
   csv: "text/csv",
@@ -68,25 +173,69 @@ const MIME_BY_EXT: Record<string, string> = {
   md: "text/markdown",
   markdown: "text/markdown",
   json: "application/json",
+  jsonl: "application/x-ndjson",
+  ndjson: "application/x-ndjson",
   xml: "application/xml",
+  ics: "text/calendar",
   txt: "text/plain",
 };
 
 const SAFE_SYSTEM_OPEN_EXTS = new Set([
-  "mp4", "m4v", "mov", "webm", "ogv",
-  "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac",
-  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tiff", "svg",
+  "mp4", "m4v", "mov", "webm", "ogv", "mkv",
+  "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff",
+  "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
   "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
-  "docx", "pptx", "xlsx", "rtf", "zip",
+  "doc", "docx", "dotx", "odt", "rtf",
+  "xls", "xlsx", "xlsm", "ods",
+  "ppt", "pptx", "ppsx", "odp",
+  "pages", "numbers", "key",
+  "epub", "eml", "ics", "vcf",
+  "zip", "tar", "tgz", "gz",
+  "ttf", "otf", "woff", "woff2",
 ]);
 
+function fileBaseName(name: string): string {
+  const normalized = name.trim().replaceAll("\\", "/");
+  const idx = normalized.lastIndexOf("/");
+  return (idx >= 0 ? normalized.slice(idx + 1) : normalized).toLowerCase();
+}
+
 export function fileExtension(name: string): string {
-  const match = name.trim().match(/\.([a-z0-9]{1,10})$/i);
+  const base = fileBaseName(name);
+  const match = base.match(/\.([a-z0-9]{1,12})$/i);
   return match ? match[1]!.toLowerCase() : "";
 }
 
 export function canOpenArtifactExternally(name: string): boolean {
   return SAFE_SYSTEM_OPEN_EXTS.has(fileExtension(name));
+}
+
+export function canSniffAsPlainText(name: string): boolean {
+  const ext = fileExtension(name);
+  if (!ext) return true;
+  return !KNOWN_BINARY_EXTS.has(ext);
+}
+
+export function isLikelyUtf8Text(bytes: Uint8Array): boolean {
+  if (bytes.byteLength === 0) return true;
+  const sampleLen = Math.min(bytes.byteLength, 4096);
+  let suspicious = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const b = bytes[i]!;
+    if (b === 0) return false;
+    if ((b < 0x09) || (b > 0x0d && b < 0x20 && b !== 0x1b)) {
+      suspicious += 1;
+    }
+  }
+  if (suspicious / sampleLen > 0.02) return false;
+  try {
+    // Reject invalid UTF-8 byte streams (ignoring trailing partial multibyte char at sample boundary)
+    const trimEnd = sampleLen === bytes.byteLength ? sampleLen : Math.max(0, sampleLen - 4);
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, trimEnd));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function inferPreviewMimeType({ name, mimeType }: ArtifactLike): string {
@@ -98,6 +247,7 @@ export function inferPreviewMimeType({ name, mimeType }: ArtifactLike): string {
 
 export function detectArtifactPreviewKind({ name, mimeType }: ArtifactLike): ArtifactPreviewKind {
   const cleanMime = (mimeType || "").split(";")[0]!.trim().toLowerCase();
+  const base = fileBaseName(name);
   if (VEGA_EXT_RE.test(name) || /^application\/vnd\.vegalite(?:\.v\d+)?\+json$/i.test(cleanMime)) {
     return "vega-lite";
   }
@@ -108,8 +258,64 @@ export function detectArtifactPreviewKind({ name, mimeType }: ArtifactLike): Art
   if (cleanMime.startsWith("audio/") || AUDIO_EXT_RE.test(name)) return "audio";
   if (cleanMime.startsWith("image/") || IMAGE_EXT_RE.test(name)) return "image";
   if (cleanMime === "application/pdf" || PDF_EXT_RE.test(name)) return "pdf";
+  if (
+    DOCX_EXT_RE.test(name)
+    || cleanMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    || cleanMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+    || cleanMime === "application/vnd.ms-word.document.macroenabled.12"
+    || cleanMime === "application/vnd.oasis.opendocument.text"
+  ) {
+    return "docx";
+  }
+  if (RTF_EXT_RE.test(name) || cleanMime === "application/rtf" || cleanMime === "text/rtf") {
+    return "rtf";
+  }
+  if (LEGACY_DOC_EXT_RE.test(name) || cleanMime === "application/msword") {
+    return "legacy-doc";
+  }
+  if (
+    SPREADSHEET_EXT_RE.test(name)
+    || cleanMime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    || cleanMime === "application/vnd.ms-excel.sheet.macroenabled.12"
+    || cleanMime === "application/vnd.oasis.opendocument.spreadsheet"
+  ) {
+    return "spreadsheet";
+  }
+  if (
+    PRESENTATION_EXT_RE.test(name)
+    || cleanMime === "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    || cleanMime === "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+    || cleanMime === "application/vnd.oasis.opendocument.presentation"
+  ) {
+    return "presentation";
+  }
+  if (
+    IWORK_EXT_RE.test(name)
+    || cleanMime === "application/vnd.apple.pages"
+    || cleanMime === "application/vnd.apple.numbers"
+    || cleanMime === "application/vnd.apple.keynote"
+  ) {
+    return "iwork";
+  }
+  if (EPUB_EXT_RE.test(name) || cleanMime === "application/epub+zip") {
+    return "epub";
+  }
+  if (EMAIL_EXT_RE.test(name) || cleanMime === "message/rfc822") {
+    return "email";
+  }
   if (cleanMime === "application/zip" || cleanMime === "application/x-zip-compressed" || ZIP_EXT_RE.test(name)) {
     return "zip";
+  }
+  if (
+    ARCHIVE_EXT_RE.test(name)
+    || cleanMime === "application/x-tar"
+    || cleanMime === "application/gzip"
+    || cleanMime === "application/x-gzip"
+  ) {
+    return "archive";
+  }
+  if (FONT_EXT_RE.test(name) || cleanMime.startsWith("font/")) {
+    return "font";
   }
   if (cleanMime === "text/html" || HTML_EXT_RE.test(name)) return "html";
   if (cleanMime === "text/csv" || cleanMime === "text/tab-separated-values" || CSV_EXT_RE.test(name)) {
@@ -121,16 +327,28 @@ export function detectArtifactPreviewKind({ name, mimeType }: ArtifactLike): Art
   if (
     cleanMime === "application/json"
     || cleanMime.endsWith("+json")
+    || cleanMime === "application/x-ndjson"
     || cleanMime === "application/xml"
     || cleanMime.endsWith("+xml")
     || cleanMime === "application/javascript"
     || cleanMime === "text/javascript"
     || cleanMime === "text/typescript"
     || CODE_EXT_RE.test(name)
+    || base === "makefile"
+    || base === "gnumakefile"
+    || base === "dockerfile"
+    || base === "containerfile"
+    || base === ".env"
+    || base.startsWith(".env.")
   ) {
     return "code";
   }
-  if (cleanMime.startsWith("text/") || cleanMime === "application/x-subrip" || TEXT_EXT_RE.test(name)) {
+  if (
+    cleanMime.startsWith("text/")
+    || cleanMime === "application/x-subrip"
+    || TEXT_EXT_RE.test(name)
+    || KNOWN_TEXT_BASENAMES.has(base)
+  ) {
     return "text";
   }
   return "unsupported";
@@ -164,8 +382,40 @@ export function formatArtifactDetails(file: { name: string; mimeType: string; si
     case "pdf":
       label = "PDF 文档";
       break;
+    case "docx":
+      label = ext === "ODT" ? "ODT 文档" : "Word 文档";
+      break;
+    case "rtf":
+      label = "RTF 富文本";
+      break;
+    case "legacy-doc":
+      label = ext === "WEBARCHIVE" ? "Safari 网页归档" : "Word 文档";
+      break;
+    case "spreadsheet":
+      label = ext === "ODS" ? "ODS 表格" : "Excel 表格";
+      break;
+    case "presentation":
+      label = ext === "ODP" ? "ODP 演示" : "PowerPoint 演示";
+      break;
+    case "iwork":
+      label = ext === "NUMBERS" ? "Numbers 表格" : ext === "KEY" ? "Keynote 讲演" : "Pages 文稿";
+      break;
+    case "epub":
+      label = "EPUB 电子书";
+      break;
+    case "email":
+      label = "EML 邮件";
+      break;
     case "zip":
       label = "ZIP 压缩包";
+      break;
+    case "archive":
+      if (/\.tar\.gz$/i.test(file.name) || ext === "TGZ") label = "TAR.GZ 压缩包";
+      else if (ext === "TAR") label = "TAR 归档";
+      else label = "GZIP 压缩文件";
+      break;
+    case "font":
+      label = ext ? `${ext} 字体` : "字体文件";
       break;
     case "html":
       label = "HTML 页面";
@@ -275,9 +525,54 @@ export interface ZipEntryInfo {
   localHeaderOffset: number;
 }
 
-const MAX_ZIP_ENTRY_EXTRACT_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_ZIP_ENTRY_EXTRACT_BYTES = 16 * 1024 * 1024;
+const LEGACY_ZIP_LIST_CAP = 500;
 
-export function parseZipDirectory(bytes: Uint8Array): ZipEntryInfo[] {
+function readUint64Le(view: DataView, offset: number): number {
+  const low = view.getUint32(offset, true);
+  const high = view.getUint32(offset + 4, true);
+  return high * 0x1_0000_0000 + low;
+}
+
+function readZip64Extra(
+  view: DataView,
+  extraStart: number,
+  extraLen: number,
+  uncompressedSize: number,
+  compressedSize: number,
+  localHeaderOffset: number,
+): { uncompressedSize: number; compressedSize: number; localHeaderOffset: number } {
+  let u = uncompressedSize;
+  let c = compressedSize;
+  let o = localHeaderOffset;
+  let pos = extraStart;
+  const end = extraStart + extraLen;
+  while (pos + 4 <= end) {
+    const headerId = view.getUint16(pos, true);
+    const dataSize = view.getUint16(pos + 2, true);
+    pos += 4;
+    if (pos + dataSize > end) break;
+    if (headerId === 0x0001) {
+      let fieldPos = pos;
+      if (u === 0xffffffff && fieldPos + 8 <= pos + dataSize) {
+        u = readUint64Le(view, fieldPos);
+        fieldPos += 8;
+      }
+      if (c === 0xffffffff && fieldPos + 8 <= pos + dataSize) {
+        c = readUint64Le(view, fieldPos);
+        fieldPos += 8;
+      }
+      if (o === 0xffffffff && fieldPos + 8 <= pos + dataSize) {
+        o = readUint64Le(view, fieldPos);
+      }
+      break;
+    }
+    pos += dataSize;
+  }
+  return { uncompressedSize: u, compressedSize: c, localHeaderOffset: o };
+}
+
+export function parseZipDirectory(bytes: Uint8Array, maxEntries = LEGACY_ZIP_LIST_CAP): ZipEntryInfo[] {
   if (bytes.length < 22) return [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // Locate End of Central Directory (EOCD) signature 0x06054b50 from the end (max 64 KiB comment)
@@ -291,9 +586,24 @@ export function parseZipDirectory(bytes: Uint8Array): ZipEntryInfo[] {
   }
   if (eocdOffset < 0) return [];
 
-  const totalEntries = view.getUint16(eocdOffset + 10, true);
-  const centralDirSize = view.getUint32(eocdOffset + 12, true);
-  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
+  let totalEntries = view.getUint16(eocdOffset + 10, true);
+  let centralDirSize = view.getUint32(eocdOffset + 12, true);
+  let centralDirOffset = view.getUint32(eocdOffset + 16, true);
+
+  // Support ZIP64 EOCD Locator (0x07064b50) & ZIP64 EOCD Record (0x06064b50)
+  if (
+    (totalEntries === 0xffff || centralDirSize === 0xffffffff || centralDirOffset === 0xffffffff)
+    && eocdOffset >= 20
+    && view.getUint32(eocdOffset - 20, true) === 0x07064b50
+  ) {
+    const zip64EocdOffset = readUint64Le(view, eocdOffset - 12);
+    if (zip64EocdOffset + 56 <= bytes.length && view.getUint32(zip64EocdOffset, true) === 0x06064b50) {
+      totalEntries = readUint64Le(view, zip64EocdOffset + 32);
+      centralDirSize = readUint64Le(view, zip64EocdOffset + 40);
+      centralDirOffset = readUint64Le(view, zip64EocdOffset + 48);
+    }
+  }
+
   if (centralDirOffset + centralDirSize > bytes.length) return [];
 
   const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -301,18 +611,28 @@ export function parseZipDirectory(bytes: Uint8Array): ZipEntryInfo[] {
   let cursor = centralDirOffset;
   const end = centralDirOffset + centralDirSize;
 
-  for (let i = 0; i < totalEntries && cursor + 46 <= end && entries.length < 500; i += 1) {
+  for (let i = 0; i < totalEntries && cursor + 46 <= end && entries.length < maxEntries; i += 1) {
     if (view.getUint32(cursor, true) !== 0x02014b50) break;
     const compressionMethod = view.getUint16(cursor + 10, true);
-    const compressedSize = view.getUint32(cursor + 20, true);
-    const uncompressedSize = view.getUint32(cursor + 24, true);
+    let compressedSize = view.getUint32(cursor + 20, true);
+    let uncompressedSize = view.getUint32(cursor + 24, true);
     const nameLen = view.getUint16(cursor + 28, true);
     const extraLen = view.getUint16(cursor + 30, true);
     const commentLen = view.getUint16(cursor + 32, true);
-    const localHeaderOffset = view.getUint32(cursor + 42, true);
+    let localHeaderOffset = view.getUint32(cursor + 42, true);
     const nameStart = cursor + 46;
     const nameEnd = nameStart + nameLen;
     if (nameEnd > bytes.length) break;
+    if (
+      extraLen > 0
+      && nameEnd + extraLen <= bytes.length
+      && (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff)
+    ) {
+      const z64 = readZip64Extra(view, nameEnd, extraLen, uncompressedSize, compressedSize, localHeaderOffset);
+      uncompressedSize = z64.uncompressedSize;
+      compressedSize = z64.compressedSize;
+      localHeaderOffset = z64.localHeaderOffset;
+    }
     const name = decoder.decode(bytes.subarray(nameStart, nameEnd));
     entries.push({
       name,
@@ -328,13 +648,59 @@ export function parseZipDirectory(bytes: Uint8Array): ZipEntryInfo[] {
   return entries.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+async function decompressStreamBytes(
+  payload: Uint8Array,
+  format: "deflate-raw" | "gzip",
+  maxBytes: number,
+): Promise<Uint8Array> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("当前运行环境不支持在线解压预览，请保存后查看。");
+  }
+  const stream = new DecompressionStream(format);
+  const writer = stream.writable.getWriter();
+  const writePromise = writer.write(new Uint8Array(payload))
+    .then(() => writer.close())
+    .catch(() => {
+      // Stream may be aborted/cancelled early when output exceeds maxBytes.
+    });
+  const reader = stream.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`解压后体积超出 ${Math.round(maxBytes / (1024 * 1024))} MiB 预览上限，请保存后查看。`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await writePromise;
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, pos);
+    pos += chunk.byteLength;
+  }
+  return out;
+}
+
+export async function gunzipBytes(bytes: Uint8Array, maxBytes = 24 * 1024 * 1024): Promise<Uint8Array> {
+  return decompressStreamBytes(bytes, "gzip", maxBytes);
+}
+
 export async function extractZipEntryBytes(
   zipBytes: Uint8Array,
   entry: ZipEntryInfo,
+  maxBytes = DEFAULT_ZIP_ENTRY_EXTRACT_BYTES,
 ): Promise<Uint8Array> {
   if (entry.isDirectory) return new Uint8Array(0);
-  if (entry.uncompressedSize > MAX_ZIP_ENTRY_EXTRACT_BYTES) {
-    throw new Error("压缩包内该文件超过 2 MiB 预览上限，请保存压缩包后解压查看。");
+  if (entry.uncompressedSize > maxBytes) {
+    throw new Error(`压缩包内该文件超过 ${Math.round(maxBytes / (1024 * 1024))} MiB 预览上限，请保存压缩包后解压查看。`);
   }
   const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
   const offset = entry.localHeaderOffset;
@@ -353,34 +719,113 @@ export async function extractZipEntryBytes(
     return payload.slice();
   }
   if (entry.compressionMethod === 8) {
-    if (typeof DecompressionStream === "undefined") {
-      throw new Error("当前运行环境不支持在线解压预览，请保存后查看。");
-    }
-    const stream = new DecompressionStream("deflate-raw");
-    const writer = stream.writable.getWriter();
-    void writer.write(new Uint8Array(payload)).then(() => writer.close());
-    const reader = stream.readable.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_ZIP_ENTRY_EXTRACT_BYTES) {
-        await reader.cancel();
-        throw new Error("解压后体积超出 2 MiB 预览上限，请保存压缩包后查看。");
-      }
-      chunks.push(value);
-    }
-    const out = new Uint8Array(total);
-    let pos = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, pos);
-      pos += chunk.byteLength;
-    }
-    return out;
+    return decompressStreamBytes(payload, "deflate-raw", maxBytes);
   }
   throw new Error(`暂不支持该压缩方式（method ${entry.compressionMethod}），请保存后解压查看。`);
+}
+
+/* --------------------------------------------------------------------------
+   Zero-dependency POSIX / USTAR / PAX TAR Parser
+   -------------------------------------------------------------------------- */
+
+export interface TarEntryInfo {
+  name: string;
+  isDirectory: boolean;
+  size: number;
+  dataOffset: number;
+}
+
+function readTarString(bytes: Uint8Array, start: number, len: number): string {
+  let end = start;
+  const max = Math.min(bytes.length, start + len);
+  while (end < max && bytes[end] !== 0) end += 1;
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(start, end));
+}
+
+function readTarOctal(bytes: Uint8Array, start: number, len: number): number {
+  const first = bytes[start];
+  // GNU base-256 extension for large files
+  if (first !== undefined && (first & 0x80) !== 0) {
+    let val = first & 0x7f;
+    for (let i = 1; i < len; i += 1) {
+      val = val * 256 + (bytes[start + i] ?? 0);
+    }
+    return val;
+  }
+  const str = readTarString(bytes, start, len).trim();
+  if (!str) return 0;
+  const parsed = Number.parseInt(str, 8);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+export function parseTarArchive(bytes: Uint8Array, maxEntries = 1000): TarEntryInfo[] {
+  const entries: TarEntryInfo[] = [];
+  let offset = 0;
+  let pendingLongName: string | null = null;
+  let pendingPaxPath: string | null = null;
+
+  while (offset + 512 <= bytes.length && entries.length < maxEntries) {
+    // End of archive: two zero-filled 512-byte blocks
+    let allZero = true;
+    for (let i = 0; i < 512; i += 1) {
+      if (bytes[offset + i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const rawName = readTarString(bytes, offset, 100);
+    const size = readTarOctal(bytes, offset + 124, 12);
+    const typeFlag = bytes[offset + 156] ?? 0;
+    const prefix = readTarString(bytes, offset + 345, 155);
+    const dataOffset = offset + 512;
+    const paddedBlocks = Math.ceil(size / 512) * 512;
+
+    if (dataOffset + size > bytes.length) break;
+
+    // GNU LongLink ('L')
+    if (typeFlag === 0x4c) {
+      pendingLongName = readTarString(bytes, dataOffset, size).replace(/\0+$/, "");
+      offset = dataOffset + paddedBlocks;
+      continue;
+    }
+    // PAX extended header ('x')
+    if (typeFlag === 0x78) {
+      const paxText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(dataOffset, dataOffset + size));
+      const pathMatch = paxText.match(/\bpath=([^\n]+)/);
+      if (pathMatch?.[1]) pendingPaxPath = pathMatch[1];
+      offset = dataOffset + paddedBlocks;
+      continue;
+    }
+    // Global PAX header ('g') — ignore
+    if (typeFlag === 0x67) {
+      offset = dataOffset + paddedBlocks;
+      continue;
+    }
+
+    const combinedName = pendingPaxPath
+      ?? pendingLongName
+      ?? (prefix ? `${prefix}/${rawName}` : rawName);
+    pendingLongName = null;
+    pendingPaxPath = null;
+
+    const cleanName = combinedName.replace(/^\.\//, "");
+    const isDir = typeFlag === 0x35 || cleanName.endsWith("/"); // '5' = directory
+    const isRegular = typeFlag === 0 || typeFlag === 0x30 || typeFlag === 0x37; // '\0', '0', '7'
+    if (cleanName && (isRegular || isDir) && !cleanName.startsWith("PaxHeader/")) {
+      entries.push({
+        name: cleanName,
+        isDirectory: isDir,
+        size,
+        dataOffset,
+      });
+    }
+
+    offset = dataOffset + paddedBlocks;
+  }
+
+  return entries.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /* --------------------------------------------------------------------------
