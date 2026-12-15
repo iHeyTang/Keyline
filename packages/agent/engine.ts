@@ -685,12 +685,20 @@ export class AgentEngine {
         }
       },
       listMattersForRemote: () => this.store.listMatters({ limit: 60 }),
-      onSetMatterDisposition: (rootTaskId, disposition, note) => this.handle("matter_set_disposition", {
+      onSetMatterDisposition: (rootTaskId, disposition, note, source) => this.handle("matter_set_disposition", {
         taskId: rootTaskId,
         disposition,
+        source: source ?? "mobile",
         ...(disposition === "waiting" && note ? { waitingMeta: { reason: note } } : {}),
+        ...(disposition === "closed" && note ? { note } : {}),
       }),
-      onInstructMatter: (rootTaskId, instruction) => this.handleMatterInstruct(rootTaskId, instruction, [], "queue"),
+      onInstructMatter: (rootTaskId, instruction, source) => this.handleMatterInstruct(
+        rootTaskId,
+        instruction,
+        [],
+        "queue",
+        { source: source ?? "mobile" },
+      ),
       onCreateMobileTask: async ({ text, agentId, attachments }) => {
         const cleanTitle = boundText(text.replace(/\s+/g, " ").trim(), 48) || "来自手机的新任务";
         const encodedAttachments = (attachments ?? []).map((att) => ({
@@ -2637,6 +2645,7 @@ export class AgentEngine {
           if (!matterId) return;
           try {
             this.store.setMatterDisposition(matterId, "closed");
+            void this.connectors.notifyMatterHandoffHandled(matterId, { outcome: "close", source: "desktop" });
             this.orchestrator.wakeDependentMatters(matterId);
           } catch {
             // ignore missing matter
@@ -3389,6 +3398,9 @@ export class AgentEngine {
         this.orchestrator.cancelPendingApprovalsForMatter(id);
         const result = this.store.deleteBackgroundTask(id);
         if (result.deleted) {
+          for (const deletedId of result.deletedIds) {
+            void this.connectors.notifyMatterHandoffHandled(deletedId, { outcome: "handled", source: "desktop" });
+          }
           this.publish(this.snapshot(undefined, result.channelId));
         }
         return { deleted: result.deleted, deletedIds: result.deletedIds };
@@ -3397,7 +3409,7 @@ export class AgentEngine {
         const id = validation(args.taskId, "任务标识", 64);
         const updated = this.store.markMatterViewed(id, Date.now());
         if (updated) {
-          this.connectors.notifyMatterHandoffHandled(updated.task.id);
+          void this.connectors.notifyMatterHandoffHandled(updated.task.id, { outcome: "viewed", source: "desktop" });
           this.publish(this.snapshot(undefined, updated.task.channelId));
         }
         return updated ?? null;
@@ -3467,7 +3479,20 @@ export class AgentEngine {
         }
         const updated = this.store.setMatterDisposition(rootId, disposition, { waitingMeta });
         if (disposition !== "needs_action") {
-          this.connectors.notifyMatterHandoffHandled(rootId);
+          const source = args.source === "mobile" ? "mobile" : "desktop";
+          const outcome = disposition === "closed"
+            ? "close"
+            : disposition === "waiting"
+              ? "wait"
+              : "followup";
+          const note = disposition === "waiting"
+            ? waitingMeta?.reason
+            : (typeof args.note === "string" && args.note.trim() ? boundText(args.note.trim(), 80) : undefined);
+          void this.connectors.notifyMatterHandoffHandled(rootId, {
+            outcome,
+            source,
+            ...(note ? { note } : {}),
+          });
         }
         if (disposition === "closed") {
           this.orchestrator.wakeDependentMatters(rootId);
@@ -6792,6 +6817,12 @@ export class AgentEngine {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.backgroundDetail(rootId, false).task;
+    const instructNote = rawInstruction.trim() ? boundText(rawInstruction.trim(), 80) : undefined;
+    void this.connectors.notifyMatterHandoffHandled(rootId, {
+      outcome: "followup",
+      source: triggerMeta?.source === "mobile" ? "mobile" : "desktop",
+      ...(instructNote ? { note: instructNote } : {}),
+    });
     const defaultOwnerId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
     const resolvedAssigneeId = this.resolveMatterMentionedAssignee(matter, rawInstruction, explicitAssigneeAgentId);
     const targetAgentId = resolvedAssigneeId ?? defaultOwnerId;
