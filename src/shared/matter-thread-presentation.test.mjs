@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   classifyMatterTimelineItem,
   collectFoldedRunApprovals,
+  groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
   isQuietInTurnSystemTimelineItem,
   isSyntheticBossInstructionItem,
@@ -919,4 +921,183 @@ test("resolved legacy escalation decision strip omits redundant matter title pre
   });
   assert.equal(pres.kind, "system_notice");
   assert.equal(pres.label, "跟进执行受阻，待你拍板");
+});
+
+test("groupMatterDocsByThreadEntry attaches docs to their producing root, followup, or subtask turn and omits unmatched docs", () => {
+  const makeDoc = (id, overrides = {}) => ({
+    id,
+    scopeKey: "matter:matter-1",
+    rootTaskId: "matter-1",
+    docKey: id,
+    title: id,
+    kind: "plan",
+    format: "markdown",
+    content: "# Plan",
+    status: "proposed",
+    authorType: "agent",
+    currentRevision: 1,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides,
+  });
+
+  const makeRun = (taskId, runId) => ({
+    runId,
+    taskId,
+    status: "completed",
+    startedAt: 1_000,
+    updatedAt: 2_000,
+    finishedAt: 2_000,
+    durationMs: 1_000,
+    tools: [],
+    cliLogCount: 0,
+  });
+
+  const entries = [
+    {
+      kind: "run_segment",
+      id: "run-seg:run-root:before:subtask-done:sub-1",
+      taskId: "matter-1",
+      runId: "run-root",
+    },
+    {
+      kind: "timeline",
+      id: "subtask-done:sub-1",
+      item: {
+        id: "subtask-done:sub-1",
+        kind: "subtask_event",
+        at: 1_500,
+        taskId: "sub-1",
+        subKind: "completed",
+        title: "子任务完成",
+        body: "复核完成",
+      },
+    },
+    {
+      kind: "timeline",
+      id: "mail:sub2-q",
+      item: {
+        id: "mail:sub2-q",
+        kind: "mail",
+        at: 1_600,
+        taskId: "sub-2",
+        subKind: "question",
+        title: "求助",
+        body: "先确认口径",
+      },
+    },
+    {
+      kind: "timeline",
+      id: "mail:sub2-handoff",
+      item: {
+        id: "mail:sub2-handoff",
+        kind: "mail",
+        at: 1_700,
+        taskId: "sub-2",
+        subKind: "handoff",
+        title: "交接结论",
+        body: "已产出规范文档",
+      },
+    },
+    { kind: "root_report", id: "root-report" },
+    {
+      kind: "timeline",
+      id: "followup:f-1",
+      item: {
+        id: "followup:f-1",
+        kind: "followup",
+        at: 3_000,
+        taskId: "f-1",
+        subKind: "followup_completed",
+        title: "追问跟进",
+        body: "已按要求修订方案",
+      },
+    },
+  ];
+
+  const runsByTask = {
+    "matter-1": makeRun("matter-1", "run-root"),
+    "sub-1": makeRun("sub-1", "run-sub-1"),
+    "sub-2": makeRun("sub-2", "run-sub-2"),
+    "f-1": makeRun("f-1", "run-f-1"),
+  };
+
+  const docs = [
+    makeDoc("doc-root-plan", { docKey: "plan", sourceRunId: "run-root" }),
+    makeDoc("doc-sub1-review", { docKey: "review.md", kind: "review", sourceRunId: "run-sub-1" }),
+    makeDoc("doc-sub2-spec", { docKey: "spec.md", kind: "spec", sourceRunId: "run-sub-2" }),
+    makeDoc("doc-followup-plan", { docKey: "plan-v2", sourceRunId: "run-f-1" }),
+    makeDoc("doc-manual-sidebar", { docKey: "notes.md", kind: "doc", authorType: "user" }),
+    makeDoc("doc-orphan-run", { docKey: "old.md", kind: "doc", sourceRunId: "run-deleted-999" }),
+  ];
+
+  const grouped = groupMatterDocsByThreadEntry({
+    documents: docs,
+    entries,
+    rootTaskId: "matter-1",
+    rootRunId: "run-root",
+    runsByTask,
+  });
+
+  // Root doc attaches only to root-report (never duplicated on intermediate run_segment)
+  assert.deepEqual((grouped.get("root-report") ?? []).map((d) => d.id), ["doc-root-plan"]);
+  assert.equal(grouped.has("run-seg:run-root:before:subtask-done:sub-1"), false);
+  // Follow-up doc attaches to the follow-up turn
+  assert.deepEqual((grouped.get("followup:f-1") ?? []).map((d) => d.id), ["doc-followup-plan"]);
+  // Subtask with subtask_event attaches to subtask_event
+  assert.deepEqual((grouped.get("subtask-done:sub-1") ?? []).map((d) => d.id), ["doc-sub1-review"]);
+  // Subtask without subtask_event attaches to its latest visible agent_message
+  assert.deepEqual((grouped.get("mail:sub2-handoff") ?? []).map((d) => d.id), ["doc-sub2-spec"]);
+  assert.equal(grouped.has("mail:sub2-q"), false);
+  // Manual / orphan-run docs do not attach to any thread entry
+  const totalAttached = [...grouped.values()].reduce((acc, list) => acc + list.length, 0);
+  assert.equal(totalAttached, 4);
+});
+
+test("groupMatterDocsByThreadEntry works for active root_interim and interrupted root_terminal turns without hoisting docs above user prompt", () => {
+  const planDoc = {
+    id: "doc-live-plan",
+    scopeKey: "matter:matter-2",
+    rootTaskId: "matter-2",
+    docKey: "plan",
+    title: "标准化方案",
+    kind: "plan",
+    format: "markdown",
+    content: "# Plan",
+    status: "proposed",
+    authorType: "agent",
+    sourceRunId: "run-root-2",
+    currentRevision: 1,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+  };
+
+  const interimGrouped = groupMatterDocsByThreadEntry({
+    documents: [planDoc],
+    entries: [{ kind: "root_interim", id: "root-interim" }],
+    rootTaskId: "matter-2",
+    rootRunId: "run-root-2",
+    runsByTask: {},
+  });
+  assert.deepEqual((interimGrouped.get("root-interim") ?? []).map((d) => d.id), ["doc-live-plan"]);
+
+  const terminalGrouped = groupMatterDocsByThreadEntry({
+    documents: [planDoc],
+    entries: [{ kind: "root_terminal", id: "root-terminal" }],
+    rootTaskId: "matter-2",
+    rootRunId: "run-root-2",
+    runsByTask: {},
+  });
+  assert.deepEqual((terminalGrouped.get("root-terminal") ?? []).map((d) => d.id), ["doc-live-plan"]);
+
+  // Regression guard: neither MatterXrayView nor AgentWorkspaceWindow renders a doc strip above user messages
+  const matterViewSrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  const threadInnerIdx = matterViewSrc.indexOf('className="pp-task-thread-inner"');
+  const initialPromptIdx = matterViewSrc.indexOf("{/* Initial User Prompt */}");
+  assert.ok(threadInnerIdx !== -1 && initialPromptIdx > threadInnerIdx);
+  const betweenThreadStartAndUserPrompt = matterViewSrc.slice(threadInnerIdx, initialPromptIdx);
+  assert.doesNotMatch(betweenThreadStartAndUserPrompt, /InlinePlanSidebarButton|InlineDocAttachmentCard|pp-inline-doc-stack/);
+
+  const chatViewSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(chatViewSrc, /pp-chat-doc-strip|standaloneChannelDocs/);
 });
