@@ -114,11 +114,20 @@
 }
 .agent-file-preview[data-compact="true"] .agent-zip-explorer {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(120px, 38%) minmax(0, 1fr);
+  grid-template-rows: clamp(68px, var(--zip-split-size, 148px), 78%) 9px minmax(0, 1fr);
+}
+.agent-file-preview[data-compact="true"] .agent-zip-explorer[data-collapsed="true"] {
+  grid-template-rows: auto minmax(0, 1fr);
 }
 .agent-file-preview[data-compact="true"] .agent-zip-sidebar {
   border-inline-end: 0;
+  border-block-end: 0;
+}
+.agent-file-preview[data-compact="true"] .agent-zip-explorer[data-collapsed="true"] .agent-zip-sidebar {
   border-block-end: 1px solid var(--glass-separator);
+}
+.agent-file-preview[data-compact="true"] .agent-zip-explorer[data-collapsed="true"] .agent-zip-summary {
+  border-bottom: 0;
 }
 
 .agent-file-content {
@@ -1082,28 +1091,115 @@
   color: var(--keyline-text-primary);
 }
 
-/* ZIP Archive Explorer */
+/* ZIP / TAR Archive Explorer */
 .agent-zip-explorer {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
+  grid-template-columns: clamp(150px, var(--zip-split-size, 240px), 60%) 9px minmax(0, 1fr);
+}
+
+.agent-zip-explorer[data-dragging="true"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.agent-zip-explorer[data-dragging="true"] .agent-zip-pane {
+  pointer-events: none;
 }
 
 .agent-zip-sidebar {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--glass-separator);
   background: var(--agent-file-paper);
+}
+
+.agent-zip-resizer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--glass-selection) 22%, var(--agent-file-paper));
+  touch-action: none;
+  outline: none;
+  transition: background-color 120ms ease;
+}
+
+.agent-zip-explorer[data-orientation="horizontal"] .agent-zip-resizer {
+  cursor: col-resize;
+  border-inline: 1px solid var(--glass-separator);
+}
+
+.agent-zip-explorer[data-orientation="vertical"] .agent-zip-resizer {
+  cursor: row-resize;
+  border-block: 1px solid var(--glass-separator);
+}
+
+.agent-zip-resizer:hover,
+.agent-zip-resizer:focus-visible,
+.agent-zip-explorer[data-dragging="true"] .agent-zip-resizer {
+  background: color-mix(in srgb, var(--system-accent, #2563eb) 14%, var(--agent-file-paper));
+}
+
+.agent-zip-resizer-grip {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--glass-secondary) 48%, transparent);
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+.agent-zip-explorer[data-orientation="horizontal"] .agent-zip-resizer-grip {
+  width: 3px;
+  height: 28px;
+}
+
+.agent-zip-explorer[data-orientation="vertical"] .agent-zip-resizer-grip {
+  width: 34px;
+  height: 3px;
+}
+
+.agent-zip-resizer:hover .agent-zip-resizer-grip,
+.agent-zip-resizer:focus-visible .agent-zip-resizer-grip,
+.agent-zip-explorer[data-dragging="true"] .agent-zip-resizer-grip {
+  background: var(--system-accent, #2563eb);
 }
 
 .agent-zip-summary {
   flex: none;
-  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--glass-separator);
   font-size: 11.5px;
   color: var(--glass-secondary);
+}
+
+.agent-zip-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-zip-collapse-btn {
+  appearance: none;
+  flex: none;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--glass-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-zip-collapse-btn:hover {
+  background: var(--keyline-state-hover);
+  color: var(--keyline-text-primary);
 }
 
 .agent-zip-list {

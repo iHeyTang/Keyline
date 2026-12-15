@@ -2323,9 +2323,9 @@ function FilePreviewCore({
         ) : effectivePreview.kind === "font" ? (
           <FontSpecimenView bytes={effectivePreview.bytes} name={name} />
         ) : effectivePreview.kind === "zip" ? (
-          <ArchiveExplorerView entries={zipEntries} extractEntry={extractZipEntry} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView compact={compact} entries={zipEntries} extractEntry={extractZipEntry} onOpenLink={onOpenLink} />
         ) : effectivePreview.kind === "tar" ? (
-          <ArchiveExplorerView entries={effectivePreview.entries} extractEntry={extractTarEntry} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView compact={compact} entries={effectivePreview.entries} extractEntry={extractTarEntry} onOpenLink={onOpenLink} />
         ) : !effectivePreview.text ? (
           <p>文件为空。</p>
         ) : effectiveTextKind === "html" && htmlViewMode === "render" ? (

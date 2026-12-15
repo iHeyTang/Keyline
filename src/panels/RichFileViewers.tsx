@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AgentMarkdown } from "./AgentMarkdown";
 import {
+  ARCHIVE_HORIZONTAL_DEFAULT_PX,
   canSniffAsPlainText,
+  clampArchiveSplitSize,
+  computeArchiveSidebarInitialHeight,
   detectArtifactPreviewKind,
   fileExtension,
   formatArtifactSize,
@@ -803,11 +806,16 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
   entries,
   extractEntry,
   onOpenLink,
+  compact = false,
 }: {
   entries: T[];
   extractEntry: (entry: T) => Promise<Uint8Array>;
   onOpenLink: (href: string) => void;
+  compact?: boolean;
 }) {
+  const explorerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startCoord: number; startSize: number; containerSize: number } | null>(null);
+
   const fileEntries = useMemo(() => {
     const allFiles = entries.filter((e) => !e.isDirectory);
     const cleaned = allFiles.filter((e) => !isMacOsMetadataEntry(e.name));
@@ -821,6 +829,75 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
   const [selectedName, setSelectedName] = useState<string>(() => fileEntries[0]?.name ?? "");
   const [entryPreview, setEntryPreview] = useState<ArchiveEntryPreviewState | null>(null);
   const [loadingEntry, setLoadingEntry] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState(false);
+  const [customSplitSize, setCustomSplitSize] = useState<number | null>(null);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+
+  const orientation: "vertical" | "horizontal" = compact ? "vertical" : "horizontal";
+  const defaultSplitSize = useMemo(
+    () => (orientation === "vertical"
+      ? computeArchiveSidebarInitialHeight(fileEntries.length)
+      : ARCHIVE_HORIZONTAL_DEFAULT_PX),
+    [fileEntries.length, orientation],
+  );
+  const activeSplitSize = customSplitSize ?? defaultSplitSize;
+
+  useEffect(() => {
+    setCustomSplitSize(null);
+    setListCollapsed(false);
+  }, [orientation, entries]);
+
+  const handleResizerPointerDown = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    const explorer = explorerRef.current;
+    if (!explorer) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = explorer.getBoundingClientRect();
+    const containerSize = orientation === "vertical" ? rect.height : rect.width;
+    const sidebarEl = explorer.querySelector<HTMLElement>(".agent-zip-sidebar");
+    const currentActual = sidebarEl
+      ? (orientation === "vertical" ? sidebarEl.getBoundingClientRect().height : sidebarEl.getBoundingClientRect().width)
+      : activeSplitSize;
+    dragRef.current = {
+      startCoord: orientation === "vertical" ? e.clientY : e.clientX,
+      startSize: currentActual,
+      containerSize,
+    };
+    setDraggingSplit(true);
+  }, [activeSplitSize, orientation]);
+
+  const handleResizerPointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const coord = orientation === "vertical" ? e.clientY : e.clientX;
+    const next = clampArchiveSplitSize(drag.startSize + (coord - drag.startCoord), drag.containerSize, orientation);
+    setCustomSplitSize(next);
+  }, [orientation]);
+
+  const finishResizerDrag = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragRef.current = null;
+    setDraggingSplit(false);
+  }, []);
+
+  const handleResizerKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
+    const step = 28;
+    const decKey = orientation === "vertical" ? "ArrowUp" : "ArrowLeft";
+    const incKey = orientation === "vertical" ? "ArrowDown" : "ArrowRight";
+    if (e.key !== decKey && e.key !== incKey && e.key !== "Home") return;
+    e.preventDefault();
+    if (e.key === "Home") {
+      setCustomSplitSize(null);
+      return;
+    }
+    const rect = explorerRef.current?.getBoundingClientRect();
+    const containerSize = rect ? (orientation === "vertical" ? rect.height : rect.width) : 600;
+    const delta = e.key === incKey ? step : -step;
+    setCustomSplitSize(clampArchiveSplitSize(activeSplitSize + delta, containerSize, orientation));
+  }, [activeSplitSize, orientation]);
 
   const selectedEntry = useMemo(
     () => fileEntries.find((e) => e.name === selectedName) ?? fileEntries[0],
@@ -970,6 +1047,11 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
     };
   }, [extractEntry, selectedEntry]);
 
+  const explorerStyle = useMemo<CSSProperties>(
+    () => ({ "--zip-split-size": `${activeSplitSize}px` } as CSSProperties),
+    [activeSplitSize],
+  );
+
   if (fileEntries.length === 0) {
     return <p role="status">压缩包内没有可列出的文件，可保存到本地后解压查看。</p>;
   }
@@ -981,31 +1063,71 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
     || entryPreview?.kind === "email";
 
   return (
-    <div className="agent-zip-explorer">
+    <div
+      ref={explorerRef}
+      className="agent-zip-explorer"
+      data-orientation={orientation}
+      data-collapsed={listCollapsed || undefined}
+      data-dragging={draggingSplit || undefined}
+      style={explorerStyle}
+    >
       <div className="agent-zip-sidebar">
         <div className="agent-zip-summary">
-          共 {fileEntries.length} 个文件 · 解压约 {formatArtifactSize(totalUncompressed)}
+          <span className="agent-zip-summary-text">
+            共 {fileEntries.length} 个文件 · 解压约 {formatArtifactSize(totalUncompressed)}
+          </span>
+          {orientation === "vertical" && (
+            <button
+              type="button"
+              className="agent-zip-collapse-btn"
+              aria-expanded={!listCollapsed}
+              onClick={() => setListCollapsed((v) => !v)}
+            >
+              {listCollapsed ? "展开列表" : "收起"}
+            </button>
+          )}
         </div>
-        <div className="agent-zip-list" role="listbox" aria-label="压缩包文件列表">
-          {fileEntries.map((entry) => {
-            const active = selectedEntry?.name === entry.name;
-            return (
-              <button
-                key={entry.name}
-                type="button"
-                role="option"
-                aria-selected={active}
-                className="agent-zip-entry"
-                data-active={active || undefined}
-                onClick={() => setSelectedName(entry.name)}
-              >
-                <span className="agent-zip-entry-name" title={entry.name}>{entry.name}</span>
-                <span className="agent-zip-entry-size">{formatArtifactSize(entry.size)}</span>
-              </button>
-            );
-          })}
-        </div>
+        {!listCollapsed && (
+          <div className="agent-zip-list" role="listbox" aria-label="压缩包文件列表">
+            {fileEntries.map((entry) => {
+              const active = selectedEntry?.name === entry.name;
+              return (
+                <button
+                  key={entry.name}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className="agent-zip-entry"
+                  data-active={active || undefined}
+                  onClick={() => setSelectedName(entry.name)}
+                >
+                  <span className="agent-zip-entry-name" title={entry.name}>{entry.name}</span>
+                  <span className="agent-zip-entry-size">{formatArtifactSize(entry.size)}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
+      {!listCollapsed && (
+        <div
+          className="agent-zip-resizer"
+          role="separator"
+          tabIndex={0}
+          aria-orientation={orientation === "vertical" ? "horizontal" : "vertical"}
+          aria-label={orientation === "vertical" ? "拖拽调整压缩包文件列表高度，双击重置" : "拖拽调整压缩包文件列表宽度，双击重置"}
+          aria-valuenow={activeSplitSize}
+          title={orientation === "vertical" ? "拖拽调整高度（双击重置）" : "拖拽调整宽度（双击重置）"}
+          onPointerDown={handleResizerPointerDown}
+          onPointerMove={handleResizerPointerMove}
+          onPointerUp={finishResizerDrag}
+          onPointerCancel={finishResizerDrag}
+          onDoubleClick={() => setCustomSplitSize(null)}
+          onKeyDown={handleResizerKeyDown}
+        >
+          <span className="agent-zip-resizer-grip" aria-hidden="true" />
+        </div>
+      )}
       <div className="agent-zip-pane">
         {selectedEntry && (
           <div className="agent-zip-pane-head">

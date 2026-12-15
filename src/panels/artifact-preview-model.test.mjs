@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import test from "node:test";
 import {
+  ARCHIVE_HORIZONTAL_MIN_PX,
+  ARCHIVE_VERTICAL_MIN_PX,
   canOpenArtifactExternally,
   canSniffAsPlainText,
+  clampArchiveSplitSize,
+  computeArchiveSidebarInitialHeight,
   computeInlineMediaLayout,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
@@ -308,4 +312,37 @@ test("agent-file-document fills available sidebar width without a narrow column 
   const compactRule = artifactCss.match(/\.agent-file-preview\[data-compact="true"\]\s+\.agent-file-document\s*\{[^}]*\}/s)?.[0] ?? "";
   assert.ok(compactRule, "expected compact .agent-file-document rule in agent-artifact.css");
   assert.doesNotMatch(compactRule, /max-width:/);
+});
+
+test("archive explorer computes tight initial height for small archives and clamps dragged split sizes", () => {
+  // 3 files should hug tightly around ~140px instead of wasting 38% of a tall sidebar
+  const threeFiles = computeArchiveSidebarInitialHeight(3, 900);
+  assert.equal(threeFiles, 140);
+  assert.ok(threeFiles < 180);
+
+  // 1 file respects compact floor
+  const oneFile = computeArchiveSidebarInitialHeight(1, 900);
+  assert.ok(oneFile >= ARCHIVE_VERTICAL_MIN_PX && oneFile <= 90);
+
+  // Many files cap cleanly at <= 260px
+  const manyFiles = computeArchiveSidebarInitialHeight(50, 900);
+  assert.equal(manyFiles, 260);
+
+  // Vertical drag clamps between min and max while leaving room for the preview pane
+  assert.equal(clampArchiveSplitSize(10, 800, "vertical"), ARCHIVE_VERTICAL_MIN_PX);
+  assert.equal(clampArchiveSplitSize(760, 800, "vertical"), 624);
+  assert.equal(clampArchiveSplitSize(280, 800, "vertical"), 280);
+
+  // Horizontal drag clamps cleanly
+  assert.equal(clampArchiveSplitSize(50, 900, "horizontal"), ARCHIVE_HORIZONTAL_MIN_PX);
+  assert.equal(clampArchiveSplitSize(700, 900, "horizontal"), 540);
+
+  // Verify resizer handle & collapse controls are wired in RichFileViewers and CSS
+  const viewersSrc = readFileSync(new URL("./RichFileViewers.tsx", import.meta.url), "utf8");
+  const artifactCss = readFileSync(new URL("./agent-artifact.css", import.meta.url), "utf8");
+  assert.match(viewersSrc, /className="agent-zip-resizer"/);
+  assert.match(viewersSrc, /role="separator"/);
+  assert.match(viewersSrc, /agent-zip-collapse-btn/);
+  assert.match(artifactCss, /cursor:\s*row-resize/);
+  assert.match(artifactCss, /cursor:\s*col-resize/);
 });
