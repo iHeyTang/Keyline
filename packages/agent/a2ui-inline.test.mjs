@@ -869,9 +869,12 @@ test("Collapsible and CodeBlock support multi-language syntax, SQL shorthand, ri
   assert.match(rendererSrc, /formatCode\(/, "A2UICodeBlockView supports SQL/JSON formatting");
   assert.match(mdSrc, /renderHighlightedCode\(/, "AgentMarkdown highlights fenced code blocks");
   assert.match(mdSrc, /detectUnfencedCodeBlock\(/, "MarkdownDisclosure rescues unfenced SQL/JSON/Diff blocks");
-  assert.match(a2uiCss, /\.kl-tok-kw\b/, "a2ui.css defines syntax highlight palette");
   assert.match(a2uiCss, /\.a2ui-markdown-table\b/, "a2ui.css styles Markdown tables inside A2UI surfaces");
   assert.match(a2uiCss, /\.a2ui-collapsible-body \.a2ui-codeblock/, "a2ui.css elevates code blocks inside Collapsible");
+  assert.match(agentCss, /\.agent-view,\s*\n\.agent-markdown\s*\{[\s\S]*?--agent-code-fill:/, "agent.css scopes code surface fill onto .agent-markdown so MatterXrayView/docs/wiki always get tinted code blocks");
+  assert.match(agentCss, /\.agent-code-block\s*\{[\s\S]*?border:\s*1px solid var\(--agent-code-border\);[\s\S]*?background:\s*var\(--agent-code-fill\);/, "agent.css gives every code block a distinct surface fill and border");
   assert.match(agentCss, /\.agent-code-header\b/, "agent.css styles Markdown code block headers");
+  const highlightCss = fs.readFileSync(path.join(repoRoot, "src/shared/code-highlight.css"), "utf8");
+  assert.match(highlightCss, /\.kl-tok-kw\b/, "code-highlight.css defines shared syntax highlight palette");
   assert.match(skillMd, /"language":\s*"sql"/, "keyline-ui-cards skill documents SQL folding syntax");
 });

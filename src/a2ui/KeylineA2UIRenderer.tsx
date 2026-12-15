@@ -850,10 +850,14 @@ const A2UIMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     return <A2UIChartView kind={chartKind} spec={source} />;
   }
 
+  const effectiveLang = primaryLang && normalizeCodeLanguage(primaryLang) !== "plain"
+    ? primaryLang
+    : (detectUnfencedCodeBlock(source)?.language ?? "plain");
+
   return (
     <A2UICodeBlockView
       code={source}
-      language={primaryLang || "plain"}
+      language={effectiveLang}
       copyable
       autoFormat
       showHeaderBar

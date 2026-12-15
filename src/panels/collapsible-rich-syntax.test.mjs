@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -47,7 +47,7 @@ function loadKeylineA2UIRenderer() {
                 path: externalUrlMap.get(args.path) ?? args.path,
                 external: true,
               }));
-              buildCtx.onResolve({ filter: /\.css$/ }, () => ({ path: "stub.css", namespace: "stub" }));
+              buildCtx.onResolve({ filter: /\.(?:css|svg|png|jpe?g|webp)$/ }, (args) => ({ path: args.path, namespace: "stub" }));
               buildCtx.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: "tauri-core", namespace: "stub" }));
               buildCtx.onResolve({ filter: /agent-(?:diagram|chart)-renderer/ }, () => ({ path: "visual-stub", namespace: "stub" }));
               buildCtx.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
@@ -205,4 +205,92 @@ test("KeylineA2UIRenderer preserves standalone non-inline JSON CodeBlock without
   assert.match(html, /<span class="kl-tok-bool">true<\/span>/);
   assert.equal(html.includes("a2ui-codeblock-head"), false);
   assert.equal(html.includes("\n"), false, "non-inline tool CodeBlock must respect minified output verbatim");
+});
+
+test("AgentMarkdown highlights both labeled ```sql and unlabeled SQL code fences and provides tinted code surfaces everywhere", async () => {
+  const externalUrlMap = new Map([
+    ["react", resolvePackageUrl("react")],
+    ["react/jsx-runtime", resolvePackageUrl("react/jsx-runtime")],
+    ["react-dom", resolvePackageUrl("react-dom")],
+    ["react-markdown", pathToFileURL(path.join(REPO_ROOT, "node_modules/react-markdown/index.js")).href],
+    ["remark-gfm", pathToFileURL(path.join(REPO_ROOT, "node_modules/remark-gfm/index.js")).href],
+    ["remend", pathToFileURL(path.join(REPO_ROOT, "node_modules/remend/dist/index.js")).href],
+  ]);
+  const result = await build({
+    entryPoints: [path.join(REPO_ROOT, "src/panels/AgentMarkdown.tsx")],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    plugins: [
+      {
+        name: "agent-md-ssr-stubs",
+        setup(buildCtx) {
+          buildCtx.onResolve({ filter: /^(?:react|react\/jsx-runtime|react-dom|react-markdown|remark-gfm|remend)$/ }, (args) => ({
+            path: externalUrlMap.get(args.path) ?? args.path,
+            external: true,
+          }));
+          buildCtx.onResolve({ filter: /\.(?:css|svg|png|jpe?g|webp)$/ }, (args) => ({ path: args.path, namespace: "stub" }));
+          buildCtx.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: "tauri-core", namespace: "stub" }));
+          buildCtx.onResolve({ filter: /agent-(?:diagram|chart)-renderer/ }, () => ({ path: "visual-stub", namespace: "stub" }));
+          buildCtx.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
+            if (args.path === "tauri-core") {
+              return { contents: "export const invoke = async () => null; export const isTauri = () => false;", loader: "js" };
+            }
+            if (args.path === "visual-stub") {
+              return { contents: "export const renderDiagram = async () => ({ svg: '<svg></svg>' }); export const renderChart = async () => ({ dispose: () => {} });", loader: "js" };
+            }
+            if (/\.(?:svg|png|jpe?g|webp)$/.test(args.path)) {
+              return { contents: 'export default "";', loader: "js" };
+            }
+            return { contents: "", loader: "js" };
+          });
+        },
+      },
+    ],
+  });
+  const dir = mkdtempSync(path.join(tmpdir(), "keyline-agent-md-ssr-"));
+  try {
+    const bundlePath = path.join(dir, "agent-md.mjs");
+    writeFileSync(bundlePath, result.outputFiles[0].text, "utf8");
+    const { AgentMarkdown } = await import(pathToFileURL(bundlePath).href);
+
+    const unlabeledSqlFence = [
+      "建表 SQL 如下：",
+      "",
+      "```",
+      "CREATE TABLE `support_user_traffic_attribution` (",
+      "  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '内部主键',",
+      "  -- Last-Touch: 注册前最后一次有效外链触达",
+      "  `utm_source` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '末次来源'",
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+      "```",
+    ].join("\n");
+
+    const html = renderToStaticMarkup(
+      React.createElement(AgentMarkdown, {
+        text: unlabeledSqlFence,
+        incomplete: false,
+        onOpenLink: () => {},
+      }),
+    );
+
+    assert.match(html, /class="agent-code-block"[^>]*data-has-header="true"[^>]*data-language="sql"/);
+    assert.match(html, /<span class="agent-code-lang">SQL<\/span>/);
+    assert.match(html, /<span class="kl-tok-kw">CREATE<\/span>/);
+    assert.match(html, /<span class="kl-tok-prop">`support_user_traffic_attribution`<\/span>/);
+    assert.match(html, /<span class="kl-tok-type">BIGINT<\/span>/);
+    assert.match(html, /<span class="kl-tok-comment">-- Last-Touch:/);
+    assert.match(html, /<span class="kl-tok-str">&#x27;内部主键&#x27;<\/span>/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Verify CSS surface tokens apply directly to `.agent-markdown` (so MatterXrayView never gets transparent code blocks)
+  const agentCss = readFileSync(path.join(REPO_ROOT, "src/panels/agent.css"), "utf8");
+  const highlightTsx = readFileSync(path.join(REPO_ROOT, "src/shared/code-highlight.tsx"), "utf8");
+  assert.match(agentCss, /\.agent-view,\s*\n\.agent-markdown\s*\{[\s\S]*?--agent-code-fill:\s*#f5f6f8;/);
+  assert.match(agentCss, /\.agent-code-block\s*\{[\s\S]*?border:\s*1px solid var\(--agent-code-border\);[\s\S]*?background:\s*var\(--agent-code-fill\);/);
+  assert.match(highlightTsx, /import "\.\/code-highlight\.css";/);
 });

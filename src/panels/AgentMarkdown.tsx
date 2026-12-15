@@ -77,16 +77,22 @@ function MarkdownCodeBlock({
   preProps: Record<string, unknown>;
 }) {
   const [copied, setCopied] = useState(false);
-  const normalizedLang = normalizeCodeLanguage(language);
-  const langLabel = getCodeLanguageLabel(language);
+  const explicitLang = normalizeCodeLanguage(language);
+  const inferredLang = useMemo(
+    () => (explicitLang === "plain" && !streaming ? detectUnfencedCodeBlock(source)?.language : undefined),
+    [explicitLang, streaming, source],
+  );
+  const effectiveRawLang = explicitLang !== "plain" ? language : inferredLang;
+  const normalizedLang = normalizeCodeLanguage(effectiveRawLang);
+  const langLabel = getCodeLanguageLabel(effectiveRawLang);
 
   const formattedCode = useMemo(
-    () => (!streaming ? formatCode(source, language) : null),
-    [streaming, source, language],
+    () => (!streaming ? formatCode(source, effectiveRawLang) : null),
+    [streaming, source, effectiveRawLang],
   );
   const defaultFormatted = useMemo(
-    () => Boolean(!streaming && formattedCode && shouldAutoFormatCode(source, language)),
-    [streaming, formattedCode, source, language],
+    () => Boolean(!streaming && formattedCode && shouldAutoFormatCode(source, effectiveRawLang)),
+    [streaming, formattedCode, source, effectiveRawLang],
   );
   const [formattedMode, setFormattedMode] = useState(defaultFormatted);
 
