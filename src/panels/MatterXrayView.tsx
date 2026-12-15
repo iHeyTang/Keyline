@@ -1813,7 +1813,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     <>
       <PartnerAvatar
         agent={owner}
-        size={isActiveMatter ? "sm" : "xs"}
+        size="sm"
         animated={isActiveMatter}
         scene={activeOwnerScene}
         fallbackLabel="PM"
@@ -1826,7 +1826,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     <>
       <PartnerAvatar
         agent={owner}
-        size={isRootActive ? "sm" : "xs"}
+        size="sm"
         animated={isRootActive}
         scene={isRootActive ? activeOwnerScene : rootReportScene}
         fallbackLabel="PM"
@@ -2398,7 +2398,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </>
               );
               return (
-                <article key={entry.id} className="pp-assistant-msg" aria-label={`${segAgent?.name ?? "负责人"}阶段执行过程`}>
+                <article
+                  key={entry.id}
+                  data-turn-segment="true"
+                  className="pp-assistant-msg"
+                  aria-label={`${segAgent?.name ?? "负责人"}阶段执行过程`}
+                >
                   <RunExecutionTrace
                     run={segRun}
                     approvals={segApprovals}
@@ -2419,7 +2424,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
               return (
-                <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
+                <article
+                  key={entry.id}
+                  data-turn-kind="owner"
+                  className="pp-assistant-msg"
+                  aria-label={owner?.name ?? "负责人"}
+                >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
@@ -2484,7 +2494,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                 && interactionState === "needs_review";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
               return (
-                <article key={entry.id} className="pp-assistant-msg" aria-label={owner?.name ?? "负责人"}>
+                <article
+                  key={entry.id}
+                  data-turn-kind="owner"
+                  className="pp-assistant-msg"
+                  aria-label={owner?.name ?? "负责人"}
+                >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
@@ -2567,6 +2582,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <article
                   key={entry.id}
                   data-turn-task-id={matter.task.id}
+                  data-turn-kind="owner"
                   data-ledger-highlighted={highlightedTurnTaskId === matter.task.id || undefined}
                   className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
                   aria-label={`${owner?.name ?? "负责人"}回复`}
@@ -2837,7 +2853,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <>
                   <PartnerAvatar
                     agent={followupAgent}
-                    size={isFollowupActive ? "sm" : "xs"}
+                    size="sm"
                     animated={isFollowupActive}
                     scene={followupScene}
                     fallbackLabel="PM"
@@ -2858,6 +2874,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <article
                   key={ev.id}
                   data-turn-task-id={ev.taskId}
+                  data-turn-kind={isInterveningFollowupAgent ? "peer" : "owner"}
                   data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
                   className="pp-assistant-msg"
                   aria-label={`${followupAgent?.name ?? "负责人"}跟进回复`}
@@ -3072,7 +3089,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               <>
                 <PartnerAvatar
                   agent={fromAgent}
-                  size={isTurnActive ? "sm" : "xs"}
+                  size="sm"
                   animated={isTurnActive}
                   scene={turnScene}
                   fallbackLabel="AI"
@@ -3090,6 +3107,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               <article
                 key={ev.id}
                 data-turn-task-id={ev.taskId}
+                data-turn-kind={isReviewTurn ? "review" : isSubtaskOrReviewTurn ? "subtask" : "peer"}
                 data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
                 className="pp-assistant-msg"
                 aria-label={fromAgent?.name ?? "伙伴"}

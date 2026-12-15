@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   buildMatterGroupRoster,
@@ -110,4 +111,20 @@ test("resolveMatterComposerRouting surfaces direct mention, multi-mention owner 
   });
   assert.equal(reviewSpecific?.kind, "review_specific");
   assert.deepEqual(reviewSpecific?.targetAgentIds, ["agent:qa"]);
+});
+
+test("MatterXrayView renders prominent speaker turn headers and inter-turn dividers for multi-partner threads", () => {
+  const viewSource = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  const cssSource = readFileSync(new URL("../panels/styles/desk-org-and-onboarding.css", import.meta.url), "utf8");
+
+  // Completed Matter speaker turns keep `sm` avatars instead of shrinking to tiny `xs` dots.
+  assert.match(viewSource, /data-turn-kind=\{isReviewTurn \? "review" : isSubtaskOrReviewTurn \? "subtask" : "peer"\}/);
+  assert.match(viewSource, /data-turn-segment="true"/);
+  assert.doesNotMatch(viewSource, /size=\{isTurnActive \? "sm" : "xs"\}/);
+  assert.doesNotMatch(viewSource, /size=\{isFollowupActive \? "sm" : "xs"\}/);
+
+  // Scoped Matter thread CSS enforces clear inter-turn divider + prominent 32px speaker banner.
+  assert.match(cssSource, /\.pp-task-thread-inner > \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \+ \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\)/);
+  assert.match(cssSource, /width:\s*32px;\s*\n\s*height:\s*32px;/);
+  assert.match(cssSource, /data-turn-kind="review"\] \.pp-assistant-header/);
 });
