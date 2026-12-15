@@ -5,6 +5,8 @@ import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
+
+const BUILTIN_TOOL_ORDER = new Map(BUILTIN_TOOL_SYNC_ITEMS.map((item, index) => [item.id, index]));
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
@@ -3440,9 +3442,22 @@ export class WorkspaceStore {
               has_custom_view, input_schema_json, output_schema_json, permissions_json, context_rules_json,
               show_in_launcher, enabled, human_run_count, agent_run_count, last_error, created_at, updated_at
        FROM tool_registry ${where}
-       ORDER BY (source_kind = 'builtin') DESC, (human_run_count + agent_run_count) DESC, title COLLATE NOCASE ASC`,
+       ORDER BY (source_kind = 'builtin') DESC, created_at ASC, title COLLATE NOCASE ASC, id ASC`,
     ).all(...params) as unknown as ToolRegistryRow[];
-    const items = rows.map(toolRegistryFromRow);
+    const items = rows.map(toolRegistryFromRow).sort((a, b) => {
+      const aBuiltin = a.sourceKind === "builtin" ? 0 : 1;
+      const bBuiltin = b.sourceKind === "builtin" ? 0 : 1;
+      if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
+      if (aBuiltin === 0) {
+        const aIdx = BUILTIN_TOOL_ORDER.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const bIdx = BUILTIN_TOOL_ORDER.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (aIdx !== bIdx) return aIdx - bIdx;
+        return a.title.localeCompare(b.title, "zh-CN") || a.id.localeCompare(b.id);
+      }
+      return (a.createdAt - b.createdAt)
+        || a.title.localeCompare(b.title, "zh-CN")
+        || a.id.localeCompare(b.id);
+    });
     const q = filter.query?.trim().toLowerCase();
     if (!q) return items;
     return items.filter((item) =>

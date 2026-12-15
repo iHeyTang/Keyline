@@ -165,15 +165,6 @@ import {
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
 import {
-  fetchRemoteToolHubRegistry,
-  findOfficialToolTemplate,
-  listOfficialToolTemplates,
-  matchMicroToolTriggers,
-  verifyArchiveSha256,
-  type MicroToolTriggerEvent,
-  type ToolHubCatalogEntry,
-} from "./tool-hub.ts";
-import {
   analyzeAutomationOptimizationInsights,
 } from "./automation-insights.ts";
 import {
@@ -2854,95 +2845,6 @@ export class AgentEngine {
           this.publish(this.snapshot());
           return result;
         });
-      }
-      case "tool_hub_catalog": {
-        const registryUrl = typeof args.registryUrl === "string" ? args.registryUrl.trim() : "";
-        return (async () => {
-          const installedSlugs = new Set(this.store.workspace.listTools().map((t) => t.slug.toLowerCase()));
-          const official = listOfficialToolTemplates().map((t) => ({
-            ...t.entry,
-            installed: installedSlugs.has(t.entry.slug.toLowerCase()),
-          }));
-          let remote: (ToolHubCatalogEntry & { installed: boolean })[] = [];
-          let remoteError: string | undefined;
-          if (registryUrl) {
-            try {
-              const fetched = await fetchRemoteToolHubRegistry(registryUrl);
-              remote = fetched.map((e) => ({
-                ...e,
-                installed: installedSlugs.has(e.slug.toLowerCase()),
-              }));
-            } catch (err) {
-              remoteError = err instanceof Error ? err.message : String(err);
-            }
-          }
-          return {
-            tools: [...official, ...remote],
-            ...(remoteError ? { remoteError } : {}),
-          };
-        })();
-      }
-      case "tool_hub_install": {
-        const slug = typeof args.slug === "string" ? args.slug.trim() : "";
-        const downloadUrl = typeof args.downloadUrl === "string" ? args.downloadUrl.trim() : "";
-        const expectedSha256 = typeof args.sha256 === "string" ? args.sha256.trim() : undefined;
-        return (async () => {
-          const rootToolsDir = join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME);
-          if (downloadUrl) {
-            let parsed: URL;
-            try {
-              parsed = new URL(downloadUrl);
-            } catch {
-              throw new Error("无效的工具包下载地址。");
-            }
-            if (parsed.protocol !== "https:" && parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
-              throw new Error("远程工具包下载仅支持 HTTPS 地址。");
-            }
-            const resp = await fetch(parsed.toString(), { signal: AbortSignal.timeout(20_000) });
-            if (!resp.ok) throw new Error(`下载工具包失败（HTTP ${resp.status}）。`);
-            const bytes = Buffer.from(await resp.arrayBuffer());
-            const check = verifyArchiveSha256(bytes, expectedSha256);
-            if (!check.ok) {
-              throw new Error(`工具包 SHA-256 校验失败（期望 ${expectedSha256}，实际 ${check.actual}）。`);
-            }
-            const input = importMicroToolArchive(bytes, rootToolsDir, "community_package");
-            if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
-            const saved = this.store.workspace.upsertTool(input);
-            this.publish(this.snapshot());
-            return { tool: saved, sha256: check.actual };
-          }
-          const tpl = findOfficialToolTemplate(slug);
-          if (!tpl) {
-            throw new Error(`未找到官方模板工具：${slug}`);
-          }
-          const stagingDir = mkdtempSync(join(tmpdir(), "keyline-toolhub-"));
-          try {
-            writeFileSync(join(stagingDir, "manifest.json"), JSON.stringify(tpl.manifest, null, 2), { encoding: "utf8", mode: 0o600 });
-            writeFileSync(join(stagingDir, "command.mjs"), tpl.code, { encoding: "utf8", mode: 0o600 });
-            writeFileSync(join(stagingDir, "README.md"), tpl.readme, { encoding: "utf8", mode: 0o600 });
-            const input = importMicroToolPackage(stagingDir, rootToolsDir, "community_package");
-            if (input.id) this.a2uiSessions.closeSessionsForTool(input.id);
-            const saved = this.store.workspace.upsertTool(input);
-            this.publish(this.snapshot());
-            return { tool: saved };
-          } finally {
-            rmSync(stagingDir, { recursive: true, force: true });
-          }
-        })();
-      }
-      case "tool_triggers_evaluate": {
-        const kind = (
-          args.kind === "app_focus" || args.kind === "tool_chain" ? args.kind : "clipboard_change"
-        ) as MicroToolTriggerEvent;
-        const tools = this.store.workspace.listTools();
-        return {
-          matches: matchMicroToolTriggers(tools, {
-            kind,
-            text: typeof args.text === "string" ? args.text : undefined,
-            appName: typeof args.appName === "string" ? args.appName : undefined,
-            sourceToolSlug: typeof args.sourceToolSlug === "string" ? args.sourceToolSlug : undefined,
-          }),
-        };
       }
       case "tool_chain_run": {
         const rawSteps = Array.isArray(args.steps) ? args.steps : [];
