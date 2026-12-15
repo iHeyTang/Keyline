@@ -8,6 +8,7 @@ import type {
 import {
   APPROVAL_ACTION_KIND_LABELS,
   extractApprovalDetailSummary,
+  formatApprovalDisplayTitle,
   formatApprovalTabLabel,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
@@ -251,6 +252,7 @@ export function ComposerApprovalDock({
   onResolve,
   onSecretSubmitted,
   onOpenLink,
+  contextTitle,
   hideSecretSummary = true,
   showAgentBadge = false,
   className,
@@ -268,6 +270,7 @@ export function ComposerApprovalDock({
   ) => Promise<void> | void;
   onSecretSubmitted?: () => Promise<void> | void;
   onOpenLink?: (href: string) => void;
+  contextTitle?: string | null;
   hideSecretSummary?: boolean;
   showAgentBadge?: boolean;
   className?: string;
@@ -326,6 +329,7 @@ export function ComposerApprovalDock({
   const busy = busyId === current.id;
   const agent = agentsById.get(current.agentId);
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[current.actionKind] ?? "操作审批";
+  const displayTitle = formatApprovalDisplayTitle(current, { contextTitle });
   const orderedOptions = resolveApprovalOptions(current);
   const choiceListOptions = meta.shouldRenderChoiceList
     ? orderDecisionChoicesForList(current.options ?? orderedOptions, meta.recommendedOptionId)
@@ -371,7 +375,7 @@ export function ComposerApprovalDock({
         <div className="pp-approval-dock-tabs" role="tablist" aria-label="审批页签">
           {approvals.map((ap, idx) => {
             const isActive = ap.id === current.id;
-            const tab = formatApprovalTabLabel(ap);
+            const tab = formatApprovalTabLabel(ap, { contextTitle });
             return (
               <button
                 key={ap.id}
@@ -452,7 +456,7 @@ export function ComposerApprovalDock({
                   <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
                 )}
               </div>
-              <div className="pp-approval-dock-title">{current.title}</div>
+              <div className="pp-approval-dock-title">{displayTitle}</div>
             </div>
 
             {meta.recommendation && (

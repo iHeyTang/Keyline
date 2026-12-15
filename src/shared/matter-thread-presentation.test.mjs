@@ -886,3 +886,37 @@ test("secret_input guidance mail renders as a readable agent_message with lifecy
   assert.equal(legacyPendingPres.kind, "agent_message");
   assert.equal(legacyPendingPres.badge.label, "配置指引");
 });
+
+test("resolved legacy escalation decision strip omits redundant matter title prefix", () => {
+  const resolvedApproval = {
+    id: "ap-legacy-resolved",
+    channelId: "ch-1",
+    rootTaskId: "matter-apple",
+    agentId: "agent:coder",
+    actionKind: "owner_escalation",
+    title: "「苹果审核被拒绝了，看下是什么情况」跟进执行受阻，待你拍板",
+    summary: "ACP 执行超时。",
+    status: "approved",
+    chosenOptionId: "retry",
+    options: [{ id: "retry", label: "补充要求后重试" }],
+    createdAt: 1_000,
+    resolvedAt: 2_000,
+  };
+  const pres = classifyMatterTimelineItem({
+    id: "decision:ap-legacy-resolved",
+    at: 2_000,
+    kind: "decision",
+    subKind: "approved",
+    title: resolvedApproval.title,
+    body: resolvedApproval.summary,
+    metadata: { approvalId: resolvedApproval.id, actionKind: "owner_escalation", chosenOptionId: "retry" },
+  }, {
+    rootTaskId: "matter-apple",
+    matterTitle: "苹果审核被拒绝了，看下是什么情况",
+    decisions: [resolvedApproval],
+    timeline: [],
+    agentsById: AGENTS,
+  });
+  assert.equal(pres.kind, "system_notice");
+  assert.equal(pres.label, "跟进执行受阻，待你拍板");
+});

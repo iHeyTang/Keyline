@@ -172,6 +172,8 @@ test("enforces Owner Recovery Loop before bothering Boss, emits structured Decis
   const card = pending[0];
   assert.equal(card.actionKind, "owner_escalation");
   assert.equal(card.rootTaskId, matter.task.id);
+  assert.equal(card.title, `子步骤「${step1.title}」执行受阻，待你拍板`);
+  assert.ok(!card.title.includes(matter.task.title));
   assert.ok(card.options && card.options.length >= 4);
   assert.ok(card.attempted && card.attempted.length >= 2);
 
@@ -1514,6 +1516,51 @@ test("interrupted matters resume cleanly when user sends a follow-up instruction
   assert.equal(resumed.matter.disposition, "in_progress");
   const resumeMail = resumed.timeline.find((e) => e.kind === "mail" && e.subKind === "boss_instruction");
   assert.ok(resumeMail);
+});
+
+test("auto-generated escalation approval titles omit the enclosing matter title on matter and followup failures", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const matter = engine.handle("matter_create", {
+    title: "苹果审核被拒绝了，看下是什么情况",
+    text: "查一下 App Store 拒审原因",
+    ownerAgentId: "agent:coder",
+  });
+
+  // 1. Root matter failure emits concise escalation title without embedding matter title
+  store.failQueuedBackgroundTask(matter.task.id, "ACP 执行超时。");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "failed", "");
+  const rootApprovals = store.workspace.listApprovals({ rootTaskId: matter.task.id, status: "pending" });
+  assert.equal(rootApprovals.length, 1);
+  assert.equal(rootApprovals[0].title, "执行受阻，待你拍板");
+  assert.ok(!rootApprovals[0].title.includes(matter.task.title));
+
+  // Resolve and trigger a followup failure
+  store.workspace.resolveApproval(rootApprovals[0].id, "approved", "继续", Date.now(), "retry");
+  const followup = store.createBackgroundTask({
+    requestId: "req-followup-fail-title",
+    title: "老板补充指示：重跑发版脚本",
+    text: "重跑 publish.sh",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    ownerAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "followup",
+  });
+  store.failQueuedBackgroundTask(followup.id, "ACP 执行超时。");
+  engine.orchestrator.onTaskRunFinished(followup.id, "failed", "");
+  const followupApprovals = store.workspace.listApprovals({ rootTaskId: matter.task.id, status: "pending" });
+  assert.equal(followupApprovals.length, 1);
+  assert.equal(followupApprovals[0].title, "跟进执行受阻，待你拍板");
+  assert.ok(!followupApprovals[0].title.includes(matter.task.title));
 });
 
 

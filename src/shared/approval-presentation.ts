@@ -398,7 +398,50 @@ function basenameOfPath(rawPath: string): string {
   return parts[parts.length - 1] || rawPath;
 }
 
-export function formatApprovalTabLabel(approval: ApprovalRequest): {
+const LEGACY_MATTER_ESCALATION_PREFIX_RE =
+  /^「[^」]+」\s*((?:跟进)?执行受阻，待你拍板|负责人排查失败，待你拍板|排查后仍有步骤被前置异常阻塞，待你拍板|在「([^」]+)」受阻，待你拍板)$/;
+
+/**
+ * Normalizes an approval title for display inside contexts where the enclosing task/source
+ * title is already shown (e.g. a Matter thread's composer dock, Inbox with source chip, or
+ * desktop pet cards), stripping both matching `「<contextTitle>」` prefixes and legacy
+ * system escalation prefixes persisted before orchestrator titles stopped embedding `matter.title`.
+ */
+export function formatApprovalDisplayTitle(
+  approval: Pick<ApprovalRequest, "title" | "actionKind">,
+  opts?: { contextTitle?: string | null },
+): string {
+  const raw = (approval.title ?? "").trim();
+  if (!raw) return "";
+
+  const contextTitle = opts?.contextTitle?.trim();
+  if (contextTitle) {
+    const quotedPrefix = `「${contextTitle}」`;
+    if (raw.startsWith(quotedPrefix)) {
+      const rest = raw.slice(quotedPrefix.length).replace(/^[\s:：·—-]+/, "").trim();
+      if (rest) {
+        const subtaskMatch = rest.match(/^在「([^」]+)」受阻，待你拍板$/);
+        if (subtaskMatch) return `子步骤「${subtaskMatch[1]}」执行受阻，待你拍板`;
+        return rest;
+      }
+    }
+  }
+
+  if (approval.actionKind === "owner_escalation") {
+    const legacyMatch = raw.match(LEGACY_MATTER_ESCALATION_PREFIX_RE);
+    if (legacyMatch) {
+      if (legacyMatch[2]) return `子步骤「${legacyMatch[2]}」执行受阻，待你拍板`;
+      return legacyMatch[1]!;
+    }
+  }
+
+  return raw;
+}
+
+export function formatApprovalTabLabel(
+  approval: ApprovalRequest,
+  opts?: { contextTitle?: string | null },
+): {
   kindLabel: string;
   shortKind: string;
   snippet: string;
@@ -407,6 +450,7 @@ export function formatApprovalTabLabel(approval: ApprovalRequest): {
 } {
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? "操作审批";
   const shortKind = APPROVAL_ACTION_SHORT_LABELS[approval.actionKind] ?? "审批";
+  const displayTitle = formatApprovalDisplayTitle(approval, opts);
   const meta = extractApprovalDetailSummary(approval);
 
   let rawSnippet = "";
@@ -427,32 +471,35 @@ export function formatApprovalTabLabel(approval: ApprovalRequest): {
     } else if (meta.takeoverReasonLabel) {
       rawSnippet = meta.takeoverReasonLabel;
     } else {
-      rawSnippet = approval.title;
+      rawSnippet = displayTitle;
     }
   } else if (approval.actionKind === "secret_input" && meta.secretInput) {
     rawSnippet = meta.secretInput.toolTitle
       ?? meta.secretInput.service
       ?? meta.secretInput.serverName
       ?? meta.secretInput.endpointLabel
-      ?? approval.title;
+      ?? displayTitle;
   } else if (approval.actionKind === "capability_grant" && meta.capabilityGrant) {
     rawSnippet = meta.capabilityGrant.requestedToolTitle
       ?? meta.capabilityGrant.capabilityLabel
-      ?? approval.title;
+      ?? displayTitle;
   } else if (meta.networkHost) {
     rawSnippet = meta.networkHost;
   } else if (meta.toolName && !meta.command) {
     rawSnippet = meta.toolName;
   } else {
-    rawSnippet = approval.title
+    rawSnippet = displayTitle
       .replace(/^允许\s+\S+\s+(?:执行命令|写入文件|访问网络|执行操作)[：:]\s*/i, "")
       .replace(/^(?:命令执行确认|工作区外写入|外部发送确认|权限与系统变更)[：:]\s*/i, "")
       .trim();
+    if (approval.actionKind === "owner_escalation") {
+      rawSnippet = rawSnippet.replace(/[，,]\s*待你拍板$/, "").trim();
+    }
   }
 
-  const snippet = truncateCompact(rawSnippet || approval.title || kindLabel, 22);
+  const snippet = truncateCompact(rawSnippet || displayTitle || kindLabel, 22);
   const tabLabel = snippet ? `${shortKind} · ${snippet}` : kindLabel;
-  const tooltip = [kindLabel, approval.title].filter(Boolean).join(" — ");
+  const tooltip = [kindLabel, displayTitle].filter(Boolean).join(" — ");
   return { kindLabel, shortKind, snippet, tabLabel, tooltip };
 }
 
@@ -667,9 +714,12 @@ function resolveGroupKey(item: InboxItem, source: InboxSourceMeta): string {
   return `item:${item.id}`;
 }
 
-export function formatInboxItemCompactLabel(item: Pick<InboxItem, "kind" | "title" | "approval">): string {
+export function formatInboxItemCompactLabel(
+  item: Pick<InboxItem, "kind" | "title" | "approval">,
+  opts?: { contextTitle?: string | null },
+): string {
   if (item.kind === "decision" && item.approval) {
-    return formatApprovalTabLabel(item.approval).tabLabel;
+    return formatApprovalTabLabel(item.approval, opts).tabLabel;
   }
   const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)：\s*/, "").trim();
   const prefix = item.kind === "plan_review" ? "方案" : item.kind === "matter_completed" ? "交付" : "审批";

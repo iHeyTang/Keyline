@@ -26,6 +26,7 @@ import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { computeTasksNavBadgeSummary } from "../shared/matter-disposition";
+import { formatApprovalDisplayTitle } from "../shared/approval-presentation";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import {
   DESKTOP_PET_DEFAULT_SIZE,
@@ -841,15 +842,17 @@ export function DesktopPetWindow() {
       });
       await loadBundle();
       setBubbleQueue((prev) => prev.filter((item) => item.approvalId !== approval.id));
+      const matterTitle = approval.rootTaskId ? mattersById.get(approval.rootTaskId)?.task.title : undefined;
+      const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle: matterTitle });
       if (status === "approved") {
         triggerCelebration(3000);
         showTransientNotice(
           chosenOptionId === "approve_and_auto_send"
             ? "已发送并开启自动发送"
-            : `已批准：${approval.title.slice(0, 20)}`,
+            : `已批准：${displayTitle.slice(0, 20)}`,
         );
       } else {
-        showTransientNotice(`已拒绝：${approval.title.slice(0, 20)}`);
+        showTransientNotice(`已拒绝：${displayTitle.slice(0, 20)}`);
       }
       return true;
     } catch (failure) {
@@ -859,7 +862,7 @@ export function DesktopPetWindow() {
     } finally {
       setResolvingApprovalId(null);
     }
-  }, [loadBundle, resolvingApprovalId, showTransientNotice, triggerCelebration, triggerFailureAlert]);
+  }, [loadBundle, mattersById, resolvingApprovalId, showTransientNotice, triggerCelebration, triggerFailureAlert]);
 
   const handlePetDropTextOrLink = useCallback((event: DragEvent<HTMLDivElement>) => {
     const dt = event.dataTransfer;
@@ -1062,14 +1065,16 @@ export function DesktopPetWindow() {
       for (const ap of pendingApprovals) {
         if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
+        const matterTitle = ap.rootTaskId ? mattersById.get(ap.rootTaskId)?.task.title?.trim() : undefined;
+        const displayTitle = formatApprovalDisplayTitle(ap, { contextTitle: matterTitle });
         const engineLabel = typeof ap.detail?.engine === "string" && ap.detail.engine.trim()
           ? ap.detail.engine.trim()
           : (typeof ap.detail?.runtimeName === "string" ? ap.detail.runtimeName : "");
         void invoke("desktop_notify", {
           id: `live-approval:${ap.id}`,
           title: "需要审批确认",
-          subtitle: [agent?.name, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
-          body: ap.title,
+          subtitle: [agent?.name, matterTitle, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
+          body: displayTitle,
           target: { section: "inbox" },
         }).catch(() => {});
       }
@@ -1081,7 +1086,7 @@ export function DesktopPetWindow() {
       approvalsHydratedRef.current = true;
       setBubbleQueue((prev) => pruneResolvedApprovalBubbles(prev, liveIds, seen));
     }
-  }, [agentsById, bundle, pendingApprovals]);
+  }, [agentsById, bundle, mattersById, pendingApprovals]);
 
   // Clear pending bubbles once user expands the full Mini Hub
   useEffect(() => {
@@ -1698,6 +1703,8 @@ export function DesktopPetWindow() {
                     </div>
                     {pendingApprovals.slice(0, 2).map((ap) => {
                       const requester = ap.agentId ? agentsById.get(ap.agentId) : undefined;
+                      const matterTitle = ap.rootTaskId ? mattersById.get(ap.rootTaskId)?.task.title?.trim() : undefined;
+                      const displayTitle = formatApprovalDisplayTitle(ap, { contextTitle: matterTitle });
                       const busyAp = resolvingApprovalId === ap.id;
                       const opts: DecisionOption[] = resolveApprovalDisplayOptions(ap);
                       return (
@@ -1705,10 +1712,13 @@ export function DesktopPetWindow() {
                           <div className="dp-approval-head">
                             <span className="dp-status-dot" data-tone="warn" />
                             <div className="dp-approval-copy">
-                              <strong>{ap.title}</strong>
+                              <strong>{displayTitle}</strong>
                               <span>
-                                {requester ? `${requester.name} · ` : ""}
-                                {cleanPlainExcerpt(ap.summary, 68) || "等待你的确认"}
+                                {[
+                                  requester?.name,
+                                  matterTitle,
+                                  cleanPlainExcerpt(ap.summary, 68) || "等待你的确认",
+                                ].filter(Boolean).join(" · ")}
                               </span>
                             </div>
                           </div>

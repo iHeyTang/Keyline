@@ -2446,6 +2446,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             const ev = entry.item;
             const presentation = classifyMatterTimelineItem(ev, {
               rootTaskId: matter.task.id,
+              matterTitle: matter.task.title,
               decisions: xray?.decisions,
               timeline,
               foldedDecisionIds: foldedApprovals.foldedDecisionIds,
@@ -2908,6 +2909,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onResolve={onResolveApproval}
             onSecretSubmitted={() => onRefresh(matter.task.id)}
             onOpenLink={onOpenLink}
+            contextTitle={matter.task.title}
             showAgentBadge
           />
         )}

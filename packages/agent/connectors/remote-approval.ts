@@ -155,17 +155,22 @@ export function formatRemoteApprovalPrompt(params: {
   shortCode: string;
   approval: ApprovalRequest;
   agentName?: string;
+  matterTitle?: string;
   totalPendingCount?: number;
 }): string {
-  const { shortCode, approval, agentName, totalPendingCount } = params;
+  const { shortCode, approval, agentName, matterTitle, totalPendingCount } = params;
   const headerParts = [`[待拍板 ${shortCode}]`];
   if (agentName?.trim()) headerParts.push(agentName.trim());
   if (typeof totalPendingCount === "number" && totalPendingCount > 1) {
     headerParts.push(`（当前共 ${totalPendingCount} 条待拍板）`);
   }
 
+  const cleanMatterTitle = matterTitle?.trim();
   const lines: string[] = [
     headerParts.join(" "),
+    ...(cleanMatterTitle && !approval.title.includes(cleanMatterTitle)
+      ? [`任务：${truncateLine(cleanMatterTitle, 100)}`]
+      : []),
     `事项：${truncateLine(approval.title, 160)}`,
   ];
 
@@ -671,6 +676,7 @@ function buildCompactCardContent(
   approval: ApprovalRequest,
   options: DecisionOption[],
   promoteFullOptionsInPreview = false,
+  matterTitle?: string,
 ): CompactCardContent {
   const detail = approval.detail && typeof approval.detail === "object"
     ? approval.detail
@@ -736,6 +742,10 @@ function buildCompactCardContent(
   const previewParts: string[] = [`**${compactTitle}**`];
 
   const inlineMeta: string[] = [];
+  const cleanMatterTitle = matterTitle?.trim();
+  if (cleanMatterTitle && !approval.title.includes(cleanMatterTitle)) {
+    inlineMeta.push(`任务：${truncateLine(cleanMatterTitle, 44)}`);
+  }
   if (approval.actionKind === "browser_takeover") {
     const reasonLabel = typeof detail.reasonLabel === "string" && detail.reasonLabel.trim()
       ? detail.reasonLabel.trim()
@@ -881,6 +891,7 @@ export interface FeishuApprovalCardParams {
   shortCode: string;
   approval: ApprovalRequest;
   agentName?: string;
+  matterTitle?: string;
   totalPendingCount?: number;
   state: "pending" | "resolved";
   source?: "desktop" | "mobile";
@@ -893,11 +904,11 @@ export interface FeishuApprovalCardParams {
  * - `state: "resolved"` updates in-place to a single-line compact audit strip (with buttons removed).
  */
 export function buildFeishuApprovalCard(params: FeishuApprovalCardParams): Record<string, unknown> {
-  const { shortCode, approval, agentName, totalPendingCount, state, source, chosenLabel } = params;
+  const { shortCode, approval, agentName, matterTitle, totalPendingCount, state, source, chosenLabel } = params;
   const cleanAgent = agentName?.trim() || "Keyline 伙伴";
   const options = defaultApprovalOptions(approval);
   const overflowButtons = state === "pending" && hasOverflowingFeishuButton(options);
-  const compact = buildCompactCardContent(approval, options, overflowButtons);
+  const compact = buildCompactCardContent(approval, options, overflowButtons, matterTitle);
 
   const elements: Array<Record<string, unknown>> = [];
   let headerTemplate: string;
