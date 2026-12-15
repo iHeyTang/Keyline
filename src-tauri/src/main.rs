@@ -16,6 +16,7 @@ mod qr_decode;
 mod records;
 mod shortcut;
 mod system_clipboard;
+mod video_poster;
 
 fn main() {
     launcher::run();

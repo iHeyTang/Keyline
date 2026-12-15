@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Tooltip } from "../../packages/ui/index.js";
@@ -8,6 +8,7 @@ import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
 import {
   MAX_IN_MEMORY_PREVIEW_BYTES,
+  artifactPosterUrl,
   artifactStreamUrl,
   readAgentArtifactBlob,
   readAgentArtifactBytes,
@@ -18,6 +19,7 @@ import {
   readWorkspaceFileBytes,
   readWorkspaceFileSliceRpc,
   toolImageStreamUrl,
+  workspaceFilePosterUrl,
   workspaceFileStreamUrl,
   type ToolImageTarget,
   type WorkspaceFileTarget,
@@ -34,6 +36,7 @@ import {
   inferPreviewMimeType,
   parseDelimitedTable,
   parseZipDirectory,
+  pickSmartVideoPreviewTime,
   type ArtifactPreviewKind,
   type ZipEntryInfo,
 } from "./artifact-preview-model";
@@ -56,6 +59,10 @@ export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "siz
 
 const TEXT_PREVIEW_BYTES = 256 * 1024;
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5] as const;
+
+function supportsNativeVideoPoster(name: string): boolean {
+  return isTauri() && !/\.(?:webm|ogv)$/i.test(name);
+}
 
 interface MediaDimensions {
   width: number;
@@ -594,11 +601,15 @@ function currentFullscreenElement(): Element | null {
 
 function ArtifactVideoPlayer({
   url,
+  poster,
+  autoPlay = false,
   variant,
   onDimensions,
   onError,
 }: {
   url: string;
+  poster?: string;
+  autoPlay?: boolean;
   variant: "inline" | "modal";
   onDimensions?(dims: MediaDimensions): void;
   onError(): void;
@@ -606,6 +617,9 @@ function ArtifactVideoPlayer({
   const shellRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const showingPreviewFrameRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const autoPlayedRef = useRef(false);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -638,6 +652,9 @@ function ArtifactVideoPlayer({
   }, [clearHideTimer]);
 
   useEffect(() => {
+    showingPreviewFrameRef.current = false;
+    userInteractedRef.current = false;
+    autoPlayedRef.current = false;
     setPlaying(false);
     setCurrentTime(0);
     setDuration(0);
@@ -645,6 +662,15 @@ function ArtifactVideoPlayer({
     setRateIndex(0);
     clearHideTimer();
   }, [url, clearHideTimer]);
+
+  useEffect(() => {
+    if (!autoPlay || autoPlayedRef.current) return;
+    const el = videoRef.current;
+    if (!el) return;
+    autoPlayedRef.current = true;
+    userInteractedRef.current = true;
+    void el.play().catch(() => {});
+  }, [autoPlay, url]);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
 
@@ -692,8 +718,13 @@ function ArtifactVideoPlayer({
   const togglePlay = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
+    userInteractedRef.current = true;
     if (el.paused || el.ended) {
-      if (el.ended) el.currentTime = 0;
+      if (el.ended || showingPreviewFrameRef.current) {
+        showingPreviewFrameRef.current = false;
+        el.currentTime = 0;
+        setCurrentTime(0);
+      }
       void el.play().catch(() => {});
       revealControlsBriefly();
     } else {
@@ -704,6 +735,8 @@ function ArtifactVideoPlayer({
   const seekTo = useCallback((time: number) => {
     const el = videoRef.current;
     if (!el || !Number.isFinite(time)) return;
+    userInteractedRef.current = true;
+    showingPreviewFrameRef.current = false;
     const clamped = Math.min(Math.max(0, time), Number.isFinite(el.duration) ? el.duration : time);
     el.currentTime = clamped;
     setCurrentTime(clamped);
@@ -859,8 +892,10 @@ function ArtifactVideoPlayer({
         ref={videoRef}
         className="agent-video-element"
         src={url}
+        poster={poster}
+        autoPlay={autoPlay}
         playsInline
-        preload="metadata"
+        preload={autoPlay ? "auto" : "metadata"}
         onClick={(e) => {
           e.stopPropagation();
           togglePlay();
@@ -872,17 +907,36 @@ function ArtifactVideoPlayer({
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
           syncDimensions(el);
-          setDuration(Number.isFinite(el.duration) ? el.duration : 0);
+          const d = Number.isFinite(el.duration) ? el.duration : 0;
+          setDuration(d);
           syncBuffered(el);
+          if (!poster && !autoPlay && !userInteractedRef.current && d > 0.4) {
+            const previewTime = pickSmartVideoPreviewTime(d);
+            if (previewTime > 0) {
+              showingPreviewFrameRef.current = true;
+              try {
+                el.currentTime = previewTime;
+              } catch {
+                showingPreviewFrameRef.current = false;
+              }
+            }
+          }
         }}
         onLoadedData={(e) => syncDimensions(e.currentTarget)}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d)) setDuration(d);
         }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onTimeUpdate={(e) => {
+          if (showingPreviewFrameRef.current && e.currentTarget.paused) return;
+          setCurrentTime(e.currentTarget.currentTime);
+        }}
         onProgress={(e) => syncBuffered(e.currentTarget)}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          userInteractedRef.current = true;
+          showingPreviewFrameRef.current = false;
+          setPlaying(true);
+        }}
         onPause={() => {
           setPlaying(false);
           clearHideTimer();
@@ -1121,13 +1175,25 @@ function InlineMediaArtifactCard({
   active?: boolean;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
-  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, true);
+  const posterUrl = useMemo(
+    () => (kind === "video" && supportsNativeVideoPoster(artifact.name) ? artifactPosterUrl(artifact) : undefined),
+    [artifact.id, artifact.name, kind],
+  );
+  const [playingInline, setPlayingInline] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [posterLoaded, setPosterLoaded] = useState(false);
+  const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
+
+  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
   const [dimensions, setDimensions] = useState<MediaDimensions | null>(
     () => mediaDimensionsCache.get(artifact.id) ?? null,
   );
 
   useEffect(() => {
     setDimensions(mediaDimensionsCache.get(artifact.id) ?? null);
+    setPlayingInline(false);
+    setPosterFailed(false);
+    setPosterLoaded(false);
   }, [artifact.id]);
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
@@ -1155,9 +1221,45 @@ function InlineMediaArtifactCard({
     return (
       <Card className="agent-media-card" data-media="video" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
         <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
-          {url && stage !== "failed" ? (
+          {showPosterCover && posterUrl ? (
+            <button
+              type="button"
+              className="agent-media-poster-stage"
+              aria-label={`播放视频 ${artifact.name}`}
+              onClick={() => setPlayingInline(true)}
+            >
+              {posterLoaded && mediaLayout && !mediaLayout.exactFit && (
+                <img
+                  className="agent-media-poster-backdrop"
+                  src={posterUrl}
+                  alt=""
+                  aria-hidden="true"
+                />
+              )}
+              <img
+                key={posterUrl}
+                className="agent-media-poster-img"
+                data-loaded={posterLoaded || undefined}
+                src={posterUrl}
+                alt={artifact.name}
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  setPosterLoaded(true);
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    handleDimensions({ width: el.naturalWidth, height: el.naturalHeight });
+                  }
+                }}
+                onError={() => setPosterFailed(true)}
+              />
+              <span className="agent-video-center-play" aria-hidden="true">
+                <PlayGlyph size={15} />
+              </span>
+            </button>
+          ) : url && stage !== "failed" ? (
             <ArtifactVideoPlayer
               url={url}
+              poster={!posterFailed ? posterUrl : undefined}
+              autoPlay={playingInline}
               variant="inline"
               onDimensions={handleDimensions}
               onError={handleMediaError}
@@ -1534,6 +1636,7 @@ export function AgentArtifactPreview({
       leadingAction={leadingAction}
       onClose={onClose}
       streamUrl={artifactStreamUrl(artifact)}
+      posterUrl={supportsNativeVideoPoster(artifact.name) ? artifactPosterUrl(artifact) : undefined}
       loadBlob={(signal) => readAgentArtifactBlob(artifact, signal)}
       loadBytes={(signal) => readAgentArtifactBytes(artifact, signal)}
       readTextSlice={async (length) => invoke<{ base64: string; nextOffset: number | null }>(
@@ -1580,6 +1683,7 @@ export function WorkspaceFilePreview({
       onClose={onClose}
       subtitlePrefix={!compact && target.relativePath !== target.name ? target.relativePath : undefined}
       streamUrl={streamUrl}
+      posterUrl={supportsNativeVideoPoster(target.name) ? workspaceFilePosterUrl(target) : undefined}
       loadBlob={(signal) => readWorkspaceFileBlob(target, signal)}
       loadBytes={(signal) => readWorkspaceFileBytes(target, signal)}
       readTextSlice={(length) => readWorkspaceFileSliceRpc(target, 0, length)}
@@ -1671,6 +1775,7 @@ function FilePreviewCore({
   onClose,
   subtitlePrefix,
   streamUrl,
+  posterUrl,
   loadBlob,
   loadBytes,
   readTextSlice,
@@ -1684,6 +1789,7 @@ function FilePreviewCore({
   onClose?: () => void;
   subtitlePrefix?: string;
   streamUrl: string;
+  posterUrl?: string;
   loadBlob: (signal: AbortSignal) => Promise<Blob>;
   loadBytes: (signal: AbortSignal) => Promise<Uint8Array>;
   readTextSlice: (length: number) => Promise<{ base64: string; nextOffset: number | null }>;
@@ -1904,6 +2010,7 @@ function FilePreviewCore({
         ) : effectivePreview.kind === "video" ? (
           <ArtifactVideoPlayer
             url={effectivePreview.url}
+            poster={posterUrl}
             variant="modal"
             onDimensions={handleModalMediaDimensions}
             onError={mediaSource.handleMediaError}

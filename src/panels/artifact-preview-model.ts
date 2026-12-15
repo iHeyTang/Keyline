@@ -396,8 +396,9 @@ export interface InlineMediaLayout {
 }
 
 /**
- * Computes tight inline card & media stage dimensions from natural video/image pixels
- * so portrait (9:16), square (1:1), and landscape (16:9) media render without black pillarboxes.
+ * Computes compact inline card & media stage dimensions from natural video/image pixels
+ * so portrait (9:16), square (1:1), and landscape (16:9) media stay scannable in chat
+ * without hogging vertical space, while letting multi-media turns sit side by side.
  */
 export function computeInlineMediaLayout(
   naturalWidth: number,
@@ -413,18 +414,18 @@ export function computeInlineMediaLayout(
     return null;
   }
   const ratio = naturalWidth / naturalHeight;
-  const minCardWidth = kind === "video" ? 228 : 200;
+  const minCardWidth = kind === "video" ? 156 : 148;
   let maxWidth: number;
   let maxHeight: number;
   if (ratio < 0.9) {
-    maxWidth = kind === "video" ? 320 : 300;
-    maxHeight = kind === "video" ? 420 : 340;
+    maxWidth = kind === "video" ? 180 : 176;
+    maxHeight = kind === "video" ? 208 : 196;
   } else if (ratio <= 1.1) {
-    maxWidth = kind === "video" ? 340 : 300;
-    maxHeight = kind === "video" ? 340 : 300;
+    maxWidth = kind === "video" ? 184 : 176;
+    maxHeight = kind === "video" ? 184 : 176;
   } else {
-    maxWidth = kind === "video" ? 440 : 400;
-    maxHeight = kind === "video" ? 340 : 300;
+    maxWidth = kind === "video" ? 288 : 272;
+    maxHeight = kind === "video" ? 168 : 168;
   }
 
   let stageWidth: number;
@@ -445,6 +446,19 @@ export function computeInlineMediaLayout(
     aspectRatio: `${Math.round(naturalWidth)} / ${Math.round(naturalHeight)}`,
     exactFit: cardWidth === stageWidth,
   };
+}
+
+/**
+ * Picks a fallback timestamp past typical black fade-in intros when a native poster
+ * image is unavailable (e.g. WebM or non-macOS runtimes).
+ */
+export function pickSmartVideoPreviewTime(duration: number): number {
+  if (!Number.isFinite(duration) || duration <= 0.4) return 0;
+  const upperBound = Math.max(0, duration - 0.1);
+  if (duration >= 4) {
+    return Math.min(upperBound, Math.min(1.8, duration * 0.12));
+  }
+  return Math.min(upperBound, Math.max(0.15, duration * 0.25));
 }
 
 export function formatMediaTime(seconds: number): string {

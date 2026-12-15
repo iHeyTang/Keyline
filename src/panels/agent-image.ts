@@ -43,6 +43,12 @@ export function artifactStreamUrl(artifact: { id: string; name: string }): strin
   return `${origin}/${encodeURIComponent(artifact.id)}/${tail}`;
 }
 
+export function artifactPosterUrl(artifact: { id: string }): string {
+  const isWin = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
+  const origin = isWin ? "http://keyline-artifact.localhost" : "keyline-artifact://localhost";
+  return `${origin}/_poster/${encodeURIComponent(artifact.id)}.jpg`;
+}
+
 export function workspaceFileStreamUrl(target: WorkspaceFileTarget): string {
   const isWin = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
   const origin = isWin ? "http://keyline-artifact.localhost" : "keyline-artifact://localhost";
@@ -57,6 +63,20 @@ export function workspaceFileStreamUrl(target: WorkspaceFileTarget): string {
   params.set("path", target.relativePath);
   if (target.updatedAt) params.set("v", String(target.updatedAt));
   return `${origin}/_ws/${tail}?${params.toString()}`;
+}
+
+export function workspaceFilePosterUrl(target: WorkspaceFileTarget): string {
+  const isWin = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
+  const origin = isWin ? "http://keyline-artifact.localhost" : "keyline-artifact://localhost";
+  const params = new URLSearchParams();
+  params.set("scope", target.scope);
+  if (target.agentId) params.set("agentId", target.agentId);
+  if (target.taskId) params.set("taskId", target.taskId);
+  if (target.orgId) params.set("orgId", target.orgId);
+  if (target.rootKey) params.set("rootKey", target.rootKey);
+  params.set("path", target.relativePath);
+  if (target.updatedAt) params.set("v", String(target.updatedAt));
+  return `${origin}/_ws_poster/poster.jpg?${params.toString()}`;
 }
 
 export async function readWorkspaceFileSliceRpc(

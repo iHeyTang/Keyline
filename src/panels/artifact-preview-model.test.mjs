@@ -12,6 +12,7 @@ import {
   inferPreviewMimeType,
   parseDelimitedTable,
   parseZipDirectory,
+  pickSmartVideoPreviewTime,
   shouldPreviewArtifactInSidebar,
 } from "./artifact-preview-model.ts";
 
@@ -125,47 +126,81 @@ test("parseZipDirectory and extractZipEntryBytes list and decompress stored and 
   assert.equal(new TextDecoder().decode(tsxBytes), "export const FPS = 30;\n");
 });
 
-test("computeInlineMediaLayout sizes portrait, square, and landscape videos tightly without black pillarboxes", () => {
-  // 9:16 portrait video (1080x1920) -> 236x420 exact fit
+test("computeInlineMediaLayout sizes portrait, square, and landscape media compactly and picks smart preview timestamps", () => {
+  // 9:16 portrait video (1080x1920) -> compact 208px height with 156px min card width
   const vertical = computeInlineMediaLayout(1080, 1920, "video");
   assert.deepEqual(vertical, {
-    cardWidth: 236,
-    stageWidth: 236,
-    stageHeight: 420,
+    cardWidth: 156,
+    stageWidth: 117,
+    stageHeight: 208,
     aspectRatio: "1080 / 1920",
+    exactFit: false,
+  });
+
+  // 3:4 portrait video (1080x1440) -> 156x208 exact fit
+  const threeFour = computeInlineMediaLayout(1080, 1440, "video");
+  assert.deepEqual(threeFour, {
+    cardWidth: 156,
+    stageWidth: 156,
+    stageHeight: 208,
+    aspectRatio: "1080 / 1440",
     exactFit: true,
   });
 
-  // 16:9 landscape video (1920x1080) -> 440x248 exact fit
+  // 16:9 landscape video (1920x1080) -> 288x162 exact fit
   const wide = computeInlineMediaLayout(1920, 1080, "video");
   assert.deepEqual(wide, {
-    cardWidth: 440,
-    stageWidth: 440,
-    stageHeight: 248,
+    cardWidth: 288,
+    stageWidth: 288,
+    stageHeight: 162,
     aspectRatio: "1920 / 1080",
     exactFit: true,
   });
 
-  // 1:1 square video -> 340x340 exact fit
+  // 1:1 square video -> 184x184 exact fit
   const square = computeInlineMediaLayout(1080, 1080, "video");
   assert.deepEqual(square, {
-    cardWidth: 340,
-    stageWidth: 340,
-    stageHeight: 340,
+    cardWidth: 184,
+    stageWidth: 184,
+    stageHeight: 184,
     aspectRatio: "1080 / 1080",
     exactFit: true,
   });
 
-  // Ultra-tall 9:21 video caps height and keeps minimum card width
+  // Ultra-tall 9:21 video caps height at 208 and keeps minimum card width
   const ultraTall = computeInlineMediaLayout(900, 2100, "video");
-  assert.equal(ultraTall.cardWidth, 228);
-  assert.equal(ultraTall.stageWidth, 180);
-  assert.equal(ultraTall.stageHeight, 420);
+  assert.equal(ultraTall.cardWidth, 156);
+  assert.equal(ultraTall.stageWidth, 89);
+  assert.equal(ultraTall.stageHeight, 208);
   assert.equal(ultraTall.exactFit, false);
+
+  // Compact image bounds
+  assert.deepEqual(computeInlineMediaLayout(1920, 1080, "image"), {
+    cardWidth: 272,
+    stageWidth: 272,
+    stageHeight: 153,
+    aspectRatio: "1920 / 1080",
+    exactFit: true,
+  });
+  assert.deepEqual(computeInlineMediaLayout(1080, 1920, "image"), {
+    cardWidth: 148,
+    stageWidth: 110,
+    stageHeight: 196,
+    aspectRatio: "1080 / 1920",
+    exactFit: false,
+  });
 
   // Invalid dimensions
   assert.equal(computeInlineMediaLayout(0, 1080, "video"), null);
   assert.equal(computeInlineMediaLayout(Number.NaN, 1080, "video"), null);
+
+  // Smart fallback preview timestamps skip black intro frames
+  assert.equal(pickSmartVideoPreviewTime(0), 0);
+  assert.equal(pickSmartVideoPreviewTime(0.3), 0);
+  assert.equal(pickSmartVideoPreviewTime(Number.NaN), 0);
+  assert.equal(pickSmartVideoPreviewTime(60), 1.8);
+  assert.equal(pickSmartVideoPreviewTime(10), 1.2);
+  assert.equal(pickSmartVideoPreviewTime(2), 0.5);
 
   // Time formatting
   assert.equal(formatMediaTime(0), "0:00");
@@ -173,6 +208,12 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape videos tigh
   assert.equal(formatMediaTime(65), "1:05");
   assert.equal(formatMediaTime(3661), "1:01:01");
   assert.equal(formatMediaTime(Number.NaN), "0:00");
+
+  // Multi-media container wraps horizontally so 16:9 + 9:16 videos sit side by side
+  const agentCss = readFileSync(new URL("./agent.css", import.meta.url), "utf8");
+  const artifactsRule = agentCss.match(/\.agent-artifacts\s*\{[^}]*\}/s)?.[0] ?? "";
+  assert.match(artifactsRule, /display:\s*flex/);
+  assert.match(artifactsRule, /flex-wrap:\s*wrap/);
 });
 
 test("shouldPreviewArtifactInSidebar routes all artifact badges and cards (including media) to the Files sidebar", () => {
