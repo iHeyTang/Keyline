@@ -19,6 +19,7 @@ import { looksLikeJsonText, parseDiffFenceToSides } from "../shared/tool-trigger
 interface AgentMarkdownProps {
   text: string;
   incomplete: boolean;
+  superseded?: boolean;
   onOpenLink: (href: string) => void;
   onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
@@ -30,6 +31,7 @@ const REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remarkPlugins
 
 const VisualContext = createContext<{
   lines?: string[];
+  superseded?: boolean;
   footnotePrefix: string;
   footnoteLabelId: string;
   onOpenLink?: (href: string) => void;
@@ -132,7 +134,7 @@ function MarkdownCodeBlock({
 }
 
 const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
-  const { lines, onOpenLink, onOpenVisual } = useContext(VisualContext);
+  const { lines, superseded, onOpenLink, onOpenVisual } = useContext(VisualContext);
   const code = node?.children.length === 1 ? node.children[0] : undefined;
   if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
   const classes = code.properties.className;
@@ -149,7 +151,7 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     }
     const surface = parseInlineA2UIBlock(source, `inline-${node?.position?.start.line ?? 0}`);
     if (surface && onOpenLink) {
-      return <InlineA2UICard surface={surface} onOpenLink={onOpenLink} />;
+      return <InlineA2UICard surface={surface} onOpenLink={onOpenLink} superseded={superseded} />;
     }
     return <pre {...props}>{children}</pre>;
   }
@@ -243,6 +245,7 @@ const MARKDOWN_COMPONENTS: Components = {
 const MarkdownBlock = memo(function MarkdownBlock({
   text,
   incomplete,
+  superseded,
   footnotePrefix,
   footnoteLabelId,
   remarkRehypeOptions,
@@ -252,6 +255,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
 }: {
   text: string;
   incomplete: boolean;
+  superseded?: boolean;
   footnotePrefix: string;
   footnoteLabelId: string;
   remarkRehypeOptions: {
@@ -267,12 +271,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
   const visuals = useMemo(
     () => ({
       lines: incomplete ? text.split("\n") : undefined,
+      superseded,
       footnotePrefix,
       footnoteLabelId,
       onOpenLink,
       onOpenVisual,
     }),
-    [incomplete, text, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
+    [incomplete, text, superseded, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
   );
 
   return (
@@ -290,7 +295,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
-export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
@@ -319,6 +324,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
             key={index}
             text={block}
             incomplete={index === streamingBlocks.length - 1}
+            superseded={superseded}
             footnotePrefix={footnotePrefix}
             footnoteLabelId={footnoteLabelId}
             remarkRehypeOptions={remarkRehypeOptions}
@@ -331,6 +337,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, onO
         <MarkdownBlock
           text={displayText}
           incomplete={incomplete}
+          superseded={superseded}
           footnotePrefix={footnotePrefix}
           footnoteLabelId={footnoteLabelId}
           remarkRehypeOptions={remarkRehypeOptions}

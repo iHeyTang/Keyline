@@ -78,6 +78,7 @@ export interface ChatTurnRowProps {
   sentExternalMsgIds: Record<string, boolean>;
   guidanceMessageIds?: ReadonlySet<string>;
   isHistorical: boolean;
+  isLatestRun?: boolean;
   canRecoverRun?: boolean;
   onRecoverRun?: (run: Run, originalUserText: string) => Promise<void> | void;
   onOpenAgentById: (agentId: string) => void;
@@ -114,6 +115,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   sentExternalMsgIds,
   guidanceMessageIds,
   isHistorical,
+  isLatestRun = true,
   canRecoverRun = false,
   onRecoverRun,
   onOpenAgentById,
@@ -303,6 +305,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   <AgentMarkdown
                     text={msg.text}
                     incomplete={isMessageIncomplete}
+                    superseded={!isLatestRun || replyIdx < visibleReplies.length - 1}
                     onOpenLink={onOpenLink}
                   />
                   {replyIdx === visibleReplies.length - 1

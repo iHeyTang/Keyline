@@ -2143,12 +2143,16 @@ export const MatterXrayView = memo(function MatterXrayView({
   const threadColumnNode = (
     <MatterReplyInteractionProvider
       matterId={matter.task.id}
+      matterClosed={interactionState === "closed"}
       workingLedger={workingLedger}
       busy={ledgerBusy || instructing}
       onPatchLedger={handlePatchLedger}
       onSendPrompt={handleSendLedgerPrompt}
       onPrefillPrompt={handlePrefillComposerPrompt}
       onOpenLedger={handleOpenLedgerOverview}
+      onCloseMatter={onSetDisposition && canMarkMatterComplete(interactionState)
+        ? () => onSetDisposition(matter.task.id, "closed")
+        : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
       <MatterLedgerContextStrip
@@ -2435,7 +2439,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </div>
                   )}
                   <div className="pp-assistant-body">
-                    <AgentMarkdown text={matter.task.result.text} incomplete={false} onOpenLink={onOpenLink} />
+                    <AgentMarkdown
+                      text={matter.task.result.text}
+                      incomplete={false}
+                      superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                      onOpenLink={onOpenLink}
+                    />
                     {isRootIncompleteTerminal && !showRootRecoveryCard && (
                       <p className="pp-assistant-terminal-note" role="status">
                         {matter.task.error?.trim() || (
@@ -2694,7 +2703,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                       <>
                         {followupBody ? (
                           <div className="pp-assistant-body">
-                            <AgentMarkdown text={ev.body} incomplete={isFollowupActive} onOpenLink={onOpenLink} />
+                            <AgentMarkdown
+                              text={ev.body}
+                              incomplete={isFollowupActive}
+                              superseded={hasSubsequentConversation}
+                              onOpenLink={onOpenLink}
+                            />
                             {isFollowupIncompleteTerminal && !showFollowupRecoveryCard && (
                               <p className="pp-assistant-terminal-note" role="status">
                                 {followupError?.trim() || (
@@ -2873,7 +2887,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div className="pp-thread-item-title">{ev.title}</div>
                 )}
                 <div className="pp-assistant-body">
-                  <AgentMarkdown text={bodyText} incomplete={false} onOpenLink={onOpenLink} />
+                  <AgentMarkdown
+                    text={bodyText}
+                    incomplete={false}
+                    superseded={hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                    onOpenLink={onOpenLink}
+                  />
                 </div>
                 {linkedArtifacts.length > 0 && (
                   <div className="pp-handoff-artifacts">

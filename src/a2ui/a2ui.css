@@ -1809,3 +1809,21 @@
 .a2ui-inline-feedback[data-tone="warn"] {
   color: var(--keyline-status-warning, #d97706);
 }
+
+/* Historical (superseded) receipt cards: keep read-only links calm & clickable, clearly dim locked actions */
+.a2ui-root.a2ui-inline-host[data-superseded="true"] .keyline-button[data-variant="filled"]:not(:disabled):not([data-destructive]):not(.a2ui-btn-danger) {
+  background: var(--a2ui-surface-input);
+  border-color: var(--a2ui-border-crisp);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.a2ui-root.a2ui-inline-host[data-superseded="true"] .keyline-button[data-variant="filled"]:not(:disabled):not([data-destructive]):not(.a2ui-btn-danger):hover {
+  background: var(--pp-row-hover, var(--keyline-state-hover));
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 16%, transparent);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}

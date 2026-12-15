@@ -23,11 +23,13 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`keyline://` �
 - 一键发送继续指令给当前伙伴：`{"name":"send_prompt","context":{"prompt":"..."}}`（也可简写为 `"prompt":"..."`；支持 `{{field}}` 模板插值引用 `dataModel` 表单值）
 - 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（也可简写为 `"prefill":"..."`）
 - 复制内容到剪贴板：`{"name":"copy_text","context":{"text":"..."}}`（也可简写为 `"copy":"..."`）
+- 标记当前任务完成（仅任务会话生效，可选）：`{"name":"close_matter"}`（也可简写为 `"closeMatter":true`，仅当整件任务确已收尾闭环时按实际情况选用，不要在仍有未完成事项或简单过程回复时盲目放置）
 
 ### 设计约束（必须遵守）
-1. **宁缺毋滥**：简单一两句问答不需要画卡片；仅当需要结构化状态回执、下一步动作按钮或选项确认时输出 1 张卡片。
+1. **按需使用、宁缺毋滥**：简单问答不需要画卡片；当需要展示结构化状态回执、可执行下一步按钮、选项确认，或整件任务收尾需要给用户一个收口卡（可按需附带「确认完成」按钮）时输出 1 张精简卡片。
 2. **主次按钮层级清晰**：同一行按钮里**最多只有 1 个主按钮**（`variant: "filled"`）且**放在最左侧**，其余按钮一律用次按钮（`variant: "glass"`）或文字按钮（`variant: "text"`），避免两个主按钮争抢视线。
 3. **不要复述正文**：卡片只放精炼状态与真正可点击的下一步，不把正文段落再抄一遍。
+4. **历史轮次自动保护**：当该条消息后面产生新对话后，宿主会自动锁定历史卡片里的派发/结案类按钮（`send_prompt` / `prefill_prompt` / `close_matter`），同时保留链接打开与复制按钮继续可用。
 
 ### 典型示例：交付状态与下一步回执卡
 
@@ -51,6 +53,33 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`keyline://` �
         { "type": "Button", "label": "创建 GitHub 只读令牌", "variant": "filled", "href": "https://github.com/settings/personal-access-tokens/new" },
         { "type": "Button", "label": "保存令牌并验收认证刷新", "variant": "glass", "prompt": "我已创建 GitHub 只读令牌，请弹出机密卡让我保存并验收认证刷新。" },
         { "type": "Button", "label": "打开下载统计卡片", "variant": "glass", "href": "keyline://tool/mofli-downloads" }
+      ]
+    }
+  ]
+}
+```
+
+### 典型示例：整件任务收尾时的可选结案回执卡
+
+```a2ui
+{
+  "type": "Card",
+  "padding": "md",
+  "children": [
+    {
+      "type": "Row",
+      "justify": "between",
+      "children": [
+        { "type": "Text", "variant": "subtitle", "text": "隔离工作树已清理，本次文档更新与验收全部完成" },
+        { "type": "Badge", "label": "已收尾", "tone": "ok" }
+      ]
+    },
+    {
+      "type": "Row",
+      "gap": "sm",
+      "children": [
+        { "type": "Button", "label": "确认完成", "variant": "filled", "action": { "name": "close_matter" } },
+        { "type": "Button", "label": "打开线上文档", "variant": "glass", "href": "https://docs.example.com" }
       ]
     }
   ]

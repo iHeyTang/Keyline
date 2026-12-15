@@ -637,6 +637,35 @@ export function isA2UIFenceLanguage(lang: string): boolean {
   return A2UI_FENCE_LANGUAGES.has(lang.trim().toLowerCase());
 }
 
+const READ_ONLY_INLINE_A2UI_ACTIONS = new Set([
+  "open_link",
+  "open_url",
+  "open",
+  "copy",
+  "copy_text",
+  "open_overview",
+  "open_ledger",
+  "toast",
+]);
+
+const CLOSE_MATTER_INLINE_A2UI_ACTIONS = new Set([
+  "close_matter",
+  "mark_complete",
+  "complete_matter",
+]);
+
+export function isReadOnlyInlineA2UIAction(actionName: string): boolean {
+  return READ_ONLY_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
+}
+
+export function isCloseMatterA2UIAction(actionName: string): boolean {
+  return CLOSE_MATTER_INLINE_A2UI_ACTIONS.has(actionName.trim().toLowerCase());
+}
+
+export function isMutatingInlineA2UIAction(actionName: string): boolean {
+  return !isReadOnlyInlineA2UIAction(actionName);
+}
+
 const SAFE_A2UI_HREF_RE = /^(?:https?:\/\/|keyline:\/\/)/i;
 
 export function isSafeA2UIHref(raw: unknown): string | undefined {
@@ -714,6 +743,9 @@ function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec
   if (typeof obj.copy === "string" && obj.copy.trim()) {
     return { name: "copy_text", context: { text: obj.copy } };
   }
+  if (obj.closeMatter === true) {
+    return { name: "close_matter" };
+  }
   return undefined;
 }
 
@@ -772,12 +804,16 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       next.variant = normalizeButtonVariant(next.variant);
       const spec = normalizeInlineActionSpec(next);
       if (!spec) return null;
+      if (isCloseMatterA2UIAction(spec.name) && (!next.label || (typeof next.label === "string" && !next.label.trim()))) {
+        next.label = "确认完成";
+      }
       next.action = spec;
       delete next.href;
       delete next.url;
       delete next.prompt;
       delete next.prefill;
       delete next.copy;
+      delete next.closeMatter;
       break;
     }
     case "Timeline":

@@ -6218,6 +6218,7 @@ export function AgentWorkspaceWindow({
                             sentExternalMsgIds={turnSentExternal}
                             guidanceMessageIds={secretGuidanceIdsByRun.get(run.id)}
                             isHistorical={allRuns.length >= 16 && runIdx < allRuns.length - 8 && run.status !== "running"}
+                            isLatestRun={runIdx === allRuns.length - 1}
                             canRecoverRun={
                               runIdx === allRuns.length - 1
                               && (run.status === "interrupted" || run.status === "failed")

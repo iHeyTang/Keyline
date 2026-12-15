@@ -1,16 +1,22 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getDataAtPath,
+  isCloseMatterA2UIAction,
+  isReadOnlyInlineA2UIAction,
   isSafeA2UIHref,
+  resolveActionContext,
+  type A2UIActionSpec,
   type A2UISurfaceState,
   type A2UIUserAction,
 } from "../../packages/agent/a2ui.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
-import { KeylineA2UIRenderer } from "./KeylineA2UIRenderer";
+import { KeylineA2UIRenderer, type A2UIResolvedActionState } from "./KeylineA2UIRenderer";
 
 export interface InlineA2UICardProps {
   surface: A2UISurfaceState;
   onOpenLink: (href: string) => void;
+  /** True when subsequent conversation turns exist after this message, locking mutating actions while keeping links & copy usable. */
+  superseded?: boolean;
 }
 
 function interpolateTemplate(
@@ -76,10 +82,12 @@ function resolvePromptPayload(action: A2UIUserAction): string {
 export const InlineA2UICard = memo(function InlineA2UICard({
   surface,
   onOpenLink,
+  superseded = false,
 }: InlineA2UICardProps) {
   const interaction = useMatterReplyInteraction();
   const [dataModel, setDataModel] = useState<Record<string, unknown>>(() => ({ ...surface.dataModel }));
   const [sending, setSending] = useState(false);
+  const [closedLocally, setClosedLocally] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "info" | "warn"; text: string } | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialDmKey = useMemo(() => {
@@ -93,6 +101,12 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   useEffect(() => {
     setDataModel({ ...surface.dataModel });
   }, [surface.surfaceId, surface.rootId, initialDmKey]);
+
+  useEffect(() => {
+    if (!interaction.matterClosed) {
+      setClosedLocally(false);
+    }
+  }, [interaction.matterClosed]);
 
   useEffect(() => () => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -111,6 +125,57 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     () => ({ ...surface, dataModel }),
     [surface, dataModel],
   );
+
+  const isMatterClosed = Boolean(interaction.matterClosed || closedLocally);
+
+  const resolveActionState = useCallback((
+    spec: A2UIActionSpec,
+    dm: Record<string, unknown>,
+  ): A2UIResolvedActionState | undefined => {
+    const name = spec.name.trim().toLowerCase();
+
+    // Read-only actions (open links, copy, open overview, toast) stay usable forever, even in historical turns
+    if (isReadOnlyInlineA2UIAction(name)) {
+      if (name === "open_link" || name === "open_url" || name === "open") {
+        const ctx = resolveActionContext(spec.context, dm);
+        const href = isSafeA2UIHref(ctx.href ?? ctx.url);
+        return href ? { title: href } : { disabled: true, title: "链接地址无效" };
+      }
+      return undefined;
+    }
+
+    // Close-matter action (only valid inside an open, latest Matter turn)
+    if (isCloseMatterA2UIAction(name)) {
+      if (!interaction.matterId) {
+        return { disabled: true, title: "仅可在任务会话中标记完成" };
+      }
+      if (isMatterClosed) {
+        return { disabled: true, labelOverride: "已完成", title: "该任务已标记完成" };
+      }
+      if (superseded) {
+        return { disabled: true, title: "已有新对话，历史轮次操作已锁定" };
+      }
+      if (sending || interaction.busy || !interaction.onCloseMatter) {
+        return { disabled: true };
+      }
+      return undefined;
+    }
+
+    // Prompt-sending / prefill / other mutating actions lock once superseded by a newer turn or after closing
+    if (superseded) {
+      return { disabled: true, title: "已有新对话，历史轮次操作已锁定" };
+    }
+    if (isMatterClosed) {
+      return { disabled: true, title: "该任务已标记完成" };
+    }
+    if (sending || interaction.busy) {
+      return { disabled: true };
+    }
+    if (!interaction.onSendPrompt && !interaction.onPrefillPrompt) {
+      return { disabled: true };
+    }
+    return undefined;
+  }, [interaction, isMatterClosed, sending, superseded]);
 
   const handleUserAction = useCallback((action: A2UIUserAction) => {
     const name = action.actionName.trim().toLowerCase();
@@ -149,6 +214,28 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return;
     }
 
+    // Mutating actions are blocked when superseded or after Matter closure
+    if (superseded || isMatterClosed || sending || interaction.busy) {
+      return;
+    }
+
+    if (isCloseMatterA2UIAction(name)) {
+      if (!interaction.onCloseMatter) return;
+      setSending(true);
+      void Promise.resolve(interaction.onCloseMatter())
+        .then(() => {
+          setClosedLocally(true);
+          flashFeedback("任务已标记完成", "ok");
+        })
+        .catch(() => {
+          flashFeedback("操作失败，请稍后重试", "warn");
+        })
+        .finally(() => {
+          setSending(false);
+        });
+      return;
+    }
+
     if (name === "prefill_prompt" || name === "prefill") {
       const prompt = resolvePromptPayload(action);
       if (!prompt) return;
@@ -168,7 +255,6 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       const prompt = resolvePromptPayload(action);
       if (!prompt) return;
       if (interaction.onSendPrompt) {
-        if (sending || interaction.busy) return;
         setSending(true);
         void Promise.resolve(interaction.onSendPrompt(prompt))
           .then(() => {
@@ -194,22 +280,22 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return;
     }
     const fallbackPrompt = resolvePromptPayload(action);
-    if (fallbackPrompt && interaction.onSendPrompt && !sending && !interaction.busy) {
+    if (fallbackPrompt && interaction.onSendPrompt) {
       setSending(true);
       void Promise.resolve(interaction.onSendPrompt(fallbackPrompt))
         .then(() => flashFeedback("已发送", "ok"))
         .finally(() => setSending(false));
     }
-  }, [flashFeedback, interaction, onOpenLink, sending]);
+  }, [flashFeedback, interaction, isMatterClosed, onOpenLink, sending, superseded]);
 
   return (
-    <div className="a2ui-root a2ui-inline-host">
+    <div className="a2ui-root a2ui-inline-host" data-superseded={superseded ? "true" : undefined}>
       <KeylineA2UIRenderer
         surface={liveSurface}
         onDataChange={setDataModel}
         onUserAction={handleUserAction}
         onOpenLink={onOpenLink}
-        busy={sending || Boolean(interaction.busy)}
+        resolveActionState={resolveActionState}
       />
       {feedback && (
         <div className="a2ui-inline-feedback" data-tone={feedback.tone} role="status">

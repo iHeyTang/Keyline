@@ -272,7 +272,7 @@ export function buildAutonomyProtocolLines(params: {
       );
     }
     lines.push(
-      "5. 用最终回复本身完成清晰回执（按需使用内联 `a2ui`）：不要依赖宿主拼装底部尾卡。简单一句话结论直接文字回复即可；当交付包含关键指标、状态/阻塞说明、下一步可执行动作（打开链接/微工具/文档、一键继续推进、预填指令或轻量参数确认）时，在回复末尾附 1 个精简的 ```a2ui JSON 交互卡片（同一排按钮最多 1 个主按钮 `variant:\"filled\"` 且排在最前，其余用 `variant:\"glass\"`）。多对象评估/排查（≥4 项）或结构化对比时，可使用 `a2ui`（`Card`/`KeyValue`/`Table`/`Timeline`/`Progress`）或 `keyline-card`（`summary`/`triage`/`table`）降低阅读负担，长篇逐项证据写入 `matter_doc_write` 即可，勿再重复导出同名 `.md` 附件。",
+      "5. 用最终回复本身完成清晰回执（按需使用内联 `a2ui`）：不要依赖宿主拼装底部尾卡。简单一句话结论直接文字回复即可；当交付包含关键指标、状态/阻塞说明、下一步可执行动作（打开链接/微工具/文档、一键继续推进、预填指令或轻量参数确认），或整件任务已彻底收尾且适合提供一键结案入口时，可在回复末尾附 1 个精简的 ```a2ui JSON 交互卡片（同一排按钮最多 1 个主按钮 `variant:\"filled\"` 且排在最前，其余用 `variant:\"glass\"`；仅当整件任务确已闭环无遗留时，才可按实际情况选用 `{\"name\":\"close_matter\"}` 放一个「确认完成」按钮，不要盲目每轮都放）。多对象评估/排查（≥4 项）或结构化对比时，可使用 `a2ui`（`Card`/`KeyValue`/`Table`/`Timeline`/`Progress`）或 `keyline-card`（`summary`/`triage`/`table`）降低阅读负担，长篇逐项证据写入 `matter_doc_write` 即可，勿再重复导出同名 `.md` 附件。",
     );
   } else if (params.mode === "foreground_chat") {
     if (params.canAskDirectDecision) {
