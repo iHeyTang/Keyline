@@ -36,6 +36,8 @@ const QuickPeekMarkdown = memo(function QuickPeekMarkdown({
   );
 });
 import { stageFileViaTauriChunks } from "./workspace-window-helpers";
+import { DraftAttachmentPreview, FileTypeIcon } from "./AgentArtifactPreview";
+import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import type {
   AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -368,6 +370,7 @@ function droppedToAttachment(item: DroppedFilePayload): LauncherAttachment {
 export function Launcher() {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<LauncherAttachment[]>([]);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const [mode, setMode] = useState<DispatchMode>("task");
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
@@ -1285,11 +1288,22 @@ export function Launcher() {
   ]);
 
   // Animate native macOS window height smoothly on expand/collapse
+  const previewAttachment = useMemo(
+    () => (previewAttachmentId ? attachments.find((a) => a.id === previewAttachmentId) ?? null : null),
+    [attachments, previewAttachmentId],
+  );
+  useEffect(() => {
+    if (previewAttachmentId && !previewAttachment) {
+      setPreviewAttachmentId(null);
+    }
+  }, [previewAttachment, previewAttachmentId]);
+
   const singleImageAttachment = attachments.length === 1 && attachments[0]!.isImage ? attachments[0]! : null;
   const isCleanScreenshotMode = Boolean(
     singleImageAttachment
     && singleImageAttachment.source === "screenshot"
     && !text.trim()
+    && !previewAttachment
     && !quickPeek
     && !renderedDrawer
     && !pendingPlaybookVars
@@ -1333,13 +1347,15 @@ export function Launcher() {
     const attachExtra = attachments.length === 0 || isCleanScreenshotMode
       ? 0
       : singleImageAttachment
-        ? (peekOpen ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
-        : (peekOpen ? 40 : MULTI_FILES_EXTRA_HEIGHT);
+        ? (peekOpen || previewAttachment ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
+        : (peekOpen || previewAttachment ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
     const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra;
     let targetHeight = baseHeight;
-    if (pendingPlaybookVars) {
+    if (previewAttachment) {
+      targetHeight = MAX_EXPANDED_HEIGHT;
+    } else if (pendingPlaybookVars) {
       targetHeight = Math.min(
         MAX_EXPANDED_HEIGHT,
         baseHeight + Math.max(PLAYBOOK_VARS_EXTRA_HEIGHT, 96 + pendingPlaybookVars.vars.length * 58),
@@ -1373,7 +1389,7 @@ export function Launcher() {
     };
     const frame = requestAnimationFrame(() => {
       let resolvedHeight = targetHeight;
-      const isCompactLayout = !peekOpen && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !localDrawerOpen;
+      const isCompactLayout = !previewAttachment && !peekOpen && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !localDrawerOpen;
       if (isCompactLayout && mainRef.current) {
         let naturalHeight = 0;
         for (const child of Array.from(mainRef.current.children)) {
@@ -1404,6 +1420,7 @@ export function Launcher() {
     pickerOpen,
     playbookMatches.length,
     playbooksDrawerOpen,
+    previewAttachment,
     resumeSyncNonce,
     singleImageAttachment,
   ]);
@@ -1494,6 +1511,7 @@ export function Launcher() {
 
   const dismiss = useCallback(() => {
     abortQuickPeekStream();
+    setPreviewAttachmentId(null);
     if (voiceRef.current.listening) {
       voiceRef.current.stop();
     }
@@ -2108,6 +2126,11 @@ export function Launcher() {
 
     if (event.key === "Escape") {
       event.preventDefault();
+      if (previewAttachment) {
+        setPreviewAttachmentId(null);
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        return;
+      }
       if (pendingPlaybookVars) {
         setPendingPlaybookVars(null);
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
@@ -2131,6 +2154,7 @@ export function Launcher() {
     }
 
     if (pendingPlaybookVars) return;
+    if (previewAttachment && (event.target as HTMLElement | null)?.closest?.(".dispatch-attach-preview")) return;
 
     // ⌘1~4 triggers zero-typing attachment quick chips when visible
     if (mod && attachmentChips.length > 0 && ["1", "2", "3", "4"].includes(event.key)) {
@@ -2591,18 +2615,30 @@ export function Launcher() {
             <div className="dispatch-shot-strip">
               <div
                 className="dispatch-shot-pill"
+                data-preview-active={previewAttachmentId === singleImageAttachment.id || undefined}
                 title={singleImageAttachment.source === "screenshot"
-                  ? "截图已写入剪贴板 · 按 Esc 可直接粘贴，按 Backspace 移除"
-                  : `${singleImageAttachment.name} · 按 Backspace 移除`}
+                  ? "点击预览截图 · 截图已写入剪贴板 · 按 Backspace 移除"
+                  : `点击预览 ${singleImageAttachment.name} · 按 Backspace 移除`}
               >
-                <span className="dispatch-shot-thumb">
-                  {singleImageAttachment.previewUrl
-                    ? <img src={singleImageAttachment.previewUrl} alt="" draggable={false} />
-                    : <span>图</span>}
-                </span>
-                <span className="dispatch-shot-label">
-                  {singleImageAttachment.source === "screenshot" ? "截图" : "图片"}
-                </span>
+                <button
+                  type="button"
+                  className="dispatch-shot-preview-btn"
+                  aria-label={`预览${singleImageAttachment.source === "screenshot" ? "截图" : singleImageAttachment.name}`}
+                  aria-pressed={previewAttachmentId === singleImageAttachment.id}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPreviewAttachmentId((curr) => (curr === singleImageAttachment.id ? null : singleImageAttachment.id));
+                  }}
+                >
+                  <span className="dispatch-shot-thumb">
+                    {singleImageAttachment.previewUrl
+                      ? <img src={singleImageAttachment.previewUrl} alt="" draggable={false} />
+                      : <span>图</span>}
+                  </span>
+                  <span className="dispatch-shot-label">
+                    {singleImageAttachment.source === "screenshot" ? "截图" : "图片"}
+                  </span>
+                </button>
                 <Tooltip content="移除图片 (Backspace)" placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
@@ -2610,7 +2646,9 @@ export function Launcher() {
                     className="dispatch-shot-rm"
                     aria-label="移除图片"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewAttachmentId(null);
                       setAttachments([]);
                       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
                     }}
@@ -2648,29 +2686,56 @@ export function Launcher() {
           ) : (
             <>
               <div className="dispatch-files-strip" role="list" aria-label="已附带文件">
-                {attachments.map((att) => (
-                  <div key={att.id} className="dispatch-file-chip" role="listitem">
-                    {att.previewUrl ? (
-                      <img className="dispatch-file-chip-thumb" src={att.previewUrl} alt="" draggable={false} />
-                    ) : (
-                      <span className="dispatch-file-chip-glyph" aria-hidden="true">📄</span>
-                    )}
-                    <span className="dispatch-file-chip-name" title={att.name}>{att.name}</span>
-                    <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
-                    <Tooltip content="移除附件" placement="down" renderAnchor={(props) => (
+                {attachments.map((att) => {
+                  const attKind = detectArtifactPreviewKind({ name: att.name, mimeType: att.mime });
+                  const isPreviewing = previewAttachmentId === att.id;
+                  return (
+                    <div
+                      key={att.id}
+                      className="dispatch-file-chip"
+                      data-preview-active={isPreviewing || undefined}
+                      role="listitem"
+                    >
                       <button
-                        {...props}
                         type="button"
-                        className="dispatch-file-chip-rm"
-                        aria-label={`移除 ${att.name}`}
+                        className="dispatch-file-chip-main"
+                        title={`点击预览 ${att.name}`}
+                        aria-label={`预览 ${att.name}`}
+                        aria-pressed={isPreviewing}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                        onClick={() => {
+                          setPreviewAttachmentId((curr) => (curr === att.id ? null : att.id));
+                        }}
                       >
-                        ×
+                        {att.previewUrl ? (
+                          <img className="dispatch-file-chip-thumb" src={att.previewUrl} alt="" draggable={false} />
+                        ) : (
+                          <span className="dispatch-file-chip-glyph" aria-hidden="true">
+                            <FileTypeIcon kind={attKind} />
+                          </span>
+                        )}
+                        <span className="dispatch-file-chip-name">{att.name}</span>
+                        <span className="dispatch-file-chip-size">{formatBytesCompact(att.size)}</span>
                       </button>
-                    )} />
-                  </div>
-                ))}
+                      <Tooltip content="移除附件" placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="dispatch-file-chip-rm"
+                          aria-label={`移除 ${att.name}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreviewAttachmentId((curr) => (curr === att.id ? null : curr));
+                            setAttachments((prev) => prev.filter((item) => item.id !== att.id));
+                          }}
+                        >
+                          ×
+                        </button>
+                      )} />
+                    </div>
+                  );
+                })}
               </div>
               {attachmentChips.length > 0 && (
                 <div className="dispatch-zero-chips" role="toolbar" aria-label="快捷直办">
@@ -2694,8 +2759,36 @@ export function Launcher() {
         </div>
       )}
 
+      {/* Inline Attachment Preview Drawer */}
+      {previewAttachment && (
+        <section className="dispatch-attach-preview" aria-label={`预览附件 ${previewAttachment.name}`}>
+          <DraftAttachmentPreview
+            compact
+            target={{
+              id: previewAttachment.id,
+              nativeId: previewAttachment.nativeId,
+              contextId: previewAttachment.contextId,
+              name: previewAttachment.name,
+              type: previewAttachment.mime,
+              size: previewAttachment.size,
+              base64: previewAttachment.base64,
+              previewUrl: previewAttachment.previewUrl,
+              textExcerpt: previewAttachment.textExcerpt,
+              truncated: previewAttachment.truncated,
+            }}
+            onClose={() => {
+              setPreviewAttachmentId(null);
+              requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+            }}
+            onOpenLink={(url) => {
+              void invoke("agent_open_link", { url }).catch(() => {});
+            }}
+          />
+        </section>
+      )}
+
       {/* Inline Playbook Variable Fill Drawer */}
-      {pendingPlaybookVars && (
+      {pendingPlaybookVars && !previewAttachment && (
         <form className="dispatch-playbook-vars" onSubmit={handlePlaybookVarsSubmit}>
           <div className="dispatch-playbook-vars-head">
             <span className="dispatch-playbook-vars-title">
@@ -2750,7 +2843,7 @@ export function Launcher() {
       )}
 
       {/* Seamless Immersive Quick Peek Reading Canvas (Zero Box-in-Box) */}
-      {quickPeek && !pendingPlaybookVars && (
+      {quickPeek && !pendingPlaybookVars && !previewAttachment && (
         <section ref={peekBodyRef} className="dispatch-peek-canvas" aria-label={quickPeek.title}>
           <div ref={peekInnerRef} className="dispatch-peek-inner">
             {(quickPeek.displayPrompt || quickPeek.agentName) && (
@@ -2805,7 +2898,7 @@ export function Launcher() {
       )}
 
       {/* Animated Popover Drawer: Partners / Playbooks / Unified Local Desktop + Tools */}
-      {renderedDrawer && !quickPeek && !pendingPlaybookVars && (
+      {renderedDrawer && !quickPeek && !pendingPlaybookVars && !previewAttachment && (
         <div
           className="dispatch-popover-list"
           data-state={renderedDrawer.state}

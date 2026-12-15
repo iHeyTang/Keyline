@@ -1,7 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { Artifact } from "../../packages/agent/protocol.ts";
-import { Button, Card, Tooltip } from "../../packages/ui/index.js";
+import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { AgentVisual } from "./AgentVisual";
@@ -10,8 +11,14 @@ import {
   MAX_IN_MEMORY_PREVIEW_BYTES,
   artifactPosterUrl,
   artifactStreamUrl,
+  base64ToBytes,
+  bytesToBase64,
+  draftAttachmentStreamUrl,
   readAgentArtifactBlob,
   readAgentArtifactBytes,
+  readDraftAttachmentBlob,
+  readDraftAttachmentBytes,
+  readDraftAttachmentSliceRpc,
   readToolImageBlob,
   readToolImageBytes,
   readToolImageSliceRpc,
@@ -21,6 +28,7 @@ import {
   toolImageStreamUrl,
   workspaceFilePosterUrl,
   workspaceFileStreamUrl,
+  type DraftAttachmentTarget,
   type ToolImageTarget,
   type WorkspaceFileTarget,
 } from "./agent-image";
@@ -1724,6 +1732,362 @@ export function ToolImagePreview({
       headerActions={null}
       onOpenLink={onOpenLink}
     />
+  );
+}
+
+function OpenExternalDraftAttachment({
+  contextId,
+  id,
+  name,
+  compact = false,
+}: {
+  contextId: string;
+  id: string;
+  name: string;
+  compact?: boolean;
+}) {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState("");
+  if (!canOpenArtifactExternally(name)) return null;
+  async function openExternal() {
+    setError("");
+    setOpening(true);
+    try {
+      await invoke("agent_draft_attachment_open", { contextId, id });
+    } catch (failure) {
+      setError(errorText(failure, "无法用系统应用打开该文件。"));
+    } finally {
+      setOpening(false);
+    }
+  }
+  return <>
+    {compact ? (
+      <Tooltip content="用系统应用打开" placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
+          <OpenExternalGlyph />
+        </Button>
+      )} />
+    ) : (
+      <Button variant="glass" size="small" aria-label="用系统应用打开" onClick={() => void openExternal()} disabled={opening}>
+        <OpenExternalGlyph />{opening ? "打开中…" : "系统打开"}
+      </Button>
+    )}
+    {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+  </>;
+}
+
+export function DraftAttachmentPreview({
+  target,
+  compact = false,
+  leadingAction,
+  headerActions,
+  onClose,
+  onOpenLink,
+}: {
+  target: DraftAttachmentTarget;
+  compact?: boolean;
+  leadingAction?: ReactNode;
+  headerActions?: ReactNode;
+  onClose?: () => void;
+  onOpenLink?: (href: string) => void;
+}) {
+  const nativeId = target.nativeId || target.id;
+  const hasContextGrant = Boolean(target.contextId && nativeId && isTauri());
+  const effectiveMime = useMemo(
+    () => inferPreviewMimeType({ name: target.name, mimeType: target.type || target.file?.type || "" }),
+    [target.name, target.type, target.file],
+  );
+  const effectiveSize = target.size
+    ?? target.file?.size
+    ?? (target.base64 ? Math.floor((target.base64.length * 3) / 4) : 0);
+  const key = `draft:${target.id}:${target.contextId ?? ""}:${nativeId}:${target.name}:${effectiveSize}`;
+  const file = useMemo<AgentArtifactFile>(() => ({
+    id: key,
+    name: target.name,
+    mimeType: effectiveMime,
+    size: effectiveSize,
+  }), [effectiveMime, effectiveSize, key, target.name]);
+  const kind = detectArtifactPreviewKind(file);
+  const isStreamMediaKind = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
+
+  const [localObjectUrl, setLocalObjectUrl] = useState("");
+  useEffect(() => {
+    if (!isStreamMediaKind) {
+      setLocalObjectUrl("");
+      return;
+    }
+    if (target.file) {
+      const typedBlob = target.file.type === effectiveMime
+        ? target.file
+        : new Blob([target.file], { type: effectiveMime });
+      const created = URL.createObjectURL(typedBlob);
+      setLocalObjectUrl(created);
+      return () => {
+        URL.revokeObjectURL(created);
+      };
+    }
+    if (!target.previewUrl && target.base64) {
+      try {
+        const bytes = base64ToBytes(target.base64);
+        const created = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: effectiveMime }));
+        setLocalObjectUrl(created);
+        return () => {
+          URL.revokeObjectURL(created);
+        };
+      } catch {
+        setLocalObjectUrl("");
+        return;
+      }
+    }
+    setLocalObjectUrl("");
+  }, [effectiveMime, isStreamMediaKind, target.base64, target.file, target.previewUrl]);
+
+  const streamUrl = useMemo(() => {
+    if (target.file) return localObjectUrl;
+    if (target.previewUrl && kind === "image") return target.previewUrl;
+    if (localObjectUrl) return localObjectUrl;
+    if (hasContextGrant) {
+      return draftAttachmentStreamUrl({
+        contextId: target.contextId!,
+        id: nativeId,
+        name: target.name,
+      });
+    }
+    return "";
+  }, [hasContextGrant, kind, localObjectUrl, nativeId, target.contextId, target.file, target.name, target.previewUrl]);
+
+  const loadBlob = useCallback(async (signal: AbortSignal): Promise<Blob> => {
+    if (target.file) {
+      return target.file.type === effectiveMime
+        ? target.file
+        : new Blob([target.file], { type: effectiveMime });
+    }
+    if (target.base64) {
+      const bytes = base64ToBytes(target.base64);
+      return new Blob([bytes.slice().buffer], { type: effectiveMime });
+    }
+    if (hasContextGrant) {
+      return readDraftAttachmentBlob({
+        contextId: target.contextId!,
+        id: nativeId,
+        name: target.name,
+        mimeType: effectiveMime,
+        size: effectiveSize,
+      }, signal);
+    }
+    throw new Error("找不到该待发送附件内容。");
+  }, [effectiveMime, effectiveSize, hasContextGrant, nativeId, target.base64, target.contextId, target.file, target.name]);
+
+  const loadBytes = useCallback(async (signal: AbortSignal): Promise<Uint8Array> => {
+    if (target.file) {
+      if (target.file.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
+        throw new Error("文件超出 64 MiB 浏览器内存展开上限。");
+      }
+      signal.throwIfAborted();
+      const buf = await target.file.arrayBuffer();
+      signal.throwIfAborted();
+      return new Uint8Array(buf);
+    }
+    if (target.base64) {
+      return base64ToBytes(target.base64);
+    }
+    if (hasContextGrant) {
+      return readDraftAttachmentBytes({
+        contextId: target.contextId!,
+        id: nativeId,
+        name: target.name,
+        mimeType: effectiveMime,
+        size: effectiveSize,
+      }, signal);
+    }
+    if (target.textExcerpt !== undefined) {
+      return new TextEncoder().encode(target.textExcerpt);
+    }
+    throw new Error("找不到该待发送附件内容。");
+  }, [effectiveMime, effectiveSize, hasContextGrant, nativeId, target.base64, target.contextId, target.file, target.name, target.textExcerpt]);
+
+  const readTextSlice = useCallback(async (length: number): Promise<{ base64: string; nextOffset: number | null }> => {
+    if (target.file) {
+      const slice = target.file.slice(0, length);
+      const buf = await slice.arrayBuffer();
+      return {
+        base64: bytesToBase64(new Uint8Array(buf)),
+        nextOffset: length < target.file.size ? length : null,
+      };
+    }
+    if (target.base64) {
+      const all = base64ToBytes(target.base64);
+      const slice = all.length > length ? all.subarray(0, length) : all;
+      return {
+        base64: bytesToBase64(slice),
+        nextOffset: all.length > length ? length : null,
+      };
+    }
+    if (hasContextGrant) {
+      const res = await readDraftAttachmentSliceRpc(
+        { contextId: target.contextId!, id: nativeId },
+        0,
+        length,
+      );
+      return { base64: res.base64, nextOffset: res.nextOffset };
+    }
+    if (target.textExcerpt !== undefined) {
+      const bytes = new TextEncoder().encode(target.textExcerpt);
+      return {
+        base64: bytesToBase64(bytes),
+        nextOffset: target.truncated ? bytes.byteLength : null,
+      };
+    }
+    throw new Error("找不到该待发送附件内容。");
+  }, [hasContextGrant, nativeId, target.base64, target.contextId, target.file, target.textExcerpt, target.truncated]);
+
+  const combinedHeaderActions = (
+    <>
+      {headerActions}
+      {hasContextGrant && (
+        <OpenExternalDraftAttachment
+          contextId={target.contextId!}
+          id={nativeId}
+          name={target.name}
+          compact={compact}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <FilePreviewCore
+      key={key}
+      cacheKey={key}
+      file={file}
+      compact={compact}
+      leadingAction={leadingAction}
+      onClose={onClose}
+      streamUrl={streamUrl}
+      loadBlob={loadBlob}
+      loadBytes={loadBytes}
+      readTextSlice={readTextSlice}
+      headerActions={combinedHeaderActions}
+      onOpenLink={onOpenLink ?? (() => {})}
+    />
+  );
+}
+
+export function DraftAttachmentPreviewModal({
+  attachments,
+  activeId,
+  onSelectId,
+  onClose,
+  onOpenLink,
+}: {
+  attachments: readonly DraftAttachmentTarget[];
+  activeId: string | null;
+  onSelectId?: (id: string) => void;
+  onClose: () => void;
+  onOpenLink?: (href: string) => void;
+}) {
+  const backdropDownRef = useRef(false);
+  const activeIdx = activeId ? attachments.findIndex((item) => item.id === activeId) : -1;
+  const active = activeIdx >= 0 ? attachments[activeIdx] : null;
+  const count = attachments.length;
+
+  useEffect(() => {
+    if (activeId && !active) {
+      onClose();
+    }
+  }, [active, activeId, onClose]);
+
+  if (!active || typeof document === "undefined") return null;
+
+  const canStep = count > 1 && Boolean(onSelectId);
+  const step = (delta: -1 | 1) => {
+    if (!canStep || !onSelectId) return;
+    const nextIdx = (activeIdx + delta + count) % count;
+    const nextItem = attachments[nextIdx];
+    if (nextItem) onSelectId(nextItem.id);
+  };
+
+  return createPortal(
+    <Modal
+      open
+      className="agent-form-modal agent-preview-modal"
+      title={active.name}
+      onCancel={onClose}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        backdropDownRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        const clickedBackdrop = backdropDownRef.current && event.target === event.currentTarget;
+        backdropDownRef.current = false;
+        if (clickedBackdrop) {
+          onClose();
+        }
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (!canStep) return;
+        const target = event.target as HTMLElement | null;
+        if (
+          target
+          && (target.tagName === "INPUT"
+            || target.tagName === "TEXTAREA"
+            || target.getAttribute("role") === "slider")
+        ) {
+          return;
+        }
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          step(-1);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          step(1);
+        }
+      }}
+    >
+      <DraftAttachmentPreview
+        target={active}
+        onClose={onClose}
+        onOpenLink={onOpenLink}
+        headerActions={canStep ? (
+          <div className="agent-file-pager" role="group" aria-label="切换预览附件">
+            <Tooltip content="上一个附件 (←)" placement="down" renderAnchor={(props) => (
+              <Button
+                {...props}
+                iconOnly
+                variant="text"
+                size="small"
+                aria-label="上一个附件"
+                onClick={() => step(-1)}
+              >
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9.8 3.5 5.3 8l4.5 4.5" />
+                </svg>
+              </Button>
+            )} />
+            <span className="agent-file-pager-count" aria-live="polite">
+              {activeIdx + 1} / {count}
+            </span>
+            <Tooltip content="下一个附件 (→)" placement="down" renderAnchor={(props) => (
+              <Button
+                {...props}
+                iconOnly
+                variant="text"
+                size="small"
+                aria-label="下一个附件"
+                onClick={() => step(1)}
+              >
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6.2 3.5 10.7 8l-4.5 4.5" />
+                </svg>
+              </Button>
+            )} />
+          </div>
+        ) : undefined}
+      />
+    </Modal>,
+    document.body,
   );
 }
 

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Fragment,
   memo,
@@ -16,6 +16,8 @@ import {
   type SetStateAction,
 } from "react";
 import { AgentTopicGlyph } from "./AgentGlyph";
+import { draftAttachmentStreamUrl } from "./agent-image";
+import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
@@ -53,53 +55,70 @@ const MAX_ATTACHMENTS = 6;
 function ComposerAttachmentChip({
   attachment,
   pending,
+  onPreview,
   onRemove,
 }: {
   attachment: AgentDraftAttachment;
   pending: boolean;
+  onPreview(): void;
   onRemove(): void;
 }) {
-  const isImage = detectArtifactPreviewKind({
+  const kind = detectArtifactPreviewKind({
     name: attachment.name,
     mimeType: attachment.type || attachment.file?.type || "",
-  }) === "image";
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  });
+  const isImage = kind === "image";
+  const [fileThumbUrl, setFileThumbUrl] = useState<string | null>(null);
+  const [thumbFailed, setThumbFailed] = useState(false);
 
   useEffect(() => {
+    setThumbFailed(false);
     if (!isImage || !attachment.file) {
-      setThumbUrl(null);
+      setFileThumbUrl(null);
       return;
     }
     const created = URL.createObjectURL(attachment.file);
-    setThumbUrl(created);
+    setFileThumbUrl(created);
     return () => {
       URL.revokeObjectURL(created);
     };
-  }, [attachment.file, isImage]);
+  }, [attachment.file, attachment.contextId, attachment.id, isImage]);
+
+  const contextThumbUrl = useMemo(() => {
+    if (!isImage || attachment.file || !attachment.contextId || !isTauri()) return null;
+    return draftAttachmentStreamUrl({
+      contextId: attachment.contextId,
+      id: attachment.id,
+      name: attachment.name,
+    });
+  }, [attachment.contextId, attachment.file, attachment.id, attachment.name, isImage]);
+
+  const thumbUrl = !thumbFailed ? (fileThumbUrl ?? contextThumbUrl) : null;
 
   return (
     <span data-has-thumb={Boolean(thumbUrl) || undefined}>
-      {thumbUrl ? (
-        <img className="agent-attachment-thumb" src={thumbUrl} alt={attachment.name} />
-      ) : isImage ? (
-        <svg
-          className="agent-attachment-icon"
-          width="13"
-          height="13"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.35"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" />
-          <circle cx="5.7" cy="6.3" r="1.05" fill="currentColor" stroke="none" />
-          <path d="m2.9 11.4 3-3 2.3 2.2 1.9-1.9 3 2.7" />
-        </svg>
-      ) : null}
-      <b title={attachment.name}>{attachment.name}</b>
+      <button
+        type="button"
+        className="agent-attachment-preview-trigger"
+        title={`点击预览 ${attachment.name}`}
+        aria-label={`预览 ${attachment.name}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onPreview}
+      >
+        {thumbUrl ? (
+          <img
+            className="agent-attachment-thumb"
+            src={thumbUrl}
+            alt={attachment.name}
+            onError={() => setThumbFailed(true)}
+          />
+        ) : (
+          <span className="agent-attachment-icon" aria-hidden="true">
+            <FileTypeIcon kind={kind} />
+          </span>
+        )}
+        <b>{attachment.name}</b>
+      </button>
       <Tooltip content="移除附件" placement="up" renderAnchor={(props) => (
         <Button
           {...props}
@@ -108,7 +127,10 @@ function ComposerAttachmentChip({
           iconOnly
           disabled={pending}
           aria-label={`移除 ${attachment.name}`}
-          onClick={onRemove}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemove();
+          }}
         >
           ×
         </Button>
@@ -294,6 +316,8 @@ export const AgentComposer = memo(function AgentComposer({
   onSearchWorkspaceFiles,
   onExecuteSlashAction,
   onSelectPlaybook,
+  onOpenLink,
+  onPreviewOpenChange,
   showCommandButtons = false,
   popoverPlacement = "up",
   submitLabel,
@@ -327,6 +351,8 @@ export const AgentComposer = memo(function AgentComposer({
   onSearchWorkspaceFiles?: (query: string) => Promise<WorkspaceFileEntry[]>;
   onExecuteSlashAction?: (command: ComposerSlashCommand, remainingText: string) => void | Promise<void>;
   onSelectPlaybook?: (playbook: QuickAction, remainingText: string) => void | Promise<void>;
+  onOpenLink?: (href: string) => void;
+  onPreviewOpenChange?: (open: boolean) => void;
   showCommandButtons?: boolean;
   popoverPlacement?: "up" | "down";
   submitLabel?: string;
@@ -336,8 +362,28 @@ export const AgentComposer = memo(function AgentComposer({
 }) {
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
+  const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
+  onPreviewOpenChangeRef.current = onPreviewOpenChange;
   const draftTextRef = useRef(draft.text);
   draftTextRef.current = draft.text;
+
+  const previewOpen = Boolean(
+    previewAttachmentId && draft.attachments.some((item) => item.id === previewAttachmentId),
+  );
+  useEffect(() => {
+    onPreviewOpenChangeRef.current?.(previewOpen);
+  }, [previewOpen]);
+  useEffect(() => () => {
+    onPreviewOpenChangeRef.current?.(false);
+  }, []);
+
+  const closeAttachmentPreview = useCallback(() => {
+    setPreviewAttachmentId(null);
+    requestAnimationFrame(() => {
+      composer.current?.focus({ preventScroll: true });
+    });
+  }, [composer]);
 
   const voice = useVoiceDictation({
     getCurrentText: () => draftTextRef.current,
@@ -1239,6 +1285,7 @@ export const AgentComposer = memo(function AgentComposer({
   const activePermissionKind = voice.permissionKind ?? detectSystemPermissionFromMessage(activeNoticeText);
 
   return (
+    <>
     <form
       className={className ? `agent-composer ${className}` : "agent-composer"}
       onSubmit={(event) => {
@@ -1817,13 +1864,15 @@ export const AgentComposer = memo(function AgentComposer({
                 key={attachment.id}
                 attachment={attachment}
                 pending={pending}
-                onRemove={() =>
+                onPreview={() => setPreviewAttachmentId(attachment.id)}
+                onRemove={() => {
+                  setPreviewAttachmentId((curr) => (curr === attachment.id ? null : curr));
                   onDraftChange((current) => ({
                     ...current,
                     requestId: crypto.randomUUID(),
                     attachments: current.attachments.filter((item) => item.id !== attachment.id),
-                  }))
-                }
+                  }));
+                }}
               />
             ))}
           </div>
@@ -2110,6 +2159,14 @@ export const AgentComposer = memo(function AgentComposer({
         </div>
       </div>
     </form>
+    <DraftAttachmentPreviewModal
+      attachments={draft.attachments}
+      activeId={previewAttachmentId}
+      onSelectId={setPreviewAttachmentId}
+      onClose={closeAttachmentPreview}
+      onOpenLink={onOpenLink}
+    />
+    </>
   );
 });
 

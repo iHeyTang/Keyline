@@ -498,6 +498,29 @@ impl ContextFile {
         Ok(bytes)
     }
 
+    pub(crate) fn read_range(&self, offset: u64, max_len: usize) -> Result<(Vec<u8>, u64), String> {
+        let error = "无法读取选中的文件。";
+        let mut file = self.file.lock().map_err(|_| error)?;
+        let total_len = file.metadata().map_err(|_| error)?.len();
+        if offset >= total_len || max_len == 0 {
+            return Ok((Vec::new(), total_len));
+        }
+        let to_read = (total_len - offset).min(max_len as u64) as usize;
+        file.seek(SeekFrom::Start(offset)).map_err(|_| error)?;
+        let mut bytes = vec![0u8; to_read];
+        let mut read_total = 0usize;
+        while read_total < to_read {
+            match file.read(&mut bytes[read_total..]) {
+                Ok(0) => break,
+                Ok(n) => read_total += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(error.into()),
+            }
+        }
+        bytes.truncate(read_total);
+        Ok((bytes, total_len))
+    }
+
     pub(crate) fn copy_to(&self, destination: &Path) -> Result<u64, String> {
         let error = "无法读取或暂存选中的文件。";
         let mut file = self.file.lock().map_err(|_| error)?;

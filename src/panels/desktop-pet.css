@@ -722,6 +722,10 @@
 }
 
 .dp-drop-file-pill {
+  appearance: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -730,6 +734,30 @@
   padding: 2px 7px;
   border-radius: 6px;
   background: rgba(20, 20, 19, 0.06);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.dp-drop-file-pill:hover,
+.dp-drop-file-pill[data-active] {
+  background: rgba(20, 20, 19, 0.13);
+}
+
+.dp-drop-file-preview-box {
+  margin-top: 6px;
+  height: 196px;
+  border-radius: 8px;
+  border: 1px solid rgba(20, 20, 19, 0.1);
+  background: rgba(255, 255, 255, 0.92);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dp-drop-file-preview-box .agent-file-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
 }
 
 .dp-drop-text-excerpt {
@@ -845,6 +873,14 @@
   }
   .dp-drop-file-pill {
     background: rgba(255, 255, 255, 0.1);
+  }
+  .dp-drop-file-pill:hover,
+  .dp-drop-file-pill[data-active] {
+    background: rgba(255, 255, 255, 0.18);
+  }
+  .dp-drop-file-preview-box {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(28, 28, 32, 0.94);
   }
   .dp-drop-text-excerpt,
   .dp-approval-copy span,

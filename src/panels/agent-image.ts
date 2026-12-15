@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { WorkspaceFileChunk, WorkspaceFileScope } from "../../packages/agent/protocol.ts";
 import { fileExtension, inferPreviewMimeType } from "./artifact-preview-model";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  draftAttachmentStreamUrl,
+  type DraftAttachmentTarget,
+} from "./draft-attachment-preview-helpers";
+
+export {
+  base64ToBytes,
+  bytesToBase64,
+  draftAttachmentStreamUrl,
+  type DraftAttachmentTarget,
+};
 
 export interface WorkspaceFileTarget {
   scope: WorkspaceFileScope;
@@ -315,4 +328,81 @@ export async function readToolImageBlob(
 ): Promise<Blob> {
   const { bytes, mimeType } = await readToolImageBytes(target, signal);
   return new Blob([bytes.slice().buffer], { type: mimeType });
+}
+
+interface DraftAttachmentSliceResponse {
+  name: string;
+  mimeType: string;
+  size: number;
+  offset: number;
+  nextOffset: number | null;
+  base64: string;
+}
+
+export async function readDraftAttachmentSliceRpc(
+  target: { contextId: string; id: string },
+  offset = 0,
+  length = 256 * 1024,
+): Promise<DraftAttachmentSliceResponse> {
+  return invoke<DraftAttachmentSliceResponse>("agent_draft_attachment_read", {
+    contextId: target.contextId,
+    id: target.id,
+    offset,
+    length,
+  });
+}
+
+export async function readDraftAttachmentBytes(
+  target: { contextId: string; id: string; name: string; mimeType?: string; size?: number },
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (target.size && target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
+    throw new Error("文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」查看。");
+  }
+  const cacheKey = `draft:${target.contextId}:${target.id}`;
+  const hit = artifactBytesCache.get(cacheKey);
+  if (hit && (!target.size || hit.size === target.size)) {
+    artifactBytesCache.delete(cacheKey);
+    artifactBytesCache.set(cacheKey, hit);
+    return hit.bytes;
+  }
+
+  let offset = 0;
+  let totalSize = target.size ?? 0;
+  const chunks: Uint8Array[] = [];
+
+  for (;;) {
+    signal?.throwIfAborted();
+    const res = await readDraftAttachmentSliceRpc(
+      { contextId: target.contextId, id: target.id },
+      offset,
+      CHUNK_BYTES,
+    );
+    totalSize = res.size;
+    if (!totalSize || totalSize > MAX_IN_MEMORY_PREVIEW_BYTES) {
+      throw new Error("文件超出 64 MiB 浏览器内存展开上限，请点击「系统打开」查看。");
+    }
+    const chunk = base64ToBytes(res.base64);
+    chunks.push(chunk);
+    if (res.nextOffset == null || res.nextOffset <= offset) break;
+    offset = res.nextOffset;
+  }
+
+  const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+  rememberArtifactBytes(cacheKey, out);
+  return out;
+}
+
+export async function readDraftAttachmentBlob(
+  target: { contextId: string; id: string; name: string; mimeType?: string; size?: number },
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const bytes = await readDraftAttachmentBytes(target, signal);
+  const type = inferPreviewMimeType({ name: target.name, mimeType: target.mimeType || "" });
+  return new Blob([bytes.slice().buffer], { type });
 }
