@@ -750,10 +750,10 @@ function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec
     return { name: "open_link", context: { href } };
   }
   if (typeof obj.prompt === "string" && obj.prompt.trim()) {
-    return { name: "send_prompt", context: { prompt: obj.prompt.trim() } };
+    return { name: "send_prompt", context: { prompt: obj.prompt.replace(/\r\n?/g, "\n").trim() } };
   }
   if (typeof obj.prefill === "string" && obj.prefill.trim()) {
-    return { name: "prefill_prompt", context: { prompt: obj.prefill.trim() } };
+    return { name: "prefill_prompt", context: { prompt: obj.prefill.replace(/\r\n?/g, "\n").trim() } };
   }
   if (typeof obj.copy === "string" && obj.copy.trim()) {
     return { name: "copy_text", context: { text: obj.copy } };

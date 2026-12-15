@@ -35,7 +35,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 ### 对话流标准动作（`Button.action`）
 - 打开外部链接或 Keyline 内部入口：`{"name":"open_link","context":{"href":"https://... 或 keyline://tool/..."}}`（简写 `"href":"..."`）
 - 一键发送继续指令给当前伙伴：`{"name":"send_prompt","context":{"prompt":"..."}}`（简写 `"prompt":"..."`；支持 `{{field}}` 模板插值引用 `dataModel` 表单值）
-- 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（简写 `"prefill":"..."`）
+- 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（简写 `"prefill":"..."`；输入框原生支持多行与自动撑高，涉及 ≥2 项待用户逐条填写/拍板时，务必在 JSON 字符串中用 `\n` 让每项独占一行，禁止用分号 `；` 挤成一行）
 - 复制内容到剪贴板：`{"name":"copy_text","context":{"text":"..."}}`（简写 `"copy":"..."`）
 - 标记当前任务完成（仅任务会话生效，可选）：`{"name":"close_matter"}`（简写 `"closeMatter":true`，仅当整件任务确已收尾闭环时按需放入，尚待验收或还有后续步骤时不要盲目放置）
 
@@ -44,6 +44,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 2. **主次按钮层级清晰**：同一行按钮里**最多只有 1 个主按钮**（`variant: "filled"`）且**放在最左侧**，清晰传达“最建议接下来做这件事”，其余 1~2 个按钮用次按钮（`variant: "glass"`）或文字按钮（`variant: "text"`）。
 3. **不要复述正文**：结尾推进卡只放凝练收口状态与可点击下一步，不把正文段落再抄一遍。
 4. **历史轮次自动保护**：当该条消息后面产生新对话后，宿主会自动锁定历史卡片里的派发/结案类按钮（`send_prompt` / `prefill_prompt` / `close_matter`），同时保留链接打开与复制按钮继续可用。
+5. **多项 `prefill` 模板逐项换行**：当 `prefill` 需要用户逐条填写或拍板 ≥2 个问题时，在 JSON 字符串中使用 `\n` 分行（如 `"提审前这几项我拍板一下：\n1. 版本号（维持 0.2.1 / 升到 1.0.0）：\n2. 审核账号团队名与登录方式："`），不要把多项用分号 `；` 拼在同一行。
 
 ### 典型示例 1：多仓验证/交付简报（KPI 指标 + 折叠明细 + 结尾推进卡）
 
@@ -105,7 +106,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
       "badgeTone": "accent",
       "actions": [
         { "label": "验收通过，准备提审打包", "variant": "filled", "prompt": "手机验收通过了，帮我准备下一步提审与打包清单" },
-        { "label": "有需要微调的地方", "variant": "glass", "prefill": "手机上试了一下，需要调整：" }
+        { "label": "有需要微调的地方", "variant": "glass", "prefill": "手机上试了一下，需要调整：\n1. 界面/交互：\n2. 其他补充：" }
       ]
     }
   ]

@@ -258,10 +258,10 @@ export function buildReplyPresentationTurnCue(params: {
 }): string | undefined {
   if (params.isExternalChannel) return undefined;
   if (params.isMatterFollowup) {
-    return "【本轮为任务跟进】请基于已有进展、工作区与文档直接推进。回复务必遵循「结论先行（首行 1~2 句给结果）→ 关键指标/要点 → 细节折叠（Collapsible 或 <details>）」；完成实质交付/构建/测试/排查后，末尾必须附 1 张精简 ```a2ui 推进卡（`Card` + `title`/`badge`/`actions`，最左 1 个主推 `variant:\"filled\"` 按钮，其余 `glass`），明确告诉用户接下来最建议推进哪一步。";
+    return "【本轮为任务跟进】请基于已有进展、工作区与文档直接推进。回复务必遵循「结论先行（首行 1~2 句给结果）→ 关键指标/要点 → 细节折叠（Collapsible 或 <details>）」；完成实质交付/构建/测试/排查后，末尾必须附 1 张精简 ```a2ui 推进卡（`Card` + `title`/`badge`/`actions`，最左 1 个主推 `variant:\"filled\"` 按钮，其余 `glass`；含 ≥2 条待填/拍板项的 `prefill` 用 `\\n` 逐项换行，勿用分号挤成一行），明确告诉用户接下来最建议推进哪一步。";
   }
   if (params.isResumedDesktopTurn) {
-    return "【回复排版与推进卡提醒】简单问答直接简短文字答复；凡完成实际工作/排查/构建/分析，保持结论先行、4 行以上细碎明细放入折叠区（`Collapsible` 或 `<details>`），并在末尾附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮），不要只以“有问题告诉我”纯文字收尾。";
+    return "【回复排版与推进卡提醒】简单问答直接简短文字答复；凡完成实际工作/排查/构建/分析，保持结论先行、4 行以上细碎明细放入折叠区（`Collapsible` 或 `<details>`），并在末尾附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮；含 ≥2 条待填/拍板项的 `prefill` 用 `\\n` 逐项换行，勿用分号挤成一行），不要只以“有问题告诉我”纯文字收尾。";
   }
   return undefined;
 }
@@ -323,9 +323,9 @@ export function buildAutonomyProtocolLines(params: {
         [
           "完成实质工作后，主动在末尾附 1 张 ```a2ui 「结尾推进卡」（不要依赖宿主拼装尾卡，也不要只以“有问题随时告诉我”纯文字收尾）：",
           "   - 纯寒暄或一句话终结的简单事实问答直接文字回复即可；**凡完成了一轮交付、构建、安装、测试验证、问题排查、方案分析或存在明确验收/下一步方向时，末尾必须附 1 张精简 ```a2ui 推进卡**（不复述正文），让用户一眼看清当前所处状态与最建议的下一步。",
-          "   - 按钮设计：同一排放 2~3 个具体可执行动作，**最左侧最多 1 个主推方向用 `variant:\"filled\"`**（代表你最建议用户接下来点按的方向），其余备选动作（微调/补充用 `prefill`、打开链接/微工具/文档用 `href`、备选推进用 `prompt`）用 `variant:\"glass\"`；仅当整件任务确已闭环无遗留时，才按需加入「确认完成」（`closeMatter:true`），尚待验收或还有后续步骤时不要盲目每轮都放结案按钮。",
+          "   - 按钮设计：同一排放 2~3 个具体可执行动作，**最左侧最多 1 个主推方向用 `variant:\"filled\"`**（代表你最建议用户接下来点按的方向），其余备选动作（微调/补充用 `prefill`、打开链接/微工具/文档用 `href`、备选推进用 `prompt`）用 `variant:\"glass\"`；`prefill` 原生支持多行输入，凡包含 ≥2 个待用户逐条填写或拍板的条目时，务必在 JSON 字符串中用 `\\n` 让每项独占一行（禁止用 `；` 挤成一行）；仅当整件任务确已闭环无遗留时，才按需加入「确认完成」（`closeMatter:true`），尚待验收或还有后续步骤时不要盲目每轮都放结案按钮。",
           "   - **内联极简语法速查（可直接写出，无需先读技能）**：",
-          "     · 结尾推进卡：```a2ui\\n{\"type\":\"Card\",\"title\":\"一句话收口状态\",\"badge\":\"待验收\",\"badgeTone\":\"accent\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"需要微调\",\"variant\":\"glass\",\"prefill\":\"需要调整：\"}]}\\n```",
+          "     · 结尾推进卡：```a2ui\\n{\"type\":\"Card\",\"title\":\"一句话收口状态\",\"badge\":\"待验收\",\"badgeTone\":\"accent\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"逐项拍板/微调\",\"variant\":\"glass\",\"prefill\":\"以下几项我确认一下：\\n1. 项目一：\\n2. 项目二：\"}]}\\n```",
           "     · 指标卡 + 折叠细节：```a2ui\\n{\"type\":\"Column\",\"gap\":\"sm\",\"children\":[{\"type\":\"KeyValue\",\"layout\":\"grid\",\"items\":[{\"label\":\"单测\",\"value\":\"全通过\",\"tone\":\"ok\",\"note\":\"11,948 用例\"}]},{\"type\":\"Collapsible\",\"title\":\"展开查看详细步骤\",\"badge\":\"2 步\",\"content\":\"1. ...\\n2. ...\"}]}\\n```",
           "     · 如需表单控件、图表、`keyline://` 内部链接或分桶处置卡 `triage`，再查阅 `keyline-ui-cards` 技能。",
         ].join("\n"),
@@ -350,8 +350,8 @@ export function buildAutonomyProtocolLines(params: {
         [
           "清晰排版 + 主动给结尾推进卡（3 秒抓重点，一步推进）：",
           "   - **结论先行、细节折叠**：首行 1~2 句直接给核心结果/结论（加粗关键词），不把过程弯路、40 位完整 commit hash 或长串文件名铺满正文；超过 4~5 行的验收步骤/测试明细/技术细节用 ```a2ui `Collapsible` 或 `<details><summary>展开查看…</summary>…</details>` 折叠收纳；多维状态/对比优先用 `a2ui` `KeyValue(layout:\"grid\")`、`Table`、`Callout` 或 `keyline-card` 减轻阅读负担。",
-          "   - **主动给结尾推进卡**：简单寒暄或一句话问答纯文字回复即可；**凡完成了一轮实际工作（实现/构建/安装/测试/排查/分析/调研）或存在明显下一步推进方向时，不要只以“有问题随时告诉我”收尾，应在回复末尾附 1 张精简 ```a2ui 推进卡**（不复述正文），最左 1 个主推方向 `variant:\"filled\"` + 1~2 个备选 `variant:\"glass\"`（支持 `prompt` / `prefill` / `href` / `copy`）。",
-          "   - **内联极简语法速查**：`{\"type\":\"Card\",\"title\":\"一句话状态\",\"badge\":\"已完成\",\"badgeTone\":\"ok\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"补充微调\",\"variant\":\"glass\",\"prefill\":\"...\"}]}`；折叠区 `{\"type\":\"Collapsible\",\"title\":\"展开查看明细\",\"badge\":\"2 项\",\"content\":\"...\"}`（更多组件见 `keyline-ui-cards` 技能）。",
+          "   - **主动给结尾推进卡**：简单寒暄或一句话问答纯文字回复即可；**凡完成了一轮实际工作（实现/构建/安装/测试/排查/分析/调研）或存在明显下一步推进方向时，不要只以“有问题随时告诉我”收尾，应在回复末尾附 1 张精简 ```a2ui 推进卡**（不复述正文），最左 1 个主推方向 `variant:\"filled\"` + 1~2 个备选 `variant:\"glass\"`（支持 `prompt` / `prefill` / `href` / `copy`；`prefill` 原生支持多行，含 ≥2 项待填/拍板内容时务必在 JSON 中用 `\\n` 逐项换行，禁止用 `；` 挤成一行）。",
+          "   - **内联极简语法速查**：`{\"type\":\"Card\",\"title\":\"一句话状态\",\"badge\":\"已完成\",\"badgeTone\":\"ok\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"逐项补充\",\"variant\":\"glass\",\"prefill\":\"以下几项我确认一下：\\n1. ...：\\n2. ...：\"}]}`；折叠区 `{\"type\":\"Collapsible\",\"title\":\"展开查看明细\",\"badge\":\"2 项\",\"content\":\"...\"}`（更多组件见 `keyline-ui-cards` 技能）。",
         ].join("\n"),
       );
     }

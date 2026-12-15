@@ -63,8 +63,9 @@ function resolvePromptPayload(action: A2UIUserAction): string {
         : "";
 
   const dmSummary = formatDataModelEntries(action.dataModel);
-  if (rawTemplate.trim()) {
-    const { text, usedInterpolation } = interpolateTemplate(rawTemplate.trim(), action.dataModel, ctx);
+  const normalizedTemplate = rawTemplate.replace(/\r\n?/g, "\n").trim();
+  if (normalizedTemplate) {
+    const { text, usedInterpolation } = interpolateTemplate(normalizedTemplate, action.dataModel, ctx);
     const includeDm = ctx.includeDataModel === true
       || (ctx.includeDataModel !== false && !usedInterpolation && Boolean(dmSummary));
     return includeDm && dmSummary ? `${text}\n\n${dmSummary}` : text;

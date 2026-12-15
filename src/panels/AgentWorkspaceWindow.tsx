@@ -6335,14 +6335,23 @@ export function AgentWorkspaceWindow({
                           });
                         }}
                         onPrefillPrompt={(prompt) => {
-                          const clean = prompt.trim();
+                          const clean = prompt.replace(/\r\n?/g, "\n").trim();
                           if (!clean) return;
                           updateDraft((prev) => ({
                             ...prev,
                             requestId: prev.requestId || crypto.randomUUID(),
                             text: clean,
                           }));
-                          requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+                          requestAnimationFrame(() => {
+                            const el = composerRef.current;
+                            if (!el) return;
+                            el.focus({ preventScroll: true });
+                            const end = clean.length;
+                            try {
+                              el.setSelectionRange(end, end);
+                            } catch { /* ignore unsupported selection range */ }
+                            el.scrollTop = el.scrollHeight;
+                          });
                         }}
                       >
                       {bundle!.snapshot.runs.map((run: Run, runIdx: number, allRuns: Run[]) => {

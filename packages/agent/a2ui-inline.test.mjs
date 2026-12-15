@@ -451,3 +451,48 @@ test("A2UI coercion and inline parser unwrap { label, tone } badge objects and m
   assert.match(rendererSrc, /resolveA2UIBadge\(/, "KeylineA2UIRenderer normalizes badge objects at render time");
   assert.match(rendererSrc, /resolveA2UIText\(/, "KeylineA2UIRenderer coerces text fields safely at render time");
 });
+
+test("inline A2UI prefill preserves multiline line breaks and composer allows comfortable multiline expansion", () => {
+  const multilinePrefill = "提审前这几项我拍板一下：\r\n1. 版本号（维持 0.2.1 / 升到 1.0.0）：\n2. 非语音 AI 入口（按现状提审 / 先补授权）：\n3. 审核账号团队名与登录方式：";
+  const expectedNormalized = "提审前这几项我拍板一下：\n1. 版本号（维持 0.2.1 / 升到 1.0.0）：\n2. 非语音 AI 入口（按现状提审 / 先补授权）：\n3. 审核账号团队名与登录方式：";
+
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "Card",
+    title: "生产已上线，待确认提审边界",
+    badge: "待确认",
+    badgeTone: "accent",
+    actions: [
+      { label: "确认提审边界", variant: "filled", prefill: multilinePrefill },
+      { label: "补充备注", variant: "glass", action: { name: "prefill_prompt", context: { prompt: "备注：\n1. 第一项：" } } },
+    ],
+  }), "multiline-prefill-1");
+
+  assert.ok(surface);
+  const card = surface.components[surface.rootId];
+  assert.equal(card?.type, "Card");
+  const actionRow = surface.components[card.children[0]];
+  assert.equal(actionRow?.type, "Row");
+  const btn1 = surface.components[actionRow.children[0]];
+  const btn2 = surface.components[actionRow.children[1]];
+  assert.deepEqual(btn1?.action, {
+    name: "prefill_prompt",
+    context: { prompt: expectedNormalized },
+  });
+  assert.deepEqual(btn2?.action, {
+    name: "prefill_prompt",
+    context: { prompt: "备注：\n1. 第一项：" },
+  });
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const skillMd = fs.readFileSync(path.join(repoRoot, "packages/agent/skills/keyline-ui-cards/SKILL.md"), "utf8");
+  const agentCss = fs.readFileSync(path.join(repoRoot, "src/panels/agent.css"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+
+  assert.match(skillMd, /多项 `prefill` 模板逐项换行/);
+  assert.match(skillMd, /"prefill":\s*"[^"]*\\n1\./);
+  assert.match(agentCss, /\.agent-composer textarea\s*\{[\s\S]*?max-height:\s*min\(220px,\s*34vh\);/);
+  assert.match(workspaceSrc, /onPrefillPrompt=\{\(prompt\)\s*=>\s*\{[\s\S]*?setSelectionRange\(end,\s*end\)/);
+  assert.match(xraySrc, /handlePrefillComposerPrompt[\s\S]*?scrollTop\s*=\s*el\.scrollHeight/);
+});
