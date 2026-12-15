@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
   ARCHIVE_HORIZONTAL_DEFAULT_PX,
   canSniffAsPlainText,
@@ -11,6 +13,7 @@ import {
   inferPreviewMimeType,
   isLikelyUtf8Text,
   parseDelimitedTable,
+  resolvePreviewTextForCopy,
   type ArtifactPreviewKind,
 } from "./artifact-preview-model";
 import {
@@ -780,10 +783,28 @@ type ArchiveEntryPreviewState =
   | { kind: "epub"; data: ParsedEpub }
   | { kind: "email"; data: ParsedEmail }
   | { kind: "font"; bytes: Uint8Array; name: string }
-  | { kind: "html"; html: string }
-  | { kind: "csv"; headers: string[]; rows: string[][]; truncatedRows: boolean }
+  | { kind: "html"; html: string; truncated: boolean }
+  | { kind: "csv"; headers: string[]; rows: string[][]; truncatedRows: boolean; rawText: string; truncated: boolean }
   | { kind: "text"; text: string; entryKind: ArtifactPreviewKind; truncated: boolean }
   | { kind: "error"; message: string };
+
+function ArchiveCopyGlyph({ copied }: { copied: boolean }) {
+  if (copied) {
+    return (
+      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.2 8.4 6.5 11.7 13 4.8" />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.6" />
+      <path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4" />
+    </svg>
+  );
+}
 
 function isMacOsMetadataEntry(name: string): boolean {
   const norm = name.replaceAll("\\", "/");
@@ -832,6 +853,10 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
   const [listCollapsed, setListCollapsed] = useState(false);
   const [customSplitSize, setCustomSplitSize] = useState<number | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [copiedPartial, setCopiedPartial] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const copySeqRef = useRef(0);
 
   const orientation: "vertical" | "horizontal" = compact ? "vertical" : "horizontal";
   const defaultSplitSize = useMemo(
@@ -960,7 +985,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
           } else if (sniff === "rtf") {
             setEntryPreview({ kind: "rich-doc", doc: parseRtfBytes(extracted) });
           } else if (sniff === "html") {
-            setEntryPreview({ kind: "html", html: new TextDecoder("utf-8", { fatal: false }).decode(extracted) });
+            setEntryPreview({ kind: "html", html: new TextDecoder("utf-8", { fatal: false }).decode(extracted), truncated: false });
           } else if (sniff === "text") {
             const truncated = extracted.byteLength > ARCHIVE_TEXT_PREVIEW_BYTES;
             const slice = truncated ? extracted.subarray(0, ARCHIVE_TEXT_PREVIEW_BYTES) : extracted;
@@ -1018,13 +1043,13 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
         const decoded = new TextDecoder("utf-8", { fatal: false }).decode(slice);
 
         if (entryKind === "html") {
-          setEntryPreview({ kind: "html", html: decoded });
+          setEntryPreview({ kind: "html", html: decoded, truncated });
           return;
         }
         if (entryKind === "csv") {
           const parsed = parseDelimitedTable(decoded, ext === "tsv" ? "\t" : ",", 200);
           if (parsed.headers.length > 0) {
-            setEntryPreview({ kind: "csv", ...parsed });
+            setEntryPreview({ kind: "csv", ...parsed, rawText: decoded, truncated });
             return;
           }
         }
@@ -1046,6 +1071,75 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
       if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
   }, [extractEntry, selectedEntry]);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyStatus("idle");
+    setCopiedPartial(false);
+  }, [selectedEntry?.name, entries]);
+
+  useEffect(() => () => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
+
+  const copyableEntry = useMemo(() => {
+    if (!entryPreview) return null;
+    if (entryPreview.kind === "text" && entryPreview.text.length > 0) {
+      return { text: entryPreview.text, truncated: entryPreview.truncated };
+    }
+    if (entryPreview.kind === "html" && entryPreview.html.length > 0) {
+      return { text: entryPreview.html, truncated: entryPreview.truncated };
+    }
+    if (entryPreview.kind === "csv" && entryPreview.rawText.length > 0) {
+      return { text: entryPreview.rawText, truncated: entryPreview.truncated };
+    }
+    return null;
+  }, [entryPreview]);
+
+  const handleCopyEntry = useCallback(async () => {
+    if (!selectedEntry || !copyableEntry || copyStatus === "copying") return;
+    const seq = ++copySeqRef.current;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (copyableEntry.truncated) {
+      setCopyStatus("copying");
+    }
+    try {
+      const resolved = await resolvePreviewTextForCopy({
+        text: copyableEntry.text,
+        truncated: copyableEntry.truncated,
+        fileSize: selectedEntry.size,
+        loadFullBytes: () => extractEntry(selectedEntry),
+      });
+      if (copySeqRef.current !== seq) return;
+      await copyTextToClipboard(resolved.text);
+      if (copySeqRef.current !== seq) return;
+      setCopiedPartial(!resolved.copiedFullFile);
+      setCopyStatus("copied");
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyStatus("idle");
+        setCopiedPartial(false);
+        copyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      if (copySeqRef.current !== seq) return;
+      setCopiedPartial(false);
+      setCopyStatus("error");
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyStatus("idle");
+        copyTimerRef.current = null;
+      }, 2000);
+    }
+  }, [copyStatus, copyableEntry, extractEntry, selectedEntry]);
 
   const explorerStyle = useMemo<CSSProperties>(
     () => ({ "--zip-split-size": `${activeSplitSize}px` } as CSSProperties),
@@ -1132,7 +1226,39 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
         {selectedEntry && (
           <div className="agent-zip-pane-head">
             <strong title={selectedEntry.name}>{selectedEntry.name}</strong>
-            <span>{formatArtifactSize(selectedEntry.size)}</span>
+            <div className="agent-zip-pane-head-actions">
+              <span>{formatArtifactSize(selectedEntry.size)}</span>
+              {copyableEntry && (
+                <Tooltip
+                  content={
+                    copyStatus === "copying"
+                      ? "正在复制…"
+                      : copyStatus === "copied"
+                        ? (copiedPartial ? "已复制前 256 KiB" : "已复制")
+                        : copyStatus === "error"
+                          ? "复制失败，请重试"
+                          : "复制内容"
+                  }
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <Button
+                      {...props}
+                      iconOnly
+                      variant="text"
+                      size="small"
+                      className="agent-file-copy-btn agent-zip-copy-btn"
+                      data-copied={copyStatus === "copied" || undefined}
+                      data-copy-error={copyStatus === "error" || undefined}
+                      aria-label={copyStatus === "copied" ? "已复制" : `复制 ${selectedEntry.name} 内容`}
+                      disabled={copyStatus === "copying"}
+                      onClick={() => { void handleCopyEntry(); }}
+                    >
+                      <ArchiveCopyGlyph copied={copyStatus === "copied"} />
+                    </Button>
+                  )}
+                />
+              )}
+            </div>
           </div>
         )}
         <div className="agent-zip-pane-body" data-full-bleed={isPaneFullBleed || undefined}>

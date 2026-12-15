@@ -962,3 +962,78 @@ export function clampArchiveSplitSize(
   const safeReq = Number.isFinite(requestedPx) ? requestedPx : minPx;
   return Math.round(Math.min(maxPx, Math.max(minPx, safeReq)));
 }
+
+/* --------------------------------------------------------------------------
+   Plain-Text Preview Copy Helpers
+   -------------------------------------------------------------------------- */
+
+export const MAX_FULL_TEXT_COPY_BYTES = 16 * 1024 * 1024;
+
+export interface CopyablePreviewTextInput {
+  text: string;
+  truncated: boolean;
+  formattedJson?: string | null;
+  jsonViewMode?: "formatted" | "raw";
+  fileSize?: number;
+  isGzipTextArchive?: boolean;
+  loadFullBytes?: () => Promise<Uint8Array>;
+  gunzip?: (bytes: Uint8Array, maxBytes?: number) => Promise<Uint8Array>;
+}
+
+export interface ResolvedCopyText {
+  text: string;
+  copiedFullFile: boolean;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") {
+    return true;
+  }
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+}
+
+/**
+ * Resolves the clipboard text for a plain-text preview.
+ * - For non-truncated previews, copies the active formatted JSON view when selected, or the raw text.
+ * - For truncated previews (> 256 KiB), loads and decodes the complete file up to 16 MiB,
+ *   falling back to the previewed slice if the full file exceeds the cap or cannot be read.
+ */
+export async function resolvePreviewTextForCopy(
+  input: CopyablePreviewTextInput,
+): Promise<ResolvedCopyText> {
+  const {
+    text,
+    truncated,
+    formattedJson,
+    jsonViewMode,
+    fileSize,
+    isGzipTextArchive = false,
+    loadFullBytes,
+    gunzip = gunzipBytes,
+  } = input;
+
+  if (!truncated) {
+    if (formattedJson && jsonViewMode === "formatted") {
+      return { text: formattedJson, copiedFullFile: true };
+    }
+    return { text, copiedFullFile: true };
+  }
+
+  if (loadFullBytes && (!fileSize || fileSize <= MAX_FULL_TEXT_COPY_BYTES)) {
+    try {
+      const rawBytes = await loadFullBytes();
+      const decodedBytes = isGzipTextArchive
+        ? await gunzip(rawBytes, MAX_FULL_TEXT_COPY_BYTES)
+        : rawBytes;
+      if (decodedBytes.byteLength <= MAX_FULL_TEXT_COPY_BYTES) {
+        const fullText = new TextDecoder("utf-8", { fatal: false }).decode(decodedBytes);
+        return { text: fullText, copiedFullFile: true };
+      }
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      // Fall back to copying the previewed text slice below.
+    }
+  }
+
+  return { text, copiedFullFile: false };
+}

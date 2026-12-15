@@ -49,10 +49,12 @@ import {
   parseTarArchive,
   parseZipDirectory,
   pickSmartVideoPreviewTime,
+  resolvePreviewTextForCopy,
   type ArtifactPreviewKind,
   type TarEntryInfo,
   type ZipEntryInfo,
 } from "./artifact-preview-model";
+import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
   parseDocxBytes,
   parseEmlBytes,
@@ -298,6 +300,94 @@ function OpenExternalGlyph() {
       <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
       <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
     </svg>
+  );
+}
+
+function CopyGlyph({ copied }: { copied: boolean }) {
+  if (copied) {
+    return (
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.2 8.4 6.5 11.7 13 4.8" />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.6" />
+      <path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4" />
+    </svg>
+  );
+}
+
+type CopyTextStatus = "idle" | "copying" | "copied" | "error";
+
+function CopyTextAction({
+  fileName,
+  compact = false,
+  status,
+  copiedPartial = false,
+  onCopy,
+}: {
+  fileName: string;
+  compact?: boolean;
+  status: CopyTextStatus;
+  copiedPartial?: boolean;
+  onCopy: () => void;
+}) {
+  const copied = status === "copied";
+  const copying = status === "copying";
+  const errored = status === "error";
+  const tooltip = copying
+    ? "正在复制…"
+    : copied
+      ? (copiedPartial ? "已复制前 256 KiB" : "已复制")
+      : errored
+        ? "复制失败，请重试"
+        : "复制内容";
+  const ariaLabel = copying
+    ? "正在复制内容"
+    : copied
+      ? (copiedPartial ? "已复制前 256 KiB" : "已复制")
+      : errored
+        ? "复制失败，请重试"
+        : `复制 ${fileName} 内容`;
+
+  if (compact) {
+    return (
+      <Tooltip content={tooltip} placement="down" renderAnchor={(props) => (
+        <Button
+          {...props}
+          iconOnly
+          variant="text"
+          className="agent-file-copy-btn"
+          data-copied={copied || undefined}
+          data-copy-error={errored || undefined}
+          aria-label={ariaLabel}
+          disabled={copying}
+          onClick={onCopy}
+        >
+          <CopyGlyph copied={copied} />
+        </Button>
+      )} />
+    );
+  }
+
+  return (
+    <Button
+      variant="glass"
+      size="small"
+      className="agent-file-copy-btn"
+      data-copied={copied || undefined}
+      data-copy-error={errored || undefined}
+      aria-label={ariaLabel}
+      disabled={copying}
+      onClick={onCopy}
+    >
+      <CopyGlyph copied={copied} />
+      {copying ? "复制中…" : copied ? (copiedPartial ? "已复制预览" : "已复制") : errored ? "复制失败" : "复制"}
+    </Button>
   );
 }
 
@@ -2131,6 +2221,8 @@ function FilePreviewCore({
   const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">("formatted");
   const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">("render");
   const [showDocRevisions, setShowDocRevisions] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<CopyTextStatus>("idle");
+  const [copiedPartial, setCopiedPartial] = useState(false);
   const { name, mimeType, size } = file;
   const kind = detectArtifactPreviewKind(file);
   const ext = fileExtension(name);
@@ -2144,13 +2236,34 @@ function FilePreviewCore({
   readTextSliceRef.current = readTextSlice;
   const convertLegacyDocHtmlRef = useRef(convertLegacyDocHtml);
   convertLegacyDocHtmlRef.current = convertLegacyDocHtml;
+  const copyAbortRef = useRef<AbortController | null>(null);
+  const copyResetTimerRef = useRef<number | null>(null);
+
+  const resetCopyFeedback = useCallback(() => {
+    copyAbortRef.current?.abort();
+    copyAbortRef.current = null;
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopyStatus("idle");
+    setCopiedPartial(false);
+  }, []);
 
   useEffect(() => {
     setMediaDimensions(mediaDimensionsCache.get(cacheKey) ?? null);
     setShowDocRevisions(false);
     setRtfViewMode("render");
     setJsonViewMode("formatted");
-  }, [cacheKey]);
+    resetCopyFeedback();
+  }, [cacheKey, resetCopyFeedback]);
+
+  useEffect(() => () => {
+    copyAbortRef.current?.abort();
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+    }
+  }, []);
 
   const handleModalMediaDimensions = useCallback((dims: MediaDimensions) => {
     const saved = rememberMediaDimensions(cacheKey, dims.width, dims.height);
@@ -2429,6 +2542,57 @@ function FilePreviewCore({
     }
   }, [isJsonLike, effectivePreview]);
 
+  const canCopyText = effectivePreview?.kind === "text" && effectivePreview.text.length > 0;
+
+  const handleCopyText = useCallback(async () => {
+    if (effectivePreview?.kind !== "text" || effectivePreview.text.length === 0) return;
+    if (copyStatus === "copying") return;
+    copyAbortRef.current?.abort();
+    const controller = new AbortController();
+    copyAbortRef.current = controller;
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    if (effectivePreview.truncated) {
+      setCopyStatus("copying");
+    }
+    try {
+      const resolved = await resolvePreviewTextForCopy({
+        text: effectivePreview.text,
+        truncated: effectivePreview.truncated,
+        formattedJson,
+        jsonViewMode,
+        fileSize: size,
+        isGzipTextArchive: kind === "archive",
+        loadFullBytes: () => loadBytesRef.current(controller.signal),
+        gunzip: gunzipBytes,
+      });
+      if (controller.signal.aborted) return;
+      await copyTextToClipboard(resolved.text);
+      if (controller.signal.aborted) return;
+      setCopiedPartial(!resolved.copiedFullFile);
+      setCopyStatus("copied");
+      copyResetTimerRef.current = window.setTimeout(() => {
+        setCopyStatus("idle");
+        setCopiedPartial(false);
+        copyResetTimerRef.current = null;
+      }, 1500);
+    } catch {
+      if (controller.signal.aborted) return;
+      setCopiedPartial(false);
+      setCopyStatus("error");
+      copyResetTimerRef.current = window.setTimeout(() => {
+        setCopyStatus("idle");
+        copyResetTimerRef.current = null;
+      }, 2000);
+    } finally {
+      if (copyAbortRef.current === controller) {
+        copyAbortRef.current = null;
+      }
+    }
+  }, [copyStatus, effectivePreview, formattedJson, jsonViewMode, kind, size]);
+
   const zipEntries = useMemo(() => {
     if (effectivePreview?.kind !== "zip") return [];
     return effectivePreview.entries.map((entry) => ({
@@ -2590,6 +2754,15 @@ function FilePreviewCore({
                 原文
               </button>
             </div>
+          )}
+          {canCopyText && (
+            <CopyTextAction
+              fileName={name}
+              compact={compact}
+              status={copyStatus}
+              copiedPartial={copiedPartial}
+              onCopy={() => { void handleCopyText(); }}
+            />
           )}
           {headerActions}
           {onClose && (

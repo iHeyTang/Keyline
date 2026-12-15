@@ -962,6 +962,16 @@
   color: var(--keyline-text-secondary);
 }
 
+.agent-file-copy-btn[data-copied="true"],
+.agent-file-copy-btn[data-copied="true"]:hover {
+  color: var(--keyline-status-success, #22c55e);
+}
+
+.agent-file-copy-btn[data-copy-error="true"],
+.agent-file-copy-btn[data-copy-error="true"]:hover {
+  color: var(--keyline-status-error, #ef4444);
+}
+
 .agent-file-pager {
   display: inline-flex;
   align-items: center;
@@ -1298,9 +1308,21 @@
   white-space: nowrap;
 }
 
+.agent-zip-pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 .agent-zip-pane-head span {
   flex: none;
   color: var(--glass-secondary);
+}
+
+.agent-zip-copy-btn {
+  --keyline-button-icon-size: 22px;
+  color: var(--keyline-text-secondary);
 }
 
 .agent-zip-pane-body {
