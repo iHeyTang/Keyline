@@ -2684,7 +2684,7 @@ export class ConnectorManager {
     if (this.closed) return;
     const live = this.deps.getMatterSummary ? this.deps.getMatterSummary(rootTaskId) : fallbackMatter;
     if (!live) return;
-    const disposition = live.disposition ?? (live.matterPhase === "completed" || live.matterPhase === "needs_boss" || live.matterPhase === "interrupted" ? "needs_action" : "in_progress");
+    const disposition = live.disposition ?? (live.matterPhase === "completed" || live.matterPhase === "stopped" || live.matterPhase === "needs_boss" || live.matterPhase === "interrupted" ? "needs_action" : "in_progress");
     if (disposition !== "needs_action") return;
     // Skip if already viewed on desktop after delivery
     if (live.lastViewedAt && live.lastViewedAt >= expectedDeliveredAt) return;

@@ -173,6 +173,7 @@ const PHASE_LABEL: Record<string, { label: string; tone: "ready" | "busy" | "war
   planning: { label: "规划中", tone: "busy" },
   triaged: { label: "已接单", tone: "busy" },
   finalizing: { label: "汇总中", tone: "busy" },
+  stopped: { label: "已停止", tone: "muted" },
   interrupted: { label: "已中断", tone: "warn" },
   cancelled: { label: "已终止", tone: "muted" },
 };

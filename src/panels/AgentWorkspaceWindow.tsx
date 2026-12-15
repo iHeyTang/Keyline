@@ -2888,6 +2888,20 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  const handleStopMatterTurn = async (rootTaskId: string) => {
+    try {
+      const res = await workspaceRpc<{ stoppedRunIds?: string[]; xray?: MatterXray }>("matter_stop_turn", {
+        taskId: rootTaskId,
+      });
+      if (res?.xray) {
+        setXrayByMatter((prev) => ({ ...prev, [res.xray!.matter.task.id]: res.xray!, [rootTaskId]: res.xray! }));
+      }
+      await Promise.all([loadBundle(), loadMatterXray(rootTaskId)]);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
   const handleCancelAsyncCommand = useCallback(async (jobId: string, rootTaskId?: string) => {
     try {
       await workspaceRpc("async_command_cancel", { jobId });
@@ -5443,6 +5457,7 @@ export function AgentWorkspaceWindow({
                   onInstructMatter={handleInstructMatter}
                   onPrioritizeFollowup={handlePrioritizeFollowup}
                   onCancelFollowup={handleCancelFollowup}
+                  onStopTurn={handleStopMatterTurn}
                   onCancelAsyncCommand={handleCancelAsyncCommand}
                   onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
                   onStopTask={(taskId) => (
