@@ -376,6 +376,52 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
 
     if ((grant.externalTrustScope ?? "owner") === "owner") {
       tools.push({
+        name: "independent_verify",
+        description: [
+          "Run a fresh-context, strictly read-only independent verification/review on any deliverable (proposal, document, report, research, email, data, or code) WITHOUT inheriting the current conversation history, eliminating confirmation bias and context pollution.",
+          "Whenever the user asks to review, verify, double-check, audit, or critique a deliverable (or invokes /review), prefer calling this tool instead of self-checking inside the polluted current conversation.",
+          "Works with the current partner/engine by default (in a brand-new blank session), or optionally with a specified `reviewerAgentId` / `reviewerProviderId` when the user asks for another partner or engine.",
+          "Returns objective findings only — never modifies files and never auto-rewrites.",
+        ].join(" "),
+        inputSchema: {
+          type: "object",
+          properties: {
+            objective: {
+              type: "string",
+              description: "Factual statement of the original user goal, requirements, or acceptance criteria to check against (omit prior conversation excuses or self-justifications).",
+            },
+            deliverable: {
+              type: "string",
+              description: "The concrete output/draft/summary to verify (optional when verifying via `documentIds` or `targetPaths`).",
+            },
+            focusPoints: {
+              type: "string",
+              description: "Optional specific checks requested by the user (e.g. logical gaps, factual consistency, missing requirements, tone/clarity, risks).",
+            },
+            targetPaths: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional workspace file or directory paths to inspect read-only.",
+            },
+            documentIds: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional Matter document IDs (from `matter_doc_list`) to load and verify.",
+            },
+            reviewerAgentId: {
+              type: "string",
+              description: "Optional partner ID to perform the fresh-context verification (defaults to the current partner in a clean blank session).",
+            },
+            reviewerProviderId: {
+              type: "string",
+              description: "Optional runtime provider ID (from `runtime_list_providers`) to execute the verification (defaults to the chosen partner's engine).",
+            },
+          },
+          required: ["objective"],
+          additionalProperties: false,
+        },
+      });
+      tools.push({
         name: "boss_request_secret",
         description: [
           "Pop Keyline's native password-masked Blind Secret Input card directly above the user's composer so the user can enter a confidential token, API key, password, or credential WITHOUT exposing it in chat history or LLM context.",

@@ -94,6 +94,10 @@ import {
   resolveReadableMemoryScopes,
   resolveWritableMemoryScope,
 } from "../unified-memory.ts";
+import type {
+  IndependentVerifyRequest,
+  IndependentVerifyResult,
+} from "../independent-verify.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
@@ -221,6 +225,10 @@ export interface McpBridgeCallbacks {
     fullHistory?: boolean;
     allowModifyUserLocked?: boolean;
   }) => Promise<MatterWorkingLedger | undefined>;
+  onIndependentVerify?: (
+    grant: McpRunGrant,
+    input: IndependentVerifyRequest,
+  ) => Promise<IndependentVerifyResult>;
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
   getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;
@@ -406,6 +414,7 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "shared_workspace_list",
   "matter_doc_list",
   "matter_doc_read",
+  "independent_verify",
   "memory_search",
   "memory_audit_conflicts",
   "matter_get_trace_for_distill",

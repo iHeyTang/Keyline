@@ -108,6 +108,9 @@ import {
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
 } from "../workspace-isolation.ts";
 import {
+  normalizeIndependentVerifyInput,
+} from "../independent-verify.ts";
+import {
   MAX_KLTOOL_ARCHIVE_BYTES,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
@@ -290,6 +293,17 @@ export async function handleWorkspaceMcpTool(
         });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return saved;
+      }
+
+      case "independent_verify": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前信任域不允许发起独立上下文复核。");
+        }
+        if (!ctx.callbacks.onIndependentVerify) {
+          throw new Error("当前运行环境暂不支持独立上下文复核。");
+        }
+        const input = normalizeIndependentVerifyInput(args);
+        return await ctx.callbacks.onIndependentVerify(grant, input);
       }
 
       case "matter_overview_curate": {

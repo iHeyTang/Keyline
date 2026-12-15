@@ -76,12 +76,13 @@ export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
     id: "review",
     name: "review",
     label: "/review",
-    title: "深度审查",
-    description: "按优先级审查代码、方案或产出风险",
+    title: "独立复核",
+    description: "在干净独立的上下文中复核方案、文档、结论或产出",
     kind: "mode",
-    placeholderHint: "指定要审查的范围、文件或产出…",
-    aliases: ["audit", "审查", "复盘"],
-    keywords: ["检查", "排查", "评审", "代码审查"],
+    allowEmptyBody: true,
+    placeholderHint: "可选补充重点检查项，直接回车在干净上下文中独立复核当前产出…",
+    aliases: ["audit", "复核", "审查", "检查", "复盘"],
+    keywords: ["检查", "复核", "核验", "排查", "挑刺", "审查"],
   },
   {
     id: "summarize",
@@ -360,7 +361,11 @@ export function composeComposerPrompt(input: {
         headers.push("[指令 /plan：请先调研分析并输出清晰的分步实施计划，待我确认后再执行修改或操作]");
         break;
       case "review":
-        headers.push("[指令 /review：请从正确性、边界条件、性能与风险角度严格审查，按优先级列出问题与改进建议]");
+        if (!body) {
+          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立只读上下文中，对照原始目标客观复核当前成果（方案、文档、数据、结论或文件），按优先级列出问题与改进建议]");
+        } else {
+          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立只读上下文中，围绕以下范围与重点客观复核当前成果，按优先级列出问题与改进建议]");
+        }
         break;
       case "summarize":
         if (!body) {

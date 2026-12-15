@@ -829,6 +829,13 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     return "更新任务清单";
   }
 
+  if (lower === "independent_verify" || lower.endsWith("__independent_verify")) {
+    const focus = typeof rec?.focusPoints === "string" && rec.focusPoints.trim()
+      ? rec.focusPoints.trim()
+      : (typeof rec?.objective === "string" ? rec.objective.trim() : "");
+    return focus ? `独立上下文复核 · ${truncateText(focus, 48)}` : "独立上下文复核";
+  }
+
   if (lower.startsWith("mcp__")) {
     const parts = name.split("__").filter(Boolean);
     if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join("__")}`;

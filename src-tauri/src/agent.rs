@@ -1507,7 +1507,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "budget_routing_preview",
     "system_assistant_settings_get",
     "system_assistant_settings_update",
-    "matter_start_cross_review",
     "micro_tool_draft",
     "micro_tool_test",
     "micro_tool_publish",

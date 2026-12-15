@@ -51,6 +51,15 @@ import {
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
+import {
+  INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
+  buildIndependentVerifySystemPrompt,
+  buildIndependentVerifyUserPrompt,
+  inspectTargetPaths,
+  type IndependentVerifyRequest,
+  type IndependentVerifyResult,
+} from "./independent-verify.ts";
 import {
   buildProjectBootstrapTaskPrompt,
   buildProjectContextPromptSection,
@@ -801,6 +810,7 @@ export class AgentEngine {
         });
         return xray.matter.workingLedger;
       },
+      onIndependentVerify: (grant, input) => this.executeIndependentVerify(grant, input),
       onSubtaskSkipped: (taskId, channelId, reason) => {
         this.orchestrator.onTaskRunFinished(taskId, "completed", `（已跳过：${reason}）`);
         this.publish(this.snapshot(undefined, channelId));
@@ -4246,46 +4256,6 @@ export class AgentEngine {
         });
         return this.getSystemAssistantState();
       }
-      case "matter_start_cross_review": {
-        const rootTaskId = validation(args.rootTaskId ?? args.taskId, "事项标识", 64);
-        const targetTaskId = typeof args.targetTaskId === "string" && args.targetTaskId.trim()
-          ? validation(args.targetTaskId, "子任务标识", 64)
-          : undefined;
-        const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
-          ? validation(args.reviewerAgentId, "审校伙伴标识", 64)
-          : undefined;
-        const reviewerProviderId = typeof args.reviewerProviderId === "string" && args.reviewerProviderId.trim()
-          ? validation(args.reviewerProviderId, "审校引擎标识", 64)
-          : undefined;
-        const focusNote = typeof args.focusNote === "string" && args.focusNote.trim()
-          ? validation(args.focusNote, "评审重点", 2_000)
-          : undefined;
-        const started = this.orchestrator.startCrossReview({
-          rootTaskId,
-          targetTaskId,
-          reviewerAgentId,
-          reviewerProviderId,
-          focusNote,
-        });
-        this.store.audit.record({
-          category: "review",
-          action: "matter_start_cross_review",
-          actorType: "user",
-          actorId: started.reviewerAgentId,
-          target: rootTaskId,
-          riskLevel: "low",
-          outcome: "allowed",
-          detail: {
-            crossEngine: started.crossEngine,
-            implementerProviderName: started.implementerProviderName,
-            reviewerProviderId: started.reviewerProviderId,
-            reviewerProviderName: started.reviewerProviderName,
-            reviewTaskId: started.reviewTask.id,
-          },
-        });
-        this.publish(this.snapshot());
-        return started;
-      }
       case "audit_trail_list": {
         const filter: SecurityAuditFilter = {
           ...(typeof args.category === "string" && args.category ? { category: args.category as AuditCategory } : {}),
@@ -4938,6 +4908,218 @@ export class AgentEngine {
       return null;
     } finally {
       try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * Execute a fresh-context, strictly read-only independent verification run.
+   * Deliberately omits conversation history, `resumeSessionId`, Keyline MCP write tools,
+   * and never writes back to `channel_sessions` so neither side contaminates the other.
+   */
+  private async executeIndependentVerify(
+    grant: McpRunGrant,
+    input: IndependentVerifyRequest,
+  ): Promise<IndependentVerifyResult> {
+    if (this.closed) {
+      throw new Error("引擎已关闭，无法执行独立上下文复核。");
+    }
+
+    const channel = this.store.workspace.getChannel(grant.channelId);
+    let reviewerAgent: AgentProfile = grant.agent;
+    if (input.reviewerAgentId && input.reviewerAgentId !== grant.agentId) {
+      const candidate = this.store.workspace.getAgent(input.reviewerAgentId);
+      if (candidate.archived) {
+        throw new Error(`指定的复核伙伴「${candidate.name}」已归档，无法执行复核。`);
+      }
+      reviewerAgent = candidate;
+    }
+
+    const allProviders = this.store.workspace.listProviders();
+    const availableProviders = allProviders.filter((p) => p.available);
+    let reviewerProvider: RuntimeProviderRecord | undefined;
+    if (input.reviewerProviderId) {
+      reviewerProvider = allProviders.find((p) => p.id === input.reviewerProviderId);
+      if (!reviewerProvider) {
+        throw new Error(`找不到指定的执行引擎：${input.reviewerProviderId}`);
+      }
+      if (!reviewerProvider.available) {
+        const hint = availableProviders.map((p) => `${p.name} (${p.id})`).join("、");
+        throw new Error(`指定的执行引擎「${reviewerProvider.name}」当前不可用。${hint ? `可用引擎：${hint}` : ""}`);
+      }
+    } else {
+      try {
+        reviewerProvider = this.resolveExternalProviderChain(reviewerAgent).chain[0];
+      } catch {
+        reviewerProvider = availableProviders[0];
+      }
+    }
+    if (!reviewerProvider) {
+      throw new Error("当前没有可用的执行引擎，无法发起独立上下文复核。请先在「设置 → 执行引擎」接入至少一个引擎。");
+    }
+
+    const callerTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
+    const callerProviderId = callerTask?.runtimeProviderId
+      || grant.agent.runtimeProviderId
+      || availableProviders[0]?.id;
+    const sameAgentAsCaller = reviewerAgent.id === grant.agentId;
+    const sameProviderAsCaller = Boolean(callerProviderId && callerProviderId === reviewerProvider.id);
+
+    const loadedDocs = (input.documentIds ?? []).map((docId) => this.store.workspace.getDocument(docId));
+    const checkedPaths = inspectTargetPaths(input.targetPaths ?? [], (rawPath) => resolveGrantPath(grant, rawPath));
+
+    let effectiveDeliverable = input.deliverable;
+    if (!effectiveDeliverable && loadedDocs.length === 0 && checkedPaths.length === 0 && grant.rootTaskId) {
+      const rootTask = this.store.background.findTask(grant.rootTaskId);
+      const fallbackText = rootTask?.result?.text?.trim();
+      if (fallbackText) {
+        effectiveDeliverable = boundText(fallbackText, 16_000);
+      } else {
+        const matterDocs = this.store.workspace.listDocuments({ rootTaskId: grant.rootTaskId, limit: 3 });
+        loadedDocs.push(...matterDocs);
+      }
+    }
+
+    if (!effectiveDeliverable && loadedDocs.length === 0 && checkedPaths.length === 0) {
+      throw new Error("请至少提供 deliverable（待复核内容）、documentIds（关联文档）或 targetPaths（工作区文件路径）之一。");
+    }
+
+    const resolvedRolePrompt = this.resolveAgentSystemPrompt(reviewerAgent, channel.orgId);
+    const systemPrompt = buildIndependentVerifySystemPrompt({
+      reviewerAgent,
+      resolvedRolePrompt,
+      sameAgentAsCaller,
+    });
+    const userPrompt = buildIndependentVerifyUserPrompt({
+      objective: input.objective,
+      deliverable: effectiveDeliverable,
+      focusPoints: input.focusPoints,
+      documents: loadedDocs,
+      checkedPaths,
+    });
+
+    const isolatedAgent: AgentProfile = {
+      ...reviewerAgent,
+      runtimeProviderId: reviewerProvider.id,
+      executionSafetyMode: "readonly",
+      mcpPolicy: {
+        team: false,
+        artifacts: false,
+        extensions: false,
+        memoryRead: false,
+        memoryWrite: false,
+        partnerAdmin: false,
+      },
+    };
+
+    const parentSignal = this.activeByRunId(grant.runId)?.externalAbort?.signal;
+    if (parentSignal?.aborted) {
+      throw new Error("当前任务或对话已停止，独立复核已取消。");
+    }
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+    const timeout = setTimeout(() => controller.abort(), INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS);
+    timeout.unref?.();
+
+    const verifyDir = join(this.store.dataDir, "verify-runs", randomUUID().slice(0, 12));
+    mkdirSync(verifyDir, { recursive: true, mode: 0o700 });
+    const cwd = grant.cwd && existsSync(grant.cwd) ? grant.cwd : verifyDir;
+    const startedAt = Date.now();
+
+    try {
+      const adapter = reviewerProvider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      let streamed = "";
+      let finalText = "";
+      let runtimeError: string | undefined;
+      let usage: RunUsage | undefined;
+
+      await adapter.run({
+        runId: `verify:${randomUUID().slice(0, 12)}`,
+        channelId: grant.channelId,
+        agent: isolatedAgent,
+        provider: reviewerProvider,
+        cwd,
+        prompt: userPrompt,
+        systemContext: systemPrompt,
+        attachments: [],
+        executionSafetyMode: "readonly",
+        taskDir: verifyDir,
+        timeoutMs: INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
+        signal: controller.signal,
+      }, (event) => {
+        if (event.type === "text_delta" && event.text) {
+          streamed += event.text;
+        } else if (event.type === "usage") {
+          usage = mergeUsage(usage, event.usage);
+        } else if (event.type === "completed") {
+          if (event.finalText) finalText = event.finalText;
+        } else if (event.type === "failed") {
+          runtimeError = event.error;
+        }
+      });
+
+      if (controller.signal.aborted) {
+        throw new Error(parentSignal?.aborted ? "当前任务或对话已停止，独立复核已取消。" : "独立复核执行超时，请缩小待检查范围后重试。");
+      }
+      if (runtimeError) {
+        throw new Error(`独立复核执行失败：${runtimeError}`);
+      }
+
+      const report = (finalText.trim() || streamed.trim());
+      if (!report) {
+        throw new Error("独立复核未返回有效内容，请检查对应执行引擎状态。");
+      }
+      const durationMs = Date.now() - startedAt;
+
+      this.store.audit.record({
+        category: "review",
+        action: "independent_verify",
+        actorType: "agent",
+        actorId: grant.agentId,
+        actorName: grant.agent.name,
+        target: grant.rootTaskId ?? grant.channelId,
+        riskLevel: "low",
+        outcome: "allowed",
+        detail: {
+          isolatedContext: true,
+          readOnly: true,
+          reviewerAgentId: reviewerAgent.id,
+          reviewerAgentName: reviewerAgent.name,
+          reviewerProviderId: reviewerProvider.id,
+          reviewerProviderName: reviewerProvider.name,
+          sameAgentAsCaller,
+          sameProviderAsCaller,
+          checkedDocumentCount: loadedDocs.length,
+          checkedPathCount: checkedPaths.length,
+          durationMs,
+        },
+      });
+
+      return {
+        ok: true,
+        isolatedContext: true,
+        readOnly: true,
+        reviewerAgentId: reviewerAgent.id,
+        reviewerAgentName: reviewerAgent.name,
+        reviewerProviderId: reviewerProvider.id,
+        reviewerProviderName: reviewerProvider.name,
+        sameAgentAsCaller,
+        sameProviderAsCaller,
+        checkedDocuments: loadedDocs.map((d) => ({
+          id: d.id,
+          title: d.title,
+          kind: d.kind,
+          currentRevision: d.currentRevision,
+        })),
+        checkedPaths: checkedPaths.map((p) => p.resolved),
+        durationMs,
+        report,
+        ...(usage ? { usage } : {}),
+      };
+    } finally {
+      clearTimeout(timeout);
+      parentSignal?.removeEventListener("abort", onParentAbort);
+      try { rmSync(verifyDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 
@@ -6693,8 +6875,11 @@ export class AgentEngine {
     const runId = submission.id;
     const channel = this.store.workspace.getChannel(submission.channelId);
     const task = backgroundTaskId ? this.store.backgroundDetail(backgroundTaskId, false).task : undefined;
-    const role = channel.members?.find((m) => m.agentId === agent.id)?.role
-      ?? (channel.primaryAgentId === agent.id ? "leader" : "worker");
+    const isIsolatedReviewTask = task?.taskKind === "review";
+    const role = isIsolatedReviewTask
+      ? "reviewer"
+      : (channel.members?.find((m) => m.agentId === agent.id)?.role
+        ?? (channel.primaryAgentId === agent.id ? "leader" : "worker"));
     const policy = task?.workspaceMode ?? (channel.kind === "direct" && !backgroundTaskId ? "shared" : agent.workspacePolicy);
     const rootTaskIdEarly = task?.rootTaskId ?? (task?.taskKind === "matter" ? task.id : undefined);
     const rootTaskEarly = rootTaskIdEarly && rootTaskIdEarly !== task?.id
@@ -6704,7 +6889,10 @@ export class AgentEngine {
     const taskProject = taskProjectId ? this.store.workspace.findProject(taskProjectId) : undefined;
     const explicitBaseCwd = task?.workspacePath ?? taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
     const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
-    const candidateResumeSession = this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
+    // Review runs MUST start from a clean, blank session so prior author dialogue never contaminates review objectivity.
+    const candidateResumeSession = isIsolatedReviewTask
+      ? undefined
+      : this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
 
     let status: Exclude<RunStatus, "running"> = "completed";
     let failure: string | undefined;
@@ -6782,9 +6970,11 @@ export class AgentEngine {
       // - stateDir/session-io/<sessionKey>/<runId> holds inputs & outputs under a session-stable writable root
       //   so Codex/CLI `sandboxPolicy.writableRoots` never mutates across follow-up turns
       // - workspaceDir holds clean agent-operable folders (agents/<slug>, shared/, matters/<id>/shared)
-      const sessionExchangeKey = rootTaskId
-        ? `matter:${rootTaskId}`
-        : `chat:${channel.id}:${agent.id}`;
+      const sessionExchangeKey = isIsolatedReviewTask
+        ? `review:${backgroundTaskId ?? runId}`
+        : (rootTaskId
+          ? `matter:${rootTaskId}`
+          : `chat:${channel.id}:${agent.id}`);
       const executionWorkspace = await prepareExecutionWorkspace({
         stateDir: orgStateDir,
         workspaceDir: orgWorkspaceDir,
@@ -7304,14 +7494,16 @@ export class AgentEngine {
                 externalUsage = mergeUsage(externalUsage, { model: event.model });
                 if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
               }
-              this.store.workspace.upsertSession({
-                channelId: channel.id,
-                agentId: agent.id,
-                taskId: sessionTaskScope,
-                runtimeProviderId: currentProvider.id,
-                externalSessionId: event.externalSessionId,
-                cwd: executionWorkspace.cwd,
-              });
+              if (!isIsolatedReviewTask) {
+                this.store.workspace.upsertSession({
+                  channelId: channel.id,
+                  agentId: agent.id,
+                  taskId: sessionTaskScope,
+                  runtimeProviderId: currentProvider.id,
+                  externalSessionId: event.externalSessionId,
+                  cwd: executionWorkspace.cwd,
+                });
+              }
               break;
             case "thinking":
               if (openThinkingOrdinal !== undefined) {
@@ -7833,9 +8025,11 @@ export class AgentEngine {
           "1. 凭自身能力可高质量完成时直接推进并交付，无需强行拆分子任务；",
           ...(canTeam
             ? [
-              "2. 需跨专长并行或独立复核时，可用 `team_plan_subtasks` / `team_handoff` / `team_send_mail` 协作，用 `team_retry_subtask` / `team_skip_subtask` 处理失败或过时子步骤，用 `team_list_agents` 查询伙伴实时状态与负载；",
+              "2. 需无污染只读复核时优先调用 `independent_verify`（自动使用干净空白上下文，支持沿用当前或按需指定其他伙伴/引擎）；需跨专长并行协作时用 `team_plan_subtasks` / `team_handoff` / `team_send_mail`，用 `team_retry_subtask` / `team_skip_subtask` 处理失败或过时子步骤，用 `team_list_agents` 查询伙伴实时状态与负载；",
             ]
-            : []),
+            : [
+              "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 在全新空白只读上下文中独立核验，避免被当前对话历史污染判断；",
+            ]),
           "3. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
           "4. 最终回复即你的完整交付回执：当需要结构化呈现结论、状态、待办或下一步交互按钮（打开链接/微工具/文档、一键继续推进或填表单确认）时，直接在回复末尾输出一个 `a2ui` 卡片块；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
