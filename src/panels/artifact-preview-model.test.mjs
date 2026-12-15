@@ -19,7 +19,9 @@ import {
   parseDelimitedTable,
   parseZipDirectory,
   pickSmartVideoPreviewTime,
+  resolvePreviewTextForCopy,
   shouldPreviewArtifactInSidebar,
+  MAX_FULL_TEXT_COPY_BYTES,
 } from "./artifact-preview-model.ts";
 
 function buildTestZip(entries) {
@@ -351,4 +353,120 @@ test("archive explorer computes tight initial height for small archives and clam
   assert.match(viewersSrc, /agent-zip-collapse-btn/);
   assert.match(artifactCss, /cursor:\s*row-resize/);
   assert.match(artifactCss, /cursor:\s*col-resize/);
+});
+
+test("resolvePreviewTextForCopy handles plain text, formatted/raw JSON, full-file fetch for truncated previews, gzip text archives, and safe fallbacks", async () => {
+  // Non-truncated Markdown / plain text returns exact source without calling loadFullBytes
+  let loadCalled = false;
+  const md = await resolvePreviewTextForCopy({
+    text: "# 标题\n正文内容",
+    truncated: false,
+    loadFullBytes: async () => {
+      loadCalled = true;
+      return new Uint8Array();
+    },
+  });
+  assert.deepEqual(md, { text: "# 标题\n正文内容", copiedFullFile: true });
+  assert.equal(loadCalled, false);
+
+  // JSON respects active view mode (formatted vs raw)
+  const rawJson = '{"a":1,"b":2}';
+  const prettyJson = '{\n  "a": 1,\n  "b": 2\n}';
+  assert.deepEqual(
+    await resolvePreviewTextForCopy({
+      text: rawJson,
+      truncated: false,
+      formattedJson: prettyJson,
+      jsonViewMode: "formatted",
+    }),
+    { text: prettyJson, copiedFullFile: true },
+  );
+  assert.deepEqual(
+    await resolvePreviewTextForCopy({
+      text: rawJson,
+      truncated: false,
+      formattedJson: prettyJson,
+      jsonViewMode: "raw",
+    }),
+    { text: rawJson, copiedFullFile: true },
+  );
+
+  // Truncated plain-text preview fetches and decodes the complete file when within size cap
+  const fullContent = "第一段\n" + "x".repeat(400) + "\n结尾";
+  const truncatedResult = await resolvePreviewTextForCopy({
+    text: "第一段\n",
+    truncated: true,
+    fileSize: fullContent.length,
+    loadFullBytes: async () => new TextEncoder().encode(fullContent),
+  });
+  assert.deepEqual(truncatedResult, { text: fullContent, copiedFullFile: true });
+
+  // Truncated standalone .gz text archive decompresses via gunzip before decoding
+  const gzDecoded = await resolvePreviewTextForCopy({
+    text: "preview-slice",
+    truncated: true,
+    fileSize: 1024,
+    isGzipTextArchive: true,
+    loadFullBytes: async () => new Uint8Array([1, 2, 3]),
+    gunzip: async () => new TextEncoder().encode("full-gunzipped-log-line\n"),
+  });
+  assert.deepEqual(gzDecoded, { text: "full-gunzipped-log-line\n", copiedFullFile: true });
+
+  // Files exceeding MAX_FULL_TEXT_COPY_BYTES skip full read and gracefully copy preview slice
+  let oversizedReadCalled = false;
+  const oversized = await resolvePreviewTextForCopy({
+    text: "partial-preview",
+    truncated: true,
+    fileSize: MAX_FULL_TEXT_COPY_BYTES + 1,
+    loadFullBytes: async () => {
+      oversizedReadCalled = true;
+      return new Uint8Array();
+    },
+  });
+  assert.deepEqual(oversized, { text: "partial-preview", copiedFullFile: false });
+  assert.equal(oversizedReadCalled, false);
+
+  // Read failure falls back to preview slice, while AbortError propagates
+  const fallback = await resolvePreviewTextForCopy({
+    text: "partial-preview",
+    truncated: true,
+    fileSize: 512 * 1024,
+    loadFullBytes: async () => {
+      throw new Error("disk error");
+    },
+  });
+  assert.deepEqual(fallback, { text: "partial-preview", copiedFullFile: false });
+
+  await assert.rejects(
+    () => resolvePreviewTextForCopy({
+      text: "partial-preview",
+      truncated: true,
+      fileSize: 512 * 1024,
+      loadFullBytes: async () => {
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        throw err;
+      },
+    }),
+    { name: "AbortError" },
+  );
+});
+
+test("FilePreviewCore and ArchiveExplorerView wire one-click copy actions for plain-text previews", () => {
+  const previewSrc = readFileSync(new URL("./AgentArtifactPreview.tsx", import.meta.url), "utf8");
+  const viewersSrc = readFileSync(new URL("./RichFileViewers.tsx", import.meta.url), "utf8");
+  const artifactCss = readFileSync(new URL("./agent-artifact.css", import.meta.url), "utf8");
+
+  assert.match(previewSrc, /resolvePreviewTextForCopy/);
+  assert.match(previewSrc, /copyTextToClipboard/);
+  assert.match(previewSrc, /const canCopyText = effectivePreview\?\.kind === "text" && effectivePreview\.text\.length > 0/);
+  assert.match(previewSrc, /<CopyTextAction\b/);
+  assert.match(previewSrc, /className="agent-file-copy-btn"/);
+
+  assert.match(viewersSrc, /resolvePreviewTextForCopy/);
+  assert.match(viewersSrc, /copyTextToClipboard/);
+  assert.match(viewersSrc, /className="agent-file-copy-btn agent-zip-copy-btn"/);
+
+  assert.match(artifactCss, /\.agent-file-copy-btn\[data-copied="true"\]/);
+  assert.match(artifactCss, /\.agent-zip-copy-btn\b/);
 });
