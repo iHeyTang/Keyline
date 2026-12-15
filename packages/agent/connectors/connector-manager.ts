@@ -217,7 +217,6 @@ export interface ConnectorManagerDeps {
    */
   getMatterSummary?: (rootTaskId: string) => MatterSummary | null;
   listMattersForRemote?: () => MatterSummary[];
-  onTriggerMatterNextAction?: (rootTaskId: string, actionId: string) => Promise<unknown> | unknown;
   onSetMatterDisposition?: (
     rootTaskId: string,
     disposition: MatterDisposition,
@@ -2561,7 +2560,7 @@ export class ConnectorManager {
     const deliveredAt = matter.lastDeliveredAt ?? matter.task.updatedAt;
     const existing = this.remoteHandoffsByTaskId.get(rootTaskId);
     const shortCode = existing?.shortCode ?? `#T${this.nextRemoteHandoffSeq++}`;
-    const options = buildRemoteHandoffOptions(matter.handoffBrief);
+    const options = buildRemoteHandoffOptions();
     const agentName = this.deps.getAgentName(matter.ownerAgentId);
     const replyContext = this.buildProactiveReplyContext(target.endpoint.platform, target.link.metadata);
     const delivery: RemoteMatterHandoffDelivery = {
@@ -2714,18 +2713,6 @@ export class ConnectorManager {
     const replyContext = event.replyContext ?? this.buildProactiveReplyContext(endpoint.platform, channelLink.metadata);
 
     try {
-      if (match.kind === "next_action" && match.actionId && this.deps.onTriggerMatterNextAction) {
-        await this.deps.onTriggerMatterNextAction(match.rootTaskId, match.actionId);
-        this.remoteHandoffsByTaskId.delete(match.rootTaskId);
-        await this.replyInOwnerDm(
-          endpoint,
-          channelLink,
-          event.externalMessageId,
-          `✅ [${match.shortCode}] 已在「${match.taskTitle}」执行下一步：${match.label ?? "继续推进"}`,
-          replyContext,
-        );
-        return true;
-      }
       if (match.kind === "close" && this.deps.onSetMatterDisposition) {
         await this.deps.onSetMatterDisposition(match.rootTaskId, "closed", match.note);
         this.remoteHandoffsByTaskId.delete(match.rootTaskId);

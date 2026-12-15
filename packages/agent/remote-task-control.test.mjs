@@ -32,18 +32,9 @@ function makeMatter(overrides = {}) {
     lastDeliveredAt: overrides.lastDeliveredAt ?? now,
     lastViewedAt: overrides.lastViewedAt,
     waitingMeta: overrides.waitingMeta,
-    handoffBrief: overrides.handoffBrief ?? {
-      currentState: "已完成鉴权路由重构并通过单元测试",
-      readiness: "needs_next_step",
-      nextActions: [
-        { id: "run-e2e", label: "跑端到端集成测试", kind: "followup", prompt: "运行完整端到端测试", tone: "primary" },
-      ],
-      source: "agent_tool",
-      generatedAt: now,
-    },
     progressDone: 1,
     progressTotal: 1,
-    bossSummary: "已完成鉴权路由重构",
+    bossSummary: overrides.bossSummary ?? "已完成鉴权路由重构并通过单元测试",
     pendingDecisionCount: 0,
     subtaskCount: 0,
     artifactCount: 0,
@@ -53,33 +44,18 @@ function makeMatter(overrides = {}) {
 describe("remote mobile IM task control", () => {
   it("formats handoff prompts and parses numbered / keyword / free-text owner replies", () => {
     const matter = makeMatter({
-      handoffBrief: {
-        currentState: "已完成鉴权路由重构并通过单元测试",
-        readiness: "needs_next_step",
-        highlights: [
-          { label: "单元测试", value: "全部 42 项通过", status: "done" },
-        ],
-        nextActions: [
-          { id: "open-desktop", label: "打开工具台", kind: "open_link", href: "keyline://tools", tone: "primary" },
-          { id: "run-e2e", label: "跑端到端集成测试", kind: "followup", prompt: "运行完整端到端测试", tone: "primary" },
-        ],
-        source: "agent_tool",
-        generatedAt: Date.now(),
-      },
+      bossSummary: "已完成鉴权路由重构并通过单元测试",
     });
-    const options = buildRemoteHandoffOptions(matter.handoffBrief);
-    assert.equal(options.length, 3);
-    assert.equal(options[0].kind, "next_action");
-    assert.equal(options[0].actionId, "run-e2e");
-    assert.equal(options[1].kind, "close");
-    assert.equal(options[2].kind, "wait");
+    const options = buildRemoteHandoffOptions();
+    assert.equal(options.length, 2);
+    assert.equal(options[0].kind, "close");
+    assert.equal(options[1].kind, "wait");
 
     const prompt = formatRemoteMatterHandoffPrompt({ shortCode: "#T1", matter, agentName: "老码", options });
     assert.match(prompt, /\[待你处理 #T1\] 老码/);
-    assert.match(prompt, /✓ 单元测试：全部 42 项通过/);
-    assert.match(prompt, /1\. ▶ 跑端到端集成测试/);
-    assert.match(prompt, /2\. ✓ 标记完成/);
-    assert.match(prompt, /3\. ⏸ 搁置等待/);
+    assert.match(prompt, /现况：已完成鉴权路由重构并通过单元测试/);
+    assert.match(prompt, /1\. ✓ 标记完成/);
+    assert.match(prompt, /2\. ⏸ 搁置等待/);
 
     const pending = [{
       shortCode: "#T1",
@@ -91,8 +67,7 @@ describe("remote mobile IM task control", () => {
     }];
 
     const pick1 = parseOwnerHandoffReply("1", pending);
-    assert.equal(pick1?.kind, "next_action");
-    assert.equal(pick1?.actionId, "run-e2e");
+    assert.equal(pick1?.kind, "close");
 
     const pickClose = parseOwnerHandoffReply("#T1 完成", pending);
     assert.equal(pickClose?.kind, "close");
@@ -187,9 +162,6 @@ describe("remote mobile IM task control", () => {
       }),
       getMatterSummary: () => matter,
       listMattersForRemote: () => [matter],
-      onTriggerMatterNextAction: (rootTaskId, actionId) => {
-        actionsLog.push({ op: "next", rootTaskId, actionId });
-      },
       onSetMatterDisposition: (rootTaskId, disposition, note) => {
         actionsLog.push({ op: "disp", rootTaskId, disposition, note });
       },
@@ -245,7 +217,7 @@ describe("remote mobile IM task control", () => {
       assert.match(sentMessages[0].text, /\[待你处理 #T1\]/);
       assert.match(sentMessages[0].text, /优化首页加载速度/);
 
-      // 2. Simulate owner DM reply "1" -> triggers next_action
+      // 2. Simulate owner DM reply "1" -> closes matter cleanly
       await emitInbound({
         endpointId: rec.endpoint.id,
         platform: "feishu",
@@ -261,8 +233,8 @@ describe("remote mobile IM task control", () => {
         mentionsAll: false,
         timestamp: Date.now(),
       });
-      assert.deepEqual(actionsLog[0], { op: "next", rootTaskId: "matter-remote-1", actionId: "run-e2e" });
-      assert.match(sentMessages.at(-1).text, /已.*执行下一步/);
+      assert.deepEqual(actionsLog[0], { op: "disp", rootTaskId: "matter-remote-1", disposition: "closed", note: undefined });
+      assert.match(sentMessages.at(-1).text, /标记完成/);
 
       // 3. Simulate /盘面 command
       await emitInbound({

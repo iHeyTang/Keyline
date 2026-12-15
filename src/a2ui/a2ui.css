@@ -1700,3 +1700,112 @@
   font-size: 12px;
   color: var(--keyline-text-secondary);
 }
+
+/* ---------- Inline Chat A2UI Receipt Host ---------- */
+
+.a2ui-root.a2ui-inline-host {
+  height: auto;
+  margin: 10px 0 4px;
+}
+
+.a2ui-root.a2ui-inline-host .a2ui-surface {
+  flex: none;
+}
+
+.a2ui-root.a2ui-inline-host .a2ui-card {
+  border-radius: 12px;
+  border: 1px solid var(--a2ui-border-soft);
+  background: var(--a2ui-surface-muted);
+}
+
+.a2ui-root.a2ui-inline-host .a2ui-card[data-layer="raised"] {
+  background: var(--a2ui-surface-input);
+}
+
+.a2ui-root.a2ui-inline-host .a2ui-card-head {
+  padding: 10px 14px 8px;
+  border-bottom-color: var(--a2ui-border-soft);
+}
+
+.a2ui-root.a2ui-inline-host .a2ui-card-body[data-pad="md"] {
+  padding: 11px 14px 12px;
+  gap: 10px;
+}
+
+.a2ui-root.a2ui-inline-host .a2ui-card-body[data-pad="sm"] {
+  padding: 8px 11px 9px;
+  gap: 8px;
+}
+
+/* Uniform button height & geometry across every hierarchy level in chat receipts */
+.a2ui-root.a2ui-inline-host .keyline-button:not([data-icon-only]) {
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1;
+  gap: 5px;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="filled"]:not([data-destructive]):not(.a2ui-btn-danger) {
+  background: var(--a2ui-primary-bg);
+  color: var(--a2ui-primary-fg);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="filled"]:not([data-destructive]):not(.a2ui-btn-danger):hover:not(:disabled) {
+  background: var(--a2ui-primary-hover);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="glass"] {
+  background: var(--a2ui-surface-input);
+  border-color: var(--a2ui-border-crisp);
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="glass"]:hover:not(:disabled) {
+  background: var(--pp-row-hover, var(--keyline-state-hover));
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 16%, transparent);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="capsule"] {
+  background: var(--pp-surface-subtle, color-mix(in srgb, var(--keyline-text-primary) 5%, transparent));
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="capsule"]:hover:not(:disabled) {
+  background: var(--pp-nav-active-bg, var(--keyline-state-hover));
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="text"] {
+  background: transparent;
+  padding: 0 8px;
+  color: var(--keyline-text-secondary);
+}
+
+.a2ui-root.a2ui-inline-host .keyline-button[data-variant="text"]:hover:not(:disabled) {
+  background: var(--keyline-state-hover);
+  color: var(--keyline-text-primary);
+}
+
+.a2ui-inline-feedback {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+}
+
+.a2ui-inline-feedback[data-tone="ok"] {
+  color: var(--keyline-status-success, #16a34a);
+}
+
+.a2ui-inline-feedback[data-tone="warn"] {
+  color: var(--keyline-status-warning, #d97706);
+}

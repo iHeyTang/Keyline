@@ -11,7 +11,6 @@ import {
   isDecisionReversibility,
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
-import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
 import { CREDENTIAL_IN_MEMORY } from "../memory.ts";
 import {
   compilePartnerAppearance,
@@ -702,70 +701,6 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
               rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
               ...ledgerPatchProperties,
             },
-            additionalProperties: false,
-          },
-        },
-        {
-          name: "matter_report_handoff",
-          description: "Report the Matter's task-list summary, strict closure readiness, and executable next-step actions right before finishing your turn. The in-thread footer acts as a slim closure gate backed by the Matter Working Ledger — do NOT repeat your prose reply inside highlights. Optionally include `ledgerPatch` to sync the Working Ledger in the same call.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              rootTaskId: { type: "string", description: "Optional top-level Matter ID (defaults to current Matter)." },
-              currentState: { type: "string", description: "One crisp task-list/notification summary sentence (<= 80 chars, shown in sidebar/inbox, not repeated in full inside thread)." },
-              readiness: {
-                type: "string",
-                enum: ["ready_to_close", "needs_next_step", "blocked"],
-                description: "STRICT Matter-level (NOT turn-level) closure verdict: use 'ready_to_close' ONLY when the entire Matter goal is fully executed with zero pending actions, zero unconfirmed items, and zero open ledger loops. Use 'needs_next_step' whenever you only did read-only analysis/review/planning, proposed changes not yet executed, or left open MRs/items. Use 'blocked' when blocked on user decision/permission/external dependency.",
-              },
-              readinessReason: { type: "string", description: "Concise blocker or remaining-work note when readiness is 'needs_next_step' or 'blocked' (e.g. '仅完成复核，尚有 3 个 MR 待关闭、3 项待确认')." },
-              highlights: {
-                type: "array",
-                description: "Optional; omit unless there are external summary facts needed for inbox/notifications. Never copy/paste your reply prose.",
-                items: {
-                  type: "object",
-                  properties: {
-                    label: { type: "string", description: "Short 2-8 char label." },
-                    value: { type: "string", description: "Concrete fact or blocker (<= 80 chars)." },
-                    status: { type: "string", enum: ["done", "pending", "warn", "info"] },
-                    href: { type: "string", description: "Optional clickable keyline:// or https:// link for this item." },
-                  },
-                  required: ["label", "value"],
-                  additionalProperties: false,
-                },
-              },
-              nextActions: {
-                type: "array",
-                description: "0-3 genuinely executable one-click actions that actually advance the Matter (e.g. '关闭建议的 3 个 MR', '优先推进 Center !65649', or kind='open_link' + href for opening a tool/session/doc). Avoid redundant read-only filler buttons.",
-                items: {
-                  type: "object",
-                  properties: {
-                    id: { type: "string" },
-                    label: { type: "string", description: "Short action button label (<= 20 chars)." },
-                    description: { type: "string" },
-                    kind: { type: "string", enum: ["followup", "review", "open_link", "close", "wait"] },
-                    prompt: { type: "string", description: "Self-contained follow-up instruction sent when clicked (for followup/review)." },
-                    href: { type: "string", description: "Target keyline:// deeplink or https:// URL when kind='open_link'." },
-                    targetAgentId: { type: "string" },
-                    tone: { type: "string", enum: ["primary", "default"] },
-                  },
-                  required: ["label", "kind"],
-                  additionalProperties: false,
-                },
-              },
-              riskFlags: {
-                type: "array",
-                items: { type: "string" },
-                description: "Optional short risk/uncertainty warnings the Boss truly needs to verify before closing.",
-              },
-              ledgerPatch: {
-                type: "object",
-                description: "Optional incremental patch to the Matter's cumulative Working Ledger (items, deliverables/MRs, decisions, active focus).",
-                properties: ledgerPatchProperties,
-                additionalProperties: false,
-              },
-            },
-            required: ["currentState", "readiness"],
             additionalProperties: false,
           },
         },

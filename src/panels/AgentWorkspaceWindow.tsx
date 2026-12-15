@@ -72,7 +72,7 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
 import { CopyActionIcon } from "./RunExecutionTrace";
-import { KeylineMarkdownWorkspaceProvider } from "./AgentSnippetCard";
+import { KeylineMarkdownWorkspaceProvider, MatterReplyInteractionProvider } from "./AgentSnippetCard";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
@@ -2782,52 +2782,6 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
 
-  const handleTriggerMatterNextAction = useCallback(async (rootTaskId: string, actionId: string) => {
-    try {
-      const res = await workspaceRpc<{
-        kind: "closed" | "waiting" | "followup";
-        matter?: MatterSummary;
-        xray?: MatterXray;
-      }>("matter_trigger_next_action", {
-        taskId: rootTaskId,
-        actionId,
-      });
-      if (res?.xray) {
-        setXrayByMatter((prev) => ({ ...prev, [res.xray!.matter.task.id]: res.xray!, [rootTaskId]: res.xray! }));
-      } else if (res?.matter) {
-        const updatedMatter = res.matter;
-        setXrayByMatter((prev) => {
-          const next = { ...prev };
-          let changed = false;
-          for (const key of [rootTaskId, updatedMatter.task.id]) {
-            const existing = next[key];
-            if (existing) {
-              next[key] = { ...existing, matter: updatedMatter };
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      await loadBundle();
-      const isResumeInterrupted = actionId === "resume-interrupted";
-      if (res?.kind === "closed") {
-        showDotWhisper("任务已完成");
-      } else if (res?.kind === "waiting") {
-        showDotWhisper("已移入「等待中」");
-      } else if (isResumeInterrupted) {
-        showDotWhisper("已继续运行任务");
-      } else {
-        showDotWhisper("已把下一步交给伙伴推进");
-      }
-      if ((xrayMatterId === rootTaskId || selectedTaskId === rootTaskId) && !res?.xray) {
-        await loadMatterXray(rootTaskId);
-      }
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  }, [loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayMatterId]);
-
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_retry_with_runtime", {
@@ -5156,7 +5110,6 @@ export function AgentWorkspaceWindow({
                   onMarkViewed={handleMarkMatterViewed}
                   onSetDisposition={(rootId, disp) => handleSetMatterDisposition(rootId, disp)}
                   onRequestWait={(m) => setWaitModalMatter(m)}
-                  onTriggerNextAction={handleTriggerMatterNextAction}
                   runtimeProviders={bundle.providers}
                   onRetryWithRuntime={handleRetryMatterWithRuntime}
                   availableSkills={availableComposerSkills}
@@ -6188,7 +6141,29 @@ export function AgentWorkspaceWindow({
                             </div>
                           </div>
                         ) : (
-                      bundle!.snapshot.runs.map((run: Run, runIdx: number, allRuns: Run[]) => {
+                      <MatterReplyInteractionProvider
+                        busy={sending || Boolean(runningRun) || restarting}
+                        onSendPrompt={(prompt) => {
+                          const clean = prompt.trim();
+                          if (!clean || sending || Boolean(runningRun) || restarting || !currentChannel) return;
+                          return handleComposerSubmit({
+                            ...emptyAgentDraft(),
+                            text: clean,
+                            requestId: crypto.randomUUID(),
+                          });
+                        }}
+                        onPrefillPrompt={(prompt) => {
+                          const clean = prompt.trim();
+                          if (!clean) return;
+                          updateDraft((prev) => ({
+                            ...prev,
+                            requestId: prev.requestId || crypto.randomUUID(),
+                            text: clean,
+                          }));
+                          requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+                        }}
+                      >
+                      {bundle!.snapshot.runs.map((run: Run, runIdx: number, allRuns: Run[]) => {
                         const runMessages = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
                         const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? primaryAgent ?? secretaryAgent;
                         const agentProvider = runAgent?.runtimeProviderId ? providersById.get(runAgent.runtimeProviderId) : undefined;
@@ -6253,7 +6228,8 @@ export function AgentWorkspaceWindow({
                             onRequestExternalSend={handleRequestExternalSend}
                           />
                         );
-                      })
+                      })}
+                      </MatterReplyInteractionProvider>
                     )}
                     {legacySecretGuidanceApprovals.map((ap) => {
                       const apAgent = agentsById.get(ap.agentId) ?? primaryAgent;

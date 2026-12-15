@@ -11,7 +11,6 @@ import {
   isDecisionReversibility,
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
-import { normalizeHandoffBriefInput } from "../handoff-brief.ts";
 import { CREDENTIAL_IN_MEMORY } from "../memory.ts";
 import {
   compilePartnerAppearance,

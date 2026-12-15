@@ -3,18 +3,11 @@ import {
   DEFAULT_CHANNEL_ID, boundText,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
-  type MatterHandoffBrief, type MatterInstructionDeliveryMode, type MatterPhase,
+  type MatterInstructionDeliveryMode, type MatterPhase,
   type MatterSummary, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import type { AgentStore } from "./store.ts";
-import {
-  buildHeuristicHandoffBrief,
-  clipHandoffText,
-  enrichHandoffBriefFromReply,
-  extractInlineHandoffBrief,
-  guardHandoffBriefReadiness,
-} from "./handoff-brief.ts";
 import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
@@ -362,15 +355,6 @@ export class TeamOrchestrator {
       waitingMeta: null,
       closedAt: null,
       bossSummary: summary,
-      handoffBrief: {
-        currentState: summary,
-        readiness: "needs_next_step",
-        highlights: [],
-        riskFlags: [],
-        nextActions: [],
-        generatedAt: now,
-        source: "heuristic",
-      },
     });
   }
 
@@ -467,7 +451,6 @@ export class TeamOrchestrator {
             disposition: "in_progress",
             waitingMeta: null,
             closedAt: null,
-            handoffBrief: null,
             bossSummary,
           });
           this.callbacks.scheduleTick();
@@ -543,7 +526,6 @@ export class TeamOrchestrator {
         disposition: "in_progress",
         waitingMeta: null,
         closedAt: null,
-        handoffBrief: null,
         bossSummary,
       });
       this.callbacks.scheduleTick();
@@ -774,7 +756,6 @@ export class TeamOrchestrator {
       disposition: "in_progress",
       waitingMeta: null,
       closedAt: null,
-      handoffBrief: null,
       bossSummary: options?.bossSummary?.trim() || `已收到你的指示：${boundText(displayBody, 100)}`,
     });
 
@@ -866,7 +847,6 @@ export class TeamOrchestrator {
       disposition: "in_progress",
       waitingMeta: null,
       closedAt: null,
-      handoffBrief: null,
       bossSummary: boundText(summaryLine, 120),
     });
 
@@ -958,11 +938,6 @@ export class TeamOrchestrator {
       disposition: "needs_action",
       lastDeliveredAt: now,
       waitingMeta: null,
-      handoffBrief: buildHeuristicHandoffBrief({
-        bossSummary: params.summary || params.title,
-        matterPhase: "needs_boss",
-        now,
-      }),
       bossSummary: `待你拍板：${boundText(params.summary || params.title, 120)}`,
     });
 
@@ -1169,11 +1144,8 @@ export class TeamOrchestrator {
 
   /**
    * Finalize a Matter turn when the ball returns to the user (delivered / interrupted / blocked):
-   * 3-layer zero-overhead handoff brief:
-   *  1. Fresh `agent_tool` report from `matter_report_handoff` during this turn
-   *  2. Trailing `keyline-handoff` JSON block stripped from `resultText`
-   *  3. 0-Token deterministic heuristic brief
-   * Also wakes any `waiting` matters that depend on this Matter.
+   * syncs explicit working ledger updates, extracts a crisp 1-line task-list summary from the
+   * reply, wakes dependent waiting matters, and notifies delivery hooks (including Overview Curator).
    */
   private finalizeMatterDelivery(
     rootTaskId: string,
@@ -1191,12 +1163,6 @@ export class TeamOrchestrator {
     const now = Date.now();
     const matter = this.store.background.findTask(rootTaskId);
     if (!matter) return;
-    const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId;
-    const orgAgents = this.store.workspace.listAgents(false, matter.orgId).filter((a) => !a.archived);
-    const reviewer = orgAgents.find((a) =>
-      a.id !== ownerAgentId
-      && (a.slug.toLowerCase().includes("review") || /审校|复核|qa|review/i.test(`${a.name} ${a.roleTitle ?? ""}`)),
-    );
 
     const turnTaskId = opts.sourceTaskId ?? rootTaskId;
     const persistedLedger = matter.workingLedger;
@@ -1220,32 +1186,15 @@ export class TeamOrchestrator {
           return clean;
         })()
       : undefined;
-    const effectiveLedger = nextWorkingLedger ?? baseLedger;
 
-    const existingBrief = matter.handoffBrief;
-    const hasFreshToolBrief = Boolean(
-      existingBrief
-      && existingBrief.source === "agent_tool"
-      && existingBrief.generatedAt >= (opts.runStartedAt ?? 0),
-    );
-    const inlineParsed = opts.resultText ? extractInlineHandoffBrief(opts.resultText, now).brief : null;
-    const baseBrief: MatterHandoffBrief = hasFreshToolBrief
-      ? existingBrief!
-      : (inlineParsed ?? buildHeuristicHandoffBrief({
-          resultText: opts.resultText,
-          bossSummary: opts.summaryFallback ?? matter.bossSummary,
-          matterPhase: opts.matterPhase,
-          hasArtifacts: Boolean(matter.result?.artifacts?.length),
-          reviewerAgentId: reviewer?.id,
-          reviewerName: reviewer?.name,
-          now,
-        }));
-    const enrichedBrief = enrichHandoffBriefFromReply(baseBrief, opts.resultText);
-    const brief = guardHandoffBriefReadiness(enrichedBrief, {
-      workingLedger: effectiveLedger,
-      matterPhase: opts.matterPhase,
-      resultText: opts.resultText,
-    });
+    const bossSummary = extractReadableSummary(opts.resultText, 120)
+      || extractReadableSummary(opts.summaryFallback, 120)
+      || extractReadableSummary(matter.bossSummary, 120)
+      || (opts.matterPhase === "interrupted"
+        ? "应用关闭或重启导致本次运行中断，已有进展已保留"
+        : opts.matterPhase === "needs_boss"
+          ? "遇到关键决策或阻塞，等待你的确认"
+          : (matter.result?.artifacts?.length ? "本轮交付已完成并生成产物文件" : "本轮交付已完成"));
 
     this.store.updateMatterMeta(rootTaskId, {
       matterPhase: opts.matterPhase,
@@ -1253,9 +1202,8 @@ export class TeamOrchestrator {
       lastDeliveredAt: now,
       waitingMeta: null,
       closedAt: null,
-      handoffBrief: brief,
       ...(nextWorkingLedger ? { workingLedger: nextWorkingLedger } : {}),
-      bossSummary: brief.currentState,
+      bossSummary,
       ...(opts.status !== undefined ? { status: opts.status } : {}),
       ...(opts.error !== undefined ? { error: opts.error } : {}),
       ...(opts.finishedAt !== undefined ? { finishedAt: opts.finishedAt } : {}),
@@ -1299,7 +1247,7 @@ export class TeamOrchestrator {
           id: depId,
           title: depTask.title,
           ready,
-          state: depTask.handoffBrief?.currentState || depTask.bossSummary || "已完成",
+          state: depTask.bossSummary || "已完成",
         };
       });
 
@@ -1326,32 +1274,11 @@ export class TeamOrchestrator {
           },
         });
       } else {
-        const nextState = clipHandoffText(`你等待的任务${depTitles}已完成，可以继续推进`, 100);
-        const prevBrief = waitingMatter.handoffBrief;
-        const wokeBrief: MatterHandoffBrief = {
-          currentState: nextState,
-          readiness: "needs_next_step",
-          readinessReason: `前置任务${depTitles}已就绪，可立即继续或审阅`,
-          ...(prevBrief?.highlights?.length ? { highlights: prevBrief.highlights } : {}),
-          nextActions: prevBrief?.nextActions?.length
-            ? prevBrief.nextActions
-            : [
-                {
-                  id: "continue-after-dep",
-                  label: "继续推进本任务",
-                  kind: "followup",
-                  prompt: `前置等待的任务${depTitles}已完成（${depContextLines.join("；")}），请直接承接并继续推进本任务。`,
-                  tone: "primary",
-                },
-              ],
-          source: "heuristic",
-          generatedAt: now,
-        };
+        const nextState = boundText(`你等待的任务${depTitles}已完成，可以继续推进`, 120);
         this.store.updateMatterMeta(waitingMatter.id, {
           disposition: "needs_action",
           lastDeliveredAt: now,
           waitingMeta: null,
-          handoffBrief: wokeBrief,
           bossSummary: nextState,
         });
         this.callbacks.onStateChange(waitingMatter.channelId ?? DEFAULT_CHANNEL_ID);
@@ -1388,23 +1315,12 @@ export class TeamOrchestrator {
         });
       } else {
         const nextState = meta.reason?.trim()
-          ? clipHandoffText(`提醒到期（${meta.reason.trim()}），可继续处理本任务`, 100)
+          ? boundText(`提醒到期（${meta.reason.trim()}），可继续处理本任务`, 120)
           : "已到约定提醒时间，可继续处理本任务";
-        const prevBrief = waitingMatter.handoffBrief;
-        const wokeBrief: MatterHandoffBrief = {
-          currentState: nextState,
-          readiness: prevBrief?.readiness ?? "needs_next_step",
-          readinessReason: "搁置提醒已到期，已重新浮回待处理队列",
-          ...(prevBrief?.highlights?.length ? { highlights: prevBrief.highlights } : {}),
-          nextActions: prevBrief?.nextActions ?? [],
-          source: prevBrief?.source ?? "heuristic",
-          generatedAt: now,
-        };
         this.store.updateMatterMeta(waitingMatter.id, {
           disposition: "needs_action",
           lastDeliveredAt: now,
           waitingMeta: null,
-          handoffBrief: wokeBrief,
           bossSummary: nextState,
         });
         this.callbacks.onStateChange(waitingMatter.channelId ?? DEFAULT_CHANNEL_ID);
@@ -1444,21 +1360,14 @@ export class TeamOrchestrator {
     return chosen;
   }
 
-  private markMatterInterrupted(rootId: string, summary: string, resultText?: string) {
+  private markMatterInterrupted(rootId: string, summary: string, _resultText?: string) {
     const now = Date.now();
-    const brief = buildHeuristicHandoffBrief({
-      resultText,
-      bossSummary: summary,
-      matterPhase: "interrupted",
-      now,
-    });
     this.store.updateMatterMeta(rootId, {
       matterPhase: "interrupted",
       disposition: "needs_action",
       lastDeliveredAt: now,
       waitingMeta: null,
       closedAt: null,
-      handoffBrief: brief,
       bossSummary: summary,
     });
   }

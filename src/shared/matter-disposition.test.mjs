@@ -5,7 +5,6 @@ import { readDeskCss } from "../panels/read-desk-css.mjs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  RESUME_INTERRUPTED_ACTION_ID,
   canMarkMatterComplete,
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
@@ -15,7 +14,6 @@ import {
   isMatterViewedPending,
   partitionMyTurnMatters,
   partitionTaskRailMatters,
-  resolveHandoffCardPresentation,
   resolveMatterDisposition,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
@@ -105,158 +103,16 @@ test("formatWaitingSummary formats dependency auto-resume, snooze time, and note
   assert.match(text, /等接口确认/);
 });
 
-test("resolveHandoffCardPresentation synthesizes resume action and non-duplicate copy for interrupted matters", () => {
-  const legacyInterrupted = makeMatter("int-1", {
-    matterPhase: "interrupted",
-    disposition: "needs_action",
-    bossSummary: "应用关闭或重启，本次运行被中断。已有进展已保留。",
-    handoffBrief: undefined,
-  });
-  const card = resolveHandoffCardPresentation(legacyInterrupted);
-  assert.equal(card.variant, "interrupted");
-  assert.equal(card.iconTone, "neutral");
-  assert.equal(card.pillTone, "neutral");
-  assert.equal(card.pillDotState, "warn");
-  assert.equal(card.headline, "本次运行已中断");
-  assert.equal(card.pillLabel, "进展已保留");
-  assert.doesNotMatch(card.subtitle ?? "", /应用关闭或重启/);
-  assert.equal(card.nextActions[0]?.id, RESUME_INTERRUPTED_ACTION_ID);
-  assert.equal(card.nextActions[0]?.label, "继续运行");
-  assert.equal(card.nextActions[0]?.tone, "primary");
-
-  const withProgress = makeMatter("int-2", {
-    matterPhase: "interrupted",
-    disposition: "needs_action",
-    handoffBrief: {
-      currentState: "已完成 42 项本地测试，正在检查鉴权模块",
-      readiness: "needs_next_step",
-      nextActions: [],
-      source: "heuristic",
-      generatedAt: 2000,
-    },
-  });
-  const cardWithProgress = resolveHandoffCardPresentation(withProgress);
-  assert.equal(cardWithProgress.subtitle, "已完成 42 项本地测试，正在检查鉴权模块");
-  assert.equal(cardWithProgress.nextActions[0]?.id, RESUME_INTERRUPTED_ACTION_ID);
-
-  const legacyCompleted = makeMatter("done-1", {
-    matterPhase: "completed",
-    disposition: "needs_action",
-    bossSummary: "本轮交付已完成",
-    handoffBrief: undefined,
-  });
-  const doneCard = resolveHandoffCardPresentation(legacyCompleted);
-  assert.equal(doneCard.variant, "ready_to_close");
-  assert.equal(doneCard.pillLabel, "可直接完成");
-  assert.equal(doneCard.compactBar, true);
-
-  const structuredBlocked = makeMatter("blk-1", {
-    matterPhase: "completed",
-    disposition: "needs_action",
-    handoffBrief: {
-      currentState: "隔离测试已通过，待在桌面主人会话完成安装与验收",
-      readiness: "blocked",
-      highlights: [
-        { label: "源码核对", value: "1.0.0 与提交 f9932de 一致", status: "done" },
-        { label: "待完成", value: "在桌面主人会话执行安装", status: "pending" },
-      ],
-      nextActions: [
-        {
-          id: "open-desktop",
-          label: "打开 Keyline 桌面主人会话",
-          kind: "open_link",
-          href: "keyline://agent/agent%3Aowner?prefill=install",
-          tone: "primary",
-        },
-      ],
-      source: "agent_tool",
-      generatedAt: 2000,
-    },
-  });
-  const blockedCard = resolveHandoffCardPresentation(structuredBlocked);
-  assert.equal(blockedCard.variant, "blocked");
-  assert.equal(blockedCard.compactBar, false);
-  assert.equal(blockedCard.highlights.length, 2);
-  assert.equal(blockedCard.nextActions[0]?.kind, "open_link");
-  assert.equal(blockedCard.nextActions[0]?.href, "keyline://agent/agent%3Aowner?prefill=install");
-
+test("thread stops cleanly at the agent reply without host handoff footer or in-stream progress bar", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = path.resolve(here, "../..");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
-  assert.equal(xraySrc.includes("已代做默认决定"), false, "obsolete assumptions box is removed from Handoff card");
-  assert.equal(xraySrc.includes("pp-handoff-highlights"), false, "duplicate prose highlights block is removed from in-thread Handoff bar");
-  assert.equal(xraySrc.includes("pp-handoff-deliverables"), false, "duplicate deliverable chip wall is removed from in-thread Handoff bar");
-  assert.equal(xraySrc.includes("pp-handoff-close-confirm"), true, "inline close-confirmation guard is present for open-loop matters");
-  assert.equal(xraySrc.includes("MatterReplyInteractionProvider"), true, "thread wraps replies in MatterReplyInteractionProvider for ledger sync");
-});
-
-test("resolveHandoffCardPresentation enforces live ledger open-loop gate and synthesizes ledger actions", () => {
-  const falseGreenMatter = makeMatter("mr-review-1", {
-    matterPhase: "completed",
-    disposition: "needs_action",
-    handoffBrief: {
-      currentState: "已逐条复核 14 个个人 MR，建议关 3 个、留 8 个、暂留 3 个。",
-      readiness: "ready_to_close",
-      highlights: [
-        { label: "仍需确认", value: "Apple 回调切换、VIP 内购范围", status: "pending" },
-      ],
-      nextActions: [
-        { id: "open-doc", label: "查看逐条复核依据", kind: "open_link", href: "keyline://artifact/art-1" },
-      ],
-      source: "agent_tool",
-      generatedAt: 3000,
-    },
-    workingLedger: {
-      version: 1,
-      items: [
-        { id: "it-1", title: "关闭 3 个过期 MR", status: "todo", updatedAt: 3000, source: "agent" },
-      ],
-      deliverables: [
-        { id: "del-1", kind: "mr", label: "Glow !2374", status: "open", updatedAt: 3000, source: "auto" },
-      ],
-      decisions: [],
-      turnDeltas: [],
-      updatedAt: 3000,
-    },
-  });
-
-  const gated = resolveHandoffCardPresentation(falseGreenMatter);
-  assert.equal(gated.variant, "needs_next_step");
-  assert.equal(gated.pillLabel, "未闭环");
-  assert.equal(gated.confirmBeforeClose, true);
-  assert.equal(gated.ledgerChipLabel, "进度 0/1");
-  assert.match(gated.gateHeadline, /未闭环/);
-  assert.equal(gated.ledgerSuggestedActions.length, 2);
-  assert.match(gated.ledgerSuggestedActions[0].label, /继续「关闭 3 个过期 MR」/);
-
-  // Once the user marks everything closed in the live ledger (and no pending highlights), gate flips to green ready_to_close
-  const closedMatter = makeMatter("mr-review-2", {
-    matterPhase: "completed",
-    disposition: "needs_action",
-    handoffBrief: {
-      currentState: "已全部完成",
-      readiness: "ready_to_close",
-      nextActions: [],
-      source: "agent_tool",
-      generatedAt: 4000,
-    },
-    workingLedger: {
-      version: 2,
-      items: [
-        { id: "it-1", title: "关闭 3 个过期 MR", status: "done", updatedAt: 4000, source: "user" },
-      ],
-      deliverables: [
-        { id: "del-1", kind: "mr", label: "Glow !2374", status: "closed", updatedAt: 4000, source: "user" },
-      ],
-      decisions: [],
-      turnDeltas: [],
-      updatedAt: 4000,
-    },
-  });
-  const ready = resolveHandoffCardPresentation(closedMatter);
-  assert.equal(ready.variant, "ready_to_close");
-  assert.equal(ready.confirmBeforeClose, false);
-  assert.match(ready.gateHeadline, /已全部闭环（1\/1 项完成）/);
+  const mdSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentMarkdown.tsx"), "utf8");
+  assert.equal(xraySrc.includes("pp-handoff-stream-card"), false, "host bottom handoff card is removed from chat thread");
+  assert.equal(xraySrc.includes("MatterTurnLedgerDeltaBadge"), false, "async in-stream progress bar is removed from chat thread");
+  assert.equal(xraySrc.includes("MatterReplyInteractionProvider"), true, "thread wraps replies in MatterReplyInteractionProvider for inline A2UI & cards");
+  assert.equal(xraySrc.includes("ledgerStats.headerChipLabel"), true, "top header still shows live progress badge");
+  assert.equal(mdSrc.includes("InlineA2UICard"), true, "AgentMarkdown renders inline ```a2ui agent receipts");
 });
 
 test("computeProjectNavActivityMap distinguishes running, pending confirmation, priority, and idle projects", () => {
@@ -330,17 +186,13 @@ test("handling a pending matter does not auto-switch to another pending matter",
   assert.doesNotMatch(workspaceSrc, /\badvanceNextPendingMatter\b/);
 
   const dispositionStart = workspaceSrc.indexOf("const handleSetMatterDisposition = useCallback");
-  const nextActionStart = workspaceSrc.indexOf("const handleTriggerMatterNextAction = useCallback");
   const retryRuntimeStart = workspaceSrc.indexOf("const handleRetryMatterWithRuntime = useCallback");
-  assert.ok(dispositionStart > 0 && nextActionStart > dispositionStart && retryRuntimeStart > nextActionStart);
+  assert.ok(dispositionStart > 0 && retryRuntimeStart > dispositionStart);
 
-  const dispositionBody = workspaceSrc.slice(dispositionStart, nextActionStart);
-  const nextActionBody = workspaceSrc.slice(nextActionStart, retryRuntimeStart);
+  const dispositionBody = workspaceSrc.slice(dispositionStart, retryRuntimeStart);
 
   assert.doesNotMatch(dispositionBody, /\bsetSelectedTaskId\s*\(/);
   assert.doesNotMatch(dispositionBody, /\bsetXrayMatterId\s*\(/);
-  assert.doesNotMatch(nextActionBody, /\bsetSelectedTaskId\s*\(/);
-  assert.doesNotMatch(nextActionBody, /\bsetXrayMatterId\s*\(/);
 });
 
 test("resolveMatterStatusIconKind maps each task rail state to one unambiguous icon without stacking an unread dot", () => {
@@ -696,7 +548,6 @@ test("resolveMatterInteractionState strictly separates awaiting_approval from ne
   const storeSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/store.ts"), "utf8");
 
   assert.match(xraySrc, /const interactionState = resolveMatterInteractionState\(matter, interactionCtx\);/);
-  assert.match(xraySrc, /if \(interactionState !== "needs_review" && interactionState !== "waiting"\) return null;/);
   assert.match(xraySrc, /\{interactionState === "awaiting_approval" && \(\s*<ComposerApprovalDock/);
   assert.match(xraySrc, /const showMarkCompleteAction = canMarkMatterComplete\(interactionState\)/);
   assert.match(viewsSrc, /const canCloseCtx = canMarkMatterComplete\(ctxState\);/);

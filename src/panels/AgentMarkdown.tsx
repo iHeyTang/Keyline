@@ -6,6 +6,8 @@ import remend from "remend";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { AgentSnippetBlock } from "./AgentSnippetCard";
 import { isSnippetFenceLanguage, parseAgentSnippetBlock } from "./agent-snippets";
+import { InlineA2UICard } from "../a2ui/InlineA2UICard";
+import { isA2UIFenceLanguage, parseInlineA2UIBlock } from "../../packages/agent/a2ui.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
@@ -139,6 +141,18 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     : [];
   const source = code.children.map((part) => (part.type === "text" ? part.value : "")).join("").trimEnd();
   const unclosed = isUnclosedFence(lines, node?.position?.start.line, node?.position?.end.line);
+
+  // 0. Native Inline A2UI Surfaces (```a2ui / ```keyline-a2ui)
+  if (languages.some(isA2UIFenceLanguage)) {
+    if (unclosed) {
+      return <p className="agent-visual-pending" role="status">正在渲染交互回执…</p>;
+    }
+    const surface = parseInlineA2UIBlock(source, `inline-${node?.position?.start.line ?? 0}`);
+    if (surface && onOpenLink) {
+      return <InlineA2UICard surface={surface} onOpenLink={onOpenLink} />;
+    }
+    return <pre {...props}>{children}</pre>;
+  }
 
   // 1. Keyline Custom Interactive Snippet Cards (```keyline-card / ```keyline-snippet / ```keyline)
   if (languages.some(isSnippetFenceLanguage)) {

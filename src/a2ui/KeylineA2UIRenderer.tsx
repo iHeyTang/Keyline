@@ -41,6 +41,7 @@ export interface KeylineA2UIRendererProps {
   surface: A2UISurfaceState;
   onDataChange: (nextDataModel: Record<string, unknown>) => void;
   onUserAction: (action: A2UIUserAction) => void;
+  onOpenLink?: (href: string) => void;
   busy?: boolean;
 }
 
@@ -646,6 +647,7 @@ export function KeylineA2UIRenderer({
   surface,
   onDataChange,
   onUserAction,
+  onOpenLink,
   busy = false,
 }: KeylineA2UIRendererProps) {
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -1314,6 +1316,8 @@ export function KeylineA2UIRenderer({
       case "Button": {
         const label = String(resolveA2UIValue<string>(comp.label, dm) ?? "");
         const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm)) || busy;
+        const isLinkAction = comp.action.name === "open_link" || comp.action.name === "open_url";
+        const showLinkGlyph = isLinkAction && !label.includes("↗");
         return (
           <Button
             key={comp.id}
@@ -1323,7 +1327,12 @@ export function KeylineA2UIRenderer({
             className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
             onClick={() => triggerAction(comp.id, comp.action)}
           >
-            {label}
+            {showLinkGlyph && (
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4.5 11.5 11.5 4.5M6.2 4.5h5.3v5.3" />
+              </svg>
+            )}
+            <span>{label}</span>
           </Button>
         );
       }
@@ -1392,7 +1401,24 @@ export function KeylineA2UIRenderer({
             className={`a2ui-markdown${comp.compact ? " a2ui-markdown-compact" : ""}`}
             style={comp.maxHeight ? { maxHeight: comp.maxHeight, overflowY: "auto" } : undefined}
           >
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={onOpenLink ? {
+                a: ({ href, children, ...rest }) => (
+                  <a
+                    {...rest}
+                    href={href}
+                    onClick={(e) => {
+                      if (!href) return;
+                      e.preventDefault();
+                      onOpenLink(href);
+                    }}
+                  >
+                    {children}
+                  </a>
+                ),
+              } : undefined}
+            >
               {content}
             </ReactMarkdown>
           </div>

@@ -454,8 +454,6 @@ setTimeout(() => {}, 30000);
   assert.equal(afterClose.matter.task.status, "interrupted");
   assert.equal(afterClose.matter.matterPhase, "interrupted");
   assert.equal(afterClose.matter.disposition, "needs_action");
-  assert.equal(afterClose.matter.handoffBrief?.nextActions[0]?.id, "resume-interrupted");
-  assert.equal(afterClose.matter.handoffBrief?.nextActions[0]?.label, "继续运行");
   assert.match(afterClose.matter.task.error ?? "", /应用关闭或重启/);
   assert.doesNotMatch(afterClose.matter.bossSummary, /已停止该事项/);
   assert.equal(store.workspace.listApprovals({ status: "pending" }).length, 0);
@@ -485,7 +483,6 @@ setTimeout(() => {}, 30000);
   assert.equal(recoveredXray.matter.task.runId, crashRun.id);
   assert.equal(recoveredXray.matter.task.status, "interrupted");
   assert.equal(recoveredXray.matter.matterPhase, "interrupted");
-  assert.equal(recoveredXray.matter.handoffBrief?.nextActions[0]?.id, "resume-interrupted");
   assert.match(recoveredXray.matter.task.error ?? "", /进程退出而中断/);
 });
 
@@ -1485,7 +1482,7 @@ test("supports team_skip_subtask MCP tool, reconciles recovery completion withou
   assert.equal(engine.handle("matter_xray", { taskId: matter.task.id }).matter.matterPhase, "completed");
 });
 
-test("legacy interrupted matters without stored handoffBrief expose resume-interrupted and resume via matter_trigger_next_action", (t) => {
+test("interrupted matters resume cleanly when user sends a follow-up instruction", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   seedTestTeam(store.workspace);
@@ -1503,27 +1500,20 @@ test("legacy interrupted matters without stored handoffBrief expose resume-inter
   store.db.prepare(`UPDATE background_tasks
     SET status = 'interrupted', matter_phase = 'interrupted', disposition = 'needs_action',
         error = '应用关闭或重启，本次运行被中断。已有进展已保留。',
-        boss_summary = '应用关闭或重启，本次运行被中断。已有进展已保留。',
-        handoff_brief_json = NULL
+        boss_summary = '应用关闭或重启，本次运行被中断。已有进展已保留。'
     WHERE id = ?`).run(matter.task.id);
 
   const xray = engine.handle("matter_xray", { taskId: matter.task.id });
   assert.equal(xray.matter.matterPhase, "interrupted");
-  assert.equal(xray.matter.handoffBrief?.nextActions[0]?.id, "resume-interrupted");
-  assert.equal(xray.matter.handoffBrief?.nextActions[0]?.label, "继续运行");
 
-  const resumed = engine.handle("matter_trigger_next_action", {
+  const resumed = engine.handle("matter_instruct", {
     taskId: matter.task.id,
-    actionId: "resume-interrupted",
+    instruction: "请承接中断前的进展继续完成接口迁移",
   });
-  assert.equal(resumed.kind, "followup");
-  assert.equal(resumed.xray.matter.matterPhase, "running");
-  assert.equal(resumed.xray.matter.disposition, "in_progress");
-  assert.equal(resumed.xray.matter.handoffBrief, undefined);
-  const resumeMail = resumed.xray.timeline.find((e) => e.kind === "mail" && e.subKind === "boss_instruction");
+  assert.equal(resumed.matter.matterPhase, "running");
+  assert.equal(resumed.matter.disposition, "in_progress");
+  const resumeMail = resumed.timeline.find((e) => e.kind === "mail" && e.subKind === "boss_instruction");
   assert.ok(resumeMail);
-  assert.equal(resumeMail.metadata?.triggerKind, "resume_interrupted");
-  assert.equal(resumeMail.metadata?.actionId, "resume-interrupted");
 });
 
 

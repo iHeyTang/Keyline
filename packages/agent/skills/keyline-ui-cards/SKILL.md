@@ -1,15 +1,63 @@
 ---
 name: keyline-ui-cards
-description: 在 Keyline 对话回复中使用原生 `keyline://` 内部跳转链接与 `keyline-card` 交互卡片语法，引导用户一键直达伙伴、工具、任务或扫码接入。
+description: 在 Keyline 对话回复中使用原生内联 `a2ui` 交互回执、`keyline://` 内部跳转链接与 `keyline-card` 交互卡片语法，打造清晰可操作的最终回复。
 metadata:
   display-name: 交互卡片与内部跳转
 ---
 
-# Keyline 交互卡片与内部跳转语法
+# Keyline 对话内联 A2UI 与交互卡片语法
 
-Keyline 会将以下标准 Markdown 语法渲染为可点击的原生交互卡片与行内跳转胶囊。当你创建/更新/推荐伙伴、安装/升级微工具、引导查看任务或产物、或需要用户扫码接入渠道时，优先附上对应卡片或链接，不要只写纯文字指引（如「自己去伙伴页找」或「去工具页导入」）。
+Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`keyline://` 内部链接与 ```` ```keyline-card ```` 原生渲染为可点击界面。当你的最终回执需要向用户展示交付状态、关键指标、待办/阻塞说明或一键执行的下一步动作时，优先直接在回复末尾附 1 个精简的 ```` ```a2ui ```` 块，而不是只给纯文字步骤。
 
-## 1. 行内内部跳转链接
+## 1. 对话内联 A2UI 最终回执（```` ```a2ui ````）
+
+使用 ```` ```a2ui ````（或 ```` ```keyline-a2ui ````）代码块输出组件树 JSON（同时兼容标准 A2UI `{ "messages": [...] }` / `{ "components": [...] }` 格式），直接复用 Keyline 原生 A2UI 组件体系。
+
+### 常用组件（支持直接嵌套 `children`）
+- 布局容器：`Card`（`title` / `subtitle` / `padding`: `"sm"|"md"` / `children`）、`Column`（`gap`: `"xs"|"sm"|"md"` / `children`）、`Row`（`gap` / `justify`: `"start"|"between"|"end"` / `wrap` / `children`）、`Divider`
+- 信息展示：`Callout`（`tone`: `"info"|"ok"|"warn"|"danger"` / `title` / `message`）、`Text`（`text` / `variant`: `"title"|"subtitle"|"body"|"caption"|"muted"|"mono"`）、`Badge`（`label` / `tone`: `"neutral"|"accent"|"ok"|"warn"|"danger"`）、`KeyValue`（`items: [{label, value, mono?}]` / `layout`: `"inline"|"grid"`）、`Progress`（`value` / `max` / `label` / `detail` / `tone`）、`Timeline`（`items: [{title, detail?, time?, status?}]`）、`Table`（`columns` / `rows` / `searchable` / `sortable`）、`Chart`（`kind`: `"vega-lite"|"mermaid"` / `spec`）
+- 交互控件：`Button`（`label` / `variant`: `"filled"|"glass"|"text"` / `tone`: `"default"|"danger"` / `action`）、`TextField`、`Select`、`Switch`、`Tabs`（配合顶层 `dataModel` 与 `{ "path": "/field" }` 绑定表单值）
+
+### 对话流标准动作（`Button.action`）
+- 打开外部链接或 Keyline 内部入口：`{"name":"open_link","context":{"href":"https://... 或 keyline://tool/..."}}`（也可简写为按钮字段 `"href":"..."`）
+- 一键发送继续指令给当前伙伴：`{"name":"send_prompt","context":{"prompt":"..."}}`（也可简写为 `"prompt":"..."`；支持 `{{field}}` 模板插值引用 `dataModel` 表单值）
+- 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（也可简写为 `"prefill":"..."`）
+- 复制内容到剪贴板：`{"name":"copy_text","context":{"text":"..."}}`（也可简写为 `"copy":"..."`）
+
+### 设计约束（必须遵守）
+1. **宁缺毋滥**：简单一两句问答不需要画卡片；仅当需要结构化状态回执、下一步动作按钮或选项确认时输出 1 张卡片。
+2. **主次按钮层级清晰**：同一行按钮里**最多只有 1 个主按钮**（`variant: "filled"`）且**放在最左侧**，其余按钮一律用次按钮（`variant: "glass"`）或文字按钮（`variant: "text"`），避免两个主按钮争抢视线。
+3. **不要复述正文**：卡片只放精炼状态与真正可点击的下一步，不把正文段落再抄一遍。
+
+### 典型示例：交付状态与下一步回执卡
+
+```a2ui
+{
+  "type": "Card",
+  "padding": "md",
+  "children": [
+    {
+      "type": "Row",
+      "justify": "between",
+      "children": [
+        { "type": "Text", "variant": "subtitle", "text": "插件已升级到 v1.8.1，待保存 GitHub 令牌后验收认证刷新" },
+        { "type": "Badge", "label": "待补充凭据", "tone": "warn" }
+      ]
+    },
+    {
+      "type": "Row",
+      "gap": "sm",
+      "children": [
+        { "type": "Button", "label": "创建 GitHub 只读令牌", "variant": "filled", "href": "https://github.com/settings/personal-access-tokens/new" },
+        { "type": "Button", "label": "保存令牌并验收认证刷新", "variant": "glass", "prompt": "我已创建 GitHub 只读令牌，请弹出机密卡让我保存并验收认证刷新。" },
+        { "type": "Button", "label": "打开下载统计卡片", "variant": "glass", "href": "keyline://tool/mofli-downloads" }
+      ]
+    }
+  ]
+}
+```
+
+## 2. 行内内部跳转链接
 
 - 跳转伙伴对话：`[伙伴名](keyline://agent/<agentId>)`（支持 `?prefill=预填开场内容`）
 - 跳转伙伴配置：`[配置](keyline://agent/<agentId>/config)`
@@ -19,11 +67,11 @@ Keyline 会将以下标准 Markdown 语法渲染为可点击的原生交互卡�
 - 引用交付产物：`[文件名](keyline://artifact/<artifactId>)`（仅在正文句子里顺手引用某个文件、或回指历史轮次产物时使用；本轮通过 `artifact_publish` 或 `outputs/` 发布的产物均走磁盘流式存储、无 16/64 MB 上限，且会自动在回复下方渲染为原生卡片，**不要再把它们逐条罗列成一排胶囊链接**；也不要把本地绝对路径或 `file://` 写成 Markdown 链接，会被过滤成纯文本，提及本地目录请用反引号行内代码）
 - 跳转收件箱：`[收件箱](keyline://inbox)`
 
-## 2. 原生交互卡片块（`keyline-card`）
+## 3. 原生领域卡片块（`keyline-card`）
 
-使用 ```` ```keyline-card ```` 代码块输出单条 JSON 对象或数组，支持两类原生卡片：
-- **入口与动作类**：`partner`、`task`、`action`、`connector_qr`、`playbook`、`micro_tool`、`schedule`
-- **结构化交付视图类**（面对 ≥4 条对象的排查/复核/清理决策、多维度对比或进度汇报时优先使用，避免纯文本墙）：`summary`、`triage`、`table`
+使用 ```` ```keyline-card ```` 代码块输出单条 JSON 对象或数组，适合 Keyline 专用入口/系统卡片：
+- **入口与系统动作类**：`partner`、`task`、`action`、`connector_qr`、`playbook`、`micro_tool`、`schedule`
+- **多对象结构化视图类**：`summary`、`triage`（可直接在卡片里勾选改分组并同步活账本）、`table`
 
 ### 结论指标条（`summary`）
 
