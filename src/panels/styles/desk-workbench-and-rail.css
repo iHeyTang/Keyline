@@ -392,28 +392,27 @@
 
 .pp-approval-dock-heading {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 
 .pp-approval-dock-title {
   font-size: 13px;
   font-weight: var(--keyline-font-weight-semibold);
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--keyline-text-primary);
+  overflow-wrap: anywhere;
   word-break: break-word;
-  flex: 1;
-  min-width: 180px;
+  min-width: 0;
 }
 
 .pp-approval-dock-pills {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  flex: none;
+  min-width: 0;
 }
 
 .pp-approval-dock-summary {
@@ -422,6 +421,7 @@
   line-height: 1.5;
   color: var(--keyline-text-secondary);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .pp-approval-dock-footer {
@@ -466,12 +466,16 @@
 }
 
 .pp-approval-pill {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  max-width: 100%;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: var(--surface-soft, rgba(127, 127, 127, 0.12));
   color: var(--keyline-text-secondary);
 }
