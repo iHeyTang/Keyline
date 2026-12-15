@@ -2514,7 +2514,8 @@ button.pp-list-row[aria-selected="true"],
   white-space: nowrap;
 }
 
-.pp-conv-live-pill[data-kind="task"] {
+.pp-conv-live-pill[data-kind="task"],
+.pp-conv-live-pill[data-kind="async"] {
   font-weight: var(--keyline-font-weight-medium, 500);
   background: color-mix(in srgb, var(--keyline-status-info, #3b82f6) 9%, transparent);
 }

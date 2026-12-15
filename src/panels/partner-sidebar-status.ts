@@ -1,4 +1,4 @@
-import type { LiveRunSummary, Run, RunPhase } from "../../packages/agent/protocol.ts";
+import type { ActiveAsyncCommandSummary, LiveRunSummary, Run, RunPhase } from "../../packages/agent/protocol.ts";
 import type { PartnerCompanionScene } from "./mofli-partner";
 
 export function formatLiveChatPhaseLabel(phase?: RunPhase): string {
@@ -76,12 +76,46 @@ export function resolveChannelLiveChatRun(
   return liveRuns.find((r) => r.kind === "chat" && r.channelId === channelId);
 }
 
+export function reconcileEffectiveActiveAsyncCommands(params: {
+  bundleCommands?: readonly ActiveAsyncCommandSummary[];
+  snapshotChannelId?: string;
+  snapshotCommands?: readonly ActiveAsyncCommandSummary[];
+}): ActiveAsyncCommandSummary[] {
+  const snapshotChannelId = params.snapshotChannelId;
+  const snapshotCommands = params.snapshotCommands;
+  const out: ActiveAsyncCommandSummary[] = [];
+  const seen = new Set<string>();
+
+  if (snapshotChannelId && snapshotCommands !== undefined) {
+    for (const cmd of snapshotCommands) {
+      if (seen.has(cmd.jobId)) continue;
+      seen.add(cmd.jobId);
+      out.push(cmd);
+    }
+    for (const cmd of params.bundleCommands ?? []) {
+      if (cmd.channelId === snapshotChannelId) continue;
+      if (seen.has(cmd.jobId)) continue;
+      seen.add(cmd.jobId);
+      out.push(cmd);
+    }
+  } else {
+    for (const cmd of params.bundleCommands ?? []) {
+      if (seen.has(cmd.jobId)) continue;
+      seen.add(cmd.jobId);
+      out.push(cmd);
+    }
+  }
+
+  return out.sort((a, b) => a.startedAt - b.startedAt);
+}
+
 export interface PartnerRowLiveStatus {
   chatRun?: LiveRunSummary;
   taskRunCount: number;
+  asyncCommandCount: number;
   isBusy: boolean;
   avatarScene: PartnerCompanionScene;
-  badgeKind: "approval" | "chat" | "task" | null;
+  badgeKind: "approval" | "chat" | "async" | "task" | null;
   badgeLabel: string;
 }
 
@@ -90,6 +124,7 @@ export function resolvePartnerRowLiveStatus(params: {
   directChannelId?: string;
   collapsedExternalChannelIds?: readonly string[];
   liveRuns: readonly LiveRunSummary[];
+  activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
   fallbackActiveCount?: number;
   pendingApprovalCount?: number;
 }): PartnerRowLiveStatus {
@@ -98,6 +133,7 @@ export function resolvePartnerRowLiveStatus(params: {
     directChannelId,
     collapsedExternalChannelIds = [],
     liveRuns,
+    activeAsyncCommands = [],
     fallbackActiveCount = 0,
     pendingApprovalCount = 0,
   } = params;
@@ -113,6 +149,17 @@ export function resolvePartnerRowLiveStatus(params: {
     ?? collapsedExtChatRun
     ?? liveRuns.find((r) => r.kind === "chat" && r.agentId === agentId);
 
+  const wakeAsync = activeAsyncCommands.filter((c) => c.wakeOnComplete);
+  const directAsyncCmds = wakeAsync.filter((c) => (
+    !c.rootTaskId && (directChannelId ? c.channelId === directChannelId : c.agentId === agentId)
+  ));
+  const collapsedExtAsyncCmds = collapsedSet
+    ? wakeAsync.filter((c) => !c.rootTaskId && collapsedSet.has(c.channelId))
+    : [];
+  const taskAsyncCmds = wakeAsync.filter((c) => Boolean(c.rootTaskId) && c.agentId === agentId);
+  const anyAgentAsyncCmds = wakeAsync.filter((c) => c.agentId === agentId);
+  const rowAsyncCount = directAsyncCmds.length + collapsedExtAsyncCmds.length;
+
   const taskRunCount = liveRuns.filter((r) => r.kind === "task" && r.agentId === agentId).length;
   const activeRowChatRun = directChatRun ?? collapsedExtChatRun ?? (
     // If direct channel hasn't been created yet or chat run is directly owned by this agent
@@ -122,7 +169,7 @@ export function resolvePartnerRowLiveStatus(params: {
     taskRunCount,
     !anyAgentChatRun && fallbackActiveCount > 0 ? fallbackActiveCount : 0,
   );
-  const isBusy = Boolean(anyAgentChatRun) || effectiveTaskCount > 0;
+  const isBusy = Boolean(anyAgentChatRun) || effectiveTaskCount > 0 || anyAgentAsyncCmds.length > 0;
 
   let avatarScene: PartnerCompanionScene = "idle";
   if (pendingApprovalCount > 0) {
@@ -131,7 +178,7 @@ export function resolvePartnerRowLiveStatus(params: {
     avatarScene = chatPhaseToAvatarScene(activeRowChatRun.phase);
   } else if (anyAgentChatRun) {
     avatarScene = chatPhaseToAvatarScene(anyAgentChatRun.phase);
-  } else if (effectiveTaskCount > 0) {
+  } else if (effectiveTaskCount > 0 || anyAgentAsyncCmds.length > 0) {
     avatarScene = "tooling";
   }
 
@@ -139,6 +186,7 @@ export function resolvePartnerRowLiveStatus(params: {
     return {
       ...(activeRowChatRun ? { chatRun: activeRowChatRun } : {}),
       taskRunCount: effectiveTaskCount,
+      asyncCommandCount: anyAgentAsyncCmds.length,
       isBusy,
       avatarScene,
       badgeKind: "approval",
@@ -149,15 +197,47 @@ export function resolvePartnerRowLiveStatus(params: {
     return {
       chatRun: activeRowChatRun,
       taskRunCount: effectiveTaskCount,
+      asyncCommandCount: anyAgentAsyncCmds.length,
       isBusy,
       avatarScene,
       badgeKind: "chat",
       badgeLabel: formatLiveChatPhaseLabel(activeRowChatRun.phase),
     };
   }
+  if (rowAsyncCount > 0) {
+    return {
+      taskRunCount: effectiveTaskCount,
+      asyncCommandCount: anyAgentAsyncCmds.length,
+      isBusy,
+      avatarScene,
+      badgeKind: "async",
+      badgeLabel: rowAsyncCount > 1 ? `${rowAsyncCount} 后台执行中` : "后台执行中",
+    };
+  }
+  if (taskRunCount > 0) {
+    return {
+      taskRunCount: effectiveTaskCount,
+      asyncCommandCount: anyAgentAsyncCmds.length,
+      isBusy,
+      avatarScene,
+      badgeKind: "task",
+      badgeLabel: effectiveTaskCount > 1 ? `${effectiveTaskCount} 任务中` : "任务中",
+    };
+  }
+  if (taskAsyncCmds.length > 0) {
+    return {
+      taskRunCount: effectiveTaskCount,
+      asyncCommandCount: anyAgentAsyncCmds.length,
+      isBusy,
+      avatarScene,
+      badgeKind: "async",
+      badgeLabel: taskAsyncCmds.length > 1 ? `${taskAsyncCmds.length} 后台执行中` : "后台执行中",
+    };
+  }
   if (effectiveTaskCount > 0) {
     return {
       taskRunCount: effectiveTaskCount,
+      asyncCommandCount: anyAgentAsyncCmds.length,
       isBusy,
       avatarScene,
       badgeKind: "task",
@@ -166,6 +246,7 @@ export function resolvePartnerRowLiveStatus(params: {
   }
   return {
     taskRunCount: 0,
+    asyncCommandCount: anyAgentAsyncCmds.length,
     isBusy,
     avatarScene,
     badgeKind: null,
@@ -176,38 +257,50 @@ export function resolvePartnerRowLiveStatus(params: {
 export interface PartnersNavActivitySummary {
   pendingApprovals: number;
   activeChatCount: number;
+  activeAsyncCount: number;
   status: "pending" | "running" | "idle";
   tooltipSuffix: string;
 }
 
 export function summarizePartnersNavActivity(params: {
   liveRuns: readonly LiveRunSummary[];
+  activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
   pendingChatApprovalCount: number;
 }): PartnersNavActivitySummary {
   const activeChatCount = params.liveRuns.filter((r) => r.kind === "chat").length;
+  const activeAsyncCount = (params.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length;
   const pendingApprovals = Math.max(0, params.pendingChatApprovalCount);
 
   if (pendingApprovals > 0) {
+    const runningParts: string[] = [];
+    if (activeChatCount > 0) runningParts.push(`${activeChatCount} 个对话输出中`);
+    if (activeAsyncCount > 0) runningParts.push(`${activeAsyncCount} 项后台执行中`);
     return {
       pendingApprovals,
       activeChatCount,
+      activeAsyncCount,
       status: "pending",
-      tooltipSuffix: activeChatCount > 0
-        ? `${pendingApprovals} 项待审批 · ${activeChatCount} 个对话输出中`
+      tooltipSuffix: runningParts.length > 0
+        ? `${pendingApprovals} 项待审批 · ${runningParts.join(" · ")}`
         : `${pendingApprovals} 项待审批`,
     };
   }
-  if (activeChatCount > 0) {
+  if (activeChatCount > 0 || activeAsyncCount > 0) {
+    const parts: string[] = [];
+    if (activeChatCount > 0) parts.push(`${activeChatCount} 个对话输出中`);
+    if (activeAsyncCount > 0) parts.push(`${activeAsyncCount} 项后台执行中`);
     return {
       pendingApprovals: 0,
       activeChatCount,
+      activeAsyncCount,
       status: "running",
-      tooltipSuffix: `${activeChatCount} 个对话输出中`,
+      tooltipSuffix: parts.join(" · "),
     };
   }
   return {
     pendingApprovals: 0,
     activeChatCount: 0,
+    activeAsyncCount: 0,
     status: "idle",
     tooltipSuffix: "",
   };

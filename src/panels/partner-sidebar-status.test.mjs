@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   formatLiveChatPhaseLabel,
+  reconcileEffectiveActiveAsyncCommands,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
   resolvePartnerRowLiveStatus,
@@ -117,4 +118,86 @@ test("summarizePartnersNavActivity and formatLiveChatPhaseLabel produce clean la
   });
   assert.equal(pending.status, "pending");
   assert.match(pending.tooltipSuffix, /1 项待审批/);
+});
+
+test("partner sidebar status and nav activity surface active wake-on-complete async commands", () => {
+  const directAsync = {
+    jobId: "acmd_direct_1",
+    label: "监听部署状态",
+    command: "node watch.mjs",
+    cwd: "/tmp",
+    agentId: "ag-1",
+    channelId: "ch-direct-1",
+    startedAt: 100,
+    timeoutSec: 600,
+    logPath: "/tmp/acmd_direct_1.log",
+    outputBytes: 0,
+    wakeOnComplete: true,
+  };
+  const matterAsync = {
+    jobId: "acmd_matter_1",
+    label: "BU1 → BU5 顺序发布",
+    command: "node release.mjs",
+    cwd: "/tmp",
+    agentId: "ag-2",
+    channelId: "channel:general",
+    rootTaskId: "matter-1",
+    startedAt: 200,
+    timeoutSec: 1800,
+    logPath: "/tmp/acmd_matter_1.log",
+    outputBytes: 64,
+    wakeOnComplete: true,
+  };
+
+  // Snapshot reconciliation replaces current channel commands immediately (including dropping to [])
+  const merged = reconcileEffectiveActiveAsyncCommands({
+    bundleCommands: [directAsync, matterAsync],
+    snapshotChannelId: "ch-direct-1",
+    snapshotCommands: [],
+  });
+  assert.deepEqual(merged.map((c) => c.jobId), ["acmd_matter_1"]);
+
+  // Direct-chat async command keeps partner busy with async badge
+  const directRow = resolvePartnerRowLiveStatus({
+    agentId: "ag-1",
+    directChannelId: "ch-direct-1",
+    liveRuns: [],
+    activeAsyncCommands: [directAsync],
+  });
+  assert.equal(directRow.isBusy, true);
+  assert.equal(directRow.avatarScene, "tooling");
+  assert.equal(directRow.badgeKind, "async");
+  assert.equal(directRow.badgeLabel, "后台执行中");
+
+  // Matter-bound async command also keeps partner busy when no active model turn is running
+  const matterRow = resolvePartnerRowLiveStatus({
+    agentId: "ag-2",
+    directChannelId: "ch-direct-2",
+    liveRuns: [],
+    activeAsyncCommands: [matterAsync],
+    fallbackActiveCount: 1,
+  });
+  assert.equal(matterRow.isBusy, true);
+  assert.equal(matterRow.badgeKind, "async");
+  assert.equal(matterRow.badgeLabel, "后台执行中");
+
+  // Pending approvals still take priority over async badge
+  const approvalOverAsync = resolvePartnerRowLiveStatus({
+    agentId: "ag-1",
+    directChannelId: "ch-direct-1",
+    liveRuns: [],
+    activeAsyncCommands: [directAsync],
+    pendingApprovalCount: 1,
+  });
+  assert.equal(approvalOverAsync.badgeKind, "approval");
+
+  // Partners nav highlights running when a direct-chat async command is active
+  const nav = summarizePartnersNavActivity({
+    liveRuns: [],
+    activeAsyncCommands: [directAsync, matterAsync],
+    pendingChatApprovalCount: 0,
+  });
+  assert.equal(nav.status, "running");
+  assert.equal(nav.activeAsyncCount, 1);
+  assert.equal(nav.tooltipSuffix, "1 项后台执行中");
 });

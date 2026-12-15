@@ -1296,6 +1296,13 @@ export const TasksView = memo(function TasksView({
       if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }
+      const wakeAsync = (matter.activeAsyncCommands ?? []).filter((c) => c.wakeOnComplete);
+      const hasRunningSubtask = Boolean(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
+      if (state === "in_progress" && wakeAsync.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
+        return wakeAsync.length === 1
+          ? `后台执行：${wakeAsync[0]!.label}（完成后自动续跑）`
+          : `后台执行 ${wakeAsync.length} 项命令（完成后自动续跑）`;
+      }
       const bits: string[] = [];
       if (owner?.name) bits.push(owner.name);
       if (effectiveProjectFilter === "all" && matterProject) bits.push(matterProject.name);

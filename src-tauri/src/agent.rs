@@ -1400,6 +1400,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "secretary_topic_create",
     "matter_list",
     "matter_xray",
+    "async_command_status",
+    "async_command_cancel",
     "matter_create",
     "matter_rename",
     "matter_set_project",
