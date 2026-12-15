@@ -158,6 +158,21 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(cssSrc, /\.pp-task-rail-tools-pane\[data-has-items="true"\]\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
 
+  // Task rail and tool row hover action fade masks reach full opacity strictly before the first icon button
+  const hoverMaskMatch = cssSrc.match(/^\.pp-task-rail-hover-actions\s*\{[\s\S]*?\}/m);
+  assert.ok(hoverMaskMatch, "Expected .pp-task-rail-hover-actions CSS block");
+  const hoverPad = Number(hoverMaskMatch[0].match(/padding-left:\s*(\d+)px/)?.[1] ?? 0);
+  const hoverOpaqueStop = Number(hoverMaskMatch[0].match(/var\(--pp-rail-mask-bg\)\s+(\d+)px/)?.[1] ?? 999);
+  assert.ok(hoverPad >= 30 && hoverOpaqueStop > 0 && hoverOpaqueStop < hoverPad,
+    `Expected opaque fade stop (${hoverOpaqueStop}px) strictly inside padding-left (${hoverPad}px)`);
+
+  const toolMaskMatch = cssSrc.match(/^\.pp-task-rail-tool-actions\s*\{[\s\S]*?\}/m);
+  assert.ok(toolMaskMatch, "Expected .pp-task-rail-tool-actions CSS block");
+  const toolPad = Number(toolMaskMatch[0].match(/padding-left:\s*(\d+)px/)?.[1] ?? 0);
+  const toolOpaqueStop = Number(toolMaskMatch[0].match(/var\(--pp-rail-mask-bg\)\s+(\d+)px/)?.[1] ?? 999);
+  assert.ok(toolPad >= 28 && toolOpaqueStop > 0 && toolOpaqueStop < toolPad,
+    `Expected tool opaque fade stop (${toolOpaqueStop}px) strictly inside padding-left (${toolPad}px)`);
+
   // Wiki / automations / empty DeskHeaders and ProjectWikiView doc bar do not duplicate 项目设置 or + 新建任务
   const wikiSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectWikiView.tsx"), "utf8");
   assert.doesNotMatch(wikiSrc, /项目设置/);
