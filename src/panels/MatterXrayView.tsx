@@ -1326,16 +1326,30 @@ export const MatterXrayView = memo(function MatterXrayView({
     });
   }, [setInstructionDraft]);
 
-  const handleSummonPartner = useCallback((partner: AgentProfile, prefill?: string) => {
+  const lastAutoSummonTextRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    lastAutoSummonTextRef.current = undefined;
+  }, [matterId]);
+
+  const handleSummonPartner = useCallback((
+    partner: AgentProfile,
+    prefill?: string,
+    options?: { inferred?: boolean },
+  ) => {
     let finalText = "";
     setInstructionDraft((prev) => {
-      finalText = buildMatterPartnerSummonDraft(prev.text, partner, activeMentionAgents, prefill);
+      finalText = buildMatterPartnerSummonDraft(prev.text, partner, activeMentionAgents, prefill, {
+        inferred: options?.inferred,
+        lastAutoText: lastAutoSummonTextRef.current,
+      });
       return {
         ...prev,
         text: finalText,
         requestId: crypto.randomUUID(),
       };
     });
+    lastAutoSummonTextRef.current = finalText || undefined;
     requestAnimationFrame(() => {
       const el = composerRef.current;
       if (!el) return;
@@ -1510,6 +1524,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         useAlternateMode: Boolean(options?.alternateSubmit),
       });
       await onInstructMatter(matter.task.id, composedText, submission.attachments, deliveryMode);
+      lastAutoSummonTextRef.current = undefined;
       setInstructionDraft(emptyAgentDraft());
       requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
     } finally {
@@ -2937,7 +2952,6 @@ export const MatterXrayView = memo(function MatterXrayView({
           ) : undefined}
           mentionAgents={activeMentionAgents}
           mentionPartnerMap={agentsById}
-          defaultPartnerId={owner?.id}
           slashCommands={matterSlashCommands}
           playbooks={playbooks}
           projects={projects}

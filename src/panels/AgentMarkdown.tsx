@@ -32,6 +32,7 @@ const REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remarkPlugins
 
 const VisualContext = createContext<{
   lines?: string[];
+  markdownText?: string;
   superseded?: boolean;
   footnotePrefix: string;
   footnoteLabelId: string;
@@ -192,13 +193,13 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
 };
 
 const MarkdownAnchor: Components["a"] = ({
-  node: _,
+  node,
   href,
   children,
   "aria-describedby": description,
   ...attributes
 }) => {
-  const { footnotePrefix, footnoteLabelId, onOpenLink } = useContext(VisualContext);
+  const { markdownText, footnotePrefix, footnoteLabelId, onOpenLink } = useContext(VisualContext);
   if (!href) return <span>{children}</span>;
   if (footnotePrefix && href.startsWith(`#${footnotePrefix}`)) {
     return (
@@ -211,8 +212,15 @@ const MarkdownAnchor: Components["a"] = ({
       </a>
     );
   }
+  const isPartnerHref = href.startsWith("keyline://agent/") || href.startsWith("keyline://partner/");
   return (
-    <AgentReferenceLink href={href} onOpenLink={onOpenLink ?? NOOP_OPEN_LINK}>
+    <AgentReferenceLink
+      href={href}
+      onOpenLink={onOpenLink ?? NOOP_OPEN_LINK}
+      sourceMarkdown={isPartnerHref ? markdownText : undefined}
+      sourceStartOffset={isPartnerHref ? node?.position?.start?.offset : undefined}
+      sourceEndOffset={isPartnerHref ? node?.position?.end?.offset : undefined}
+    >
       {children}
     </AgentReferenceLink>
   );
@@ -272,6 +280,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   const visuals = useMemo(
     () => ({
       lines: incomplete ? text.split("\n") : undefined,
+      markdownText: text,
       superseded,
       footnotePrefix,
       footnoteLabelId,
