@@ -101,6 +101,8 @@ import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
+import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
+import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { selectMoveTargetProjects } from "./task-project-move-model";
 import { selectMatterPendingApprovals, type ApprovalResolveExtra } from "../shared/approval-presentation";
 import type { PartnerCompanionScene } from "./mofli-partner";
@@ -553,6 +555,19 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
   const headerMoreRef = useRef<HTMLDivElement | null>(null);
   const headerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [actionConfirm, setActionConfirm] = useState<{
+    kind: TaskConfirmActionKind;
+    anchorEl: HTMLElement;
+  } | null>(null);
+  const closeActionConfirm = useCallback(() => setActionConfirm(null), []);
+  const openActionConfirm = useCallback((kind: TaskConfirmActionKind, anchorEl: HTMLElement | null) => {
+    if (!anchorEl) return;
+    setHeaderProjectPickerOpen(false);
+    setHeaderMoreOpen(false);
+    setActionConfirm((curr) => (
+      curr && curr.kind === kind && curr.anchorEl === anchorEl ? null : { kind, anchorEl }
+    ));
+  }, []);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [savingTitle, setSavingTitle] = useState(false);
@@ -743,6 +758,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     setEmbeddedPreviewArtifact(null);
     setStoppingTaskId(null);
     setBusyFollowupId(null);
+    setActionConfirm(null);
     taskSidebar.setFullscreen(false);
     const keepProjectCompanionTool = Boolean(
       taskSidebarOpenRef.current
@@ -801,7 +817,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   useEffect(() => {
     if (embedded || !onBack) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || previewArtifact || previewToolImage || composerPreviewOpen || taskSidebar.fullscreen) return;
+      if (e.key !== "Escape" || previewArtifact || previewToolImage || composerPreviewOpen || taskSidebar.fullscreen || headerProjectPickerOpen || headerMoreOpen || actionConfirm) return;
       if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -810,7 +826,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [embedded, onBack, previewArtifact, previewToolImage, composerPreviewOpen, taskSidebar.fullscreen]);
+  }, [embedded, onBack, previewArtifact, previewToolImage, composerPreviewOpen, taskSidebar.fullscreen, headerProjectPickerOpen, headerMoreOpen, actionConfirm]);
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const subtasks = useMemo(() => xray?.subtasks ?? [], [xray?.subtasks]);
@@ -3120,7 +3136,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                     type="button"
                     className="pp-composer-state-action"
                     disabled={instructing}
-                    onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}
+                    aria-haspopup="dialog"
+                    onClick={(e) => {
+                      openActionConfirm(composerStateTone === "waiting" ? "resume" : "reopen", e.currentTarget);
+                    }}
                   >
                     {composerStateTone === "waiting" ? "恢复" : "重新打开"}
                   </button>
@@ -3266,6 +3285,36 @@ export const MatterXrayView = memo(function MatterXrayView({
             onOpenLink={onOpenLink}
           />
         </Modal>
+      )}
+      {actionConfirm && (
+        <TaskActionConfirmPopover
+          open
+          kind={actionConfirm.kind}
+          isActive={isActiveMatter}
+          anchorEl={actionConfirm.anchorEl}
+          align="end"
+          busy={Boolean(infoBusyKey) || isStoppingRoot}
+          onConfirm={async () => {
+            if (actionConfirm.kind === "stop") {
+              await handleStopTask(matter.task.id);
+              return;
+            }
+            if (!onSetDisposition) return;
+            if (actionConfirm.kind === "shelve") {
+              await onSetDisposition(matter.task.id, "waiting");
+            } else if (actionConfirm.kind === "complete") {
+              await onSetDisposition(matter.task.id, "closed");
+            } else {
+              await onSetDisposition(matter.task.id, "needs_action");
+            }
+          }}
+          onSecondaryAction={
+            actionConfirm.kind === "shelve" && onRequestWait
+              ? () => onRequestWait(matter)
+              : undefined
+          }
+          onClose={closeActionConfirm}
+        />
       )}
     </>
   );
@@ -3475,7 +3524,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                 className="pp-xray-mini-btn"
                 data-destructive=""
                 disabled={isStoppingRoot}
-                onClick={() => { void handleStopTask(matter.task.id); }}
+                aria-haspopup="dialog"
+                onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
               >
                 {isStoppingRoot ? "停止中…" : "停止"}
               </button>
@@ -3758,7 +3808,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                             variant="glass"
                             data-destructive=""
                             disabled={isStoppingRoot}
-                            onClick={() => { void handleStopTask(matter.task.id); }}
+                            aria-haspopup="dialog"
+                            onClick={(e) => { openActionConfirm("stop", e.currentTarget); }}
                           >
                             {isStoppingRoot ? "停止中…" : "停止任务"}
                           </Button>
@@ -3781,7 +3832,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <Button
                             variant="glass"
                             disabled={Boolean(infoBusyKey)}
-                            onClick={() => { void runInfoAction("resume", () => onSetDisposition(matter.task.id, "needs_action")); }}
+                            aria-haspopup="dialog"
+                            onClick={(e) => { openActionConfirm("resume", e.currentTarget); }}
                           >
                             {infoBusyKey === "resume" ? "恢复中…" : "恢复处理"}
                           </Button>
@@ -3790,7 +3842,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <Button
                             variant="glass"
                             disabled={Boolean(infoBusyKey)}
-                            onClick={() => { void runInfoAction("shelve", () => onSetDisposition(matter.task.id, "waiting")); }}
+                            aria-haspopup="dialog"
+                            onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
                           >
                             {infoBusyKey === "shelve" ? "搁置中…" : "搁置任务"}
                           </Button>
@@ -4044,7 +4097,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                         aria-label="更多任务操作"
                         aria-haspopup="menu"
                         aria-expanded={headerMoreOpen}
-                        onClick={() => setHeaderMoreOpen((open) => !open)}
+                        onClick={() => {
+                          setActionConfirm(null);
+                          setHeaderMoreOpen((open) => !open);
+                        }}
                       >
                         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                           <circle cx="8" cy="4.25" r="1.05" />
@@ -4093,8 +4149,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             role="menuitem"
                             className="pp-header-menu-item"
                             onClick={() => {
-                              setHeaderMoreOpen(false);
-                              void onSetDisposition(matter.task.id, "waiting");
+                              openActionConfirm("shelve", headerMoreBtnRef.current);
                             }}
                           >
                             <span className="pp-header-menu-copy">
@@ -4108,8 +4163,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             role="menuitem"
                             className="pp-header-menu-item"
                             onClick={() => {
-                              setHeaderMoreOpen(false);
-                              void onSetDisposition(matter.task.id, "needs_action");
+                              openActionConfirm("resume", headerMoreBtnRef.current);
                             }}
                           >
                             <span className="pp-header-menu-copy">
@@ -4140,8 +4194,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             role="menuitem"
                             className="pp-header-menu-item"
                             onClick={() => {
-                              setHeaderMoreOpen(false);
-                              void onSetDisposition(matter.task.id, "needs_action");
+                              openActionConfirm("reopen", headerMoreBtnRef.current);
                             }}
                           >
                             <span className="pp-header-menu-copy">
@@ -4155,8 +4208,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             role="menuitem"
                             className="pp-header-menu-item"
                             onClick={() => {
-                              setHeaderMoreOpen(false);
-                              void onSetDisposition(matter.task.id, "closed");
+                              openActionConfirm("complete", headerMoreBtnRef.current);
                             }}
                           >
                             <span className="pp-header-menu-copy">
@@ -4205,7 +4257,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                       aria-haspopup="menu"
                       aria-expanded={headerProjectPickerOpen}
                       aria-label={currentHeaderProj ? `当前所属项目 ${currentHeaderProj.name}，切换项目` : "将任务移入项目"}
-                      onClick={() => setHeaderProjectPickerOpen((v) => !v)}
+                      onClick={() => {
+                        setActionConfirm(null);
+                        setHeaderProjectPickerOpen((v) => !v);
+                      }}
                     >
                       {currentHeaderProj ? (
                         <>
@@ -4254,22 +4309,42 @@ export const MatterXrayView = memo(function MatterXrayView({
                 />
               )}
               {showShelveAction && onSetDisposition && (
-                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "waiting"); }}>
+                <Button
+                  variant="glass"
+                  aria-haspopup="dialog"
+                  aria-expanded={actionConfirm?.kind === "shelve"}
+                  onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
+                >
                   搁置
                 </Button>
               )}
               {showResumeWaitingAction && onSetDisposition && (
-                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
+                <Button
+                  variant="glass"
+                  aria-haspopup="dialog"
+                  aria-expanded={actionConfirm?.kind === "resume"}
+                  onClick={(e) => { openActionConfirm("resume", e.currentTarget); }}
+                >
                   恢复
                 </Button>
               )}
               {showReopenClosedAction && onSetDisposition && (
-                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "needs_action"); }}>
+                <Button
+                  variant="glass"
+                  aria-haspopup="dialog"
+                  aria-expanded={actionConfirm?.kind === "reopen"}
+                  onClick={(e) => { openActionConfirm("reopen", e.currentTarget); }}
+                >
                   重新打开
                 </Button>
               )}
               {showMarkCompleteAction && onSetDisposition && (
-                <Button variant="glass" onClick={() => { void onSetDisposition(matter.task.id, "closed"); }}>
+                <Button
+                  variant="glass"
+                  aria-haspopup="dialog"
+                  aria-expanded={actionConfirm?.kind === "complete"}
+                  onClick={(e) => { openActionConfirm("complete", e.currentTarget); }}
+                >
                   标记完成
                 </Button>
               )}

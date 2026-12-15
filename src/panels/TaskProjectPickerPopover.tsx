@@ -2,6 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import type { TaskProject } from "../../packages/agent/protocol.ts";
 import {
+  formatProjectMoveConfirmPrompt,
+} from "../shared/task-action-confirm";
+import {
   computeContextMenuPosition,
   computeProjectPickerPopoverPosition,
   isSameTaskProject,
@@ -70,6 +73,7 @@ export function TaskProjectPickerPopover({
   onClose,
 }: TaskProjectPickerPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
+  const [pendingTarget, setPendingTarget] = useState<{ projectId: string | null; name: string | null } | null>(null);
   const [position, setPosition] = useState<FloatingMenuPosition>({
     left: 16,
     top: 64,
@@ -78,6 +82,10 @@ export function TaskProjectPickerPopover({
   });
 
   const normalizedCurrentId = normalizeTaskProjectId(currentProjectId);
+
+  useEffect(() => {
+    if (!open) setPendingTarget(null);
+  }, [open, normalizedCurrentId]);
   const targetProjects = useMemo(
     () => selectMoveTargetProjects(projects, normalizedCurrentId),
     [projects, normalizedCurrentId],
@@ -90,16 +98,17 @@ export function TaskProjectPickerPopover({
       height: window.innerHeight,
     };
     const hasExtraSections = Boolean(leadingActions) || Boolean(trailingActions);
+    const confirmExtraHeight = pendingTarget ? 68 : 0;
     const estimatedHeight = Math.min(
-      360,
-      72 + targetProjects.length * 32 + (hasExtraSections ? 84 : 0) + (onCreateProject ? 38 : 0),
+      400,
+      72 + targetProjects.length * 32 + (hasExtraSections ? 84 : 0) + (onCreateProject ? 38 : 0) + confirmExtraHeight,
     );
     if (anchorPoint) {
       setPosition(
         computeContextMenuPosition(anchorPoint, viewport, {
-          menuWidth: 228,
+          menuWidth: 236,
           estimatedHeight,
-          maxMenuHeight: 400,
+          maxMenuHeight: 420,
         }),
       );
       return;
@@ -108,14 +117,14 @@ export function TaskProjectPickerPopover({
       const rect = anchorEl.getBoundingClientRect();
       setPosition(
         computeProjectPickerPopoverPosition(rect, viewport, {
-          popoverWidth: 224,
+          popoverWidth: 236,
           estimatedHeight,
-          maxPopoverHeight: 360,
+          maxPopoverHeight: 400,
           align,
         }),
       );
     }
-  }, [align, anchorEl, anchorPoint, leadingActions, onCreateProject, targetProjects.length, trailingActions]);
+  }, [align, anchorEl, anchorPoint, leadingActions, onCreateProject, pendingTarget, targetProjects.length, trailingActions]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -135,6 +144,10 @@ export function TaskProjectPickerPopover({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
+        if (pendingTarget) {
+          setPendingTarget(null);
+          return;
+        }
         onClose();
         anchorEl?.focus({ preventScroll: true });
         return;
@@ -179,15 +192,26 @@ export function TaskProjectPickerPopover({
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [anchorEl, onClose, open, updatePosition]);
+  }, [anchorEl, onClose, open, pendingTarget, updatePosition]);
 
   if (!open || typeof document === "undefined") return null;
 
   const isContextMenu = Boolean(anchorPoint);
 
-  const handleChooseProject = (nextProjectId: string | null) => {
+  const handleChooseProject = (nextProjectId: string | null, nextProjectName: string | null) => {
+    if (isSameTaskProject(normalizedCurrentId, nextProjectId)) {
+      setPendingTarget(null);
+      onClose();
+      return;
+    }
+    setPendingTarget({ projectId: nextProjectId, name: nextProjectName });
+  };
+
+  const handleConfirmProjectMove = () => {
+    if (!pendingTarget || busy) return;
+    const nextProjectId = pendingTarget.projectId;
+    setPendingTarget(null);
     onClose();
-    if (isSameTaskProject(normalizedCurrentId, nextProjectId)) return;
     onSelectProject(nextProjectId);
   };
 
@@ -235,15 +259,20 @@ export function TaskProjectPickerPopover({
               role="menuitemradio"
               aria-checked={normalizedCurrentId === null}
               data-active={normalizedCurrentId === null || undefined}
+              data-pending={(pendingTarget !== null && pendingTarget.projectId === null) || undefined}
               disabled={busy}
-              onClick={() => handleChooseProject(null)}
+              onClick={() => handleChooseProject(null, null)}
             >
               <span className="pp-task-move-unassigned-dot" aria-hidden="true" />
               <span className="pp-task-filter-label">未分类</span>
               {normalizedCurrentId === null && <PickerCheckMark />}
+              {pendingTarget !== null && pendingTarget.projectId === null && (
+                <span className="pp-task-move-pending-tag">待确认</span>
+              )}
             </button>
             {targetProjects.map((proj) => {
               const isSelected = normalizedCurrentId === proj.id;
+              const isPending = pendingTarget !== null && pendingTarget.projectId === proj.id;
               return (
                 <button
                   key={proj.id}
@@ -252,9 +281,10 @@ export function TaskProjectPickerPopover({
                   role="menuitemradio"
                   aria-checked={isSelected}
                   data-active={isSelected || undefined}
+                  data-pending={isPending || undefined}
                   data-muted={proj.archived || undefined}
                   disabled={busy}
-                  onClick={() => handleChooseProject(proj.id)}
+                  onClick={() => handleChooseProject(proj.id, proj.name)}
                 >
                   <span
                     className="pp-project-dot-xs"
@@ -265,6 +295,7 @@ export function TaskProjectPickerPopover({
                     {proj.archived ? `${proj.name}（已归档）` : proj.name}
                   </span>
                   {isSelected && <PickerCheckMark />}
+                  {isPending && <span className="pp-task-move-pending-tag">待确认</span>}
                 </button>
               );
             })}
@@ -278,7 +309,32 @@ export function TaskProjectPickerPopover({
         )}
       </div>
 
-      {onCreateProject && (
+      {pendingTarget ? (
+        <div className="pp-task-move-confirm" role="region" aria-label="确认移动项目">
+          <div className="pp-task-move-confirm-prompt" title={formatProjectMoveConfirmPrompt(pendingTarget.name)}>
+            {formatProjectMoveConfirmPrompt(pendingTarget.name)}
+          </div>
+          <div className="pp-task-move-confirm-actions">
+            <button
+              type="button"
+              className="pp-task-confirm-btn"
+              disabled={busy}
+              onClick={() => setPendingTarget(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="pp-task-confirm-btn pp-task-confirm-btn-primary"
+              data-tone="accent"
+              disabled={busy}
+              onClick={handleConfirmProjectMove}
+            >
+              {pendingTarget.projectId === null ? "确认移出" : "确认移入"}
+            </button>
+          </div>
+        </div>
+      ) : onCreateProject ? (
         <div className="pp-task-filter-foot">
           <button
             type="button"
@@ -305,7 +361,7 @@ export function TaskProjectPickerPopover({
             <span>新建项目并移入</span>
           </button>
         </div>
-      )}
+      ) : null}
     </div>,
     document.body,
   );
