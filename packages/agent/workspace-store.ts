@@ -29,7 +29,7 @@ import {
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
-  type TaskReview, type ToolRegistryInput, type ToolRegistryRecord, type ToolScopeMode, type ToolSourceKind, type WorkspacePolicy,
+  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolScopeMode, type ToolSourceKind, type WorkspacePolicy,
 } from "./protocol.ts";
 import {
   RUNTIME_KINDS,
@@ -672,6 +672,18 @@ export class WorkspaceStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS tool_embeds (
+        id TEXT PRIMARY KEY,
+        tool_id TEXT NOT NULL,
+        title TEXT,
+        subtitle TEXT,
+        project_id TEXT,
+        input_json TEXT NOT NULL DEFAULT '{}',
+        fallback_markdown TEXT,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_tool_embeds_created_at ON tool_embeds(created_at);
 
       CREATE TABLE IF NOT EXISTS mcp_servers (
         id TEXT PRIMARY KEY,
@@ -3704,6 +3716,123 @@ export class WorkspaceStore {
       }
     }
     return this.listTools();
+  }
+
+  /* --------------------------------------------------------------------------
+     Inline Chat A2UI Tool Embeds (`tool_embeds`)
+     -------------------------------------------------------------------------- */
+
+  saveToolEmbed(
+    input: {
+      id?: string;
+      toolId: string;
+      title?: string;
+      subtitle?: string;
+      projectId?: string;
+      input: Record<string, unknown>;
+      fallbackMarkdown?: string;
+    },
+    at = Date.now(),
+  ): ToolEmbedRecord {
+    const id = (input.id?.trim() || `te_${randomUUID().replace(/-/g, "").slice(0, 14)}`).slice(0, 120);
+    const toolId = String(input.toolId ?? "").trim().slice(0, 160);
+    if (!toolId) throw new Error("缺少工具标识（toolId）。");
+    const title = input.title?.trim() ? input.title.trim().slice(0, 160) : undefined;
+    const subtitle = input.subtitle?.trim() ? input.subtitle.trim().slice(0, 240) : undefined;
+    const projectId = input.projectId?.trim() ? input.projectId.trim().slice(0, 120) : undefined;
+    const fallbackMarkdown = input.fallbackMarkdown?.trim()
+      ? input.fallbackMarkdown.trim().slice(0, 16_000)
+      : undefined;
+    const inputObj = input.input && typeof input.input === "object" && !Array.isArray(input.input)
+      ? input.input
+      : {};
+    const inputJson = JSON.stringify(inputObj);
+    if (Buffer.byteLength(inputJson, "utf8") > 512 * 1024) {
+      throw new Error("工具小窗输入数据超过 512 KiB 上限，请缩减内容或改用本地文件产物。");
+    }
+
+    this.db.prepare(`
+      INSERT INTO tool_embeds (id, tool_id, title, subtitle, project_id, input_json, fallback_markdown, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        tool_id = excluded.tool_id,
+        title = excluded.title,
+        subtitle = excluded.subtitle,
+        project_id = excluded.project_id,
+        input_json = excluded.input_json,
+        fallback_markdown = excluded.fallback_markdown,
+        created_at = excluded.created_at
+    `).run(
+      id,
+      toolId,
+      title ?? null,
+      subtitle ?? null,
+      projectId ?? null,
+      inputJson,
+      fallbackMarkdown ?? null,
+      at,
+    );
+
+    // Keep table bounded to the latest 2,000 embeds so long-lived workspaces stay compact.
+    const countRow = this.db.prepare("SELECT COUNT(*) AS cnt FROM tool_embeds").get() as { cnt: number } | undefined;
+    if (countRow && countRow.cnt > 2_000) {
+      const overflow = countRow.cnt - 2_000;
+      this.db.prepare(`
+        DELETE FROM tool_embeds WHERE id IN (
+          SELECT id FROM tool_embeds ORDER BY created_at ASC LIMIT ?
+        )
+      `).run(overflow);
+    }
+
+    return {
+      id,
+      toolId,
+      ...(title ? { title } : {}),
+      ...(subtitle ? { subtitle } : {}),
+      ...(projectId ? { projectId } : {}),
+      input: inputObj,
+      ...(fallbackMarkdown ? { fallbackMarkdown } : {}),
+      createdAt: at,
+    };
+  }
+
+  getToolEmbed(id: string): ToolEmbedRecord | undefined {
+    const cleanId = String(id ?? "").trim();
+    if (!cleanId) return undefined;
+    const row = this.db.prepare(`
+      SELECT id, tool_id, title, subtitle, project_id, input_json, fallback_markdown, created_at
+      FROM tool_embeds
+      WHERE id = ?
+    `).get(cleanId) as {
+      id: string;
+      tool_id: string;
+      title: string | null;
+      subtitle: string | null;
+      project_id: string | null;
+      input_json: string;
+      fallback_markdown: string | null;
+      created_at: number;
+    } | undefined;
+    if (!row) return undefined;
+    let parsedInput: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.input_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        parsedInput = parsed as Record<string, unknown>;
+      }
+    } catch {
+      parsedInput = {};
+    }
+    return {
+      id: row.id,
+      toolId: row.tool_id,
+      ...(row.title ? { title: row.title } : {}),
+      ...(row.subtitle ? { subtitle: row.subtitle } : {}),
+      ...(row.project_id ? { projectId: row.project_id } : {}),
+      input: parsedInput,
+      ...(row.fallback_markdown ? { fallbackMarkdown: row.fallback_markdown } : {}),
+      createdAt: row.created_at,
+    };
   }
 
   /* --------------------------------------------------------------------------

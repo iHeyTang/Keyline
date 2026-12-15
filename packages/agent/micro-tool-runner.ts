@@ -2687,6 +2687,7 @@ rl.on("line", (line) => {
           toolId: req.toolId,
           slug: req.slug,
           actor: "human",
+          presentation: req.presentation === "inline" ? "inline" : "panel",
           permissions: [...perms],
           packageDir: req.packageDir,
           dataDir: req.dataDir,
@@ -2846,6 +2847,7 @@ export class MicroToolA2UISessionManager {
       allowReadDirs?: string[];
       allowWriteDirs?: string[];
       projectContext?: MicroToolProjectContext;
+      presentation?: "panel" | "inline";
       secretStore?: MicroToolSecretStore;
       hostApiBridge?: MicroToolHostApiBridge;
       onUpdate?: (event: A2UISessionUpdateEvent) => void;
@@ -3067,6 +3069,7 @@ export class MicroToolA2UISessionManager {
       packageDir: resolvedDir,
       ...(toolDataDir ? { dataDir: toolDataDir } : {}),
       ...(options.projectContext ? { project: options.projectContext } : {}),
+      presentation: options.presentation === "inline" ? "inline" : "panel",
       toolId: tool.id,
       slug: tool.slug,
       permissions: [...declaredPermissions],

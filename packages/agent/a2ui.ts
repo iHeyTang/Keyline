@@ -315,7 +315,29 @@ export type A2UIComponentProps =
       type: "Timeline";
       items: A2UIValue<A2UITimelineItem[]>;
       emptyText?: string;
+    }
+  | {
+      type: "ToolEmbed";
+      toolId: string;
+      embedId?: string;
+      title?: A2UIValue<string>;
+      subtitle?: A2UIValue<string>;
+      projectId?: string;
+      input?: Record<string, unknown>;
+      summary?: string;
+      height?: number;
     };
+
+export interface A2UIToolEmbedSpec {
+  toolId: string;
+  embedId?: string;
+  title?: string;
+  subtitle?: string;
+  projectId?: string;
+  input?: Record<string, unknown>;
+  summary?: string;
+  height?: number;
+}
 
 export type A2UIComponent = {
   id: string;
@@ -651,9 +673,115 @@ export function normalizeA2UIResponse(
 }
 
 export const A2UI_FENCE_LANGUAGES = new Set(["a2ui", "keyline-a2ui"]);
+export const A2UI_TOOL_FENCE_LANGUAGES = new Set(["keyline-tool", "a2ui-tool"]);
 
 export function isA2UIFenceLanguage(lang: string): boolean {
   return A2UI_FENCE_LANGUAGES.has(lang.trim().toLowerCase());
+}
+
+export function isA2UIToolFenceLanguage(lang: string): boolean {
+  return A2UI_TOOL_FENCE_LANGUAGES.has(lang.trim().toLowerCase());
+}
+
+const TOOL_EMBED_TYPE_NAMES = new Set([
+  "tool",
+  "toolwindow",
+  "toolpanel",
+  "toolembed",
+  "microtool",
+]);
+
+function normalizeToolEmbedObject(rec: Record<string, unknown>): A2UIToolEmbedSpec | null {
+  const rawToolId = typeof rec.toolId === "string"
+    ? rec.toolId.trim()
+    : typeof rec.tool === "string"
+      ? rec.tool.trim()
+      : typeof rec.slug === "string"
+        ? rec.slug.trim()
+        : "";
+  if (!rawToolId || rawToolId.length > 160) return null;
+
+  const embedId = typeof rec.embedId === "string" && rec.embedId.trim()
+    ? rec.embedId.trim().slice(0, 120)
+    : undefined;
+  const title = coerceA2UIText(rec.title)?.trim().slice(0, 160) || undefined;
+  const subtitle = coerceA2UIText(rec.subtitle)?.trim().slice(0, 240) || undefined;
+  const projectId = typeof rec.projectId === "string" && rec.projectId.trim()
+    ? rec.projectId.trim().slice(0, 120)
+    : undefined;
+  const summary = coerceA2UIText(rec.summary)?.trim().slice(0, 600) || undefined;
+
+  const rawInput = rec.input ?? rec.initialInput ?? rec.args;
+  const input = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+    ? (rawInput as Record<string, unknown>)
+    : undefined;
+
+  let height: number | undefined;
+  if (typeof rec.height === "number" && Number.isFinite(rec.height)) {
+    height = Math.max(180, Math.min(640, Math.round(rec.height)));
+  }
+
+  return {
+    toolId: rawToolId,
+    ...(embedId ? { embedId } : {}),
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(input ? { input } : {}),
+    ...(summary ? { summary } : {}),
+    ...(height !== undefined ? { height } : {}),
+  };
+}
+
+/**
+ * Parse an inline ```a2ui / ```keyline-a2ui / ```keyline-tool JSON block that represents
+ * an interactive A2UI Tool mini-window embed (e.g. `{"type":"Tool","toolId":"keyline.json-viewer",...}`).
+ */
+export function parseInlineA2UIToolEmbed(source: string): A2UIToolEmbedSpec | null {
+  const trimmed = source.trim();
+  if (!trimmed) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const rawType = typeof obj.type === "string" ? obj.type.trim().toLowerCase() : "";
+  if (rawType) {
+    if (!TOOL_EMBED_TYPE_NAMES.has(rawType)) return null;
+    return normalizeToolEmbedObject(obj);
+  }
+  if (
+    typeof obj.toolId === "string"
+    && obj.toolId.trim().length > 0
+    && obj.messages === undefined
+    && obj.components === undefined
+    && obj.root === undefined
+  ) {
+    return normalizeToolEmbedObject(obj);
+  }
+  return null;
+}
+
+/**
+ * Format a compact single-line ```a2ui fenced block for embedding a Keyline A2UI tool mini-window
+ * directly in an agent reply.
+ */
+export function formatInlineA2UIToolEmbedSnippet(spec: A2UIToolEmbedSpec): string {
+  const payload: Record<string, unknown> = {
+    type: "Tool",
+    toolId: spec.toolId,
+    ...(spec.embedId ? { embedId: spec.embedId } : {}),
+    ...(spec.title ? { title: spec.title } : {}),
+    ...(spec.subtitle ? { subtitle: spec.subtitle } : {}),
+    ...(spec.projectId ? { projectId: spec.projectId } : {}),
+    ...(spec.input && !spec.embedId ? { input: spec.input } : {}),
+    ...(spec.summary ? { summary: spec.summary } : {}),
+    ...(spec.height !== undefined ? { height: spec.height } : {}),
+  };
+  return `\`\`\`a2ui\n${JSON.stringify(payload)}\n\`\`\``;
 }
 
 const READ_ONLY_INLINE_A2UI_ACTIONS = new Set([
@@ -789,6 +917,7 @@ const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
   "Markdown",
   "Progress",
   "Timeline",
+  "ToolEmbed",
 ]);
 
 function normalizeInlineActionSpec(obj: Record<string, unknown>): A2UIActionSpec | undefined {
@@ -838,6 +967,11 @@ const INLINE_A2UI_TYPE_ALIASES: Record<string, A2UIComponentProps["type"]> = {
   disclosure: "Collapsible",
   accordion: "Collapsible",
   collapsible: "Collapsible",
+  tool: "ToolEmbed",
+  toolwindow: "ToolEmbed",
+  toolpanel: "ToolEmbed",
+  toolembed: "ToolEmbed",
+  microtool: "ToolEmbed",
 };
 
 function canonicalizeInlineA2UIType(raw: unknown): A2UIComponentProps["type"] | null {
@@ -1371,6 +1505,11 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
     case "Chart":
       normalizeOptionalTextField(next, "title");
       break;
+    case "ToolEmbed": {
+      const normalizedEmbed = normalizeToolEmbedObject(next);
+      if (!normalizedEmbed) return null;
+      return { id, type: "ToolEmbed", ...normalizedEmbed } as A2UIComponent;
+    }
     default:
       break;
   }

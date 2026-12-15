@@ -84,6 +84,7 @@ import {
   type RemoteHandoffOption,
   type RemoteMatterHandoffResolutionKind,
 } from "./remote-task-control.ts";
+import { renderInlineBlocksForExternalText, type ResolvedExternalToolEmbed } from "../text-sanitize.ts";
 import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts";
 import {
   DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS,
@@ -241,6 +242,8 @@ export interface ConnectorManagerDeps {
   getDesktopIdleSeconds?: () => Promise<number | null>;
   /** Optional count of active GitHub repository watchers per endpointId for Connections UI summaries. */
   getGitHubWatcherCountForEndpoint?: (endpointId: string) => number;
+  /** Optional resolver for persisted A2UI inline tool embeds so external channels get readable Markdown fallbacks. */
+  resolveToolEmbed?: (embedId: string) => ResolvedExternalToolEmbed | undefined;
   /**
    * Milliseconds per configured delay second (defaults to 1000; overridable in unit tests).
    */
@@ -3203,6 +3206,18 @@ export class ConnectorManager {
     return Boolean(this.plugins.get(platform)?.capabilities.outbound.supportsThreads);
   }
 
+  private prepareOutboundMessage(message: OutboundMessage): OutboundMessage {
+    if (!this.deps.resolveToolEmbed || !message.text) return message;
+    const lower = message.text.toLowerCase();
+    if (!lower.includes("embedid") && !lower.includes("keyline-tool") && !lower.includes("a2ui-tool")) {
+      return message;
+    }
+    const nextText = renderInlineBlocksForExternalText(message.text, {
+      resolveToolEmbed: this.deps.resolveToolEmbed,
+    });
+    return nextText === message.text ? message : { ...message, text: nextText };
+  }
+
   async sendViaEndpoint(
     endpointId: string,
     target: OutboundTarget,
@@ -3213,7 +3228,7 @@ export class ConnectorManager {
     const plugin = this.getPlugin(endpoint.platform);
     if (!plugin.send) throw new Error(`${plugin.label} 当前不支持发送消息。`);
     const ctx = await this.buildPluginContext(endpoint);
-    return plugin.send(ctx, target, message);
+    return plugin.send(ctx, target, this.prepareOutboundMessage(message));
   }
 
   async updateMessageViaEndpoint(
@@ -3226,7 +3241,7 @@ export class ConnectorManager {
     const plugin = this.getPlugin(endpoint.platform);
     if (!plugin.updateMessage) throw new Error(`${plugin.label} 当前不支持原地更新消息卡片。`);
     const ctx = await this.buildPluginContext(endpoint);
-    await plugin.updateMessage(ctx, externalMessageId, message);
+    await plugin.updateMessage(ctx, externalMessageId, this.prepareOutboundMessage(message));
   }
 
   async sendManualMessageToChannel(params: {

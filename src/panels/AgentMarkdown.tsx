@@ -8,15 +8,19 @@ import { AgentSnippetBlock } from "./AgentSnippetCard";
 import { isSnippetFenceLanguage, parseAgentSnippetBlock } from "./agent-snippets";
 import { A2UIErrorBoundary } from "../a2ui/A2UIErrorBoundary";
 import { InlineA2UICard } from "../a2ui/InlineA2UICard";
-import { isA2UIFenceLanguage, parseInlineA2UIBlock } from "../../packages/agent/a2ui.ts";
+import { InlineA2UIToolWindow } from "../a2ui/InlineA2UIToolWindow";
+import {
+  isA2UIFenceLanguage,
+  isA2UIToolFenceLanguage,
+  parseInlineA2UIBlock,
+  parseInlineA2UIToolEmbed,
+} from "../../packages/agent/a2ui.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
-import { openPinnedToolWindow } from "../shared/tool-launcher";
-import { looksLikeJsonText, parseDiffFenceToSides } from "../shared/tool-triggers";
 
 interface AgentMarkdownProps {
   text: string;
@@ -53,25 +57,16 @@ function isUnclosedFence(lines: string[] | undefined, startLine?: number, endLin
 
 function MarkdownCodeBlock({
   source,
-  languages,
   streaming,
   children,
   preProps,
 }: {
   source: string;
-  languages: string[];
   streaming: boolean;
   children: ReactNode;
   preProps: Record<string, unknown>;
 }) {
   const [copied, setCopied] = useState(false);
-
-  const normalizedLangs = languages.map((l) => l.toLowerCase());
-  const isDiffFence = normalizedLangs.some((l) => l === "diff" || l === "patch");
-  const isJsonFence = !isDiffFence && (
-    normalizedLangs.some((l) => l === "json" || l === "jsonc" || l === "json5")
-    || (normalizedLangs.length === 0 && looksLikeJsonText(source))
-  );
 
   const handleCopy = () => {
     const run = isTauri()
@@ -83,45 +78,10 @@ function MarkdownCodeBlock({
     }).catch(() => {});
   };
 
-  const handleOpenTool = () => {
-    if (isJsonFence) {
-      void openPinnedToolWindow({
-        toolId: "keyline.json-viewer",
-        initialInput: { text: source },
-      }).catch(() => {});
-    } else if (isDiffFence) {
-      const sides = parseDiffFenceToSides(source);
-      void openPinnedToolWindow({
-        toolId: "keyline.diff",
-        initialInput: sides,
-      }).catch(() => {});
-    }
-  };
-
   return (
-    <div className="agent-code-block" data-has-tool={(isJsonFence || isDiffFence) || undefined}>
+    <div className="agent-code-block">
       {!streaming && source.trim().length > 0 && (
         <div className="agent-code-actions" role="toolbar" aria-label="代码块操作">
-          {isJsonFence && (
-            <button
-              type="button"
-              className="agent-code-action-btn is-tool"
-              title="在 0-Token JSON 工具中格式化、校验与树形查看"
-              onClick={handleOpenTool}
-            >
-              JSON 工具 ↗
-            </button>
-          )}
-          {isDiffFence && (
-            <button
-              type="button"
-              className="agent-code-action-btn is-tool"
-              title="在 0-Token 文本对比中并排查看差异"
-              onClick={handleOpenTool}
-            >
-              并排对比 ↗
-            </button>
-          )}
           <button
             type="button"
             className="agent-code-action-btn"
@@ -147,21 +107,39 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const source = code.children.map((part) => (part.type === "text" ? part.value : "")).join("").trimEnd();
   const unclosed = isUnclosedFence(lines, node?.position?.start.line, node?.position?.end.line);
 
-  // 0. Native Inline A2UI Surfaces (```a2ui / ```keyline-a2ui)
-  if (languages.some(isA2UIFenceLanguage)) {
+  // 0. Native Inline A2UI Surfaces & Embedded A2UI Tool Mini-Windows (```a2ui / ```keyline-a2ui / ```keyline-tool)
+  const isToolFence = languages.some(isA2UIToolFenceLanguage);
+  const isA2UIFence = languages.some(isA2UIFenceLanguage);
+  if (isA2UIFence || isToolFence) {
     if (unclosed) {
-      return <p className="agent-visual-pending" role="status">正在渲染交互回执…</p>;
-    }
-    const surface = parseInlineA2UIBlock(source, `inline-${node?.position?.start.line ?? 0}`);
-    if (surface && onOpenLink) {
       return (
-        <InlineA2UICard
-          surface={surface}
+        <p className="agent-visual-pending" role="status">
+          {isToolFence ? "正在加载工具小窗…" : "正在渲染交互回执…"}
+        </p>
+      );
+    }
+    const toolEmbed = parseInlineA2UIToolEmbed(source);
+    if (toolEmbed) {
+      return (
+        <InlineA2UIToolWindow
+          spec={toolEmbed}
           onOpenLink={onOpenLink}
-          superseded={superseded}
           fallback={<pre {...props}>{children}</pre>}
         />
       );
+    }
+    if (isA2UIFence) {
+      const surface = parseInlineA2UIBlock(source, `inline-${node?.position?.start.line ?? 0}`);
+      if (surface && onOpenLink) {
+        return (
+          <InlineA2UICard
+            surface={surface}
+            onOpenLink={onOpenLink}
+            superseded={superseded}
+            fallback={<pre {...props}>{children}</pre>}
+          />
+        );
+      }
     }
     return <pre {...props}>{children}</pre>;
   }
@@ -203,11 +181,10 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
     );
   }
 
-  // 3. Regular code fence with unobtrusive Copy + in-place JSON / Diff 0-Token tool buttons
+  // 3. Regular code fence with unobtrusive hover Copy action
   return (
     <MarkdownCodeBlock
       source={source}
-      languages={languages}
       streaming={unclosed}
       preProps={props as Record<string, unknown>}
     >

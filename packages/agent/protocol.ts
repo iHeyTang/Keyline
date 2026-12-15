@@ -400,6 +400,17 @@ export interface ToolRegistryRecord {
   updatedAt: number;
 }
 
+export interface ToolEmbedRecord {
+  id: string;
+  toolId: string;
+  title?: string;
+  subtitle?: string;
+  projectId?: string;
+  input: Record<string, unknown>;
+  fallbackMarkdown?: string;
+  createdAt: number;
+}
+
 export interface ToolRegistryInput {
   id?: string;
   slug: string;

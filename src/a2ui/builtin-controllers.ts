@@ -12,10 +12,14 @@ import { convertUnitBatch, evaluateSafeMathExpression, parseColorString } from "
 import { encodeQrMatrix, encodeQrSvg } from "../../packages/agent/qr-encode.ts";
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
 
+export interface BuiltinA2UIRunOptions {
+  presentation?: "panel" | "inline";
+}
+
 export interface BuiltinA2UIController {
   toolId: string;
-  init(initialInput?: Record<string, unknown>): Promise<A2UIResponse>;
-  onAction(action: A2UIUserAction): Promise<A2UIResponse>;
+  init(initialInput?: Record<string, unknown>, options?: BuiltinA2UIRunOptions): Promise<A2UIResponse>;
+  onAction(action: A2UIUserAction, options?: BuiltinA2UIRunOptions): Promise<A2UIResponse>;
   /** Optional native Tauri event name that should trigger a live refresh. */
   refreshEvent?: string;
 }
@@ -658,11 +662,30 @@ export const clipboardHistoryController: BuiltinA2UIController = {
 
 const JSON_SURFACE = "keyline.json-viewer";
 
+function extractJsonInitialSource(initialInput: Record<string, unknown>): string {
+  if (typeof initialInput.text === "string") return initialInput.text;
+  const candidate = initialInput.data !== undefined
+    ? initialInput.data
+    : initialInput.json !== undefined
+      ? initialInput.json
+      : initialInput.value;
+  if (typeof candidate === "string") return candidate;
+  if (candidate !== undefined) {
+    try {
+      return JSON.stringify(candidate, null, 2);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 function buildJsonSurface(state: {
   source: string;
-  mode: "format" | "minify" | "tree";
+  mode: "format" | "minify" | "tree" | "edit";
   expanded?: boolean;
   autoRepair?: boolean;
+  inline?: boolean;
 }): A2UIMessage[] {
   const hasSource = state.source.trim().length > 0;
   const op: JsonOperation = state.expanded
@@ -682,6 +705,135 @@ function buildJsonSurface(state: {
     ? `${result.error.line ? `第 ${result.error.line} 行第 ${result.error.column ?? 1} 列：` : ""}${result.error.message}`
     : "";
 
+  if (state.inline) {
+    const isEditMode = state.mode === "edit" || !hasSource;
+    const inlineComponents: A2UIComponent[] = [
+      {
+        id: "root",
+        type: "Column",
+        gap: "sm",
+        grow: true,
+        children: ["toolbar", "error_callout", "source_input", "tree_view", "code_view"],
+      },
+      {
+        id: "toolbar",
+        type: "Toolbar",
+        border: "none",
+        leftIds: ["mode_tabs"],
+        rightIds: ["btn_expand", "btn_repair", "btn_copy"],
+      },
+      {
+        id: "mode_tabs",
+        type: "Tabs",
+        value: { path: "/mode" },
+        action: { name: "update" },
+        options: [
+          { value: "format", label: "美化" },
+          { value: "tree", label: "树形" },
+          { value: "minify", label: "压缩" },
+          { value: "edit", label: "源码" },
+        ],
+      },
+      {
+        id: "btn_expand",
+        type: "Button",
+        label: "展开嵌套 JSON",
+        variant: "glass",
+        size: "small",
+        action: { name: "expand_nested" },
+        visible: { path: "/canExpandNested" },
+      },
+      {
+        id: "btn_repair",
+        type: "Button",
+        label: "一键修复",
+        variant: "filled",
+        size: "small",
+        action: { name: "repair" },
+        visible: { path: "/hasError" },
+      },
+      {
+        id: "btn_copy",
+        type: "Button",
+        label: "复制",
+        variant: "glass",
+        size: "small",
+        action: { name: "copy_output" },
+        visible: { path: "/hasSource" },
+      },
+      {
+        id: "error_callout",
+        type: "Callout",
+        tone: "danger",
+        title: "语法错误",
+        message: { path: "/errorText" },
+        actionLabel: "一键修复",
+        action: { name: "repair" },
+        visible: { path: "/hasError" },
+      },
+      {
+        id: "source_input",
+        type: "TextArea",
+        value: { path: "/source" },
+        placeholder: "粘贴或输入 JSON…",
+        rows: 7,
+        mono: true,
+        grow: true,
+        debounceMs: 120,
+        changeAction: { name: "update" },
+        visible: { path: "/showEditor" },
+      },
+      {
+        id: "tree_view",
+        type: "JsonTree",
+        data: { path: "/parsed" },
+        rootLabel: "$",
+        visible: { path: "/showTree" },
+      },
+      {
+        id: "code_view",
+        type: "CodeBlock",
+        code: { path: "/formatted" },
+        language: "json",
+        copyable: false,
+        grow: true,
+        emptyText: "在「源码」中粘贴 JSON 即可格式化与查看",
+        visible: { path: "/showCode" },
+      },
+    ];
+
+    return [
+      {
+        createSurface: {
+          surfaceId: JSON_SURFACE,
+          rootId: "root",
+          title: "JSON 工具",
+          layout: isEditMode ? "split" : "compact",
+        },
+      },
+      { updateComponents: { surfaceId: JSON_SURFACE, components: inlineComponents, replace: true } },
+      {
+        updateDataModel: {
+          surfaceId: JSON_SURFACE,
+          value: {
+            source: state.source,
+            mode: isEditMode ? "edit" : state.mode,
+            hasSource,
+            hasError,
+            canExpandNested,
+            errorText,
+            formatted: result?.formatted ?? "",
+            parsed: isValid ? result?.parsed : undefined,
+            showEditor: isEditMode || hasError,
+            showTree: !isEditMode && isValid && state.mode === "tree",
+            showCode: !isEditMode && !hasError && !(isValid && state.mode === "tree"),
+          },
+        },
+      },
+    ];
+  }
+
+  const panelMode: "format" | "minify" | "tree" = state.mode === "minify" || state.mode === "tree" ? state.mode : "format";
   const components: A2UIComponent[] = [
     {
       id: "root",
@@ -791,21 +943,21 @@ function buildJsonSurface(state: {
 
   return [
     { createSurface: { surfaceId: JSON_SURFACE, rootId: "root", title: "JSON 工具", layout: "split" } },
-    { updateComponents: { surfaceId: JSON_SURFACE, components } },
+    { updateComponents: { surfaceId: JSON_SURFACE, components, replace: true } },
     {
       updateDataModel: {
         surfaceId: JSON_SURFACE,
         value: {
           source: state.source,
-          mode: state.mode,
+          mode: panelMode,
           hasSource,
           hasError,
           canExpandNested,
           errorText,
           formatted: result?.formatted ?? "",
           parsed: isValid ? result?.parsed : undefined,
-          showTree: isValid && state.mode === "tree",
-          showCode: !hasError && !(isValid && state.mode === "tree"),
+          showTree: isValid && panelMode === "tree",
+          showCode: !hasError && !(isValid && panelMode === "tree"),
         },
       },
     },
@@ -814,35 +966,65 @@ function buildJsonSurface(state: {
 
 export const jsonToolController: BuiltinA2UIController = {
   toolId: "keyline.json-viewer",
-  async init(initialInput = {}) {
-    let source = typeof initialInput.text === "string" ? initialInput.text : "";
-    if (!source) {
+  async init(initialInput = {}, options) {
+    const inline = options?.presentation === "inline";
+    let source = extractJsonInitialSource(initialInput);
+    if (!source && !inline) {
       const clip = await readHostClipboardText();
       if (looksLikeJson(clip)) source = clip;
     }
-    const mode = initialInput.operation === "minify" ? "minify" : "format";
+    if (initialInput.operation === "expand" && source.trim()) {
+      const expanded = transformJson(source, { operation: "expand", indent: "2", autoRepair: Boolean(initialInput.autoRepair) });
+      if (expanded.ok && expanded.formatted) {
+        source = expanded.formatted;
+      }
+    }
+    const rawMode = typeof initialInput.mode === "string" ? initialInput.mode.trim().toLowerCase() : "";
+    const mode: "format" | "minify" | "tree" | "edit" =
+      rawMode === "tree"
+        ? "tree"
+        : rawMode === "minify" || initialInput.operation === "minify"
+          ? "minify"
+          : rawMode === "edit" && inline
+            ? "edit"
+            : "format";
     return {
-      messages: buildJsonSurface({ source, mode }),
+      messages: buildJsonSurface({ source, mode, autoRepair: Boolean(initialInput.autoRepair), inline }),
     };
   },
-  async onAction(action) {
+  async onAction(action, options) {
+    const inline = options?.presentation === "inline";
     const dm = action.dataModel;
     let source = typeof dm.source === "string" ? dm.source : "";
-    const mode = (dm.mode === "minify" || dm.mode === "tree" ? dm.mode : "format") as "format" | "minify" | "tree";
+    const rawMode = dm.mode;
+    let mode: "format" | "minify" | "tree" | "edit" =
+      rawMode === "minify" || rawMode === "tree" || (inline && rawMode === "edit")
+        ? rawMode
+        : "format";
     const effects: A2UIEffect[] = [];
 
-    if (action.actionName === "clear") {
+    if (action.actionName === "copy_output") {
+      const op: JsonOperation = mode === "minify" ? "minify" : "format";
+      const res = source.trim() ? transformJson(source, { operation: op, indent: "2" }) : null;
+      const toCopy = res?.ok && res.formatted ? res.formatted : source;
+      if (toCopy) {
+        effects.push({ type: "copy_text", text: toCopy });
+      }
+      return { messages: [], effects };
+    } else if (action.actionName === "clear") {
       source = "";
     } else if (action.actionName === "expand_nested") {
       const expanded = transformJson(source, { operation: "expand", indent: "2" });
       if (expanded.ok && expanded.formatted) {
         source = expanded.formatted;
+        if (mode === "edit") mode = "format";
         effects.push({ type: "toast", tone: "ok", text: "已展开嵌套 JSON" });
       }
     } else if (action.actionName === "repair") {
       const repaired = transformJson(source, { operation: "format", indent: "2", autoRepair: true });
       if (repaired.ok && repaired.formatted) {
         source = repaired.formatted;
+        if (mode === "edit") mode = "format";
         effects.push({ type: "toast", tone: "ok", text: "已修复并格式化" });
       } else {
         effects.push({ type: "toast", tone: "error", text: "未能自动修复，请检查语法" });
@@ -850,7 +1032,7 @@ export const jsonToolController: BuiltinA2UIController = {
     }
 
     return {
-      messages: buildJsonSurface({ source, mode }),
+      messages: buildJsonSurface({ source, mode, inline }),
       effects,
     };
   },
@@ -882,6 +1064,8 @@ function buildQrSurface(state: {
   decodedItems: string[];
   decodeError: string;
   decodeAttempted: boolean;
+  inline?: boolean;
+  inlineEditing?: boolean;
 }): A2UIMessage[] {
   const bytes = new TextEncoder().encode(state.text).length;
   let qrSrc = "";
@@ -905,6 +1089,123 @@ function buildQrSurface(state: {
   const decodedPrimary = state.decodedItems[0] ?? "";
   const decodedIsUrl = looksLikeUrl(decodedPrimary);
   const decodedIsJson = looksLikeJson(decodedPrimary);
+
+  if (state.inline && state.mode === "generate" && !state.inlineEditing && state.text.trim()) {
+    const compactComponents: A2UIComponent[] = [
+      {
+        id: "root",
+        type: "Column",
+        gap: "sm",
+        children: ["mode_bar", "qr_error", "inline_qr_body"],
+      },
+      {
+        id: "mode_bar",
+        type: "Toolbar",
+        border: "none",
+        leftIds: ["qr_tabs"],
+        rightIds: ["btn_edit_text"],
+      },
+      {
+        id: "qr_tabs",
+        type: "Tabs",
+        value: { path: "/mode" },
+        action: { name: "switch_mode" },
+        options: [
+          { value: "generate", label: "生成" },
+          { value: "decode", label: "识别" },
+        ],
+      },
+      {
+        id: "btn_edit_text",
+        type: "Button",
+        label: "编辑内容",
+        variant: "glass",
+        size: "small",
+        action: { name: "toggle_inline_edit" },
+      },
+      {
+        id: "qr_error",
+        type: "Callout",
+        tone: "danger",
+        message: { path: "/qrError" },
+        visible: { path: "/hasQrError" },
+      },
+      {
+        id: "inline_qr_body",
+        type: "Row",
+        gap: "md",
+        align: "start",
+        wrap: true,
+        children: ["qr_image", "inline_qr_meta"],
+      },
+      {
+        id: "qr_image",
+        type: "ImageView",
+        src: { path: "/qrSrc" },
+        frame: "qr",
+        maxHeight: 176,
+        alt: "二维码预览",
+        footerIds: ["btn_copy_png", "btn_save_png"],
+      },
+      {
+        id: "btn_copy_png",
+        type: "Button",
+        label: "复制图片",
+        variant: "filled",
+        size: "small",
+        action: { name: "copy_png" },
+        visible: { path: "/hasQr" },
+      },
+      {
+        id: "btn_save_png",
+        type: "Button",
+        label: "保存 PNG",
+        variant: "glass",
+        size: "small",
+        action: { name: "save_png" },
+        visible: { path: "/hasQr" },
+      },
+      {
+        id: "inline_qr_meta",
+        type: "Column",
+        gap: "sm",
+        grow: true,
+        children: ["inline_qr_code"],
+      },
+      {
+        id: "inline_qr_code",
+        type: "CodeBlock",
+        title: "编码内容",
+        code: { path: "/text" },
+        language: "plain",
+        copyable: true,
+      },
+    ];
+
+    return [
+      { createSurface: { surfaceId: QR_SURFACE, rootId: "root", title: "二维码", layout: "compact" } },
+      { updateComponents: { surfaceId: QR_SURFACE, components: compactComponents, replace: true } },
+      {
+        updateDataModel: {
+          surfaceId: QR_SURFACE,
+          value: {
+            mode: state.mode,
+            inlineEditing: false,
+            text: state.text,
+            qrSrc,
+            qrError,
+            hasQr: Boolean(qrSrc),
+            hasQrError: Boolean(qrError),
+            decodeImageBase64: state.decodeImageBase64,
+            decodeImageMime: state.decodeImageMime,
+            decodeImageName: state.decodeImageName,
+            decodedItems: state.decodedItems,
+            decodeError: state.decodeError,
+          },
+        },
+      },
+    ];
+  }
 
   const components: A2UIComponent[] = [
     {
@@ -1088,12 +1389,13 @@ function buildQrSurface(state: {
 
   return [
     { createSurface: { surfaceId: QR_SURFACE, rootId: "root", title: "二维码", layout: "split" } },
-    { updateComponents: { surfaceId: QR_SURFACE, components } },
+    { updateComponents: { surfaceId: QR_SURFACE, components, replace: true } },
     {
       updateDataModel: {
         surfaceId: QR_SURFACE,
         value: {
           mode: state.mode,
+          inlineEditing: Boolean(state.inlineEditing),
           isGenerate: state.mode === "generate",
           isDecode: state.mode === "decode",
           text: state.text,
@@ -1125,7 +1427,8 @@ function buildQrSurface(state: {
 
 export const qrCodeController: BuiltinA2UIController = {
   toolId: "keyline.qr-code",
-  async init(initialInput = {}) {
+  async init(initialInput = {}, options) {
+    const inline = options?.presentation === "inline";
     const mode = initialInput.mode === "decode" ? "decode" : "generate";
     const text = typeof initialInput.text === "string" ? initialInput.text : "";
     const imageBase64 = typeof initialInput.imageBase64 === "string" ? initialInput.imageBase64 : "";
@@ -1152,12 +1455,16 @@ export const qrCodeController: BuiltinA2UIController = {
         decodedItems,
         decodeError,
         decodeAttempted,
+        inline,
+        inlineEditing: false,
       }),
     };
   },
-  async onAction(action) {
+  async onAction(action, options) {
+    const inline = options?.presentation === "inline";
     const dm = action.dataModel;
     let mode = (dm.mode === "decode" ? "decode" : "generate") as "generate" | "decode";
+    let inlineEditing = Boolean(dm.inlineEditing);
     const text = typeof dm.text === "string" ? dm.text : "";
     let decodeImageBase64 = typeof dm.decodeImageBase64 === "string" ? dm.decodeImageBase64 : "";
     let decodeImageMime = typeof dm.decodeImageMime === "string" ? dm.decodeImageMime : "image/png";
@@ -1167,7 +1474,9 @@ export const qrCodeController: BuiltinA2UIController = {
     let decodeAttempted = Boolean(decodeImageBase64);
     const effects: A2UIEffect[] = [];
 
-    if (action.actionName === "copy_png") {
+    if (action.actionName === "toggle_inline_edit") {
+      inlineEditing = !inlineEditing;
+    } else if (action.actionName === "copy_png") {
       if (text.trim()) {
         const pngBase64 = await renderQrPngBase64(text, QR_DEFAULT_PNG_SIZE);
         effects.push({ type: "copy_image", base64: pngBase64 });
@@ -1238,6 +1547,8 @@ export const qrCodeController: BuiltinA2UIController = {
         decodedItems,
         decodeError,
         decodeAttempted,
+        inline,
+        inlineEditing,
       }),
       effects,
     };
@@ -1254,6 +1565,7 @@ function buildDiffSurface(state: {
   before: string;
   after: string;
   viewMode: "edit" | "side-by-side" | "unified";
+  inline?: boolean;
 }): A2UIMessage[] {
   const hasContent = Boolean(state.before || state.after);
   const diff = computeTextDiff(state.before, state.after);
@@ -1388,8 +1700,15 @@ function buildDiffSurface(state: {
   ];
 
   return [
-    { createSurface: { surfaceId: DIFF_SURFACE, rootId: "root", title: "文本对比", layout: "split" } },
-    { updateComponents: { surfaceId: DIFF_SURFACE, components } },
+    {
+      createSurface: {
+        surfaceId: DIFF_SURFACE,
+        rootId: "root",
+        title: "文本对比",
+        layout: state.inline && state.viewMode !== "edit" ? "compact" : "split",
+      },
+    },
+    { updateComponents: { surfaceId: DIFF_SURFACE, components, replace: true } },
     {
       updateDataModel: {
         surfaceId: DIFF_SURFACE,
@@ -1411,15 +1730,39 @@ function buildDiffSurface(state: {
 
 export const diffToolController: BuiltinA2UIController = {
   toolId: "keyline.diff",
-  async init(initialInput = {}) {
-    const before = typeof initialInput.before === "string" ? initialInput.before : "";
-    const after = typeof initialInput.after === "string" ? initialInput.after : "";
-    const viewMode: "edit" | "side-by-side" = before && after ? "side-by-side" : "edit";
+  async init(initialInput = {}, options) {
+    const inline = options?.presentation === "inline";
+    const before = typeof initialInput.before === "string"
+      ? initialInput.before
+      : typeof initialInput.left === "string"
+        ? initialInput.left
+        : typeof initialInput.old === "string"
+          ? initialInput.old
+          : "";
+    const after = typeof initialInput.after === "string"
+      ? initialInput.after
+      : typeof initialInput.right === "string"
+        ? initialInput.right
+        : typeof initialInput.new === "string"
+          ? initialInput.new
+          : "";
+    const reqMode = typeof initialInput.viewMode === "string" ? initialInput.viewMode.trim().toLowerCase() : "";
+    const viewMode: "edit" | "side-by-side" | "unified" =
+      reqMode === "unified"
+        ? "unified"
+        : reqMode === "side-by-side"
+          ? "side-by-side"
+          : reqMode === "edit"
+            ? "edit"
+            : before && after
+              ? "side-by-side"
+              : "edit";
     return {
-      messages: buildDiffSurface({ before, after, viewMode }),
+      messages: buildDiffSurface({ before, after, viewMode, inline }),
     };
   },
-  async onAction(action) {
+  async onAction(action, options) {
+    const inline = options?.presentation === "inline";
     const dm = action.dataModel;
     let before = typeof dm.before === "string" ? dm.before : "";
     let after = typeof dm.after === "string" ? dm.after : "";
@@ -1435,7 +1778,7 @@ export const diffToolController: BuiltinA2UIController = {
     }
 
     return {
-      messages: buildDiffSurface({ before, after, viewMode }),
+      messages: buildDiffSurface({ before, after, viewMode, inline }),
     };
   },
 };
@@ -1452,7 +1795,7 @@ function buildColorSwatchSvgDataUrl(hex: string): string {
   return svgToDataUrl(svg);
 }
 
-function buildColorPickerSurface(colorInput: string, history: string[]): A2UIMessage[] {
+function buildColorPickerSurface(colorInput: string, history: string[], inline = false): A2UIMessage[] {
   const parsed = parseColorString(colorInput);
   const effectiveHex = parsed?.hex ?? "#2563EB";
   const kvItems = parsed
@@ -1514,7 +1857,7 @@ function buildColorPickerSurface(colorInput: string, history: string[]): A2UIMes
   ];
 
   return [
-    { createSurface: { surfaceId: COLOR_SURFACE, rootId: "root", title: "屏幕取色与色板", layout: "panel" } },
+    { createSurface: { surfaceId: COLOR_SURFACE, rootId: "root", title: "屏幕取色与色板", layout: inline ? "compact" : "panel" } },
     { updateComponents: { surfaceId: COLOR_SURFACE, components, replace: true } },
     {
       updateDataModel: {
@@ -1533,13 +1876,15 @@ function buildColorPickerSurface(colorInput: string, history: string[]): A2UIMes
 
 export const colorPickerController: BuiltinA2UIController = {
   toolId: "keyline.color-picker",
-  async init(initialInput = {}) {
+  async init(initialInput = {}, options) {
+    const inline = options?.presentation === "inline";
     const initialColor = typeof initialInput.color === "string" && initialInput.color.trim()
       ? initialInput.color.trim()
       : "#2563EB";
-    return { messages: buildColorPickerSurface(initialColor, [initialColor]) };
+    return { messages: buildColorPickerSurface(initialColor, [initialColor], inline) };
   },
-  async onAction(action) {
+  async onAction(action, options) {
+    const inline = options?.presentation === "inline";
     const dm = action.dataModel;
     const history = Array.isArray(dm.history) ? dm.history.filter((v): v is string => typeof v === "string") : [];
     let colorInput = typeof dm.colorInput === "string" ? dm.colorInput : "#2563EB";
@@ -1579,7 +1924,7 @@ export const colorPickerController: BuiltinA2UIController = {
       }
     }
 
-    return { messages: buildColorPickerSurface(colorInput, history.slice(0, 12)), effects };
+    return { messages: buildColorPickerSurface(colorInput, history.slice(0, 12), inline), effects };
   },
 };
 
@@ -1596,6 +1941,7 @@ function buildCalcSurface(state: {
   unitFrom: string;
   encodeText: string;
   encodeMode: "b64_enc" | "b64_dec" | "url_enc" | "url_dec" | "ts_to_iso";
+  inline?: boolean;
 }): A2UIMessage[] {
   const mathRes = state.expr.trim() ? evaluateSafeMathExpression(state.expr) : null;
   const calcKv = mathRes
@@ -1749,7 +2095,7 @@ function buildCalcSurface(state: {
   ];
 
   return [
-    { createSurface: { surfaceId: CALC_SURFACE, rootId: "root", title: "计算与单位换算", layout: "panel" } },
+    { createSurface: { surfaceId: CALC_SURFACE, rootId: "root", title: "计算与单位换算", layout: state.inline ? "compact" : "panel" } },
     { updateComponents: { surfaceId: CALC_SURFACE, components, replace: true } },
     {
       updateDataModel: {
@@ -1770,16 +2116,18 @@ function buildCalcSurface(state: {
 
 export const calcConverterController: BuiltinA2UIController = {
   toolId: "keyline.calc-converter",
-  async init(initialInput = {}) {
+  async init(initialInput = {}, options) {
+    const inline = options?.presentation === "inline";
     const expr = typeof initialInput.expression === "string" ? initialInput.expression : "(1280 * 0.75) + sqrt(144)";
     const unitVal = initialInput.value !== undefined ? String(initialInput.value) : "10";
     const unitFrom = typeof initialInput.unit === "string" && initialInput.unit ? initialInput.unit.toLowerCase() : "km";
     const tab = initialInput.value !== undefined && initialInput.unit ? "unit" : "calc";
     return {
-      messages: buildCalcSurface({ tab, expr, unitVal, unitFrom, encodeText: "", encodeMode: "b64_enc" }),
+      messages: buildCalcSurface({ tab, expr, unitVal, unitFrom, encodeText: "", encodeMode: "b64_enc", inline }),
     };
   },
-  async onAction(action) {
+  async onAction(action, options) {
+    const inline = options?.presentation === "inline";
     const dm = action.dataModel;
     let tab = (dm.tab === "unit" || dm.tab === "encode" ? dm.tab : "calc") as "calc" | "unit" | "encode";
     const expr = typeof dm.expr === "string" ? dm.expr : "";
@@ -1816,7 +2164,7 @@ export const calcConverterController: BuiltinA2UIController = {
     }
 
     return {
-      messages: buildCalcSurface({ tab, expr, unitVal, unitFrom, encodeText, encodeMode }),
+      messages: buildCalcSurface({ tab, expr, unitVal, unitFrom, encodeText, encodeMode, inline }),
       effects,
     };
   },
@@ -2184,6 +2532,32 @@ const BUILTIN_CONTROLLERS = new Map<string, BuiltinA2UIController>([
   [quickFilesController.toolId, quickFilesController],
 ]);
 
+const BUILTIN_CONTROLLER_ALIASES: Record<string, string> = {
+  clipboard: "keyline.clipboard-history",
+  "clipboard-history": "keyline.clipboard-history",
+  json: "keyline.json-viewer",
+  "json-tool": "keyline.json-viewer",
+  "json-viewer": "keyline.json-viewer",
+  "json_viewer": "keyline.json-viewer",
+  qr: "keyline.qr-code",
+  qrcode: "keyline.qr-code",
+  "qr-code": "keyline.qr-code",
+  diff: "keyline.diff",
+  "text-diff": "keyline.diff",
+  color: "keyline.color-picker",
+  "color-picker": "keyline.color-picker",
+  calc: "keyline.calc-converter",
+  calculator: "keyline.calc-converter",
+  "calc-converter": "keyline.calc-converter",
+  image: "keyline.image-compressor",
+  "image-compressor": "keyline.image-compressor",
+  files: "keyline.quick-files",
+  "quick-files": "keyline.quick-files",
+};
+
 export function getBuiltinA2UIController(toolId: string): BuiltinA2UIController | undefined {
-  return BUILTIN_CONTROLLERS.get(toolId);
+  const direct = BUILTIN_CONTROLLERS.get(toolId);
+  if (direct) return direct;
+  const canonical = BUILTIN_CONTROLLER_ALIASES[toolId.trim().toLowerCase()];
+  return canonical ? BUILTIN_CONTROLLERS.get(canonical) : undefined;
 }

@@ -4,12 +4,14 @@ import {
   isCloseMatterA2UIAction,
   isSafeA2UIHref,
   parseInlineA2UIBlock,
+  parseInlineA2UIToolEmbed,
   resolveA2UIValue,
   resolveActionContext,
   type A2UIComponent,
   type A2UIKeyValueItem,
   type A2UISurfaceState,
   type A2UITimelineItem,
+  type A2UIToolEmbedSpec,
 } from "./a2ui.ts";
 
 /**
@@ -107,10 +109,80 @@ export function extractReadableSummary(raw: string | null | undefined, maxChars 
   return "";
 }
 
-const A2UI_BLOCK_RE = /```[ \t]*(?:a2ui|keyline-a2ui)[ \t]*\r?\n([\s\S]*?)```/gi;
+const A2UI_BLOCK_RE = /```[ \t]*(?:a2ui|keyline-a2ui|keyline-tool|a2ui-tool)[ \t]*\r?\n([\s\S]*?)```/gi;
 const KEYLINE_CARD_BLOCK_RE = /```[ \t]*(?:keyline-card|keyline-snippet)[ \t]*\r?\n([\s\S]*?)```/gi;
 
-function summarizeA2UISurfaceToMarkdown(surface: A2UISurfaceState): string {
+export interface ResolvedExternalToolEmbed {
+  title?: string;
+  subtitle?: string;
+  fallbackMarkdown?: string;
+  input?: Record<string, unknown>;
+}
+
+export interface ExternalInlineRenderOptions {
+  resolveToolEmbed?: (embedId: string) => ResolvedExternalToolEmbed | undefined;
+}
+
+function summarizeToolEmbedToMarkdown(
+  spec: A2UIToolEmbedSpec,
+  options?: ExternalInlineRenderOptions,
+): string {
+  const resolved = spec.embedId && options?.resolveToolEmbed
+    ? options.resolveToolEmbed(spec.embedId)
+    : undefined;
+  if (resolved?.fallbackMarkdown?.trim()) {
+    return resolved.fallbackMarkdown.trim();
+  }
+  const title = (spec.title ?? resolved?.title ?? "").trim();
+  const subtitle = (spec.subtitle ?? resolved?.subtitle ?? "").trim();
+  const input = spec.input ?? resolved?.input;
+  const toolKey = spec.toolId.trim().toLowerCase();
+
+  if (input) {
+    if (toolKey === "keyline.json-viewer" || toolKey === "json-viewer") {
+      let jsonText = typeof input.text === "string" ? input.text.trim() : "";
+      if (!jsonText && input.data !== undefined) {
+        try { jsonText = JSON.stringify(input.data, null, 2); } catch { /* ignore */ }
+      } else if (!jsonText && input.json !== undefined) {
+        try { jsonText = JSON.stringify(input.json, null, 2); } catch { /* ignore */ }
+      } else if (jsonText) {
+        try { jsonText = JSON.stringify(JSON.parse(jsonText), null, 2); } catch { /* keep raw */ }
+      }
+      if (jsonText) {
+        const clipped = jsonText.length > 3_800 ? `${jsonText.slice(0, 3_800)}\n// …已截断` : jsonText;
+        const head = title ? `**${title}**${subtitle ? `（${subtitle}）` : ""}\n` : "";
+        return `${head}\`\`\`json\n${clipped}\n\`\`\``;
+      }
+    } else if (toolKey === "keyline.qr-code" || toolKey === "qr-code") {
+      const qrText = typeof input.text === "string" ? input.text.trim() : "";
+      if (qrText) {
+        return `${title ? `**${title}**\n` : ""}> 二维码内容：${qrText}`;
+      }
+    } else if (toolKey === "keyline.color-picker" || toolKey === "color-picker") {
+      const color = typeof input.color === "string" ? input.color.trim() : "";
+      if (color) {
+        return `**${title || "色值"}**：\`${color}\`${subtitle ? `（${subtitle}）` : ""}`;
+      }
+    } else if (toolKey === "keyline.calc-converter" || toolKey === "calc-converter") {
+      const expr = typeof input.expression === "string" ? input.expression.trim() : "";
+      if (expr) {
+        return `**${title || "计算表达式"}**：\`${expr}\`${subtitle ? `（${subtitle}）` : ""}`;
+      }
+    }
+  }
+
+  const parts: string[] = [];
+  if (title) parts.push(`**${title}**`);
+  else parts.push(`**${spec.toolId}**`);
+  if (subtitle) parts.push(`（${subtitle}）`);
+  if (spec.summary) parts.push(`：${spec.summary}`);
+  return parts.join("");
+}
+
+function summarizeA2UISurfaceToMarkdown(
+  surface: A2UISurfaceState,
+  options?: ExternalInlineRenderOptions,
+): string {
   const lines: string[] = [];
   const nextStepLabels: string[] = [];
   const dm = surface.dataModel;
@@ -249,6 +321,23 @@ function summarizeA2UISurfaceToMarkdown(surface: A2UISurfaceState): string {
         }
         break;
       }
+      case "ToolEmbed": {
+        const rendered = summarizeToolEmbedToMarkdown(
+          {
+            toolId: comp.toolId,
+            ...(comp.embedId ? { embedId: comp.embedId } : {}),
+            ...(comp.title !== undefined ? { title: coerceA2UIText(resolveA2UIValue(comp.title, dm)) } : {}),
+            ...(comp.subtitle !== undefined ? { subtitle: coerceA2UIText(resolveA2UIValue(comp.subtitle, dm)) } : {}),
+            ...(comp.projectId ? { projectId: comp.projectId } : {}),
+            ...(comp.input ? { input: comp.input } : {}),
+            ...(comp.summary ? { summary: comp.summary } : {}),
+            ...(comp.height !== undefined ? { height: comp.height } : {}),
+          },
+          options,
+        );
+        if (rendered) lines.push(rendered);
+        break;
+      }
       default:
         break;
     }
@@ -309,20 +398,32 @@ function summarizeKeylineCardToMarkdown(source: string): string | null {
  * and `<details><summary>` disclosure wrappers) into clean readable Markdown for external
  * messaging platforms (Feishu, DingTalk, WeChat, WeCom, Reddit) so raw JSON never leaks.
  */
-export function renderInlineBlocksForExternalText(raw: string): string {
+export function renderInlineBlocksForExternalText(
+  raw: string,
+  options?: ExternalInlineRenderOptions,
+): string {
   if (!raw) return raw;
   let text = stripAgentDirectives(raw);
   const lower = text.toLowerCase();
-  const hasA2UI = lower.includes("```a2ui") || lower.includes("```keyline-a2ui") || /```[ \t]*(?:a2ui|keyline-a2ui)\b/i.test(text);
+  const hasA2UI = lower.includes("```a2ui")
+    || lower.includes("```keyline-a2ui")
+    || lower.includes("```keyline-tool")
+    || lower.includes("```a2ui-tool")
+    || /```[ \t]*(?:a2ui|keyline-a2ui|keyline-tool|a2ui-tool)\b/i.test(text);
   const hasCard = lower.includes("keyline-card") || lower.includes("keyline-snippet");
   const hasDetails = lower.includes("<details");
   if (!hasA2UI && !hasCard && !hasDetails) return text;
 
   if (hasA2UI) {
     text = text.replace(A2UI_BLOCK_RE, (_full, body: string) => {
+      const toolEmbed = parseInlineA2UIToolEmbed(body);
+      if (toolEmbed) {
+        const rendered = summarizeToolEmbedToMarkdown(toolEmbed, options);
+        return rendered ? `\n${rendered}\n` : "";
+      }
       const surface = parseInlineA2UIBlock(body, "ext");
       if (!surface) return "";
-      const rendered = summarizeA2UISurfaceToMarkdown(surface);
+      const rendered = summarizeA2UISurfaceToMarkdown(surface, options);
       return rendered ? `\n${rendered}\n` : "";
     });
   }

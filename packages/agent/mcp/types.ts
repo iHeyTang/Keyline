@@ -433,6 +433,7 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "partner_list_channel_threads",
   "partner_search_channel_history",
   "keyline_list_tools",
+  "keyline_render_tool",
   "keyline_inspect_tool_package",
   "schedule_list",
   "watcher_list",

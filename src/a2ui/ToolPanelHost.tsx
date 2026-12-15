@@ -20,6 +20,10 @@ export interface ToolPanelHostProps {
   initialInput?: Record<string, unknown>;
   /** Optional TaskProject ID injected into `tool_a2ui_init` for `project_bound` tools. */
   projectId?: string;
+  /** Rendering mode: full panel/pinned window (default) vs compact inline mini-window inside chat. */
+  presentation?: "panel" | "inline";
+  /** Called whenever the active A2UI surface changes (e.g. layout switches between compact and split). */
+  onSurfaceChange?: (surface: A2UISurfaceState | null) => void;
   /** Called when an A2UI tool requests opening another tool (cross-tool handoff). */
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
   /** Called when an A2UI tool opens an internal `keyline://` link or external URL. */
@@ -41,6 +45,8 @@ export function ToolPanelHost({
   toolId,
   initialInput,
   projectId,
+  presentation = "panel",
+  onSurfaceChange,
   onOpenTool,
   onOpenLink,
   onUsageChanged,
@@ -67,8 +73,14 @@ export function ToolPanelHost({
   onOpenLinkRef.current = onOpenLink;
   const onUsageChangedRef = useRef(onUsageChanged);
   onUsageChangedRef.current = onUsageChanged;
+  const onSurfaceChangeRef = useRef(onSurfaceChange);
+  onSurfaceChangeRef.current = onSurfaceChange;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controller = getBuiltinA2UIController(toolId);
+
+  useEffect(() => {
+    onSurfaceChangeRef.current?.(surface);
+  }, [surface]);
 
   const showToast = useCallback((text: string, tone: "ok" | "info" | "warn" | "error" = "ok") => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -222,10 +234,10 @@ export function ToolPanelHost({
     const boot = async () => {
       try {
         if (controller) {
-          const res = await controller.init(parsedInput);
+          const res = await controller.init(parsedInput, { presentation });
           if (cancelled) return;
           applyResponse(res);
-          if (isTauri()) {
+          if (isTauri() && presentation !== "inline") {
             void invoke("agent_workspace_rpc", {
               method: "tool_record_human_run",
               args: { toolId },
@@ -262,6 +274,8 @@ export function ToolPanelHost({
             args: {
               toolId,
               input: parsedInput,
+              presentation,
+              ...(presentation === "inline" ? { silentUsage: true } : {}),
               ...(projectId ? { projectId } : {}),
             },
           });
@@ -283,7 +297,9 @@ export function ToolPanelHost({
             }
           }
           bufferedUpdates.length = 0;
-          onUsageChangedRef.current?.();
+          if (presentation !== "inline") {
+            onUsageChangedRef.current?.();
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -312,13 +328,13 @@ export function ToolPanelHost({
         }).catch(() => {});
       }
     };
-  }, [applyResponse, controller, inputSignature, projectId, retryNonce, toolId]);
+  }, [applyResponse, controller, inputSignature, presentation, projectId, retryNonce, toolId]);
 
   const handleUserAction = useCallback(async (action: A2UIUserAction) => {
     setBusy(true);
     try {
       if (controller) {
-        const res = await controller.onAction(action);
+        const res = await controller.onAction(action, { presentation });
         applyResponse(res);
       } else if (sessionIdRef.current) {
         const res = await invoke<A2UIResponse>("agent_workspace_rpc", {
@@ -328,11 +344,18 @@ export function ToolPanelHost({
         applyResponse(res);
       }
     } catch (err) {
-      showToast(typeof err === "string" ? err : err instanceof Error ? err.message : "交互执行失败", "error");
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : "交互执行失败";
+      if (!controller && /会话已过期|会话已关闭/.test(msg)) {
+        sessionIdRef.current = null;
+        showToast("工具会话已自动重连", "info");
+        setRetryNonce((n) => n + 1);
+      } else {
+        showToast(msg, "error");
+      }
     } finally {
       setBusy(false);
     }
-  }, [applyResponse, controller, showToast]);
+  }, [applyResponse, controller, presentation, showToast]);
 
   // Auto-refresh open custom A2UI tool panel when its secret is updated via chat blind-input.
   useEffect(() => {
@@ -440,7 +463,7 @@ export function ToolPanelHost({
 
   if (loading && !surface) {
     return (
-      <div className="a2ui-root">
+      <div className="a2ui-root" data-presentation={presentation}>
         {showLoadingHint && (
           <div className="a2ui-empty">
             <div className="a2ui-empty-desc">正在启动 0-Token 微工具面板…</div>
@@ -452,7 +475,7 @@ export function ToolPanelHost({
 
   if (error && !surface) {
     return (
-      <div className="a2ui-root">
+      <div className="a2ui-root" data-presentation={presentation}>
         <div className="a2ui-empty">
           <div className="a2ui-empty-title">无法加载微工具</div>
           <div className="a2ui-empty-desc">{error}</div>
@@ -463,7 +486,7 @@ export function ToolPanelHost({
   }
 
   return (
-    <div className="a2ui-root">
+    <div className="a2ui-root" data-presentation={presentation}>
       {surface && (
         <A2UIErrorBoundary
           resetKey={surface}

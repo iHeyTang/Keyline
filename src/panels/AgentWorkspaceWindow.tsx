@@ -4780,6 +4780,7 @@ export function AgentWorkspaceWindow({
     <KeylineMarkdownWorkspaceProvider
       agents={bundle?.agents ?? []}
       matters={matters}
+      tools={bundle?.tools ?? []}
       busyByAgent={effectiveActiveRunCounts.byAgent}
     >
     <div

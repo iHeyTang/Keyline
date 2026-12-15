@@ -155,6 +155,24 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 }
 ```
 
+## 1.5 对话内联 A2UI 工具小窗（`keyline_render_tool`）
+
+Keyline 内置工具与自定义微工具均基于同一套 A2UI 协议，可以直接以**可交互工具小窗**形式嵌入对话流对应位置（0 Token 渲染，支持在消息内直接切美化/树形/压缩/编辑、并排对比、复制或一键弹成独立窗口）。
+
+- **何时使用**：回复中需要向用户展示**结构化 JSON 配置/接口载荷**（`keyline.json-viewer`）、**两段文本/配置差异**（`keyline.diff`）、**可扫二维码**（`keyline.qr-code`）、**色值与对比度**（`keyline.color-picker`）、**单位换算/计算结果**（`keyline.calc-converter`），或任何已安装的 **A2UI 自定义微工具**时，**不要直接把整段单行 JSON 或原始 diff 甩在普通代码块里**。
+- **调用方式**：调用 `keyline_render_tool({ toolId, input, title?, inputFilePath?, projectId?, height? })`，然后把返回的 1 行 `embedSnippet`（标准 ```` ```a2ui ```` 块）**原样贴在正文对应位置**即可（无需手工转义或重复输出原始 JSON，也支持通过 `inputFilePath` 直接读取本地文件零冗余 Token）。
+- **外部渠道兼容**：同一段 `embedSnippet` 在 Keyline 桌面端渲染为实时可交互的 A2UI 工具小窗；发送到飞书/微信/钉钉等外部渠道时，宿主会自动降级为美观的格式化 JSON/diff/摘要文本，不会泄露原始协议 JSON。
+
+示例（先调用 `keyline_render_tool({ toolId: "keyline.json-viewer", title: "android_manifest_official", input: { text: "..." } })`，再在正文对应位置粘贴返回的 `embedSnippet`）：
+
+````markdown
+配置核对无误后，按下方清单更新正式发布配置即可：
+
+```a2ui
+{"type":"Tool","toolId":"keyline.json-viewer","embedId":"te_a1b2c3d4e5f6","title":"android_manifest_official","subtitle":"JSON · 7 字段 · 312 B"}
+```
+````
+
 ## 2. 安全 Markdown 折叠块（`<details>`）
 
 除 `a2ui` `Collapsible` 外，正文 Markdown 中也原生支持标准的 `<details><summary>标题</summary>...</details>`，Keyline 会安全渲染为与 A2UI 一致的原生折叠面板（默认收起，支持嵌套列表/表格/代码/链接）：
