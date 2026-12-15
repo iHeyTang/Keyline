@@ -1688,6 +1688,89 @@ rl.on("line", (line) => {
   assert.deepEqual(JSON.parse(completedResume.finalText), ["initialize", "session/resume", "session/prompt"]);
 });
 
+test("AcpLocalAdapter promotes pre-tool progress narration to thinking instead of concatenating it into finalText", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-narration-"));
+  const mockNarration = join(dir, "mock-acp-narration.mjs");
+  writeFileSync(mockNarration, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-narration-1" } });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在构建真机包，完成后立刻安装。" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-build", title: "xcodebuild", kind: "execute" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-build", status: "completed", content: "BUILD SUCCEEDED" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在安装到手机，完成后同步结果。" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-install", title: "devicectl install", kind: "execute" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-install", status: "completed", content: "Installed" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "已安装到张德辉的iPhone，解锁即可打开。" } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+
+  const adapter = new AcpLocalAdapter();
+  t.after(() => {
+    adapter.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const events = [];
+  await adapter.run({
+    runId: "r-narr-1",
+    channelId: "ch-narr",
+    agent: {
+      id: "agent:acp-narr",
+      slug: "acp-narr",
+      name: "ACP Narr",
+      description: "test",
+      systemPrompt: "",
+      mcpPolicy: { team: false, memoryRead: false, memoryWrite: false, extensions: false, partnerAdmin: false },
+      runtimeProviderId: "rt:acp-narr",
+      workspacePolicy: "shared",
+      executionSafetyMode: "workspace_write",
+      memoryMode: "private_only",
+      skillIds: [],
+      extensionIds: [],
+      maxConcurrency: 1,
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    provider: {
+      id: "rt:acp-narr",
+      name: "Mock ACP Narration",
+      kind: "acp_local",
+      preset: "acp",
+      command: mockNarration,
+      config: { args: [] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    cwd: dir,
+    prompt: "帮我先装手机上看看效果",
+    systemContext: "sys",
+    attachments: [],
+    taskDir: join(dir, "task-narr"),
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+  }, (e) => events.push(e));
+
+  const completed = events.find((e) => e.type === "completed");
+  assert.equal(completed?.finalText, "已安装到张德辉的iPhone，解锁即可打开。");
+  const thoughts = events.filter((e) => e.type === "thinking").map((e) => e.detail);
+  assert.ok(thoughts.some((d) => d.includes("正在构建真机包")));
+  assert.ok(thoughts.some((d) => d.includes("正在安装到手机")));
+});
+
 test("Codex App Server keeps sandboxPolicy.writableRoots stable across turns when stableWritableDir is provided", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-codex-stable-roots-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

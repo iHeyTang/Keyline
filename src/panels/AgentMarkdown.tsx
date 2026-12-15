@@ -11,6 +11,7 @@ import { isA2UIFenceLanguage, parseInlineA2UIBlock } from "../../packages/agent/
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
+import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
@@ -295,6 +296,84 @@ const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
+const MarkdownDisclosure = memo(function MarkdownDisclosure({
+  summary,
+  body,
+  defaultOpen,
+  unclosed,
+  incomplete,
+  superseded,
+  footnotePrefix,
+  footnoteLabelId,
+  remarkRehypeOptions,
+  urlTransform,
+  onOpenLink,
+  onOpenVisual,
+}: {
+  summary: string;
+  body: string;
+  defaultOpen: boolean;
+  unclosed: boolean;
+  incomplete: boolean;
+  superseded?: boolean;
+  footnotePrefix: string;
+  footnoteLabelId: string;
+  remarkRehypeOptions: {
+    clobberPrefix: string;
+    footnoteLabel: string;
+    footnoteLabelProperties: Record<string, never>;
+    footnoteBackLabel: string;
+  };
+  urlTransform: (url: string, key: string) => string | undefined;
+  onOpenLink: (href: string) => void;
+  onOpenVisual?: AgentMarkdownProps["onOpenVisual"];
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const isExpanded = open || (unclosed && incomplete);
+
+  return (
+    <div className="agent-disclosure" data-open={isExpanded ? "true" : undefined}>
+      <button
+        type="button"
+        className="agent-disclosure-trigger"
+        aria-expanded={isExpanded}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <svg
+          className="agent-disclosure-chevron"
+          width="12"
+          height="12"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M6 3.5 10.5 8 6 12.5" />
+        </svg>
+        <span className="agent-disclosure-title">{summary}</span>
+      </button>
+      {isExpanded && body && (
+        <div className="agent-disclosure-body">
+          <MarkdownBlock
+            text={body}
+            incomplete={incomplete && unclosed}
+            superseded={superseded}
+            footnotePrefix={footnotePrefix}
+            footnoteLabelId={footnoteLabelId}
+            remarkRehypeOptions={remarkRehypeOptions}
+            urlTransform={urlTransform}
+            onOpenLink={onOpenLink}
+            onOpenVisual={onOpenVisual}
+          />
+        </div>
+      )}
+    </div>
+  );
+});
+
 export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const displayText = useMemo(() => stripAgentDirectives(text), [text]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
@@ -311,14 +390,56 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
     return agentExternalUrl(url)?.href;
   }, [footnotePrefix]);
 
+  const disclosureSegments = useMemo(
+    () => splitMarkdownDisclosures(displayText),
+    [displayText],
+  );
+
   const streamingBlocks = useMemo(
-    () => (incomplete ? splitStreamingMarkdownBlocks(displayText) : null),
-    [incomplete, displayText],
+    () => (!disclosureSegments && incomplete ? splitStreamingMarkdownBlocks(displayText) : null),
+    [disclosureSegments, incomplete, displayText],
   );
 
   return (
     <div className="agent-answer agent-markdown">
-      {streamingBlocks ? (
+      {disclosureSegments ? (
+        disclosureSegments.map((seg, index) => {
+          const isLast = index === disclosureSegments.length - 1;
+          if (seg.kind === "disclosure") {
+            return (
+              <MarkdownDisclosure
+                key={`disc-${index}-${seg.summary}`}
+                summary={seg.summary}
+                body={seg.body}
+                defaultOpen={seg.defaultOpen}
+                unclosed={seg.unclosed}
+                incomplete={incomplete && isLast}
+                superseded={superseded}
+                footnotePrefix={footnotePrefix}
+                footnoteLabelId={footnoteLabelId}
+                remarkRehypeOptions={remarkRehypeOptions}
+                urlTransform={urlTransform}
+                onOpenLink={onOpenLink}
+                onOpenVisual={onOpenVisual}
+              />
+            );
+          }
+          return (
+            <MarkdownBlock
+              key={`md-${index}`}
+              text={seg.text}
+              incomplete={incomplete && isLast}
+              superseded={superseded}
+              footnotePrefix={footnotePrefix}
+              footnoteLabelId={footnoteLabelId}
+              remarkRehypeOptions={remarkRehypeOptions}
+              urlTransform={urlTransform}
+              onOpenLink={onOpenLink}
+              onOpenVisual={onOpenVisual}
+            />
+          );
+        })
+      ) : streamingBlocks ? (
         streamingBlocks.map((block, index) => (
           <MarkdownBlock
             key={index}

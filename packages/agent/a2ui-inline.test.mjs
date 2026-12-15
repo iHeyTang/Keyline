@@ -11,6 +11,8 @@ import {
   isSafeA2UIHref,
   parseInlineA2UIBlock,
 } from "./a2ui.ts";
+import { renderInlineBlocksForExternalText } from "./text-sanitize.ts";
+import { renderFeishuPayloads, renderWeChatPayloads } from "./connectors/outbound-renderer.ts";
 
 test("isA2UIFenceLanguage accepts a2ui and keyline-a2ui case-insensitively", () => {
   assert.equal(isA2UIFenceLanguage("a2ui"), true);
@@ -186,6 +188,8 @@ test("inline A2UI wiring & retired handoff guards hold across frontend and backe
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const chatTurnSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ChatTurnRow.tsx"), "utf8");
   const inlineCardSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
+  const rendererSrc = fs.readFileSync(path.join(repoRoot, "src/a2ui/KeylineA2UIRenderer.tsx"), "utf8");
+  const markdownSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentMarkdown.tsx"), "utf8");
   const a2uiCss = fs.readFileSync(path.join(repoRoot, "src/a2ui/a2ui.css"), "utf8");
 
   assert.equal(catalogSrc.includes("matter_report_handoff"), false, "matter_report_handoff MCP tool is retired");
@@ -195,5 +199,124 @@ test("inline A2UI wiring & retired handoff guards hold across frontend and backe
   assert.match(chatTurnSrc, /superseded=\{!isLatestRun \|\| replyIdx < visibleReplies\.length - 1\}/, "ChatTurnRow marks historical direct-chat replies as superseded");
   assert.match(inlineCardSrc, /isReadOnlyInlineA2UIAction/, "InlineA2UICard preserves read-only links/copy when superseded");
   assert.match(inlineCardSrc, /isCloseMatterA2UIAction/, "InlineA2UICard supports optional close_matter action");
+  assert.match(rendererSrc, /case "Collapsible":/, "KeylineA2UIRenderer supports Collapsible component");
+  assert.match(rendererSrc, /a2ui-card-head-row/, "KeylineA2UIRenderer renders Card header badges");
+  assert.match(rendererSrc, /a2ui-kv-note/, "KeylineA2UIRenderer renders KeyValue metric notes");
+  assert.match(markdownSrc, /splitMarkdownDisclosures/, "AgentMarkdown safely renders <details><summary> blocks");
   assert.match(a2uiCss, /\.a2ui-root\.a2ui-inline-host \.keyline-button:not\(\[data-icon-only\]\)[\s\S]*?height:\s*28px;/, "inline A2UI buttons enforce uniform height across variants");
+  assert.match(a2uiCss, /\.a2ui-collapsible-trigger/, "a2ui.css styles Collapsible disclosure controls");
+});
+
+test("parseInlineA2UIBlock supports Collapsible, Card badge + actions shorthand, and KeyValue semantic tones", () => {
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "Column",
+    gap: "sm",
+    children: [
+      {
+        type: "KeyValue",
+        layout: "grid",
+        items: [
+          { label: "uxarts-glow", value: "11,948 全过", tone: "success", detail: "788 文件" },
+          { label: "superun-ios", value: "48/48", status: "ok", note: "8 套件" },
+        ],
+      },
+      {
+        type: "Details",
+        summary: "展开查看验收步骤",
+        badge: "2 步",
+        badgeTone: "info",
+        markdown: "1. 切预发版\n2. 测英文支付",
+      },
+      {
+        type: "Card",
+        title: "双仓验证全部通过，可装真机验收",
+        badge: "验证通过",
+        badgeTone: "success",
+        actions: [
+          { label: "装到手机上看效果", variant: "primary", prompt: "帮我装到手机上" },
+          { label: "有需要微调", variant: "secondary", prefill: "需要调整：" },
+        ],
+      },
+    ],
+  }), "scannable-1");
+
+  assert.ok(surface);
+  const root = surface.components[surface.rootId];
+  assert.equal(root?.type, "Column");
+  assert.equal(root.children.length, 3);
+
+  const kv = surface.components[root.children[0]];
+  assert.equal(kv?.type, "KeyValue");
+  assert.equal(kv.items[0]?.tone, "ok");
+  assert.equal(kv.items[0]?.note, "788 文件");
+  assert.equal(kv.items[1]?.tone, "ok");
+  assert.equal(kv.items[1]?.note, "8 套件");
+
+  const collapsible = surface.components[root.children[1]];
+  assert.equal(collapsible?.type, "Collapsible");
+  assert.equal(collapsible.title, "展开查看验收步骤");
+  assert.equal(collapsible.badge, "2 步");
+  assert.equal(collapsible.badgeTone, "accent");
+  assert.equal(collapsible.content, "1. 切预发版\n2. 测英文支付");
+
+  const card = surface.components[root.children[2]];
+  assert.equal(card?.type, "Card");
+  assert.equal(card.badge, "验证通过");
+  assert.equal(card.badgeTone, "ok");
+  assert.equal(card.children.length, 1);
+  const actionRow = surface.components[card.children[0]];
+  assert.equal(actionRow?.type, "Row");
+  assert.equal(actionRow.children.length, 2);
+  const primaryBtn = surface.components[actionRow.children[0]];
+  const secondaryBtn = surface.components[actionRow.children[1]];
+  assert.equal(primaryBtn?.variant, "filled");
+  assert.deepEqual(primaryBtn?.action, { name: "send_prompt", context: { prompt: "帮我装到手机上" } });
+  assert.equal(secondaryBtn?.variant, "glass");
+  assert.deepEqual(secondaryBtn?.action, { name: "prefill_prompt", context: { prompt: "需要调整：" } });
+});
+
+test("external outbound renderers degrade inline a2ui and <details> blocks to readable text without leaking JSON", () => {
+  const reply = [
+    "两个仓单测**全部通过**。",
+    "",
+    "```a2ui",
+    JSON.stringify({
+      type: "Column",
+      children: [
+        {
+          type: "KeyValue",
+          layout: "grid",
+          items: [{ label: "单测", value: "全过", tone: "ok", note: "11,948 用例" }],
+        },
+        {
+          type: "Card",
+          title: "可进入真机验收",
+          badge: "验证通过",
+          badgeTone: "ok",
+          actions: [
+            { label: "装到手机上看效果", variant: "filled", prompt: "装手机" },
+            { label: "查看 MR", variant: "glass", href: "https://gitlab.example.com/mr/2613" },
+          ],
+        },
+      ],
+    }),
+    "```",
+    "",
+    "<details><summary>展开明细</summary>\n\n- 文件 A\n\n</details>",
+  ].join("\n");
+
+  const degraded = renderInlineBlocksForExternalText(reply);
+  assert.equal(degraded.includes("```a2ui"), false);
+  assert.equal(degraded.includes("<details>"), false);
+  assert.match(degraded, /\*\*单测\*\*：全过（11,948 用例）/);
+  assert.match(degraded, /可进入真机验收 \[验证通过\]/);
+  assert.match(degraded, /\[查看 MR\]\(https:\/\/gitlab\.example\.com\/mr\/2613\)/);
+  assert.match(degraded, /\*\*建议下一步\*\*：装到手机上看效果/);
+  assert.match(degraded, /\*\*展开明细\*\*/);
+
+  const feishu = renderFeishuPayloads({ text: reply, format: "markdown" });
+  assert.equal(feishu[0]?.content.includes("badgeTone"), false);
+  const wechat = renderWeChatPayloads({ text: reply, format: "markdown" });
+  assert.equal(wechat[0]?.includes("badgeTone"), false);
+  assert.ok(wechat[0]?.includes("建议下一步：装到手机上看效果"));
 });

@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   buildAutonomyProtocolLines,
   buildDecisionPreferenceMemoryEntry,
+  buildReplyPresentationTurnCue,
   inferDecisionQuestionKind,
   normalizeStructuredDecisionOptions,
 } from "./autonomy-protocol.ts";
@@ -79,6 +80,31 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
     canWriteMemory: true,
   });
   assert.deepEqual(untrusted, []);
+
+  // Desktop replies include scannable hierarchy, Collapsible, and proactive ending a2ui card quick-ref
+  assert.match(matterText, /结论先行/);
+  assert.match(matterText, /Collapsible/);
+  assert.match(matterText, /结尾推进卡/);
+  assert.match(chatText, /结论先行/);
+  assert.match(chatText, /结尾推进卡/);
+
+  // External platforms preserve conclusion-first discipline without instructing raw desktop a2ui blocks
+  const extText = buildAutonomyProtocolLines({
+    mode: "foreground_chat",
+    trustScope: "owner",
+    isExternalChannel: true,
+  }).join("\n");
+  assert.match(extText, /结论先行/);
+  assert.match(extText, /不要输出 ```a2ui/);
+  assert.equal(extText.includes('"type":"micro_tool"'), false);
+
+  // Per-turn anti-drift cue activates on Matter followups and resumed desktop turns, stays silent externally
+  const matterCue = buildReplyPresentationTurnCue({ isMatterFollowup: true });
+  assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue));
+  const resumedCue = buildReplyPresentationTurnCue({ isResumedDesktopTurn: true });
+  assert.ok(resumedCue && /结尾推进卡/.test(resumedCue));
+  assert.equal(buildReplyPresentationTurnCue({ isMatterFollowup: true, isExternalChannel: true }), undefined);
+  assert.equal(buildReplyPresentationTurnCue({}), undefined);
 });
 
 test("normalizeStructuredDecisionOptions enforces single recommendation, synthesizes judgment defaults, and infers question kind", () => {

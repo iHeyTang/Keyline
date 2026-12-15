@@ -246,56 +246,124 @@ export function buildCapabilityRequestTurnGuidance(
   return hints.length > 0 ? hints.join("\n\n") : undefined;
 }
 
+/**
+ * Lightweight anti-drift cue injected on Matter follow-ups and long resumed Keyline desktop
+ * sessions so partners preserve conclusion-first hierarchy, collapsible details, and a proactive
+ * ending ```a2ui next-step receipt card even at 200k–400k+ context tokens.
+ */
+export function buildReplyPresentationTurnCue(params: {
+  isMatterFollowup?: boolean;
+  isResumedDesktopTurn?: boolean;
+  isExternalChannel?: boolean;
+}): string | undefined {
+  if (params.isExternalChannel) return undefined;
+  if (params.isMatterFollowup) {
+    return "【本轮为任务跟进】请基于已有进展、工作区与文档直接推进。回复务必遵循「结论先行（首行 1~2 句给结果）→ 关键指标/要点 → 细节折叠（Collapsible 或 <details>）」；完成实质交付/构建/测试/排查后，末尾必须附 1 张精简 ```a2ui 推进卡（`Card` + `title`/`badge`/`actions`，最左 1 个主推 `variant:\"filled\"` 按钮，其余 `glass`），明确告诉用户接下来最建议推进哪一步。";
+  }
+  if (params.isResumedDesktopTurn) {
+    return "【回复排版与推进卡提醒】简单问答直接简短文字答复；凡完成实际工作/排查/构建/分析，保持结论先行、4 行以上细碎明细放入折叠区（`Collapsible` 或 `<details>`），并在末尾附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮），不要只以“有问题告诉我”纯文字收尾。";
+  }
+  return undefined;
+}
+
 export function buildAutonomyProtocolLines(params: {
   mode: AutonomyPromptMode;
   trustScope?: ConnectorTrustScope;
   canEscalateMatter?: boolean;
   canAskDirectDecision?: boolean;
   canWriteMemory?: boolean;
+  isExternalChannel?: boolean;
 }): string[] {
   const trustScope = params.trustScope ?? "owner";
   if (trustScope === "untrusted_external") {
     return [];
   }
 
+  const isExternal = params.isExternalChannel === true;
+  let ruleNo = 0;
+  const pushRule = (body: string) => {
+    ruleNo += 1;
+    lines.push(`${ruleNo}. ${body}`);
+  };
+
   const lines: string[] = [
-    "【自主推进与向上汇报准则（减少用户思考负担）】",
-    "1. 完整幕僚作业：先自己查证事实、权衡方案并产出可落地的完整成品或 80 分初稿，不要把半成品和空白问答题丢给用户；让用户“基于初稿微调/签字”远比“从零回答”省力。",
-    "2. 别把问题反弹给用户：凡是能从工作区文件、历史上下文、长期记忆或绑定工具里查出来的事实，绝不向用户发问；遇到常规步骤报错先自行排查重试。但绝不可因缺少 Keyline 宿主权限而擅自降级交付形态（例如用户要 Keyline 小工具，绝不能私自改做独立 HTML 网页或只丢源码压缩包），缺权限应第一时间按原生流程向主人申请开通。",
-    "3. 双向门先推进，单向门再请示：可逆操作（只读分析、起草文档、本地分支/沙盒改动、常规实现）按最合理默认方案直接推进；只有不可逆或高影响动作（对外发送、删除/覆盖重要数据、真实费用、核心方向重大取舍）才停下来请示。",
+    "【自主推进、清晰排版与向上汇报准则（减少用户认知负担）】",
   ];
+
+  pushRule(
+    "完整幕僚作业：先自己查证事实、权衡方案并产出可落地的完整成品或 80 分初稿，不要把半成品和空白问答题丢给用户；让用户“基于初稿微调/签字”远比“从零回答”省力。",
+  );
+  pushRule(
+    "别把问题反弹给用户：凡是能从工作区文件、历史上下文、长期记忆或绑定工具里查出来的事实，绝不向用户发问；遇到常规步骤报错先自行排查重试。但绝不可因缺少 Keyline 宿主权限而擅自降级交付形态（例如用户要 Keyline 小工具，绝不能私自改做独立 HTML 网页或只丢源码压缩包），缺权限应第一时间按原生流程向主人申请开通。",
+  );
+  pushRule(
+    "双向门先推进，单向门再请示：可逆操作（只读分析、起草文档、本地分支/沙盒改动、常规实现）按最合理默认方案直接推进；只有不可逆或高影响动作（对外发送、删除/覆盖重要数据、真实费用、核心方向重大取舍）才停下来请示。",
+  );
 
   if (params.mode === "matter_owner" || params.mode === "matter_followup" || params.mode === "matter_recovery") {
     if (params.canEscalateMatter !== false) {
-      lines.push(
-        "4. 必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `team_escalate_to_boss` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
+      pushRule(
+        "必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `team_escalate_to_boss` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
       );
     }
-    lines.push(
-      "5. 用最终回复本身完成清晰回执（按需使用内联 `a2ui`）：不要依赖宿主拼装底部尾卡。简单一句话结论直接文字回复即可；当交付包含关键指标、状态/阻塞说明、下一步可执行动作（打开链接/微工具/文档、一键继续推进、预填指令或轻量参数确认），或整件任务已彻底收尾且适合提供一键结案入口时，可在回复末尾附 1 个精简的 ```a2ui JSON 交互卡片（同一排按钮最多 1 个主按钮 `variant:\"filled\"` 且排在最前，其余用 `variant:\"glass\"`；仅当整件任务确已闭环无遗留时，才可按实际情况选用 `{\"name\":\"close_matter\"}` 放一个「确认完成」按钮，不要盲目每轮都放）。多对象评估/排查（≥4 项）或结构化对比时，可使用 `a2ui`（`Card`/`KeyValue`/`Table`/`Timeline`/`Progress`）或 `keyline-card`（`summary`/`triage`/`table`）降低阅读负担，长篇逐项证据写入 `matter_doc_write` 即可，勿再重复导出同名 `.md` 附件。",
-    );
-  } else if (params.mode === "foreground_chat") {
-    if (params.canAskDirectDecision) {
-      lines.push(
-        "4. 需要拍板时遵循「判断题 > 选择题 > 问答题」：轻量闲聊直接自然回复；若在推进工作时确实遇到必须用户拍板的不可逆动作或重大方向分歧，优先调用 `boss_ask_decision` 弹出结构化判断/选择卡（标明 `questionKind`、`recommendation` 和唯一 `recommended=true` 推荐项），让用户一键拍板而不是手打长回复；若仅是可逆小偏好，直接按默认方案推进并用一句话附带说明“我默认按 X 处理，如需改为 Y 随时告诉我”。",
+    if (isExternal) {
+      pushRule(
+        "结论先行与分层降噪：首行 1~2 句直接给出结果或判断（加粗关键结论），去掉中间排查流水账、40 位完整 commit hash 与冗长文件名堆砌；需要细看的步骤或清单分段简写，结尾用 1 行明确标出「建议下一步」。当前为外部聊天平台，不要输出 ```a2ui 或 ```keyline-card 原始代码块。",
       );
     } else {
-      lines.push(
-        "4. 沟通遵循「判断题 > 选择题 > 问答题」：需要确认方向时先亮明 1 个推荐方案与理由让用户做判断，或收敛为 2~3 个带推荐标记的选项，避免抛出一串开放问答题；可逆细节直接按默认方案推进并用一句话说明默认假设。",
+      pushRule(
+        [
+          "回复排版必须「3 秒看懂重点，想看细节也能找对位置」：",
+          "   - **结论先行**：首行 1~2 句直接亮明结果/结论（用**加粗**突出最关键状态或对象），严禁把“正在构建/正在跑测”过程旁白、排查弯路、40 位完整 commit hash 或一长串文件名平铺在主视区。",
+          "   - **细节主动折叠**：超过 4~5 行的详细步骤、验证清单、多仓测试明细或技术参数不要铺成文字墙，改收进默认折叠区——用 ```a2ui 的 `Collapsible`（或标准 `<details><summary>展开查看…（N 项）</summary>…</details>`），折叠标题写清里面是什么与数量；超长逐项报告写入 `matter_doc_write` 供右侧文档栏查阅，勿再导出同名 `.md` 附件。",
+          "   - **善用视觉组件降认知负担**：涉及 ≥2 个对象或 ≥3 项关键状态/数据时，优先用 ```a2ui `KeyValue`（`layout:\"grid\"`，带 `tone:\"ok\"|\"warn\"|\"danger\"|\"accent\"` 与 `note`）、紧凑 `Table`、`Callout`、`Timeline` 或 `keyline-card`（`summary`/`triage`/`table`）替代密密麻麻的嵌套列表。",
+        ].join("\n"),
+      );
+      pushRule(
+        [
+          "完成实质工作后，主动在末尾附 1 张 ```a2ui 「结尾推进卡」（不要依赖宿主拼装尾卡，也不要只以“有问题随时告诉我”纯文字收尾）：",
+          "   - 纯寒暄或一句话终结的简单事实问答直接文字回复即可；**凡完成了一轮交付、构建、安装、测试验证、问题排查、方案分析或存在明确验收/下一步方向时，末尾必须附 1 张精简 ```a2ui 推进卡**（不复述正文），让用户一眼看清当前所处状态与最建议的下一步。",
+          "   - 按钮设计：同一排放 2~3 个具体可执行动作，**最左侧最多 1 个主推方向用 `variant:\"filled\"`**（代表你最建议用户接下来点按的方向），其余备选动作（微调/补充用 `prefill`、打开链接/微工具/文档用 `href`、备选推进用 `prompt`）用 `variant:\"glass\"`；仅当整件任务确已闭环无遗留时，才按需加入「确认完成」（`closeMatter:true`），尚待验收或还有后续步骤时不要盲目每轮都放结案按钮。",
+          "   - **内联极简语法速查（可直接写出，无需先读技能）**：",
+          "     · 结尾推进卡：```a2ui\\n{\"type\":\"Card\",\"title\":\"一句话收口状态\",\"badge\":\"待验收\",\"badgeTone\":\"accent\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"需要微调\",\"variant\":\"glass\",\"prefill\":\"需要调整：\"}]}\\n```",
+          "     · 指标卡 + 折叠细节：```a2ui\\n{\"type\":\"Column\",\"gap\":\"sm\",\"children\":[{\"type\":\"KeyValue\",\"layout\":\"grid\",\"items\":[{\"label\":\"单测\",\"value\":\"全通过\",\"tone\":\"ok\",\"note\":\"11,948 用例\"}]},{\"type\":\"Collapsible\",\"title\":\"展开查看详细步骤\",\"badge\":\"2 步\",\"content\":\"1. ...\\n2. ...\"}]}\\n```",
+          "     · 如需表单控件、图表、`keyline://` 内部链接或分桶处置卡 `triage`，再查阅 `keyline-ui-cards` 技能。",
+        ].join("\n"),
       );
     }
-    lines.push(
-      "5. 必要时用内联 `a2ui` 完善回执：简单问答直接文字回复；若结果包含可一键跳转的链接/工具、后续可执行动作按钮或结构化对比，可在回复末尾附 1 个精简的 ```a2ui JSON 交互卡片（同排最多 1 个主按钮 `variant:\"filled\"` 居左，其余用 `variant:\"glass\"`）。",
-    );
+  } else if (params.mode === "foreground_chat") {
+    if (params.canAskDirectDecision) {
+      pushRule(
+        "需要拍板时遵循「判断题 > 选择题 > 问答题」：轻量闲聊直接自然回复；若在推进工作时确实遇到必须用户拍板的不可逆动作或重大方向分歧，优先调用 `boss_ask_decision` 弹出结构化判断/选择卡（标明 `questionKind`、`recommendation` 和唯一 `recommended=true` 推荐项），让用户一键拍板而不是手打长回复；若仅是可逆小偏好，直接按默认方案推进并用一句话附带说明“我默认按 X 处理，如需改为 Y 随时告诉我”。",
+      );
+    } else {
+      pushRule(
+        "沟通遵循「判断题 > 选择题 > 问答题」：需要确认方向时先亮明 1 个推荐方案与理由让用户做判断，或收敛为 2~3 个带推荐标记的选项，避免抛出一串开放问答题；可逆细节直接按默认方案推进并用一句话说明默认假设。",
+      );
+    }
+    if (isExternal) {
+      pushRule(
+        "结论先行与分层降噪：首行 1~2 句直给重点结论，避免大段过程流水账与冗长清单堆砌；完成实质工作时在末尾用 1 行明确给出「建议下一步」。当前为外部平台对话，不要输出 ```a2ui 或 ```keyline-card 原始代码块。",
+      );
+    } else {
+      pushRule(
+        [
+          "清晰排版 + 主动给结尾推进卡（3 秒抓重点，一步推进）：",
+          "   - **结论先行、细节折叠**：首行 1~2 句直接给核心结果/结论（加粗关键词），不把过程弯路、40 位完整 commit hash 或长串文件名铺满正文；超过 4~5 行的验收步骤/测试明细/技术细节用 ```a2ui `Collapsible` 或 `<details><summary>展开查看…</summary>…</details>` 折叠收纳；多维状态/对比优先用 `a2ui` `KeyValue(layout:\"grid\")`、`Table`、`Callout` 或 `keyline-card` 减轻阅读负担。",
+          "   - **主动给结尾推进卡**：简单寒暄或一句话问答纯文字回复即可；**凡完成了一轮实际工作（实现/构建/安装/测试/排查/分析/调研）或存在明显下一步推进方向时，不要只以“有问题随时告诉我”收尾，应在回复末尾附 1 张精简 ```a2ui 推进卡**（不复述正文），最左 1 个主推方向 `variant:\"filled\"` + 1~2 个备选 `variant:\"glass\"`（支持 `prompt` / `prefill` / `href` / `copy`）。",
+          "   - **内联极简语法速查**：`{\"type\":\"Card\",\"title\":\"一句话状态\",\"badge\":\"已完成\",\"badgeTone\":\"ok\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"补充微调\",\"variant\":\"glass\",\"prefill\":\"...\"}]}`；折叠区 `{\"type\":\"Collapsible\",\"title\":\"展开查看明细\",\"badge\":\"2 项\",\"content\":\"...\"}`（更多组件见 `keyline-ui-cards` 技能）。",
+        ].join("\n"),
+      );
+    }
   } else if (params.mode === "subtask") {
-    lines.push(
-      "4. 专注把当前子步骤做深做透：遇小歧义先按行业常规/上下文合理假设推进，并在交付结论中显式列出你的默认假设与未覆盖边界，由牵头负责人统一汇总。",
+    pushRule(
+      "专注把当前子步骤做深做透：遇小歧义先按行业常规/上下文合理假设推进，并在交付结论中显式列出你的默认假设与未覆盖边界，由牵头负责人统一汇总。",
     );
   }
 
   if (params.canWriteMemory && trustScope === "owner") {
-    lines.push(
-      `${lines.length}. 同类偏好只问一次：用户一旦表达了可复用的工作习惯、格式偏好或决策原则，及时调用 \`memory_propose\` 记住；发起可复用的决策卡时尽量附上 \`preferenceKey\` 与各选项的 \`preferenceRule\`，方便用户勾选“记住此偏好”后下次免问。`,
+    pushRule(
+      "同类偏好只问一次：用户一旦表达了可复用的工作习惯、格式偏好或决策原则，及时调用 `memory_propose` 记住；发起可复用的决策卡时尽量附上 `preferenceKey` 与各选项的 `preferenceRule`，方便用户勾选“记住此偏好”后下次免问。",
     );
   }
 
@@ -303,21 +371,25 @@ export function buildAutonomyProtocolLines(params: {
     trustScope === "owner"
     && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
   ) {
-    lines.push(
-      `${lines.length}. 缺 Keyline 宿主权限时必须先弹卡要权限（严禁擅自降级替代）：当用户的明确需求需要你尚未开通的 Keyline 宿主能力（微工具与扩展 \`extensions\`、伙伴与工作台管理 \`partner_admin\`、团队协作 \`team\`、长期记忆写入 \`memory_write\`）时，必须第一时间调用 \`boss_request_capability\` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。`,
+    pushRule(
+      "缺 Keyline 宿主权限时必须先弹卡要权限（严禁擅自降级替代）：当用户的明确需求需要你尚未开通的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
     );
-    lines.push(
-      `${lines.length}. 机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 \`boss_request_secret\`（Keyline 会把 \`summary\` / \`actionUrl\` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 \`tool_secret\` / \`keychain_generic\` / \`mcp_secret\` / \`connector_secret\`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 \`.command\` / shell / \`osascript\` / \`swift\` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。`,
+    pushRule(
+      "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
     );
-    lines.push(
-      `${lines.length}. 复核与检查必须走「无污染独立上下文」：无论用户针对的是方案、文档、报告、调研、文案、数据还是代码，只要用户提出复核、检查、核验、挑刺或 \`/review\` 诉求，严禁在已被当前对话和既有推理污染的上下文里“自己查自己”；应优先调用 Keyline MCP 工具 \`independent_verify\`，仅传入客观的原始目标（\`objective\`）、待核验成果/文档/文件路径（\`deliverable\` / \`documentIds\` / \`targetPaths\`）与关注点（\`focusPoints\`），在全新空白会话的严格只读上下文中独立核查。无论沿用当前伙伴与引擎，还是按用户要求指定其他伙伴（\`reviewerAgentId\`）或其他引擎（\`reviewerProviderId\`），都由该工具隔离上下文并只返回客观意见；除非用户明确要求“检查并顺手修改”，否则只如实汇报复核结果，不擅自改写已有成果。`,
+    pushRule(
+      "复核与检查必须走「无污染独立上下文」：无论用户针对的是方案、文档、报告、调研、文案、数据还是代码，只要用户提出复核、检查、核验、挑刺或 `/review` 诉求，严禁在已被当前对话和既有推理污染的上下文里“自己查自己”；应优先调用 Keyline MCP 工具 `independent_verify`，仅传入客观的原始目标（`objective`）、待核验成果/文档/文件路径（`deliverable` / `documentIds` / `targetPaths`）与关注点（`focusPoints`），在全新空白会话的严格只读上下文中独立核查。无论沿用当前伙伴与引擎，还是按用户要求指定其他伙伴（`reviewerAgentId`）或其他引擎（`reviewerProviderId`），都由该工具隔离上下文并只返回客观意见；除非用户明确要求“检查并顺手修改”，否则只如实汇报复核结果，不擅自改写已有成果。",
     );
-    lines.push(
-      `${lines.length}. 主动识别可沉淀能力（宁缺毋滥，不要每轮都推）：一次性问答或偶发排障无需提议；只有当你真正发现这次工作具备高复用价值时，才在回复末尾顺手附 1 张 \`\`\`keyline-card JSON 建议卡，用大白话说明好处（禁用“0 Token”等内部术语），让用户一键决定要不要沉淀：`,
-      `   - 适合做成独立小工具（确定性转换/校验/查询/批处理）：\`{"type":"micro_tool","title":"...","reason":"一句话说明做成工具后省什么事","brief":"工具输入、处理逻辑与输出说明"}\``,
-      `   - 适合固化为常用流程（以后会反复按固定步骤执行的任务模板，可变项用 \`{{变量}}\` 表示）：\`{"type":"playbook","title":"...","slashSlug":"...","reason":"一句话说明固化后怎么复用","prompt":"可直接复用的提示词模板"}\``,
-      `   - 适合按固定周期自动巡检/汇报：\`{"type":"schedule","title":"...","cadence":"daily","time":"09:00","reason":"...","text":"..."}\``,
-    );
+    if (!isExternal) {
+      pushRule(
+        [
+          "主动识别可沉淀能力（宁缺毋滥，不要每轮都推）：一次性问答或偶发排障无需提议；只有当你真正发现这次工作具备高复用价值时，才在回复末尾顺手附 1 张 ```keyline-card JSON 建议卡，用大白话说明好处（禁用“0 Token”等内部术语），让用户一键决定要不要沉淀：",
+          "   - 适合做成独立小工具（确定性转换/校验/查询/批处理）：`{\"type\":\"micro_tool\",\"title\":\"...\",\"reason\":\"一句话说明做成工具后省什么事\",\"brief\":\"工具输入、处理逻辑与输出说明\"}`",
+          "   - 适合固化为常用流程（以后会反复按固定步骤执行的任务模板，可变项用 `{{变量}}` 表示）：`{\"type\":\"playbook\",\"title\":\"...\",\"slashSlug\":\"...\",\"reason\":\"一句话说明固化后怎么复用\",\"prompt\":\"可直接复用的提示词模板\"}`",
+          "   - 适合按固定周期自动巡检/汇报：`{\"type\":\"schedule\",\"title\":\"...\",\"cadence\":\"daily\",\"time\":\"09:00\",\"reason\":\"...\",\"text\":\"...\"}`",
+        ].join("\n"),
+      );
+    }
   }
 
   return lines;

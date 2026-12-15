@@ -165,7 +165,7 @@
 }
 .agent-markdown > :first-child { margin-top: 0; }
 .agent-markdown > :last-child { margin-bottom: 0; }
-.agent-markdown :where(p, ul, ol, pre, blockquote, hr, .agent-markdown-table) { margin-block: 0 10px; }
+.agent-markdown :where(p, ul, ol, pre, blockquote, hr, .agent-markdown-table, .agent-disclosure) { margin-block: 0 10px; }
 .agent-markdown :is(ul, ol) { padding-inline-start: 1.45em; }
 .agent-markdown li + li { margin-block-start: 3px; }
 .agent-markdown li > :is(ul, ol) { margin-block: 2px 0; }
@@ -309,6 +309,61 @@
   border-radius: var(--keyline-radius-control);
   background: var(--agent-scroll-thumb);
 }
+
+.agent-disclosure {
+  border: 1px solid var(--pp-hairline, var(--keyline-surface-border, var(--glass-separator)));
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, color-mix(in srgb, var(--keyline-text-primary) 2.6%, transparent));
+  overflow: hidden;
+}
+
+.agent-disclosure-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--keyline-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.agent-disclosure-trigger:hover {
+  background: var(--pp-row-hover, var(--keyline-state-hover));
+}
+
+.agent-disclosure-chevron {
+  flex-shrink: 0;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  transition: transform 140ms ease;
+}
+
+.agent-disclosure[data-open="true"] .agent-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+.agent-disclosure-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-disclosure-body {
+  padding: 10px 13px 11px;
+  border-top: 1px solid var(--pp-hairline, var(--keyline-surface-border, var(--glass-separator)));
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas, transparent));
+  font-size: 0.94em;
+}
+
+.agent-disclosure-body > :first-child { margin-top: 0; }
+.agent-disclosure-body > :last-child { margin-bottom: 0; }
 
 .agent-run-progress {
   min-width: 0;

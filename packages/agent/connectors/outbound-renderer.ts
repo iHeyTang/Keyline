@@ -1,4 +1,5 @@
 import type { ConnectorPlatform, OutboundMessage } from "./types.ts";
+import { renderInlineBlocksForExternalText } from "../text-sanitize.ts";
 
 export function chunkText(text: string, maxChars: number): string[] {
   const clean = text.trim();
@@ -91,7 +92,7 @@ export function renderFeishuPayloads(message: OutboundMessage): FeishuRenderedPa
     .map((m) => `<at id=${m.openId}></at>`)
     .join(" ");
 
-  const rawBody = message.text.trim();
+  const rawBody = renderInlineBlocksForExternalText(message.text).trim();
   const title = message.title?.trim() || "";
   const fullTextWithMentions = textMentionPrefix ? `${textMentionPrefix} ${rawBody}`.trim() : rawBody;
   const chunks = chunkText(fullTextWithMentions, 3_600);
@@ -151,7 +152,8 @@ export function renderDingTalkPayloads(message: OutboundMessage): Array<{
     .filter((m) => m.name)
     .map((m) => `@${m.name}`)
     .join(" ");
-  const fullText = mentionPrefix ? `${mentionPrefix} ${message.text}`.trim() : message.text.trim();
+  const cleanBody = renderInlineBlocksForExternalText(message.text).trim();
+  const fullText = mentionPrefix ? `${mentionPrefix} ${cleanBody}`.trim() : cleanBody;
   const title = (message.title?.trim() || fullText.split("\n")[0]?.slice(0, 40) || "Keyline 通知").replace(/[#*`]/g, "");
   const chunks = chunkText(fullText, 1_850);
   const useMarkdown = message.format !== "text";
@@ -165,12 +167,12 @@ export function renderDingTalkPayloads(message: OutboundMessage): Array<{
 
 export function renderRedditPayloads(message: OutboundMessage): string[] {
   const prefix = message.title?.trim() ? `**${message.title.trim()}**\n\n` : "";
-  return chunkText(`${prefix}${message.text.trim()}`, 9_200);
+  return chunkText(`${prefix}${renderInlineBlocksForExternalText(message.text).trim()}`, 9_200);
 }
 
 export function renderWeChatPayloads(message: OutboundMessage): string[] {
   const prefix = message.title?.trim() ? `${message.title.trim()}\n\n` : "";
-  const raw = `${prefix}${message.text.trim()}`.trim();
+  const raw = `${prefix}${renderInlineBlocksForExternalText(message.text).trim()}`.trim();
   // Personal WeChat renders plain text rather than Markdown — gently strip noisy heading/fence syntax
   // while keeping bullets, links, and readability intact.
   const cleaned = raw
@@ -186,7 +188,8 @@ export function renderWeComPayloads(message: OutboundMessage): string[] {
     .map((m) => `@${m.name}`)
     .join(" ");
   const titlePrefix = message.title?.trim() ? `**${message.title.trim()}**\n\n` : "";
-  const body = mentionPrefix ? `${mentionPrefix} ${message.text}`.trim() : message.text.trim();
+  const cleanBody = renderInlineBlocksForExternalText(message.text).trim();
+  const body = mentionPrefix ? `${mentionPrefix} ${cleanBody}`.trim() : cleanBody;
   return chunkText(`${titlePrefix}${body}`.trim(), 3_800);
 }
 

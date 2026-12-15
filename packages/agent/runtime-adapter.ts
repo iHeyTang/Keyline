@@ -2816,9 +2816,11 @@ interface AcpActiveTurn {
   emit: (event: RuntimeEvent) => void;
   request: RuntimeLaunchRequest;
   collectedText: string;
+  fallbackLastText: string;
   thoughtBuffer: string;
   acceptingPromptUpdates: boolean;
   flushThought: () => void;
+  promotePreToolNarration: () => void;
   pauseTimeout: () => void;
   resumeTimeout: () => void;
   sessionId: () => string;
@@ -3002,6 +3004,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               break;
             case "tool_start":
               turn.flushThought();
+              turn.promotePreToolNarration();
               turn.emit({
                 type: "tool_start",
                 id: action.id,
@@ -3012,6 +3015,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               break;
             case "tool_end":
               turn.flushThought();
+              turn.promotePreToolNarration();
               turn.emit({
                 type: "tool_end",
                 id: action.id,
@@ -3265,12 +3269,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       emit,
       request,
       collectedText: "",
+      fallbackLastText: "",
       thoughtBuffer: "",
       acceptingPromptUpdates: false,
       flushThought: () => {
         const clean = turn.thoughtBuffer.trim();
         turn.thoughtBuffer = "";
         if (clean) emit({ type: "thinking", detail: boundText(clean, 1_600) });
+      },
+      promotePreToolNarration: () => {
+        const preText = turn.collectedText.trim();
+        if (!preText) return;
+        turn.fallbackLastText = preText;
+        turn.collectedText = "";
+        emit({ type: "thinking", detail: boundText(preText, 1_600) });
       },
       pauseTimeout: () => pauseableTimeout.pause(),
       resumeTimeout: () => pauseableTimeout.resume(),
@@ -3424,7 +3436,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         return;
       }
       recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
-      const finalText = (typeof result?.text === "string" && result.text.trim()) || turn.collectedText.trim() || "ACP 任务已完成。";
+      const finalText = (typeof result?.text === "string" && result.text.trim())
+        || turn.collectedText.trim()
+        || turn.fallbackLastText.trim()
+        || "ACP 任务已完成。";
       emit({ type: "completed", finalText });
     } catch (error) {
       shouldEvict = true;
