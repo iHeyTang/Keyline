@@ -64,22 +64,27 @@ export function formatApprovalDecisionOutcome(approval: {
   status: ApprovalStatus | string;
   chosenOptionId?: string;
   options?: readonly DecisionOption[];
+  detail?: Record<string, unknown>;
 }): { label: string; tone: "ready" | "error" | "muted" | "warn" } {
   const chosenLabel = approval.chosenOptionId
     ? approval.options?.find((o) => o.id === approval.chosenOptionId)?.label?.trim()
     : undefined;
   const kind = approval.actionKind;
+  const isEphemeralSecret = kind === "secret_input" && (
+    ((approval.detail?.target as Record<string, unknown> | undefined)?.kind === "ephemeral_secret")
+    || Boolean(approval.options?.some((o) => o.id === "secret_saved" && o.label.includes("仅本次使用")))
+  );
   if (approval.status === "expired") {
     if (kind === "owner_escalation") return { label: "拍板已失效", tone: "muted" };
     if (kind === "browser_takeover") return { label: "接管已超时", tone: "muted" };
-    if (kind === "secret_input") return { label: "配置已取消", tone: "muted" };
+    if (kind === "secret_input") return { label: isEphemeralSecret ? "提交已取消" : "配置已取消", tone: "muted" };
     return { label: "授权已失效", tone: "muted" };
   }
   if (approval.status === "rejected") {
     if (kind === "owner_escalation") {
       return { label: chosenLabel ? `已拍板：${chosenLabel}` : "已驳回", tone: "error" };
     }
-    if (kind === "secret_input") return { label: "已取消配置", tone: "error" };
+    if (kind === "secret_input") return { label: isEphemeralSecret ? "已取消提交" : "已取消配置", tone: "error" };
     if (kind === "capability_grant") return { label: "未开通权限", tone: "error" };
     if (kind === "browser_takeover") return { label: "已取消接管", tone: "error" };
     if (kind === "plan_approval") return { label: "已退回计划", tone: "warn" };
@@ -90,7 +95,7 @@ export function formatApprovalDecisionOutcome(approval: {
     if (kind === "owner_escalation") {
       return { label: chosenLabel ? `已拍板：${chosenLabel}` : "已确认", tone: "ready" };
     }
-    if (kind === "secret_input") return { label: "已安全配置", tone: "ready" };
+    if (kind === "secret_input") return { label: isEphemeralSecret ? "已安全提交" : "已安全配置", tone: "ready" };
     if (kind === "capability_grant") return { label: "已开通权限", tone: "ready" };
     if (kind === "browser_takeover") return { label: "已完成接管", tone: "ready" };
     if (kind === "plan_approval") return { label: "已批准计划", tone: "ready" };

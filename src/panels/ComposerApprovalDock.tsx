@@ -253,11 +253,15 @@ export function ApprovalDetailBlock({
       {approval.actionKind === "secret_input" && meta.secretInput && (
         <>
           <div className="pp-approval-detail-row">
-            <span className="pp-approval-detail-label">写入目标</span>
+            <span className="pp-approval-detail-label">
+              {meta.secretInput.targetKind === "ephemeral_secret" ? "使用方式" : "写入目标"}
+            </span>
             <span className="pp-mono pp-approval-path">{meta.secretInput.targetSummary}</span>
           </div>
           <div className="pp-approval-detail-row">
-            <span className="pp-approval-detail-label">配置字段</span>
+            <span className="pp-approval-detail-label">
+              {meta.secretInput.targetKind === "ephemeral_secret" ? "输入字段" : "配置字段"}
+            </span>
             <span>{meta.secretInput.fields.map((f) => f.label).join("、")}</span>
           </div>
         </>

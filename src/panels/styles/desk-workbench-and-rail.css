@@ -7108,9 +7108,18 @@
   line-height: 1.4;
 }
 
+.pp-secret-privacy-banner[data-ephemeral="true"] {
+  background: color-mix(in srgb, var(--keyline-status-warn, #d97706) 10%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-warn, #d97706) 28%, transparent);
+}
+
 .pp-secret-lock-icon {
   flex-shrink: 0;
   color: var(--keyline-accent);
+}
+
+.pp-secret-privacy-banner[data-ephemeral="true"] .pp-secret-lock-icon {
+  color: var(--keyline-status-warn, #d97706);
 }
 
 .pp-secret-target-row {

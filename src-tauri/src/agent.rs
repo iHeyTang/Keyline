@@ -583,12 +583,14 @@ impl AgentState {
                 drop(worker);
                 wait_or_terminate_daemon_pid(daemon_pid, Duration::from_millis(2_500));
             }
-            return;
         }
         #[cfg(not(unix))]
         {
-            let _ = (preserve_daemon, preserve_async);
+            let _ = preserve_async;
             drop(worker);
+        }
+        if !preserve_daemon {
+            credentials::ephemeral_secret_purge_all();
         }
     }
 }
@@ -1519,6 +1521,19 @@ impl Client {
                             let project_scope = args.get("projectScope").and_then(Value::as_str);
                             credentials::tool_secret_purge(&client.app, slug, project_scope)
                                 .map(|removed| json!({ "removed": removed }))
+                        }
+                        "ephemeral.secret_purge" => {
+                            let handle_id = args.get("handleId").and_then(Value::as_str);
+                            let run_id = args.get("runId").and_then(Value::as_str);
+                            let task_id = args.get("taskId").and_then(Value::as_str);
+                            let root_task_id = args.get("rootTaskId").and_then(Value::as_str);
+                            let removed = credentials::ephemeral_secret_purge(
+                                handle_id,
+                                run_id,
+                                task_id,
+                                root_task_id,
+                            );
+                            Ok(json!({ "removed": removed }))
                         }
                         "connector.ai_connection" => Ok(Value::Null),
                         "connector.notify" => {
@@ -3899,6 +3914,8 @@ pub(crate) async fn agent_secret_approval_submit(
             "savedFieldIds": saved_field_ids,
         });
 
+        let mut ephemeral_handle_id: Option<String> = None;
+
         match target_kind.as_str() {
             "tool_secret" => {
                 let tool_slug = target
@@ -3966,13 +3983,51 @@ pub(crate) async fn agent_secret_approval_submit(
                     credentials::connector_secret_merge_set(&app, credential_key, &entries)?;
                 fulfilled["connectorUpdatedKeys"] = json!(updated_keys);
             }
+            "ephemeral_secret" => {
+                let ttl_secs = target.get("ttlSeconds").and_then(Value::as_u64);
+                let run_id = approval
+                    .get("runId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let task_id = approval
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let root_task_id = approval
+                    .get("rootTaskId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let entries: Vec<(String, String, String)> = submitted
+                    .iter()
+                    .map(|item| (item.id.clone(), item.target_key.clone(), item.value.clone()))
+                    .collect();
+                let bundle = credentials::ephemeral_secret_write(
+                    &entries,
+                    ttl_secs,
+                    credentials::EphemeralSecretScope {
+                        run_id,
+                        task_id,
+                        root_task_id,
+                    },
+                )?;
+                ephemeral_handle_id = Some(bundle.handle_id.clone());
+                fulfilled["ephemeralHandleId"] = json!(bundle.handle_id);
+                fulfilled["expiresInSeconds"] = json!(bundle.ttl_secs);
+                fulfilled["secretFiles"] = json!(bundle.files);
+            }
             _ => return Err("不支持的机密写入目标类型。".into()),
         }
 
         // Explicitly drop all plaintext values before notifying the Node engine.
         drop(submitted);
 
-        app.state::<AgentState>().call(
+        let resolve_res = app.state::<AgentState>().call(
             &app,
             "approval_resolve",
             json!({
@@ -3981,7 +4036,13 @@ pub(crate) async fn agent_secret_approval_submit(
                 "chosenOptionId": "secret_saved",
                 "secretFulfilled": fulfilled,
             }),
-        )
+        );
+        if resolve_res.is_err() {
+            if let Some(handle_id) = ephemeral_handle_id.as_deref() {
+                credentials::ephemeral_secret_purge(Some(handle_id), None, None, None);
+            }
+        }
+        resolve_res
     })
     .await
     .map_err(|_| WORKER_ERROR.to_owned())?

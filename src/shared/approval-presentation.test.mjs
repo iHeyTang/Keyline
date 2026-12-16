@@ -6,6 +6,7 @@ import {
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
   formatInboxItemCompactLabel,
+  getSecretInputCopy,
   groupPendingInboxItems,
   orderDecisionChoicesForList,
   resolveApprovalOptions,
@@ -609,6 +610,73 @@ test("extractApprovalDetailSummary parses plain-language script explanation, ris
   assert.match(securitySrc, /runtime_command_grants_list/);
   assert.match(securitySrc, /runtime_command_grant_revoke/);
   assert.match(securitySrc, /runtime_command_grants_clear/);
+});
+
+test("getSecretInputCopy adapts banner, labels, and button copy by targetKind and OS platform", async () => {
+  const ephMac = getSecretInputCopy("ephemeral_secret", "macos");
+  assert.equal(ephMac.isEphemeral, true);
+  assert.equal(ephMac.targetRowLabel, "使用方式");
+  assert.equal(ephMac.submitLabel, "安全提交（仅本次使用）");
+  assert.equal(ephMac.cancelLabel, "暂不提供");
+  assert.match(ephMac.privacyBanner, /仅本次临时使用/);
+  assert.doesNotMatch(ephMac.privacyBanner, /钥匙串/);
+
+  const kcMac = getSecretInputCopy("keychain_generic", "macos");
+  assert.equal(kcMac.isEphemeral, false);
+  assert.equal(kcMac.submitLabel, "安全保存至系统钥匙串");
+  assert.match(kcMac.privacyBanner, /系统钥匙串直存/);
+
+  const kcWin = getSecretInputCopy("keychain_generic", "windows");
+  assert.equal(kcWin.submitLabel, "安全保存至系统凭据库");
+  assert.match(kcWin.privacyBanner, /系统凭据库直存/);
+  assert.doesNotMatch(kcWin.submitLabel, /钥匙串/);
+
+  const toolCopy = getSecretInputCopy("tool_secret", "macos");
+  assert.equal(toolCopy.submitLabel, "安全保存凭据");
+  assert.match(toolCopy.privacyBanner, /本机加密直存/);
+  assert.equal(toolCopy.resolvedLabel, "已安全保存至工具密钥库");
+
+  const mcpCopy = getSecretInputCopy("mcp_secret", "windows");
+  assert.equal(mcpCopy.submitLabel, "安全保存凭据");
+  assert.equal(mcpCopy.resolvedLabel, "已安全保存至 MCP 密钥库");
+
+  const connCopy = getSecretInputCopy("connector_secret", "macos");
+  assert.equal(connCopy.submitLabel, "安全保存凭据");
+  assert.equal(connCopy.resolvedLabel, "已安全保存至连接器密钥库");
+
+  const ephApproval = makeApproval({
+    id: "ap-secret-ephemeral",
+    actionKind: "secret_input",
+    title: "再试一次旧 Bowong 签名钥匙串",
+    summary: "请输入解锁密码。",
+    detail: {
+      desktopOnly: true,
+      target: {
+        kind: "ephemeral_secret",
+        purpose: "解锁旧 Bowong 签名钥匙串",
+        ttlSeconds: 600,
+      },
+      fields: [{ id: "legacy_bowong_keychain_password", label: "解锁密码" }],
+    },
+  });
+  const ephMeta = extractApprovalDetailSummary(ephApproval);
+  assert.equal(ephMeta.secretInput?.targetKind, "ephemeral_secret");
+  assert.equal(ephMeta.secretInput?.purpose, "解锁旧 Bowong 签名钥匙串");
+  assert.equal(ephMeta.secretInput?.ttlSeconds, 600);
+  assert.match(ephMeta.secretInput?.targetSummary ?? "", /临时安全文件.*10 分钟后自动销毁/);
+  assert.match(formatApprovalTabLabel(ephApproval).tabLabel, /解锁旧 Bowong/);
+
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const secretFormSrc = readFileSync(join(here, "../panels/SecretBlindInputForm.tsx"), "utf8");
+  const toolHostSrc = readFileSync(join(here, "../a2ui/ToolPanelHost.tsx"), "utf8");
+  const inboxSrc = readFileSync(join(here, "../panels/InboxView.tsx"), "utf8");
+  assert.doesNotMatch(secretFormSrc, /安全保存至本机钥匙串|本机钥匙串直存/);
+  assert.doesNotMatch(toolHostSrc, /已安全保存至本机钥匙串|本机钥匙串直存/);
+  assert.doesNotMatch(inboxSrc, /已安全保存至本机钥匙串/);
+  assert.match(secretFormSrc, /getSecretInputCopy/);
 });
 
 

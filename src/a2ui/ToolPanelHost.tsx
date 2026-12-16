@@ -10,6 +10,8 @@ import {
 } from "../../packages/agent/a2ui.ts";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { Button } from "../../packages/ui/index.js";
+import { getSecretInputCopy } from "../shared/approval-presentation.ts";
+import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
 import { getBuiltinA2UIController } from "./builtin-controllers";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { KeylineA2UIRenderer } from "./KeylineA2UIRenderer";
@@ -58,6 +60,8 @@ export function ToolPanelHost({
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
   const [toast, setToast] = useState<{ tone: "ok" | "info" | "warn" | "error"; text: string } | null>(null);
+  const platformCaps = usePlatformCapabilities();
+  const toolSecretCopy = getSecretInputCopy("tool_secret", platformCaps.platform);
   const [secretPrompt, setSecretPrompt] = useState<PendingToolSecretPrompt | null>(null);
   const [secretValue, setSecretValue] = useState("");
   const [secretRevealed, setSecretRevealed] = useState(false);
@@ -402,7 +406,7 @@ export function ToolPanelHost({
       setSecretValue("");
       setSecretRevealed(false);
       setSecretPrompt(null);
-      showToast("已安全保存至本机钥匙串", "ok");
+      showToast(toolSecretCopy.savedToastLabel, "ok");
       if (surfaceRef.current) {
         await handleUserAction({
           surfaceId: surfaceRef.current.surfaceId,
@@ -413,11 +417,11 @@ export function ToolPanelHost({
         });
       }
     } catch (err) {
-      setSecretError(typeof err === "string" ? err : err instanceof Error ? err.message : "写入系统钥匙串失败。");
+      setSecretError(typeof err === "string" ? err : err instanceof Error ? err.message : toolSecretCopy.submitErrorFallback);
     } finally {
       setSecretSaving(false);
     }
-  }, [handleUserAction, projectId, secretPrompt, secretSaving, secretValue, showToast, toolId]);
+  }, [handleUserAction, projectId, secretPrompt, secretSaving, secretValue, showToast, toolId, toolSecretCopy.savedToastLabel, toolSecretCopy.submitErrorFallback]);
 
   // Live refresh hook for host-backed tools like Clipboard History
   useEffect(() => {
@@ -536,7 +540,7 @@ export function ToolPanelHost({
           >
             <div className="a2ui-secret-header">
               <div className="a2ui-secret-title">{secretPrompt.title || "配置工具密钥"}</div>
-              <div className="a2ui-secret-badge">本机钥匙串直存 · 仅此工具隔离读取</div>
+              <div className="a2ui-secret-badge">本机加密直存 · 仅此工具隔离读取</div>
             </div>
             {secretPrompt.description && (
               <p className="a2ui-secret-desc">{secretPrompt.description}</p>

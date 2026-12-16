@@ -86,6 +86,8 @@ export interface ApprovalSecretInputMeta {
   actionUrl?: string;
   actionLabel?: string;
   guidanceMessageId?: string;
+  purpose?: string;
+  ttlSeconds?: number;
   toolId?: string;
   toolSlug?: string;
   toolTitle?: string;
@@ -95,6 +97,79 @@ export interface ApprovalSecretInputMeta {
   serverName?: string;
   endpointId?: string;
   endpointLabel?: string;
+}
+
+export interface SecretInputCopy {
+  isEphemeral: boolean;
+  privacyBanner: string;
+  targetRowLabel: string;
+  fieldsRowLabel: string;
+  submitLabel: string;
+  submittingLabel: string;
+  cancelLabel: string;
+  resolvedLabel: string;
+  submitErrorFallback: string;
+  savedToastLabel: string;
+}
+
+export function formatOsCredentialStoreLabel(platform?: string): string {
+  const hint = (
+    platform
+    ?? (typeof navigator !== "undefined" ? navigator.platform : "")
+  ).toLowerCase();
+  return hint.includes("mac") ? "系统钥匙串" : "系统凭据库";
+}
+
+export function getSecretInputCopy(
+  targetKind: SecretInputTargetKind,
+  platform?: string,
+): SecretInputCopy {
+  if (targetKind === "ephemeral_secret") {
+    return {
+      isEphemeral: true,
+      privacyBanner: "仅本次临时使用 · 输入内容绝不进入对话上下文、数据库或模型记忆，用完自动销毁",
+      targetRowLabel: "使用方式",
+      fieldsRowLabel: "输入字段",
+      submitLabel: "安全提交（仅本次使用）",
+      submittingLabel: "正在安全提交…",
+      cancelLabel: "暂不提供",
+      resolvedLabel: "已安全提交（仅本次使用）",
+      submitErrorFallback: "写入临时安全文件失败。",
+      savedToastLabel: "已安全提交（仅本次使用）",
+    };
+  }
+  const osStore = formatOsCredentialStoreLabel(platform);
+  if (targetKind === "keychain_generic") {
+    return {
+      isEphemeral: false,
+      privacyBanner: `本机${osStore}直存 · 输入内容绝不进入对话上下文、数据库或模型记忆`,
+      targetRowLabel: "写入目标",
+      fieldsRowLabel: "配置字段",
+      submitLabel: `安全保存至${osStore}`,
+      submittingLabel: "正在加密写入…",
+      cancelLabel: "暂不配置",
+      resolvedLabel: `已安全保存至${osStore}`,
+      submitErrorFallback: `写入${osStore}失败。`,
+      savedToastLabel: `已安全保存至${osStore}`,
+    };
+  }
+  const resolvedLabel = targetKind === "tool_secret"
+    ? "已安全保存至工具密钥库"
+    : targetKind === "mcp_secret"
+      ? "已安全保存至 MCP 密钥库"
+      : "已安全保存至连接器密钥库";
+  return {
+    isEphemeral: false,
+    privacyBanner: "本机加密直存 · 输入内容绝不进入对话上下文、数据库或模型记忆",
+    targetRowLabel: "写入目标",
+    fieldsRowLabel: "配置字段",
+    submitLabel: "安全保存凭据",
+    submittingLabel: "正在加密保存…",
+    cancelLabel: "暂不配置",
+    resolvedLabel,
+    submitErrorFallback: `写入${osStore}失败。`,
+    savedToastLabel: "已安全保存凭据",
+  };
 }
 
 export interface ApprovalRiskSignalView {
@@ -270,20 +345,35 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     }
     const targetKind = rawTarget?.kind;
     if (
-      (targetKind === "tool_secret"
+      (targetKind === "ephemeral_secret"
+        || targetKind === "tool_secret"
         || targetKind === "keychain_generic"
         || targetKind === "mcp_secret"
         || targetKind === "connector_secret")
       && parsedFields.length > 0
     ) {
+      const ttlSeconds = typeof rawTarget?.ttlSeconds === "number" && Number.isFinite(rawTarget.ttlSeconds)
+        ? Math.max(60, Math.min(1800, Math.round(rawTarget.ttlSeconds)))
+        : undefined;
+      const purpose = typeof rawTarget?.purpose === "string" && rawTarget.purpose.trim()
+        ? rawTarget.purpose.trim()
+        : undefined;
+      const ttlLabel = ttlSeconds
+        ? (ttlSeconds >= 60 && ttlSeconds % 60 === 0 ? `${ttlSeconds / 60} 分钟` : `${ttlSeconds} 秒`)
+        : "10 分钟";
+      const osStore = formatOsCredentialStoreLabel();
       const targetSummary = str("targetSummary")
-        ?? (targetKind === "keychain_generic"
-          ? `系统钥匙串 · ${String(rawTarget?.service ?? "")} / ${String(rawTarget?.account ?? "")}`
-          : targetKind === "tool_secret"
-            ? `Keyline 工具密钥库 · ${String(rawTarget?.toolTitle ?? rawTarget?.toolSlug ?? "")}`
-            : targetKind === "mcp_secret"
-              ? `Keyline MCP 密钥库 · ${String(rawTarget?.serverName ?? rawTarget?.serverId ?? "")}`
-              : `Keyline 连接器密钥库 · ${String(rawTarget?.endpointLabel ?? rawTarget?.endpointId ?? "")}`);
+        ?? (targetKind === "ephemeral_secret"
+          ? (purpose
+            ? `临时安全文件 · ${purpose}（仅本次使用，${ttlLabel}后自动销毁）`
+            : `临时安全文件 · 仅本次任务可用（${ttlLabel}后自动销毁）`)
+          : targetKind === "keychain_generic"
+            ? `${osStore} · ${String(rawTarget?.service ?? "")} / ${String(rawTarget?.account ?? "")}`
+            : targetKind === "tool_secret"
+              ? `Keyline 工具密钥库 · ${String(rawTarget?.toolTitle ?? rawTarget?.toolSlug ?? "")}`
+              : targetKind === "mcp_secret"
+                ? `Keyline MCP 密钥库 · ${String(rawTarget?.serverName ?? rawTarget?.serverId ?? "")}`
+                : `Keyline 连接器密钥库 · ${String(rawTarget?.endpointLabel ?? rawTarget?.endpointId ?? "")}`);
       const actionUrl = normalizeApprovalExternalUrl(str("actionUrl"))
         ?? extractFirstApprovalExternalUrl(approval.summary);
       const actionLabel = str("actionLabel");
@@ -295,6 +385,8 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
         ...(actionUrl ? { actionUrl } : {}),
         ...(actionLabel ? { actionLabel } : {}),
         ...(guidanceMessageId ? { guidanceMessageId } : {}),
+        ...(purpose ? { purpose } : {}),
+        ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
         ...(typeof rawTarget?.toolId === "string" ? { toolId: rawTarget.toolId } : {}),
         ...(typeof rawTarget?.toolSlug === "string" ? { toolSlug: rawTarget.toolSlug } : {}),
         ...(typeof rawTarget?.toolTitle === "string" ? { toolTitle: rawTarget.toolTitle } : {}),
@@ -530,7 +622,8 @@ export function formatApprovalTabLabel(
       rawSnippet = displayTitle;
     }
   } else if (approval.actionKind === "secret_input" && meta.secretInput) {
-    rawSnippet = meta.secretInput.toolTitle
+    rawSnippet = meta.secretInput.purpose
+      ?? meta.secretInput.toolTitle
       ?? meta.secretInput.service
       ?? meta.secretInput.serverName
       ?? meta.secretInput.endpointLabel

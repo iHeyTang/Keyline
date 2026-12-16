@@ -1412,6 +1412,7 @@ export interface ApprovalRequestInput {
 }
 
 export type SecretInputTargetKind =
+  | "ephemeral_secret"
   | "tool_secret"
   | "keychain_generic"
   | "mcp_secret"
@@ -1428,6 +1429,11 @@ export interface SecretInputFieldSpec {
 }
 
 export type SecretInputTarget =
+  | {
+      kind: "ephemeral_secret";
+      purpose?: string;
+      ttlSeconds: number;
+    }
   | {
       kind: "tool_secret";
       toolId: string;
@@ -1459,6 +1465,9 @@ export interface SecretFulfilledMeta {
   mcpEnvKeys?: string[];
   mcpHeaderKeys?: string[];
   connectorUpdatedKeys?: string[];
+  ephemeralHandleId?: string;
+  expiresInSeconds?: number;
+  secretFiles?: Record<string, string>;
 }
 
 export interface ApprovalDecisionResult {

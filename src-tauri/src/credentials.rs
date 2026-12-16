@@ -1,10 +1,22 @@
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 use tauri::AppHandle;
+use uuid::Uuid;
 
 const CREDENTIAL_ERROR: &str = "无法访问系统凭据库，请确认已解锁并允许 Keyline 访问。";
 const MAX_SECRET_VALUE_BYTES: usize = 32 * 1024;
 const MAX_TOOL_SECRET_KEYS: usize = 64;
+const MAX_EPHEMERAL_SECRET_FIELDS: usize = 16;
+const EPHEMERAL_SECRET_DIR_NAME: &str = "keyline-ephemeral-secrets";
+pub(crate) const DEFAULT_EPHEMERAL_SECRET_TTL_SECS: u64 = 600;
+pub(crate) const MIN_EPHEMERAL_SECRET_TTL_SECS: u64 = 60;
+pub(crate) const MAX_EPHEMERAL_SECRET_TTL_SECS: u64 = 1800;
 
 #[cfg(target_os = "macos")]
 mod store {
@@ -539,6 +551,399 @@ pub(crate) fn keychain_generic_set(
     store::set(service, account, Some(value))
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EphemeralSecretScope {
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub root_task_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EphemeralSecretBundle {
+    pub handle_id: String,
+    pub ttl_secs: u64,
+    pub files: BTreeMap<String, String>,
+}
+
+struct EphemeralSecretEntry {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+    run_id: Option<String>,
+    task_id: Option<String>,
+    root_task_id: Option<String>,
+    expires_at: Instant,
+}
+
+struct EphemeralSecretRegistry {
+    entries: Mutex<HashMap<String, EphemeralSecretEntry>>,
+    notify: Condvar,
+    reaper_started: Mutex<bool>,
+}
+
+impl EphemeralSecretRegistry {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            notify: Condvar::new(),
+            reaper_started: Mutex::new(false),
+        }
+    }
+
+    fn ensure_reaper_started(&'static self) {
+        let mut started = self
+            .reaper_started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *started {
+            return;
+        }
+        *started = true;
+        let _ = thread::Builder::new()
+            .name("keyline-ephemeral-secret-reaper".into())
+            .spawn(move || loop {
+                let mut expired_entries = Vec::new();
+                {
+                    let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        let now = Instant::now();
+                        let expired_ids: Vec<String> = guard
+                            .iter()
+                            .filter(|(_, entry)| entry.expires_at <= now)
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        if !expired_ids.is_empty() {
+                            for id in expired_ids {
+                                if let Some(entry) = guard.remove(&id) {
+                                    expired_entries.push(entry);
+                                }
+                            }
+                            break;
+                        }
+                        let next_deadline = guard.values().map(|entry| entry.expires_at).min();
+                        guard = match next_deadline {
+                            Some(deadline) => {
+                                let wait = deadline.saturating_duration_since(now);
+                                let (g, _) = self
+                                    .notify
+                                    .wait_timeout(guard, wait)
+                                    .unwrap_or_else(|e| e.into_inner());
+                                g
+                            }
+                            None => self.notify.wait(guard).unwrap_or_else(|e| e.into_inner()),
+                        };
+                    }
+                }
+                for entry in expired_entries {
+                    secure_wipe_entry(&entry);
+                }
+            });
+    }
+}
+
+fn ephemeral_registry() -> &'static EphemeralSecretRegistry {
+    static REGISTRY: OnceLock<EphemeralSecretRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(EphemeralSecretRegistry::new)
+}
+
+fn ephemeral_root_dir() -> PathBuf {
+    std::env::temp_dir().join(EPHEMERAL_SECRET_DIR_NAME)
+}
+
+pub(crate) fn clamp_ephemeral_secret_ttl(ttl_secs: Option<u64>) -> u64 {
+    ttl_secs
+        .unwrap_or(DEFAULT_EPHEMERAL_SECRET_TTL_SECS)
+        .clamp(MIN_EPHEMERAL_SECRET_TTL_SECS, MAX_EPHEMERAL_SECRET_TTL_SECS)
+}
+
+pub(crate) fn validate_ephemeral_field_key(key: &str) -> Result<&str, String> {
+    validate_tool_secret_key(key)
+}
+
+fn ensure_private_dir(path: &Path, create_only: bool) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("临时安全目录路径无效或存在异常链接。".into());
+        }
+        if create_only {
+            return Err("临时安全目录创建冲突，请重试。".into());
+        }
+    } else {
+        let mut builder = DirBuilder::new();
+        builder.recursive(!create_only);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(path)
+            .map_err(|_| "无法创建本机临时安全目录。".to_owned())?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|_| "无法设置本机临时安全目录权限。".to_owned())?;
+    }
+    Ok(())
+}
+
+fn write_private_secret_file(path: &Path, value: &str) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|_| "无法创建本机临时安全文件。".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    file.write_all(value.as_bytes())
+        .and_then(|()| file.flush())
+        .map_err(|_| "写入本机临时安全文件失败。".to_owned())
+}
+
+fn secure_wipe_file(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    if meta.is_file() {
+        let len = meta.len().min((MAX_SECRET_VALUE_BYTES as u64) * 2) as usize;
+        if len > 0 {
+            if let Ok(mut file) = OpenOptions::new().write(true).open(path) {
+                let zeros = vec![0u8; len];
+                let _ = file.write_all(&zeros);
+                let _ = file.flush();
+                let _ = file.sync_data();
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn secure_wipe_dir(dir: &Path) {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        let _ = fs::remove_file(dir);
+        return;
+    }
+    if !meta.is_dir() {
+        secure_wipe_file(dir);
+        return;
+    }
+    if let Ok(read_dir) = fs::read_dir(dir) {
+        for entry in read_dir.flatten() {
+            let child = entry.path();
+            if let Ok(child_meta) = fs::symlink_metadata(&child) {
+                if child_meta.is_dir() && !child_meta.file_type().is_symlink() {
+                    secure_wipe_dir(&child);
+                } else {
+                    secure_wipe_file(&child);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn secure_wipe_entry(entry: &EphemeralSecretEntry) {
+    for file in &entry.files {
+        secure_wipe_file(file);
+    }
+    secure_wipe_dir(&entry.dir);
+}
+
+fn ephemeral_secret_write_in_root(
+    root: &Path,
+    entries: &[(String, String, String)],
+    ttl_secs: Option<u64>,
+    scope: EphemeralSecretScope,
+) -> Result<EphemeralSecretBundle, String> {
+    if entries.is_empty() || entries.len() > MAX_EPHEMERAL_SECRET_FIELDS {
+        return Err("临时机密字段数量无效。".into());
+    }
+    let mut validated: Vec<(String, String, &str)> = Vec::with_capacity(entries.len());
+    let mut seen_file_keys = BTreeSet::new();
+    for (field_id, file_key, value) in entries {
+        let clean_id = field_id.trim();
+        if clean_id.is_empty() || clean_id.len() > 64 {
+            return Err("临时机密字段标识无效。".into());
+        }
+        let clean_key = validate_ephemeral_field_key(file_key)?;
+        if !seen_file_keys.insert(clean_key.to_owned()) {
+            return Err(format!("临时机密字段键名重复：{clean_key}。"));
+        }
+        let clean_val = validate_secret_value(value)?;
+        validated.push((clean_id.to_owned(), clean_key.to_owned(), clean_val));
+    }
+
+    ensure_private_dir(root, false)?;
+    let handle_id = format!("eph_{}", Uuid::new_v4().simple());
+    let bundle_dir = root.join(format!("p{}-{}", std::process::id(), handle_id));
+    ensure_private_dir(&bundle_dir, true)?;
+
+    let mut written_paths: Vec<PathBuf> = Vec::with_capacity(validated.len());
+    let mut file_map = BTreeMap::new();
+    for (field_id, file_key, value) in validated {
+        let path = bundle_dir.join(format!("{file_key}.secret"));
+        if let Err(err) = write_private_secret_file(&path, value) {
+            for p in &written_paths {
+                secure_wipe_file(p);
+            }
+            secure_wipe_dir(&bundle_dir);
+            return Err(err);
+        }
+        file_map.insert(field_id, path.to_string_lossy().into_owned());
+        written_paths.push(path);
+    }
+
+    let clamped_ttl = clamp_ephemeral_secret_ttl(ttl_secs);
+    let expires_at = Instant::now() + Duration::from_secs(clamped_ttl);
+    let registry = ephemeral_registry();
+    registry.ensure_reaper_started();
+    {
+        let mut guard = registry.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            handle_id.clone(),
+            EphemeralSecretEntry {
+                dir: bundle_dir,
+                files: written_paths,
+                run_id: scope.run_id.filter(|s| !s.trim().is_empty()),
+                task_id: scope.task_id.filter(|s| !s.trim().is_empty()),
+                root_task_id: scope.root_task_id.filter(|s| !s.trim().is_empty()),
+                expires_at,
+            },
+        );
+        registry.notify.notify_all();
+    }
+
+    Ok(EphemeralSecretBundle {
+        handle_id,
+        ttl_secs: clamped_ttl,
+        files: file_map,
+    })
+}
+
+/// Writes one-time/ephemeral secrets to per-user 0600 temporary files with automatic
+/// zero-overwrite destruction on TTL expiry, scope completion, or app exit.
+pub(crate) fn ephemeral_secret_write(
+    entries: &[(String, String, String)],
+    ttl_secs: Option<u64>,
+    scope: EphemeralSecretScope,
+) -> Result<EphemeralSecretBundle, String> {
+    ephemeral_secret_write_in_root(&ephemeral_root_dir(), entries, ttl_secs, scope)
+}
+
+pub(crate) fn ephemeral_secret_purge(
+    handle_id: Option<&str>,
+    run_id: Option<&str>,
+    task_id: Option<&str>,
+    root_task_id: Option<&str>,
+) -> usize {
+    let handle_id = handle_id.map(str::trim).filter(|s| !s.is_empty());
+    let run_id = run_id.map(str::trim).filter(|s| !s.is_empty());
+    let task_id = task_id.map(str::trim).filter(|s| !s.is_empty());
+    let root_task_id = root_task_id.map(str::trim).filter(|s| !s.is_empty());
+    if handle_id.is_none() && run_id.is_none() && task_id.is_none() && root_task_id.is_none() {
+        return 0;
+    }
+    let registry = ephemeral_registry();
+    let removed_entries: Vec<EphemeralSecretEntry> = {
+        let mut guard = registry.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let matched_ids: Vec<String> = guard
+            .iter()
+            .filter(|(id, entry)| {
+                handle_id.is_some_and(|h| id.as_str() == h)
+                    || run_id.is_some_and(|r| entry.run_id.as_deref() == Some(r))
+                    || task_id.is_some_and(|t| entry.task_id.as_deref() == Some(t))
+                    || root_task_id.is_some_and(|rt| entry.root_task_id.as_deref() == Some(rt))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(matched_ids.len());
+        for id in matched_ids {
+            if let Some(entry) = guard.remove(&id) {
+                removed.push(entry);
+            }
+        }
+        if !removed.is_empty() {
+            registry.notify.notify_all();
+        }
+        removed
+    };
+    let count = removed_entries.len();
+    for entry in removed_entries {
+        secure_wipe_entry(&entry);
+    }
+    count
+}
+
+pub(crate) fn ephemeral_secret_purge_all() -> usize {
+    let registry = ephemeral_registry();
+    let removed_entries: Vec<EphemeralSecretEntry> = {
+        let mut guard = registry.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let removed: Vec<EphemeralSecretEntry> = guard.drain().map(|(_, entry)| entry).collect();
+        if !removed.is_empty() {
+            registry.notify.notify_all();
+        }
+        removed
+    };
+    let count = removed_entries.len();
+    for entry in removed_entries {
+        secure_wipe_entry(&entry);
+    }
+    count
+}
+
+fn cleanup_stale_ephemeral_dirs_in_root(root: &Path, max_age: Duration) -> usize {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return 0;
+    }
+    let now = SystemTime::now();
+    let mut cleaned = 0;
+    let Ok(read_dir) = fs::read_dir(root) else {
+        return 0;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Ok(entry_meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let is_stale = entry_meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= max_age);
+        if is_stale {
+            secure_wipe_dir(&path);
+            cleaned += 1;
+        }
+    }
+    cleaned
+}
+
+pub(crate) fn ephemeral_secret_cleanup_stale() -> usize {
+    cleanup_stale_ephemeral_dirs_in_root(
+        &ephemeral_root_dir(),
+        Duration::from_secs(MAX_EPHEMERAL_SECRET_TTL_SECS + 60),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,8 +1029,89 @@ mod tests {
             &[("appSecret".into(), "s3cr3t".into())],
         )
         .unwrap();
-        assert!(conn_merged.contains("cli_a"));
-        assert!(conn_merged.contains("s3cr3t"));
+        assert_eq!(conn_merged, r#"{"appId":"cli_a","appSecret":"s3cr3t"}"#);
         assert_eq!(updated, vec!["appSecret".to_owned()]);
+    }
+
+    #[test]
+    fn ephemeral_secret_writes_0600_files_and_purges_by_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = ephemeral_secret_write_in_root(
+            root.path(),
+            &[
+                (
+                    "unlock_pw".into(),
+                    "legacy_bowong_keychain_password".into(),
+                    "s3cr3t-unlock!".into(),
+                ),
+                ("second_pin".into(), "second_pin".into(), "987654".into()),
+            ],
+            Some(9999),
+            EphemeralSecretScope {
+                run_id: Some("run-ephemeral-1".into()),
+                task_id: Some("task-ephemeral-1".into()),
+                root_task_id: Some("root-ephemeral-1".into()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(bundle.ttl_secs, MAX_EPHEMERAL_SECRET_TTL_SECS);
+        assert_eq!(bundle.files.len(), 2);
+        let pw_path = PathBuf::from(bundle.files.get("unlock_pw").unwrap());
+        assert_eq!(fs::read_to_string(&pw_path).unwrap(), "s3cr3t-unlock!");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = fs::metadata(&pw_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let dir_mode = fs::metadata(pw_path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        // Purge by root_task_id wipes files and parent bundle directory
+        let removed = ephemeral_secret_purge(None, None, None, Some("root-ephemeral-1"));
+        assert_eq!(removed, 1);
+        assert!(!pw_path.exists());
+        assert!(!pw_path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn ephemeral_secret_rejects_invalid_or_duplicate_keys_without_leaving_files() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(ephemeral_secret_write_in_root(
+            root.path(),
+            &[("bad".into(), "../escape".into(), "secret".into())],
+            None,
+            EphemeralSecretScope::default(),
+        )
+        .is_err());
+        assert!(ephemeral_secret_write_in_root(
+            root.path(),
+            &[
+                ("a".into(), "dup_key".into(), "v1".into()),
+                ("b".into(), "dup_key".into(), "v2".into()),
+            ],
+            None,
+            EphemeralSecretScope::default(),
+        )
+        .is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn ephemeral_secret_stale_cleanup_removes_old_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let orphan = root.path().join("p999999-eph_orphan");
+        fs::create_dir_all(&orphan).unwrap();
+        let secret_file = orphan.join("pw.secret");
+        fs::write(&secret_file, "old-secret").unwrap();
+        let cleaned = cleanup_stale_ephemeral_dirs_in_root(root.path(), Duration::from_secs(0));
+        assert_eq!(cleaned, 1);
+        assert!(!secret_file.exists());
+        assert!(!orphan.exists());
     }
 }
