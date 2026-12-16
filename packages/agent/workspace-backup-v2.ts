@@ -1326,9 +1326,34 @@ async function restoreParsedWorkspaceBackupV2(
       continue;
     }
     try {
-      const validProviderId = agent.runtimeProviderId && existingProviders.some((p) => p.id === agent.runtimeProviderId)
+      let validProviderId = agent.runtimeProviderId && existingProviders.some((p) => p.id === agent.runtimeProviderId)
         ? agent.runtimeProviderId
         : undefined;
+      // Declare Globally, Resolve Locally: during cross-device sync, preserve the partner's
+      // declared primary engine binding via an unavailable local placeholder so Device B never
+      // silently drops or downgrades the partner's cloud-declared runtime binding.
+      if (!validProviderId && agent.runtimeProviderId && syncOptions) {
+        try {
+          const cleanId = agent.runtimeProviderId.trim();
+          const lower = cleanId.toLowerCase();
+          const presetGuess = (
+            ["claude", "codex", "gemini", "cursor", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
+          ).find((p) => lower === p || lower.includes(p));
+          const placeholder = store.workspace.upsertProvider({
+            id: cleanId,
+            name: presetGuess ? presetGuess.toUpperCase() : cleanId,
+            kind: "cli_process",
+            command: presetGuess || cleanId,
+            ...(presetGuess ? { preset: presetGuess } : {}),
+            available: false,
+            config: { syncedPlaceholder: true },
+          });
+          existingProviders.push(placeholder);
+          validProviderId = placeholder.id;
+        } catch {
+          // If provider id is malformed, skip silently
+        }
+      }
       const validFallbacks = (agent.fallbackRuntimeProviderIds ?? [])
         .filter((pid) => existingProviders.some((p) => p.id === pid));
       const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);

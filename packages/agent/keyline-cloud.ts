@@ -1,0 +1,1551 @@
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
+import { sha256Hex } from "./kltool-zip.ts";
+import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
+import type { AgentStore } from "./store.ts";
+import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
+
+export const DEFAULT_KEYLINE_CLOUD_SERVER_URL = "https://cloud.keyline.ai";
+
+const CLOUD_STATE_SETTING_KEY = "keyline_cloud_state_v1";
+const CLOUD_DEVICE_PUBKEY_SETTING_KEY = "keyline_cloud_device_pubkey_v1";
+
+export interface KeylineCloudRegionRouting {
+  region: string;
+  apiBaseUrl: string;
+  wsUrl: string;
+  storageEndpoint: string;
+}
+
+export interface KeylineCloudUser {
+  id: string;
+  email: string;
+  displayName: string;
+  plan: string;
+  region: string;
+  hasPassword: boolean;
+}
+
+export interface KeylineCloudTokenBundle {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  deviceId: string;
+  userId: string;
+  serverUrl: string;
+}
+
+export interface KeylineCloudEngineCapability {
+  id: string;
+  name: string;
+  preset?: string;
+  kind: string;
+  available: boolean;
+  detectedVersion?: string;
+}
+
+export interface KeylineCloudDeviceCapabilities {
+  engines: KeylineCloudEngineCapability[];
+  projects: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
+  supportsWorkstation: boolean;
+  appVersion: string;
+  [key: string]: unknown;
+}
+
+export interface KeylineCloudDevice {
+  deviceId: string;
+  name: string;
+  platform: string;
+  arch: string;
+  appVersion: string;
+  publicKey?: string;
+  capabilities: Partial<KeylineCloudDeviceCapabilities> & Record<string, unknown>;
+  online: boolean;
+  lastSeenAt: number;
+  createdAt?: number;
+  updatedAt?: number;
+  isCurrentDevice?: boolean;
+}
+
+export interface CloudAttachmentRef {
+  attachmentId?: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256?: string;
+  inlineBase64?: string;
+}
+
+export interface CloudRemoteApprovalItem {
+  approvalId: string;
+  requestDeviceId: string;
+  requestDeviceName: string;
+  channelId?: string;
+  taskId?: string;
+  rootTaskId?: string;
+  agentId?: string;
+  agentName?: string;
+  actionKind: string;
+  title: string;
+  summary: string;
+  detail?: Record<string, unknown>;
+  options?: Array<{ id: string; label: string; description?: string; tone?: string; recommended?: boolean }>;
+  status: "pending" | "approved" | "rejected" | "expired";
+  createdAt: number;
+}
+
+export interface CloudRemoteWorkstationRun {
+  dispatchId: string;
+  targetDeviceId: string;
+  targetDeviceName: string;
+  channelId?: string;
+  agentId?: string;
+  prompt: string;
+  phase: "dispatching" | "started" | "delta" | "thinking" | "tool" | "completed" | "failed" | "stopped";
+  text: string;
+  thinking?: string;
+  toolName?: string;
+  error?: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export type CloudWsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
+
+export interface KeylineCloudPersistedState {
+  serverUrl: string;
+  user: KeylineCloudUser | null;
+  regionRouting: KeylineCloudRegionRouting | null;
+  latestSyncSeq: number;
+}
+
+export interface KeylineCloudStatusSnapshot {
+  signedIn: boolean;
+  serverUrl: string;
+  defaultServerUrl: string;
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  arch: string;
+  user: KeylineCloudUser | null;
+  regionRouting: KeylineCloudRegionRouting | null;
+  wsStatus: CloudWsStatus;
+  latestSyncSeq: number;
+  devices: KeylineCloudDevice[];
+  remotePendingApprovals: CloudRemoteApprovalItem[];
+  activeRemoteRuns: CloudRemoteWorkstationRun[];
+  oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
+  lastError?: string;
+}
+
+export interface CloudSecretStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface CloudInboundWorkstationDispatch {
+  dispatchId: string;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  targetDeviceId: string;
+  channelId?: string;
+  taskId?: string;
+  agentId?: string;
+  text: string;
+  attachments?: CloudAttachmentRef[];
+  executionSafetyMode?: string;
+  runtimeProviderId?: string;
+  createdAt: number;
+}
+
+export interface CloudInboundApprovalResolve {
+  approvalId: string;
+  status: "approved" | "rejected" | "expired";
+  chosenOptionId?: string;
+  note?: string;
+  responderDeviceId: string;
+  responderDeviceName: string;
+  resolvedAt: number;
+}
+
+export interface CloudInboundLeaseRevoked {
+  resourceKind: string;
+  resourceId: string;
+  newOwnerDeviceId: string;
+  newOwnerDeviceName: string;
+  leaseEpoch: number;
+}
+
+export interface KeylineCloudCallbacks {
+  onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
+  onSyncPoke?: (poke: { latestSeq: number; sourceDeviceId: string; paths: string[] }) => void;
+  onWorkstationDispatch?: (dispatch: CloudInboundWorkstationDispatch) => Promise<void> | void;
+  onWorkstationStop?: (stop: { dispatchId: string; sourceDeviceId: string; taskId?: string; runId?: string }) => void;
+  onRemoteApprovalResolve?: (resolve: CloudInboundApprovalResolve) => Promise<void> | void;
+  onLeaseRevoked?: (revoked: CloudInboundLeaseRevoked) => Promise<void> | void;
+  onDeviceKicked?: (reason: string) => void;
+}
+
+export function normalizeCloudServerUrl(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return DEFAULT_KEYLINE_CLOUD_SERVER_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Keyline 官方云服务器地址格式无效：${trimmed}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Keyline 官方云服务器地址必须以 https:// 或 http:// 开头。");
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+export function cloudServerNamespace(serverUrl: string): string {
+  const norm = normalizeCloudServerUrl(serverUrl);
+  const origin = new URL(norm).origin.toLowerCase();
+  return createHash("sha256").update(origin).digest("hex").slice(0, 12);
+}
+
+export function cloudSessionKeychainKey(serverUrl: string): string {
+  return `sync:cloud:session:${cloudServerNamespace(serverUrl)}`;
+}
+
+export function cloudDevicePrivkeyKeychainKey(): string {
+  return "sync:cloud:device_privkey";
+}
+
+export function deriveWsUrlFromServerUrl(serverUrl: string, routingWsUrl?: string | null): string {
+  const normServer = normalizeCloudServerUrl(serverUrl);
+  if (routingWsUrl?.trim()) {
+    try {
+      const serverOrigin = new URL(normServer);
+      const routingUrl = new URL(routingWsUrl.trim());
+      const isLoopback = (host: string) =>
+        host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+      const serverIsLoopback = isLoopback(serverOrigin.hostname);
+      const routingIsLoopback = isLoopback(routingUrl.hostname);
+      // For loopback servers, only honor routing wsUrl when host+port match; for non-loopback servers, honor non-loopback regional routing.
+      if (serverIsLoopback) {
+        if (routingUrl.host === serverOrigin.host) {
+          return routingWsUrl.trim();
+        }
+      } else if (!routingIsLoopback) {
+        return routingWsUrl.trim();
+      }
+    } catch {
+      // fallback to derived
+    }
+  }
+  const u = new URL(normServer);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  u.pathname = `${u.pathname.replace(/\/+$/, "")}/v1/ws`;
+  return u.toString();
+}
+
+export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloudDeviceCapabilities {
+  const providers: RuntimeProviderRecord[] = store.workspace.listProviders();
+  const projects = store.workspace.listProjects(false);
+  return {
+    engines: providers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      ...(p.preset ? { preset: p.preset } : {}),
+      kind: p.kind,
+      available: Boolean(p.available),
+      ...(p.detectedVersion ? { detectedVersion: p.detectedVersion } : {}),
+    })),
+    projects: projects.map((proj) => ({
+      id: proj.id,
+      name: proj.name,
+      hasLocalCwd: Boolean(proj.defaultCwd?.trim()),
+    })),
+    supportsWorkstation: true,
+    appVersion: KEYLINE_APP_VERSION,
+  };
+}
+
+interface PendingOAuthPkce {
+  provider: "github" | "google";
+  codeVerifier: string;
+  serverUrl: string;
+  createdAt: number;
+}
+
+/**
+ * Unified Keyline Official Cloud client for authentication, OS Keychain session storage,
+ * device registry, S3 presigned attachment fly-transfer, leases, and WSS real-time relay.
+ */
+export class KeylineCloudService {
+  private readonly store: AgentStore;
+  private readonly secrets: CloudSecretStore;
+  private readonly callbacks: KeylineCloudCallbacks;
+  private readonly fetchImpl: typeof fetch;
+  private readonly WebSocketCtor: typeof WebSocket | undefined;
+
+  private state: KeylineCloudPersistedState;
+  private cachedTokens: KeylineCloudTokenBundle | null = null;
+  private tokensLoadedForNs: string | null = null;
+  private refreshInFlight: Promise<KeylineCloudTokenBundle> | null = null;
+
+  private ws: WebSocket | null = null;
+  private wsStatus: CloudWsStatus = "disconnected";
+  private wsReconnectTimer?: ReturnType<typeof setTimeout>;
+  private wsHeartbeatTimer?: ReturnType<typeof setInterval>;
+  private wsReconnectAttempt = 0;
+  private closed = false;
+
+  private devices: KeylineCloudDevice[] = [];
+  private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
+  private activeRemoteRuns = new Map<string, CloudRemoteWorkstationRun>();
+  private oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }> = [];
+  private pendingOAuth = new Map<string, PendingOAuthPkce>();
+  private lastError?: string;
+
+  constructor(opts: {
+    store: AgentStore;
+    secrets: CloudSecretStore;
+    callbacks?: KeylineCloudCallbacks;
+    fetchImpl?: typeof fetch;
+    webSocketCtor?: typeof WebSocket;
+  }) {
+    this.store = opts.store;
+    this.secrets = opts.secrets;
+    this.callbacks = opts.callbacks ?? {};
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.WebSocketCtor = opts.webSocketCtor ?? (typeof globalThis.WebSocket === "function" ? globalThis.WebSocket : undefined);
+    this.state = this.loadPersistedState();
+  }
+
+  private loadPersistedState(): KeylineCloudPersistedState {
+    const saved = this.store.workspace.getWorkspaceSettingJson<Partial<KeylineCloudPersistedState>>(CLOUD_STATE_SETTING_KEY);
+    const syncCfg = getBackupSyncConfig(this.store);
+    let serverUrl = DEFAULT_KEYLINE_CLOUD_SERVER_URL;
+    try {
+      serverUrl = normalizeCloudServerUrl(saved?.serverUrl || syncCfg.cloudServerUrl || DEFAULT_KEYLINE_CLOUD_SERVER_URL);
+    } catch {
+      serverUrl = DEFAULT_KEYLINE_CLOUD_SERVER_URL;
+    }
+    return {
+      serverUrl,
+      user: saved?.user ?? null,
+      regionRouting: saved?.regionRouting ?? null,
+      latestSyncSeq: Number(saved?.latestSyncSeq) || 0,
+    };
+  }
+
+  private savePersistedState(): void {
+    this.store.workspace.setWorkspaceSettingJson(CLOUD_STATE_SETTING_KEY, this.state);
+  }
+
+  private emitState(): void {
+    if (this.closed) return;
+    this.callbacks.onStateChanged?.(this.getStatusSnapshot());
+  }
+
+  getServerUrl(): string {
+    return this.state.serverUrl;
+  }
+
+  isSignedIn(): boolean {
+    return Boolean(this.state.user && (this.cachedTokens?.accessToken || this.cachedTokens?.refreshToken));
+  }
+
+  getStatusSnapshot(): KeylineCloudStatusSnapshot {
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+    const syncCfg = getBackupSyncConfig(this.store);
+    const deviceName = syncCfg.deviceName || identity.deviceName;
+    return {
+      signedIn: Boolean(this.state.user),
+      serverUrl: this.state.serverUrl,
+      defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
+      deviceId: identity.deviceId,
+      deviceName,
+      platform: identity.platform,
+      arch: identity.arch,
+      user: this.state.user,
+      regionRouting: this.state.regionRouting,
+      wsStatus: this.wsStatus,
+      latestSyncSeq: this.state.latestSyncSeq,
+      devices: [...this.devices],
+      remotePendingApprovals: [...this.remotePendingApprovals.values()].sort((a, b) => b.createdAt - a.createdAt),
+      activeRemoteRuns: [...this.activeRemoteRuns.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12),
+      oauthProviders: [...this.oauthProviders],
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    };
+  }
+
+  async init(): Promise<void> {
+    if (this.closed) return;
+    await this.loadTokensFromKeychain();
+    if (this.cachedTokens && this.state.user) {
+      if (process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
+        void this.connectRealtime().catch(() => {});
+      }
+    }
+  }
+
+  async ensureDeviceKeyPair(): Promise<string> {
+    const existingPub = this.store.workspace.getWorkspaceSettingJson<{ publicKey?: string }>(CLOUD_DEVICE_PUBKEY_SETTING_KEY);
+    if (existingPub?.publicKey) {
+      return existingPub.publicKey;
+    }
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubDer = publicKey.export({ format: "der", type: "spki" }).toString("base64");
+    const privDer = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+    await this.secrets.set(cloudDevicePrivkeyKeychainKey(), privDer);
+    this.store.workspace.setWorkspaceSettingJson(CLOUD_DEVICE_PUBKEY_SETTING_KEY, {
+      publicKey: `ed25519:${pubDer}`,
+      createdAt: Date.now(),
+    });
+    return `ed25519:${pubDer}`;
+  }
+
+  private async loadTokensFromKeychain(): Promise<KeylineCloudTokenBundle | null> {
+    const ns = cloudServerNamespace(this.state.serverUrl);
+    if (this.tokensLoadedForNs === ns) {
+      return this.cachedTokens;
+    }
+    this.tokensLoadedForNs = ns;
+    const raw = await this.secrets.get(cloudSessionKeychainKey(this.state.serverUrl));
+    if (!raw) {
+      this.cachedTokens = null;
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw) as KeylineCloudTokenBundle;
+      if (parsed?.accessToken && parsed?.refreshToken) {
+        this.cachedTokens = parsed;
+        return parsed;
+      }
+    } catch {
+      // malformed
+    }
+    this.cachedTokens = null;
+    return null;
+  }
+
+  private async saveTokensToKeychain(bundle: KeylineCloudTokenBundle): Promise<void> {
+    const ns = cloudServerNamespace(bundle.serverUrl);
+    await this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle));
+    this.cachedTokens = bundle;
+    this.tokensLoadedForNs = ns;
+  }
+
+  private async clearTokensInKeychain(serverUrl = this.state.serverUrl): Promise<void> {
+    await this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {});
+    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) {
+      this.cachedTokens = null;
+    }
+  }
+
+  async setServerUrl(rawUrl: string): Promise<KeylineCloudStatusSnapshot> {
+    const nextUrl = normalizeCloudServerUrl(rawUrl);
+    if (nextUrl === this.state.serverUrl) {
+      return this.getStatusSnapshot();
+    }
+    this.disconnectRealtime();
+    this.state = {
+      serverUrl: nextUrl,
+      user: null,
+      regionRouting: null,
+      latestSyncSeq: 0,
+    };
+    this.devices = [];
+    this.remotePendingApprovals.clear();
+    this.activeRemoteRuns.clear();
+    this.lastError = undefined;
+    this.tokensLoadedForNs = null;
+    this.cachedTokens = null;
+    this.savePersistedState();
+
+    // If a session already exists in Keychain for the newly selected server, restore it seamlessly
+    const restored = await this.loadTokensFromKeychain();
+    if (restored) {
+      try {
+        const me = await this.authenticatedJson<{
+          ok: boolean;
+          user: KeylineCloudUser & { latestSyncSeq?: number };
+          regionRouting: KeylineCloudRegionRouting;
+        }>("/v1/auth/me", { method: "GET" });
+        this.state.user = {
+          id: me.user.id,
+          email: me.user.email,
+          displayName: me.user.displayName,
+          plan: me.user.plan,
+          region: me.user.region,
+          hasPassword: me.user.hasPassword,
+        };
+        this.state.regionRouting = me.regionRouting;
+        this.state.latestSyncSeq = Number(me.user.latestSyncSeq) || 0;
+        this.savePersistedState();
+        void this.refreshDevices().catch(() => {});
+        void this.connectRealtime().catch(() => {});
+      } catch {
+        await this.clearTokensInKeychain(nextUrl);
+      }
+    }
+
+    this.emitState();
+    return this.getStatusSnapshot();
+  }
+
+  private async buildDeviceAuthPayload() {
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+    const syncCfg = getBackupSyncConfig(this.store);
+    let publicKey: string | undefined;
+    try {
+      publicKey = await this.ensureDeviceKeyPair();
+    } catch {
+      // Keychain unavailable in minimal test env
+    }
+    return {
+      deviceId: identity.deviceId,
+      deviceName: syncCfg.deviceName || identity.deviceName,
+      platform: identity.platform,
+      arch: identity.arch,
+      appVersion: KEYLINE_APP_VERSION,
+      ...(publicKey ? { publicKey } : {}),
+      capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+    };
+  }
+
+  private async applyAuthSessionResponse(
+    serverUrl: string,
+    resp: {
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    },
+  ): Promise<KeylineCloudStatusSnapshot> {
+    this.state = {
+      serverUrl,
+      user: resp.user,
+      regionRouting: resp.regionRouting,
+      latestSyncSeq: this.state.latestSyncSeq,
+    };
+    this.lastError = undefined;
+    this.savePersistedState();
+
+    await this.saveTokensToKeychain({
+      accessToken: resp.tokens.accessToken,
+      refreshToken: resp.tokens.refreshToken,
+      expiresAt: resp.tokens.expiresAt,
+      deviceId: resp.device.deviceId,
+      userId: resp.user.id,
+      serverUrl,
+    });
+
+    await this.refreshDevices().catch(() => {});
+    await this.connectRealtime().catch(() => {});
+    this.emitState();
+    return this.getStatusSnapshot();
+  }
+
+  private async rawJson<T>(
+    serverUrl: string,
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
+  ): Promise<T> {
+    const base = normalizeCloudServerUrl(serverUrl);
+    const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
+    const res = await this.fetchImpl(url, {
+      method: init.method ?? "GET",
+      headers: {
+        ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(init.headers ?? {}),
+      },
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    const text = await res.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      json = { message: text || `HTTP ${res.status}` };
+    }
+    if (!res.ok) {
+      const msg = typeof json.message === "string" && json.message ? json.message : `Keyline 云服务请求失败（HTTP ${res.status}）`;
+      const err = new Error(msg) as Error & { statusCode?: number; code?: string };
+      err.statusCode = res.status;
+      err.code = typeof json.code === "string" ? json.code : undefined;
+      throw err;
+    }
+    return json as T;
+  }
+
+  async fetchServerMeta(serverUrl = this.state.serverUrl): Promise<{
+    ok: boolean;
+    region?: string;
+    apiBaseUrl?: string;
+    wsUrl?: string;
+    oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
+  }> {
+    const norm = normalizeCloudServerUrl(serverUrl);
+    const [regionMeta, oauthMeta] = await Promise.all([
+      this.rawJson<{ ok: boolean; region: string; apiBaseUrl: string; wsUrl: string; storageEndpoint: string }>(
+        norm,
+        "/v1/meta/region",
+      ),
+      this.rawJson<{ ok: boolean; providers: Array<{ provider: "github" | "google"; configured: boolean }> }>(
+        norm,
+        "/v1/auth/oauth/providers",
+      ).catch(() => ({ ok: true, providers: [] })),
+    ]);
+    this.oauthProviders = oauthMeta.providers ?? [];
+    return {
+      ok: Boolean(regionMeta.ok),
+      region: regionMeta.region,
+      apiBaseUrl: regionMeta.apiBaseUrl,
+      wsUrl: regionMeta.wsUrl,
+      oauthProviders: this.oauthProviders,
+    };
+  }
+
+  async sendEmailCode(params: {
+    email: string;
+    purpose?: "login" | "register" | "reset_password";
+    serverUrl?: string;
+  }): Promise<{ sent: boolean; expiresInSeconds: number; devCode?: string }> {
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    return this.rawJson(serverUrl, "/v1/auth/email/code", {
+      method: "POST",
+      body: { email: params.email.trim(), purpose: params.purpose ?? "login" },
+    });
+  }
+
+  async verifyEmailCode(params: {
+    email: string;
+    code: string;
+    password?: string;
+    displayName?: string;
+    serverUrl?: string;
+  }): Promise<KeylineCloudStatusSnapshot> {
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    const device = await this.buildDeviceAuthPayload();
+    const res = await this.rawJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    }>(serverUrl, "/v1/auth/email/verify", {
+      method: "POST",
+      body: {
+        email: params.email.trim(),
+        code: params.code.trim(),
+        ...(params.password?.trim() ? { password: params.password } : {}),
+        ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+        device,
+      },
+    });
+    return this.applyAuthSessionResponse(serverUrl, res);
+  }
+
+  async registerWithPassword(params: {
+    email: string;
+    password: string;
+    code?: string;
+    displayName?: string;
+    serverUrl?: string;
+  }): Promise<KeylineCloudStatusSnapshot> {
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    const device = await this.buildDeviceAuthPayload();
+    const res = await this.rawJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    }>(serverUrl, "/v1/auth/register", {
+      method: "POST",
+      body: {
+        email: params.email.trim(),
+        password: params.password,
+        ...(params.code?.trim() ? { code: params.code.trim() } : {}),
+        ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+        device,
+      },
+    });
+    return this.applyAuthSessionResponse(serverUrl, res);
+  }
+
+  async loginWithPassword(params: {
+    email: string;
+    password: string;
+    serverUrl?: string;
+  }): Promise<KeylineCloudStatusSnapshot> {
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    const device = await this.buildDeviceAuthPayload();
+    const res = await this.rawJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    }>(serverUrl, "/v1/auth/login", {
+      method: "POST",
+      body: {
+        email: params.email.trim(),
+        password: params.password,
+        device,
+      },
+    });
+    return this.applyAuthSessionResponse(serverUrl, res);
+  }
+
+  async startOAuth(params: {
+    provider: "github" | "google";
+    serverUrl?: string;
+  }): Promise<{ provider: "github" | "google"; state: string; authorizationUrl: string }> {
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+    const syncCfg = getBackupSyncConfig(this.store);
+    const codeVerifier = randomBytes(32).toString("base64url");
+    const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
+    const res = await this.rawJson<{ ok: boolean; state: string; authorizationUrl: string }>(
+      serverUrl,
+      `/v1/auth/oauth/${params.provider}/start`,
+      {
+        method: "POST",
+        body: {
+          deviceId: identity.deviceId,
+          deviceName: syncCfg.deviceName || identity.deviceName,
+          platform: identity.platform,
+          arch: identity.arch,
+          codeChallenge,
+        },
+      },
+    );
+    this.pendingOAuth.set(res.state, {
+      provider: params.provider,
+      codeVerifier,
+      serverUrl,
+      createdAt: Date.now(),
+    });
+    return { provider: params.provider, state: res.state, authorizationUrl: res.authorizationUrl };
+  }
+
+  async completeOAuth(params: {
+    provider: "github" | "google";
+    grantCode: string;
+    state?: string;
+    serverUrl?: string;
+  }): Promise<KeylineCloudStatusSnapshot> {
+    const pending = params.state ? this.pendingOAuth.get(params.state) : undefined;
+    if (params.state) this.pendingOAuth.delete(params.state);
+    const serverUrl = pending?.serverUrl || (params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl);
+    const device = await this.buildDeviceAuthPayload();
+    const res = await this.rawJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    }>(serverUrl, `/v1/auth/oauth/${params.provider}/exchange`, {
+      method: "POST",
+      body: {
+        grantCode: params.grantCode,
+        ...(pending?.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
+        device,
+      },
+    });
+    return this.applyAuthSessionResponse(serverUrl, res);
+  }
+
+  async refreshTokens(): Promise<KeylineCloudTokenBundle> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = (async () => {
+      const current = await this.loadTokensFromKeychain();
+      if (!current?.refreshToken) {
+        throw new Error("尚未登录 Keyline 官方云。");
+      }
+      try {
+        const res = await this.rawJson<{
+          ok: boolean;
+          user: KeylineCloudUser;
+          device: { deviceId: string; name: string };
+          tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+          regionRouting: KeylineCloudRegionRouting;
+        }>(this.state.serverUrl, "/v1/auth/refresh", {
+          method: "POST",
+          body: {
+            refreshToken: current.refreshToken,
+            deviceId: current.deviceId,
+          },
+        });
+        this.state.user = res.user;
+        this.state.regionRouting = res.regionRouting;
+        this.savePersistedState();
+        const nextBundle: KeylineCloudTokenBundle = {
+          accessToken: res.tokens.accessToken,
+          refreshToken: res.tokens.refreshToken,
+          expiresAt: res.tokens.expiresAt,
+          deviceId: res.device.deviceId,
+          userId: res.user.id,
+          serverUrl: this.state.serverUrl,
+        };
+        await this.saveTokensToKeychain(nextBundle);
+        return nextBundle;
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        if (code === "REFRESH_TOKEN_REUSE" || code === "DEVICE_REVOKED" || code === "INVALID_REFRESH_TOKEN") {
+          await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "会话已失效，请重新登录。");
+        }
+        throw err;
+      }
+    })();
+
+    try {
+      return await this.refreshInFlight;
+    } finally {
+      this.refreshInFlight = null;
+    }
+  }
+
+  async getValidAccessToken(): Promise<string> {
+    let tokens = await this.loadTokensFromKeychain();
+    if (!tokens) {
+      throw new Error("请先登录 Keyline 官方云账号。");
+    }
+    if (tokens.expiresAt - Date.now() < 60_000) {
+      tokens = await this.refreshTokens();
+    }
+    return tokens.accessToken;
+  }
+
+  async authenticatedJson<T>(
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
+  ): Promise<T> {
+    let accessToken = await this.getValidAccessToken();
+    try {
+      return await this.rawJson<T>(this.state.serverUrl, path, {
+        ...init,
+        headers: {
+          ...(init.headers ?? {}),
+          authorization: `Bearer ${accessToken}`,
+        },
+      });
+    } catch (err) {
+      const status = (err as { statusCode?: number })?.statusCode;
+      const code = (err as { code?: string })?.code;
+      if (status === 401 && code !== "DEVICE_REVOKED") {
+        const refreshed = await this.refreshTokens();
+        accessToken = refreshed.accessToken;
+        return this.rawJson<T>(this.state.serverUrl, path, {
+          ...init,
+          headers: {
+            ...(init.headers ?? {}),
+            authorization: `Bearer ${accessToken}`,
+          },
+        });
+      }
+      if (code === "DEVICE_REVOKED") {
+        await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "该设备已被踢出下线。");
+      }
+      throw err;
+    }
+  }
+
+  private async handleLocalSessionInvalidated(reason: string): Promise<void> {
+    this.disconnectRealtime();
+    await this.clearTokensInKeychain(this.state.serverUrl);
+    if (this.closed) return;
+    this.state.user = null;
+    this.devices = [];
+    this.remotePendingApprovals.clear();
+    this.lastError = reason;
+    this.savePersistedState();
+    this.callbacks.onDeviceKicked?.(reason);
+    this.emitState();
+  }
+
+  async logout(): Promise<KeylineCloudStatusSnapshot> {
+    const tokens = await this.loadTokensFromKeychain();
+    this.disconnectRealtime();
+    if (tokens) {
+      await this.rawJson(this.state.serverUrl, "/v1/auth/logout", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tokens.accessToken}` },
+        body: { refreshToken: tokens.refreshToken },
+      }).catch(() => {});
+    }
+    await this.clearTokensInKeychain(this.state.serverUrl);
+    this.state.user = null;
+    this.devices = [];
+    this.remotePendingApprovals.clear();
+    this.activeRemoteRuns.clear();
+    this.lastError = undefined;
+    this.savePersistedState();
+    this.emitState();
+    return this.getStatusSnapshot();
+  }
+
+  async registerCurrentDevice(): Promise<KeylineCloudDevice> {
+    const payload = await this.buildDeviceAuthPayload();
+    const res = await this.authenticatedJson<{ ok: boolean; device: KeylineCloudDevice }>("/v1/devices/register", {
+      method: "POST",
+      body: {
+        deviceId: payload.deviceId,
+        name: payload.deviceName,
+        platform: payload.platform,
+        arch: payload.arch,
+        appVersion: payload.appVersion,
+        ...(payload.publicKey ? { publicKey: payload.publicKey } : {}),
+        capabilities: payload.capabilities,
+      },
+    });
+    return res.device;
+  }
+
+  async refreshDevices(): Promise<KeylineCloudDevice[]> {
+    const res = await this.authenticatedJson<{ ok: boolean; devices: KeylineCloudDevice[] }>("/v1/devices", {
+      method: "GET",
+    });
+    this.devices = Array.isArray(res.devices) ? res.devices : [];
+    this.emitState();
+    return this.devices;
+  }
+
+  async kickDevice(targetDeviceId: string): Promise<KeylineCloudDevice[]> {
+    await this.authenticatedJson<{ ok: boolean; kicked: boolean }>(
+      `/v1/devices/${encodeURIComponent(targetDeviceId)}`,
+      { method: "DELETE" },
+    );
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+    if (targetDeviceId === identity.deviceId) {
+      await this.handleLocalSessionInvalidated("当前设备已被主动下线。");
+      return [];
+    }
+    return this.refreshDevices();
+  }
+
+  async acquireLease(params: {
+    resourceKind: string;
+    resourceId: string;
+    forceHandoff?: boolean;
+  }): Promise<{ ok: boolean; lease?: Record<string, unknown> }> {
+    const syncCfg = getBackupSyncConfig(this.store);
+    return this.authenticatedJson("/v1/leases/acquire", {
+      method: "POST",
+      body: {
+        resourceKind: params.resourceKind,
+        resourceId: params.resourceId,
+        deviceName: syncCfg.deviceName,
+        forceHandoff: params.forceHandoff !== false,
+      },
+    });
+  }
+
+  async uploadRelayAttachment(params: {
+    targetDeviceId?: string;
+    filename: string;
+    mimeType: string;
+    data: Buffer;
+  }): Promise<CloudAttachmentRef> {
+    const sha256 = sha256Hex(params.data);
+    const presigned = await this.authenticatedJson<{
+      ok: boolean;
+      attachmentId: string;
+      uploadUrl: string;
+      headers?: Record<string, string>;
+    }>("/v1/attachments/presign-upload", {
+      method: "POST",
+      body: {
+        ...(params.targetDeviceId ? { targetDeviceId: params.targetDeviceId } : {}),
+        filename: params.filename,
+        mimeType: params.mimeType,
+        sizeBytes: params.data.byteLength,
+        sha256,
+      },
+    });
+
+    const putRes = await this.fetchImpl(presigned.uploadUrl, {
+      method: "PUT",
+      headers: {
+        "content-type": params.mimeType || "application/octet-stream",
+        ...(presigned.headers ?? {}),
+      },
+      body: new Uint8Array(params.data),
+    });
+    if (!putRes.ok) {
+      throw new Error(`附件飞传上传失败（HTTP ${putRes.status}）。`);
+    }
+    return {
+      attachmentId: presigned.attachmentId,
+      filename: params.filename,
+      mimeType: params.mimeType,
+      sizeBytes: params.data.byteLength,
+      sha256,
+    };
+  }
+
+  async downloadRelayAttachment(attachmentId: string, dispatchId: string): Promise<{
+    localPath: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+  }> {
+    const meta = await this.authenticatedJson<{
+      ok: boolean;
+      filename: string;
+      mimeType: string;
+      sizeBytes: number;
+      downloadUrl: string;
+    }>(`/v1/attachments/${encodeURIComponent(attachmentId)}/presign-download`, {
+      method: "POST",
+    });
+    const res = await this.fetchImpl(meta.downloadUrl, { method: "GET" });
+    if (!res.ok) {
+      throw new Error(`下载跨机飞传附件失败（HTTP ${res.status}）。`);
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const inboxDir = join(this.store.dataDir, "remote-inbox", dispatchId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64));
+    mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
+    const safeName = meta.filename.replace(/[/\\:\0]/g, "_").slice(0, 160) || "attachment.bin";
+    const localPath = join(inboxDir, safeName);
+    writeFileSync(localPath, bytes, { mode: 0o600 });
+    return {
+      localPath,
+      filename: safeName,
+      mimeType: meta.mimeType,
+      sizeBytes: bytes.byteLength,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // WebSocket Realtime Relay (Presence, sync:poke, Workstation, Approvals, Lease)
+  // ---------------------------------------------------------------------------
+
+  async connectRealtime(): Promise<void> {
+    if (this.closed || !this.WebSocketCtor || !this.state.user) return;
+    if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = undefined;
+    }
+
+    let token: string;
+    try {
+      token = await this.getValidAccessToken();
+    } catch {
+      this.wsStatus = "disconnected";
+      this.emitState();
+      return;
+    }
+
+    const baseWs = deriveWsUrlFromServerUrl(this.state.serverUrl, this.state.regionRouting?.wsUrl);
+    const url = new URL(baseWs);
+    url.searchParams.set("token", token);
+
+    this.wsStatus = this.wsReconnectAttempt > 0 ? "reconnecting" : "connecting";
+    this.emitState();
+
+    const socket = new this.WebSocketCtor(url.toString());
+    this.ws = socket;
+
+    socket.addEventListener("open", () => {
+      if (this.ws !== socket) return;
+      this.wsReconnectAttempt = 0;
+      this.wsStatus = "connected";
+      this.lastError = undefined;
+      this.startWsHeartbeat();
+      this.sendWsFrame({
+        type: "presence:heartbeat",
+        capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+      });
+      this.emitState();
+    });
+
+    socket.addEventListener("message", (event) => {
+      if (this.ws !== socket) return;
+      const text = typeof event.data === "string" ? event.data : String(event.data ?? "");
+      void this.handleWsMessage(text);
+    });
+
+    socket.addEventListener("error", () => {
+      // Close handler schedules backoff reconnect
+    });
+
+    socket.addEventListener("close", (event) => {
+      if (this.ws === socket) {
+        this.ws = null;
+      }
+      this.stopWsHeartbeat();
+      if (this.closed || !this.state.user) {
+        this.wsStatus = "disconnected";
+        this.emitState();
+        return;
+      }
+      const closeCode = (event as CloseEvent)?.code;
+      if (closeCode === 4003) {
+        void this.handleLocalSessionInvalidated("该设备已被踢出下线。");
+        return;
+      }
+      this.scheduleWsReconnect();
+    });
+  }
+
+  disconnectRealtime(): void {
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = undefined;
+    }
+    this.stopWsHeartbeat();
+    if (this.ws) {
+      const sock = this.ws;
+      this.ws = null;
+      try {
+        sock.close(1000, "Client disconnect");
+      } catch {
+        // ignore
+      }
+    }
+    this.wsStatus = "disconnected";
+    this.wsReconnectAttempt = 0;
+  }
+
+  private startWsHeartbeat(): void {
+    this.stopWsHeartbeat();
+    this.wsHeartbeatTimer = setInterval(() => {
+      if (!this.ws || this.ws.readyState !== 1) return;
+      this.sendWsFrame({
+        type: "presence:heartbeat",
+        capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+      });
+    }, 25_000);
+    this.wsHeartbeatTimer.unref?.();
+  }
+
+  private stopWsHeartbeat(): void {
+    if (this.wsHeartbeatTimer) {
+      clearInterval(this.wsHeartbeatTimer);
+      this.wsHeartbeatTimer = undefined;
+    }
+  }
+
+  private scheduleWsReconnect(): void {
+    if (this.closed || !this.state.user || this.wsReconnectTimer) return;
+    const delays = [1_000, 2_000, 5_000, 15_000, 30_000];
+    const baseDelay = delays[Math.min(this.wsReconnectAttempt, delays.length - 1)]!;
+    const jitter = Math.floor(Math.random() * 400);
+    this.wsReconnectAttempt += 1;
+    this.wsStatus = "reconnecting";
+    this.emitState();
+    this.wsReconnectTimer = setTimeout(() => {
+      this.wsReconnectTimer = undefined;
+      void this.connectRealtime().catch(() => {});
+    }, baseDelay + jitter);
+    this.wsReconnectTimer.unref?.();
+  }
+
+  sendWsFrame(frame: Record<string, unknown>): boolean {
+    if (!this.ws || this.ws.readyState !== 1) return false;
+    try {
+      this.ws.send(JSON.stringify(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleWsMessage(raw: string): Promise<void> {
+    if (this.closed) return;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = String(msg.type || "");
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+
+    if (type === "welcome") {
+      if (Array.isArray(msg.devices)) {
+        this.devices = (msg.devices as KeylineCloudDevice[]).map((d) => ({
+          ...d,
+          isCurrentDevice: d.deviceId === identity.deviceId,
+        }));
+      }
+      if (typeof msg.latestSyncSeq === "number") {
+        this.state.latestSyncSeq = msg.latestSyncSeq;
+        this.savePersistedState();
+      }
+      if (Array.isArray(msg.pendingApprovals)) {
+        this.remotePendingApprovals.clear();
+        for (const ap of msg.pendingApprovals as CloudRemoteApprovalItem[]) {
+          if (ap.requestDeviceId !== identity.deviceId && ap.status === "pending") {
+            this.remotePendingApprovals.set(ap.approvalId, ap);
+          }
+        }
+      }
+      this.emitState();
+      return;
+    }
+
+    if (type === "presence:update") {
+      if (Array.isArray(msg.devices)) {
+        this.devices = (msg.devices as KeylineCloudDevice[]).map((d) => ({
+          ...d,
+          isCurrentDevice: d.deviceId === identity.deviceId,
+        }));
+        this.emitState();
+      }
+      return;
+    }
+
+    if (type === "sync:poke") {
+      const latestSeq = Number(msg.latestSyncSeq ?? msg.latestSeq) || 0;
+      const sourceDeviceId = String(msg.sourceDeviceId || "");
+      const paths = Array.isArray(msg.paths) ? msg.paths.filter((p): p is string => typeof p === "string") : [];
+      if (latestSeq > this.state.latestSyncSeq) {
+        this.state.latestSyncSeq = latestSeq;
+        this.savePersistedState();
+      }
+      this.callbacks.onSyncPoke?.({ latestSeq, sourceDeviceId, paths });
+      this.emitState();
+      return;
+    }
+
+    if (type === "workstation:dispatch") {
+      const dispatch = msg as unknown as CloudInboundWorkstationDispatch;
+      void Promise.resolve(this.callbacks.onWorkstationDispatch?.(dispatch)).catch((err) => {
+        this.sendWorkstationStream({
+          dispatchId: dispatch.dispatchId,
+          targetDeviceId: dispatch.sourceDeviceId,
+          channelId: dispatch.channelId,
+          phase: "failed",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return;
+    }
+
+    if (type === "workstation:dispatch_ack") {
+      const dispatchId = String(msg.dispatchId || "");
+      const run = this.activeRemoteRuns.get(dispatchId);
+      if (run) {
+        if (msg.ok === true) {
+          run.phase = "started";
+        } else {
+          run.phase = "failed";
+          run.error = String(msg.error || "工位派发失败。");
+        }
+        run.updatedAt = Date.now();
+        this.emitState();
+      }
+      return;
+    }
+
+    if (type === "workstation:stream") {
+      const dispatchId = String(msg.dispatchId || "");
+      const phase = String(msg.phase || "delta") as CloudRemoteWorkstationRun["phase"];
+      let run = this.activeRemoteRuns.get(dispatchId);
+      if (!run) {
+        run = {
+          dispatchId,
+          targetDeviceId: String(msg.sourceDeviceId || ""),
+          targetDeviceName: String(msg.sourceDeviceName || "远端工位"),
+          channelId: typeof msg.channelId === "string" ? msg.channelId : undefined,
+          prompt: "",
+          phase,
+          text: "",
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        this.activeRemoteRuns.set(dispatchId, run);
+      }
+      run.phase = phase;
+      if (typeof msg.fullText === "string") {
+        run.text = msg.fullText;
+      } else if (typeof msg.delta === "string") {
+        run.text += msg.delta;
+      }
+      if (typeof msg.thinking === "string") run.thinking = msg.thinking;
+      if (typeof msg.toolName === "string") run.toolName = msg.toolName;
+      if (typeof msg.error === "string") run.error = msg.error;
+      run.updatedAt = Date.now();
+      this.emitState();
+      return;
+    }
+
+    if (type === "workstation:stop") {
+      this.callbacks.onWorkstationStop?.({
+        dispatchId: String(msg.dispatchId || ""),
+        sourceDeviceId: String(msg.sourceDeviceId || ""),
+        taskId: typeof msg.taskId === "string" ? msg.taskId : undefined,
+        runId: typeof msg.runId === "string" ? msg.runId : undefined,
+      });
+      return;
+    }
+
+    if (type === "approval:request") {
+      const ap = msg as unknown as CloudRemoteApprovalItem;
+      if (ap.approvalId && ap.requestDeviceId !== identity.deviceId) {
+        this.remotePendingApprovals.set(ap.approvalId, { ...ap, status: "pending" });
+        this.emitState();
+      }
+      return;
+    }
+
+    if (type === "approval:resolve") {
+      const resolved = msg as unknown as CloudInboundApprovalResolve;
+      await this.callbacks.onRemoteApprovalResolve?.(resolved);
+      return;
+    }
+
+    if (type === "approval:resolved") {
+      const approvalId = String(msg.approvalId || "");
+      if (approvalId && this.remotePendingApprovals.has(approvalId)) {
+        this.remotePendingApprovals.delete(approvalId);
+        this.emitState();
+      }
+      return;
+    }
+
+    if (type === "lease:revoked") {
+      await this.callbacks.onLeaseRevoked?.(msg as unknown as CloudInboundLeaseRevoked);
+      return;
+    }
+
+    if (type === "lease:updated" && msg.lease && typeof msg.lease === "object") {
+      const lease = msg.lease as {
+        resourceKind?: string;
+        resourceId?: string;
+        ownerDeviceId?: string;
+        ownerDeviceName?: string;
+        leaseEpoch?: number;
+      };
+      if (lease.resourceKind && lease.resourceId && lease.ownerDeviceId && lease.ownerDeviceId !== identity.deviceId) {
+        await this.callbacks.onLeaseRevoked?.({
+          resourceKind: lease.resourceKind,
+          resourceId: lease.resourceId,
+          newOwnerDeviceId: lease.ownerDeviceId,
+          newOwnerDeviceName: lease.ownerDeviceName || lease.ownerDeviceId,
+          leaseEpoch: Number(lease.leaseEpoch) || 1,
+        });
+      }
+      return;
+    }
+
+    if (type === "device:kicked") {
+      await this.handleLocalSessionInvalidated(String(msg.reason || "该设备已被踢出下线。"));
+    }
+  }
+
+  // Outbound relay helpers
+
+  async dispatchToWorkstation(params: {
+    targetDeviceId: string;
+    text: string;
+    channelId?: string;
+    taskId?: string;
+    agentId?: string;
+    executionSafetyMode?: string;
+    runtimeProviderId?: string;
+    attachments?: Array<{ name: string; mimeType: string; data: Buffer }>;
+  }): Promise<CloudRemoteWorkstationRun> {
+    if (!this.ws || this.ws.readyState !== 1) {
+      throw new Error("Keyline 官方云实时通道尚未连接，无法远程派发到工位设备。");
+    }
+    const targetDev = this.devices.find((d) => d.deviceId === params.targetDeviceId);
+    if (!targetDev) {
+      throw new Error("找不到目标工位设备。");
+    }
+    if (!targetDev.online) {
+      throw new Error(`工位设备「${targetDev.name}」当前离线。`);
+    }
+
+    const dispatchId = `disp_${randomUUID()}`;
+    const uploadedRefs: CloudAttachmentRef[] = [];
+    for (const att of params.attachments ?? []) {
+      if (att.data.byteLength <= 64 * 1024 && (att.mimeType.startsWith("text/") || att.mimeType === "application/json")) {
+        uploadedRefs.push({
+          filename: att.name,
+          mimeType: att.mimeType,
+          sizeBytes: att.data.byteLength,
+          sha256: sha256Hex(att.data),
+          inlineBase64: att.data.toString("base64"),
+        });
+      } else {
+        const ref = await this.uploadRelayAttachment({
+          targetDeviceId: params.targetDeviceId,
+          filename: att.name,
+          mimeType: att.mimeType,
+          data: att.data,
+        });
+        uploadedRefs.push(ref);
+      }
+    }
+
+    const now = Date.now();
+    const run: CloudRemoteWorkstationRun = {
+      dispatchId,
+      targetDeviceId: params.targetDeviceId,
+      targetDeviceName: targetDev.name,
+      channelId: params.channelId,
+      agentId: params.agentId,
+      prompt: params.text,
+      phase: "dispatching",
+      text: "",
+      startedAt: now,
+      updatedAt: now,
+    };
+    this.activeRemoteRuns.set(dispatchId, run);
+
+    const ok = this.sendWsFrame({
+      type: "workstation:dispatch",
+      dispatchId,
+      targetDeviceId: params.targetDeviceId,
+      ...(params.channelId ? { channelId: params.channelId } : {}),
+      ...(params.taskId ? { taskId: params.taskId } : {}),
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+      text: params.text,
+      ...(uploadedRefs.length > 0 ? { attachments: uploadedRefs } : {}),
+      ...(params.executionSafetyMode ? { executionSafetyMode: params.executionSafetyMode } : {}),
+      ...(params.runtimeProviderId ? { runtimeProviderId: params.runtimeProviderId } : {}),
+    });
+    if (!ok) {
+      this.activeRemoteRuns.delete(dispatchId);
+      throw new Error("发送远程工位指令失败，请检查实时通道连接。");
+    }
+
+    this.emitState();
+    return run;
+  }
+
+  stopRemoteWorkstationRun(dispatchId: string, targetDeviceId: string): boolean {
+    const sent = this.sendWsFrame({
+      type: "workstation:stop",
+      dispatchId,
+      targetDeviceId,
+    });
+    const run = this.activeRemoteRuns.get(dispatchId);
+    if (run && sent) {
+      run.phase = "stopped";
+      run.updatedAt = Date.now();
+      this.emitState();
+    }
+    return sent;
+  }
+
+  sendWorkstationStream(frame: {
+    dispatchId: string;
+    targetDeviceId?: string;
+    channelId?: string;
+    taskId?: string;
+    runId?: string;
+    phase: "started" | "delta" | "thinking" | "tool" | "completed" | "failed" | "stopped";
+    delta?: string;
+    fullText?: string;
+    thinking?: string;
+    toolName?: string;
+    status?: string;
+    error?: string;
+    usage?: Record<string, unknown>;
+  }): boolean {
+    return this.sendWsFrame({
+      type: "workstation:stream",
+      ...frame,
+    });
+  }
+
+  broadcastApprovalRequest(params: {
+    approvalId: string;
+    channelId?: string;
+    taskId?: string;
+    rootTaskId?: string;
+    agentId?: string;
+    agentName?: string;
+    actionKind: string;
+    title: string;
+    summary: string;
+    detail?: Record<string, unknown>;
+    options?: Array<{ id: string; label: string; description?: string; tone?: string; recommended?: boolean }>;
+    createdAt?: number;
+  }): boolean {
+    // Strip any potentially sensitive fields before broadcasting across devices
+    const sanitizedDetail = params.detail
+      ? Object.fromEntries(
+          Object.entries(params.detail).filter(([k]) => !/secret|token|password|apiKey|credential/i.test(k)),
+        )
+      : undefined;
+    return this.sendWsFrame({
+      type: "approval:request",
+      ...params,
+      ...(sanitizedDetail ? { detail: sanitizedDetail } : {}),
+    });
+  }
+
+  resolveRemoteApproval(params: {
+    approvalId: string;
+    targetDeviceId?: string;
+    status: "approved" | "rejected" | "expired";
+    chosenOptionId?: string;
+    note?: string;
+  }): boolean {
+    const existing = this.remotePendingApprovals.get(params.approvalId);
+    if (existing?.actionKind === "secret_input" && params.status === "approved") {
+      throw new Error("机密信息仅允许在发起审批的本机桌面端安全录入，禁止跨设备直接放行。");
+    }
+    const sent = this.sendWsFrame({
+      type: "approval:resolve",
+      approvalId: params.approvalId,
+      ...(params.targetDeviceId || existing?.requestDeviceId
+        ? { targetDeviceId: params.targetDeviceId || existing?.requestDeviceId }
+        : {}),
+      status: params.status,
+      ...(params.chosenOptionId ? { chosenOptionId: params.chosenOptionId } : {}),
+      ...(params.note ? { note: params.note } : {}),
+    });
+    if (sent) {
+      this.remotePendingApprovals.delete(params.approvalId);
+      this.emitState();
+    }
+    return sent;
+  }
+
+  notifyApprovalResolvedLocally(params: {
+    approvalId: string;
+    status: "approved" | "rejected" | "expired";
+    chosenOptionId?: string;
+    note?: string;
+  }): boolean {
+    return this.sendWsFrame({
+      type: "approval:resolve",
+      approvalId: params.approvalId,
+      status: params.status,
+      ...(params.chosenOptionId ? { chosenOptionId: params.chosenOptionId } : {}),
+      ...(params.note ? { note: params.note } : {}),
+    });
+  }
+
+  close(): void {
+    this.closed = true;
+    this.disconnectRealtime();
+  }
+}
+
+export type { AgentProfile };

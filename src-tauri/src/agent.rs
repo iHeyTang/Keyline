@@ -155,6 +155,7 @@ pub(crate) struct SendRequest {
     #[serde(default)]
     mentions: Vec<String>,
     execution_safety_mode: Option<String>,
+    runtime_provider_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -629,7 +630,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_backup_restore_v2"
         | "workspace_snapshot_create"
         | "workspace_snapshot_restore"
-        | "workspace_sync_run" => LONG_RPC_TIMEOUT,
+        | "workspace_sync_run"
+        | "cloud_workstation_dispatch" => LONG_RPC_TIMEOUT,
 
         // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
         // sit around 10–30s or perform multi-step disk/git/network I/O.
@@ -654,6 +656,14 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "web_watcher_poll_now"
         | "watcher_scan_now"
         | "workspace_sync_test_connection"
+        | "cloud_auth_send_code"
+        | "cloud_auth_verify_code"
+        | "cloud_auth_register"
+        | "cloud_auth_login"
+        | "cloud_auth_oauth_start"
+        | "cloud_auth_oauth_complete"
+        | "cloud_devices_refresh"
+        | "cloud_device_kick"
         | "matter_create"
         | "project_bootstrap_task"
         | "partner_architect_draft"
@@ -1415,6 +1425,7 @@ impl Client {
         {
             Some("agent-update-state") => Some("agent-update-state"),
             Some("agent-update-resumed") => Some("agent-update-resumed"),
+            Some("cloud-state-update") => Some("cloud-state-update"),
             _ => None,
         };
         if let Some(event_name) = update_event_name {
@@ -2066,6 +2077,21 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_secret_clear",
     "workspace_sync_ownership_list",
     "workspace_sync_claim_owner",
+    "cloud_status_get",
+    "cloud_server_url_set",
+    "cloud_auth_send_code",
+    "cloud_auth_verify_code",
+    "cloud_auth_register",
+    "cloud_auth_login",
+    "cloud_auth_oauth_start",
+    "cloud_auth_oauth_complete",
+    "cloud_auth_logout",
+    "cloud_devices_refresh",
+    "cloud_device_kick",
+    "cloud_workstation_dispatch",
+    "cloud_workstation_stop",
+    "cloud_approval_resolve",
+    "cloud_engine_consistency",
     "audit_trail_list",
     "audit_trail_summary",
     "audit_trail_export",
@@ -3083,6 +3109,11 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         if let Some(execution_safety_mode) = request.execution_safety_mode {
             args["executionSafetyMode"] = json!(execution_safety_mode);
+        }
+        if let Some(runtime_provider_id) = request.runtime_provider_id {
+            if !runtime_provider_id.trim().is_empty() {
+                args["runtimeProviderId"] = json!(runtime_provider_id);
+            }
         }
         let response = match agent.call(&app, "send", args) {
             Ok(resp) => resp,

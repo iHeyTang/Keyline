@@ -1,0 +1,687 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { AgentEngine } from "./engine.ts";
+import { evaluatePartnerEngineConsistency } from "./engine-consistency.ts";
+import {
+  cloudServerNamespace,
+  cloudSessionKeychainKey,
+  normalizeCloudServerUrl,
+} from "./keyline-cloud.ts";
+import { AgentStore } from "./store.ts";
+import { getBackupSyncConfig, runWorkspaceByoSync, updateBackupSyncConfig } from "./workspace-sync.ts";
+
+/**
+ * Minimal zero-dependency RFC 6455 text-frame WebSocket + Keyline-Cloud HTTP mock server
+ * so Keyline client tests run 100% standalone without depending on external repos.
+ */
+function createInProcessCloudTestServer() {
+  const blobsByPath = new Map(); // path -> { sha256, size, data: Buffer, updatedAt }
+  const objectStore = new Map(); // objectKey -> Buffer
+  const attachments = new Map(); // attachmentId -> { objectKey, filename, mimeType, sizeBytes, sha256 }
+  const devices = new Map(); // deviceId -> device record
+  const wsClients = new Map(); // deviceId -> socket
+  let latestSeq = 0;
+
+  function sendWsText(socket, text) {
+    const payload = Buffer.from(text, "utf8");
+    const len = payload.byteLength;
+    let header;
+    if (len < 126) {
+      header = Buffer.from([0x81, len]);
+    } else if (len < 65536) {
+      header = Buffer.alloc(4);
+      header[0] = 0x81;
+      header[1] = 126;
+      header.writeUInt16BE(len, 2);
+    } else {
+      header = Buffer.alloc(10);
+      header[0] = 0x81;
+      header[1] = 127;
+      header.writeBigUInt64BE(BigInt(len), 2);
+    }
+    try {
+      socket.write(Buffer.concat([header, payload]));
+    } catch { /* closed */ }
+  }
+
+  function decodeWsFrames(chunk, state) {
+    state.buf = Buffer.concat([state.buf, chunk]);
+    const messages = [];
+    while (state.buf.byteLength >= 2) {
+      const b0 = state.buf[0];
+      const b1 = state.buf[1];
+      const opcode = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let payloadLen = b1 & 0x7f;
+      let offset = 2;
+      if (payloadLen === 126) {
+        if (state.buf.byteLength < 4) break;
+        payloadLen = state.buf.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (state.buf.byteLength < 10) break;
+        payloadLen = Number(state.buf.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskBytes = masked ? 4 : 0;
+      if (state.buf.byteLength < offset + maskBytes + payloadLen) break;
+      const mask = masked ? state.buf.subarray(offset, offset + 4) : null;
+      const raw = Buffer.from(state.buf.subarray(offset + maskBytes, offset + maskBytes + payloadLen));
+      if (mask) {
+        for (let i = 0; i < raw.byteLength; i++) raw[i] ^= mask[i % 4];
+      }
+      state.buf = state.buf.subarray(offset + maskBytes + payloadLen);
+      if (opcode === 0x01) {
+        messages.push(raw.toString("utf8"));
+      } else if (opcode === 0x08) {
+        messages.push(null);
+      }
+    }
+    return messages;
+  }
+
+  let baseUrl = "";
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", baseUrl || "http://127.0.0.1");
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyBuf = Buffer.concat(chunks);
+    const jsonBody = () => (bodyBuf.byteLength > 0 ? JSON.parse(bodyBuf.toString("utf8")) : {});
+    const sendJson = (code, data) => {
+      res.writeHead(code, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+
+    if (req.method === "PUT" && url.pathname.startsWith("/v1/storage/local/")) {
+      const key = decodeURIComponent(url.pathname.slice("/v1/storage/local/".length));
+      objectStore.set(key, bodyBuf);
+      return sendJson(200, { ok: true, objectKey: key });
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/v1/storage/local/")) {
+      const key = decodeURIComponent(url.pathname.slice("/v1/storage/local/".length));
+      const data = objectStore.get(key);
+      if (!data) return sendJson(404, { ok: false });
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      return res.end(data);
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/meta/region") {
+      return sendJson(200, {
+        ok: true,
+        region: "cn-hangzhou",
+        apiBaseUrl: baseUrl,
+        wsUrl: `${baseUrl.replace(/^http/, "ws")}/v1/ws`,
+        storageEndpoint: `${baseUrl}/v1/storage/local`,
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/auth/oauth/providers") {
+      return sendJson(200, { ok: true, providers: [{ provider: "github", configured: false }] });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/auth/email/code") {
+      return sendJson(200, { ok: true, sent: true, expiresInSeconds: 600, devCode: "123456" });
+    }
+    if (
+      req.method === "POST"
+      && (url.pathname === "/v1/auth/email/verify" || url.pathname === "/v1/auth/register" || url.pathname === "/v1/auth/login")
+    ) {
+      const b = jsonBody();
+      const devId = b.device?.deviceId || "dev-unknown";
+      const dev = {
+        deviceId: devId,
+        name: b.device?.deviceName || devId,
+        platform: b.device?.platform || "darwin",
+        arch: b.device?.arch || "arm64",
+        appVersion: b.device?.appVersion || "0.4.0",
+        capabilities: b.device?.capabilities || {},
+        online: wsClients.has(devId),
+        lastSeenAt: Date.now(),
+      };
+      devices.set(devId, dev);
+      return sendJson(200, {
+        ok: true,
+        user: {
+          id: "usr-1",
+          email: String(b.email || "user@keyline.ai").toLowerCase(),
+          displayName: "Keyline User",
+          plan: "beta",
+          region: "cn-hangzhou",
+          hasPassword: true,
+        },
+        device: { deviceId: devId, name: dev.name, platform: dev.platform, arch: dev.arch },
+        tokens: {
+          accessToken: `tok:${devId}`,
+          refreshToken: `klr:${devId}`,
+          expiresAt: Date.now() + 900_000,
+          tokenType: "Bearer",
+        },
+        regionRouting: {
+          region: "cn-hangzhou",
+          apiBaseUrl: baseUrl,
+          wsUrl: `${baseUrl.replace(/^http/, "ws")}/v1/ws`,
+          storageEndpoint: `${baseUrl}/v1/storage/local`,
+        },
+      });
+    }
+
+    const auth = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    const callerDeviceId = auth.startsWith("tok:") ? auth.slice(4) : "";
+    if (!callerDeviceId) {
+      return sendJson(401, { ok: false, code: "UNAUTHORIZED", message: "Unauthorized" });
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/auth/me") {
+      return sendJson(200, {
+        ok: true,
+        user: { id: "usr-1", email: "user@keyline.ai", displayName: "Keyline User", plan: "beta", region: "cn-hangzhou", latestSyncSeq: latestSeq, hasPassword: true },
+        regionRouting: { region: "cn-hangzhou", apiBaseUrl: baseUrl, wsUrl: `${baseUrl.replace(/^http/, "ws")}/v1/ws`, storageEndpoint: `${baseUrl}/v1/storage/local` },
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/auth/logout") {
+      return sendJson(200, { ok: true });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/devices") {
+      return sendJson(200, {
+        ok: true,
+        devices: [...devices.values()].map((d) => ({ ...d, isCurrentDevice: d.deviceId === callerDeviceId })),
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/devices/register") {
+      const b = jsonBody();
+      const prev = devices.get(b.deviceId) || {};
+      const next = { ...prev, ...b, online: wsClients.has(b.deviceId), lastSeenAt: Date.now() };
+      devices.set(b.deviceId, next);
+      return sendJson(200, { ok: true, device: next });
+    }
+    if (req.method === "DELETE" && url.pathname.startsWith("/v1/devices/")) {
+      const targetId = decodeURIComponent(url.pathname.slice("/v1/devices/".length));
+      devices.delete(targetId);
+      const sock = wsClients.get(targetId);
+      if (sock) {
+        sendWsText(sock, JSON.stringify({ type: "device:kicked", deviceId: targetId, reason: "设备已被踢出" }));
+        sock.end();
+        wsClients.delete(targetId);
+      }
+      return sendJson(200, { ok: true, kicked: true, deviceId: targetId });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/sync/presign-upload") {
+      const b = jsonBody();
+      const key = `sync/usr-1/blobs/${b.sha256}`;
+      return sendJson(200, {
+        ok: true,
+        alreadyExists: objectStore.has(key),
+        objectKey: key,
+        uploadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(key)}`,
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/sync/presign-download") {
+      const b = jsonBody();
+      const rec = blobsByPath.get(b.path);
+      if (!rec) return sendJson(404, { ok: false });
+      if (rec.objectKey) {
+        return sendJson(200, {
+          ok: true,
+          objectKey: rec.objectKey,
+          downloadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(rec.objectKey)}`,
+          sha256: rec.sha256,
+          sizeBytes: rec.size,
+        });
+      }
+      return sendJson(200, { ok: true, inlineBase64: rec.data.toString("base64"), sha256: rec.sha256, sizeBytes: rec.size });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/sync/push") {
+      const b = jsonBody();
+      const changed = [];
+      for (const item of b.items || []) {
+        if (item.op === "delete") {
+          blobsByPath.delete(item.path);
+          latestSeq += 1;
+          changed.push(item.path);
+        } else {
+          const data = item.contentBase64
+            ? Buffer.from(item.contentBase64, "base64")
+            : objectStore.get(item.objectKey) || Buffer.alloc(0);
+          blobsByPath.set(item.path, {
+            sha256: item.sha256,
+            size: data.byteLength,
+            data,
+            objectKey: item.objectKey,
+            updatedAt: Date.now(),
+          });
+          latestSeq += 1;
+          changed.push(item.path);
+        }
+      }
+      for (const [devId, sock] of wsClients.entries()) {
+        if (devId !== callerDeviceId) {
+          sendWsText(sock, JSON.stringify({ type: "sync:poke", latestSeq, sourceDeviceId: callerDeviceId, paths: changed }));
+        }
+      }
+      return sendJson(200, { ok: true, latestSeq, appliedCount: changed.length, skippedCount: 0, conflictCount: 0, results: [] });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/sync/list") {
+      const prefix = url.searchParams.get("prefix") || "";
+      const entries = [...blobsByPath.entries()]
+        .filter(([p]) => !prefix || p === prefix || p.startsWith(`${prefix}/`))
+        .map(([path, rec]) => ({ path, size: rec.size, mtimeMs: rec.updatedAt, etag: rec.sha256 }));
+      return sendJson(200, { ok: true, entries });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/sync/stat") {
+      const path = url.searchParams.get("path") || "";
+      const rec = blobsByPath.get(path);
+      if (!rec) return sendJson(404, { ok: false });
+      return sendJson(200, { ok: true, entry: { path, size: rec.size, mtimeMs: rec.updatedAt, etag: rec.sha256 } });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/attachments/presign-upload") {
+      const b = jsonBody();
+      const attachmentId = `att_${attachments.size + 1}`;
+      const objectKey = `attachments/usr-1/${attachmentId}/${b.filename}`;
+      attachments.set(attachmentId, { objectKey, filename: b.filename, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256 });
+      return sendJson(200, {
+        ok: true,
+        attachmentId,
+        objectKey,
+        uploadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(objectKey)}`,
+        expiresAt: Date.now() + 7 * 86_400_000,
+      });
+    }
+    if (req.method === "POST" && url.pathname.startsWith("/v1/attachments/") && url.pathname.endsWith("/presign-download")) {
+      const attachmentId = url.pathname.split("/")[3];
+      const meta = attachments.get(attachmentId);
+      if (!meta) return sendJson(404, { ok: false });
+      return sendJson(200, {
+        ok: true,
+        attachmentId,
+        filename: meta.filename,
+        mimeType: meta.mimeType,
+        sizeBytes: meta.sizeBytes,
+        downloadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(meta.objectKey)}`,
+        expiresAt: Date.now() + 7 * 86_400_000,
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/leases/acquire") {
+      const b = jsonBody();
+      for (const [devId, sock] of wsClients.entries()) {
+        if (devId !== callerDeviceId) {
+          sendWsText(sock, JSON.stringify({
+            type: "lease:revoked",
+            resourceKind: b.resourceKind,
+            resourceId: b.resourceId,
+            newOwnerDeviceId: callerDeviceId,
+            newOwnerDeviceName: b.deviceName || callerDeviceId,
+            leaseEpoch: 2,
+          }));
+        }
+      }
+      return sendJson(200, { ok: true, lease: { ...b, ownerDeviceId: callerDeviceId, leaseEpoch: 2 } });
+    }
+    sendJson(404, { ok: false });
+  });
+
+  server.on("upgrade", (req, socket) => {
+    const url = new URL(req.url || "/", baseUrl || "http://127.0.0.1");
+    const token = url.searchParams.get("token") || "";
+    const devId = token.startsWith("tok:") ? token.slice(4) : "";
+    const key = req.headers["sec-websocket-key"];
+    if (!devId || !key) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    wsClients.set(devId, socket);
+    const dev = devices.get(devId);
+    if (dev) dev.online = true;
+
+    const allDevs = [...devices.values()];
+    sendWsText(socket, JSON.stringify({
+      type: "welcome",
+      userId: "usr-1",
+      deviceId: devId,
+      region: "cn-hangzhou",
+      latestSyncSeq: latestSeq,
+      devices: allDevs,
+      pendingApprovals: [],
+    }));
+    for (const [peerId, peerSock] of wsClients.entries()) {
+      if (peerId !== devId) {
+        sendWsText(peerSock, JSON.stringify({ type: "presence:update", device: dev, devices: allDevs }));
+      }
+    }
+
+    const frameState = { buf: Buffer.alloc(0) };
+    socket.on("data", (chunk) => {
+      for (const text of decodeWsFrames(chunk, frameState)) {
+        if (text === null) {
+          socket.end();
+          return;
+        }
+        const msg = JSON.parse(text);
+        if (msg.type === "presence:heartbeat") {
+          const cur = devices.get(devId);
+          if (cur && msg.capabilities) cur.capabilities = msg.capabilities;
+          sendWsText(socket, JSON.stringify({ type: "pong", ts: Date.now() }));
+          const list = [...devices.values()];
+          for (const [peerId, peerSock] of wsClients.entries()) {
+            if (peerId !== devId) sendWsText(peerSock, JSON.stringify({ type: "presence:update", device: cur, devices: list }));
+          }
+        } else if (msg.type === "approval:request") {
+          const cur = devices.get(devId);
+          for (const [peerId, peerSock] of wsClients.entries()) {
+            if (peerId !== devId) {
+              sendWsText(peerSock, JSON.stringify({
+                ...msg,
+                requestDeviceId: devId,
+                requestDeviceName: cur?.name || devId,
+                status: "pending",
+              }));
+            }
+          }
+        } else if (msg.type === "approval:resolve") {
+          const cur = devices.get(devId);
+          const targetSock = msg.targetDeviceId ? wsClients.get(msg.targetDeviceId) : null;
+          if (targetSock) {
+            sendWsText(targetSock, JSON.stringify({
+              ...msg,
+              responderDeviceId: devId,
+              responderDeviceName: cur?.name || devId,
+              resolvedAt: Date.now(),
+            }));
+          }
+          for (const peerSock of wsClients.values()) {
+            sendWsText(peerSock, JSON.stringify({
+              type: "approval:resolved",
+              approvalId: msg.approvalId,
+              status: msg.status,
+              responderDeviceId: devId,
+            }));
+          }
+        } else if (msg.type === "workstation:dispatch") {
+          const cur = devices.get(devId);
+          const targetSock = wsClients.get(msg.targetDeviceId);
+          if (!targetSock) {
+            sendWsText(socket, JSON.stringify({ type: "workstation:dispatch_ack", dispatchId: msg.dispatchId, ok: false, error: "offline" }));
+          } else {
+            sendWsText(targetSock, JSON.stringify({ ...msg, sourceDeviceId: devId, sourceDeviceName: cur?.name || devId }));
+            sendWsText(socket, JSON.stringify({ type: "workstation:dispatch_ack", dispatchId: msg.dispatchId, ok: true }));
+          }
+        } else if (msg.type === "workstation:stream") {
+          const targetSock = msg.targetDeviceId ? wsClients.get(msg.targetDeviceId) : null;
+          if (targetSock) sendWsText(targetSock, JSON.stringify({ ...msg, sourceDeviceId: devId }));
+        }
+      }
+    });
+    socket.on("close", () => {
+      if (wsClients.get(devId) === socket) wsClients.delete(devId);
+      const cur = devices.get(devId);
+      if (cur) cur.online = false;
+    });
+  });
+
+  return {
+    async start() {
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      return { baseUrl, objectStore };
+    },
+    async close() {
+      for (const s of wsClients.values()) s.destroy();
+      wsClients.clear();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+function createMockHost(keychain) {
+  return async (method, args) => {
+    if (method === "connector.secret_set") {
+      keychain.set(args.key, args.value);
+      return { ok: true };
+    }
+    if (method === "connector.secret_get") {
+      return { value: keychain.get(args.key) ?? null };
+    }
+    if (method === "connector.secret_delete") {
+      keychain.delete(args.key);
+      return { deleted: true };
+    }
+    return { output: null };
+  };
+}
+
+test("Keyline Cloud URL normalization and per-server Keychain namespace isolation", () => {
+  assert.equal(normalizeCloudServerUrl("https://keyline.example.com/"), "https://keyline.example.com");
+  assert.equal(normalizeCloudServerUrl("http://127.0.0.1:8787/"), "http://127.0.0.1:8787");
+  assert.throws(() => normalizeCloudServerUrl("ftp://invalid.host"));
+
+  const nsOfficial = cloudServerNamespace("https://cloud.keyline.ai");
+  const nsLocal = cloudServerNamespace("http://127.0.0.1:8787");
+  assert.notEqual(nsOfficial, nsLocal);
+  assert.match(cloudSessionKeychainKey("https://cloud.keyline.ai"), /^sync:cloud:session:[a-f0-9]{12}$/);
+});
+
+test("Engine consistency guardrail blocks silent downgrade and recommends online peer workstation", () => {
+  const agent = {
+    id: "agent:coder",
+    name: "后端专家",
+    runtimeProviderId: "runtime:claude",
+    fallbackRuntimeProviderIds: [],
+  };
+  const localProviders = [
+    { id: "runtime:codex", name: "Codex CLI", preset: "codex", kind: "cli_process", available: true, config: {}, createdAt: 1, updatedAt: 1 },
+    { id: "runtime:claude", name: "Claude Code", preset: "claude", kind: "cli_process", available: false, config: {}, createdAt: 1, updatedAt: 1 },
+  ];
+  const remoteDevices = [
+    {
+      deviceId: "dev-office",
+      name: "公司 Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      appVersion: "0.4.0",
+      online: true,
+      lastSeenAt: Date.now(),
+      isCurrentDevice: false,
+      capabilities: {
+        engines: [{ id: "runtime:claude", name: "Claude Code", preset: "claude", kind: "cli_process", available: true }],
+      },
+    },
+  ];
+
+  const report = evaluatePartnerEngineConsistency({ agent, localProviders, remoteDevices });
+  assert.equal(report.status, "missing_remote_available");
+  assert.equal(report.silentDowngradeBlocked, true);
+  assert.equal(report.matchingRemoteDevices.length, 1);
+  assert.equal(report.matchingRemoteDevices[0].deviceId, "dev-office");
+  assert.equal(report.localAlternatives[0].id, "runtime:codex");
+
+  const offlineReport = evaluatePartnerEngineConsistency({ agent, localProviders, remoteDevices: [] });
+  assert.equal(offlineReport.status, "missing_local_only");
+  assert.equal(offlineReport.silentDowngradeBlocked, true);
+  assert.equal(offlineReport.canInstallLocally, true);
+});
+
+test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in Keychain only, exchange remote approvals, hand off leases, and preserve declared runtimes", async () => {
+  const srv = createInProcessCloudTestServer();
+  const dirA = mkdtempSync(join(tmpdir(), "keyline-cloud-client-a-"));
+  const dirB = mkdtempSync(join(tmpdir(), "keyline-cloud-client-b-"));
+  const keychainA = new Map();
+  const keychainB = new Map();
+  const storeA = new AgentStore(dirA);
+  const storeB = new AgentStore(dirB);
+  const engineA = new AgentEngine(storeA, createMockHost(keychainA), () => {});
+  const engineB = new AgentEngine(storeB, createMockHost(keychainB), () => {});
+
+  try {
+    const { baseUrl, objectStore } = await srv.start();
+
+    // Seed Device A with Claude runtime + partner + schedule + large >140KB memory/wiki note to exercise presigned S3 upload!
+    const orgA = storeA.workspace.upsertOrganization({ name: "官方云协同组织" });
+    const claudeA = storeA.workspace.upsertProvider({
+      id: "runtime:claude",
+      name: "Claude Code",
+      kind: "cli_process",
+      command: "claude",
+      preset: "claude",
+      available: true,
+    });
+    const partnerA = storeA.workspace.upsertAgent({
+      orgId: orgA.id,
+      name: "主力架构师",
+      runtimeProviderId: claudeA.id,
+      systemPrompt: "你是资深架构师。",
+    });
+    storeA.memoryUpdate("global", "large_cloud_doc", "K".repeat(150_000), "owner");
+    const schedA = storeA.createSchedule({
+      requestId: "sched-cloud-1",
+      orgId: orgA.id,
+      title: "官方云定时巡检",
+      text: "检查构建状态",
+      startsAt: Date.now() + 3_600_000,
+      timeZone: "Asia/Shanghai",
+      cadence: "daily",
+    });
+
+    updateBackupSyncConfig(storeA, { deviceName: "公司 Mac Studio", autoSyncEnabled: false });
+    updateBackupSyncConfig(storeB, { deviceName: "随身 MacBook Air", autoSyncEnabled: false });
+
+    // 1. Device A signs in via Email OTP against custom Server URL
+    const codeA = await engineA.handle("cloud_auth_send_code", { email: "user@keyline.ai", serverUrl: baseUrl });
+    assert.equal(codeA.devCode, "123456");
+    const statusA = await engineA.handle("cloud_auth_verify_code", {
+      email: "user@keyline.ai",
+      code: codeA.devCode,
+      serverUrl: baseUrl,
+    });
+    assert.equal(statusA.signedIn, true);
+    assert.equal(statusA.regionRouting.region, "cn-hangzhou");
+
+    // Verify tokens live ONLY in OS Keychain and NEVER in SQLite!
+    const kcKey = cloudSessionKeychainKey(baseUrl);
+    assert.ok(keychainA.get(kcKey), "session tokens must be stored in OS Keychain");
+    const rawState = JSON.stringify(storeA.workspace.getWorkspaceSettingJson("keyline_cloud_state_v1"));
+    assert.equal(rawState.includes("klr:"), false, "refresh token must never be persisted in SQLite");
+
+    // 2. Device B signs in & both devices see each other online over WSS
+    const statusB = await engineB.handle("cloud_auth_login", {
+      email: "user@keyline.ai",
+      password: "Password123!",
+      serverUrl: baseUrl,
+    });
+    assert.equal(statusB.signedIn, true);
+    await new Promise((r) => setTimeout(r, 120));
+
+    // 3. Enable `keyline_cloud` sync on both devices; A pushes (exercising S3 presigned upload for >128KB payload), B pulls
+    await engineA.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud", cloudServerUrl: baseUrl } });
+    await engineB.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud", cloudServerUrl: baseUrl } });
+
+    const connTestA = await engineA.handle("workspace_sync_test_connection", {});
+    assert.equal(connTestA.ok, true);
+    assert.equal(connTestA.provider, "keyline_cloud");
+
+    const pushA = await engineA.handle("workspace_sync_run", { action: "push" });
+    assert.equal(pushA.ok, true);
+    assert.ok(pushA.pushed);
+    assert.ok(objectStore.size >= 1, "large >128KB workspace.json should have uploaded via S3 presigned URL");
+
+    const pullB = await engineB.handle("workspace_sync_run", { action: "pull" });
+    assert.equal(pullB.ok, true);
+    assert.equal(pullB.pulled, true);
+    assert.ok(storeB.memory.list().some((m) => m.key === "large_cloud_doc" && m.value.length === 150_000));
+
+    // 4. Verify Declare Globally, Resolve Locally: Device B preserved partner's `runtime:claude` binding as unavailable placeholder
+    //    and engine consistency guardrail immediately detects online workstation A has Claude ready!
+    const syncedPartnerB = storeB.workspace.listAgents(true).find((a) => a.name === "主力架构师");
+    assert.ok(syncedPartnerB);
+    assert.equal(syncedPartnerB.runtimeProviderId, "runtime:claude");
+
+    await engineB.handle("cloud_devices_refresh", {});
+    const consistencyB = await engineB.handle("cloud_engine_consistency", { agentId: syncedPartnerB.id });
+    assert.equal(consistencyB.status, "missing_remote_available");
+    assert.equal(consistencyB.silentDowngradeBlocked, true);
+    assert.equal(consistencyB.matchingRemoteDevices[0].deviceName, "公司 Mac Studio");
+
+    // 5. Cross-Device Approval Bridge: A creates pending approval -> B sees it -> B approves remotely -> A resolves it!
+    const apprA = storeA.workspace.createApproval({
+      channelId: "channel:general",
+      agentId: partnerA.id,
+      actionKind: "destructive_command",
+      title: "清理旧容器镜像",
+      summary: "将在公司 Mac Studio 执行 docker image prune",
+      options: [{ id: "allow_once", label: "允许本次", tone: "primary" }],
+    });
+    engineA.cloudService.broadcastApprovalRequest({
+      approvalId: apprA.id,
+      channelId: apprA.channelId,
+      agentId: apprA.agentId,
+      agentName: partnerA.name,
+      actionKind: apprA.actionKind,
+      title: apprA.title,
+      summary: apprA.summary,
+      options: apprA.options,
+      createdAt: apprA.createdAt,
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    const stBWithAppr = await engineB.handle("cloud_status_get", {});
+    assert.ok(stBWithAppr.remotePendingApprovals.some((a) => a.approvalId === apprA.id));
+
+    await engineB.handle("cloud_approval_resolve", {
+      approvalId: apprA.id,
+      targetDeviceId: getBackupSyncConfig(storeA).deviceId,
+      status: "approved",
+      chosenOptionId: "allow_once",
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(storeA.workspace.getApproval(apprA.id).status, "approved");
+
+    // 6. Execution Lease Handoff: B claims ownership of synced schedule -> A receives `lease:revoked` and disables it locally!
+    const schedsB = storeB.background.schedules();
+    assert.equal(schedsB.length, 1);
+    assert.equal(schedsB[0].enabled, false);
+    assert.equal(storeA.background.schedule(schedA.id).enabled, true);
+
+    await engineB.handle("workspace_sync_claim_owner", {
+      kind: "schedule",
+      entityId: schedsB[0].id,
+      enableLocally: true,
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(storeA.background.schedule(schedA.id).enabled, false, "old owner device A must disable schedule on lease:revoked");
+
+    // 7. Attachment fly-transfer round-trip via presigned URLs
+    const fakePdf = Buffer.from("%PDF-1.4 keyline-fly-attachment", "utf8");
+    const uploadedRef = await engineB.cloudService.uploadRelayAttachment({
+      targetDeviceId: getBackupSyncConfig(storeA).deviceId,
+      filename: "spec.pdf",
+      mimeType: "application/pdf",
+      data: fakePdf,
+    });
+    assert.ok(uploadedRef.attachmentId);
+    const downloadedOnA = await engineA.cloudService.downloadRelayAttachment(uploadedRef.attachmentId, "disp-fly-1");
+    assert.equal(readFileSync(downloadedOnA.localPath, "utf8"), fakePdf.toString("utf8"));
+
+    // 8. Kick Device A from Device B -> Device A's Keychain session is cleared cleanly
+    await engineB.handle("cloud_device_kick", { deviceId: getBackupSyncConfig(storeA).deviceId });
+    await new Promise((r) => setTimeout(r, 120));
+    const stAAfterKick = await engineA.handle("cloud_status_get", {});
+    assert.equal(stAAfterKick.signedIn, false);
+    assert.equal(keychainA.get(kcKey), undefined);
+  } finally {
+    engineA.close();
+    engineB.close();
+    storeA.close();
+    storeB.close();
+    await srv.close();
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
+});

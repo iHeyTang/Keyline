@@ -954,6 +954,8 @@ mod tests {
         assert!(validate_connector_key("mcp:srv_abc-1.2:secrets").is_ok());
         assert!(validate_connector_key("sync:webdav:password").is_ok());
         assert!(validate_connector_key("sync:vault:passphrase").is_ok());
+        assert!(validate_connector_key("sync:cloud:session:a1b2c3d4e5f6").is_ok());
+        assert!(validate_connector_key("sync:cloud:device_privkey").is_ok());
         assert!(validate_connector_key("tool:foo:bar").is_err());
         assert!(validate_connector_key("connector:../evil").is_err());
         assert!(validate_connector_key("sync:../evil").is_err());

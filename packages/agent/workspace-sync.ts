@@ -23,6 +23,7 @@ import {
   DEFAULT_SYNC_SUBDIR,
   detectSyncProviderEnvironments,
   NUTSTORE_WEBDAV_DEFAULT_URL,
+  type KeylineCloudDriverTransport,
   type SyncConnectionTestResult,
   type SyncEnvironmentDetection,
   type SyncNutstoreTransport,
@@ -186,6 +187,7 @@ export interface SyncRuntimeOptions {
   vaultPassphrase?: string;
   getVaultPassphrase?: () => Promise<string | null>;
   secretCallbacks?: BackupSecretVaultCallbacks;
+  cloudTransport?: KeylineCloudDriverTransport;
   fetchImpl?: typeof fetch;
   forcePull?: boolean;
   driverOverride?: SyncStorageDriver;
@@ -753,6 +755,36 @@ export function claimSyncExecutionOwner(
   };
 }
 
+export function yieldSyncExecutionOwnerLocally(
+  store: AgentStore,
+  kind: SyncExecutableKind,
+  entityId: string,
+  newOwnerDeviceId: string,
+  newOwnerDeviceName: string,
+): boolean {
+  const cfg = getBackupSyncConfig(store);
+  if (newOwnerDeviceId === cfg.deviceId) return false;
+  const entities = collectCurrentExecutableEntities(store);
+  const target = entities.find((e) => e.kind === kind && e.entityId === entityId)
+    ?? entities.find((e) => e.kind === kind && e.title === entityId);
+  const resolvedEntityId = target?.entityId ?? entityId;
+  const now = Date.now();
+  const key = `${kind}:${resolvedEntityId}`;
+  const map = readStoredOwnerships(store);
+  map[key] = {
+    key,
+    kind,
+    entityId: resolvedEntityId,
+    title: target?.title ?? map[key]?.title ?? entityId,
+    ownerDeviceId: newOwnerDeviceId,
+    ownerDeviceName: newOwnerDeviceName || newOwnerDeviceId,
+    claimedAt: now,
+  };
+  saveStoredOwnerships(store, map);
+  if (!cfg.preventAutomationDoubleRun) return false;
+  return setExecutableEntityEnabled(store, kind, resolvedEntityId, false, now);
+}
+
 function setExecutableEntityEnabled(
   store: AgentStore,
   kind: SyncExecutableKind,
@@ -845,7 +877,7 @@ export function resolveLocalSyncWatchDir(cfg: WorkspaceBackupSyncConfig): string
 }
 
 function providerScopeKey(cfg: WorkspaceBackupSyncConfig): string {
-  return `${cfg.provider}:${cfg.nutstoreTransport}:${cfg.selfHostedTransport}:${cfg.syncFolderPath ?? ""}:${cfg.webdavUrl ?? ""}:${cfg.webdavRemotePath}:${cfg.gitRepoDir ?? ""}`;
+  return `${cfg.provider}:${cfg.nutstoreTransport}:${cfg.selfHostedTransport}:${cfg.syncFolderPath ?? ""}:${cfg.webdavUrl ?? ""}:${cfg.webdavRemotePath}:${cfg.gitRepoDir ?? ""}:${cfg.cloudServerUrl ?? ""}`;
 }
 
 async function resolveDriverForConfig(
@@ -874,6 +906,7 @@ async function resolveDriverForConfig(
     gitRemoteUrl: cfg.gitRemoteUrl,
     gitBranch: cfg.gitBranch,
     cloudServerUrl: cfg.cloudServerUrl,
+    cloudTransport: opts?.cloudTransport,
     fetchImpl: opts?.fetchImpl,
   });
 }

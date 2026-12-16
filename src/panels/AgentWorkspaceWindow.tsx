@@ -163,6 +163,12 @@ import {
   summarizePartnersNavActivity,
 } from "./partner-sidebar-status";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import {
+  evaluateLocalEngineConsistencyClient,
+  pickOnlinePeerWorkstations,
+  type CloudRemoteApprovalView,
+  type CloudStatusSnapshotView,
+} from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
@@ -394,6 +400,14 @@ export function AgentWorkspaceWindow({
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
 
   const [sending, setSending] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
+  const [selectedWorkstationDeviceId, setSelectedWorkstationDeviceId] = useState<string | null>(null);
+  const [singleTurnRuntimeOverride, setSingleTurnRuntimeOverride] = useState<{
+    channelId: string;
+    providerId: string;
+    providerName: string;
+  } | null>(null);
+  const [resolvingRemoteApprovalId, setResolvingRemoteApprovalId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
@@ -1146,6 +1160,10 @@ export function AgentWorkspaceWindow({
         showDotWhisper(formatPlannedRestartResumeWhisper(event.payload), 4200);
         scheduleEventBundleSync(250);
       }),
+      listen<CloudStatusSnapshotView>("cloud-state-update", (event) => {
+        if (!mounted || !event.payload) return;
+        setCloudStatus(event.payload);
+      }),
     ]).then((list) => {
       if (mounted) unlisteners.push(...list);
       else list.forEach((fn) => fn());
@@ -1212,6 +1230,73 @@ export function AgentWorkspaceWindow({
     prevMessagesByRunRef.current = stabilized;
     return stabilized;
   }, [bundle?.snapshot.messages]);
+  useEffect(() => {
+    let active = true;
+    void workspaceRpc<CloudStatusSnapshotView>("cloud_status_get")
+      .then((st) => {
+        if (active && st) setCloudStatus(st);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const onlinePeerWorkstations = useMemo(
+    () => pickOnlinePeerWorkstations(cloudStatus?.devices ?? []),
+    [cloudStatus?.devices],
+  );
+
+  useEffect(() => {
+    if (
+      selectedWorkstationDeviceId
+      && !onlinePeerWorkstations.some((d) => d.deviceId === selectedWorkstationDeviceId)
+    ) {
+      setSelectedWorkstationDeviceId(null);
+    }
+  }, [onlinePeerWorkstations, selectedWorkstationDeviceId]);
+
+  const primaryAgentEngineConsistency = useMemo(() => {
+    if (!primaryAgent) return null;
+    return evaluateLocalEngineConsistencyClient({
+      agent: primaryAgent,
+      localProviders: bundle?.providers ?? [],
+      remoteDevices: cloudStatus?.devices ?? [],
+    });
+  }, [primaryAgent, bundle?.providers, cloudStatus?.devices]);
+
+  const activeSingleTurnOverride =
+    currentChannel && singleTurnRuntimeOverride?.channelId === currentChannel.id
+      ? singleTurnRuntimeOverride
+      : null;
+
+  const currentChannelRemoteRuns = useMemo(() => {
+    if (!currentChannel || !cloudStatus?.activeRemoteRuns?.length) return [];
+    return cloudStatus.activeRemoteRuns
+      .filter((r) => !r.channelId || r.channelId === currentChannel.id)
+      .slice(0, 2);
+  }, [cloudStatus?.activeRemoteRuns, currentChannel]);
+
+  const handleResolveWorkspaceRemoteApproval = useCallback(async (
+    ap: CloudRemoteApprovalView,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+  ) => {
+    setResolvingRemoteApprovalId(ap.approvalId);
+    setError("");
+    try {
+      const res = await workspaceRpc<{ status?: CloudStatusSnapshotView }>("cloud_approval_resolve", {
+        approvalId: ap.approvalId,
+        targetDeviceId: ap.requestDeviceId,
+        status,
+        ...(chosenOptionId ? { chosenOptionId } : {}),
+      });
+      if (res?.status) setCloudStatus(res.status);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setResolvingRemoteApprovalId(null);
+    }
+  }, []);
+
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
   const hasRuns = Boolean(bundle?.snapshot.runs.length);
   const canRestart = Boolean(currentChannel && hasRuns && !sending && !restarting && !runningRun);
@@ -1633,8 +1718,24 @@ export function AgentWorkspaceWindow({
       ? rawMentions.filter((token) => Boolean(resolveMentionToken(knownAgents, token)))
       : rawMentions;
     const channelOverrideSafetyMode = channelSafetyOverrides[targetChannelId];
+    const runtimeOverrideForTurn =
+      singleTurnRuntimeOverride?.channelId === targetChannelId
+        ? singleTurnRuntimeOverride.providerId
+        : undefined;
     try {
       const attachments = await encodeDraftAttachments(payload.attachments);
+      if (selectedWorkstationDeviceId) {
+        await workspaceRpc("cloud_workstation_dispatch", {
+          targetDeviceId: selectedWorkstationDeviceId,
+          text,
+          channelId: targetChannelId,
+          ...(primaryAgent?.id ? { agentId: primaryAgent.id } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(channelOverrideSafetyMode ? { executionSafetyMode: channelOverrideSafetyMode } : {}),
+        });
+        chatScroll.scrollToBottom("instant");
+        return true;
+      }
       await invoke("agent_send", {
         request: {
           requestId: payload.requestId || crypto.randomUUID(),
@@ -1643,8 +1744,12 @@ export function AgentWorkspaceWindow({
           channelId: targetChannelId,
           mentions,
           ...(channelOverrideSafetyMode ? { executionSafetyMode: channelOverrideSafetyMode } : {}),
+          ...(runtimeOverrideForTurn ? { runtimeProviderId: runtimeOverrideForTurn } : {}),
         },
       });
+      if (runtimeOverrideForTurn) {
+        setSingleTurnRuntimeOverride(null);
+      }
       chatScroll.scrollToBottom("instant");
       await loadBundle(targetChannelId);
       return true;
@@ -1654,15 +1759,45 @@ export function AgentWorkspaceWindow({
     } finally {
       setSending(false);
     }
-  }, [bundle?.agents, channelSafetyOverrides, chatScroll.scrollToBottom, loadBundle]);
+  }, [
+    bundle?.agents,
+    channelSafetyOverrides,
+    chatScroll.scrollToBottom,
+    loadBundle,
+    primaryAgent?.id,
+    selectedWorkstationDeviceId,
+    singleTurnRuntimeOverride,
+  ]);
 
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
     let mounted = true;
-    type DeepLinkCmd = { action: "task" | "run" | "open"; rawUrl: string; params: Record<string, string> };
+    type DeepLinkCmd = { action: "task" | "run" | "open" | "auth"; rawUrl: string; params: Record<string, string> };
     const handleDeepLink = async (cmd: DeepLinkCmd) => {
       if (!mounted || !cmd) return;
       const p = cmd.params ?? {};
+      if (cmd.action === "auth") {
+        const provider = p.provider === "google" ? "google" : "github";
+        const grantCode = (p.code || "").trim();
+        if (grantCode) {
+          try {
+            const nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_oauth_complete", {
+              provider,
+              grantCode,
+              ...(p.state ? { state: p.state } : {}),
+            });
+            if (mounted) {
+              setCloudStatus(nextStatus);
+              setSettingsPage("sync");
+              setSection("settings");
+              showDotWhisper("Keyline 官方云 OAuth 登录成功");
+            }
+          } catch (failure) {
+            if (mounted) setError(errorText(failure));
+          }
+        }
+        return;
+      }
       if (cmd.action === "open") {
         if (p.taskId) {
           await focusMatterByIdRef.current(p.taskId);
@@ -7252,6 +7387,183 @@ export function AgentWorkspaceWindow({
                     onCancelCommand={(jobId) => handleCancelAsyncCommand(jobId)}
                     onFetchStatus={handleFetchAsyncCommandStatus}
                   />
+                </div>
+              )}
+
+              {cloudStatus && cloudStatus.remotePendingApprovals.length > 0 && (
+                <div className="pp-cloud-banner-stack">
+                  {cloudStatus.remotePendingApprovals.slice(0, 2).map((ap) => (
+                    <div key={ap.approvalId} className="pp-cloud-banner is-approval" role="region" aria-label="异机待办审批">
+                      <div className="pp-cloud-banner-copy">
+                        <span className="pp-cloud-badge is-warm">异机审批 · {ap.requestDeviceName}</span>
+                        <span className="pp-cloud-banner-title">{ap.title}</span>
+                        {ap.summary && <span className="pp-cloud-banner-sub">{ap.summary}</span>}
+                      </div>
+                      <div className="pp-cloud-banner-actions">
+                        {ap.actionKind === "secret_input" ? (
+                          <span className="pp-cloud-badge">需在发起设备安全录入</span>
+                        ) : (
+                          <>
+                            <Button
+                              variant="filled"
+                              size="small"
+                              disabled={resolvingRemoteApprovalId === ap.approvalId}
+                              onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "approved", ap.options?.[0]?.id)}
+                            >
+                              批准
+                            </Button>
+                            <Button
+                              variant="capsule"
+                              size="small"
+                              disabled={resolvingRemoteApprovalId === ap.approvalId}
+                              onClick={() => void handleResolveWorkspaceRemoteApproval(ap, "rejected", "cancel")}
+                            >
+                              拒绝
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {currentChannelRemoteRuns.length > 0 && (
+                <div className="pp-cloud-banner-stack">
+                  {currentChannelRemoteRuns.map((run) => (
+                    <div key={run.dispatchId} className="pp-cloud-banner is-remote-run" role="status">
+                      <div className="pp-cloud-banner-copy">
+                        <span className="pp-cloud-badge is-accent">
+                          远端工位 · {run.targetDeviceName}（{
+                            run.phase === "completed"
+                              ? "已完成"
+                              : run.phase === "failed"
+                                ? "失败"
+                                : run.phase === "stopped"
+                                  ? "已停止"
+                                  : "执行中…"
+                          }）
+                        </span>
+                        <span className="pp-cloud-banner-sub">
+                          {run.error
+                            ? run.error
+                            : run.text
+                              ? run.text.slice(-260)
+                              : (run.prompt ? `已派发：${run.prompt.slice(0, 100)}` : "等待工位响应…")}
+                        </span>
+                      </div>
+                      {(run.phase === "dispatching" || run.phase === "started" || run.phase === "delta" || run.phase === "thinking" || run.phase === "tool") && (
+                        <div className="pp-cloud-banner-actions">
+                          <Button
+                            variant="capsule"
+                            size="small"
+                            onClick={() => {
+                              void workspaceRpc("cloud_workstation_stop", {
+                                dispatchId: run.dispatchId,
+                                targetDeviceId: run.targetDeviceId,
+                              });
+                            }}
+                          >
+                            停止
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!selectedWorkstationDeviceId && primaryAgentEngineConsistency?.silentDowngradeBlocked && !activeSingleTurnOverride && (
+                <div className="pp-cloud-banner-stack">
+                  <div className="pp-cloud-banner is-guardrail" role="alert">
+                    <div className="pp-cloud-banner-copy">
+                      <span className="pp-cloud-badge is-warm">引擎一致性护栏</span>
+                      <span className="pp-cloud-banner-title">
+                        本机未就绪原装引擎「{primaryAgentEngineConsistency.primaryProviderName}」（已阻止静默降级）
+                      </span>
+                      <span className="pp-cloud-banner-sub">{primaryAgentEngineConsistency.message}</span>
+                    </div>
+                    <div className="pp-cloud-banner-actions">
+                      {primaryAgentEngineConsistency.matchingRemoteDevices[0] && (
+                        <Button
+                          variant="filled"
+                          size="small"
+                          onClick={() => setSelectedWorkstationDeviceId(primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceId)}
+                        >
+                          切到「{primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName}」原装执行
+                        </Button>
+                      )}
+                      {primaryAgentEngineConsistency.canInstallLocally && (
+                        <Button
+                          variant="capsule"
+                          size="small"
+                          onClick={() => runtimeInstallManager.openModal()}
+                        >
+                          本机安装 / 登录
+                        </Button>
+                      )}
+                      {currentChannel && primaryAgentEngineConsistency.localAlternatives[0] && (
+                        <Button
+                          variant="text"
+                          size="small"
+                          onClick={() => setSingleTurnRuntimeOverride({
+                            channelId: currentChannel.id,
+                            providerId: primaryAgentEngineConsistency.localAlternatives[0]!.id,
+                            providerName: primaryAgentEngineConsistency.localAlternatives[0]!.name,
+                          })}
+                        >
+                          仅本次改用 {primaryAgentEngineConsistency.localAlternatives[0]!.name}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId || activeSingleTurnOverride) && (
+                <div className="pp-cloud-workstation-bar" role="region" aria-label="执行工位选择">
+                  <span className="pp-cloud-workstation-label">
+                    {selectedWorkstationDeviceId
+                      ? `将在「${onlinePeerWorkstations.find((d) => d.deviceId === selectedWorkstationDeviceId)?.name ?? "远端工位"}」执行`
+                      : "工作台：本机"}
+                  </span>
+                  {onlinePeerWorkstations.length > 0 && (
+                    <div className="pp-cloud-workstation-pills">
+                      <button
+                        type="button"
+                        className={`pp-cloud-workstation-pill${!selectedWorkstationDeviceId ? " is-active" : ""}`}
+                        onClick={() => setSelectedWorkstationDeviceId(null)}
+                      >
+                        本机
+                      </button>
+                      {onlinePeerWorkstations.map((dev) => (
+                        <button
+                          key={dev.deviceId}
+                          type="button"
+                          className={`pp-cloud-workstation-pill${selectedWorkstationDeviceId === dev.deviceId ? " is-active" : ""}`}
+                          onClick={() => {
+                            setSelectedWorkstationDeviceId(dev.deviceId);
+                            setSingleTurnRuntimeOverride(null);
+                          }}
+                        >
+                          <span className="pp-cloud-online-dot" aria-hidden="true" />
+                          {dev.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {activeSingleTurnOverride && !selectedWorkstationDeviceId && (
+                    <span className="pp-cloud-override-pill">
+                      仅本次临时改用：{activeSingleTurnOverride.providerName}
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        onClick={() => setSingleTurnRuntimeOverride(null)}
+                      >
+                        取消
+                      </button>
+                    </span>
+                  )}
                 </div>
               )}
 
