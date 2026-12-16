@@ -727,7 +727,7 @@ export function CloudSyncPreferences() {
 
       {showPicker && (
         <SettingsGroup
-          title={isActive ? "更换同步云盘" : "选择同步云盘"}
+          title={isActive ? "更换同步云盘（单选）" : "选择同步云盘（单选）"}
           actions={isActive ? (
             <span className="sync-dot-pill is-idle">
               当前仍使用 {PROVIDER_TITLES[config.provider]}，点击下方「切换」前不会中断同步
@@ -786,13 +786,16 @@ export function CloudSyncPreferences() {
                     <div className="sync-provider-tile-copy">
                       <div className="sync-provider-card-head">
                         <span className="sync-provider-card-title">{item.title}</span>
-                        {isCurrentActive ? (
-                          <span className="sync-pill is-accent">当前使用</span>
-                        ) : showDetected ? (
-                          <span className="sync-pill is-green">已检测到</span>
-                        ) : item.tag ? (
-                          <span className="sync-pill is-warm">{item.tag}</span>
-                        ) : null}
+                        <span className="sync-provider-card-head-right">
+                          {isCurrentActive ? (
+                            <span className="sync-pill is-accent">当前使用</span>
+                          ) : showDetected ? (
+                            <span className="sync-pill is-green">已检测到</span>
+                          ) : item.tag ? (
+                            <span className="sync-pill is-warm">{item.tag}</span>
+                          ) : null}
+                          <span className="sync-radio-indicator" aria-hidden="true" />
+                        </span>
                       </div>
                       <span className="sync-provider-card-desc">{item.subtitle}</span>
                     </div>
@@ -803,7 +806,7 @@ export function CloudSyncPreferences() {
 
             {!draft && !isActive && (
               <div className="sync-picker-hint">
-                点击上方任意云盘查看并填写连接信息，确认无误后再点击「开启同步」。
+                同一时间仅绑定一个主同步云盘，点击上方云盘配置并确认后即可开启，随时可无损切换。
               </div>
             )}
           </div>
@@ -895,6 +898,7 @@ export function CloudSyncPreferences() {
                 <div className="sync-inline-controls">
                   <SettingsInput
                     value={draft.syncFolderPath}
+                    title={draft.syncFolderPath}
                     onChange={(e) => {
                       setDraft((cur) => (cur ? { ...cur, syncFolderPath: e.target.value } : cur));
                       setTestResult(null);
@@ -1087,6 +1091,7 @@ export function CloudSyncPreferences() {
                   <div className="sync-inline-controls">
                     <SettingsInput
                       value={config.syncFolderPath ?? ""}
+                      title={config.syncFolderPath ?? ""}
                       onChange={(e) => setConfig({ ...config, syncFolderPath: e.target.value })}
                       onBlur={(e) => void patchConfig({ syncFolderPath: e.target.value })}
                       placeholder={suggestedPath ?? "~/KeylineSync"}
