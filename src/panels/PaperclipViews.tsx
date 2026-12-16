@@ -3295,7 +3295,7 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
     title: "数据与生态",
     items: [
       { id: "sync", label: "云同步", summary: "通过 iCloud、坚果云、Dropbox 或自建云盘在多台电脑间自动同步，数据归你所有。" },
-      { id: "usage", label: "用量统计", summary: "按执行引擎、伙伴、项目与日期查看 Token 消耗、调用次数与分层路由设置。" },
+      { id: "usage", label: "用量统计", summary: "按执行引擎、伙伴、项目与日期查看 Token 消耗与调用次数统计。" },
       { id: "backup", label: "备份与恢复", summary: "手动导出或还原本地备份、管理自动时光机，以及在遇到问题时导出排错日志。" },
     ],
   },
