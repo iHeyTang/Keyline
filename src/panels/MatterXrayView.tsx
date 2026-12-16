@@ -45,7 +45,8 @@ import {
 } from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
 import { buildMatterGroupRoster } from "../shared/matter-group-members";
-import { emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
+import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
@@ -554,12 +555,15 @@ export const MatterXrayView = memo(function MatterXrayView({
   onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
 }) {
+  const matter = xray?.matter ?? fallbackMatter;
+  const matterId = matter?.task.id;
+  const matterDraftPersistenceKey = matterId ? matterDraftKey(matterId) : null;
   const {
     store: instructionDraftStore,
     updateDraft: setInstructionDraft,
     hasText: instructionHasText,
     hasAttachments: instructionHasAttachments,
-  } = useIsolatedAgentDraft();
+  } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [infoBusyKey, setInfoBusyKey] = useState<string | null>(null);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const headerProjectBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -736,8 +740,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!compactHeaderActions) setHeaderMoreOpen(false);
   }, [compactHeaderActions]);
 
-  const matter = xray?.matter ?? fallbackMatter;
-  const matterId = matter?.task.id;
   const workingLedger = matter?.workingLedger;
   const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger]);
   const matterProjectId = matter?.task.projectId ?? null;
@@ -758,7 +760,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     const prevProjId = prevProjectIdRef.current;
     prevMatterIdRef.current = matterId;
     prevProjectIdRef.current = matterProjectId;
-    setInstructionDraft(emptyAgentDraft());
     setPreviewArtifact(null);
     setInfoBusyKey(null);
     setExpandedSubtaskId(null);
@@ -1356,10 +1357,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   }, [matterId]);
 
-  useEffect(() => {
-    setInstructionDraft(emptyAgentDraft());
-  }, [matterId]);
-
   const handleStopTask = useCallback(async (targetTaskId: string) => {
     if (stoppingTaskId) return;
     setStoppingTaskId(targetTaskId);
@@ -1771,10 +1768,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!willDockInQueue) {
       threadScroll.scrollToBottom("instant");
     }
+    const submittedMatterId = matter.task.id;
     try {
-      await onInstructMatter(matter.task.id, composedText, submission.attachments, deliveryMode);
+      await onInstructMatter(submittedMatterId, composedText, submission.attachments, deliveryMode);
       lastAutoSummonTextRef.current = undefined;
-      setInstructionDraft(emptyAgentDraft());
+      composerDraftCache.clearIfRequestMatches(matterDraftKey(submittedMatterId), submission.requestId);
       if (!willDockInQueue) {
         requestAnimationFrame(() => threadScroll.scrollToBottom("instant"));
       }
