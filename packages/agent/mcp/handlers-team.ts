@@ -83,7 +83,7 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
-import { normalizeMatterRelayIntent } from "../matter-relay.ts";
+import { normalizeMatterContextMode, normalizeMatterRelayIntent } from "../matter-relay.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -530,8 +530,11 @@ export async function handleTeamMcpTool(
           throw new Error(`目标伙伴「${targetAgent.name}」已归档，无法接收交接。`);
         }
         const intent = normalizeMatterRelayIntent(args.intent);
-        if (toAgentId === grant.agentId && intent !== "review") {
-          throw new Error("不能把球传给自己；如需以空白独立上下文自我复核请设置 intent='review' 或调用 independent_verify，否则请直接推进或传球给其他伙伴。");
+        const contextMode = normalizeMatterContextMode(args.contextMode);
+        const freshContext = typeof args.freshContext === "boolean" ? args.freshContext : undefined;
+        const requestsCleanSelf = contextMode === "clean" || freshContext === true || intent === "review";
+        if (toAgentId === grant.agentId && !requestsCleanSelf) {
+          throw new Error("不能把球传给自己；如需以干净上下文重新独立审视请设置 contextMode='clean'，否则请直接推进或交给其他伙伴。");
         }
         const returnToAgentId = typeof args.returnToAgentId === "string" && args.returnToAgentId.trim()
           ? args.returnToAgentId.trim()
@@ -542,7 +545,6 @@ export async function handleTeamMcpTool(
             throw new Error(`指定的回传伙伴「${returnAgent.name}」已归档，无法自动回传。`);
           }
         }
-        const freshContext = typeof args.freshContext === "boolean" ? args.freshContext : undefined;
         const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
         const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
@@ -563,6 +565,7 @@ export async function handleTeamMcpTool(
             summary,
             ...(nextAction ? { nextAction } : {}),
             intent,
+            ...(contextMode ? { contextMode } : {}),
             ...(freshContext !== undefined ? { freshContext } : {}),
             ...(returnToAgentId ? { returnToAgentId } : {}),
             ...(artifactIds.length > 0 ? { artifactIds } : {}),

@@ -839,13 +839,11 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
   if (lower === "team_handoff" || lower.endsWith("__team_handoff")) {
     const subject = typeof rec?.subject === "string" ? rec.subject.trim() : "";
     const intent = typeof rec?.intent === "string" ? rec.intent.trim() : "";
-    const prefix = intent === "review"
-      ? "邀请独立复核"
-      : intent === "revision"
-        ? "打回修改"
-        : intent === "report_back"
-          ? "回传结果"
-          : "传球接力";
+    const prefix = intent === "revision"
+      ? "交回修改"
+      : intent === "report_back"
+        ? "交回结果"
+        : "邀请伙伴协助";
     return subject ? `${prefix} · ${truncateText(subject, 48)}` : prefix;
   }
 

@@ -867,7 +867,7 @@ export class BackgroundStore {
   listRunningConversationTaskIds(rootTaskId: string): string[] {
     const rows = this.db.prepare(`SELECT id FROM background_tasks
       WHERE (id = ? OR root_task_id = ?)
-        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review')
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
         AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
     return rows.map((r) => r.id);
   }
@@ -875,7 +875,7 @@ export class BackgroundStore {
   listQueuedConversationTaskIds(rootTaskId: string): string[] {
     const rows = this.db.prepare(`SELECT id FROM background_tasks
       WHERE (id = ? OR root_task_id = ?)
-        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review')
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
         AND status = 'queued'
       ORDER BY priority DESC, created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as { id: string }[];
     return rows.map((r) => r.id);

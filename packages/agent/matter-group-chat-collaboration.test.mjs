@@ -81,7 +81,7 @@ test("subtasks and reviews appear live in Matter timeline while queued/running a
   assert.equal(queuedPres.kind, "agent_message");
   assert.equal(queuedPres.turnKind, "subtask");
   assert.equal(queuedPres.taskStatus, "queued");
-  assert.equal(queuedPres.badge.label, "子步骤 · 排队中");
+  assert.equal(queuedPres.badge?.label, "排队中");
 
   const queuedModel = buildMatterThreadModel({
     matter: queuedXray.matter,
@@ -109,7 +109,7 @@ test("subtasks and reviews appear live in Matter timeline while queued/running a
     timeline: runningXray.timeline,
   });
   assert.equal(runningPres.kind, "agent_message");
-  assert.equal(runningPres.badge.label, "子步骤 · 执行中");
+  assert.equal(runningPres.badge, undefined, "active partner turns must not render noisy status badges");
 
   // 3. After completion with a long (>800 char) report: full body MUST NOT be truncated to 480 chars!
   const longReport = `自查完成，详细清理清单如下：\n${"A".repeat(750)}\n全部验证通过。`;
@@ -175,7 +175,8 @@ test("/review inside a Matter directly invites a reviewer partner into the group
   });
   assert.equal(reviewPres.kind, "agent_message");
   assert.equal(reviewPres.turnKind, "review");
-  assert.equal(reviewPres.badge.tone, "purple");
+  assert.equal(reviewPres.badge?.label, "排队中");
+  assert.equal(reviewPres.badge?.tone, "muted");
 
   // Finish reviewer's turn and confirm next follow-up to owner receives reviewer's findings!
   const revRun = startRunForTask(store, reviewTasks1[0], qa.id, matter.task.channelId);

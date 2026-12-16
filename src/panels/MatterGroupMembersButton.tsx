@@ -25,13 +25,12 @@ interface DraftStoreLike {
 }
 
 const LIVE_STATE_LABEL: Record<MatterGroupMember["liveState"], string> = {
-  reviewing: "独立复核中",
   working: "工作中",
   queued: "排队中",
   idle: "",
 };
 
-const POPOVER_WIDTH = 312;
+const POPOVER_WIDTH = 304;
 const VIEWPORT_MARGIN = 10;
 
 export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
@@ -39,13 +38,13 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
   compact = false,
   disabled = false,
   onMentionPartner,
-  onInviteReview,
+  onStopTask,
 }: {
   roster: MatterGroupRoster;
   compact?: boolean;
   disabled?: boolean;
   onMentionPartner: (agent: AgentProfile) => void;
-  onInviteReview: (agent: AgentProfile) => void;
+  onStopTask?: (taskId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -104,17 +103,17 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
   const hasAnyActive = roster.activeMembers.length > 0;
 
   const buttonLabel = firstActivePeer
-    ? `${firstActivePeer.agent.name} ${firstActivePeer.liveState === "reviewing" ? "复核中" : "工作中"}${roster.activePeerMembers.length > 1 ? ` +${roster.activePeerMembers.length - 1}` : ""}`
-    : `${roster.members.length} 位伙伴`;
+    ? `${firstActivePeer.agent.name} 工作中${roster.activePeerMembers.length > 1 ? ` +${roster.activePeerMembers.length - 1}` : ""}`
+    : `${roster.members.length} 位成员`;
 
   const tooltipText = roster.invitablePeers.length > 0
-    ? `当前任务群聊成员（${roster.members.length} 位）· 点击查看或邀请伙伴协作/复核`
-    : `当前任务群聊成员（${roster.members.length} 位）· 点击点名发言或发起复核`;
+    ? `当前任务成员（${roster.members.length} 位）· 点击查看或拉入其他伙伴`
+    : `当前任务成员（${roster.members.length} 位）· 点击 @ 指定成员发言`;
 
   const renderMemberRow = (member: MatterGroupMember) => {
     const isActive = member.liveState !== "idle";
     const statusText = LIVE_STATE_LABEL[member.liveState];
-    const scene = member.liveState === "reviewing" || member.liveState === "working"
+    const scene = member.liveState === "working"
       ? "tooling"
       : member.liveState === "queued"
         ? "thinking"
@@ -145,23 +144,33 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
           <div className="pp-matter-member-copy">
             <div className="pp-matter-member-name-line">
               <span className="pp-matter-member-name">{member.agent.name}</span>
-              <span
-                className="pp-matter-member-role"
-                data-tone={member.isOwner ? "owner" : member.roleLabel === "独立复核" ? "purple" : "muted"}
-              >
-                {member.roleLabel}
-              </span>
+              {member.isOwner && (
+                <span className="pp-matter-member-role" data-tone="owner">
+                  负责人
+                </span>
+              )}
             </div>
             {(statusText || member.agent.roleTitle) && (
               <span className="pp-matter-member-sub">
-                {statusText
-                  ? (member.activeTaskTitle ? `${statusText} · ${member.activeTaskTitle}` : statusText)
-                  : member.agent.roleTitle}
+                {statusText || member.agent.roleTitle}
               </span>
             )}
           </div>
         </div>
         <div className="pp-matter-member-actions">
+          {isActive && member.activeTaskId && onStopTask && (
+            <button
+              type="button"
+              className="pp-matter-member-act-btn"
+              disabled={disabled}
+              onClick={() => {
+                setOpen(false);
+                onStopTask(member.activeTaskId!);
+              }}
+            >
+              停止
+            </button>
+          )}
           <button
             type="button"
             className="pp-matter-member-act-btn"
@@ -172,18 +181,6 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
             }}
           >
             @发言
-          </button>
-          <button
-            type="button"
-            className="pp-matter-member-act-btn"
-            data-tone="purple"
-            disabled={disabled}
-            onClick={() => {
-              setOpen(false);
-              onInviteReview(member.agent);
-            }}
-          >
-            复核
           </button>
         </div>
       </div>
@@ -267,7 +264,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
               <div className="pp-header-menu-sep" />
               <div className="pp-matter-members-section">
                 <div className="pp-matter-members-section-head">
-                  <span>邀请伙伴加入协同</span>
+                  <span>拉其他伙伴加入</span>
                 </div>
                 <div className="pp-matter-members-list">
                   {roster.invitablePeers.map((peer) => (
@@ -295,19 +292,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
                             onMentionPartner(peer);
                           }}
                         >
-                          @邀请
-                        </button>
-                        <button
-                          type="button"
-                          className="pp-matter-member-act-btn"
-                          data-tone="purple"
-                          disabled={disabled}
-                          onClick={() => {
-                            setOpen(false);
-                            onInviteReview(peer);
-                          }}
-                        >
-                          请复核
+                          拉入任务
                         </button>
                       </div>
                     </div>
@@ -341,7 +326,6 @@ export const MatterComposerRoutingStrip = memo(function MatterComposerRoutingStr
   );
   const hint = resolveMatterComposerRouting({
     text: draft.text,
-    commandId: draft.command?.id ?? null,
     agents,
     ownerId,
     ownerName,

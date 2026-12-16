@@ -1,6 +1,7 @@
 import type { BackgroundTask, MailboxMessage } from "./protocol.ts";
 
 export type MatterRelayIntent = "collaborate" | "review" | "revision" | "report_back";
+export type MatterContextMode = "clean" | "continue";
 
 export const DEFAULT_MATTER_RELAY_MAX_HOPS = 10;
 
@@ -23,6 +24,7 @@ export interface MatterRelayWaveState {
 export interface MatterRelayMailInfo {
   mailId: string;
   intent: MatterRelayIntent;
+  contextMode: MatterContextMode;
   hop: number;
   maxHops: number;
   waveId?: string;
@@ -54,6 +56,35 @@ export function normalizeMatterRelayIntent(value: unknown): MatterRelayIntent {
   return "collaborate";
 }
 
+export function normalizeMatterContextMode(value: unknown): MatterContextMode | undefined {
+  if (value === "clean" || value === "continue") return value;
+  return undefined;
+}
+
+/**
+ * Harness-level context hygiene policy (domain-agnostic):
+ * - Explicit `contextMode` / `freshContext` always wins.
+ * - Cross-member handoff to a partner who has not yet built their own session in this task
+ *   (or any fresh-eyes request) defaults to `"clean"` (isolated clean context, zero peer noise).
+ * - Returning to a partner who already has their own task session defaults to `"continue"`
+ *   (resuming only that partner's own session while still receiving only public group updates).
+ */
+export function resolveMatterRelayContextMode(params: {
+  explicitContextMode?: unknown;
+  explicitFreshContext?: unknown;
+  intent?: MatterRelayIntent;
+  targetHasPriorRunInMatter?: boolean;
+}): MatterContextMode {
+  const explicit = normalizeMatterContextMode(params.explicitContextMode);
+  if (explicit) return explicit;
+  if (typeof params.explicitFreshContext === "boolean") {
+    return params.explicitFreshContext ? "clean" : "continue";
+  }
+  if (params.intent === "review") return "clean";
+  if (params.intent === "revision" || params.intent === "report_back") return "continue";
+  return params.targetHasPriorRunInMatter ? "continue" : "clean";
+}
+
 export function isRelayTaskRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
   return requestId.startsWith("relay:") || requestId.startsWith("mail:");
@@ -61,7 +92,7 @@ export function isRelayTaskRequestId(requestId?: string | null): boolean {
 
 export function isFreshContextRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
-  return /^relay:[^:]+:fresh:/.test(requestId);
+  return /^relay:[^:]+:(?:fresh|clean):/.test(requestId);
 }
 
 export function isMatterRelayMail(mail: Pick<MailboxMessage, "kind" | "hopCount" | "metadata">): boolean {
@@ -125,9 +156,14 @@ export function extractMatterRelayInfoFromMail(mail: MailboxMessage): MatterRela
   const hop = asPositiveInt(meta.relayHop) ?? (mail.hopCount > 0 ? mail.hopCount : 1);
   const maxHops = asPositiveInt(meta.relayMaxHops) ?? DEFAULT_MATTER_RELAY_MAX_HOPS;
   const wokenTaskId = asTrimmed(meta.wokenTaskId) ?? asTrimmed(meta.reviewTaskId);
+  const freshContext = meta.contextMode === "clean"
+    || meta.freshContext === true
+    || (meta.contextMode !== "continue" && intent === "review");
+  const contextMode: MatterContextMode = freshContext ? "clean" : "continue";
   return {
     mailId: mail.id,
     intent,
+    contextMode,
     hop,
     maxHops,
     ...(asTrimmed(meta.relayWaveId) ? { waveId: asTrimmed(meta.relayWaveId) } : {}),
@@ -138,7 +174,7 @@ export function extractMatterRelayInfoFromMail(mail: MailboxMessage): MatterRela
       ? { toAgentId: asTrimmed(meta.relayToAgentId) ?? mail.toAgentId }
       : {}),
     ...(asTrimmed(meta.returnToAgentId) ? { returnToAgentId: asTrimmed(meta.returnToAgentId) } : {}),
-    freshContext: meta.freshContext === true || intent === "review",
+    freshContext,
     autoReturn: meta.autoReturn === true,
     ...(wokenTaskId ? { wokenTaskId } : {}),
     ...(asTrimmed(meta.sourceTaskId) ? { sourceTaskId: asTrimmed(meta.sourceTaskId) } : {}),
