@@ -1,89 +1,173 @@
-.pp-update-banner {
+/* Compact sidebar-footer update card — visually aligned with RuntimeBackgroundUpdateCard (.rt-bg-card) */
+.pp-update-card {
+  position: relative;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 14px;
-  margin: 0 12px 6px;
-  border-radius: 10px;
-  background: var(--pp-surface-subtle, #f5f5f7);
-  border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 8%));
-  color: var(--keyline-text-primary, #18191c);
-  font-size: 12px;
-  line-height: 1.35;
-  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 7px 8px 8px;
+  border-radius: 9px;
+  border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 10%));
+  background: color-mix(in srgb, var(--keyline-surface-dialog, #fff) 78%, transparent);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  animation: pp-update-card-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.pp-update-banner.is-draining {
-  background: color-mix(in srgb, var(--keyline-accent, #0a84ff) 9%, var(--pp-surface-subtle, #f5f5f7));
-  border-color: color-mix(in srgb, var(--keyline-accent, #0a84ff) 26%, transparent);
+.pp-update-card:hover {
+  background: color-mix(in srgb, var(--keyline-surface-dialog, #fff) 92%, transparent);
 }
 
-.pp-update-banner.is-ui-only {
-  background: color-mix(in srgb, #22c55e 8%, var(--pp-surface-subtle, #f5f5f7));
-  border-color: color-mix(in srgb, #22c55e 24%, transparent);
+.pp-update-card[data-state="draining"] {
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, var(--keyline-surface-border, rgb(0 0 0 / 10%)));
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 6%, var(--keyline-surface-dialog, #fff));
 }
 
-.pp-update-banner-left {
+.pp-update-card[data-state="ui_only"] {
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 30%, var(--keyline-surface-border, rgb(0 0 0 / 10%)));
+}
+
+@keyframes pp-update-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pp-update-card-head {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 7px;
   min-width: 0;
+}
+
+.pp-update-card-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  color: var(--keyline-accent, #2563eb);
+}
+
+.pp-update-card-icon[data-state="ui_only"] {
+  color: var(--keyline-status-success, #22c55e);
+}
+
+.pp-update-spinner {
+  display: block;
+}
+
+.pp-update-spinner-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--keyline-accent, #2563eb) 22%, transparent);
+  stroke-width: 1.75;
+}
+
+.pp-update-spinner-arc {
+  fill: none;
+  stroke: var(--keyline-accent, #2563eb);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-dasharray: 14 26;
+  transform-origin: 8px 8px;
+  animation: pp-update-orbit-spin 0.95s linear infinite;
+}
+
+@keyframes pp-update-orbit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pp-update-card-copy {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
-.pp-update-banner-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--keyline-accent, #0a84ff);
-  flex-shrink: 0;
-}
-
-.pp-update-banner.is-ui-only .pp-update-banner-dot {
-  background: #22c55e;
-}
-
-.pp-update-banner.is-draining .pp-update-banner-dot {
-  animation: pp-update-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes pp-update-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.84); }
-}
-
-.pp-update-banner-title {
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.pp-update-banner-detail {
-  color: var(--pp-glass-ink-muted, rgb(0 0 0 / 58%));
-  white-space: nowrap;
+.pp-update-card-title {
+  font-size: 11.5px;
+  font-weight: 560;
+  line-height: 1.25;
+  color: var(--keyline-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
-  min-width: 0;
+  white-space: nowrap;
 }
 
-.pp-update-banner-actions {
-  display: flex;
+.pp-update-card-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-update-card-dismiss {
+  appearance: none;
+  border: 0;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: -1px -2px 0 0;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+  justify-content: center;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  opacity: 0.6;
+  cursor: pointer;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.pp-update-card-dismiss:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--keyline-state-hover, rgb(0 0 0 / 7%));
+  color: var(--keyline-text-primary);
+}
+
+.pp-update-card-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-update-card-actions.is-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px;
 }
 
 .pp-update-btn {
   appearance: none;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  padding: 4px 10px;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.3;
+  border: 0;
+  border-radius: 6px;
+  padding: 4.5px 7px;
+  width: 100%;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 530;
+  line-height: 1.25;
+  text-align: center;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background-color 120ms ease, opacity 120ms ease;
 }
 
@@ -103,40 +187,45 @@
 
 .pp-update-btn-secondary {
   background: var(--pp-surface-control, rgb(0 0 0 / 5%));
-  color: var(--keyline-text-primary, #18191c);
+  color: var(--keyline-text-primary);
 }
 
 .pp-update-btn-secondary:hover:not(:disabled) {
   background: var(--pp-nav-active-bg, rgb(0 0 0 / 9%));
 }
 
-.pp-update-btn-ghost {
-  background: transparent;
-  color: var(--pp-glass-ink-muted, rgb(0 0 0 / 60%));
+.pp-update-card-bar {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 12%, transparent);
+  overflow: hidden;
+  pointer-events: none;
 }
 
-.pp-update-btn-ghost:hover:not(:disabled) {
-  background: var(--pp-nav-hover-bg, rgb(0 0 0 / 4%));
-  color: var(--keyline-text-primary, #18191c);
+.pp-update-card-bar-fill {
+  position: absolute;
+  inset-block: 0;
+  width: 44%;
+  border-radius: 999px;
+  background: var(--keyline-accent, #2563eb);
+  animation: pp-update-progress-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-.pp-update-btn-dismiss {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--pp-ink-faint, rgb(0 0 0 / 42%));
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
+@keyframes pp-update-progress-slide {
+  0% {
+    left: -44%;
+  }
+  100% {
+    left: 100%;
+  }
 }
 
-.pp-update-btn-dismiss:hover:not(:disabled) {
-  background: var(--pp-nav-hover-bg, rgb(0 0 0 / 5%));
-  color: var(--keyline-text-primary, #18191c);
+@media (prefers-reduced-motion: reduce) {
+  .pp-update-card,
+  .pp-update-spinner-arc,
+  .pp-update-card-bar-fill {
+    animation: none !important;
+  }
 }
