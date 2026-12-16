@@ -2354,3 +2354,102 @@ if (mode.includes("cli-active-1")) {
   assert.ok(failed2);
   assert.match(failed2.error, /本地 CLI 执行超时（连续 .*无响应）。/);
 });
+
+test("CliProcessAdapter forwards request.extraWritableDirs in non-readonly modes and omits them in readonly mode", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-extra-writable-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const larkConfigDir = join(dir, ".lark-cli");
+  const larkTokenDir = join(dir, "lark-token-store");
+  mkdirSync(larkConfigDir, { recursive: true });
+  mkdirSync(larkTokenDir, { recursive: true });
+
+  const mockCodex = join(dir, "mock-codex-argv.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+console.log(JSON.stringify({ argv: process.argv.slice(2) }));
+`, { mode: 0o755 });
+
+  const provider = {
+    id: "rt:codex-argv-test",
+    name: "Codex Mock",
+    preset: "codex",
+    kind: "cli_process",
+    command: mockCodex,
+    config: {
+      argsTemplate: ["exec", "--no-app-server", "--json", "-C", "{{cwd}}"],
+      promptMode: "stdin",
+      outputMode: "plain_text",
+    },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:codex-argv",
+    slug: "codex-argv",
+    name: "Codex Argv Agent",
+    description: "",
+    avatar: { emoji: "🧪", color: "#3b82f6" },
+    runtimeProviderId: provider.id,
+    systemPrompt: "",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: [],
+    mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
+    memoryMode: "shared_global",
+    maxConcurrency: 1,
+    isBuiltin: false,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const adapter = new CliProcessAdapter();
+  t.after(() => adapter.dispose());
+
+  // 1. auto_approve mode forwards request.extraWritableDirs
+  const evAuto = [];
+  await adapter.run({
+    runId: "extra-auto-1",
+    channelId: "ch-extra",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "hello",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "t1"),
+    extraWritableDirs: [larkConfigDir, larkTokenDir],
+    executionSafetyMode: "auto_approve",
+    timeoutMs: 5_000,
+    signal: new AbortController().signal,
+  }, (e) => evAuto.push(e));
+  const compAuto = evAuto.find((e) => e.type === "completed");
+  assert.ok(compAuto, `expected completion, got: ${JSON.stringify(evAuto)}`);
+  const argvAuto = JSON.parse(compAuto.finalText.trim()).argv;
+  assert.ok(argvAuto.includes(larkConfigDir), `expected ${larkConfigDir} in ${JSON.stringify(argvAuto)}`);
+  assert.ok(argvAuto.includes(larkTokenDir), `expected ${larkTokenDir} in ${JSON.stringify(argvAuto)}`);
+
+  // 2. readonly mode must NOT include request.extraWritableDirs
+  const evRo = [];
+  await adapter.run({
+    runId: "extra-ro-2",
+    channelId: "ch-extra",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "hello",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "t2"),
+    extraWritableDirs: [larkConfigDir, larkTokenDir],
+    executionSafetyMode: "readonly",
+    timeoutMs: 5_000,
+    signal: new AbortController().signal,
+  }, (e) => evRo.push(e));
+  const compRo = evRo.find((e) => e.type === "completed");
+  assert.ok(compRo, `expected completion, got: ${JSON.stringify(evRo)}`);
+  const argvRo = JSON.parse(compRo.finalText.trim()).argv;
+  assert.equal(argvRo.includes(larkConfigDir), false, "readonly mode must exclude request.extraWritableDirs");
+  assert.equal(argvRo.includes(larkTokenDir), false, "readonly mode must exclude request.extraWritableDirs");
+});

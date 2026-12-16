@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ConnectorSecretPayload, PlatformEndpoint } from "./types.ts";
@@ -262,6 +262,7 @@ export interface LarkCliStatus {
 
 export interface LarkCliSyncResult {
   ok: true;
+  alreadySynced?: boolean;
   configPath: string;
   profileName: string;
   appId: string;
@@ -269,7 +270,19 @@ export interface LarkCliSyncResult {
   domain: string;
   cliInstalled: boolean;
   cliPath?: string;
+  note?: string;
   nextSteps: string[];
+}
+
+export interface LarkCliSyncCheckResult {
+  alreadySynced: boolean;
+  configPath: string;
+  profileName: string;
+  appId: string;
+  brand: "feishu" | "lark";
+  domain: string;
+  cliInstalled: boolean;
+  cliPath?: string;
 }
 
 const tenantTokenCache = new Map<string, { token: string; expiresAt: number }>();
@@ -2031,13 +2044,60 @@ export class FeishuUserOAuthService {
   }
 }
 
-function findExecutableOnPath(cmd: string): string | undefined {
+function compareNodeVersionDesc(a: string, b: string): number {
+  const pa = a.replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10));
+  const pb = b.replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10));
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const na = Number.isFinite(pa[i]) ? pa[i]! : 0;
+    const nb = Number.isFinite(pb[i]) ? pb[i]! : 0;
+    if (na !== nb) return nb - na;
+  }
+  return b.localeCompare(a);
+}
+
+function readNodeVersionManagerBinDirs(home: string): string[] {
+  const result: string[] = [];
+  const nvmRoot = join(home, ".nvm", "versions", "node");
+  if (existsSync(nvmRoot)) {
+    try {
+      const versions = readdirSync(nvmRoot)
+        .filter((name) => /^v\d+/i.test(name))
+        .sort(compareNodeVersionDesc);
+      for (const ver of versions) {
+        result.push(join(nvmRoot, ver, "bin"));
+      }
+    } catch {
+      // ignore unreadable nvm dir
+    }
+  }
+  for (const dir of [
+    join(home, ".volta", "bin"),
+    join(home, ".fnm", "aliases", "default", "bin"),
+    join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+    join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+    join(home, ".asdf", "shims"),
+    join(home, ".mise", "shims"),
+    join(home, ".local", "share", "mise", "shims"),
+    join(home, ".nodenv", "shims"),
+    join(home, ".npm-global", "bin"),
+  ]) {
+    result.push(dir);
+  }
+  return result;
+}
+
+export function findExecutableOnPath(
+  cmd: string,
+  opts?: { homeDir?: string; pathEnv?: string; platform?: NodeJS.Platform },
+): string | undefined {
+  const platform = opts?.platform ?? process.platform;
   const dirs = new Set<string>();
-  const pathEnv = process.env.PATH ?? "";
-  for (const part of pathEnv.split(process.platform === "win32" ? ";" : ":")) {
+  const pathEnv = opts?.pathEnv !== undefined ? opts.pathEnv : (process.env.PATH ?? "");
+  for (const part of pathEnv.split(platform === "win32" ? ";" : ":")) {
     if (part.trim()) dirs.add(part.trim());
   }
-  const home = homedir();
+  const home = opts?.homeDir?.trim() || homedir();
   for (const extra of [
     "/opt/homebrew/bin",
     "/usr/local/bin",
@@ -2046,15 +2106,16 @@ function findExecutableOnPath(cmd: string): string | undefined {
     join(home, ".pnpm-global", "bin"),
     join(home, "Library", "pnpm"),
     join(home, "go", "bin"),
+    ...readNodeVersionManagerBinDirs(home),
   ]) {
     dirs.add(extra);
   }
-  const suffixes = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  const suffixes = platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
   for (const dir of dirs) {
     for (const suffix of suffixes) {
       const candidate = join(dir, `${cmd}${suffix}`);
       try {
-        accessSync(candidate, constants.X_OK);
+        accessSync(candidate, platform === "win32" ? constants.F_OK : constants.X_OK);
         return candidate;
       } catch {
         // continue
@@ -2064,13 +2125,71 @@ function findExecutableOnPath(cmd: string): string | undefined {
   return undefined;
 }
 
-export function defaultLarkCliConfigPath(): string {
-  return join(homedir(), ".lark-cli", "config.json");
+export function defaultLarkCliConfigPath(homeDir?: string): string {
+  return join(homeDir?.trim() || homedir(), ".lark-cli", "config.json");
 }
 
-export function inspectLarkCliStatus(appId?: string, configPathOverride?: string): LarkCliStatus {
-  const configPath = configPathOverride?.trim() || defaultLarkCliConfigPath();
-  const cliPath = findExecutableOnPath("lark-cli");
+export function defaultLarkCliTokenStoreDir(opts?: {
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+  xdgConfigHome?: string;
+  appData?: string;
+}): string {
+  const home = opts?.homeDir?.trim() || homedir();
+  const platform = opts?.platform ?? process.platform;
+  if (platform === "darwin") {
+    return join(home, "Library", "Application Support", "lark-cli");
+  }
+  if (platform === "win32") {
+    const appData = opts?.appData?.trim() || process.env.APPDATA?.trim() || join(home, "AppData", "Roaming");
+    return join(appData, "lark-cli");
+  }
+  const xdg = opts?.xdgConfigHome?.trim() || process.env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
+  return join(xdg, "lark-cli");
+}
+
+/**
+ * Returns local `lark-cli` state directories (`~/.lark-cli` and the encrypted user-token
+ * store directory such as `~/Library/Application Support/lark-cli` on macOS) that must be
+ * writable in owner CLI sandboxes so `lark-cli --as user` token refreshes never fail with
+ * EPERM and destroy a rotated refresh_token.
+ */
+export function resolveLarkCliWritableDirs(opts?: {
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+  xdgConfigHome?: string;
+  appData?: string;
+  pathEnv?: string;
+  ensureTokenDir?: boolean;
+}): string[] {
+  const home = opts?.homeDir?.trim() || homedir();
+  const configDir = join(home, ".lark-cli");
+  const tokenStoreDir = defaultLarkCliTokenStoreDir(opts);
+  const hasConfigDir = existsSync(configDir);
+  const hasTokenDir = existsSync(tokenStoreDir);
+  if (!hasConfigDir && !hasTokenDir) {
+    return [];
+  }
+  if (opts?.ensureTokenDir !== false && hasConfigDir && !hasTokenDir) {
+    try {
+      mkdirSync(tokenStoreDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // Non-fatal: sandbox policy will still include existing directories
+    }
+  }
+  const out: string[] = [];
+  if (existsSync(configDir)) out.push(configDir);
+  if (existsSync(tokenStoreDir) && !out.includes(tokenStoreDir)) out.push(tokenStoreDir);
+  return out;
+}
+
+export function inspectLarkCliStatus(
+  appId?: string,
+  configPathOverride?: string,
+  opts?: { homeDir?: string; pathEnv?: string; platform?: NodeJS.Platform },
+): LarkCliStatus {
+  const configPath = configPathOverride?.trim() || defaultLarkCliConfigPath(opts?.homeDir);
+  const cliPath = findExecutableOnPath("lark-cli", opts);
   let configuredForThisApp = false;
   let profileName: string | undefined;
 
@@ -2102,9 +2221,100 @@ export function inspectLarkCliStatus(appId?: string, configPathOverride?: string
   };
 }
 
+function readLarkCliConfigDoc(configPath: string): { exists: boolean; doc: Record<string, unknown>; rawApps: Array<Record<string, unknown>> } {
+  if (!existsSync(configPath)) {
+    return { exists: false, doc: {}, rawApps: [] };
+  }
+  let doc: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      doc = parsed as Record<string, unknown>;
+    }
+  } catch {
+    doc = {};
+  }
+  const rawApps = Array.isArray(doc.apps)
+    ? (doc.apps as Array<Record<string, unknown>>).filter((item) => item && typeof item === "object")
+    : [];
+  return { exists: true, doc, rawApps };
+}
+
+/**
+ * Read-only check verifying whether `~/.lark-cli/config.json` already contains the exact
+ * credentials and profile name for this Feishu connector. Never returns `appSecret`.
+ */
+export function inspectFeishuConnectorLarkCliSync(input: {
+  appId: string;
+  appSecret: string;
+  domain?: string;
+  profileName?: string;
+  configPath?: string;
+  homeDir?: string;
+  pathEnv?: string;
+  platform?: NodeJS.Platform;
+}): LarkCliSyncCheckResult {
+  const appId = input.appId.trim();
+  const appSecret = input.appSecret.trim();
+  if (!appId || !appSecret) {
+    throw new Error("现有飞书连接缺少 App ID 或 App Secret，无法同步到 lark-cli。");
+  }
+  const domain = normalizeFeishuApiDomain(input.domain);
+  const brand: "feishu" | "lark" = isLarkDomain(domain) ? "lark" : "feishu";
+  const configPath = input.configPath?.trim() || defaultLarkCliConfigPath(input.homeDir);
+
+  const { exists, rawApps } = readLarkCliConfigDoc(configPath);
+  const requestedName = input.profileName?.trim();
+  const existingByAppIdIdx = rawApps.findIndex((a) => typeof a.appId === "string" && a.appId.trim() === appId);
+  const existingByNameIdx = requestedName
+    ? rawApps.findIndex((a) => typeof a.name === "string" && a.name.trim() === requestedName)
+    : -1;
+  const targetIdx = existingByAppIdIdx >= 0 ? existingByAppIdIdx : existingByNameIdx;
+  const existingEntry = targetIdx >= 0 ? rawApps[targetIdx] : undefined;
+  const existingName = typeof existingEntry?.name === "string" ? existingEntry.name.trim() : "";
+  const resolvedProfileName = requestedName
+    || existingName
+    || (rawApps.length === 0 ? "default" : "keyline");
+
+  const existingAppId = typeof existingEntry?.appId === "string" ? existingEntry.appId.trim() : "";
+  const existingAppSecret = typeof existingEntry?.appSecret === "string" ? existingEntry.appSecret.trim() : "";
+  const existingBrand = typeof existingEntry?.brand === "string" ? existingEntry.brand.trim().toLowerCase() : "";
+  const existingDomain = typeof existingEntry?.domain === "string" && existingEntry.domain.trim()
+    ? normalizeFeishuApiDomain(existingEntry.domain)
+    : "";
+
+  const alreadySynced = Boolean(
+    exists
+    && existingEntry
+    && existingName === resolvedProfileName
+    && existingAppId === appId
+    && existingAppSecret === appSecret
+    && existingBrand === brand
+    && existingDomain === domain,
+  );
+
+  const cliPath = findExecutableOnPath("lark-cli", {
+    homeDir: input.homeDir,
+    pathEnv: input.pathEnv,
+    platform: input.platform,
+  });
+
+  return {
+    alreadySynced,
+    configPath,
+    profileName: resolvedProfileName,
+    appId,
+    brand,
+    domain,
+    cliInstalled: Boolean(cliPath),
+    ...(cliPath ? { cliPath } : {}),
+  };
+}
+
 /**
  * Syncs an EXISTING Keyline Feishu connector's credentials into `~/.lark-cli/config.json`
  * so `lark-cli` reuses the exact same bot App ID without ever creating a new bot.
+ * Idempotent: skips disk writes when the matching profile already holds identical credentials.
  * Never returns `appSecret`.
  */
 export function syncFeishuConnectorToLarkCli(input: {
@@ -2113,41 +2323,56 @@ export function syncFeishuConnectorToLarkCli(input: {
   domain?: string;
   profileName?: string;
   configPath?: string;
+  homeDir?: string;
+  pathEnv?: string;
+  platform?: NodeJS.Platform;
 }): LarkCliSyncResult {
-  const appId = input.appId.trim();
+  const check = inspectFeishuConnectorLarkCliSync(input);
+  const { appId, brand, domain, configPath, profileName: resolvedProfileName, cliInstalled, cliPath } = check;
   const appSecret = input.appSecret.trim();
-  if (!appId || !appSecret) {
-    throw new Error("现有飞书连接缺少 App ID 或 App Secret，无法同步到 lark-cli。");
-  }
-  const domain = normalizeFeishuApiDomain(input.domain);
-  const brand: "feishu" | "lark" = isLarkDomain(domain) ? "lark" : "feishu";
-  const configPath = input.configPath?.trim() || defaultLarkCliConfigPath();
 
-  let doc: Record<string, unknown> = {};
-  if (existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(configPath, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        doc = parsed as Record<string, unknown>;
-      }
-    } catch {
-      doc = {};
+  const buildNextSteps = (alreadySynced: boolean): string[] => {
+    const nextSteps: string[] = [];
+    if (!cliInstalled) {
+      nextSteps.push("本机尚未安装 `lark-cli`，请先执行：`npm install -g @larksuite/cli`（或使用 Keyline 已内置的飞书文档工具 / 官方 lark-mcp）。");
     }
+    if (alreadySynced) {
+      nextSteps.push(
+        `\`${configPath}\` 已包含当前机器人的配置（配置名：${resolvedProfileName}），直接执行 \`lark-cli --profile ${resolvedProfileName} ...\` 即可，无需再次调用 \`feishu_bridge_sync\`。`,
+      );
+    } else {
+      nextSteps.push(
+        resolvedProfileName === "default"
+          ? "如需在终端以个人身份调用 `lark-cli`，执行一次 `lark-cli auth login --recommend` 完成用户授权即可（将直接复用当前 App ID，无需新建机器人）。"
+          : `如需在终端以个人身份调用该配置，执行 \`lark-cli auth login --recommend\`（配置名：${resolvedProfileName}，已复用当前 App ID，无需新建机器人）。`,
+      );
+    }
+    return nextSteps;
+  };
+
+  if (check.alreadySynced) {
+    return {
+      ok: true,
+      alreadySynced: true,
+      configPath,
+      profileName: resolvedProfileName,
+      appId,
+      brand,
+      domain,
+      cliInstalled,
+      ...(cliPath ? { cliPath } : {}),
+      note: "~/.lark-cli/config.json 已配置当前飞书机器人凭证，未重复写入；后续请直接使用 lark-cli，无需再调用 feishu_bridge_sync。",
+      nextSteps: buildNextSteps(true),
+    };
   }
 
-  const rawApps = Array.isArray(doc.apps)
-    ? (doc.apps as Array<Record<string, unknown>>).filter((item) => item && typeof item === "object")
-    : [];
+  const { doc, rawApps } = readLarkCliConfigDoc(configPath);
   const requestedName = input.profileName?.trim();
   const existingByAppIdIdx = rawApps.findIndex((a) => typeof a.appId === "string" && a.appId.trim() === appId);
   const existingByNameIdx = requestedName
     ? rawApps.findIndex((a) => typeof a.name === "string" && a.name.trim() === requestedName)
     : -1;
-
   const targetIdx = existingByAppIdIdx >= 0 ? existingByAppIdIdx : existingByNameIdx;
-  const resolvedProfileName = requestedName
-    || (targetIdx >= 0 && typeof rawApps[targetIdx]?.name === "string" && String(rawApps[targetIdx]!.name).trim())
-    || (rawApps.length === 0 ? "default" : "keyline");
 
   const nextEntry: Record<string, unknown> = {
     ...(targetIdx >= 0 ? rawApps[targetIdx] : {}),
@@ -2172,27 +2397,25 @@ export function syncFeishuConnectorToLarkCli(input: {
   mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
   writeFileSync(configPath, `${JSON.stringify(doc, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
-  const cliPath = findExecutableOnPath("lark-cli");
-  const nextSteps: string[] = [];
-  if (!cliPath) {
-    nextSteps.push("本机尚未安装 `lark-cli`，请先执行：`npm install -g @larksuite/cli`（或使用 Keyline 已内置的飞书文档工具 / 官方 lark-mcp）。");
+  if (!input.configPath?.trim()) {
+    try {
+      mkdirSync(defaultLarkCliTokenStoreDir({ homeDir: input.homeDir, platform: input.platform }), { recursive: true, mode: 0o700 });
+    } catch {
+      // Non-fatal
+    }
   }
-  nextSteps.push(
-    resolvedProfileName === "default"
-      ? "如需在终端以个人身份调用 `lark-cli`，执行一次 `lark-cli auth login --recommend` 完成用户授权即可（将直接复用当前 App ID，无需新建机器人）。"
-      : `如需在终端以个人身份调用该配置，执行 \`lark-cli auth login --recommend\`（配置名：${resolvedProfileName}，已复用当前 App ID，无需新建机器人）。`,
-  );
 
   return {
     ok: true,
+    alreadySynced: false,
     configPath,
     profileName: resolvedProfileName,
     appId,
     brand,
     domain,
-    cliInstalled: Boolean(cliPath),
+    cliInstalled,
     ...(cliPath ? { cliPath } : {}),
-    nextSteps,
+    nextSteps: buildNextSteps(false),
   };
 }
 

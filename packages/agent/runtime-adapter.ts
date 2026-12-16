@@ -102,6 +102,8 @@ export interface RuntimeLaunchRequest {
   outputsDir?: string;
   /** Session-stable writable parent directory for sandbox policies (avoids mutating writableRoots per run). */
   stableWritableDir?: string;
+  /** Optional additional session-stable writable directories for CLI sandbox policies (e.g. lark-cli state dirs in owner sessions). */
+  extraWritableDirs?: readonly string[];
   timeoutMs: number;
   /** Optional inactivity timeout (ms) that resets whenever runtime output/progress arrives. */
   idleTimeoutMs?: number;
@@ -2159,6 +2161,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const stableWritableDir = request.stableWritableDir && isAbsolute(request.stableWritableDir)
       ? request.stableWritableDir
       : undefined;
+    const safetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
     let dshPatchPath: string | undefined;
     const extraWritableDirs: string[] = [];
     if (isDsh) {
@@ -2203,6 +2206,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         extraWritableDirs.push(inputsDir);
       }
     }
+    if (safetyMode !== "readonly" && request.extraWritableDirs?.length) {
+      for (const rawDir of request.extraWritableDirs) {
+        const dir = rawDir.trim();
+        if (dir && isAbsolute(dir) && dir !== request.cwd && !extraWritableDirs.includes(dir)) {
+          extraWritableDirs.push(dir);
+        }
+      }
+    }
     extraWritableDirs.sort();
 
     const extraReadableDirs: string[] = [];
@@ -2210,7 +2221,6 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       extraReadableDirs.push(request.skillsDir);
     }
 
-    const safetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
     const systemInstructions = composeSystemInstructions(request);
     const systemDigest = digestSystemInstructions(systemInstructions);
     const turnOnlyPrompt = composeTurnPrompt(request, { includeSystemContext: false });

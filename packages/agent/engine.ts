@@ -29,7 +29,12 @@ import {
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
-import { buildFeishuActionCardSnippet, buildOfficialLarkMcpConfig, parseStoredUserOAuthState } from "./connectors/feishu-workspace.ts";
+import {
+  buildFeishuActionCardSnippet,
+  buildOfficialLarkMcpConfig,
+  parseStoredUserOAuthState,
+  resolveLarkCliWritableDirs,
+} from "./connectors/feishu-workspace.ts";
 import { inspectGhCliStatus, parseGitHubRepoSlug, readGhCliToken } from "./connectors/github-workspace.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
@@ -1097,6 +1102,11 @@ export class AgentEngine {
         }
         return res;
       },
+      onFeishuBridgeInspect: async (params) => this.connectors.inspectFeishuLarkCliSync({
+        agentId: params.agentId,
+        ...(params.endpointId ? { endpointId: params.endpointId } : {}),
+        ...(params.profileName ? { profileName: params.profileName } : {}),
+      }),
       onFeishuBridgeSync: async (params) => {
         const creds = await this.connectors.getFeishuBridgeCredentials({
           agentId: params.agentId,
@@ -1113,11 +1123,15 @@ export class AgentEngine {
           domain: creds.domain,
         };
         if (params.target === "lark_cli" || params.target === "both") {
-          results.larkCli = await this.connectors.syncFeishuToLarkCli({
+          const larkCliRes = await this.connectors.syncFeishuToLarkCli({
             agentId: params.agentId,
             endpointId: creds.endpointId,
             ...(params.profileName ? { profileName: params.profileName } : {}),
           });
+          results.larkCli = larkCliRes;
+          if (params.target === "lark_cli" && larkCliRes.alreadySynced) {
+            results.alreadySynced = true;
+          }
         }
         if (params.target === "lark_mcp" || params.target === "both") {
           const mcpDraft = buildOfficialLarkMcpConfig({
@@ -1484,7 +1498,7 @@ export class AgentEngine {
             + "  1. 返回 `app_scope_missing`（飞书 `99991672` 或 IM `230027`）：原样输出返回的 `cardSnippet`，引导用户在**现有应用**确认应用身份权限并发布版本；若 `230027` 在 `lark-cli` 链路出现，先跑 `lark-cli auth scopes` 核实用户态是否已开 `im:message.group_msg:get_as_user`，已开则当轮直接发起个人授权改用 `--as user`；\n"
             + "  2. 返回 `user_oauth_required` / `user_scope_missing` 或 `doc_permission_denied` 且 `canStartUserOAuth: true`：直接调用 `feishu_oauth_begin` 复用现有 App ID 生成对话内扫码授权卡片并原样输出；\n"
             + "  3. 仅当飞书资源类型不受 API 支持、或用户本人无权查看且用户明确同意时，才以内置浏览器作为兜底。",
-          "- 当用户要求使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，调用 `feishu_bridge_sync` 直接复用现有机器人凭证同步配置，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
+          "- 当需要使用 `lark-cli` 或官方飞书 MCP（`@larksuiteoapi/lark-mcp`）时，先调用 `feishu_workspace_status` 检查现状：**若返回 `cli.configuredForThisApp: true`，直接按返回的 `cli.profileName`（及 `cli.path`）调用 `lark-cli`，严禁重复调用 `feishu_bridge_sync`**；仅在尚未配置时才调用 `feishu_bridge_sync` 复用现有机器人凭证，严禁执行 `lark-cli config init --new` 或引导新建机器人。",
         ].join("\n"));
       } else {
         sections.push(
@@ -9484,7 +9498,7 @@ export class AgentEngine {
           "1) 原生工具返回 `app_scope_missing`（99991672 / 230027）：原样输出 `cardSnippet` 引导在现有应用开通权限并发布版本；",
           "2) 原生工具返回 `user_oauth_required` / `user_scope_missing` / `doc_permission_denied` 且 `canStartUserOAuth: true`：当轮直接调 `feishu_oauth_begin` 生成扫码授权卡；",
           "3) `lark-cli` 遇 `need_user_authorization` 或 bot 态 `99991672`/`41050`/`230027`：先查 `lark-cli auth scopes` 核实用户态权限，已有则当轮直接跑 `lark-cli auth login --no-wait --json` 把授权链接放主按钮，确实缺应用权限则直出该现有 App ID 的权限页链接；",
-          "4) 需同步 `lark-cli` 或官方飞书 MCP 时调 `feishu_bridge_sync` 复用现有凭证。",
+          "4) 仅当 `feishu_workspace_status` 显示 `cli.configuredForThisApp: false` 或未挂载官方飞书 MCP 时才调 `feishu_bridge_sync` 复用现有凭证；已同步时直接用现有 `profileName` 调用 `lark-cli`，勿重复同步。",
         ].join(" ")
         : undefined;
       const relayReturnTargetName = relayInfoEarly?.returnToAgentId
@@ -9633,6 +9647,12 @@ export class AgentEngine {
         }
         attemptRunCount += 1;
 
+        const runtimeExtraWritableDirs = effectiveTrustScope === "owner"
+          && effectiveSafetyMode !== "readonly"
+          && this.store.connectors.listEndpoints("feishu").length > 0
+          ? resolveLarkCliWritableDirs({ ensureTokenDir: true })
+          : [];
+
         await attemptAdapter.run({
           runId,
           channelId: channel.id,
@@ -9660,6 +9680,7 @@ export class AgentEngine {
           inputsDir: executionWorkspace.inputsDir,
           outputsDir: executionWorkspace.outputsDir,
           ...(executionWorkspace.stableWritableDir ? { stableWritableDir: executionWorkspace.stableWritableDir } : {}),
+          ...(runtimeExtraWritableDirs.length > 0 ? { extraWritableDirs: runtimeExtraWritableDirs } : {}),
           timeoutMs: channel.guardrails.taskTimeoutMs,
           idleTimeoutMs: channel.guardrails.taskIdleTimeoutMs ?? DEFAULT_TASK_IDLE_TIMEOUT_MS,
           signal: active.externalAbort!.signal,
