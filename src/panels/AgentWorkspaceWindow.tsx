@@ -69,6 +69,11 @@ import {
   type AgentDraftAttachment,
 } from "./agent-draft";
 import {
+  composerDraftCache,
+  newTaskDraftKey,
+  partnerDraftKey,
+} from "./draft-cache";
+import {
   reconcileTaskFiltersForMatter,
   upsertMatterSummary,
 } from "./task-create-navigation";
@@ -76,7 +81,6 @@ import { AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import type { ToolImageTarget } from "./agent-image";
 import {
-  AgentComposer,
   IsolatedAgentComposer,
   useIsolatedAgentDraft,
   type DraftUpdate,
@@ -322,11 +326,36 @@ export function AgentWorkspaceWindow({
   const openAutomationsNavRef = useRef<(opts?: { ruleKey?: string | null; viewMode?: AutomationStageViewMode }) => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
+  const activeChatChannelIdForDraft = (
+    bundle ? resolveActiveDirectChannel(bundle.channels, channelId, bundle.agents)?.id : null
+  ) ?? channelId;
+  const chatDraftPersistenceKey = controlledDraft === undefined && onDraftChange === undefined && activeChatChannelIdForDraft
+    ? partnerDraftKey(activeChatChannelIdForDraft)
+    : null;
   const {
     store: chatDraftStore,
     updateDraft,
     hasText: composerHasText,
-  } = useIsolatedAgentDraft(controlledDraft, onDraftChange);
+  } = useIsolatedAgentDraft(controlledDraft, onDraftChange, chatDraftPersistenceKey);
+
+  const updateChatDraftForChannel = useCallback((
+    targetChannelId: string | null | undefined,
+    updater: AgentDraft | ((prev: AgentDraft) => AgentDraft),
+  ) => {
+    if (controlledDraft !== undefined || onDraftChange !== undefined || !targetChannelId?.trim()) {
+      updateDraft(updater);
+      return;
+    }
+    composerDraftCache.update(partnerDraftKey(targetChannelId), updater, { immediate: true });
+  }, [controlledDraft, onDraftChange, updateDraft]);
+
+  const clearChatDraftIfMatches = useCallback((targetChannelId: string, submission: AgentDraft) => {
+    if (controlledDraft !== undefined || onDraftChange !== undefined) {
+      updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+      return;
+    }
+    composerDraftCache.clearIfRequestMatches(partnerDraftKey(targetChannelId), submission.requestId);
+  }, [controlledDraft, onDraftChange, updateDraft]);
 
   const setSection = useCallback((next: DeskSection) => {
     setSectionState(next);
@@ -520,14 +549,32 @@ export function AgentWorkspaceWindow({
     contentVersion: chatContentVersion,
   });
 
-  // Task form state (uses unified AgentDraft so task modal shares the exact same composer experience)
-  const [taskDraft, setTaskDraft] = useState<AgentDraft>(() => emptyAgentDraft());
+  // Task form state (uses unified AgentDraft + local draft cache so task modal shares the exact same composer experience)
+  const taskDraftPersistenceKey = newTaskDraftKey(taskModalIntent);
+  const {
+    store: taskDraftStore,
+    updateDraft: setTaskDraft,
+    hasContent: taskDraftHasContent,
+  } = useIsolatedAgentDraft(undefined, undefined, taskDraftPersistenceKey);
   const [taskAssigneeId, setTaskAssigneeId] = useState("");
   const [taskProjectId, setTaskProjectId] = useState("");
   const [schedProjectId, setSchedProjectId] = useState("");
   const [watchProjectId, setWatchProjectId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
+
+  useEffect(() => {
+    if (modal !== "task" || taskModalIntent !== "task") return;
+    if (taskDraftHasContent) {
+      composerDraftCache.saveNewTaskMeta({
+        assigneeId: taskAssigneeId,
+        projectId: taskProjectId,
+        safetyOverride: newTaskSafetyOverride,
+      });
+    } else {
+      composerDraftCache.clearNewTaskMeta();
+    }
+  }, [modal, taskModalIntent, taskDraftHasContent, taskAssigneeId, taskProjectId, newTaskSafetyOverride]);
 
   // Schedule form state (supports both create & edit with exact time/weekday/cadence + playbook + connector push)
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -1733,16 +1780,18 @@ export function AgentWorkspaceWindow({
           ...(att.contextId ? { contextId: att.contextId } : {}),
         };
       });
+      const effectiveTargetChannelId = resolvedChannelId ?? currentChannel?.id ?? channelId;
       const draftText = target.draftText ?? "";
       if (target.sendImmediately && (draftText.trim() || incomingAttachments.length > 0)) {
         setSection("chat");
         await sendPayload(
           { requestId: crypto.randomUUID(), text: draftText, attachments: incomingAttachments },
-          resolvedChannelId ?? channelId,
+          effectiveTargetChannelId,
         );
       } else if (draftText.trim() || incomingAttachments.length > 0) {
         setSection("chat");
-        updateDraft((prev) => ({
+        updateChatDraftForChannel(effectiveTargetChannelId, (prev) => ({
+          ...prev,
           requestId: prev.requestId || crypto.randomUUID(),
           text: draftText.trim()
             ? (prev.text.trim() ? `${prev.text.trimEnd()}\n\n${draftText}` : draftText)
@@ -1752,7 +1801,7 @@ export function AgentWorkspaceWindow({
         requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
       }
     })();
-  }, [pendingTarget, bundle, channelId, ensureDirectChannel, sendPayload, setChannelId, setSection, updateDraft]);
+  }, [pendingTarget, bundle, channelId, currentChannel?.id, ensureDirectChannel, sendPayload, setChannelId, setSection, updateChatDraftForChannel]);
 
   useEffect(() => {
     if (!bundle || autoDiscoveredRef.current) return;
@@ -2042,6 +2091,7 @@ export function AgentWorkspaceWindow({
 
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
+    const targetChannelId = currentChannel.id;
 
     let activeCommand = submission.command ?? null;
     let activeSkills = [...(submission.skills ?? [])];
@@ -2058,7 +2108,7 @@ export function AgentWorkspaceWindow({
             (pb) => pb.slashSlug?.trim().toLowerCase() === token || pb.title.trim().toLowerCase() === token,
           );
           if (matchedPb) {
-            updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+            clearChatDraftIfMatches(targetChannelId, submission);
             triggerPlaybook(matchedPb, (pbMatch[2] ?? "").trim());
             return;
           }
@@ -2066,7 +2116,7 @@ export function AgentWorkspaceWindow({
       }
       if (parsed?.kind === "builtin") {
         if (parsed.command.kind === "action") {
-          updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+          clearChatDraftIfMatches(targetChannelId, submission);
           await executeSlashAction(parsed.command, parsed.body);
           return;
         }
@@ -2123,8 +2173,8 @@ export function AgentWorkspaceWindow({
     });
     if (!composedText && submission.attachments.length === 0) return;
 
-    const ok = await sendPayload({ ...submission, text: composedText }, currentChannel.id);
-    if (ok) updateDraft((current) => (current === submission ? emptyAgentDraft() : current));
+    const ok = await sendPayload({ ...submission, text: composedText }, targetChannelId);
+    if (ok) clearChatDraftIfMatches(targetChannelId, submission);
   };
 
   const handleStop = async (runId: string) => {
@@ -2541,11 +2591,16 @@ export function AgentWorkspaceWindow({
           void ensureDirectChannel(targetAgent).catch((failure) => setError(errorText(failure)));
         } else {
           setPartnerConfigMode(null);
-          if (internal.prefill) {
-            updateDraft((prev) => ({ ...prev, text: internal.prefill! }));
-          }
+          const prefill = internal.prefill;
           void ensureDirectChannel(targetAgent)
-            .then(() => {
+            .then((targetChId) => {
+              if (prefill) {
+                updateChatDraftForChannel(targetChId, (prev) => ({
+                  ...prev,
+                  requestId: crypto.randomUUID(),
+                  text: prefill,
+                }));
+              }
               requestAnimationFrame(() => composerRef.current?.focus());
             })
             .catch((failure) => setError(errorText(failure)));
@@ -3214,6 +3269,7 @@ export function AgentWorkspaceWindow({
 
   const closeNewTaskModal = useCallback(() => {
     if (submittingTask || taskModalClosing) return;
+    composerDraftCache.flush();
     if (taskModalCloseTimerRef.current !== null) {
       window.clearTimeout(taskModalCloseTimerRef.current);
       taskModalCloseTimerRef.current = null;
@@ -3529,14 +3585,33 @@ export function AgentWorkspaceWindow({
         size: art.size,
         artifactId: art.id,
       }));
-    if ((typeof initialText === "string" && initialText.trim().length > 0) || carriedAttachments.length > 0) {
-      setTaskDraft((current) => ({
-        ...current,
-        text: typeof initialText === "string" ? initialText : current.text,
-        attachments: carriedAttachments,
-        requestId: crypto.randomUUID(),
-      }));
+    const newTaskKey = newTaskDraftKey("task");
+    const hasIncomingPrefill =
+      (typeof initialText === "string" && initialText.trim().length > 0) || carriedAttachments.length > 0;
+    if (hasIncomingPrefill) {
+      composerDraftCache.update(
+        newTaskKey,
+        (current) => ({
+          ...current,
+          text: typeof initialText === "string" ? initialText : current.text,
+          attachments: carriedAttachments,
+          requestId: crypto.randomUUID(),
+        }),
+        { immediate: true },
+      );
     }
+    const resumingSavedDraft = !hasIncomingPrefill && composerDraftCache.hasNonEmpty(newTaskKey);
+    const savedMeta = resumingSavedDraft ? composerDraftCache.loadNewTaskMeta() : null;
+    const savedProjectValid = savedMeta?.projectId !== undefined && (
+      savedMeta.projectId === ""
+      || (savedMeta.projectId === "auto" && activeProjects.length > 0)
+      || activeProjects.some((p) => p.id === savedMeta.projectId)
+    );
+    const savedAssigneeValid = savedMeta?.assigneeId !== undefined && (
+      savedMeta.assigneeId === ""
+      || activeAgents.some((a) => a.id === savedMeta.assigneeId)
+    );
+
     const matchedExplicitProject = explicitProjectId
       ? activeProjects.find(
           (p) => p.id === explicitProjectId || p.slug === explicitProjectId || p.name === explicitProjectId,
@@ -3546,12 +3621,14 @@ export function AgentWorkspaceWindow({
       ? matchedExplicitProject.id
       : explicitProjectId !== undefined
         ? (explicitProjectId === "" ? "" : (activeProjects.length > 0 ? "auto" : ""))
-        : options?.preferAutoProjectWhenUnset
-          ? (activeProjects.length > 0 ? "auto" : "")
-          : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
-            && activeProjects.some((p) => p.id === taskProjectFilter))
-            ? taskProjectFilter
-            : (activeProjects.length > 0 ? "auto" : "");
+        : savedProjectValid && savedMeta?.projectId !== undefined
+          ? savedMeta.projectId
+          : options?.preferAutoProjectWhenUnset
+            ? (activeProjects.length > 0 ? "auto" : "")
+            : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
+              && activeProjects.some((p) => p.id === taskProjectFilter))
+              ? taskProjectFilter
+              : (activeProjects.length > 0 ? "auto" : "");
     setTaskProjectId(inheritedProjectId);
     const inheritedProject = inheritedProjectId && inheritedProjectId !== "auto"
       ? activeProjects.find((p) => p.id === inheritedProjectId)
@@ -3561,11 +3638,14 @@ export function AgentWorkspaceWindow({
       : undefined;
     if (resolvedAssignee) {
       setTaskAssigneeId(resolvedAssignee.id);
+    } else if (savedAssigneeValid && savedMeta?.assigneeId !== undefined) {
+      setTaskAssigneeId(savedMeta.assigneeId);
     } else if (inheritedProject?.defaultAgentId && activeAgents.some((a) => a.id === inheritedProject.defaultAgentId)) {
       setTaskAssigneeId(inheritedProject.defaultAgentId);
     } else {
       setTaskAssigneeId("");
     }
+    setNewTaskSafetyOverride(resumingSavedDraft ? (savedMeta?.safetyOverride ?? null) : null);
     setSubmittingTask(false);
     setModal("task");
   };
@@ -3592,11 +3672,19 @@ export function AgentWorkspaceWindow({
       : "";
     setTaskProjectId(targetProjectId);
     const targetProject = targetProjectId ? activeProjects.find((p) => p.id === targetProjectId) : undefined;
-    setTaskDraft({
-      ...emptyAgentDraft(),
-      text: seed?.brief?.trim() ?? "",
-      requestId: crypto.randomUUID(),
-    });
+    const trimmedBrief = seed?.brief?.trim() ?? "";
+    if (trimmedBrief) {
+      composerDraftCache.set(
+        newTaskDraftKey("micro_tool"),
+        {
+          ...emptyAgentDraft(),
+          text: trimmedBrief,
+          requestId: crypto.randomUUID(),
+        },
+        { immediate: true },
+      );
+    }
+    setNewTaskSafetyOverride(null);
     const preferredCoder = activeAgents.find((a) => /coder|dev|eng|开发|研发/i.test(`${a.slug} ${a.name}`));
     const projectAgent = targetProject?.defaultAgentId && activeAgents.some((a) => a.id === targetProject.defaultAgentId)
       ? targetProject.defaultAgentId
@@ -4019,6 +4107,8 @@ export function AgentWorkspaceWindow({
         ].join("\n")
       : composedText;
 
+    const submittedIntent = taskModalIntent;
+    const submittedDraftKey = newTaskDraftKey(submittedIntent);
     setSubmittingTask(true);
     try {
       const attachments = await encodeDraftAttachments(submission.attachments);
@@ -4044,7 +4134,10 @@ export function AgentWorkspaceWindow({
       setTaskModalIntent("task");
       setTaskModalSourceContext("");
       setPendingSplitCleanup(null);
-      setTaskDraft(emptyAgentDraft());
+      composerDraftCache.clear(submittedDraftKey);
+      if (submittedIntent === "task") {
+        composerDraftCache.clearNewTaskMeta();
+      }
       setTaskAssigneeId("");
       setTaskProjectId("");
       setNewTaskSafetyOverride(null);
@@ -7185,11 +7278,10 @@ export function AgentWorkspaceWindow({
             }
           }}
         >
-          <AgentComposer
+          <IsolatedAgentComposer
             className="pp-task-composer"
             composer={taskComposerRef}
-            draft={taskDraft}
-            onDraftChange={setTaskDraft}
+            draftStore={taskDraftStore}
             mentionAgents={activeAgents}
             mentionPartnerMap={agentsById}
             slashCommands={taskSlashCommands}

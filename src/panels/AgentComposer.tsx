@@ -42,6 +42,7 @@ import {
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { PartnerIdentityLike } from "./mofli-partner";
 import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { composerDraftCache, isAgentDraftEmpty } from "./draft-cache";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -2201,25 +2202,46 @@ export interface IsolatedAgentDraftStore {
  * (AgentWorkspaceWindow / MatterXrayView). Only flips lightweight boolean flags in
  * the parent when empty <-> non-empty state changes; full draft updates re-render
  * only IsolatedAgentComposer.
+ *
+ * When `persistenceKey` is provided (uncontrolled mode), drafts are cached in memory
+ * (including live File attachments across view/task/partner switches) and persisted
+ * to `localStorage` so unfinished input survives app restarts.
  */
 export function useIsolatedAgentDraft(
   controlledDraft?: AgentDraft,
   onControlledChange?: DraftUpdate,
+  persistenceKey?: string | null,
 ): {
   store: IsolatedAgentDraftStore;
   updateDraft: DraftUpdate;
   hasText: boolean;
   hasAttachments: boolean;
+  hasContent: boolean;
 } {
-  const draftRef = useRef<AgentDraft>(controlledDraft ?? emptyAgentDraft());
+  const activeKey = controlledDraft === undefined && onControlledChange === undefined
+    ? (persistenceKey?.trim() || null)
+    : null;
+  const activeKeyRef = useRef<string | null>(activeKey);
+  if (activeKeyRef.current !== activeKey) {
+    if (activeKeyRef.current) {
+      composerDraftCache.flush();
+    }
+    activeKeyRef.current = activeKey;
+  }
+
+  const draftRef = useRef<AgentDraft>(
+    controlledDraft ?? (activeKey ? composerDraftCache.get(activeKey) : emptyAgentDraft()),
+  );
   const listenersRef = useRef(new Set<() => void>());
   const controlledRef = useRef(controlledDraft);
   const onControlledChangeRef = useRef(onControlledChange);
   controlledRef.current = controlledDraft;
   onControlledChangeRef.current = onControlledChange;
 
-  const [hasText, setHasText] = useState(() => Boolean(draftRef.current.text.trim()));
-  const [hasAttachments, setHasAttachments] = useState(() => draftRef.current.attachments.length > 0);
+  const initialSnapshot = controlledDraft ?? (activeKey ? composerDraftCache.get(activeKey) : draftRef.current);
+  const [hasText, setHasText] = useState(() => Boolean(initialSnapshot.text.trim()));
+  const [hasAttachments, setHasAttachments] = useState(() => initialSnapshot.attachments.length > 0);
+  const [hasContent, setHasContent] = useState(() => !isAgentDraftEmpty(initialSnapshot));
 
   useEffect(() => {
     if (controlledDraft === undefined) return;
@@ -2227,15 +2249,39 @@ export function useIsolatedAgentDraft(
       draftRef.current = controlledDraft;
       const nextHasText = Boolean(controlledDraft.text.trim());
       const nextHasAttachments = controlledDraft.attachments.length > 0;
+      const nextHasContent = !isAgentDraftEmpty(controlledDraft);
       setHasText((prev) => (prev === nextHasText ? prev : nextHasText));
       setHasAttachments((prev) => (prev === nextHasAttachments ? prev : nextHasAttachments));
+      setHasContent((prev) => (prev === nextHasContent ? prev : nextHasContent));
       listenersRef.current.forEach((listener) => listener());
     }
   }, [controlledDraft]);
 
+  useLayoutEffect(() => {
+    if (controlledRef.current !== undefined || onControlledChangeRef.current !== undefined) return;
+    const syncSnapshot = () => {
+      const snap = activeKey ? composerDraftCache.get(activeKey) : draftRef.current;
+      const nextHasText = Boolean(snap.text.trim());
+      const nextHasAttachments = snap.attachments.length > 0;
+      const nextHasContent = !isAgentDraftEmpty(snap);
+      setHasText((curr) => (curr === nextHasText ? curr : nextHasText));
+      setHasAttachments((curr) => (curr === nextHasAttachments ? curr : nextHasAttachments));
+      setHasContent((curr) => (curr === nextHasContent ? curr : nextHasContent));
+      listenersRef.current.forEach((listener) => listener());
+    };
+    syncSnapshot();
+    if (!activeKey) return;
+    return composerDraftCache.subscribe(activeKey, syncSnapshot);
+  }, [activeKey]);
+
   const updateDraft: DraftUpdate = useCallback((next) => {
     if (onControlledChangeRef.current) {
       onControlledChangeRef.current(next);
+      return;
+    }
+    const key = activeKeyRef.current;
+    if (key) {
+      composerDraftCache.update(key, next);
       return;
     }
     const prev = draftRef.current;
@@ -2244,13 +2290,19 @@ export function useIsolatedAgentDraft(
     draftRef.current = resolved;
     const nextHasText = Boolean(resolved.text.trim());
     const nextHasAttachments = resolved.attachments.length > 0;
+    const nextHasContent = !isAgentDraftEmpty(resolved);
     setHasText((curr) => (curr === nextHasText ? curr : nextHasText));
     setHasAttachments((curr) => (curr === nextHasAttachments ? curr : nextHasAttachments));
+    setHasContent((curr) => (curr === nextHasContent ? curr : nextHasContent));
     listenersRef.current.forEach((listener) => listener());
   }, []);
 
   const store = useMemo<IsolatedAgentDraftStore>(() => ({
-    getSnapshot: () => controlledRef.current ?? draftRef.current,
+    getSnapshot: () => {
+      if (controlledRef.current !== undefined) return controlledRef.current;
+      const key = activeKeyRef.current;
+      return key ? composerDraftCache.get(key) : draftRef.current;
+    },
     subscribe: (listener) => {
       listenersRef.current.add(listener);
       return () => {
@@ -2260,7 +2312,7 @@ export function useIsolatedAgentDraft(
     update: updateDraft,
   }), [updateDraft]);
 
-  return { store, updateDraft, hasText, hasAttachments };
+  return { store, updateDraft, hasText, hasAttachments, hasContent };
 }
 
 export const IsolatedAgentComposer = memo(function IsolatedAgentComposer({
