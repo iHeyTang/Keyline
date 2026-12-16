@@ -164,6 +164,11 @@ export interface McpBridgeCallbacks {
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
   onTaskCreated: (taskId: string, channelId: string) => void;
+  onStopActiveRecoveries?: (
+    rootTaskId: string,
+    reason: string,
+    opts?: { failedTaskId?: string; excludeTaskId?: string },
+  ) => number;
   onMailSent: (mailId: string, channelId: string, toAgentId?: string, autoWake?: boolean) => void;
   onMatterHandoff?: (input: {
     channelId: string;

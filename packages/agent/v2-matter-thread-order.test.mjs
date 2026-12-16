@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
 import { buildRunExecutionTrace } from "./execution-trace.ts";
+import { AgentStore } from "./store.ts";
+import { AgentEngine } from "./engine.ts";
 
 function makeMatter(overrides = {}) {
   return {
@@ -644,4 +649,269 @@ test("does not split a single run into multiple run_segments when mid-turn runti
   assert.equal(rootEntry.hasPriorSegments, undefined);
   assert.equal(model.hasCollabBeforeRoot, false);
   assert.equal(model.prevBeforeRootIsCollab, false);
+});
+
+test("parallel same-agent review clones keep stable timeline order across interleaved live logs, tools, and out-of-order completion", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-parallel-order-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const org = engine.handle("organization_upsert", { name: "Superun", mission: "并行复核排序稳定性" });
+  const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "superun 开发工程师", description: "研发" });
+  const reviewer = engine.handle("agent_upsert", { orgId: org.id, id: "agent:reviewer", name: "superun 代码审查", description: "独立复核" });
+
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "并行分身复核稳定性测试",
+    text: "整改完成后由同一审校伙伴分身并行核查两个仓库",
+    ownerAgentId: dev.id,
+  });
+  const rootRun = store.begin({
+    requestId: "par-root",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: dev.id,
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.saveAssistant(rootRun.id, rootRun.assistantId, "初版完成。");
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "初版完成。");
+
+  await pause(5);
+  const devSub = store.createBackgroundTask({
+    orgId: org.id,
+    requestId: "relay:revision:par-dev-sub",
+    title: "修改：第八轮复审整改",
+    text: "完成整改并交由复核",
+    channelId: matter.task.channelId,
+    assigneeAgentId: dev.id,
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  const devRun = store.begin({
+    requestId: "par-dev-run",
+    text: devSub.text,
+    channelId: matter.task.channelId,
+    agentId: dev.id,
+    connection: mockConn,
+  }, devSub.text, devSub.id);
+  store.saveAssistant(devRun.id, devRun.assistantId, "已完成整改，现交由代码审查执行第九轮复核。");
+
+  // Dispatch TWO parallel review turns to the SAME reviewer partner (agent clones), spaced apart while devSub is still running!
+  await pause(5);
+  const rev1 = engine.orchestrator.dispatchMatterReview({
+    rootTaskId: matter.task.id,
+    sourceTaskId: devSub.id,
+    reviewerAgentId: reviewer.id,
+    requestedBy: "agent",
+    callerAgentId: dev.id,
+    objective: "核查 uxarts-agents MR",
+    deferTick: true,
+  }).reviewTask;
+  await pause(10);
+  const rev2 = engine.orchestrator.dispatchMatterReview({
+    rootTaskId: matter.task.id,
+    sourceTaskId: devSub.id,
+    reviewerAgentId: reviewer.id,
+    requestedBy: "agent",
+    callerAgentId: dev.id,
+    objective: "核查 superun-macbuild MR",
+    deferTick: true,
+  }).reviewTask;
+
+  const rev1Run = store.begin({
+    requestId: "par-rev1-run",
+    text: rev1.text,
+    channelId: matter.task.channelId,
+    agentId: reviewer.id,
+    connection: mockConn,
+  }, rev1.text, rev1.id);
+  const rev2Run = store.begin({
+    requestId: "par-rev2-run",
+    text: rev2.text,
+    channelId: matter.task.channelId,
+    agentId: reviewer.id,
+    connection: mockConn,
+  }, rev2.text, rev2.id);
+
+  const snapshotOrder = () => {
+    const xray = store.getMatterXray(matter.task.id);
+    const model = buildMatterThreadModel({
+      matter: xray.matter,
+      timeline: xray.timeline,
+      rootRunSummary: xray.runsByTask[matter.task.id],
+      runsByTask: xray.runsByTask,
+    });
+    const rel = model.entries
+      .filter((e) => e.kind === "timeline" && (
+        e.item.taskId === devSub.id
+        || e.item.taskId === rev1.id
+        || e.item.taskId === rev2.id
+      ))
+      .map((e) => `${e.item.kind}:${e.item.taskId}`);
+    return rel;
+  };
+
+  const expected = [
+    `subtask_event:${devSub.id}`,
+    `mail:${rev1.id}`,
+    `subtask_event:${rev1.id}`,
+    `mail:${rev2.id}`,
+    `subtask_event:${rev2.id}`,
+  ];
+
+  // Snapshot 1: initial parallel running state
+  assert.deepEqual(snapshotOrder(), expected);
+
+  // Snapshot 2: rev1 emits tool + streaming output LATER than rev2 -> must NOT leapfrog rev2!
+  await pause(8);
+  store.toolStart(rev1Run.id, "r1-cmd-1", "command_execution", "git diff", "{}");
+  store.toolEnd(rev1Run.id, "r1-cmd-1", "command_execution", undefined, "ok");
+  store.saveAssistant(rev1Run.id, rev1Run.assistantId, "三条远端 MR 候选提交一致，测试通过。");
+  assert.deepEqual(snapshotOrder(), expected, "activity on rev1 must not jump it below rev2");
+
+  // Snapshot 3: rev2 emits thinking + tool LATER than rev1 -> must stay below rev1 (no flip-flop!)
+  await pause(8);
+  store.event(rev2Run.id, "cli_log", { stream: "stdout", line: "thinking..." });
+  store.toolStart(rev2Run.id, "r2-cmd-1", "command_execution", "pytest", "{}");
+  assert.deepEqual(snapshotOrder(), expected, "activity on rev2 must preserve order");
+
+  // Snapshot 4: devSub (parent still running!) emits late log -> must stay ABOVE both invites and reviews!
+  await pause(8);
+  store.event(devRun.id, "cli_log", { stream: "stdout", line: "wrapping up..." });
+  assert.deepEqual(snapshotOrder(), expected, "late activity on still-running parent subtask must not jump below its spawned reviews");
+
+  // Snapshot 5: rev2 finishes BEFORE rev1 -> order stays rock-solid!
+  await pause(8);
+  store.saveAssistant(rev2Run.id, rev2Run.assistantId, "macbuild MR 核查通过。");
+  store.finish(rev2Run.id, "completed");
+  assert.deepEqual(snapshotOrder(), expected, "out-of-order completion of rev2 must not shuffle timeline");
+
+  // Snapshot 6: devSub finishes, then rev1 finishes -> order stays identical!
+  await pause(8);
+  store.finish(devRun.id, "completed");
+  assert.deepEqual(snapshotOrder(), expected, "parent completion must not jump below reviews");
+  await pause(8);
+  store.finish(rev1Run.id, "completed");
+  assert.deepEqual(snapshotOrder(), expected, "rev1 completion must preserve original dispatch slot");
+});
+
+test("same-millisecond parallel fan-out under running root stays stably ordered below root through live updates and root completion", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-root-fanout-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const org = engine.handle("organization_upsert", { name: "Superun", mission: "并发派发排序" });
+  const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "superun 开发工程师", description: "研发" });
+  const qa = engine.handle("agent_upsert", { orgId: org.id, id: "agent:qa", name: "superun 代码审查", description: "复核" });
+
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "一次性派发两个分身任务",
+    text: "并行核查 A/B 两项",
+    ownerAgentId: dev.id,
+  });
+  const rootRun = store.begin({
+    requestId: "fanout-root-run",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: dev.id,
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+
+  // Dispatch two parallel reviews synchronously (same or adjacent ms) while root is still running!
+  const revA = engine.orchestrator.dispatchMatterHandoff({
+    channelId: matter.task.channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: matter.task.id,
+    fromAgentId: dev.id,
+    toAgentId: qa.id,
+    subject: "核查仓库 A",
+    summary: "检查仓库 A 改动",
+    intent: "review",
+    deferTick: true,
+  }).wokenTaskId;
+  const revB = engine.orchestrator.dispatchMatterHandoff({
+    channelId: matter.task.channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: matter.task.id,
+    fromAgentId: dev.id,
+    toAgentId: qa.id,
+    subject: "核查仓库 B",
+    summary: "检查仓库 B 改动",
+    intent: "review",
+    deferTick: true,
+  }).wokenTaskId;
+  assert.ok(revA && revB);
+
+  const runA = store.begin({
+    requestId: "fanout-run-a",
+    text: "A",
+    channelId: matter.task.channelId,
+    agentId: qa.id,
+    connection: mockConn,
+  }, "A", revA);
+  const runB = store.begin({
+    requestId: "fanout-run-b",
+    text: "B",
+    channelId: matter.task.channelId,
+    agentId: qa.id,
+    connection: mockConn,
+  }, "B", revB);
+
+  const getTurnOrder = () => {
+    const xray = store.getMatterXray(matter.task.id);
+    const model = buildMatterThreadModel({
+      matter: xray.matter,
+      timeline: xray.timeline,
+      rootRunSummary: xray.runsByTask[matter.task.id],
+      runsByTask: xray.runsByTask,
+    });
+    return model.entries
+      .filter((e) => e.kind === "root_interim" || e.kind === "root_report" || (e.kind === "timeline" && e.item.kind === "subtask_event"))
+      .map((e) => (e.kind === "timeline" ? e.item.taskId : "root"));
+  };
+
+  assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
+
+  // Interleave activity across root, revA, revB
+  await pause(8);
+  store.event(runA.id, "cli_log", { stream: "stdout", line: "A log 1" });
+  assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
+
+  await pause(8);
+  store.event(rootRun.id, "cli_log", { stream: "stdout", line: "root wrapup" });
+  assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
+
+  await pause(8);
+  store.event(runB.id, "cli_log", { stream: "stdout", line: "B log 1" });
+  assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
+
+  // Root finishes -> transitions from root_interim to root_report without jumping past revA/revB!
+  await pause(8);
+  store.saveAssistant(rootRun.id, rootRun.assistantId, "已并行派发两个复核任务。");
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "已并行派发两个复核任务。");
+  assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
+
+  // revB completes before revA -> order stays ["root", revA, revB]!
+  await pause(8);
+  store.saveAssistant(runB.id, runB.assistantId, "仓库 B 复核通过。");
+  store.finish(runB.id, "completed");
+  assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
 });

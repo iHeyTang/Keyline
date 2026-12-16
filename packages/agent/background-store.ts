@@ -902,15 +902,61 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId));
   }
 
-  hasActiveRecovery(rootTaskId: string, excludeTaskId?: string): boolean {
-    const excludeClause = excludeTaskId ? "AND id != ?" : "";
-    const params = excludeTaskId ? [rootTaskId, rootTaskId, excludeTaskId] : [rootTaskId, rootTaskId];
+  hasActiveRecovery(rootTaskId: string, excludeTaskId?: string, failedTaskId?: string): boolean {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [rootTaskId, rootTaskId];
+    if (excludeTaskId) {
+      clauses.push("AND id != ?");
+      params.push(excludeTaskId);
+    }
+    if (failedTaskId) {
+      const prefix = `recovery:${failedTaskId}:`;
+      clauses.push("AND substr(request_id, 1, ?) = ?");
+      params.push(prefix.length, prefix);
+    }
     return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
       WHERE root_task_id = ? AND id != ?
-        ${excludeClause}
+        ${clauses.join("\n        ")}
         AND task_kind = 'recovery'
         AND status IN ('queued', 'running')
       LIMIT 1`).get(...params));
+  }
+
+  listActiveRecoveries(rootTaskId: string, failedTaskId?: string, excludeTaskId?: string): BackgroundTask[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [rootTaskId, rootTaskId];
+    if (excludeTaskId) {
+      clauses.push("AND id != ?");
+      params.push(excludeTaskId);
+    }
+    if (failedTaskId) {
+      const prefix = `recovery:${failedTaskId}:`;
+      clauses.push("AND substr(request_id, 1, ?) = ?");
+      params.push(prefix.length, prefix);
+    }
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE root_task_id = ? AND id != ?
+        ${clauses.join("\n        ")}
+        AND task_kind = 'recovery'
+        AND status IN ('queued', 'running')
+      ORDER BY created_at ASC, rowid ASC`).all(...params) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  hasDispatchedRelayChildSince(rootTaskId: string, parentTaskId: string, sinceAt: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE root_task_id = ?
+        AND parent_task_id = ?
+        AND id != ?
+        AND id != ?
+        AND created_at >= ?
+        AND status IN ('queued', 'running', 'completed')
+        AND (
+          task_kind = 'review'
+          OR substr(request_id, 1, 6) = 'relay:'
+          OR substr(request_id, 1, 5) = 'mail:'
+        )
+      LIMIT 1`).get(rootTaskId, parentTaskId, rootTaskId, parentTaskId, sinceAt));
   }
 
   hasActiveReviews(rootTaskId: string, excludeTaskId?: string): boolean {
@@ -1180,6 +1226,9 @@ export class BackgroundStore {
 
   reassignTask(id: string, assigneeAgentId: string, feedback: string | undefined, at: number): BackgroundTask {
     const task = this.task(id);
+    if (task.status === "running") {
+      throw new Error("该步骤正在执行中，无法覆盖重排。");
+    }
     const updatedText = feedback ? `${task.text}\n\n---\n${feedback}` : task.text;
     this.db.prepare(`UPDATE background_tasks
       SET assignee_agent_id = ?, status = 'queued', run_id = NULL, error = NULL, finished_at = NULL,
@@ -1295,6 +1344,9 @@ export class BackgroundStore {
 
   requeueWithFeedback(id: string, feedback: string, at: number) {
     const task = this.task(id);
+    if (task.status === "running") {
+      throw new Error("该步骤正在执行中，无法覆盖重排。");
+    }
     const updatedText = `${task.text}\n\n---\n${feedback}`;
     this.db.prepare(`UPDATE background_tasks
       SET status = 'queued', run_id = NULL, error = NULL, finished_at = NULL, text = ?, updated_at = ?
@@ -1415,6 +1467,7 @@ export class BackgroundStore {
             updated_at = ?
         WHERE id = ? AND task_kind = 'matter'`).run(at, retried.rootTaskId);
     }
+    return targetId;
   }
 
   recentStatuses() {

@@ -601,13 +601,45 @@ export async function handleTeamMcpTool(
         const feedback = String(args.feedback ?? "").trim();
         if (!taskId || !feedback) throw new Error("请提供需要自救的子任务标识与修正说明。");
         const target = ctx.store.background.task(taskId);
+        if (target.channelId && target.channelId !== grant.channelId) {
+          throw new Error("不能跨频道操作该子任务。");
+        }
         const rootTaskId = target.rootTaskId ?? target.id;
+        const stopOtherRecoveries = (reason: string) => {
+          if (rootTaskId === taskId) return;
+          if (ctx.callbacks.onStopActiveRecoveries) {
+            ctx.callbacks.onStopActiveRecoveries(rootTaskId, reason, {
+              failedTaskId: taskId,
+              excludeTaskId: grant.taskId,
+            });
+          } else {
+            ctx.store.cancelQueuedRecoveries(rootTaskId, reason, taskId);
+          }
+        };
+        if (target.status === "running" || target.status === "queued") {
+          stopOtherRecoveries("该步骤已在运行或排队中，停止冗余排查");
+          return {
+            taskId: target.id,
+            status: target.status,
+            assigneeAgentId: target.assigneeAgentId,
+            alreadyActive: true,
+            message: "该子步骤已在运行或排队中，无需重复重试；请立即结束本次内部排查，不要亲自重做或重复派发后续步骤。",
+          };
+        }
+        if (target.status === "completed") {
+          stopOtherRecoveries("该步骤已完成，停止冗余排查");
+          return {
+            taskId: target.id,
+            status: target.status,
+            assigneeAgentId: target.assigneeAgentId,
+            alreadyCompleted: true,
+            message: "该子步骤已完成，无需重试；请立即结束本次内部排查。",
+          };
+        }
         const reassignTo = typeof args.reassignToAgentId === "string" && args.reassignToAgentId.trim()
           ? args.reassignToAgentId.trim() : undefined;
         if (reassignTo) ws.getAgent(reassignTo);
-        if (rootTaskId !== taskId) {
-          ctx.store.cancelQueuedRecoveries(rootTaskId, "负责人已重新调度该步骤", taskId);
-        }
+        stopOtherRecoveries("负责人已重新调度该步骤");
         const updated = reassignTo
           ? ctx.store.reassignBackgroundTask(taskId, reassignTo, feedback)
           : ctx.store.requeueTaskWithFeedback(taskId, feedback);
@@ -629,7 +661,12 @@ export async function handleTeamMcpTool(
             : `负责人已完成内部排查并重新调度「${boundText(updated.title, 48)}」`,
         });
         ctx.callbacks.onTaskCreated(updated.id, grant.channelId);
-        return { taskId: updated.id, status: updated.status, assigneeAgentId: updated.assigneeAgentId };
+        return {
+          taskId: updated.id,
+          status: updated.status,
+          assigneeAgentId: updated.assigneeAgentId,
+          message: "已重新调度该子步骤入队执行。请立即结束本次内部排查，不要亲自重做或重复调用 team_handoff / independent_verify。",
+        };
       }
 
       case "team_skip_subtask": {
@@ -650,7 +687,14 @@ export async function handleTeamMcpTool(
         if (target.status === "completed") {
           return { taskId: target.id, rootTaskId, status: target.status, skipped: false, alreadyCompleted: true };
         }
-        ctx.store.cancelQueuedRecoveries(rootTaskId, reason, taskId);
+        if (ctx.callbacks.onStopActiveRecoveries) {
+          ctx.callbacks.onStopActiveRecoveries(rootTaskId, reason, {
+            failedTaskId: taskId,
+            excludeTaskId: grant.taskId,
+          });
+        } else {
+          ctx.store.cancelQueuedRecoveries(rootTaskId, reason, taskId);
+        }
         const updated = ctx.store.skipBackgroundTask(taskId, reason);
         ws.sendMail({
           channelId: grant.channelId,

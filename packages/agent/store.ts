@@ -1760,8 +1760,23 @@ export class AgentStore {
     return this.background.hasActiveFollowupOrRecovery(rootTaskId);
   }
 
-  hasActiveRecovery(rootTaskId: string, excludeTaskId?: string) {
-    return this.background.hasActiveRecovery(rootTaskId, excludeTaskId);
+  hasActiveRecovery(rootTaskId: string, excludeTaskId?: string, failedTaskId?: string) {
+    return this.background.hasActiveRecovery(rootTaskId, excludeTaskId, failedTaskId);
+  }
+
+  listActiveRecoveries(rootTaskId: string, failedTaskId?: string, excludeTaskId?: string) {
+    return this.background.listActiveRecoveries(rootTaskId, failedTaskId, excludeTaskId);
+  }
+
+  hasDispatchedRelayChildSince(rootTaskId: string, parentTaskId: string, sinceAt: number) {
+    return this.background.hasDispatchedRelayChildSince(rootTaskId, parentTaskId, sinceAt);
+  }
+
+  getRunCreatedAt(runId: string): number | undefined {
+    const row = this.db.prepare("SELECT created_at AS createdAt FROM runs WHERE id = ?").get(runId) as
+      | { createdAt?: number }
+      | undefined;
+    return typeof row?.createdAt === "number" && Number.isFinite(row.createdAt) ? row.createdAt : undefined;
   }
 
   hasActiveReviews(rootTaskId: string, excludeTaskId?: string) {
@@ -2320,15 +2335,16 @@ export class AgentStore {
       });
       completedTurnEndByTaskId.set(f.id, fEnd);
     }
-    for (const sub of subtasks) {
-      if (sub.status === "queued" || sub.status === "running") continue;
-      const subRun = runsByTask[sub.id];
-      const subEnd = sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt;
-      completedTurnEndByTaskId.set(sub.id, subEnd);
-    }
 
+    const activeSubtaskIds = new Set<string>(
+      subtasks
+        .filter((s) => (s.taskKind === "subtask" || s.taskKind === "review") && (s.status === "queued" || s.status === "running"))
+        .map((s) => s.id),
+    );
     const triggerMailByReviewTaskId = new Map<string, (typeof mails)[number]>();
     const relayEntryByWokenTaskId = new Map<string, { mail: (typeof mails)[number]; timelineItem: MatterTimelineItem }>();
+    const activeRelayMailIds = new Set<string>();
+    const latestLifecycleMailAtByTaskId = new Map<string, number>();
     for (const m of mails) {
       if (m.kind === "boss_instruction" && typeof m.metadata?.reviewTaskId === "string" && m.metadata.reviewTaskId) {
         triggerMailByReviewTaskId.set(m.metadata.reviewTaskId, m);
@@ -2341,16 +2357,39 @@ export class AgentStore {
       const timelineItem = mailTimelineItemById.get(m.id);
       if (wokenId && timelineItem) {
         relayEntryByWokenTaskId.set(wokenId, { mail: m, timelineItem });
+        if (m.metadata?.matterRelay === true && activeSubtaskIds.has(wokenId)) {
+          activeRelayMailIds.add(timelineItem.id);
+        }
+      }
+      if (
+        m.taskId
+        && (
+          m.kind === "failure_report"
+          || m.kind === "recovery_action"
+          || m.kind === "review_verdict"
+          || (m.kind === "handoff" && m.metadata?.systemNotice === "subtask_reassigned")
+        )
+      ) {
+        const prev = latestLifecycleMailAtByTaskId.get(m.taskId) ?? 0;
+        if (m.createdAt > prev) latestLifecycleMailAtByTaskId.set(m.taskId, m.createdAt);
       }
     }
 
+    const depTaskIdsByTaskId = new Map<string, string[]>();
+    for (const edge of edges) {
+      const list = depTaskIdsByTaskId.get(edge.toTaskId);
+      if (list) list.push(edge.fromTaskId);
+      else depTaskIdsByTaskId.set(edge.toTaskId, [edge.fromTaskId]);
+    }
+
+    const turnSortAtByTaskId = new Map<string, number>(completedTurnEndByTaskId);
     const anchorRelayMailAfterSender = (m: (typeof mails)[number], timelineItem: MatterTimelineItem) => {
       const sourceTaskId = typeof m.metadata?.sourceTaskId === "string" ? m.metadata.sourceTaskId : undefined;
       let anchorAt = timelineItem.at;
       if (sourceTaskId) {
-        const senderEnd = completedTurnEndByTaskId.get(sourceTaskId);
-        if (senderEnd !== undefined && anchorAt <= senderEnd) {
-          anchorAt = senderEnd + 1;
+        const senderAt = turnSortAtByTaskId.get(sourceTaskId);
+        if (senderAt !== undefined && anchorAt <= senderAt) {
+          anchorAt = senderAt + 1;
         }
       } else {
         for (const win of completedLeadTurnWindows) {
@@ -2368,22 +2407,33 @@ export class AgentStore {
       }
     };
 
-    const reviewRequestIdByTaskId = new Map<string, string>();
-    if (subtasks.some((s) => s.taskKind === "review")) {
+    const subtaskRequestIdByTaskId = new Map<string, string>();
+    const runCountByTaskId = new Map<string, number>();
+    if (subtasks.length > 0) {
       const reqRows = this.db.prepare(
-        `SELECT id, request_id AS requestId FROM background_tasks WHERE root_task_id = ? AND task_kind = 'review'`,
+        `SELECT id, request_id AS requestId FROM background_tasks WHERE root_task_id = ? AND task_kind IN ('subtask', 'review')`,
       ).all(rootTask.id) as { id: string; requestId: string }[];
       for (const row of reqRows) {
-        reviewRequestIdByTaskId.set(row.id, row.requestId);
+        subtaskRequestIdByTaskId.set(row.id, row.requestId);
+      }
+      const countRows = this.db.prepare(
+        `SELECT background_task_id AS taskId, COUNT(*) AS count FROM runs
+         WHERE background_task_id IN (SELECT value FROM json_each(?))
+         GROUP BY background_task_id`,
+      ).all(JSON.stringify(subtasks.map((s) => s.id))) as { taskId: string; count: number }[];
+      for (const row of countRows) {
+        runCountByTaskId.set(row.taskId, Number(row.count ?? 0));
       }
     }
 
     const liveSubtaskResults = new Map<string, BackgroundTask["result"]>();
+    const subtaskTimelineItemByTaskId = new Map<string, MatterTimelineItem>();
     const orderedSubtasks = [...subtasks].sort((a, b) => a.createdAt - b.createdAt);
     for (const sub of orderedSubtasks) {
       if (sub.taskKind !== "subtask" && sub.taskKind !== "review") continue;
       const isReviewTurn = sub.taskKind === "review";
-      const reviewRequestId = isReviewTurn ? (reviewRequestIdByTaskId.get(sub.id) ?? "") : "";
+      const subRequestId = subtaskRequestIdByTaskId.get(sub.id) ?? "";
+      const reviewRequestId = isReviewTurn ? subRequestId : "";
       const subRun = runsByTask[sub.id];
       const liveResult = sub.result ?? (sub.status === "running" && sub.runId ? this.taskResult(sub.runId) : undefined);
       if (liveResult) liveSubtaskResults.set(sub.id, liveResult);
@@ -2410,32 +2460,56 @@ export class AgentStore {
         anchorRelayMailAfterSender(triggerRelay.mail, triggerRelay.timelineItem);
       }
 
+      // Anchor each subtask/review to a stable, non-moving dispatch/retry slot instead of live
+      // `subRun.updatedAt` so parallel turns (including same-agent clones) never leapfrog each
+      // other as logs, thinking deltas, or completion transitions arrive.
       const isActiveSub = sub.status === "queued" || sub.status === "running";
-      const naturalAt = sub.status === "completed"
-        ? (sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt)
-        : isActiveSub
-          ? Math.max(sub.createdAt, subRun?.updatedAt ?? sub.updatedAt)
-          : (sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt);
+      const latestLifecycleMailAt = latestLifecycleMailAtByTaskId.get(sub.id) ?? 0;
+      const runCount = runCountByTaskId.get(sub.id) ?? 0;
+      const attemptStartAt = subRun?.startedAt ?? sub.updatedAt;
+      const isRetriedAttempt = runCount > 1
+        || (latestLifecycleMailAt > sub.createdAt && (isActiveSub || attemptStartAt > latestLifecycleMailAt));
+      let sortAt = isRetriedAttempt
+        ? Math.max(sub.createdAt, latestLifecycleMailAt + 1, attemptStartAt)
+        : sub.createdAt;
 
-      let sortAt = naturalAt;
-      if (isActiveSub) {
-        for (const win of completedLeadTurnWindows) {
-          if (sub.createdAt >= win.startedAt - 1_000 && sub.createdAt <= win.endedAt + 1_000 && sortAt <= win.endedAt) {
-            sortAt = win.endedAt + 1;
+      const subEndAt = sub.finishedAt ?? subRun?.updatedAt ?? sub.updatedAt;
+      const isRelayTriggered = Boolean(triggerRelay && triggerRelay.mail.metadata?.matterRelay === true);
+      for (const win of completedLeadTurnWindows) {
+        const finishedBeforeLeadEnded = !isActiveSub && subEndAt < win.endedAt && !isRelayTriggered;
+        if (
+          sub.createdAt >= win.startedAt - 1_000
+          && sub.createdAt <= win.endedAt + 1_000
+          && !finishedBeforeLeadEnded
+          && sortAt <= win.endedAt
+        ) {
+          sortAt = win.endedAt + 1;
+        }
+      }
+      const depIds = depTaskIdsByTaskId.get(sub.id);
+      if (depIds) {
+        for (const depId of depIds) {
+          const depAt = turnSortAtByTaskId.get(depId);
+          if (depAt !== undefined && sortAt <= depAt) {
+            sortAt = depAt + 1;
           }
         }
       }
       if (triggerRelay && sortAt <= triggerRelay.timelineItem.at) {
         sortAt = triggerRelay.timelineItem.at + 1;
       }
+      const mailOriginMatch = /^mail:([^:]+):/.exec(subRequestId);
+      if (mailOriginMatch) {
+        const originMailItem = mailTimelineItemById.get(mailOriginMatch[1]!);
+        if (originMailItem && sortAt <= originMailItem.at) {
+          sortAt = originMailItem.at + 1;
+        }
+      }
       const triggerReviewMail = isReviewTurn ? triggerMailByReviewTaskId.get(sub.id) : undefined;
       if (triggerReviewMail && sortAt <= triggerReviewMail.createdAt) {
         sortAt = triggerReviewMail.createdAt + 1;
       }
-      if (!isActiveSub) {
-        const prevEnd = completedTurnEndByTaskId.get(sub.id) ?? 0;
-        if (sortAt > prevEnd) completedTurnEndByTaskId.set(sub.id, sortAt);
-      }
+      turnSortAtByTaskId.set(sub.id, sortAt);
 
       const displayAt = sub.finishedAt ?? subRun?.updatedAt ?? subRun?.startedAt ?? sub.createdAt;
       const rawBody = liveResult?.text?.trim() || "";
@@ -2459,7 +2533,7 @@ export class AgentStore {
       const returnToAgentId = typeof relayMeta?.returnToAgentId === "string" ? relayMeta.returnToAgentId : undefined;
       const autoReturn = relayMeta?.autoReturn === true;
 
-      matterTimeline.push({
+      const subTimelineItem: MatterTimelineItem = {
         id: isReviewTurn ? `review-turn:${sub.id}` : `subtask-done:${sub.id}`,
         kind: "subtask_event",
         at: sortAt,
@@ -2493,7 +2567,9 @@ export class AgentStore {
             ...(matchedReview.issues.length ? { reviewIssues: matchedReview.issues } : {}),
           } : {}),
         },
-      });
+      };
+      matterTimeline.push(subTimelineItem);
+      subtaskTimelineItemByTaskId.set(sub.id, subTimelineItem);
     }
     for (const d of decisions) {
       const actionUrl = typeof d.detail?.actionUrl === "string" && d.detail.actionUrl.trim()
@@ -2589,13 +2665,50 @@ export class AgentStore {
     }
 
     // Collaboration / steer / review / decision events that can happen mid-turn during a lead run.
+    // Exclude currently-active child subtasks/reviews and their relay invites so a running lead turn
+    // does not get pushed below the async children it just dispatched.
     const inTurnEvents = matterTimeline.filter((item) => !(
-      item.kind === "mail"
-      && item.subKind === "boss_instruction"
-      && !item.metadata?.approvalId
-      && !item.metadata?.reviewTaskId
-      && item.metadata?.deliveryMode !== "steer"
+      (item.kind === "mail"
+        && item.subKind === "boss_instruction"
+        && !item.metadata?.approvalId
+        && !item.metadata?.reviewTaskId
+        && item.metadata?.deliveryMode !== "steer")
+      || (item.kind === "subtask_event" && item.taskId && activeSubtaskIds.has(item.taskId))
+      || activeRelayMailIds.has(item.id)
     ));
+
+    const anchorActiveChildrenAfterLead = (leadTaskId: string, leadSortAt: number): number => {
+      let maxAnchoredAt = leadSortAt;
+      const activeBranchSortAt = new Map<string, number>([[leadTaskId, leadSortAt]]);
+      for (const sub of orderedSubtasks) {
+        if (!activeSubtaskIds.has(sub.id)) continue;
+        const subItem = subtaskTimelineItemByTaskId.get(sub.id);
+        if (!subItem) continue;
+        const triggerRelay = relayEntryByWokenTaskId.get(sub.id);
+        const sourceTaskId = typeof triggerRelay?.mail.metadata?.sourceTaskId === "string"
+          ? triggerRelay.mail.metadata.sourceTaskId
+          : undefined;
+        const parentAnchor = (sourceTaskId ? activeBranchSortAt.get(sourceTaskId) : undefined)
+          ?? (sub.parentTaskId ? activeBranchSortAt.get(sub.parentTaskId) : undefined);
+        if (parentAnchor === undefined) continue;
+        if (triggerRelay && triggerRelay.mail.metadata?.matterRelay === true && triggerRelay.timelineItem.at <= parentAnchor) {
+          triggerRelay.timelineItem.at = parentAnchor + 1;
+          triggerRelay.timelineItem.metadata = {
+            ...(triggerRelay.timelineItem.metadata ?? {}),
+            displayAt: triggerRelay.mail.createdAt,
+          };
+        }
+        const minSubAt = triggerRelay && triggerRelay.mail.metadata?.matterRelay === true
+          ? triggerRelay.timelineItem.at + 1
+          : parentAnchor + 1;
+        if (subItem.at < minSubAt) {
+          subItem.at = minSubAt;
+        }
+        activeBranchSortAt.set(sub.id, subItem.at);
+        if (subItem.at > maxAnchoredAt) maxAnchoredAt = subItem.at;
+      }
+      return maxAnchoredAt;
+    };
 
     const rootRun = runsByTask[matter.task.id];
     const rootIsActive = matter.task.status === "queued" || matter.task.status === "running";
@@ -2616,6 +2729,9 @@ export class AgentStore {
         ?? matter.task.finishedAt
         ?? rootRun?.updatedAt
         ?? matter.task.updatedAt);
+    if (rootIsActive) {
+      prevLeadEndAt = anchorActiveChildrenAfterLead(matter.task.id, prevLeadEndAt);
+    }
     // root_interim (orderGroup 4) and followup (orderGroup 3) sort after boss_instruction (2) on ties,
     // so queued instructions arriving during an active turn need a strictly larger sort timestamp.
     let prevLeadNeedsStrictAfter = rootIsActive;
@@ -2674,7 +2790,9 @@ export class AgentStore {
         ? Math.max(anchorAt, Math.min(naturalEndAt, nextRunStartAt - 1))
         : naturalEndAt;
 
-      prevLeadEndAt = sortAt;
+      prevLeadEndAt = (f.status === "queued" || f.status === "running")
+        ? anchorActiveChildrenAfterLead(f.id, sortAt)
+        : sortAt;
       prevLeadNeedsStrictAfter = true;
 
       const subKind = f.status === "completed"
@@ -3095,8 +3213,8 @@ export class AgentStore {
     this.transaction(() => this.background.finishQueued(id, "failed", Date.now(), error));
   }
 
-  retryBackgroundTask(id: string) {
-    this.transaction(() => this.background.retry(id, Date.now()));
+  retryBackgroundTask(id: string): string {
+    return this.transaction(() => this.background.retry(id, Date.now()));
   }
 
   recentBackgroundStatuses() {

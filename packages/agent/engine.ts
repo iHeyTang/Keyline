@@ -376,6 +376,7 @@ interface ActiveRun {
   delegatedTask?: boolean;
   interactiveOperation?: boolean;
   externalAbort?: AbortController;
+  mcpToken?: string;
   steer?: RuntimeSteerHandler;
   timeoutControl?: RuntimeTimeoutControl;
   pendingTimeoutPauses?: number;
@@ -621,6 +622,7 @@ export class AgentEngine {
         if (!this.closed) this.tickBackground();
       }),
       isRunActive: (runId) => Boolean(this.activeByRunId(runId)),
+      stopActiveRecoveries: (rootTaskId, reason, opts) => this.stopActiveRecoveries(rootTaskId, reason, opts),
       getActiveAsyncCommandsForMatter: (rootTaskId) => this.asyncCommands.listActiveForMatter(rootTaskId),
       onApprovalCreated: (approval) => {
         void this.connectors.notifyApprovalCreated(approval);
@@ -876,6 +878,7 @@ export class AgentEngine {
       onMailSent: (mailId, channelId, toAgentId, autoWake) => {
         this.orchestrator.onMailSent(mailId, channelId, toAgentId, autoWake);
       },
+      onStopActiveRecoveries: (rootTaskId, reason, opts) => this.stopActiveRecoveries(rootTaskId, reason, opts),
       onMatterHandoff: (input) => this.orchestrator.dispatchMatterHandoff(input),
       onSubmitReview: (args) => this.orchestrator.submitReview(args),
       requestApproval: (input) => {
@@ -1900,8 +1903,11 @@ export class AgentEngine {
         if (detail.status === "running") {
           throw new Error("请先停止当前正在执行的子步骤，再改派伙伴。");
         }
-        this.store.background.reassignTask(taskId, assignee.id, undefined, Date.now());
         const rootId = detail.rootTaskId ?? detail.id;
+        if (rootId !== taskId) {
+          this.stopActiveRecoveries(rootId, "用户已改派该步骤，停止冗余排查", { failedTaskId: taskId });
+        }
+        this.store.background.reassignTask(taskId, assignee.id, undefined, Date.now());
         this.store.workspace.sendMail({
           channelId: detail.channelId ?? "channel:general",
           taskId,
@@ -1930,7 +1936,7 @@ export class AgentEngine {
         const now = Date.now();
         const rootId = detail.rootTaskId ?? detail.id;
         if (rootId !== taskId) {
-          this.store.cancelQueuedRecoveries(rootId, "用户已跳过此步骤", taskId);
+          this.stopActiveRecoveries(rootId, "用户已跳过此步骤", { failedTaskId: taskId });
         }
         this.store.background.markSkipped(taskId, "用户已跳过此步骤", now);
         this.orchestrator.onTaskRunFinished(taskId, "completed", "（用户已跳过此步骤）");
@@ -4138,9 +4144,12 @@ export class AgentEngine {
       case "background_retry": {
         const retryId = validation(args.taskId, "任务标识", 64);
         const existing = this.store.background.findTask(retryId);
-        this.store.retryBackgroundTask(retryId);
+        const retriedTaskId = this.store.retryBackgroundTask(retryId);
         if (existing) {
           const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+          this.stopActiveRecoveries(rootId, "用户已手动重试该步骤，停止冗余排查", {
+            ...(retriedTaskId !== rootId ? { failedTaskId: retriedTaskId } : {}),
+          });
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
             disposition: "in_progress",
@@ -7370,7 +7379,54 @@ export class AgentEngine {
   private stopRun(active: ActiveRun) {
     active.stopRequested = true;
     active.steer = undefined;
+    if (active.mcpToken) {
+      this.mcp.revokeToken(active.mcpToken);
+      active.mcpToken = undefined;
+    }
     active.externalAbort?.abort();
+  }
+
+  private isSupersededInterruptedRecovery(taskId: string, siblingTaskIds: readonly string[]): boolean {
+    const reqId = this.store.background.getTaskRequestId(taskId);
+    if (!reqId || !reqId.startsWith("recovery:")) return false;
+    const parts = reqId.split(":");
+    const failedTaskId = parts[1];
+    if (!failedTaskId) return false;
+    if (siblingTaskIds.includes(failedTaskId)) return true;
+    const failedTask = this.store.background.findTask(failedTaskId);
+    return Boolean(failedTask && failedTask.status !== "failed" && failedTask.status !== "interrupted");
+  }
+
+  private stopActiveRecoveries(
+    rootTaskId: string,
+    reason: string,
+    opts?: { failedTaskId?: string; excludeTaskId?: string },
+  ): number {
+    const activeRecoveries = this.store.listActiveRecoveries(rootTaskId, opts?.failedTaskId, opts?.excludeTaskId);
+    if (activeRecoveries.length === 0) return 0;
+    let count = 0;
+    if (!opts?.excludeTaskId) {
+      count += this.store.cancelQueuedRecoveries(rootTaskId, reason, opts?.failedTaskId);
+    }
+    for (const rec of activeRecoveries) {
+      if (rec.status === "queued") {
+        if (opts?.excludeTaskId && this.store.stopOrphanBackgroundTask(rec.id)) {
+          count += 1;
+        }
+        continue;
+      }
+      if (rec.status !== "running") continue;
+      const liveRun = [...this.backgroundRuns.values()].find(
+        (run) => run.backgroundTaskId === rec.id && !run.stopRequested,
+      );
+      if (liveRun) {
+        this.stopRun(liveRun);
+        count += 1;
+      } else if (this.store.stopOrphanBackgroundTask(rec.id)) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private findActiveMatterLeadRuns(rootId: string): ActiveRun[] {
@@ -7758,8 +7814,17 @@ export class AgentEngine {
         for (const tid of taskIds) {
           const current = this.store.background.findTask(tid);
           if (!current || current.status !== "interrupted" || current.mode) continue;
+          if (current.taskKind === "recovery" && this.isSupersededInterruptedRecovery(tid, taskIds)) {
+            this.store.stopOrphanBackgroundTask(tid);
+            continue;
+          }
           try {
-            this.store.retryBackgroundTask(tid);
+            const retriedTaskId = this.store.retryBackgroundTask(tid);
+            if (rootId && current.taskKind !== "recovery") {
+              this.stopActiveRecoveries(rootId, "已从中断恢复重试该步骤，停止冗余排查", {
+                ...(retriedTaskId !== rootId ? { failedTaskId: retriedTaskId } : {}),
+              });
+            }
             retriedCount += 1;
           } catch (err) {
             lastError = err;
@@ -9367,6 +9432,7 @@ export class AgentEngine {
         hotContext,
       });
       mcpToken = issued.token;
+      active.mcpToken = mcpToken;
 
       // Write mcp.json strictly inside Keyline's internal stateDir/runs/<runId>/ (never inside agent cwd)
       const mcpEndpoint = { ...issued, configFilePath: executionWorkspace.mcpConfigPath };
@@ -10325,8 +10391,18 @@ export class AgentEngine {
         });
       }
       if (backgroundTaskId) {
-        this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
-        this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
+        const latestTask = this.store.background.findTask(backgroundTaskId);
+        const isStaleSupersededRun = Boolean(
+          latestTask
+          && (
+            (latestTask.runId && latestTask.runId !== runId)
+            || (!latestTask.runId && latestTask.status === "queued")
+          ),
+        );
+        if (!isStaleSupersededRun) {
+          this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
+          this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
+        }
       }
       this.publish(this.snapshot(undefined, active.channelId));
     }
@@ -10579,7 +10655,7 @@ export class AgentEngine {
           ...orgPrefix,
           ...projectPrefix,
           `【任务异常排查协议】你正在为任务（rootTaskId: ${task.rootTaskId ?? task.id}）执行内部异常排查，不要直接把内部报错甩给用户。`,
-          "请优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的伙伴）、team_skip_subtask（关闭已无需执行或已被取代的失败步骤）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。",
+          "请先核实受阻步骤是否仍处于失败/中断态（若已被重试、正在运行或已完成，直接结束本轮，切勿重复操作）；优先使用 team_retry_subtask（可补充思路重试或通过 reassignToAgentId 改派给更合适的伙伴）、team_skip_subtask（关闭已无需执行或已被取代的失败步骤）或 team_plan_subtasks 调整计划；仅在确需用户拍板时调用 team_escalate_to_boss。调用 team_retry_subtask / team_skip_subtask 后请立即结束本轮排查，严禁亲自重做同一子步骤或重复发起 team_handoff / independent_verify。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
@@ -12944,8 +13020,17 @@ export class AgentEngine {
           for (const tid of taskIds) {
             const current = this.store.background.findTask(tid);
             if (!current || current.status !== "interrupted" || current.mode) continue;
+            if (current.taskKind === "recovery" && this.isSupersededInterruptedRecovery(tid, taskIds)) {
+              this.store.stopOrphanBackgroundTask(tid);
+              continue;
+            }
             try {
-              this.store.retryBackgroundTask(tid);
+              const retriedTaskId = this.store.retryBackgroundTask(tid);
+              if (rootId && current.taskKind !== "recovery") {
+                this.stopActiveRecoveries(rootId, "已从重启恢复重试该步骤，停止冗余排查", {
+                  ...(retriedTaskId !== rootId ? { failedTaskId: retriedTaskId } : {}),
+                });
+              }
               retriedCount += 1;
             } catch (err) {
               lastError = err;
