@@ -1856,7 +1856,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     <>
       <PartnerAvatar
         agent={owner}
-        size="sm"
+        size="md"
         animated={isActiveMatter}
         scene={activeOwnerScene}
         fallbackLabel="PM"
@@ -1869,7 +1869,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     <>
       <PartnerAvatar
         agent={owner}
-        size="sm"
+        size="md"
         animated={isRootActive}
         scene={isRootActive ? activeOwnerScene : rootReportScene}
         fallbackLabel="PM"
@@ -2932,7 +2932,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <>
                   <PartnerAvatar
                     agent={followupAgent}
-                    size="sm"
+                    size="md"
                     animated={isFollowupActive}
                     scene={followupScene}
                     fallbackLabel="PM"
@@ -3169,7 +3169,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               <>
                 <PartnerAvatar
                   agent={fromAgent}
-                  size="sm"
+                  size="md"
                   animated={isTurnActive}
                   scene={turnScene}
                   fallbackLabel="AI"
