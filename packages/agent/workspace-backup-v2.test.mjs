@@ -312,16 +312,17 @@ test("BYO-Storage folder sync and private Git repo sync push & pull across two w
     srcStore.workspace.upsertProject({ orgId: org.id, name: "跨机同步测试项目", description: "来自 Mac A" });
     srcStore.memoryUpdate("global", "sync_marker", "from-mac-a", "owner");
 
-    // 1. Folder sync (iCloud / Dropbox style)
+    // 1. Folder sync (iCloud / Dropbox style — per-device sharded v3 layout)
     await srcEngine.handle("workspace_sync_config_update", {
       syncMode: "folder",
       syncFolderPath: cloudFolder,
     });
+    const srcCfg = await srcEngine.handle("workspace_sync_config_get", {});
     const pushRes = await srcEngine.handle("workspace_sync_run", { action: "push" });
     assert.equal(pushRes.ok, true);
     assert.equal(pushRes.pushed, true);
-    assert.equal(existsSync(join(cloudFolder, "keyline-sync-state.keyline-backup")), true);
-    assert.equal(existsSync(join(cloudFolder, "keyline-sync-meta.json")), true);
+    assert.equal(existsSync(join(cloudFolder, "devices", srcCfg.deviceId, "manifest.json")), true);
+    assert.equal(existsSync(join(cloudFolder, "devices", srcCfg.deviceId, "workspace.json")), true);
 
     await dstEngine.handle("workspace_sync_config_update", {
       syncMode: "folder",
@@ -332,7 +333,7 @@ test("BYO-Storage folder sync and private Git repo sync push & pull across two w
     assert.equal(pullRes.pulled, true);
     assert.ok(dstStore.memory.list().some((m) => m.key === "sync_marker" && m.value === "from-mac-a"));
 
-    // 2. Private Git repo sync (readable diff-friendly tree + commit)
+    // 2. Private Git repo sync (readable diff-friendly per-device sharded tree + commit)
     updateBackupSyncConfig(srcStore, {
       syncMode: "git",
       gitRepoDir: gitSyncDir,
@@ -341,7 +342,7 @@ test("BYO-Storage folder sync and private Git repo sync push & pull across two w
     const gitPush = await runWorkspaceByoSync(srcStore, "push");
     assert.equal(gitPush.ok, true);
     assert.equal(existsSync(join(gitSyncDir, ".git")), true);
-    assert.equal(existsSync(join(gitSyncDir, "snapshot", "workspace.json")), true);
+    assert.equal(existsSync(join(gitSyncDir, "devices", srcCfg.deviceId, "workspace.json")), true);
     const logOut = execFileSync("git", ["-C", gitSyncDir, "log", "-n", "1", "--oneline"], { encoding: "utf8" });
     assert.ok(logOut.includes("keyline sync"));
   } finally {

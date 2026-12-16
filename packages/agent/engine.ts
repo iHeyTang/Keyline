@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -269,14 +269,24 @@ import {
 import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
 import type { AuditCategory, AuditOutcome, AuditRiskLevel, SecurityAuditFilter } from "./audit-store.ts";
 import {
+  claimSyncExecutionOwner,
   createLocalSnapshot,
   deleteLocalSnapshot,
+  detectWorkspaceSyncProviders,
   getBackupSyncConfig,
   listLocalSnapshots,
+  listSyncExecutionOwnerships,
   maybeRunAutoSnapshot,
+  recordSyncTombstone,
+  resolveLocalSyncWatchDir,
   restoreLocalSnapshot,
   runWorkspaceByoSync,
+  SYNC_KEYCHAIN_VAULT_PASSPHRASE,
+  SYNC_KEYCHAIN_WEBDAV_PASSWORD,
+  testWorkspaceSyncConnection,
   updateBackupSyncConfig,
+  type SyncExecutableKind,
+  type SyncRuntimeOptions,
   type WorkspaceBackupSyncConfig,
 } from "./workspace-sync.ts";
 import { applyPlaybookVariables } from "./composer-commands.ts";
@@ -1281,6 +1291,7 @@ export class AgentEngine {
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
         }
+        this.initAutoWorkspaceSync();
       }
     });
   }
@@ -1754,6 +1765,8 @@ export class AgentEngine {
       case "mcp_server_delete": {
         const targetId = validation(args.id, "MCP 服务标识", 64);
         const res = this.store.workspace.deleteMcpServer(targetId);
+        recordSyncTombstone(this.store, "mcp_server", targetId);
+        this.markWorkspaceSyncDirty();
         void this.host("connector.secret_delete", { key: `mcp:${targetId}:secrets` }).catch(() => {});
         this.publish(this.snapshot());
         return res;
@@ -1884,6 +1897,8 @@ export class AgentEngine {
           }
         }
         return this.connectors.deleteEndpoint(endpointId).then((result) => {
+          recordSyncTombstone(this.store, "connector_endpoint", endpointId);
+          this.markWorkspaceSyncDirty();
           this.githubWatchers.sync();
           this.publish(this.snapshot());
           return result;
@@ -2260,6 +2275,7 @@ export class AgentEngine {
         const doc = writeProjectWikiFile(this.store.orgWorkspaceRoot(project.orgId), project, relativePath, args.content);
         this.store.syncProjectWikiFts(project);
         this.markProjectWikiMutated(project.id);
+        this.markWorkspaceSyncDirty();
         return doc;
       }
       case "project_wiki_mkdir": {
@@ -2308,6 +2324,8 @@ export class AgentEngine {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
         this.cancelProjectWikiCurationForProject(projectId);
         const res = this.store.workspace.deleteProject(projectId);
+        recordSyncTombstone(this.store, "project", projectId);
+        this.markWorkspaceSyncDirty();
         this.store.removeProjectWikiFts(projectId);
         this.projectWikiRevisionById.delete(projectId);
         this.publish(this.snapshot());
@@ -2377,8 +2395,16 @@ export class AgentEngine {
         this.syncAgentPersistentSkills(saved);
         return saved;
       }
-      case "agent_archive":
-        return this.store.workspace.setAgentArchived(validation(args.id, "伙伴标识", 64), Boolean(args.archived));
+      case "agent_archive": {
+        const agentId = validation(args.id, "伙伴标识", 64);
+        const archived = Boolean(args.archived);
+        const res = this.store.workspace.setAgentArchived(agentId, archived);
+        if (archived) {
+          recordSyncTombstone(this.store, "agent", agentId);
+        }
+        this.markWorkspaceSyncDirty();
+        return res;
+      }
       case "agents_reorder": {
         if (!Array.isArray(args.agentIds)) {
           throw new Error("伙伴排序列表无效。");
@@ -2615,6 +2641,7 @@ export class AgentEngine {
         });
         this.publish(this.snapshot(undefined, saved.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
         this.scheduleProjectWikiSignalForDocument(saved, "doc_written");
+        this.markWorkspaceSyncDirty();
         return saved;
       }
       case "doc_revisions":
@@ -2652,7 +2679,12 @@ export class AgentEngine {
         return updated;
       }
       case "doc_delete": {
-        const res = this.store.workspace.deleteDocument(validation(args.documentId, "文档标识", 120));
+        const docId = validation(args.documentId, "文档标识", 120);
+        const res = this.store.workspace.deleteDocument(docId);
+        if (res.deleted) {
+          recordSyncTombstone(this.store, "document", docId);
+          this.markWorkspaceSyncDirty();
+        }
         this.publish(this.snapshot());
         return res;
       }
@@ -2760,6 +2792,9 @@ export class AgentEngine {
         }
         const res = this.store.workspace.deleteTool(id);
         if (res.deleted && existing && existing.sourceKind !== "builtin") {
+          recordSyncTombstone(this.store, "tool", existing.slug);
+          recordSyncTombstone(this.store, "tool", existing.id);
+          this.markWorkspaceSyncDirty();
           removeToolPackageDir(join(this.store.dataDir, "micro-tools"), existing.slug);
           if (purgeData) {
             clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), existing.id, existing.slug);
@@ -3530,8 +3565,10 @@ export class AgentEngine {
         const result = this.store.deleteBackgroundTask(id);
         if (result.deleted) {
           for (const deletedId of result.deletedIds) {
+            recordSyncTombstone(this.store, "task", deletedId);
             void this.connectors.notifyMatterHandoffHandled(deletedId, { outcome: "handled", source: "desktop" });
           }
+          this.markWorkspaceSyncDirty();
           this.publish(this.snapshot(undefined, result.channelId));
         }
         return { deleted: result.deleted, deletedIds: result.deletedIds };
@@ -3709,7 +3746,12 @@ export class AgentEngine {
         return saved;
       }
       case "quick_action_delete": {
-        const res = this.store.workspace.deleteQuickAction(validation(args.id, "快捷动作标识", 64));
+        const actionId = validation(args.id, "快捷动作标识", 64);
+        const res = this.store.workspace.deleteQuickAction(actionId);
+        if (res.deleted) {
+          recordSyncTombstone(this.store, "quick_action", actionId);
+          this.markWorkspaceSyncDirty();
+        }
         this.publish(this.snapshot());
         return res;
       }
@@ -3970,10 +4012,14 @@ export class AgentEngine {
         this.store.setScheduleEnabled(validation(args.scheduleId, "计划标识", 64), args.enabled);
         this.publish(this.snapshot());
         return null;
-      case "schedule_delete":
-        this.store.deleteSchedule(validation(args.scheduleId, "计划标识", 64));
+      case "schedule_delete": {
+        const schedId = validation(args.scheduleId, "计划标识", 64);
+        this.store.deleteSchedule(schedId);
+        recordSyncTombstone(this.store, "schedule", schedId);
+        this.markWorkspaceSyncDirty();
         this.publish(this.snapshot());
         return null;
+      }
       case "schedule_run_now": {
         const scheduleId = validation(args.scheduleId, "计划标识", 64);
         const task = this.store.runScheduleNow(scheduleId);
@@ -4047,6 +4093,8 @@ export class AgentEngine {
       case "watcher_delete": {
         const id = validation(args.watcherId, "监听规则标识", 80);
         this.store.background.deleteWatcher(id);
+        recordSyncTombstone(this.store, "watcher", id);
+        this.markWorkspaceSyncDirty();
         this.folderWatchers.sync();
         this.publish(this.snapshot());
         return { deleted: true };
@@ -4097,6 +4145,8 @@ export class AgentEngine {
       case "github_watcher_delete": {
         const id = validation(args.watcherId, "GitHub 监听标识", 80);
         this.store.background.deleteGitHubWatcher(id);
+        recordSyncTombstone(this.store, "github_watcher", id);
+        this.markWorkspaceSyncDirty();
         this.githubWatchers.sync();
         this.publish(this.snapshot());
         return { deleted: true };
@@ -4341,33 +4391,90 @@ export class AgentEngine {
         return { deleted, snapshots: listLocalSnapshots(this.store) };
       }
       case "workspace_sync_config_get": {
-        return getBackupSyncConfig(this.store);
+        return this.getEnrichedSyncConfig();
       }
       case "workspace_sync_config_update": {
         const patch = (args.config && typeof args.config === "object" && !Array.isArray(args.config)
           ? args.config
           : args) as Partial<WorkspaceBackupSyncConfig>;
-        return updateBackupSyncConfig(this.store, patch);
+        updateBackupSyncConfig(this.store, patch);
+        this.refreshLocalSyncFolderWatcher();
+        return this.getEnrichedSyncConfig();
+      }
+      case "workspace_sync_detect_providers": {
+        return detectWorkspaceSyncProviders();
+      }
+      case "workspace_sync_test_connection": {
+        const configPatch = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+          ? args.config as Partial<WorkspaceBackupSyncConfig>
+          : undefined;
+        const inlinePassword = typeof args.webdavPassword === "string" ? args.webdavPassword : undefined;
+        return testWorkspaceSyncConnection(this.store, {
+          ...this.buildSyncRuntimeOptions(),
+          ...(inlinePassword !== undefined ? { webdavPassword: inlinePassword } : {}),
+          ...(configPatch ? { configPatch } : {}),
+        });
+      }
+      case "workspace_sync_secret_set": {
+        return (async () => {
+          const kind = String(args.kind ?? "");
+          const value = typeof args.value === "string" ? args.value : "";
+          const keychainKey = kind === "webdav_password"
+            ? SYNC_KEYCHAIN_WEBDAV_PASSWORD
+            : kind === "vault_passphrase"
+              ? SYNC_KEYCHAIN_VAULT_PASSPHRASE
+              : "";
+          if (!keychainKey) throw new Error("不支持的同步凭据类型。");
+          if (!value.trim()) throw new Error("凭据内容不能为空。");
+          await this.host("connector.secret_set", { key: keychainKey, value });
+          return this.getEnrichedSyncConfig();
+        })();
+      }
+      case "workspace_sync_secret_clear": {
+        return (async () => {
+          const kind = String(args.kind ?? "");
+          const keychainKey = kind === "webdav_password"
+            ? SYNC_KEYCHAIN_WEBDAV_PASSWORD
+            : kind === "vault_passphrase"
+              ? SYNC_KEYCHAIN_VAULT_PASSPHRASE
+              : "";
+          if (!keychainKey) throw new Error("不支持的同步凭据类型。");
+          await this.host("connector.secret_delete", { key: keychainKey });
+          return this.getEnrichedSyncConfig();
+        })();
+      }
+      case "workspace_sync_ownership_list": {
+        return listSyncExecutionOwnerships(this.store);
+      }
+      case "workspace_sync_claim_owner": {
+        const rawKind = String(args.kind ?? "");
+        if (
+          rawKind !== "schedule"
+          && rawKind !== "watcher"
+          && rawKind !== "github_watcher"
+          && rawKind !== "connector_endpoint"
+        ) {
+          throw new Error("无效的自动化/连接器类型。");
+        }
+        const entityId = validation(args.entityId, "目标标识", 120);
+        const enableLocally = args.enableLocally !== false;
+        const claimed = claimSyncExecutionOwner(this.store, rawKind as SyncExecutableKind, entityId, enableLocally);
+        if (!claimed) throw new Error("找不到对应的自动化或外部连接器。");
+        this.markWorkspaceSyncDirty();
+        this.folderWatchers.sync();
+        this.githubWatchers.sync();
+        if (rawKind === "connector_endpoint" && enableLocally) {
+          this.connectors.startAllEnabled();
+        }
+        this.publish(this.snapshot());
+        return { claimed, ownerships: listSyncExecutionOwnerships(this.store) };
       }
       case "workspace_sync_run": {
         return (async () => {
           const rawAction = String(args.action ?? "both");
           const action = rawAction === "push" || rawAction === "pull" ? rawAction : "both";
-          const result = await runWorkspaceByoSync(this.store, action);
-          this.store.audit.record({
-            category: "backup_sync",
-            action: `workspace_sync_${action}`,
-            actorType: "user",
-            target: result.mode,
-            riskLevel: "medium",
-            outcome: result.ok ? "allowed" : "error",
-            detail: { pushed: result.pushed, pulled: result.pulled, message: result.message },
-          });
-          if (result.pulled) {
-            this.folderWatchers.sync();
-            this.githubWatchers.sync();
-            this.publish(this.snapshot());
-          }
+          const forcePull = args.forcePull === true;
+          const result = await this.executeWorkspaceSync(action, { forcePull, actorType: "user" });
           return result;
         })();
       }
@@ -5141,6 +5248,7 @@ export class AgentEngine {
           validation(args.value, "记忆内容", 4_096), "user",
         );
         if (invalidated) this.invalidateMemory(scope, key);
+        this.markWorkspaceSyncDirty();
         this.publish(this.snapshot());
         return record;
       }
@@ -5148,7 +5256,11 @@ export class AgentEngine {
         const scope = memoryIdentifier(args.scope, "范围");
         const key = memoryIdentifier(args.key, "名称");
         const deleted = this.store.memoryDelete(scope, key);
-        if (deleted) this.invalidateMemory(scope, key);
+        if (deleted) {
+          this.invalidateMemory(scope, key);
+          recordSyncTombstone(this.store, "memory", `${scope}::${key.toLowerCase()}`);
+          this.markWorkspaceSyncDirty();
+        }
         this.publish(this.snapshot());
         return { deleted };
       }
@@ -7509,6 +7621,180 @@ export class AgentEngine {
 
   private autoSnapshotInFlight = false;
   private lastAutoSnapshotCheckAt = 0;
+  private workspaceSyncInFlight = false;
+  private workspaceSyncDirtyAt = 0;
+  private lastAutoSyncPullAt = 0;
+  private syncStartupTimer?: ReturnType<typeof setTimeout>;
+  private syncPushDebounceTimer?: ReturnType<typeof setTimeout>;
+  private syncPullDebounceTimer?: ReturnType<typeof setTimeout>;
+  private syncFolderWatcher?: FSWatcher;
+  private syncWatchedDir?: string;
+
+  private async readSyncKeychainSecret(key: string): Promise<string | null> {
+    try {
+      const res = await this.host("connector.secret_get", { key }) as { value?: string | null } | string | null;
+      const raw = typeof res === "string" ? res : (res?.value ?? null);
+      return raw && raw.length > 0 ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async getEnrichedSyncConfig(): Promise<WorkspaceBackupSyncConfig> {
+    const cfg = getBackupSyncConfig(this.store);
+    const [webdavPw, vaultPass] = await Promise.all([
+      this.readSyncKeychainSecret(SYNC_KEYCHAIN_WEBDAV_PASSWORD),
+      this.readSyncKeychainSecret(SYNC_KEYCHAIN_VAULT_PASSPHRASE),
+    ]);
+    return {
+      ...cfg,
+      hasWebdavPassword: Boolean(webdavPw),
+      hasVaultPassphrase: Boolean(vaultPass),
+    };
+  }
+
+  private buildSyncRuntimeOptions(): SyncRuntimeOptions {
+    return {
+      getWebdavPassword: () => this.readSyncKeychainSecret(SYNC_KEYCHAIN_WEBDAV_PASSWORD),
+      getVaultPassphrase: () => this.readSyncKeychainSecret(SYNC_KEYCHAIN_VAULT_PASSPHRASE),
+      secretCallbacks: this.backupSecretCallbacks(),
+    };
+  }
+
+  private markWorkspaceSyncDirty() {
+    if (this.closed) return;
+    const cfg = getBackupSyncConfig(this.store);
+    if (cfg.provider === "none" || cfg.provider === "keyline_cloud" || !cfg.autoSyncEnabled) return;
+    this.workspaceSyncDirtyAt = Date.now();
+    if (this.syncPushDebounceTimer) clearTimeout(this.syncPushDebounceTimer);
+    this.syncPushDebounceTimer = setTimeout(() => {
+      this.syncPushDebounceTimer = undefined;
+      if (this.closed || this.workspaceSyncInFlight || !this.workspaceSyncDirtyAt) return;
+      this.workspaceSyncDirtyAt = 0;
+      void this.executeWorkspaceSync("push", { actorType: "system" }).catch(() => {});
+    }, 10_000);
+    this.syncPushDebounceTimer.unref();
+  }
+
+  private initAutoWorkspaceSync() {
+    if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
+    const cfg = getBackupSyncConfig(this.store);
+    if (cfg.provider === "none" || cfg.provider === "keyline_cloud" || !cfg.autoSyncEnabled) return;
+    this.refreshLocalSyncFolderWatcher();
+    this.syncStartupTimer = setTimeout(() => {
+      this.syncStartupTimer = undefined;
+      if (this.closed || this.workspaceSyncInFlight) return;
+      this.lastAutoSyncPullAt = Date.now();
+      void this.executeWorkspaceSync("pull", { actorType: "system" }).catch(() => {});
+    }, 5_000);
+    this.syncStartupTimer.unref();
+  }
+
+  private closeLocalSyncFolderWatcher() {
+    if (this.syncFolderWatcher) {
+      try { this.syncFolderWatcher.close(); } catch { /* ignore */ }
+      this.syncFolderWatcher = undefined;
+    }
+    this.syncWatchedDir = undefined;
+  }
+
+  private refreshLocalSyncFolderWatcher() {
+    if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") {
+      this.closeLocalSyncFolderWatcher();
+      return;
+    }
+    const cfg = getBackupSyncConfig(this.store);
+    const watchRoot = cfg.autoSyncEnabled ? resolveLocalSyncWatchDir(cfg) : null;
+    if (!watchRoot) {
+      this.closeLocalSyncFolderWatcher();
+      return;
+    }
+    const devicesDir = join(watchRoot, "devices");
+    const target = existsSync(devicesDir) ? devicesDir : (existsSync(watchRoot) ? watchRoot : null);
+    if (!target) {
+      this.closeLocalSyncFolderWatcher();
+      return;
+    }
+    if (this.syncWatchedDir === target && this.syncFolderWatcher) return;
+    this.closeLocalSyncFolderWatcher();
+    try {
+      this.syncFolderWatcher = watchFs(target, { recursive: process.platform === "darwin" || process.platform === "win32" }, (_event, filename) => {
+        if (this.closed) return;
+        const name = typeof filename === "string" ? filename : "";
+        // Ignore changes inside our own device shard
+        if (name && (name.startsWith(`${cfg.deviceId}/`) || name.startsWith(`${cfg.deviceId}\\`) || name === cfg.deviceId)) {
+          return;
+        }
+        if (this.syncPullDebounceTimer) clearTimeout(this.syncPullDebounceTimer);
+        this.syncPullDebounceTimer = setTimeout(() => {
+          this.syncPullDebounceTimer = undefined;
+          if (this.closed || this.workspaceSyncInFlight) return;
+          this.lastAutoSyncPullAt = Date.now();
+          void this.executeWorkspaceSync("pull", { actorType: "system" }).catch(() => {});
+        }, 3_000);
+        this.syncPullDebounceTimer.unref();
+      });
+      this.syncFolderWatcher.on("error", () => {
+        this.closeLocalSyncFolderWatcher();
+      });
+      this.syncWatchedDir = target;
+    } catch {
+      this.closeLocalSyncFolderWatcher();
+    }
+  }
+
+  private async executeWorkspaceSync(
+    action: "push" | "pull" | "both",
+    opts?: { forcePull?: boolean; actorType?: "user" | "system" },
+  ) {
+    if (this.workspaceSyncInFlight) {
+      const cfg = getBackupSyncConfig(this.store);
+      return {
+        ok: false,
+        mode: cfg.syncMode,
+        provider: cfg.provider,
+        action,
+        pushed: false,
+        pulled: false,
+        message: "正在执行同步任务，请稍候片刻再试。",
+        syncedAt: Date.now(),
+      };
+    }
+    this.workspaceSyncInFlight = true;
+    try {
+      const result = await runWorkspaceByoSync(this.store, action, {
+        ...this.buildSyncRuntimeOptions(),
+        ...(opts?.forcePull ? { forcePull: true } : {}),
+      });
+      if (opts?.actorType !== "system" || !result.ok) {
+        this.store.audit.record({
+          category: "backup_sync",
+          action: `workspace_sync_${action}`,
+          actorType: opts?.actorType ?? "user",
+          target: result.provider,
+          riskLevel: "medium",
+          outcome: result.ok ? "allowed" : "error",
+          detail: {
+            provider: result.provider,
+            transport: result.transport,
+            pushed: result.pushed,
+            pulled: result.pulled,
+            stats: result.stats,
+            message: result.message,
+          },
+        });
+      }
+      if (result.pulled) {
+        this.folderWatchers.sync();
+        this.githubWatchers.sync();
+        this.publish(this.snapshot());
+      }
+      this.refreshLocalSyncFolderWatcher();
+      return result;
+    } finally {
+      this.workspaceSyncInFlight = false;
+    }
+  }
 
   private backupSecretCallbacks(): BackupSecretVaultCallbacks {
     return {
@@ -7589,6 +7875,18 @@ export class AgentEngine {
         .finally(() => {
           this.autoSnapshotInFlight = false;
         });
+    }
+    if (!this.workspaceSyncInFlight && process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
+      const syncCfg = getBackupSyncConfig(this.store);
+      if (syncCfg.provider !== "none" && syncCfg.provider !== "keyline_cloud" && syncCfg.autoSyncEnabled) {
+        if (this.workspaceSyncDirtyAt > 0 && now - this.workspaceSyncDirtyAt >= 10_000) {
+          this.workspaceSyncDirtyAt = 0;
+          void this.executeWorkspaceSync("push", { actorType: "system" }).catch(() => {});
+        } else if (now - this.lastAutoSyncPullAt >= syncCfg.autoSyncIntervalMinutes * 60 * 1000) {
+          this.lastAutoSyncPullAt = now;
+          void this.executeWorkspaceSync("pull", { actorType: "system" }).catch(() => {});
+        }
+      }
     }
     const changed = this.store.materializeSchedules(now);
     const woken = this.orchestrator.wakeDueWaitingMatters(now);
@@ -9571,6 +9869,7 @@ export class AgentEngine {
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
       this.store.finish(runId, status, failure);
+      this.markWorkspaceSyncDirty();
       try {
         this.store.workspace.recordUsageLedger({
           runId,
@@ -11842,6 +12141,19 @@ export class AgentEngine {
     this.folderWatchers.close();
     this.githubWatchers.close();
     this.webWatchers.stop();
+    if (this.syncStartupTimer) {
+      clearTimeout(this.syncStartupTimer);
+      this.syncStartupTimer = undefined;
+    }
+    if (this.syncPushDebounceTimer) {
+      clearTimeout(this.syncPushDebounceTimer);
+      this.syncPushDebounceTimer = undefined;
+    }
+    if (this.syncPullDebounceTimer) {
+      clearTimeout(this.syncPullDebounceTimer);
+      this.syncPullDebounceTimer = undefined;
+    }
+    this.closeLocalSyncFolderWatcher();
     void this.localCliServer.stop();
     this.a2uiSessions.closeAll();
     void this.browser.closeAll();

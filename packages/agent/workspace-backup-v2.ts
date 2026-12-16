@@ -512,15 +512,28 @@ export interface FullBackupExportOptions {
   secretCallbacks?: BackupSecretVaultCallbacks;
 }
 
-export async function exportFullWorkspaceBackupArchive(
+export interface WorkspaceBackupV2IdMaps {
+  orgs: Map<string, string>;
+  projects: Map<string, string>;
+  agents: Map<string, string>;
+  endpoints: Map<string, string>;
+}
+
+export interface WorkspaceBackupV2RestoreSyncOptions {
+  preserveLocalPaths?: boolean;
+  disableIncomingAutomations?: boolean;
+  wikiConflictDeviceName?: string;
+  previousRemoteFileHashes?: Record<string, string>;
+  onIdMaps?: (maps: WorkspaceBackupV2IdMaps) => void;
+}
+
+export async function collectWorkspaceBackupV2Entries(
   store: AgentStore,
   options: FullBackupExportOptions = {},
 ): Promise<{
-  filename: string;
-  archive: Buffer;
-  base64: string;
   manifest: FullBackupManifestV2;
   workspace: BackupV2WorkspacePayload;
+  entries: ZipWriteEntry[];
 }> {
   const exportedAt = Date.now();
   const home = homedir();
@@ -913,6 +926,26 @@ export async function exportFullWorkspaceBackupArchive(
     checksums,
   };
 
+  return {
+    manifest,
+    workspace,
+    entries,
+  };
+}
+
+export async function exportFullWorkspaceBackupArchive(
+  store: AgentStore,
+  options: FullBackupExportOptions = {},
+): Promise<{
+  filename: string;
+  archive: Buffer;
+  base64: string;
+  manifest: FullBackupManifestV2;
+  workspace: BackupV2WorkspacePayload;
+}> {
+  const { manifest, workspace, entries } = await collectWorkspaceBackupV2Entries(store, options);
+  const exportedAt = manifest.exportedAt;
+
   const orderedEntries: ZipWriteEntry[] = [
     { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") },
     ...entries,
@@ -1046,6 +1079,42 @@ export function inspectFullWorkspaceBackupArchive(
   };
 }
 
+export async function restoreWorkspaceBackupV2FromFileMap(
+  store: AgentStore,
+  input: {
+    fileMap: Map<string, Buffer>;
+    conflictMode?: BackupConflictMode;
+    passphrase?: string;
+    secretCallbacks?: BackupSecretVaultCallbacks;
+    syncOptions?: WorkspaceBackupV2RestoreSyncOptions;
+  },
+): Promise<FullBackupRestoreResult> {
+  const workspaceBuf = input.fileMap.get("workspace.json");
+  if (!workspaceBuf) {
+    throw new Error("同步数据缺少 workspace.json。");
+  }
+  const workspace = JSON.parse(workspaceBuf.toString("utf8")) as BackupV2WorkspacePayload;
+  let secretsEnvelope: EncryptedSecretsEnvelopeV1 | undefined;
+  const secretsBuf = input.fileMap.get("secrets.enc.json");
+  if (secretsBuf) {
+    try {
+      const parsed = JSON.parse(secretsBuf.toString("utf8")) as EncryptedSecretsEnvelopeV1;
+      if (parsed && parsed.format === "keyline-secrets-v1") {
+        secretsEnvelope = parsed;
+      }
+    } catch { /* ignore malformed secrets file */ }
+  }
+  return restoreParsedWorkspaceBackupV2(store, {
+    workspace,
+    fileMap: input.fileMap,
+    secretsEnvelope,
+    conflictMode: input.conflictMode ?? "merge_new",
+    passphrase: input.passphrase,
+    secretCallbacks: input.secretCallbacks,
+    syncOptions: input.syncOptions,
+  });
+}
+
 export async function restoreFullWorkspaceBackupArchive(
   store: AgentStore,
   input: {
@@ -1055,6 +1124,7 @@ export async function restoreFullWorkspaceBackupArchive(
     conflictMode?: BackupConflictMode;
     passphrase?: string;
     secretCallbacks?: BackupSecretVaultCallbacks;
+    syncOptions?: WorkspaceBackupV2RestoreSyncOptions;
   },
 ): Promise<FullBackupRestoreResult> {
   const conflictMode: BackupConflictMode = input.conflictMode ?? "merge_new";
@@ -1082,11 +1152,50 @@ export async function restoreFullWorkspaceBackupArchive(
   }
 
   const { workspace, fileMap, secretsEnvelope } = await parseZipBackupV2Async(decoded.zipBuffer!);
+  return restoreParsedWorkspaceBackupV2(store, {
+    workspace,
+    fileMap,
+    secretsEnvelope,
+    conflictMode,
+    passphrase: input.passphrase,
+    secretCallbacks: input.secretCallbacks,
+    syncOptions: input.syncOptions,
+  });
+}
+
+async function restoreParsedWorkspaceBackupV2(
+  store: AgentStore,
+  input: {
+    workspace: BackupV2WorkspacePayload;
+    fileMap: Map<string, Buffer>;
+    secretsEnvelope?: EncryptedSecretsEnvelopeV1;
+    conflictMode: BackupConflictMode;
+    passphrase?: string;
+    secretCallbacks?: BackupSecretVaultCallbacks;
+    syncOptions?: WorkspaceBackupV2RestoreSyncOptions;
+  },
+): Promise<FullBackupRestoreResult> {
+  const { workspace, fileMap, secretsEnvelope, conflictMode, syncOptions } = input;
+  const preserveLocalPaths = Boolean(syncOptions?.preserveLocalPaths);
+  const disableIncomingAutomations = Boolean(syncOptions?.disableIncomingAutomations);
+  const wikiConflictDeviceName = syncOptions?.wikiConflictDeviceName?.trim() || undefined;
   const restored = emptyBackupV2Counts();
   const updated = emptyBackupV2Counts();
   const warnings: string[] = [];
   let skipped = 0;
   const home = homedir();
+
+  const resolveRestoredPath = (rawPath: string | undefined, existingLocalPath?: string): string | undefined => {
+    if (preserveLocalPaths && existingLocalPath?.trim()) {
+      return existingLocalPath;
+    }
+    const expanded = expandHomePath(rawPath, home);
+    if (!expanded) return undefined;
+    if (preserveLocalPaths && !existsSync(expanded)) {
+      return undefined;
+    }
+    return expanded;
+  };
 
   // Verify passphrase up front if encrypted secrets exist and passphrase was provided
   let decryptedSecrets: BackupSecretEntry[] = [];
@@ -1222,6 +1331,7 @@ export async function restoreFullWorkspaceBackupArchive(
         : undefined;
       const validFallbacks = (agent.fallbackRuntimeProviderIds ?? [])
         .filter((pid) => existingProviders.some((p) => p.id === pid));
+      const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);
       const saved = store.workspace.upsertAgent({
         ...(match ? { id: match.id } : {}),
         ...(targetOrg ? { orgId: targetOrg } : {}),
@@ -1232,7 +1342,7 @@ export async function restoreFullWorkspaceBackupArchive(
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
         ...(validFallbacks.length ? { fallbackRuntimeProviderIds: validFallbacks } : {}),
         ...(agent.runtimeModel ? { runtimeOverride: { model: agent.runtimeModel } } : {}),
-        ...(agent.defaultCwd ? { defaultCwd: expandHomePath(agent.defaultCwd, home) } : {}),
+        ...(resolvedAgentCwd ? { defaultCwd: resolvedAgentCwd } : {}),
         ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
         ...(agent.executionSafetyMode ? { executionSafetyMode: agent.executionSafetyMode } : {}),
         ...(agent.memoryMode ? { memoryMode: agent.memoryMode } : {}),
@@ -1265,6 +1375,15 @@ export async function restoreFullWorkspaceBackupArchive(
     let targetProject: TaskProject | undefined = match;
     if (!match || conflictMode === "overwrite") {
       try {
+        const resolvedProjCwd = resolveRestoredPath(proj.defaultCwd, match?.defaultCwd);
+        const resolvedWikiDir = resolveRestoredPath(proj.wikiDir, match?.wikiDir);
+        const resolvedRefPaths = preserveLocalPaths && match?.referencePaths?.length
+          ? match.referencePaths
+          : proj.referencePaths?.length
+            ? proj.referencePaths
+              .map((rp) => expandHomePath(rp, home) ?? rp)
+              .filter((rp) => !preserveLocalPaths || existsSync(rp))
+            : undefined;
         targetProject = store.workspace.upsertProject({
           ...(match ? { id: match.id } : {}),
           ...(targetOrg ? { orgId: targetOrg } : {}),
@@ -1272,12 +1391,10 @@ export async function restoreFullWorkspaceBackupArchive(
           description: proj.description,
           color: proj.color,
           ...(mapAgentId(proj.defaultAgentId) ? { defaultAgentId: mapAgentId(proj.defaultAgentId) } : {}),
-          ...(proj.defaultCwd ? { defaultCwd: expandHomePath(proj.defaultCwd, home) } : {}),
-          ...(proj.wikiDir ? { wikiDir: expandHomePath(proj.wikiDir, home) } : {}),
+          ...(resolvedProjCwd ? { defaultCwd: resolvedProjCwd } : {}),
+          ...(resolvedWikiDir ? { wikiDir: resolvedWikiDir } : {}),
           ...(proj.instructions ? { instructions: proj.instructions } : {}),
-          ...(proj.referencePaths?.length
-            ? { referencePaths: proj.referencePaths.map((rp) => expandHomePath(rp, home) ?? rp) }
-            : {}),
+          ...(resolvedRefPaths?.length ? { referencePaths: resolvedRefPaths } : {}),
           ...(proj.contextUrls?.length ? { contextUrls: proj.contextUrls } : {}),
         });
         if (match) updated.projects += 1;
@@ -1306,7 +1423,39 @@ export async function restoreFullWorkspaceBackupArchive(
           const target = safeJoinSubpath(wikiRoot.path, rel);
           if (!target) continue;
           const fileExists = existsSync(target);
-          if (fileExists && !isNewlyCreatedProject && conflictMode !== "overwrite") {
+          let localBytes: Buffer | null = null;
+          if (fileExists) {
+            try {
+              localBytes = readFileSync(target);
+              if (!isNewlyCreatedProject && localBytes.equals(data)) continue;
+            } catch { /* ignore */ }
+          }
+          // Three-way fast-forward check: if local file still equals the previous synced remote hash,
+          // only the remote device edited it -> cleanly fast-forward without creating a conflict copy!
+          const prevRemoteHash = syncOptions?.previousRemoteFileHashes?.[entryName];
+          const canFastForward = Boolean(
+            fileExists
+            && localBytes
+            && prevRemoteHash
+            && sha256Hex(localBytes) === prevRemoteHash,
+          );
+          if (fileExists && !isNewlyCreatedProject && !canFastForward && conflictMode !== "overwrite") {
+            if (wikiConflictDeviceName) {
+              const safeTag = wikiConflictDeviceName.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_").slice(0, 24) || "peer";
+              const dotIdx = target.lastIndexOf(".");
+              const conflictTarget = dotIdx > target.lastIndexOf(sep)
+                ? `${target.slice(0, dotIdx)}.conflict-${safeTag}${target.slice(dotIdx)}`
+                : `${target}.conflict-${safeTag}`;
+              let sameConflict = false;
+              try {
+                sameConflict = existsSync(conflictTarget) && readFileSync(conflictTarget).equals(data);
+              } catch { /* ignore */ }
+              if (!sameConflict) {
+                mkdirSync(dirname(conflictTarget), { recursive: true, mode: 0o700 });
+                writeFileSync(conflictTarget, data, { mode: 0o600 });
+                updated.wikiFiles += 1;
+              }
+            }
             continue;
           }
           mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
@@ -1470,7 +1619,9 @@ export async function restoreFullWorkspaceBackupArchive(
         platform: ep.platform,
         identityKind: ep.identityKind,
         label: ep.label,
-        enabled: decryptedSecrets.length > 0 ? ep.enabled : false,
+        enabled: disableIncomingAutomations
+          ? (match ? match.enabled : false)
+          : (decryptedSecrets.length > 0 ? ep.enabled : false),
         ...(ep.externalAppId ? { externalAppId: ep.externalAppId } : {}),
         config: ep.config,
       });
@@ -1493,7 +1644,7 @@ export async function restoreFullWorkspaceBackupArchive(
         endpointId: mappedEndpoint,
         platform: ep.platform,
         label: ep.label,
-        enabled: decryptedSecrets.length > 0 ? b.enabled : false,
+        enabled: disableIncomingAutomations ? false : (decryptedSecrets.length > 0 ? b.enabled : false),
         modes: b.modes,
         outboundPolicy: b.outboundPolicy,
         scope: b.scope,
@@ -1528,7 +1679,7 @@ export async function restoreFullWorkspaceBackupArchive(
         ...(sched.toolGateMode ? { toolGateMode: sched.toolGateMode } : {}),
         ...(sched.onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
       });
-      if (!sched.enabled) store.background.setScheduleEnabled(created.id, false, Date.now());
+      if (disableIncomingAutomations || !sched.enabled) store.background.setScheduleEnabled(created.id, false, Date.now());
       restored.schedules += 1;
     } catch {
       skipped += 1;
@@ -1558,7 +1709,7 @@ export async function restoreFullWorkspaceBackupArchive(
         ...(watcher.toolGateMode ? { toolGateMode: watcher.toolGateMode } : {}),
         ...(mapAgentId(watcher.targetAgentId) ? { targetAgentId: mapAgentId(watcher.targetAgentId) } : {}),
       }, Date.now());
-      if (!watcher.enabled) store.background.setWatcherEnabled(created.id, false, Date.now());
+      if (disableIncomingAutomations || !watcher.enabled) store.background.setWatcherEnabled(created.id, false, Date.now());
       restored.watchers += 1;
     } catch {
       skipped += 1;
@@ -1592,7 +1743,7 @@ export async function restoreFullWorkspaceBackupArchive(
         promptTemplate: gh.promptTemplate,
         ...(mapAgentId(gh.targetAgentId) ? { targetAgentId: mapAgentId(gh.targetAgentId) } : {}),
       }, Date.now());
-      if (!gh.enabled) store.background.setGitHubWatcherEnabled(created.id, false, Date.now());
+      if (disableIncomingAutomations || !gh.enabled) store.background.setGitHubWatcherEnabled(created.id, false, Date.now());
       restored.githubWatchers += 1;
     } catch {
       skipped += 1;
@@ -1614,6 +1765,13 @@ export async function restoreFullWorkspaceBackupArchive(
       warnings.push(`部分凭据写回系统钥匙串失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
+
+  syncOptions?.onIdMaps?.({
+    orgs: orgIdMap,
+    projects: projectIdMap,
+    agents: agentIdMap,
+    endpoints: endpointIdMap,
+  });
 
   return {
     format: "zip_v2",
