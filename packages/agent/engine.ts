@@ -149,6 +149,7 @@ import {
   KNOWN_LOCAL_PROVIDER_IDS,
   type RuntimeInlineImage,
   type RuntimeSteerHandler,
+  type RuntimeTimeoutControl,
   clearLoginShellPathCache,
   discoverKnownLocalProviders,
   discoverRuntimeModels,
@@ -156,6 +157,7 @@ import {
   probeLocalProvider,
   resolveExecutable,
 } from "./runtime-adapter.ts";
+import { DEFAULT_TASK_IDLE_TIMEOUT_MS } from "./workspace-store-mappers.ts";
 import { GEMINI_CLI_FALLBACK_MODELS } from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
@@ -365,6 +367,8 @@ interface ActiveRun {
   interactiveOperation?: boolean;
   externalAbort?: AbortController;
   steer?: RuntimeSteerHandler;
+  timeoutControl?: RuntimeTimeoutControl;
+  pendingTimeoutPauses?: number;
   inputsDir?: string;
   pendingCapabilityGrants?: PendingCapabilityGrantNotice[];
 }
@@ -802,7 +806,8 @@ export class AgentEngine {
           ...(agentName ? { agentName } : {}),
         };
       },
-      requestTakeoverApproval: (input, signal, onCreated) => this.orchestrator.requestApprovalDecision(input, signal, onCreated),
+      requestTakeoverApproval: (input, signal, onCreated) =>
+        this.withRunTimeoutPaused(input.runId, () => this.orchestrator.requestApprovalDecision(input, signal, onCreated)),
       resolveApproval: (approvalId, status, note, chosenOptionId) =>
         this.resolveApprovalWithSideEffects({
           approvalId,
@@ -817,6 +822,7 @@ export class AgentEngine {
     });
     this.mcp = new LocalMcpBridge(store, {
       hostCall: host,
+      onToolActivity: (runId) => this.touchRunTimeout(runId),
       browser: this.browser,
       getRunAbortSignal: (runId) => this.activeByRunId(runId)?.externalAbort?.signal,
       onTaskCreated: (_taskId, channelId) => {
@@ -832,60 +838,68 @@ export class AgentEngine {
       onSubmitReview: (args) => this.orchestrator.submitReview(args),
       requestApproval: (input) => {
         const active = this.activeByRunId(input.runId);
-        return this.orchestrator.requestApproval(input, active?.externalAbort?.signal);
+        return this.withRunTimeoutPaused(input.runId, () =>
+          this.orchestrator.requestApproval(input, active?.externalAbort?.signal),
+        );
       },
       requestDecisionCard: (input, signal) => {
         const active = this.activeByRunId(input.runId);
-        return this.orchestrator.requestApprovalDecision(
-          {
-            channelId: input.channelId,
-            ...(input.taskId ? { taskId: input.taskId } : {}),
-            ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
-            runId: input.runId,
-            agentId: input.agentId,
-            actionKind: "owner_escalation",
-            title: input.title,
-            summary: input.summary,
-            options: input.options,
-            detail: input.detail,
-          },
-          signal ?? active?.externalAbort?.signal,
+        return this.withRunTimeoutPaused(input.runId, () =>
+          this.orchestrator.requestApprovalDecision(
+            {
+              channelId: input.channelId,
+              ...(input.taskId ? { taskId: input.taskId } : {}),
+              ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+              runId: input.runId,
+              agentId: input.agentId,
+              actionKind: "owner_escalation",
+              title: input.title,
+              summary: input.summary,
+              options: input.options,
+              detail: input.detail,
+            },
+            signal ?? active?.externalAbort?.signal,
+          ),
         );
       },
       requestSecretInput: (input, signal) => {
         const active = this.activeByRunId(input.runId);
-        return this.orchestrator.requestApprovalDecision(
-          {
-            channelId: input.channelId,
-            ...(input.taskId ? { taskId: input.taskId } : {}),
-            ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
-            runId: input.runId,
-            agentId: input.agentId,
-            actionKind: "secret_input",
-            title: input.title,
-            summary: input.summary,
-            options: input.options,
-            detail: input.detail,
-          },
-          signal ?? active?.externalAbort?.signal,
+        return this.withRunTimeoutPaused(input.runId, () =>
+          this.orchestrator.requestApprovalDecision(
+            {
+              channelId: input.channelId,
+              ...(input.taskId ? { taskId: input.taskId } : {}),
+              ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+              runId: input.runId,
+              agentId: input.agentId,
+              actionKind: "secret_input",
+              title: input.title,
+              summary: input.summary,
+              options: input.options,
+              detail: input.detail,
+            },
+            signal ?? active?.externalAbort?.signal,
+          ),
         );
       },
       requestCapabilityGrant: (input, signal) => {
         const active = this.activeByRunId(input.runId);
-        return this.orchestrator.requestApprovalDecision(
-          {
-            channelId: input.channelId,
-            ...(input.taskId ? { taskId: input.taskId } : {}),
-            ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
-            runId: input.runId,
-            agentId: input.agentId,
-            actionKind: "capability_grant",
-            title: input.title,
-            summary: input.summary,
-            options: input.options,
-            detail: input.detail,
-          },
-          signal ?? active?.externalAbort?.signal,
+        return this.withRunTimeoutPaused(input.runId, () =>
+          this.orchestrator.requestApprovalDecision(
+            {
+              channelId: input.channelId,
+              ...(input.taskId ? { taskId: input.taskId } : {}),
+              ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+              runId: input.runId,
+              agentId: input.agentId,
+              actionKind: "capability_grant",
+              title: input.title,
+              summary: input.summary,
+              options: input.options,
+              detail: input.detail,
+            },
+            signal ?? active?.externalAbort?.signal,
+          ),
         );
       },
       onCapabilityGranted: (event) => {
@@ -1497,6 +1511,29 @@ export class AgentEngine {
       if (run.id === runId) return run;
     }
     return undefined;
+  }
+
+  private touchRunTimeout(runId: string | undefined): void {
+    this.activeByRunId(runId)?.timeoutControl?.touch();
+  }
+
+  private async withRunTimeoutPaused<T>(runId: string | undefined, fn: () => Promise<T>): Promise<T> {
+    const active = this.activeByRunId(runId);
+    if (!active) return fn();
+    active.pendingTimeoutPauses = (active.pendingTimeoutPauses ?? 0) + 1;
+    const pausedControl = active.timeoutControl;
+    pausedControl?.pause();
+    try {
+      return await fn();
+    } finally {
+      active.pendingTimeoutPauses = Math.max(0, (active.pendingTimeoutPauses ?? 1) - 1);
+      if (active.timeoutControl) {
+        active.timeoutControl.resume();
+        active.timeoutControl.touch();
+      } else if (pausedControl) {
+        pausedControl.resume();
+      }
+    }
   }
 
   private isForegroundActive(active: ActiveRun): boolean {
@@ -5640,6 +5677,7 @@ export class AgentEngine {
         timeoutMs: INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
         signal: controller.signal,
       }, (event) => {
+        this.touchRunTimeout(grant.runId);
         if (event.type === "text_delta" && event.text) {
           streamed += event.text;
         } else if (event.type === "usage") {
@@ -9484,6 +9522,7 @@ export class AgentEngine {
           outputsDir: executionWorkspace.outputsDir,
           ...(executionWorkspace.stableWritableDir ? { stableWritableDir: executionWorkspace.stableWritableDir } : {}),
           timeoutMs: channel.guardrails.taskTimeoutMs,
+          idleTimeoutMs: channel.guardrails.taskIdleTimeoutMs ?? DEFAULT_TASK_IDLE_TIMEOUT_MS,
           signal: active.externalAbort!.signal,
           ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
           osSandbox: normalizeOsSandboxSettings(
@@ -9492,6 +9531,14 @@ export class AgentEngine {
           onSteerReady: (steer) => {
             active.steer = steer ?? undefined;
             if (steer) publish();
+          },
+          onTimeoutControlReady: (control) => {
+            active.timeoutControl = control ?? undefined;
+            if (control && (active.pendingTimeoutPauses ?? 0) > 0) {
+              for (let i = 0; i < (active.pendingTimeoutPauses ?? 0); i += 1) {
+                control.pause();
+              }
+            }
           },
           onPermissionRequest: (perm) => {
             const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;

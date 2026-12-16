@@ -2067,3 +2067,290 @@ rl.on("line", (line) => {
   assert.equal(tStdio.lastMcpServers[0].command, process.execPath);
   assert.deepEqual(tStdio.lastMcpServers[0].args, ["/path/to/mcp-stdio-bridge.mjs"]);
 });
+
+test("AcpLocalAdapter renews inactivity timeout on session/update, catches silent hangs, enforces hard ceiling, and honors external pause", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-activity-timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockAcp = join(dir, "mock-acp-timeout.mjs");
+  writeFileSync(mockAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const frame = JSON.parse(line);
+  if (frame.method === "initialize") {
+    send({ jsonrpc: "2.0", id: frame.id, result: { protocolVersion: 1 } });
+  } else if (frame.method === "session/new") {
+    send({ jsonrpc: "2.0", id: frame.id, result: { sessionId: "sess-timeout-test" } });
+  } else if (frame.method === "session/prompt") {
+    const promptText = String(frame.params?.prompt?.[0]?.text ?? "");
+    const sid = frame.params?.sessionId ?? "sess-timeout-test";
+    if (promptText.includes("CASE_ACTIVE_STREAM")) {
+      let ticks = 0;
+      const emitStep = () => {
+        ticks += 1;
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "step" + ticks + " " } } },
+        });
+        if (ticks >= 8) {
+          clearInterval(timer);
+          send({ jsonrpc: "2.0", id: frame.id, result: { stopReason: "end_turn" } });
+        }
+      };
+      const timer = setInterval(emitStep, 110);
+      emitStep();
+    } else if (promptText.includes("CASE_SILENT_HANG")) {
+      // Never responds or emits updates -> should hit idle timeout
+    } else if (promptText.includes("CASE_ENDLESS_STREAM")) {
+      setInterval(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "working..." } } },
+        });
+      }, 80);
+    } else if (promptText.includes("CASE_DELAYED_AFTER_PAUSE")) {
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", id: frame.id, result: { text: "RESUMED_OK" } });
+      }, 700);
+    }
+  }
+});
+`, { mode: 0o755 });
+
+  const provider = {
+    id: "rt:acp-timeout-test",
+    name: "ACP Timeout Mock",
+    kind: "acp_local",
+    command: mockAcp,
+    config: { args: [] },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:acp-timeout",
+    slug: "acp-timeout",
+    name: "ACP Timeout Agent",
+    description: "",
+    avatar: { emoji: "⏱️", color: "#3b82f6" },
+    runtimeProviderId: provider.id,
+    systemPrompt: "",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: [],
+    mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
+    memoryMode: "shared_global",
+    maxConcurrency: 1,
+    isBuiltin: false,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const adapter = new AcpLocalAdapter();
+  t.after(() => adapter.dispose());
+
+  // 1. Active streaming (~770ms across 8 ticks) exceeds idleTimeoutMs (500ms) but succeeds cleanly!
+  const ev1 = [];
+  await adapter.run({
+    runId: "acp-active-1",
+    channelId: "ch-1",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "CASE_ACTIVE_STREAM",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "t1"),
+    timeoutMs: 5_000,
+    idleTimeoutMs: 500,
+    timeoutMinFloorMs: 20,
+    signal: new AbortController().signal,
+  }, (e) => ev1.push(e));
+  const completed1 = ev1.find((e) => e.type === "completed");
+  assert.ok(completed1, `expected active stream to finish without timing out, events=${JSON.stringify(ev1.filter((e) => e.type === "failed"))}`);
+  assert.match(completed1.finalText, /step8/);
+
+  // 2. Truly silent hang hits idleTimeoutMs (400ms) well before hard total cap (5_000ms)
+  const ev2 = [];
+  const t2Start = Date.now();
+  await adapter.run({
+    runId: "acp-hang-2",
+    channelId: "ch-1",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "CASE_SILENT_HANG",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "t2"),
+    timeoutMs: 5_000,
+    idleTimeoutMs: 400,
+    timeoutMinFloorMs: 20,
+    signal: new AbortController().signal,
+  }, (e) => ev2.push(e));
+  const t2Elapsed = Date.now() - t2Start;
+  const failed2 = ev2.find((e) => e.type === "failed");
+  assert.ok(failed2, "silent hang should fail with idle timeout");
+  assert.match(failed2.error, /ACP 执行超时（连续 .*无响应）。/);
+  assert.ok(t2Elapsed < 2_500, `idle timeout should fire quickly (~400ms), took ${t2Elapsed}ms`);
+
+  // 3. Endless chatter still hits the hard total ceiling (850ms)
+  const ev3 = [];
+  await adapter.run({
+    runId: "acp-total-3",
+    channelId: "ch-1",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "CASE_ENDLESS_STREAM",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "t3"),
+    timeoutMs: 850,
+    idleTimeoutMs: 500,
+    timeoutMinFloorMs: 20,
+    signal: new AbortController().signal,
+  }, (e) => ev3.push(e));
+  const failed3 = ev3.find((e) => e.type === "failed");
+  assert.ok(failed3, "endless chatter should still hit hard total ceiling");
+  assert.match(failed3.error, /ACP 执行超时（已达单轮最长执行上限 .*）。/);
+
+  // 4. External host pause via onTimeoutControlReady (e.g. MCP boss_ask_decision / browser_takeover)
+  //    prevents timeout even when wall time exceeds both idleTimeoutMs and timeoutMs
+  const ev4 = [];
+  let hostCtrl = null;
+  let clearedOnFinish = false;
+  await adapter.run({
+    runId: "acp-paused-4",
+    channelId: "ch-1",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "CASE_DELAYED_AFTER_PAUSE",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "t4"),
+    timeoutMs: 600,
+    idleTimeoutMs: 400,
+    timeoutMinFloorMs: 20,
+    signal: new AbortController().signal,
+    onTimeoutControlReady: (ctrl) => {
+      if (ctrl) {
+        hostCtrl = ctrl;
+        ctrl.pause();
+        setTimeout(() => ctrl.resume(), 550);
+      } else if (hostCtrl) {
+        clearedOnFinish = true;
+      }
+    },
+  }, (e) => ev4.push(e));
+  const completed4 = ev4.find((e) => e.type === "completed");
+  assert.ok(completed4, `expected turn to survive host pause and complete, events=${JSON.stringify(ev4.filter((e) => e.type === "failed"))}`);
+  assert.equal(completed4.finalText, "RESUMED_OK");
+  assert.equal(clearedOnFinish, true, "onTimeoutControlReady(null) should fire on completion");
+});
+
+test("CliProcessAdapter renews inactivity timeout on active stdout and fails quickly on silent hang", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cli-activity-timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const mockCli = join(dir, "mock-cli-timeout.mjs");
+  writeFileSync(mockCli, `#!/usr/bin/env node
+const mode = process.argv.slice(2).join(" ");
+if (mode.includes("cli-active-1")) {
+  let n = 0;
+  const emitChunk = () => {
+    n += 1;
+    console.log("chunk-" + n);
+    if (n >= 8) {
+      clearInterval(timer);
+      process.exit(0);
+    }
+  };
+  const timer = setInterval(emitChunk, 110);
+  emitChunk();
+} else {
+  setInterval(() => {}, 10_000);
+}
+`, { mode: 0o755 });
+
+  const provider = {
+    id: "rt:cli-timeout-test",
+    name: "CLI Timeout Mock",
+    kind: "cli_process",
+    command: mockCli,
+    config: { argsTemplate: ["--run", "{{runId}}"], promptMode: "stdin", outputMode: "plain_text" },
+    available: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  const agent = {
+    id: "agent:cli-timeout",
+    slug: "cli-timeout",
+    name: "CLI Timeout Agent",
+    description: "",
+    avatar: { emoji: "⏱️", color: "#3b82f6" },
+    runtimeProviderId: provider.id,
+    systemPrompt: "",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: [],
+    mcpPolicy: { team: false, artifacts: false, memoryRead: false, memoryWrite: false, extensions: false },
+    memoryMode: "shared_global",
+    maxConcurrency: 1,
+    isBuiltin: false,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  const adapter = new CliProcessAdapter();
+  t.after(() => adapter.dispose());
+
+  // 1. Active CLI output (~770ms across 8 chunks) survives 500ms idleTimeoutMs
+  const ev1 = [];
+  await adapter.run({
+    runId: "cli-active-1",
+    channelId: "ch-cli",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "ACTIVE_CLI",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "cli1"),
+    timeoutMs: 5_000,
+    idleTimeoutMs: 500,
+    timeoutMinFloorMs: 20,
+    signal: new AbortController().signal,
+  }, (e) => ev1.push(e));
+  assert.ok(ev1.some((e) => e.type === "completed" && e.finalText.includes("chunk-8")), `unexpected events: ${JSON.stringify(ev1.filter((e) => e.type === "failed"))}`);
+
+  // 2. Silent CLI hang hits idleTimeoutMs
+  const ev2 = [];
+  await adapter.run({
+    runId: "cli-hang-2",
+    channelId: "ch-cli",
+    agent,
+    provider,
+    cwd: dir,
+    prompt: "SILENT_CLI",
+    systemContext: "",
+    attachments: [],
+    taskDir: join(dir, "cli2"),
+    timeoutMs: 5_000,
+    idleTimeoutMs: 400,
+    timeoutMinFloorMs: 20,
+    signal: new AbortController().signal,
+  }, (e) => ev2.push(e));
+  const failed2 = ev2.find((e) => e.type === "failed");
+  assert.ok(failed2);
+  assert.match(failed2.error, /本地 CLI 执行超时（连续 .*无响应）。/);
+});

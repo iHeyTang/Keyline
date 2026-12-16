@@ -30,6 +30,16 @@ test("classifyRuntimeAnomaly distinguishes interrupted restarts, network hiccups
   assert.equal(timeout.kind, "timeout");
   assert.equal(timeout.pillLabel, "执行超时");
 
+  const idleTimeout = classifyRuntimeAnomaly("failed", "ACP 执行超时（连续 15 分钟无响应）。");
+  assert.equal(idleTimeout.kind, "timeout");
+  assert.equal(idleTimeout.pillLabel, "执行超时");
+  assert.match(idleTimeout.description, /等待响应超过时限/);
+
+  const ceilingTimeout = classifyRuntimeAnomaly("failed", "ACP 执行超时（已达单轮最长执行上限 120 分钟）。");
+  assert.equal(ceilingTimeout.kind, "timeout");
+  assert.equal(ceilingTimeout.pillLabel, "执行超时");
+  assert.match(ceilingTimeout.description, /累计执行已达最长时限/);
+
   const rateLimit = classifyRuntimeAnomaly("failed", "HTTP 429 rate_limit_exceeded");
   assert.equal(rateLimit.kind, "rate_limit");
   assert.equal(rateLimit.pillLabel, "引擎受限");

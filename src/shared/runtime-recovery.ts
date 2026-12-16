@@ -76,6 +76,7 @@ export function classifyRuntimeAnomaly(
   }
 
   if (detail && TIMEOUT_ERROR_RE.test(detail)) {
+    const isTotalCeiling = /最长执行上限/.test(detail);
     return {
       kind: "timeout",
       severity: "warn",
@@ -83,7 +84,9 @@ export function classifyRuntimeAnomaly(
       pillDotState: "warn",
       pillLabel: "执行超时",
       title: "本轮执行超时",
-      description: "等待响应超过时限，已有上下文已保留，可直接继续重试或切换引擎。",
+      description: isTotalCeiling
+        ? "本轮累计执行已达最长时限，已有上下文与工作区进展已保留，可直接继续推进。"
+        : "等待响应超过时限，已有上下文已保留，可直接继续重试或切换引擎。",
       primaryLabel: "继续重试",
       technicalDetail: detail,
     };

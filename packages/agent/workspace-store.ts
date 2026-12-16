@@ -57,6 +57,9 @@ import {
   SAFE_SLUG,
   DEFAULT_MCP_POLICY,
   DEFAULT_CHANNEL_GUARDRAILS,
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_TOTAL_TIMEOUT_MS,
+  LEGACY_DEFAULT_TASK_TIMEOUT_MS,
   parseJson,
   assertId,
   assertText,
@@ -95,6 +98,9 @@ import {
 export {
   DEFAULT_CHANNEL_GUARDRAILS,
   DEFAULT_MCP_POLICY,
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_TOTAL_TIMEOUT_MS,
+  LEGACY_DEFAULT_TASK_TIMEOUT_MS,
   FIRST_AGENT_DEFAULT_EXTENSION_IDS,
   FIRST_AGENT_DEFAULT_SKILL_IDS,
   normalizeAgentMcpServers,
@@ -1241,6 +1247,19 @@ export class WorkspaceStore {
     this.seedQuickActions(at);
     this.syncBuiltinTools(BUILTIN_TOOL_SYNC_ITEMS, at);
     this.backfillPaperclipFields();
+    this.migrateLegacyChannelTimeouts();
+  }
+
+  migrateLegacyChannelTimeouts() {
+    const rows = this.db.prepare("SELECT id, guardrails_json FROM channels").all() as { id: string; guardrails_json: string }[];
+    const update = this.db.prepare("UPDATE channels SET guardrails_json = ? WHERE id = ?");
+    for (const row of rows) {
+      const parsed = parseJson<Partial<ChannelGuardrails>>(row.guardrails_json, {});
+      if (parsed.taskTimeoutMs === LEGACY_DEFAULT_TASK_TIMEOUT_MS && parsed.taskIdleTimeoutMs === undefined) {
+        const upgraded = normalizeGuardrails(parsed, { upgradeLegacyDefault: true });
+        update.run(JSON.stringify(upgraded), row.id);
+      }
+    }
   }
 
   backfillPaperclipFields() {
@@ -2723,7 +2742,7 @@ export class WorkspaceStore {
       description: row.description,
       ...(row.primary_agent_id ? { primaryAgentId: row.primary_agent_id } : {}),
       ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
-      guardrails: normalizeGuardrails(parseJson<Partial<ChannelGuardrails>>(row.guardrails_json, {})),
+      guardrails: normalizeGuardrails(parseJson<Partial<ChannelGuardrails>>(row.guardrails_json, {}), { upgradeLegacyDefault: true }),
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
       ...(members.length ? { members } : {}),

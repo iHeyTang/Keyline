@@ -246,10 +246,15 @@ export const DEFAULT_MCP_POLICY: AgentMcpPolicy = {
   extensions: true,
 };
 
+export const LEGACY_DEFAULT_TASK_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEFAULT_TASK_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEFAULT_TASK_TOTAL_TIMEOUT_MS = 120 * 60 * 1000;
+
 export const DEFAULT_CHANNEL_GUARDRAILS: ChannelGuardrails = {
   maxReviewRounds: 3,
   maxHops: DEFAULT_MATTER_RELAY_MAX_HOPS,
-  taskTimeoutMs: 15 * 60 * 1000,
+  taskTimeoutMs: DEFAULT_TASK_TOTAL_TIMEOUT_MS,
+  taskIdleTimeoutMs: DEFAULT_TASK_IDLE_TIMEOUT_MS,
   maxParallelTasks: 4,
 };
 
@@ -373,13 +378,28 @@ export function normalizeMcpPolicy(input?: Partial<AgentMcpPolicy>, fallbackPart
   };
 }
 
-export function normalizeGuardrails(input?: Partial<ChannelGuardrails>): ChannelGuardrails {
+export function normalizeGuardrails(
+  input?: Partial<ChannelGuardrails>,
+  options?: { upgradeLegacyDefault?: boolean },
+): ChannelGuardrails {
   const clamp = (value: unknown, fallback: number, min: number, max: number) =>
     typeof value === "number" && Number.isSafeInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
+  const shouldUpgradeLegacyTotal = Boolean(
+    options?.upgradeLegacyDefault
+    && input?.taskTimeoutMs === LEGACY_DEFAULT_TASK_TIMEOUT_MS
+    && input?.taskIdleTimeoutMs === undefined,
+  );
+  const rawTaskTimeoutMs = shouldUpgradeLegacyTotal
+    ? DEFAULT_CHANNEL_GUARDRAILS.taskTimeoutMs
+    : input?.taskTimeoutMs;
+  const taskTimeoutMs = clamp(rawTaskTimeoutMs, DEFAULT_CHANNEL_GUARDRAILS.taskTimeoutMs, 10_000, 240 * 60 * 1000);
+  const defaultIdleMs = Math.min(DEFAULT_TASK_IDLE_TIMEOUT_MS, taskTimeoutMs);
+  const taskIdleTimeoutMs = clamp(input?.taskIdleTimeoutMs, defaultIdleMs, 10_000, taskTimeoutMs);
   return {
     maxReviewRounds: clamp(input?.maxReviewRounds, DEFAULT_CHANNEL_GUARDRAILS.maxReviewRounds, 1, 10),
     maxHops: clamp(input?.maxHops, DEFAULT_CHANNEL_GUARDRAILS.maxHops, 1, 64),
-    taskTimeoutMs: clamp(input?.taskTimeoutMs, DEFAULT_CHANNEL_GUARDRAILS.taskTimeoutMs, 10_000, 120 * 60 * 1000),
+    taskTimeoutMs,
+    taskIdleTimeoutMs,
     maxParallelTasks: clamp(input?.maxParallelTasks, DEFAULT_CHANNEL_GUARDRAILS.maxParallelTasks, 1, 16),
   };
 }

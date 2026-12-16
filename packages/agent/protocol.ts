@@ -1272,6 +1272,8 @@ export interface ChannelGuardrails {
   maxReviewRounds: number;
   maxHops: number;
   taskTimeoutMs: number;
+  /** Max continuous inactivity (no stdout/tool/stream updates) before declaring a stall. */
+  taskIdleTimeoutMs?: number;
   maxParallelTasks: number;
 }
 
