@@ -33,6 +33,14 @@ interface UsageAnalyticsSummary {
     outputTokens: number;
     estimatedCostUsd: number;
   }[];
+  byHour?: {
+    hour: string;
+    label: string;
+    runs: number;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  }[];
   byProvider: (UsageAnalyticsRow & { providerId: string })[];
   byAgent: (UsageAnalyticsRow & { agentId: string })[];
   byProject: (UsageAnalyticsRow & { projectId: string })[];
@@ -114,8 +122,15 @@ function formatShortDate(isoDate: string): string {
 type UsageDistTab = "provider" | "agent" | "project";
 type UsageChartMetric = "tokens" | "runs";
 
+const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: 1 | 7 | 30 | 90; label: string }> = [
+  { days: 1, label: "近 24 小时" },
+  { days: 7, label: "近 7 天" },
+  { days: 30, label: "近 30 天" },
+  { days: 90, label: "近 90 天" },
+];
+
 export function UsageAnalyticsPreferences() {
-  const [days, setDays] = useState<7 | 30 | 90>(30);
+  const [days, setDays] = useState<1 | 7 | 30 | 90>(30);
   const [data, setData] = useState<UsageAnalyticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -143,12 +158,41 @@ export function UsageAnalyticsPreferences() {
   const totalTokens = (data?.totals.inputTokens ?? 0) + (data?.totals.outputTokens ?? 0);
   const avgTokensPerRun = data && data.totals.runs > 0 ? Math.round(totalTokens / data.totals.runs) : 0;
   const hasRealCost = Boolean(data && data.totals.estimatedCostUsd > 0);
+  const isHourly = data?.days === 1 && Array.isArray(data.byHour) && data.byHour.length > 0;
 
-  const chartDays = (data?.byDay ?? []).slice(-21);
+  const chartPoints: Array<{
+    key: string;
+    tooltipLabel: string;
+    axisLabel: string;
+    runs: number;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  }> = isHourly
+    ? (data!.byHour ?? []).map((h) => ({
+      key: h.hour,
+      tooltipLabel: h.hour,
+      axisLabel: h.label,
+      runs: h.runs,
+      inputTokens: h.inputTokens,
+      outputTokens: h.outputTokens,
+      estimatedCostUsd: h.estimatedCostUsd,
+    }))
+    : (data?.byDay ?? []).slice(-21).map((d) => ({
+      key: d.date,
+      tooltipLabel: d.date,
+      axisLabel: formatShortDate(d.date),
+      runs: d.runs,
+      inputTokens: d.inputTokens,
+      outputTokens: d.outputTokens,
+      estimatedCostUsd: d.estimatedCostUsd,
+    }));
+
   const maxChartVal = Math.max(
     1,
-    ...chartDays.map((d) => (chartMetric === "tokens" ? d.inputTokens + d.outputTokens : d.runs)),
+    ...chartPoints.map((p) => (chartMetric === "tokens" ? p.inputTokens + p.outputTokens : p.runs)),
   );
+  const hasAnyChartActivity = chartPoints.some((p) => (chartMetric === "tokens" ? p.inputTokens + p.outputTokens : p.runs) > 0);
 
   const activeDistRows: Array<{ key: string; name: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number }> =
     !data
@@ -170,14 +214,14 @@ export function UsageAnalyticsPreferences() {
     <section className="settings-page sync-page">
       <div className="usage-toolbar">
         <div className="sync-inline-controls">
-          {([7, 30, 90] as const).map((d) => (
+          {USAGE_RANGE_OPTIONS.map((opt) => (
             <Button
-              key={d}
-              variant={days === d ? "filled" : "capsule"}
+              key={opt.days}
+              variant={days === opt.days ? "filled" : "capsule"}
               size="small"
-              onClick={() => setDays(d)}
+              onClick={() => setDays(opt.days)}
             >
-              近 {d} 天
+              {opt.label}
             </Button>
           ))}
         </div>
@@ -190,7 +234,7 @@ export function UsageAnalyticsPreferences() {
 
       {data && (
         <>
-          <SettingsGroup title={`总览（近 ${data.days} 天）`}>
+          <SettingsGroup title={data.days === 1 ? "总览（近 24 小时）" : `总览（近 ${data.days} 天）`}>
             <div className={`usage-kpi-grid${hasRealCost ? " has-cost" : ""}`}>
               <div className="usage-kpi-item">
                 <span className="usage-kpi-label">累计 Token</span>
@@ -221,9 +265,9 @@ export function UsageAnalyticsPreferences() {
             </div>
           </SettingsGroup>
 
-          {chartDays.length > 0 && (
+          {chartPoints.length > 0 && hasAnyChartActivity && (
             <SettingsGroup
-              title="每日趋势"
+              title={isHourly ? "每小时趋势（近 24 小时）" : "每日趋势"}
               actions={
                 <div className="sync-inline-controls">
                   <Button
@@ -245,27 +289,28 @@ export function UsageAnalyticsPreferences() {
             >
               <div className="usage-chart-wrap">
                 <div className="usage-chart-bars">
-                  {chartDays.map((day) => {
-                    const dayTokens = day.inputTokens + day.outputTokens;
-                    const value = chartMetric === "tokens" ? dayTokens : day.runs;
-                    const pct = Math.max(6, Math.round((value / maxChartVal) * 100));
-                    const costPart = day.estimatedCostUsd > 0 ? ` · ${formatCost(day.estimatedCostUsd)}` : "";
+                  {chartPoints.map((pt) => {
+                    const ptTokens = pt.inputTokens + pt.outputTokens;
+                    const value = chartMetric === "tokens" ? ptTokens : pt.runs;
+                    const isEmpty = value <= 0;
+                    const pct = isEmpty ? 0 : Math.max(6, Math.round((value / maxChartVal) * 100));
+                    const costPart = pt.estimatedCostUsd > 0 ? ` · ${formatCost(pt.estimatedCostUsd)}` : "";
                     return (
                       <div
-                        key={day.date}
-                        className="usage-chart-bar"
-                        title={`${day.date}：${formatTokens(dayTokens)} tokens · ${day.runs} 次${costPart}`}
-                        style={{ height: `${pct}%` }}
+                        key={pt.key}
+                        className={`usage-chart-bar${isEmpty ? " is-empty" : ""}`}
+                        title={`${pt.tooltipLabel}：${formatTokens(ptTokens)} tokens · ${pt.runs} 次${costPart}`}
+                        style={isEmpty ? undefined : { height: `${pct}%` }}
                       />
                     );
                   })}
                 </div>
                 <div className="usage-chart-axis">
-                  <span>{formatShortDate(chartDays[0]!.date)}</span>
+                  <span>{chartPoints[0]!.axisLabel}</span>
                   <span>
                     峰值 {chartMetric === "tokens" ? `${formatTokens(maxChartVal)} tokens` : `${maxChartVal} 次`}
                   </span>
-                  <span>{formatShortDate(chartDays[chartDays.length - 1]!.date)}</span>
+                  <span>{isHourly ? "现在" : chartPoints[chartPoints.length - 1]!.axisLabel}</span>
                 </div>
               </div>
             </SettingsGroup>

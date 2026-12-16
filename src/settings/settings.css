@@ -798,6 +798,13 @@
   transition: opacity 120ms ease;
 }
 
+.usage-chart-bar.is-empty {
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--settings-ink) 14%, transparent);
+  opacity: 1;
+}
+
 .usage-chart-bar:hover {
   opacity: 1;
 }

@@ -4505,6 +4505,14 @@ export class WorkspaceStore {
       outputTokens: number;
       estimatedCostUsd: number;
     }[];
+    byHour: {
+      hour: string;
+      label: string;
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    }[];
     byProvider: {
       providerId: string;
       runs: number;
@@ -4563,6 +4571,46 @@ export class WorkspaceStore {
       ORDER BY date ASC`).all(since) as {
       date: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
     }[];
+
+    const byHour: {
+      hour: string;
+      label: string;
+      runs: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    }[] = [];
+    if (clampedDays === 1) {
+      const hourRows = this.db.prepare(`SELECT
+        strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch', 'localtime') AS hour,
+        COUNT(*) AS runs,
+        COALESCE(SUM(input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(output_tokens), 0) AS outputTokens,
+        COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd
+        FROM usage_ledger
+        WHERE created_at >= ?
+        GROUP BY hour
+        ORDER BY hour ASC`).all(since) as {
+        hour: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
+      }[];
+      const byHourKey = new Map(hourRows.map((r) => [String(r.hour), r]));
+      const endHour = new Date(now);
+      endHour.setMinutes(0, 0, 0);
+      const pad2 = (v: number) => String(v).padStart(2, "0");
+      for (let offset = 23; offset >= 0; offset -= 1) {
+        const d = new Date(endHour.getTime() - offset * 60 * 60 * 1000);
+        const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:00`;
+        const row = byHourKey.get(key);
+        byHour.push({
+          hour: key,
+          label: `${pad2(d.getHours())}:00`,
+          runs: Number(row?.runs ?? 0),
+          inputTokens: Number(row?.inputTokens ?? 0),
+          outputTokens: Number(row?.outputTokens ?? 0),
+          estimatedCostUsd: Number(row?.estimatedCostUsd ?? 0),
+        });
+      }
+    }
 
     const providerRows = this.db.prepare(`SELECT
       provider_id AS providerId,
@@ -4629,6 +4677,7 @@ export class WorkspaceStore {
         outputTokens: Number(r.outputTokens ?? 0),
         estimatedCostUsd: Number(r.estimatedCostUsd ?? 0),
       })),
+      byHour,
       byProvider: providerRows.map((r) => ({
         providerId: String(r.providerId),
         runs: Number(r.runs ?? 0),
