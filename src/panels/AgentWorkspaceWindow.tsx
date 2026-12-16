@@ -217,6 +217,12 @@ import {
   selectExternalChannels,
   selectTopicChannels,
 } from "./chat-channel-model";
+import {
+  buildApprovalNotificationPayload,
+  buildMatterTransitionNotification,
+  type DesktopPetDismissCriteria,
+  type TrackedMatterNotificationState,
+} from "./desktop-pet-bubble";
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
@@ -919,12 +925,17 @@ export function AgentWorkspaceWindow({
 
   // Built-in 0-Token A2UI tools are seeded natively by WorkspaceStore on boot.
 
+  const dismissPetBubbles = useCallback((criteria: DesktopPetDismissCriteria) => {
+    void invoke("desktop_pet_dismiss_bubbles", { criteria }).catch(() => {});
+  }, []);
+
   const handleConfirmDeleteMatter = useCallback(async () => {
     if (!pendingDeleteMatter || deletingMatter) return;
     const targetId = pendingDeleteMatter.task.id;
     setDeletingMatter(true);
     try {
       await workspaceRpc("matter_delete", { taskId: targetId });
+      dismissPetBubbles({ taskId: targetId });
       setPendingDeleteMatter(null);
       setXrayMatterId((curr) => (curr === targetId ? null : curr));
       setSidebarTaskId((curr) => (curr === targetId ? null : curr));
@@ -941,7 +952,7 @@ export function AgentWorkspaceWindow({
     } finally {
       setDeletingMatter(false);
     }
-  }, [pendingDeleteMatter, deletingMatter, loadBundle]);
+  }, [pendingDeleteMatter, deletingMatter, dismissPetBubbles, loadBundle]);
 
   useEffect(() => {
     void loadBundle(channelId);
@@ -1215,6 +1226,22 @@ export function AgentWorkspaceWindow({
   const dotWhisperTimerRef = useRef<number | null>(null);
   const dotPokeCountRef = useRef(0);
   const [desktopPetVisible, setDesktopPetVisible] = useState(false);
+  const [workspaceWindowFocused, setWorkspaceWindowFocused] = useState<boolean>(
+    () => (typeof document !== "undefined" ? !document.hidden && document.hasFocus() : false),
+  );
+  useEffect(() => {
+    const syncFocus = () => {
+      setWorkspaceWindowFocused(!document.hidden && document.hasFocus());
+    };
+    window.addEventListener("focus", syncFocus);
+    window.addEventListener("blur", syncFocus);
+    document.addEventListener("visibilitychange", syncFocus);
+    return () => {
+      window.removeEventListener("focus", syncFocus);
+      window.removeEventListener("blur", syncFocus);
+      document.removeEventListener("visibilitychange", syncFocus);
+    };
+  }, []);
   const [browserSnapshot, setBrowserSnapshot] = useState<BrowserWorkspaceSnapshot | null>(null);
   const [preferredBrowserTabId, setPreferredBrowserTabId] = useState<string | null>(null);
   const [matterBrowserReveal, setMatterBrowserReveal] = useState<{
@@ -1728,6 +1755,7 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (target.section === "browser" || target.browserTabId) {
+        if (target.approvalId) setFocusedApprovalId(target.approvalId);
         openEmbeddedBrowserRef.current({
           tabId: target.browserTabId,
           taskId: target.taskId,
@@ -1742,6 +1770,7 @@ export function AgentWorkspaceWindow({
       }
       if (target.taskId) {
         await focusMatterByIdRef.current(target.taskId);
+        if (target.approvalId) setFocusedApprovalId(target.approvalId);
         return;
       }
       if (target.settingsPage) {
@@ -1775,6 +1804,7 @@ export function AgentWorkspaceWindow({
         if (ag) resolvedChannelId = await ensureDirectChannel(ag);
       }
       if (resolvedChannelId) setChannelId(resolvedChannelId);
+      if (target.approvalId) setFocusedApprovalId(target.approvalId);
 
       const incomingAttachments: AgentDraftAttachment[] = (target.attachments ?? []).map((att) => {
         if (att.base64) {
@@ -2856,6 +2886,7 @@ export function AgentWorkspaceWindow({
         ...(extra?.rememberPreference ? { rememberPreference: true } : {}),
         ...(extra?.preferenceText ? { preferenceText: extra.preferenceText } : {}),
       });
+      dismissPetBubbles({ approvalId });
       await loadBundle();
       if (selectedTaskId) await loadMatterXray(selectedTaskId);
       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
@@ -2866,7 +2897,13 @@ export function AgentWorkspaceWindow({
 
   useEffect(() => {
     const onSecretSubmitted = (event: Event) => {
-      const detail = (event as CustomEvent<{ rootTaskId?: string }>).detail;
+      const detail = (event as CustomEvent<{ rootTaskId?: string; approvalId?: string }>).detail;
+      if (detail?.approvalId || detail?.rootTaskId) {
+        dismissPetBubbles({
+          ...(detail.approvalId ? { approvalId: detail.approvalId } : {}),
+          ...(detail.rootTaskId ? { taskId: detail.rootTaskId } : {}),
+        });
+      }
       void loadBundle();
       if (detail?.rootTaskId) {
         void loadMatterXray(detail.rootTaskId);
@@ -2879,7 +2916,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keyline:secret-approval-submitted", onSecretSubmitted);
     return () => window.removeEventListener("keyline:secret-approval-submitted", onSecretSubmitted);
-  }, [loadBundle, loadMatterXray, selectedTaskId, sidebarTaskId]);
+  }, [dismissPetBubbles, loadBundle, loadMatterXray, selectedTaskId, sidebarTaskId]);
 
   const handleSetMatterSafetyMode = useCallback(async (
     matterId: string,
@@ -3002,6 +3039,7 @@ export function AgentWorkspaceWindow({
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
       });
       setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      dismissPetBubbles({ taskId: rootTaskId });
       setBundle((prev) => {
         if (!prev?.matters) return prev;
         return {
@@ -3027,6 +3065,7 @@ export function AgentWorkspaceWindow({
         taskId: followupTaskId,
       });
       setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      dismissPetBubbles({ taskId: rootTaskId });
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
@@ -3039,6 +3078,7 @@ export function AgentWorkspaceWindow({
         taskId: followupTaskId,
       });
       setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      dismissPetBubbles({ taskId: rootTaskId });
       await loadBundle();
     } catch (failure) {
       setError(errorText(failure));
@@ -3079,6 +3119,7 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const handleMarkMatterViewed = useCallback((rootTaskId: string) => {
+    dismissPetBubbles({ taskId: rootTaskId });
     const now = Date.now();
     setBundle((prev) => {
       if (!prev?.matters?.length) return prev;
@@ -3117,7 +3158,7 @@ export function AgentWorkspaceWindow({
         });
       })
       .catch(() => {});
-  }, []);
+  }, [dismissPetBubbles]);
 
   const handleSetMatterDisposition = useCallback(async (
     rootTaskId: string,
@@ -3133,6 +3174,9 @@ export function AgentWorkspaceWindow({
         disposition,
         ...(waitingMeta ? { waitingMeta } : {}),
       });
+      if (disposition !== "needs_action") {
+        dismissPetBubbles({ taskId: rootTaskId });
+      }
       setBundle((prev) => {
         if (!prev?.matters) return prev;
         return {
@@ -3172,7 +3216,7 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [bundle?.matters, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayByMatter, xrayMatterId]);
+  }, [bundle?.matters, dismissPetBubbles, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, xrayByMatter, xrayMatterId]);
 
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
@@ -3182,6 +3226,7 @@ export function AgentWorkspaceWindow({
       });
       if (xray) {
         setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+        dismissPetBubbles({ taskId: rootTaskId });
       }
       await loadBundle();
       const targetName = providersById.get(runtimeProviderId)?.name ?? "备选引擎";
@@ -3189,7 +3234,7 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [loadBundle, providersById, showDotWhisper]);
+  }, [dismissPetBubbles, loadBundle, providersById, showDotWhisper]);
 
   const pendingAbnormalExitRecovery = bundle?.abnormalExitRecovery ?? null;
   const abnormalExitRecoveryOpen = Boolean(
@@ -4694,7 +4739,7 @@ export function AgentWorkspaceWindow({
     };
   }, [bundle?.activeRunCounts, effectiveLiveRuns]);
 
-  // Send native macOS notifications on newly arrived approvals without blocking workspace UI.
+  // Send native macOS / Desktop Pet notifications on newly arrived approvals without blocking workspace UI.
   useEffect(() => {
     const seen = seenNotifiedApprovalIdsRef.current;
     if (approvalsHydratedRef.current) {
@@ -4704,17 +4749,11 @@ export function AgentWorkspaceWindow({
         const matterTitle = ap.rootTaskId
           ? matters.find((m) => m.task.id === ap.rootTaskId)?.task.title?.trim()
           : undefined;
-        const displayTitle = formatApprovalDisplayTitle(ap, { contextTitle: matterTitle });
-        const engineLabel = typeof ap.detail?.engine === "string" && ap.detail.engine.trim()
-          ? ap.detail.engine.trim()
-          : (typeof ap.detail?.runtimeName === "string" ? ap.detail.runtimeName : "");
-        void invoke("desktop_notify", {
-          id: `live-approval:${ap.id}`,
-          title: "需要审批确认",
-          subtitle: [agent?.name, matterTitle, engineLabel].filter(Boolean).join(" · ") || "伙伴执行审批",
-          body: displayTitle,
-          target: { section: "inbox" },
-        }).catch(() => {});
+        const payload = buildApprovalNotificationPayload(ap, {
+          agentName: agent?.name,
+          matterTitle,
+        });
+        void invoke("desktop_notify", payload).catch(() => {});
       }
     }
     for (const ap of pendingApprovals) {
@@ -4724,6 +4763,38 @@ export function AgentWorkspaceWindow({
       approvalsHydratedRef.current = true;
     }
   }, [agentsById, bundle, matters, pendingApprovals]);
+
+  // Automatically clear matching Desktop Pet bubbles whenever the user actively views a task, chat, or browser tab in the focused workspace.
+  useEffect(() => {
+    if (!workspaceWindowFocused) return;
+    if ((section === "tasks" || section === "automations") && (xrayMatterId || selectedTaskId)) {
+      dismissPetBubbles({ taskId: xrayMatterId ?? selectedTaskId });
+      return;
+    }
+    if (section === "chat") {
+      if (docSidebarOpen && workspaceSidebarTab === "tasks" && sidebarTaskId) {
+        dismissPetBubbles({ taskId: sidebarTaskId });
+      }
+      if (docSidebarOpen && workspaceSidebarTab === "browser" && (preferredBrowserTabId || browserSnapshot?.activeTabId)) {
+        dismissPetBubbles({ browserTabId: preferredBrowserTabId ?? browserSnapshot?.activeTabId ?? null });
+      }
+      if (channelId) {
+        dismissPetBubbles({ channelId });
+      }
+    }
+  }, [
+    browserSnapshot?.activeTabId,
+    channelId,
+    dismissPetBubbles,
+    docSidebarOpen,
+    preferredBrowserTabId,
+    section,
+    selectedTaskId,
+    sidebarTaskId,
+    workspaceSidebarTab,
+    workspaceWindowFocused,
+    xrayMatterId,
+  ]);
   const inboxItems = bundle?.inbox ?? [];
   const tasksNavBadge = useMemo(
     () => computeTasksNavBadgeSummary(matters, inboxItems),
@@ -5006,7 +5077,7 @@ export function AgentWorkspaceWindow({
   );
 
   // Sync macOS menu bar tray live indicator & deliver native OS notifications on state transitions
-  const prevWorkspaceMattersRef = useRef<Map<string, { phase: string; status: string }>>(new Map());
+  const prevWorkspaceMattersRef = useRef<Map<string, TrackedMatterNotificationState>>(new Map());
   const workspaceMattersHydratedRef = useRef(false);
 
   useEffect(() => {
@@ -5025,38 +5096,13 @@ export function AgentWorkspaceWindow({
     if (workspaceMattersHydratedRef.current) {
       for (const m of matters) {
         const before = prev.get(m.task.id);
-        const wasActive = before && (
-          before.phase === "triaged" || before.phase === "planning" || before.phase === "running"
-          || before.phase === "recovering" || before.phase === "finalizing"
-        );
-        if (wasActive && m.matterPhase === "completed") {
-          void invoke("desktop_notify", {
-            id: `matter-done:${m.task.id}`,
-            title: "任务已完成",
-            subtitle: m.task.title,
-            body: m.bossSummary || "点击查看交付成果",
-            target: { taskId: m.task.id },
-          }).catch(() => {});
-        } else if (before?.phase !== "needs_boss" && m.matterPhase === "needs_boss") {
-          void invoke("desktop_notify", {
-            id: `matter-boss:${m.task.id}:${m.task.updatedAt}`,
-            title: "有事项需要你拍板",
-            subtitle: m.task.title,
-            body: m.bossSummary || "伙伴正在等待你的确认",
-            target: { section: "inbox" },
-          }).catch(() => {});
-        } else if (before?.status !== "failed" && m.task.status === "failed") {
-          void invoke("desktop_notify", {
-            id: `matter-failed:${m.task.id}:${m.task.updatedAt}`,
-            title: "任务执行失败",
-            subtitle: m.task.title,
-            body: m.task.error || "点击查看报错详情并重试",
-            target: { taskId: m.task.id },
-          }).catch(() => {});
+        const notification = buildMatterTransitionNotification(before, m);
+        if (notification) {
+          void invoke("desktop_notify", notification).catch(() => {});
         }
       }
     }
-    const next = new Map<string, { phase: string; status: string }>();
+    const next = new Map<string, TrackedMatterNotificationState>();
     for (const m of matters) {
       next.set(m.task.id, { phase: m.matterPhase, status: m.task.status });
     }
@@ -5319,6 +5365,7 @@ export function AgentWorkspaceWindow({
             .catch((f) => setError(errorText(f)))
         )}
         onRetryTask={(taskId) => {
+          dismissPetBubbles({ taskId: matterId });
           void invoke("agent_task_retry", { taskId })
             .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
             .catch((f) => setError(errorText(f)));

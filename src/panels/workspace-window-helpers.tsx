@@ -93,6 +93,7 @@ export interface WorkspaceOpenTarget {
   channelId?: string;
   agentId?: string;
   taskId?: string;
+  approvalId?: string;
   toolId?: string;
   internalUrl?: string;
   browserTabId?: string;

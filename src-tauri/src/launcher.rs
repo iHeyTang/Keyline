@@ -354,6 +354,62 @@ pub(crate) fn deliver_system_notification(
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPetDismissPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser_tab_id: Option<String>,
+}
+
+impl DesktopPetDismissPayload {
+    fn is_empty(&self) -> bool {
+        self.ids.as_ref().is_none_or(|v| v.is_empty())
+            && self.task_id.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.channel_id.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.approval_id.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.browser_tab_id.as_deref().is_none_or(|s| s.trim().is_empty())
+    }
+
+    fn from_target_value(target: &Value) -> Option<Self> {
+        let non_empty = |key: &str| {
+            target
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let payload = Self {
+            ids: None,
+            task_id: non_empty("taskId"),
+            channel_id: non_empty("channelId"),
+            approval_id: non_empty("approvalId"),
+            browser_tab_id: non_empty("browserTabId"),
+        };
+        (!payload.is_empty()).then_some(payload)
+    }
+}
+
+fn emit_desktop_pet_dismiss(app: &AppHandle, criteria: DesktopPetDismissPayload) {
+    if criteria.is_empty() {
+        return;
+    }
+    let _ = app.emit_to(DESKTOP_PET_WINDOW_LABEL, "desktop-pet-dismiss", criteria);
+}
+
+#[tauri::command]
+fn desktop_pet_dismiss_bubbles(app: AppHandle, criteria: DesktopPetDismissPayload) {
+    emit_desktop_pet_dismiss(&app, criteria);
+}
+
 #[tauri::command]
 fn desktop_notify(
     app: AppHandle,
@@ -2124,6 +2180,9 @@ pub(crate) fn show_agent_workspace_window(app: &AppHandle, target: Option<Value>
         None => build_agent_workspace_window(app)?,
     };
     if let Some(payload) = target {
+        if let Some(dismiss) = DesktopPetDismissPayload::from_target_value(&payload) {
+            emit_desktop_pet_dismiss(app, dismiss);
+        }
         *app.state::<AgentWorkspaceTarget>().0.lock().unwrap() = Some(payload.clone());
         let _ = app.emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "agent-workspace-open", payload);
     }
@@ -3165,6 +3224,7 @@ pub fn run() {
             desktop_pet_hide,
             desktop_pet_is_visible,
             desktop_pet_resize,
+            desktop_pet_dismiss_bubbles,
             desktop_notify,
             desktop_notification_settings,
             desktop_notification_set_enabled,
@@ -3670,8 +3730,8 @@ mod tests {
         clamp_desktop_pet_size, compute_pet_idle_resize_position, compute_pet_window_geometry,
         desktop_pet_compact_size, format_tray_visuals, infer_pet_notification_meta,
         parse_deep_link_url, resolve_notification_route, should_show_workspace_on_launch,
-        DesktopPetSettings, NotificationRoute, DESKTOP_PET_DEFAULT_SIZE, DESKTOP_PET_MAX_SIZE,
-        DESKTOP_PET_MIN_SIZE,
+        DesktopPetDismissPayload, DesktopPetSettings, NotificationRoute, DESKTOP_PET_DEFAULT_SIZE,
+        DESKTOP_PET_MAX_SIZE, DESKTOP_PET_MIN_SIZE,
     };
 
     #[test]
@@ -3801,6 +3861,43 @@ mod tests {
         assert_eq!(
             infer_pet_notification_meta("test:abc"),
             ("test", "info", None)
+        );
+    }
+
+    #[test]
+    fn builds_pet_dismiss_payload_from_workspace_open_target() {
+        assert_eq!(
+            DesktopPetDismissPayload::from_target_value(&serde_json::json!({
+                "section": "inbox"
+            })),
+            None
+        );
+        assert_eq!(
+            DesktopPetDismissPayload::from_target_value(&serde_json::json!({
+                "taskId": "task-42",
+                "approvalId": "ap-9"
+            })),
+            Some(DesktopPetDismissPayload {
+                ids: None,
+                task_id: Some("task-42".to_owned()),
+                channel_id: None,
+                approval_id: Some("ap-9".to_owned()),
+                browser_tab_id: None,
+            })
+        );
+        assert_eq!(
+            DesktopPetDismissPayload::from_target_value(&serde_json::json!({
+                "section": "browser",
+                "browserTabId": "tab-7",
+                "taskId": "  "
+            })),
+            Some(DesktopPetDismissPayload {
+                ids: None,
+                task_id: None,
+                channel_id: None,
+                approval_id: None,
+                browser_tab_id: Some("tab-7".to_owned()),
+            })
         );
     }
 
