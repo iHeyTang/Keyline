@@ -302,6 +302,7 @@ export function AgentWorkspaceWindow({
   const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
+  const [toolsRailRevealSeq, setToolsRailRevealSeq] = useState(0);
   const [automationsRailRevealSeq, setAutomationsRailRevealSeq] = useState(0);
   const [automationsLaunchRequest, setAutomationsLaunchRequest] = useState<AutomationsLaunchRequest | null>(null);
   const projectReorderSeqRef = useRef(0);
@@ -1219,6 +1220,7 @@ export function AgentWorkspaceWindow({
       } else if (key === "3") {
         setXrayMatterId(null);
         setPartnerConfigMode(null);
+        setToolsRailRevealSeq((n) => n + 1);
         setSection("tools");
       } else if (key === "4") {
         openAutomationsNavRef.current();
@@ -5006,6 +5008,7 @@ export function AgentWorkspaceWindow({
         event.preventDefault();
         setXrayMatterId(null);
         setPartnerConfigMode(null);
+        setToolsRailRevealSeq((n) => n + 1);
         setSection("tools");
       } else if (key === "4") {
         event.preventDefault();
@@ -5264,6 +5267,7 @@ export function AgentWorkspaceWindow({
               onClick={() => {
                 setXrayMatterId(null);
                 setPartnerConfigMode(null);
+                setToolsRailRevealSeq((n) => n + 1);
                 setSection("tools");
               }}
             >
@@ -5760,6 +5764,7 @@ export function AgentWorkspaceWindow({
             projects={projects}
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
+            revealListSeq={toolsRailRevealSeq}
             launchRequest={toolsLaunchRequest}
             openShortcuts={pendingToolsShortcuts}
             onConsumeOpenShortcuts={() => setPendingToolsShortcuts(false)}

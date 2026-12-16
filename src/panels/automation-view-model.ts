@@ -11,6 +11,7 @@ import type {
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { resolveMatterInteractionState } from "../shared/matter-disposition.ts";
+import { describeScheduleRule } from "../shared/schedule-helpers.ts";
 
 export type AutomationTab = "rules" | "shortcuts";
 export type AutomationStageViewMode = "tasks" | "config";
@@ -306,14 +307,14 @@ export function formatWatcherExtensionsLabel(extensions: readonly string[] | und
   return `${cleaned.slice(0, 2).join(" / ")} 等 ${cleaned.length} 类`;
 }
 
-export function formatGitHubWatchEventsLabel(events: readonly GitHubWatchEventType[]): string {
+export function formatGitHubWatchEventsLabel(events?: readonly GitHubWatchEventType[]): string {
   const labels: Record<GitHubWatchEventType, string> = {
     issues_opened: "新 Issue",
     issue_comments: "Issue 评论",
     pr_opened: "新 PR",
     pr_comments: "PR 评论",
   };
-  const out = events.map((e) => labels[e]).filter(Boolean);
+  const out = (events ?? []).map((e) => labels[e]).filter(Boolean);
   return out.length ? out.join(" / ") : "Issue 动态";
 }
 
@@ -382,6 +383,18 @@ export function getUnifiedAutomationRuleProjectId(rule: UnifiedAutomationRule): 
   if (rule.kind === "schedule") return rule.schedule.projectId || undefined;
   if (rule.kind === "watcher") return rule.watcher.projectId || undefined;
   return rule.githubWatcher.projectId || undefined;
+}
+
+export function formatAutomationRuleRailSubtitle(rule: UnifiedAutomationRule): string {
+  let summary = "";
+  if (rule.kind === "schedule") {
+    summary = describeScheduleRule(rule.schedule);
+  } else if (rule.kind === "watcher") {
+    summary = `${formatWatcherFolderLabel(rule.watcher.folderPath)} · ${formatWatcherExtensionsLabel(rule.watcher.extensions)}`;
+  } else {
+    summary = `${rule.githubWatcher.repo} · ${formatGitHubWatchEventsLabel(rule.githubWatcher.events)}`;
+  }
+  return rule.enabled ? summary : `${summary} · 已暂停`;
 }
 
 export function filterUnifiedAutomationRules(params: {

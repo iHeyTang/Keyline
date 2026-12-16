@@ -185,12 +185,13 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 
-  // Active open rail tasks render above separate collapsible 已搁置 and 已完成 groups
+  // Active open rail tasks render above separate collapsible 已搁置 and 已完成 groups using unified DeskRailSectionHeader
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
   assert.match(viewsSrc, /railPartition\.activeOrdered\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /pp-task-rail-waiting-group/);
   assert.match(viewsSrc, /pp-task-rail-waiting-toggle/);
-  assert.match(viewsSrc, /<span className="pp-task-rail-group-title">已搁置<\/span>/);
+  assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title="已搁置"/);
+  assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title="已完成"/);
   assert.match(viewsSrc, /waitingMatters\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /aria-label=\{`搁置任务 \$\{matter\.task\.title\}`\}/);
   assert.match(viewsSrc, /aria-label=\{`恢复处理 \$\{matter\.task\.title\}`\}/);
@@ -244,4 +245,58 @@ test("task rail vertical split model clamps heights safely, expands bottom dock 
   assert.equal(readTaskRailToolsMaxHeight(storage), 240);
   writeTaskRailToolsMaxHeight(12, storage);
   assert.equal(readTaskRailToolsMaxHeight(storage), MIN_TASK_RAIL_TOOLS_HEIGHT);
+});
+
+test("all primary workspaces share unified resizable DeskListSidebar shell and legible DeskRailItem / DeskRailSectionHeader primitives", () => {
+  const sidebarSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DeskListSidebar.tsx"), "utf8");
+  const shellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const toolsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ToolsWorkspaceView.tsx"), "utf8");
+  const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationsWorkspaceView.tsx"), "utf8");
+
+  // Shared sidebar layout & primitives exported from DeskListSidebar
+  assert.match(sidebarSrc, /export function DeskRailSectionHeader\b/);
+  assert.match(sidebarSrc, /export function DeskRailItem\b/);
+
+  // All 4 primary workspaces (Tasks, Partners, Tools, Automations) use DeskListSidebar + DeskListSidebarToggle + useDeskListSidebar
+  for (const [name, src] of [
+    ["Tasks", viewsSrc],
+    ["Partners", workspaceSrc],
+    ["Tools", toolsSrc],
+    ["Automations", autoSrc],
+  ]) {
+    assert.match(src, /useDeskListSidebar\(/, `${name} must use useDeskListSidebar for synced resizable width`);
+    assert.match(src, /<DeskListSidebar\b/, `${name} must use DeskListSidebar`);
+    assert.match(src, /<DeskListSidebarToggle\b/, `${name} must expose DeskListSidebarToggle`);
+  }
+
+  // Tools, Automations, and Project Bottom Dock all share DeskRailItem and DeskRailSectionHeader
+  assert.match(toolsSrc, /<DeskRailItem\b/);
+  assert.match(toolsSrc, /<DeskRailSectionHeader\b/);
+  assert.doesNotMatch(toolsSrc, /className="tools-ws-layout"/);
+  assert.doesNotMatch(toolsSrc, /className="tools-ws-rail"/);
+
+  assert.match(autoSrc, /<DeskRailItem\b/);
+  assert.match(autoSrc, /<DeskRailSectionHeader\b/);
+  assert.match(autoSrc, /formatAutomationRuleRailSubtitle/);
+  assert.doesNotMatch(autoSrc, /pp-auto-rail-body/);
+
+  assert.match(viewsSrc, /<DeskRailItem[\s\S]*?className="pp-task-rail-tool-row"/);
+
+  // Unified rail item typography matches Tasks/Partners legibility (13px medium primary ink, comfortable height & gap)
+  assert.match(shellCss, /\.pp-rail-item-label\s*\{[\s\S]*?font-size:\s*13px;[\s\S]*?color:\s*var\(--keyline-text-primary\);/);
+  assert.match(shellCss, /\.pp-rail-item-btn\s*\{[\s\S]*?min-height:\s*36px;/);
+  assert.match(shellCss, /\.pp-rail-section-head\s*\{[\s\S]*?min-height:\s*30px;[\s\S]*?font-size:\s*12px;/);
+  assert.match(shellCss, /\.pp-rail-group\[data-separated="true"\]\s*\{[\s\S]*?border-top:\s*1px solid var\(--pp-hairline\);/);
+
+  // Unified rail item hover actions fade mask reaches full opacity strictly before the first icon button
+  const railMaskMatch = shellCss.match(/^\.pp-rail-item-actions\s*\{[\s\S]*?\}/m);
+  assert.ok(railMaskMatch, "Expected .pp-rail-item-actions CSS block");
+  const railPad = Number(railMaskMatch[0].match(/padding-left:\s*(\d+)px/)?.[1] ?? 0);
+  const railOpaqueStop = Number(railMaskMatch[0].match(/var\(--pp-rail-mask-bg\)\s+(\d+)px/)?.[1] ?? 999);
+  assert.ok(
+    railPad >= 28 && railOpaqueStop > 0 && railOpaqueStop < railPad,
+    `Expected rail item opaque fade stop (${railOpaqueStop}px) strictly inside padding-left (${railPad}px)`,
+  );
 });

@@ -20,6 +20,7 @@ import {
   filterAutomationTriggeredMatters,
   filterUnifiedAutomationRules,
   formatAutomationRuleKey,
+  formatAutomationRuleRailSubtitle,
   getUnifiedAutomationRuleProjectId,
   getUnifiedAutomationRuleTitle,
   mergeAutomationTriggeredMatters,
@@ -31,7 +32,13 @@ import {
   type UnifiedAutomationRule,
 } from "./automation-view-model";
 import { DeskHeader } from "./DeskHeader";
-import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import {
+  DeskListSidebar,
+  DeskListSidebarToggle,
+  DeskRailItem,
+  DeskRailSectionHeader,
+  useDeskListSidebar,
+} from "./DeskListSidebar";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 
 export interface AutomationsLaunchRequest {
@@ -91,7 +98,7 @@ export interface AutomationsWorkspaceViewProps {
 function RuleKindGlyph({ kind }: { kind: UnifiedAutomationRule["kind"] }) {
   if (kind === "schedule") {
     return (
-      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
         <path d="M12.8 3.2v3h-3" />
       </svg>
@@ -99,13 +106,13 @@ function RuleKindGlyph({ kind }: { kind: UnifiedAutomationRule["kind"] }) {
   }
   if (kind === "watcher") {
     return (
-      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
         <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
       </svg>
     );
   }
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="5" cy="4" r="1.6" />
       <circle cx="5" cy="12" r="1.6" />
       <circle cx="11.5" cy="6.2" r="1.6" />
@@ -207,7 +214,7 @@ export function AutomationsWorkspaceView({
         open: rail.open,
         desired: rail.width,
         min: 210,
-        max: 360,
+        max: 380,
       },
     }),
     [layoutWidth, rail.open, rail.width],
@@ -481,6 +488,7 @@ export function AutomationsWorkspaceView({
 
   const renderRailRuleRow = (rule: UnifiedAutomationRule) => {
     const title = getUnifiedAutomationRuleTitle(rule);
+    const subtitle = formatAutomationRuleRailSubtitle(rule);
     const isActive = viewMode === "tasks" && selectedRuleKey === rule.id;
     const runMeta = rule.kind === "schedule"
       ? (onRunScheduleNow ? { label: "立即运行", run: () => { void runScheduleInWorkspace(rule.schedule.id, { focusRule: true }); } } : null)
@@ -490,54 +498,46 @@ export function AutomationsWorkspaceView({
     const count = taskCountsByRule.get(rule.id) ?? 0;
 
     return (
-      <div
+      <DeskRailItem
         key={rule.id}
-        className="pp-task-rail-tool-row"
-        data-active={isActive || undefined}
-        data-paused={!rule.enabled || undefined}
-      >
-        <button
-          type="button"
-          className="pp-task-rail-tool-btn"
-          aria-current={isActive ? "page" : undefined}
-          title={`${title}（${rule.enabled ? "运行中" : "已暂停"}${count > 0 ? ` · ${count} 条记录` : ""}）`}
-          onClick={() => {
-            setSelectedRuleKey(rule.id);
-            setViewMode("tasks");
-            closeMatterDetail();
-          }}
-        >
-          <span className="pp-task-rail-tool-glyph" aria-hidden="true">
-            <RuleKindGlyph kind={rule.kind} />
-          </span>
-          <span className="pp-task-rail-tool-label">{title}</span>
+        icon={<RuleKindGlyph kind={rule.kind} />}
+        label={title}
+        subtitle={subtitle}
+        active={isActive}
+        muted={!rule.enabled}
+        ariaCurrent={isActive ? "page" : undefined}
+        title={`${title}（${subtitle}${count > 0 ? ` · ${count} 条记录` : ""}）`}
+        onClick={() => {
+          setSelectedRuleKey(rule.id);
+          setViewMode("tasks");
+          closeMatterDetail();
+        }}
+        trailing={(
           <span
             className="pp-task-rail-auto-dot"
             data-enabled={rule.enabled || undefined}
             aria-hidden="true"
           />
-        </button>
-        {rule.enabled && runMeta && (
-          <div className="pp-task-rail-tool-actions">
-            <Tooltip content={runMeta.label} placement="up" delay="slow" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-task-rail-proj-popout-btn"
-                aria-label={`${runMeta.label} ${title}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  runMeta.run();
-                }}
-              >
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M4.6 3.1a.6.6 0 0 1 .9-.5l7.4 4.9a.6.6 0 0 1 0 1l-7.4 4.9a.6.6 0 0 1-.9-.5V3.1Z" />
-                </svg>
-              </button>
-            )} />
-          </div>
         )}
-      </div>
+        hoverActions={rule.enabled && runMeta ? (
+          <Tooltip content={runMeta.label} placement="up" delay="slow" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-rail-action-btn"
+              aria-label={`${runMeta.label} ${title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                runMeta.run();
+              }}
+            >
+              <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M4.6 3.1a.6.6 0 0 1 .9-.5l7.4 4.9a.6.6 0 0 1 0 1l-7.4 4.9a.6.6 0 0 1-.9-.5V3.1Z" />
+              </svg>
+            </button>
+          )} />
+        ) : undefined}
+      />
     );
   };
 
@@ -690,135 +690,124 @@ export function AutomationsWorkspaceView({
             </div>
           )}
         >
-          <div className="pp-auto-rail-body">
-            <div className="pp-auto-rail-overview">
-              <button
-                type="button"
-                className="pp-task-rail-foot-btn pp-auto-rail-all-btn"
-                aria-current={allTasksOverviewActive ? "page" : undefined}
-                data-active={allTasksOverviewActive || undefined}
-                onClick={() => {
-                  setSelectedRuleKey(null);
-                  setViewMode("tasks");
-                  closeMatterDetail();
-                }}
-              >
-                <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <div className="pp-rail-group">
+            <DeskRailItem
+              icon={(
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
                   <path d="M12.8 3.2v3h-3" />
                 </svg>
-                <span className="pp-task-rail-foot-label">全部自动任务</span>
-                {runningAutomationCount > 0 && (
-                  <span
-                    className="pp-nav-live-dot"
-                    data-status="running"
-                    title={`${runningAutomationCount} 项运行中`}
-                    aria-label={`${runningAutomationCount} 项运行中`}
+              )}
+              label="全部自动任务"
+              active={allTasksOverviewActive}
+              ariaCurrent={allTasksOverviewActive ? "page" : undefined}
+              trailing={(
+                <>
+                  {runningAutomationCount > 0 && (
+                    <span
+                      className="pp-nav-live-dot"
+                      data-status="running"
+                      title={`${runningAutomationCount} 项运行中`}
+                      aria-label={`${runningAutomationCount} 项运行中`}
+                    />
+                  )}
+                  {mergedAutomationMatters.length > 0 && (
+                    <span className="pp-rail-section-count">
+                      {mergedAutomationMatters.length}
+                    </span>
+                  )}
+                </>
+              )}
+              onClick={() => {
+                setSelectedRuleKey(null);
+                setViewMode("tasks");
+                closeMatterDetail();
+              }}
+            />
+          </div>
+
+          {hasVisibleSidebarRules ? (
+            <>
+              {sidebarPartition.globalRules.length > 0 && (
+                <div className="pp-rail-group" data-separated="true">
+                  <DeskRailSectionHeader
+                    title="全局规则"
+                    count={sidebarPartition.globalRules.length}
                   />
-                )}
-                {mergedAutomationMatters.length > 0 && (
-                  <span className="pp-project-rail-count" data-muted="true">
-                    {mergedAutomationMatters.length}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            {hasVisibleSidebarRules ? (
-              <div className="pp-auto-rail-groups">
-                {sidebarPartition.globalRules.length > 0 && (
-                  <div className="pp-auto-rail-group">
-                    <div className="pp-auto-rail-group-head">
-                      <span className="pp-task-rail-group-title">全局规则</span>
-                      <span className="pp-project-rail-count" data-muted="true">
-                        {sidebarPartition.globalRules.length}
-                      </span>
-                    </div>
-                    <div className="pp-task-rail-tools-list">
-                      {sidebarPartition.globalRules.map(renderRailRuleRow)}
-                    </div>
+                  <div className="pp-rail-list">
+                    {sidebarPartition.globalRules.map(renderRailRuleRow)}
                   </div>
-                )}
+                </div>
+              )}
 
-                {sidebarPartition.projectGroups.map(({ project, rules }) => {
-                  const isSearching = Boolean(normalizedQuery);
-                  const expanded = isSearching || !collapsedProjectIds.includes(project.id);
-                  const hasActiveChild = viewMode === "tasks"
-                    && rules.some((r) => r.id === selectedRuleKey);
-                  return (
-                    <div key={project.id} className="pp-auto-rail-group">
-                      <button
-                        type="button"
-                        className="pp-auto-rail-project-toggle"
-                        aria-expanded={expanded}
-                        data-has-active={(!expanded && hasActiveChild) || undefined}
-                        onClick={() => {
-                          setCollapsedProjectIds((prev) => (
-                            prev.includes(project.id)
-                              ? prev.filter((id) => id !== project.id)
-                              : [...prev, project.id]
-                          ));
-                        }}
-                      >
+              {sidebarPartition.projectGroups.map(({ project, rules }, idx) => {
+                const isSearching = Boolean(normalizedQuery);
+                const expanded = isSearching || !collapsedProjectIds.includes(project.id);
+                const hasActiveChild = viewMode === "tasks"
+                  && rules.some((r) => r.id === selectedRuleKey);
+                const separated = idx === 0 && sidebarPartition.globalRules.length === 0;
+                return (
+                  <div
+                    key={project.id}
+                    className="pp-rail-group"
+                    data-separated={separated || undefined}
+                  >
+                    <DeskRailSectionHeader
+                      title={project.name}
+                      count={rules.length}
+                      collapsible
+                      expanded={expanded}
+                      hasActiveChild={hasActiveChild}
+                      leading={(
                         <span
                           className="pp-project-dot-xs"
                           style={{ background: project.color }}
                           aria-hidden="true"
                         />
-                        <span className="pp-auto-rail-project-name">{project.name}</span>
-                        <svg
-                          className="pp-task-rail-chevron"
-                          data-expanded={expanded || undefined}
-                          width="9"
-                          height="9"
-                          viewBox="0 0 12 12"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                        </svg>
-                        <span className="pp-project-rail-count" data-muted="true">{rules.length}</span>
-                      </button>
-                      {expanded && (
-                        <div className="pp-task-rail-tools-list">
-                          {rules.map(renderRailRuleRow)}
-                        </div>
                       )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : normalizedQuery ? (
-              <div className="pp-task-rail-empty">
-                <span>没有匹配的规则</span>
-                <button
-                  type="button"
-                  className="pp-text-link"
-                  onClick={() => setSearchQuery("")}
-                >
-                  清空搜索
-                </button>
-              </div>
-            ) : (
-              <div className="pp-task-rail-empty">
-                <span>还没有自动化规则</span>
-                <button
-                  type="button"
-                  className="pp-text-link"
-                  onClick={() => {
-                    setViewMode("config");
-                    closeMatterDetail();
-                  }}
-                >
-                  去配置规则
-                </button>
-              </div>
-            )}
-          </div>
+                      onToggle={() => {
+                        setCollapsedProjectIds((prev) => (
+                          prev.includes(project.id)
+                            ? prev.filter((id) => id !== project.id)
+                            : [...prev, project.id]
+                        ));
+                      }}
+                    />
+                    {expanded && (
+                      <div className="pp-rail-list">
+                        {rules.map(renderRailRuleRow)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ) : normalizedQuery ? (
+            <div className="pp-task-rail-empty">
+              <span>没有匹配的规则</span>
+              <button
+                type="button"
+                className="pp-text-link"
+                onClick={() => setSearchQuery("")}
+              >
+                清空搜索
+              </button>
+            </div>
+          ) : (
+            <div className="pp-task-rail-empty">
+              <span>还没有自动化规则</span>
+              <button
+                type="button"
+                className="pp-text-link"
+                onClick={() => {
+                  setViewMode("config");
+                  closeMatterDetail();
+                }}
+              >
+                去配置规则
+              </button>
+            </div>
+          )}
         </DeskListSidebar>
 
         <section
