@@ -72,6 +72,11 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
     trustScope: "owner",
   }).join("\n");
   assert.equal(subtaskText.includes("主动识别可沉淀能力"), false);
+  assert.match(subtaskText, /按受众切换表达方式/);
+  assert.match(subtaskText, /面向老板交付/);
+  assert.match(subtaskText, /layout:"list"/);
+  assert.match(subtaskText, /Collapsible/);
+  assert.match(subtaskText, /结尾推进卡/);
 
   const untrusted = buildAutonomyProtocolLines({
     mode: "foreground_chat",
@@ -112,12 +117,17 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(extText, /不要输出 ```a2ui/);
   assert.equal(extText.includes('"type":"micro_tool"'), false);
 
-  // Per-turn anti-drift cue activates on Matter followups and resumed desktop turns, stays silent externally
+  // Per-turn anti-drift cue activates on Matter followups, Matter relay turns, and resumed desktop turns, stays silent externally
   const matterCue = buildReplyPresentationTurnCue({ isMatterFollowup: true });
   assert.ok(matterCue && /a2ui/.test(matterCue) && /结论先行/.test(matterCue) && /一事一段/.test(matterCue) && /layout:"list"/.test(matterCue) && /prefill/.test(matterCue) && /填写\/补充\/回复/.test(matterCue));
+  const relayTwoAudienceCue = buildReplyPresentationTurnCue({ isMatterRelayTurn: true, hasAutoReturnToPeer: false });
+  assert.ok(relayTwoAudienceCue && /team_handoff/.test(relayTwoAudienceCue) && /面向老板/.test(relayTwoAudienceCue) && /一事一段/.test(relayTwoAudienceCue) && /Collapsible/.test(relayTwoAudienceCue) && /结尾推进卡/.test(relayTwoAudienceCue));
+  const relayPeerCue = buildReplyPresentationTurnCue({ isMatterRelayTurn: true, hasAutoReturnToPeer: true, returnToAgentName: "superun 开发工程师" });
+  assert.ok(relayPeerCue && /面向协作伙伴/.test(relayPeerCue) && /superun 开发工程师/.test(relayPeerCue) && /无需输出面向用户的/.test(relayPeerCue));
   const resumedCue = buildReplyPresentationTurnCue({ isResumedDesktopTurn: true });
   assert.ok(resumedCue && /结尾推进卡/.test(resumedCue) && /一事一段/.test(resumedCue) && /layout:"list"/.test(resumedCue) && /prefill/.test(resumedCue) && /填写\/补充\/回复/.test(resumedCue));
   assert.equal(buildReplyPresentationTurnCue({ isMatterFollowup: true, isExternalChannel: true }), undefined);
+  assert.equal(buildReplyPresentationTurnCue({ isMatterRelayTurn: true, isExternalChannel: true }), undefined);
   assert.equal(buildReplyPresentationTurnCue({}), undefined);
 });
 
