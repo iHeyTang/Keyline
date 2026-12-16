@@ -557,6 +557,8 @@ test("Multi-wave planned subtasks unlock per-wave owner synthesis after wave 0 a
   const engine = new AgentEngine(store, async () => ({}), () => {});
   // Keep unit test deterministic by preventing background CLI spawning.
   engine.tickBackground = () => {};
+  engine.scheduleMatterOverviewCuration = () => {};
+  engine.scheduleMatterTitleGeneration = () => {};
   t.after(() => {
     engine.close();
     store.close();
