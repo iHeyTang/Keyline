@@ -199,12 +199,126 @@ export function findRelayInfoForTask(
   return undefined;
 }
 
+export interface MatterRelayChainNode {
+  agentId: string;
+  name: string;
+}
+
+export function buildMatterRelayChain(params: {
+  mails: readonly MailboxMessage[];
+  waveId?: string;
+  currentTaskId?: string;
+  currentFromAgentId?: string;
+  currentToAgentId?: string;
+  sourceTaskId?: string;
+  resolveAgentName: (agentId: string) => string;
+}): MatterRelayChainNode[] {
+  const relayInfos: MatterRelayMailInfo[] = [];
+  for (const mail of params.mails) {
+    const info = extractMatterRelayInfoFromMail(mail);
+    if (!info) continue;
+    if (params.waveId && info.waveId && info.waveId !== params.waveId) continue;
+    relayInfos.push(info);
+  }
+
+  const byWokenTaskId = new Map<string, MatterRelayMailInfo>();
+  for (const info of relayInfos) {
+    if (info.wokenTaskId) {
+      byWokenTaskId.set(info.wokenTaskId, info);
+    }
+  }
+
+  const traceBackFrom = (startInfo: MatterRelayMailInfo): MatterRelayMailInfo[] => {
+    const chain: MatterRelayMailInfo[] = [];
+    const visited = new Set<string>();
+    let cur: MatterRelayMailInfo | undefined = startInfo;
+    while (cur && !visited.has(cur.mailId)) {
+      visited.add(cur.mailId);
+      chain.push(cur);
+      let prev: MatterRelayMailInfo | undefined = cur.sourceTaskId
+        ? byWokenTaskId.get(cur.sourceTaskId)
+        : undefined;
+      if (!prev && cur.fromAgentId) {
+        const curIdx = relayInfos.indexOf(cur);
+        const searchEnd = curIdx >= 0 ? curIdx : relayInfos.length;
+        for (let i = searchEnd - 1; i >= 0; i -= 1) {
+          const cand = relayInfos[i]!;
+          if (visited.has(cand.mailId)) continue;
+          if (cand.toAgentId === cur.fromAgentId) {
+            prev = cand;
+            break;
+          }
+        }
+      }
+      cur = prev;
+    }
+    return chain.reverse();
+  };
+
+  let hops: MatterRelayMailInfo[] = [];
+  if (params.currentTaskId && byWokenTaskId.has(params.currentTaskId)) {
+    hops = traceBackFrom(byWokenTaskId.get(params.currentTaskId)!);
+  } else if (params.sourceTaskId && byWokenTaskId.has(params.sourceTaskId)) {
+    hops = traceBackFrom(byWokenTaskId.get(params.sourceTaskId)!);
+  } else if (params.currentFromAgentId) {
+    for (let i = relayInfos.length - 1; i >= 0; i -= 1) {
+      const cand = relayInfos[i]!;
+      if (cand.toAgentId === params.currentFromAgentId) {
+        hops = traceBackFrom(cand);
+        break;
+      }
+    }
+  }
+
+  const agentIds: string[] = [];
+  const pushAgentId = (agentId?: string, allowRepeat = false) => {
+    const trimmed = agentId?.trim();
+    if (!trimmed) return;
+    if (!allowRepeat && agentIds[agentIds.length - 1] === trimmed) return;
+    agentIds.push(trimmed);
+  };
+
+  for (const hop of hops) {
+    pushAgentId(hop.fromAgentId);
+    pushAgentId(hop.toAgentId, hop.fromAgentId === hop.toAgentId);
+  }
+
+  if (!params.currentTaskId || !byWokenTaskId.has(params.currentTaskId)) {
+    pushAgentId(params.currentFromAgentId);
+    pushAgentId(
+      params.currentToAgentId,
+      Boolean(params.currentFromAgentId && params.currentFromAgentId === params.currentToAgentId),
+    );
+  }
+
+  return agentIds.map((agentId) => ({
+    agentId,
+    name: params.resolveAgentName(agentId),
+  }));
+}
+
+export function formatMatterRelayChain(
+  chain: readonly MatterRelayChainNode[],
+  currentAgentId?: string,
+): string | undefined {
+  if (chain.length === 0) return undefined;
+  return chain.map((node, idx) => {
+    const isLast = idx === chain.length - 1;
+    if (isLast && (!currentAgentId || node.agentId === currentAgentId)) {
+      return `「${node.name}」（你）`;
+    }
+    return `「${node.name}」(agentId: ${node.agentId})`;
+  }).join(" → ");
+}
+
 export function formatRelayHopGuidance(params: {
   hop: number;
   maxHops: number;
   intent: MatterRelayIntent;
   fromAgentName?: string;
   fromAgentId?: string;
+  toAgentId?: string;
+  relayChain?: readonly MatterRelayChainNode[];
   returnToAgentName?: string;
   returnToAgentId?: string;
 }): string {
@@ -213,10 +327,13 @@ export function formatRelayHopGuidance(params: {
   const fromDisplay = params.fromAgentName
     ? (params.fromAgentId ? `「${params.fromAgentName}」(agentId: ${params.fromAgentId})` : `「${params.fromAgentName}」`)
     : (params.fromAgentId ? `伙伴(${params.fromAgentId})` : "同伴");
+  const chainDisplay = params.relayChain && params.relayChain.length >= 2
+    ? formatMatterRelayChain(params.relayChain, params.toAgentId)
+    : undefined;
 
   const lines: string[] = [
-    `【任务群聊传球接力 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`,
-    `- 交接来源：${fromDisplay}`,
+    `【任务群聊协作交接 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`,
+    chainDisplay ? `- 交接链路：${chainDisplay}` : `- 交接来源：${fromDisplay}`,
   ];
 
   if (params.returnToAgentId) {
@@ -224,12 +341,12 @@ export function formatRelayHopGuidance(params: {
       ? `「${params.returnToAgentName}」(agentId: ${params.returnToAgentId})`
       : params.returnToAgentId;
     lines.push(
-      `- 自动回传约定：你完成本步并在群聊汇报后，若未把球继续传给其他伙伴，系统会自动将你的完整结论回传给 ${returnDisplay} 收尾（无需再手动传球回对方）。`,
+      `- 自动回传约定：你完成本步并在群聊汇报后，若未继续交接给其他伙伴，系统会自动将你的完整结论交回 ${returnDisplay} 收尾（无需再手动交回对方）。`,
       `- 受众提醒：本步结果将交由 ${returnDisplay} 消费，请面向同伴给出精准、无损的事实/工程细节（无需输出面向用户的 \`\`\`a2ui 推进卡）。`,
     );
   } else {
     lines.push(
-      "- 受众区分：若你本轮会继续调用 `team_handoff` 交给其他伙伴或启动 `cmd_start` 后台命令待续跑，请把完整工程细节写入交接简报/文档、群聊仅简短交代动作（不发用户推进卡）；若本轮结果直接面向老板交付或需老板处理，请按面向老板的清晰排版回复（结论先行、技术细节折叠、末尾附精简 ```a2ui 推进卡）。",
+      "- 自主推进与受众区分：当前执行权在你手中，不绑死回传——① 若你办完后整件事已具备交付条件或需要老板验收/处理，直接由你按面向老板的清晰排版总结回复用户（结论先行、一事一段、技术细节折叠、末尾附精简 ```a2ui 推进卡），无需多此一举再回传给前序伙伴复读；② 若后续还需其他伙伴的专长/通道，或确需交回交接链路中的前序伙伴继续处理，主动调用 `team_handoff` 交给对应伙伴（完整工程细节写入交接简报/文档，群聊仅简短交代动作、不发用户推进卡）；启动 `cmd_start` 后台命令待续跑时同样简短同步即可。",
     );
   }
 

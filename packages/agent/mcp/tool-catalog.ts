@@ -177,9 +177,9 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         {
           name: "team_handoff",
           description: [
-            "Pass the turn in the current Matter group chat to a teammate (default autoWake: true inside a Matter) so they immediately join and handle their part under their own identity.",
+            "Pass the turn in the current Matter group chat to a teammate (default autoWake: true inside a Matter) so they immediately join and handle their part under their own identity. Handover chains (A → B → C) are passed automatically so any receiving teammate can autonomously decide to finish and reply directly to the user, hand onward to another teammate, or hand back to an earlier teammate.",
             "Harness context policy (`contextMode`): cross-member handoffs default to `'clean'` (clean scoped context containing only the task objective, shared docs/workspace, public group summary, and your handoff brief — never leaking another agent's noisy reasoning); returning to a teammate who already has an active session in this task defaults to `'continue'` (resuming only their own session). Set `contextMode: 'clean'` explicitly whenever you want a fresh, unbiased take on any problem (code check, second opinion, alternative diagnosis, etc.).",
-            "Optionally set `returnToAgentId` (e.g. your own agentId) so control automatically returns to you after they finish without handing off further. Bounded by internal wave guardrails; after calling with autoWake=true, briefly note who is taking over and finish your turn immediately.",
+            "By default leave `returnToAgentId` UNSET so the receiving teammate is free to deliver directly to the user or hand onward to another teammate; only pass `returnToAgentId` when you have unfinished local follow-up work that must return to you immediately after an atomic sub-step. Bounded by internal wave guardrails; after calling with autoWake=true, briefly note who is taking over and finish your turn immediately.",
           ].join(" "),
           inputSchema: {
             type: "object",
@@ -206,7 +206,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
               },
               returnToAgentId: {
                 type: "string",
-                description: "Optional agentId that should automatically receive control back once the target teammate finishes without handing off further.",
+                description: "Rarely needed: leave unset by default so the receiving teammate can freely deliver to the user or pass to another teammate. Only set when you have unfinished local follow-up work that requires automatic return after an atomic sub-step.",
               },
               artifactIds: { type: "array", items: { type: "string" } },
               autoWake: {
