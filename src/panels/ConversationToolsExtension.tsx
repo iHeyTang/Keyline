@@ -46,13 +46,21 @@ function ToolSparkMiniGlyph() {
   );
 }
 
+export interface ConversationSidebarToolHandoff {
+  toolId: string;
+  initialInput?: Record<string, unknown>;
+  projectId?: string;
+  nonce?: number;
+}
+
 export interface UseConversationToolsExtensionOptions {
   project: TaskProject | null;
   projects?: readonly TaskProject[];
   tools: readonly ToolRegistryRecord[];
   selectedToolId: string | null;
+  toolHandoff?: ConversationSidebarToolHandoff | null;
   reloadNonce?: number;
-  onSelectToolId: (toolId: string) => void;
+  onSelectToolId: (toolId: string, handoff?: Omit<ConversationSidebarToolHandoff, "toolId">) => void;
   onOpenProjectTools?: (projectId: string, toolId?: string) => void;
   onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
@@ -64,6 +72,7 @@ export function useConversationToolsExtension({
   projects,
   tools,
   selectedToolId,
+  toolHandoff,
   reloadNonce = 0,
   onSelectToolId,
   onOpenProjectTools,
@@ -75,10 +84,31 @@ export function useConversationToolsExtension({
   enabledTools: ToolRegistryRecord[];
   activeTool: ToolRegistryRecord | null;
 } {
-  const { enabledTools, activeTool, activeToolScope, activeToolProject } = useMemo(
-    () => resolveConversationSidebarTools({ project, projects, tools, selectedToolId }),
-    [project, projects, selectedToolId, tools],
+  const handoffMatchesSelection = Boolean(
+    toolHandoff
+    && selectedToolId
+    && (toolHandoff.toolId === selectedToolId
+      || tools.some((t) =>
+        (t.id === selectedToolId || t.slug === selectedToolId)
+        && (t.id === toolHandoff.toolId || t.slug === toolHandoff.toolId))),
   );
+  const { enabledTools, activeTool, activeToolScope, activeToolProject } = useMemo(
+    () => resolveConversationSidebarTools({
+      project,
+      projects,
+      tools,
+      selectedToolId,
+      selectedProjectId: handoffMatchesSelection ? toolHandoff?.projectId : null,
+    }),
+    [handoffMatchesSelection, project, projects, selectedToolId, toolHandoff?.projectId, tools],
+  );
+  const activeToolHandoff = useMemo(() => {
+    if (!toolHandoff || !activeTool) return null;
+    if (toolHandoff.toolId === activeTool.id || toolHandoff.toolId === activeTool.slug) {
+      return toolHandoff;
+    }
+    return null;
+  }, [activeTool, toolHandoff]);
 
   const [schemaRunning, setSchemaRunning] = useState(false);
   const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
@@ -128,8 +158,17 @@ export function useConversationToolsExtension({
   const handleOpenToolFromA2UI = useCallback((nextToolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => {
     const target = tools.find((t) => t.id === nextToolId || t.slug === nextToolId);
     const hasInitialInput = Boolean(initialInput && Object.keys(initialInput).length > 0);
-    if (!pinned && !hasInitialInput && target?.enabled) {
-      onSelectToolId(target.id);
+    if (!pinned && target?.enabled) {
+      onSelectToolId(
+        target.id,
+        hasInitialInput || activeToolProject
+          ? {
+              ...(hasInitialInput ? { initialInput } : {}),
+              ...(activeToolProject ? { projectId: activeToolProject.id } : {}),
+              nonce: Date.now(),
+            }
+          : undefined,
+      );
       return;
     }
     void openPinnedToolWindow({
@@ -148,7 +187,7 @@ export function useConversationToolsExtension({
       : onOpenGlobalTools
         ? () => onOpenGlobalTools(activeTool.id)
         : null;
-    const hostKey = `${activeTool.id}:${activeToolProject?.id ?? "global"}:${activeTool.version ?? ""}:${reloadNonce}`;
+    const hostKey = `${activeTool.id}:${activeToolProject?.id ?? "global"}:${activeTool.version ?? ""}:${activeToolHandoff?.nonce ?? 0}:${reloadNonce}`;
 
     return {
       id: "tools",
@@ -212,6 +251,7 @@ export function useConversationToolsExtension({
                   key={hostKey}
                   toolId={activeTool.id}
                   title={activeTool.title}
+                  initialInput={activeToolHandoff?.initialInput}
                   projectId={activeToolProject?.id}
                   onOpenTool={handleOpenToolFromA2UI}
                   onOpenLink={onOpenLink}
@@ -238,6 +278,7 @@ export function useConversationToolsExtension({
     };
   }, [
     activeTool,
+    activeToolHandoff,
     activeToolProject,
     activeToolScope,
     enabledTools,

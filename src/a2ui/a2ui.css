@@ -2706,6 +2706,7 @@
   font-size: 11px;
   font-weight: var(--keyline-font-weight-medium);
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
 }

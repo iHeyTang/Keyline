@@ -58,10 +58,16 @@ test("inline mini-window and host tool frames provide fallback vertical scrollin
     /\.a2ui-tool-win\[data-layout="compact"\]\s+\.a2ui-root\[data-presentation="inline"\]\s+:is\(\.a2ui-col,\s*\.a2ui-surface,\s*\.a2ui-card-body\)\s*>\s*\.a2ui-grow\s*\{[^}]*flex:\s*0\s+0\s+auto/s,
   );
 
-  // Pinned window, modal stage, and Tools workspace frame also allow fallback vertical scrolling
+  // Pinned window, modal stage, conversation sidebar tool host, and Tools workspace frame allow fallback vertical scrolling
+  const deskCss = readFileSync(path.join(REPO_ROOT, "src/panels/styles/desk-workspace-and-diff.css"), "utf8");
   assert.match(a2uiCss, /\.pinned-tool-body\s*\{[^}]*overflow-y:\s*auto/s);
   assert.match(a2uiCss, /\.a2ui-tool-modal-stage\s*\{[^}]*overflow-y:\s*auto/s);
   assert.match(wsCss, /\.tools-ws-a2ui-frame\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(deskCss, /\.pp-ws-tools-a2ui\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(
+    deskCss,
+    /\.pp-ws-tools-a2ui:not\(:has\(\.a2ui-scroll,[^)]+\)\)\s*>\s*\.a2ui-root\s*\{[^}]*height:\s*auto;[^}]*min-height:\s*100%;[^}]*flex-shrink:\s*0/s,
+  );
 });
 
 test("narrow containers wrap multi-card rows responsively and keep cards, badges, and tabs inside bounds", async (t) => {

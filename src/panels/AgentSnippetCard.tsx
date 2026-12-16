@@ -46,11 +46,18 @@ import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import "./agent-snippet.css";
 
+export interface InlineToolSidebarRequest {
+  toolId: string;
+  initialInput?: Record<string, unknown>;
+  projectId?: string;
+}
+
 export interface KeylineMarkdownWorkspaceState {
   agents: AgentProfile[];
   matters: MatterSummary[];
   tools?: ToolRegistryRecord[];
   busyByAgent?: Record<string, number>;
+  onOpenToolInSidebar?: (request: InlineToolSidebarRequest) => void;
 }
 
 const KeylineMarkdownWorkspaceContext = createContext<KeylineMarkdownWorkspaceState>({
@@ -65,11 +72,12 @@ export function KeylineMarkdownWorkspaceProvider({
   matters,
   tools,
   busyByAgent,
+  onOpenToolInSidebar,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ agents, matters, tools, busyByAgent }),
-    [agents, matters, tools, busyByAgent],
+    () => ({ agents, matters, tools, busyByAgent, onOpenToolInSidebar }),
+    [agents, matters, tools, busyByAgent, onOpenToolInSidebar],
   );
   return (
     <KeylineMarkdownWorkspaceContext.Provider value={value}>

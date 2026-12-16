@@ -85,7 +85,11 @@ import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
 import { CopyActionIcon } from "./RunExecutionTrace";
-import { KeylineMarkdownWorkspaceProvider, MatterReplyInteractionProvider } from "./AgentSnippetCard";
+import {
+  KeylineMarkdownWorkspaceProvider,
+  MatterReplyInteractionProvider,
+  type InlineToolSidebarRequest,
+} from "./AgentSnippetCard";
 import { agentInternalLink } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
@@ -141,7 +145,7 @@ import {
 } from "./ConversationSidebar";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
-import { useConversationToolsExtension } from "./ConversationToolsExtension";
+import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { resolveToolInternalLinkDestination } from "./conversation-tool-routing";
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
 import { usePartnerMemoryExtension } from "./PartnerMemoryExtension";
@@ -292,11 +296,14 @@ export function AgentWorkspaceWindow({
   const [companionToolRequest, setCompanionToolRequest] = useState<{
     toolId: string;
     projectId?: string;
+    initialInput?: Record<string, unknown>;
     toggle?: boolean;
     nonce: number;
   } | null>(null);
   const [activeCompanionToolId, setActiveCompanionToolId] = useState<string | null>(null);
+  const [mountedMatterId, setMountedMatterId] = useState<string | null>(null);
   const mountedMatterIdRef = useRef<string | null>(null);
+  mountedMatterIdRef.current = mountedMatterId;
   const sectionRef = useRef<DeskSection>(section);
   sectionRef.current = section;
   const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
@@ -577,6 +584,7 @@ export function AgentWorkspaceWindow({
   const [sidebarTaskId, setSidebarTaskId] = useState<string | null>(null);
   const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
   const [partnerSidebarToolId, setPartnerSidebarToolId] = useState<string | null>(null);
+  const [partnerSidebarToolHandoff, setPartnerSidebarToolHandoff] = useState<ConversationSidebarToolHandoff | null>(null);
   const [partnerSidebarToolReloadSeq, setPartnerSidebarToolReloadSeq] = useState(0);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
@@ -2338,12 +2346,47 @@ export function AgentWorkspaceWindow({
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
 
-  const openToolInPartnerSidebar = useCallback((toolId: string) => {
+  const openToolInPartnerSidebar = useCallback((
+    toolId: string,
+    opts?: Omit<ConversationSidebarToolHandoff, "toolId">,
+  ) => {
     setPartnerSidebarToolId(toolId);
+    const hasInitialInput = Boolean(opts?.initialInput && Object.keys(opts.initialInput).length > 0);
+    setPartnerSidebarToolHandoff(
+      hasInitialInput || opts?.projectId
+        ? {
+            toolId,
+            ...(hasInitialInput ? { initialInput: opts?.initialInput } : {}),
+            ...(opts?.projectId ? { projectId: opts?.projectId } : {}),
+            nonce: opts?.nonce ?? Date.now(),
+          }
+        : null,
+    );
     setPartnerSidebarToolReloadSeq((n) => n + 1);
     setWorkspaceSidebarTab("tools");
     setDocSidebarVisible(true);
   }, [setDocSidebarVisible]);
+
+  const handleSelectPartnerSidebarTool = useCallback((
+    toolId: string,
+    handoff?: Omit<ConversationSidebarToolHandoff, "toolId">,
+  ) => {
+    setPartnerSidebarToolId(toolId);
+    const hasInitialInput = Boolean(handoff?.initialInput && Object.keys(handoff.initialInput).length > 0);
+    setPartnerSidebarToolHandoff(
+      hasInitialInput || handoff?.projectId
+        ? {
+            toolId,
+            ...(hasInitialInput ? { initialInput: handoff?.initialInput } : {}),
+            ...(handoff?.projectId ? { projectId: handoff?.projectId } : {}),
+            nonce: handoff?.nonce ?? Date.now(),
+          }
+        : null,
+    );
+    if (hasInitialInput) {
+      setPartnerSidebarToolReloadSeq((n) => n + 1);
+    }
+  }, []);
 
   const openEmbeddedBrowser = useCallback((opts?: {
     tabId?: string;
@@ -2416,6 +2459,7 @@ export function AgentWorkspaceWindow({
       if (prevSidebarAgentIdRef.current !== undefined) {
         setSidebarTaskId(null);
         setPartnerSidebarToolId(null);
+        setPartnerSidebarToolHandoff(null);
         setActiveSidebarArtifact(null);
         setSidebarArtifactOpenSeq(0);
       }
@@ -2552,78 +2596,12 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "tool") {
-        const dispatchToolDestination = (
-          destination: ReturnType<typeof resolveToolInternalLinkDestination>,
-        ) => {
-          if (destination.kind === "partner_sidebar") {
-            openToolInPartnerSidebar(destination.toolId);
-            return;
-          }
-          if (destination.kind === "matter_sidebar") {
-            setCompanionToolRequest({
-              toolId: destination.toolId,
-              ...(destination.projectId ? { projectId: destination.projectId } : {}),
-              toggle: false,
-              nonce: Date.now(),
-            });
-            return;
-          }
-          if (destination.kind === "project_tools") {
-            setPartnerConfigMode(null);
-            setTaskProjectFilter(destination.projectId);
-            setTaskWorkbenchView("my_turn");
-            setProjectWikiActive(false);
-            setProjectToolsActive(true);
-            setProjectToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
-            setTasksRailRevealSeq((n) => n + 1);
-            setSection("tasks");
-            return;
-          }
-          setSection("tools");
-          if (destination.toolId) {
-            setToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
-          }
-        };
-
-        const targetId = internal.id;
+        const targetId = internal.id?.trim();
         if (!targetId) {
-          dispatchToolDestination(resolveToolInternalLinkDestination({
-            section,
-            partnerConfigOpen: Boolean(partnerConfigMode),
-            mountedMatterId: mountedMatterIdRef.current,
-            projects,
-          }));
+          setSection("tools");
           return;
         }
-        const matchedTool = (bundle?.tools ?? []).find(
-          (t) => t.id === targetId || t.slug === targetId,
-        );
-        if (matchedTool) {
-          dispatchToolDestination(resolveToolInternalLinkDestination({
-            toolId: targetId,
-            matchedTool,
-            section,
-            partnerConfigOpen: Boolean(partnerConfigMode),
-            mountedMatterId: mountedMatterIdRef.current,
-            projects,
-          }));
-          return;
-        }
-        void loadBundle().then((fresh) => {
-          const freshTools = fresh?.tools ?? [];
-          const freshProjects = fresh?.projects ?? projects;
-          const refreshedTool = freshTools.find(
-            (t) => t.id === targetId || t.slug === targetId,
-          );
-          dispatchToolDestination(resolveToolInternalLinkDestination({
-            toolId: targetId,
-            matchedTool: refreshedTool,
-            section: sectionRef.current,
-            partnerConfigOpen: partnerConfigOpenRef.current,
-            mountedMatterId: mountedMatterIdRef.current,
-            projects: freshProjects,
-          }));
-        });
+        openToolInSidebarImplRef.current({ toolId: targetId });
         return;
       }
       if (internal.kind === "tool_new") {
@@ -2698,6 +2676,85 @@ export function AgentWorkspaceWindow({
 
   const openExternalLink = useCallback((url: string) => {
     openExternalLinkImplRef.current(url);
+  }, []);
+
+  const openToolInSidebarImplRef = useRef<(request: InlineToolSidebarRequest) => void>(() => {});
+  openToolInSidebarImplRef.current = (request: InlineToolSidebarRequest) => {
+    const targetId = request.toolId.trim();
+    if (!targetId) return;
+    const hasInitialInput = Boolean(request.initialInput && Object.keys(request.initialInput).length > 0);
+    const dispatchToolDestination = (
+      destination: ReturnType<typeof resolveToolInternalLinkDestination>,
+    ) => {
+      if (destination.kind === "partner_sidebar") {
+        openToolInPartnerSidebar(destination.toolId, {
+          ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
+          ...(request.projectId ? { projectId: request.projectId } : {}),
+          nonce: Date.now(),
+        });
+        return;
+      }
+      if (destination.kind === "matter_sidebar") {
+        const effectiveProjectId = request.projectId ?? destination.projectId;
+        setCompanionToolRequest({
+          toolId: destination.toolId,
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+          ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
+          toggle: false,
+          nonce: Date.now(),
+        });
+        return;
+      }
+      if (destination.kind === "project_tools") {
+        setPartnerConfigMode(null);
+        setTaskProjectFilter(destination.projectId);
+        setTaskWorkbenchView("my_turn");
+        setProjectWikiActive(false);
+        setProjectToolsActive(true);
+        setProjectToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
+        setTasksRailRevealSeq((n) => n + 1);
+        setSection("tasks");
+        return;
+      }
+      setSection("tools");
+      if (destination.toolId) {
+        setToolsLaunchRequest({ toolId: destination.toolId, nonce: Date.now() });
+      }
+    };
+
+    const matchedTool = (bundle?.tools ?? []).find(
+      (t) => t.id === targetId || t.slug === targetId,
+    );
+    if (matchedTool) {
+      dispatchToolDestination(resolveToolInternalLinkDestination({
+        toolId: targetId,
+        matchedTool,
+        section: sectionRef.current,
+        partnerConfigOpen: partnerConfigOpenRef.current,
+        mountedMatterId: mountedMatterIdRef.current,
+        projects,
+      }));
+      return;
+    }
+    void loadBundle().then((fresh) => {
+      const freshTools = fresh?.tools ?? [];
+      const freshProjects = fresh?.projects ?? projects;
+      const refreshedTool = freshTools.find(
+        (t) => t.id === targetId || t.slug === targetId,
+      );
+      dispatchToolDestination(resolveToolInternalLinkDestination({
+        toolId: targetId,
+        matchedTool: refreshedTool,
+        section: sectionRef.current,
+        partnerConfigOpen: partnerConfigOpenRef.current,
+        mountedMatterId: mountedMatterIdRef.current,
+        projects: freshProjects,
+      }));
+    });
+  };
+
+  const openToolInConversationSidebar = useCallback((request: InlineToolSidebarRequest) => {
+    openToolInSidebarImplRef.current(request);
   }, []);
 
   const resolveApproval = async (
@@ -4697,8 +4754,9 @@ export function AgentWorkspaceWindow({
     projects,
     tools: bundle?.tools ?? [],
     selectedToolId: partnerSidebarToolId,
+    toolHandoff: partnerSidebarToolHandoff,
     reloadNonce: partnerSidebarToolReloadSeq,
-    onSelectToolId: setPartnerSidebarToolId,
+    onSelectToolId: handleSelectPartnerSidebarTool,
     onOpenProjectTools: (projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId }),
     onOpenGlobalTools: openGlobalToolsPage,
     onToolsChanged: () => { void loadBundle(); },
@@ -5131,7 +5189,10 @@ export function AgentWorkspaceWindow({
         companionToolRequest={companionToolRequest}
         onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
         onCompanionToolStateChange={({ toolId }) => setActiveCompanionToolId(toolId)}
-        onMountedMatterChange={(mountedId) => { mountedMatterIdRef.current = mountedId; }}
+        onMountedMatterChange={(mountedId) => {
+          mountedMatterIdRef.current = mountedId;
+          setMountedMatterId(mountedId);
+        }}
         onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
         onOpenGlobalTools={openGlobalToolsPage}
         onToolsChanged={() => { void loadBundle(); }}
@@ -5139,12 +5200,16 @@ export function AgentWorkspaceWindow({
     );
   };
 
+  const canOpenToolInSidebar = (section === "chat" && !partnerConfigMode)
+    || ((section === "tasks" || section === "automations") && Boolean(mountedMatterId));
+
   return (
     <KeylineMarkdownWorkspaceProvider
       agents={bundle?.agents ?? []}
       matters={matters}
       tools={bundle?.tools ?? []}
       busyByAgent={effectiveActiveRunCounts.byAgent}
+      onOpenToolInSidebar={canOpenToolInSidebar ? openToolInConversationSidebar : undefined}
     >
     <div
       className="pp-desk"

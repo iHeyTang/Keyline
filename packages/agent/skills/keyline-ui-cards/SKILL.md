@@ -175,7 +175,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 
 ## 1.5 对话内联 A2UI 工具小窗（`keyline_render_tool`）
 
-Keyline 内置工具与自定义微工具均基于同一套 A2UI 协议，可以直接以**可交互工具小窗**形式嵌入对话流对应位置（0 Token 渲染，支持在消息内直接切美化/树形/压缩/编辑、并排对比、复制或一键弹成独立窗口）。
+Keyline 内置工具与自定义微工具均基于同一套 A2UI 协议，可以直接以**可交互工具小窗**形式嵌入对话流对应位置（0 Token 渲染，支持在消息内直接切美化/树形/压缩/编辑、并排对比、复制或在右侧边栏打开）。
 
 - **何时使用**：回复中需要向用户展示**结构化 JSON 配置/接口载荷**（`keyline.json-viewer`）、**两段文本/配置差异**（`keyline.diff`）、**可扫二维码**（`keyline.qr-code`）、**色值与对比度**（`keyline.color-picker`）、**单位换算/计算结果**（`keyline.calc-converter`），或任何已安装的 **A2UI 自定义微工具**时，**不要直接把整段单行 JSON 或原始 diff 甩在普通代码块里**。
 - **调用方式**：调用 `keyline_render_tool({ toolId, input, title?, inputFilePath?, projectId?, height? })`，然后把返回的 1 行 `embedSnippet`（标准 ```` ```a2ui ```` 块）**原样贴在正文对应位置**即可（无需手工转义或重复输出原始 JSON，也支持通过 `inputFilePath` 直接读取本地文件零冗余 Token）。

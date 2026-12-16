@@ -23,8 +23,9 @@ export function resolveConversationSidebarTools(options: {
   projects?: readonly TaskProject[];
   tools: readonly ToolRegistryRecord[];
   selectedToolId: string | null;
+  selectedProjectId?: string | null;
 }): ConversationSidebarToolsState {
-  const { project, projects = [], tools, selectedToolId } = options;
+  const { project, projects = [], tools, selectedToolId, selectedProjectId } = options;
 
   const projectEnabledTools = project
     ? selectToolsForProjectToolbox(tools, project.id).allTools.filter((t) => t.enabled)
@@ -44,6 +45,10 @@ export function resolveConversationSidebarTools(options: {
 
   const activeTool = matchedInProject ?? selectedExternalTool ?? enabledTools[0] ?? null;
   const activeToolScope = activeTool ? effectiveToolScopeMode(activeTool) : null;
+  const normalizedSelectedProjectId = selectedProjectId?.trim() || null;
+  const explicitProject = normalizedSelectedProjectId
+    ? projects.find((p) => p.id === normalizedSelectedProjectId) ?? null
+    : null;
 
   let activeToolProject: TaskProject | null = null;
   if (activeTool && activeToolScope === "project") {
@@ -53,7 +58,7 @@ export function resolveConversationSidebarTools(options: {
       activeToolProject = projects.find((p) => p.id === activeTool.projectId) ?? null;
     }
   } else if (activeTool && activeToolScope === "project_bound") {
-    activeToolProject = project ?? projects.find((p) => !p.archived) ?? null;
+    activeToolProject = explicitProject ?? project ?? projects.find((p) => !p.archived) ?? null;
   }
 
   return {

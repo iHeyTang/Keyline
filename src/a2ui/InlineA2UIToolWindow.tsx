@@ -118,7 +118,7 @@ function ToolWindowIcon({ icon }: { icon?: BuiltinA2UIToolDefinition["icon"] }) 
   }
 }
 
-function PopoutGlyph() {
+function OpenInSidebarGlyph() {
   return (
     <svg
       width="12"
@@ -126,14 +126,19 @@ function PopoutGlyph() {
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.65"
+      strokeWidth="1.55"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M6.5 3.5h6v6" />
-      <path d="M12.5 3.5 7 9" />
-      <path d="M11 9.5v2.4a1.1 1.1 0 0 1-1.1 1.1H4.1A1.1 1.1 0 0 1 3 11.9V6.1A1.1 1.1 0 0 1 4.1 5h2.4" />
+      <path
+        d="M10.1 3.4h1.65c.85 0 1.4.55 1.4 1.4v6.4c0 .85-.55 1.4-1.4 1.4H10.1V3.4Z"
+        fill="currentColor"
+        fillOpacity="0.16"
+        stroke="none"
+      />
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.1" />
+      <path d="M10.1 2.8v10.4" />
     </svg>
   );
 }
@@ -290,22 +295,33 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     }
   }, []);
 
-  const handlePopout = useCallback(() => {
-    void openPinnedToolWindow({
+  const openToolInSidebar = workspace.onOpenToolInSidebar;
+  const handleOpenInSidebar = useCallback(() => {
+    if (!openToolInSidebar) return;
+    const hasInput = Object.keys(resolvedInput).length > 0;
+    openToolInSidebar({
       toolId: resolvedToolId,
-      title: customTitle ? `${toolDisplayName} · ${customTitle}` : toolDisplayName,
-      initialInput: resolvedInput,
+      ...(hasInput ? { initialInput: resolvedInput } : {}),
       ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
-    }).catch(() => {});
-  }, [customTitle, resolvedInput, resolvedProjectId, resolvedToolId, toolDisplayName]);
+    });
+  }, [openToolInSidebar, resolvedInput, resolvedProjectId, resolvedToolId]);
 
-  const handleOpenCrossTool = useCallback((nextToolId: string, nextInput?: Record<string, unknown>) => {
+  const handleOpenCrossTool = useCallback((nextToolId: string, nextInput?: Record<string, unknown>, pinned?: boolean) => {
+    if (!pinned && openToolInSidebar) {
+      const hasInput = Boolean(nextInput && Object.keys(nextInput).length > 0);
+      openToolInSidebar({
+        toolId: nextToolId,
+        ...(hasInput ? { initialInput: nextInput } : {}),
+        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+      });
+      return;
+    }
     void openPinnedToolWindow({
       toolId: nextToolId,
       initialInput: nextInput,
       ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
     }).catch(() => {});
-  }, [resolvedProjectId]);
+  }, [openToolInSidebar, resolvedProjectId]);
 
   const bodyStyle = useMemo<CSSProperties | undefined>(() => {
     const baseHeight = spec.height ?? (surfaceLayout === "compact" ? 360 : 340);
@@ -362,20 +378,20 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
                 </button>
               )}
             />
-            {isTauri() && (
+            {openToolInSidebar && (
               <Tooltip
-                content="在独立置顶窗口中打开"
+                content="在右侧边栏中打开此工具"
                 placement="down"
                 renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="a2ui-tool-win-btn"
-                    aria-label="在独立置顶窗口中打开"
-                    onClick={handlePopout}
+                    aria-label="在侧边栏打开"
+                    onClick={handleOpenInSidebar}
                   >
-                    <PopoutGlyph />
-                    <span>独立窗口</span>
+                    <OpenInSidebarGlyph />
+                    <span>在侧边栏打开</span>
                   </button>
                 )}
               />
