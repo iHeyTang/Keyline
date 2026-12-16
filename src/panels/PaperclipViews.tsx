@@ -40,7 +40,13 @@ import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
 import { DeskHeader } from "./DeskHeader";
-import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import {
+  DeskListSidebar,
+  DeskListSidebarToggle,
+  DeskRailItem,
+  DeskRailSectionHeader,
+  useDeskListSidebar,
+} from "./DeskListSidebar";
 import {
   clampTaskRailToolsMaxHeight,
   computeBottomToolsPaneDragHeight,
@@ -2102,34 +2108,19 @@ export const TasksView = memo(function TasksView({
 
                   {waitingMatters.length > 0 && (
                     <div
-                      className="pp-task-rail-group pp-task-rail-waiting-group"
+                      className="pp-rail-group pp-task-rail-group pp-task-rail-waiting-group"
                       data-has-open={openTasksCount > 0 || undefined}
+                      data-separated={openTasksCount > 0 || undefined}
                     >
-                      <button
-                        type="button"
+                      <DeskRailSectionHeader
+                        title="已搁置"
+                        count={waitingMatters.length}
+                        collapsible
+                        expanded={waitingGroupExpanded}
                         className="pp-task-rail-closed-toggle pp-task-rail-waiting-toggle"
-                        aria-expanded={waitingGroupExpanded}
-                        onClick={() => setWaitingOpenOverride(!waitingGroupExpanded)}
-                      >
-                        <span className="pp-task-rail-tool-glyph" aria-hidden="true">
-                          <svg
-                            className="pp-task-rail-chevron"
-                            data-expanded={waitingGroupExpanded || undefined}
-                            width="9"
-                            height="9"
-                            viewBox="0 0 12 12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.55"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                          </svg>
-                        </span>
-                        <span className="pp-task-rail-group-title">已搁置</span>
-                        <span className="pp-project-rail-count" data-muted="true">{waitingMatters.length}</span>
-                      </button>
+                        titleClassName="pp-task-rail-group-title"
+                        onToggle={() => setWaitingOpenOverride(!waitingGroupExpanded)}
+                      />
                       {waitingGroupExpanded && (
                         <div className="pp-task-rail-group-list">
                           {waitingMatters.map(renderSidebarMatterItem)}
@@ -2140,34 +2131,19 @@ export const TasksView = memo(function TasksView({
 
                   {closedMatters.length > 0 && (
                     <div
-                      className="pp-task-rail-group pp-task-rail-closed-group"
+                      className="pp-rail-group pp-task-rail-group pp-task-rail-closed-group"
                       data-has-open={(openTasksCount > 0 || waitingMatters.length > 0) || undefined}
+                      data-separated={(openTasksCount > 0 && waitingMatters.length === 0) || undefined}
                     >
-                      <button
-                        type="button"
+                      <DeskRailSectionHeader
+                        title="已完成"
+                        count={closedMatters.length}
+                        collapsible
+                        expanded={closedGroupExpanded}
                         className="pp-task-rail-closed-toggle"
-                        aria-expanded={closedGroupExpanded}
-                        onClick={() => setClosedOpenOverride(!closedGroupExpanded)}
-                      >
-                        <span className="pp-task-rail-tool-glyph" aria-hidden="true">
-                          <svg
-                            className="pp-task-rail-chevron"
-                            data-expanded={closedGroupExpanded || undefined}
-                            width="9"
-                            height="9"
-                            viewBox="0 0 12 12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.55"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                          </svg>
-                        </span>
-                        <span className="pp-task-rail-group-title">已完成</span>
-                        <span className="pp-project-rail-count" data-muted="true">{closedMatters.length}</span>
-                      </button>
+                        titleClassName="pp-task-rail-group-title"
+                        onToggle={() => setClosedOpenOverride(!closedGroupExpanded)}
+                      />
                       {closedGroupExpanded && (
                         <div className="pp-task-rail-group-list">
                           {closedMatters.map(renderSidebarMatterItem)}
@@ -2291,7 +2267,7 @@ export const TasksView = memo(function TasksView({
                       <span className="pp-task-rail-tools-label">
                         <span className="pp-task-rail-group-title">工具与自动化</span>
                         {totalCapabilityCount > 0 && (
-                          <span className="pp-project-rail-count">{totalCapabilityCount}</span>
+                          <span className="pp-rail-section-count">{totalCapabilityCount}</span>
                         )}
                       </span>
 
@@ -2312,7 +2288,7 @@ export const TasksView = memo(function TasksView({
                             title="添加工具、快捷指令或自动化"
                             aria-label={`为「${selectedProject.name}」添加工具或自动化`}
                           >
-                            <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                            <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
                               <path d="M8 3.2v9.6M3.2 8h9.6" />
                             </svg>
                           </button>
@@ -2322,104 +2298,94 @@ export const TasksView = memo(function TasksView({
 
                     {hasCapabilityRows && (
                       <div className="pp-task-rail-tools-scroll">
-                        <div className="pp-task-rail-tools-list">
+                        <div className="pp-rail-list pp-task-rail-tools-list">
                           {projectEnabledTools.map((tool) => {
                             const isCompanionOpen = activeStage.kind === "matter" && activeCompanionToolId === tool.id;
                             const isStageActive = activeStage.kind === "tools"
                               && activeProjectToolsStageTab === tool.id;
                             const isActive = isCompanionOpen || isStageActive;
                             return (
-                              <div
+                              <DeskRailItem
                                 key={tool.id}
+                                compact
                                 className="pp-task-rail-tool-row"
-                                data-active={isActive || undefined}
-                                data-companion={isCompanionOpen || undefined}
-                              >
-                                <button
-                                  type="button"
-                                  className="pp-task-rail-tool-btn"
-                                  aria-pressed={activeStage.kind === "matter" ? isCompanionOpen : undefined}
-                                  aria-current={isStageActive ? "page" : undefined}
-                                  title={activeStage.kind === "matter"
-                                    ? (isCompanionOpen ? `收起「${tool.title}」侧栏` : `在当前会话右侧并排打开「${tool.title}」`)
-                                    : `打开「${tool.title}」`}
-                                  onClick={() => {
-                                    if (onSelectProjectTool) {
-                                      onSelectProjectTool(
-                                        selectedProject.id,
-                                        tool.id,
-                                        activeStage.kind === "matter" ? "companion" : "stage",
-                                      );
-                                    } else {
-                                      openFullToolboxStage();
-                                    }
-                                  }}
-                                >
-                                  <span className="pp-task-rail-tool-glyph" aria-hidden="true">
-                                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
-                                    </svg>
-                                  </span>
-                                  <span className="pp-task-rail-tool-label">{tool.title}</span>
-                                  {isCompanionOpen && (
-                                    <span
-                                      className="pp-task-rail-tool-live-dot"
-                                      style={{ background: selectedProject.color }}
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </button>
-                                {!isStageActive && (
-                                  <div className="pp-task-rail-tool-actions">
-                                    <Tooltip content="打开完整页与工具设置" placement="up" delay="slow" renderAnchor={(props) => (
-                                      <button
-                                        {...props}
-                                        type="button"
-                                        className="pp-task-rail-proj-popout-btn"
-                                        aria-label={`配置 ${tool.title}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          openFullToolboxStage(tool.id);
-                                        }}
-                                      >
-                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                                          <circle cx="3.5" cy="8" r="1.2" />
-                                          <circle cx="8" cy="8" r="1.2" />
-                                          <circle cx="12.5" cy="8" r="1.2" />
-                                        </svg>
-                                      </button>
-                                    )} />
-                                  </div>
+                                actionsClassName="pp-task-rail-tool-actions"
+                                active={isActive}
+                                ariaPressed={activeStage.kind === "matter" ? isCompanionOpen : undefined}
+                                ariaCurrent={isStageActive ? "page" : undefined}
+                                title={activeStage.kind === "matter"
+                                  ? (isCompanionOpen ? `收起「${tool.title}」侧栏` : `在当前会话右侧并排打开「${tool.title}」`)
+                                  : `打开「${tool.title}」`}
+                                icon={(
+                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
+                                  </svg>
                                 )}
-                              </div>
+                                label={tool.title}
+                                trailing={isCompanionOpen ? (
+                                  <span
+                                    className="pp-task-rail-tool-live-dot"
+                                    style={{ background: selectedProject.color }}
+                                    aria-hidden="true"
+                                  />
+                                ) : undefined}
+                                onClick={() => {
+                                  if (onSelectProjectTool) {
+                                    onSelectProjectTool(
+                                      selectedProject.id,
+                                      tool.id,
+                                      activeStage.kind === "matter" ? "companion" : "stage",
+                                    );
+                                  } else {
+                                    openFullToolboxStage();
+                                  }
+                                }}
+                                hoverActions={!isStageActive ? (
+                                  <Tooltip content="打开完整页与工具设置" placement="up" delay="slow" renderAnchor={(props) => (
+                                    <button
+                                      {...props}
+                                      type="button"
+                                      className="pp-rail-action-btn"
+                                      aria-label={`配置 ${tool.title}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openFullToolboxStage(tool.id);
+                                      }}
+                                    >
+                                      <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                        <circle cx="3.5" cy="8" r="1.2" />
+                                        <circle cx="8" cy="8" r="1.2" />
+                                        <circle cx="12.5" cy="8" r="1.2" />
+                                      </svg>
+                                    </button>
+                                  )} />
+                                ) : undefined}
+                              />
                             );
                           })}
 
                           {projectPlaybooks.length > 0 && (() => {
                             const shortcutsRowActive = activeStage.kind === "tools" && activeProjectToolsStageTab === "shortcuts";
                             return (
-                              <div
+                              <DeskRailItem
+                                compact
                                 className="pp-task-rail-tool-row"
-                                data-active={shortcutsRowActive || undefined}
-                              >
-                                <button
-                                  type="button"
-                                  className="pp-task-rail-tool-btn"
-                                  aria-current={shortcutsRowActive ? "page" : undefined}
-                                  title={`查看「${selectedProject.name}」的 ${projectPlaybooks.length} 条项目快捷指令`}
-                                  onClick={() => {
-                                    if (onOpenProjectShortcuts) {
-                                      onOpenProjectShortcuts(selectedProject.id);
-                                    } else {
-                                      openFullToolboxStage();
-                                    }
-                                  }}
-                                >
-                                  <span className="pp-task-rail-tool-glyph pp-task-rail-tool-slash" aria-hidden="true">/</span>
-                                  <span className="pp-task-rail-tool-label">快捷指令</span>
-                                  <span className="pp-project-rail-count" data-muted="true">{projectPlaybooks.length}</span>
-                                </button>
-                              </div>
+                                active={shortcutsRowActive}
+                                ariaCurrent={shortcutsRowActive ? "page" : undefined}
+                                title={`查看「${selectedProject.name}」的 ${projectPlaybooks.length} 条项目快捷指令`}
+                                icon={<span className="pp-task-rail-tool-slash">/</span>}
+                                label="快捷指令"
+                                trailing={(
+                                  <span className="pp-rail-section-count">{projectPlaybooks.length}</span>
+                                )}
+                                onClick={() => {
+                                  if (onOpenProjectShortcuts) {
+                                    onOpenProjectShortcuts(selectedProject.id);
+                                  } else {
+                                    openFullToolboxStage();
+                                  }
+                                }}
+                              />
                             );
                           })()}
 
@@ -2428,66 +2394,60 @@ export const TasksView = memo(function TasksView({
                               && automationStageView === "tasks"
                               && selectedRailAutomationKey === rule.key;
                             return (
-                              <div
+                              <DeskRailItem
                                 key={rule.key}
+                                compact
                                 className="pp-task-rail-tool-row"
-                                data-active={isAutoActive || undefined}
-                                data-paused={!rule.enabled || undefined}
-                              >
-                                <button
-                                  type="button"
-                                  className="pp-task-rail-tool-btn"
-                                  aria-current={isAutoActive ? "page" : undefined}
-                                  title={`${rule.title}（${rule.enabled ? "运行中" : "已暂停"} · 点击查看拉起的任务）`}
-                                  onClick={() => openProjectAutomations(rule.key, "tasks")}
-                                >
-                                  <span className="pp-task-rail-tool-glyph" aria-hidden="true">
-                                    {rule.kind === "schedule" ? (
-                                      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
-                                        <path d="M12.8 3.2v3h-3" />
-                                      </svg>
-                                    ) : rule.kind === "watcher" ? (
-                                      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
-                                      </svg>
-                                    ) : (
-                                      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                        <circle cx="5" cy="4" r="1.6" />
-                                        <circle cx="5" cy="12" r="1.6" />
-                                        <circle cx="11.5" cy="6.2" r="1.6" />
-                                        <path d="M5 5.6v4.8M11.5 7.8c0 2-1.8 2.8-4.9 2.8" />
-                                      </svg>
-                                    )}
-                                  </span>
-                                  <span className="pp-task-rail-tool-label">{rule.title}</span>
+                                actionsClassName="pp-task-rail-tool-actions"
+                                active={isAutoActive}
+                                muted={!rule.enabled}
+                                ariaCurrent={isAutoActive ? "page" : undefined}
+                                title={`${rule.title}（${rule.enabled ? "运行中" : "已暂停"} · 点击查看拉起的任务）`}
+                                icon={rule.kind === "schedule" ? (
+                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
+                                    <path d="M12.8 3.2v3h-3" />
+                                  </svg>
+                                ) : rule.kind === "watcher" ? (
+                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
+                                  </svg>
+                                ) : (
+                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                    <circle cx="5" cy="4" r="1.6" />
+                                    <circle cx="5" cy="12" r="1.6" />
+                                    <circle cx="11.5" cy="6.2" r="1.6" />
+                                    <path d="M5 5.6v4.8M11.5 7.8c0 2-1.8 2.8-4.9 2.8" />
+                                  </svg>
+                                )}
+                                label={rule.title}
+                                trailing={(
                                   <span
                                     className="pp-task-rail-auto-dot"
                                     data-enabled={rule.enabled || undefined}
                                     aria-hidden="true"
                                   />
-                                </button>
-                                {rule.enabled && rule.onRunNow && (
-                                  <div className="pp-task-rail-tool-actions">
-                                    <Tooltip content={rule.runLabel} placement="up" delay="slow" renderAnchor={(props) => (
-                                      <button
-                                        {...props}
-                                        type="button"
-                                        className="pp-task-rail-proj-popout-btn"
-                                        aria-label={`${rule.runLabel} ${rule.title}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void rule.onRunNow?.();
-                                        }}
-                                      >
-                                        <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                                          <path d="M4.6 3.1a.6.6 0 0 1 .9-.5l7.4 4.9a.6.6 0 0 1 0 1l-7.4 4.9a.6.6 0 0 1-.9-.5V3.1Z" />
-                                        </svg>
-                                      </button>
-                                    )} />
-                                  </div>
                                 )}
-                              </div>
+                                onClick={() => openProjectAutomations(rule.key, "tasks")}
+                                hoverActions={rule.enabled && rule.onRunNow ? (
+                                  <Tooltip content={rule.runLabel} placement="up" delay="slow" renderAnchor={(props) => (
+                                    <button
+                                      {...props}
+                                      type="button"
+                                      className="pp-rail-action-btn"
+                                      aria-label={`${rule.runLabel} ${rule.title}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void rule.onRunNow?.();
+                                      }}
+                                    >
+                                      <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                        <path d="M4.6 3.1a.6.6 0 0 1 .9-.5l7.4 4.9a.6.6 0 0 1 0 1l-7.4 4.9a.6.6 0 0 1-.9-.5V3.1Z" />
+                                      </svg>
+                                    </button>
+                                  )} />
+                                ) : undefined}
+                              />
                             );
                           })}
                         </div>

@@ -15,6 +15,7 @@ import {
   filterUnifiedAutomationRules,
   formatAutomationRuleKey,
   formatAutomationRuleKindLabel,
+  formatAutomationRuleRailSubtitle,
   formatAutomationTriggerTime,
   formatShortcutAcceptsLabel,
   formatShortcutExtensionsChip,
@@ -376,19 +377,22 @@ test("partitionAutomationRulesForSidebar and filterUnifiedAutomationRules group 
   const rules = sortUnifiedAutomationRules(
     [
       { id: "s-global", title: "工作日早报", text: "汇总动态", enabled: true, updatedAt: 100 },
-      { id: "s-proj", title: "发布巡检", text: "检查构建", projectId: "p-active", targetAgentId: "ag-coder", enabled: true, updatedAt: 200 },
+      { id: "s-proj", title: "发布巡检", text: "检查构建", cadence: "daily", hour: 9, minute: 0, projectId: "p-active", targetAgentId: "ag-coder", enabled: true, updatedAt: 200 },
       { id: "s-arch-off", title: "历史任务", text: "停用规则", projectId: "p-archived", enabled: false, updatedAt: 50 },
     ],
     [
       { id: "w-1", title: "发票归档", folderPath: "~/Downloads", promptTemplate: "提取 PDF", enabled: true, updatedAt: 150 },
     ],
     [
-      { id: "g-1", title: "PR 巡检", repo: "org/keyline", projectId: "p-active", promptTemplate: "审查 PR", enabled: false, updatedAt: 120 },
+      { id: "g-1", title: "PR 巡检", repo: "org/keyline", events: ["pr_opened"], projectId: "p-active", promptTemplate: "审查 PR", enabled: false, updatedAt: 120 },
     ],
   );
 
   assert.equal(getUnifiedAutomationRuleTitle(rules[0]), "发布巡检");
   assert.equal(getUnifiedAutomationRuleProjectId(rules[0]), "p-active");
+  assert.match(formatAutomationRuleRailSubtitle(rules[0]), /每天|每小时|工作日|每周|单次/);
+  assert.match(formatAutomationRuleRailSubtitle(rules[1]), /下载文件夹/);
+  assert.match(formatAutomationRuleRailSubtitle(rules[3]), /org\/keyline.*已暂停/);
 
   const partitioned = partitionAutomationRulesForSidebar({ rules, projects });
   assert.deepEqual(partitioned.globalRules.map((r) => r.id), ["watcher:w-1", "schedule:s-global"]);

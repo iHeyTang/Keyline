@@ -18,6 +18,14 @@ import { effectiveToolScopeMode, partitionToolsByScope } from "../shared/capabil
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { DeskHeader } from "./DeskHeader";
 import {
+  DeskListSidebar,
+  DeskListSidebarToggle,
+  DeskRailItem,
+  DeskRailSectionHeader,
+  useDeskListSidebar,
+} from "./DeskListSidebar";
+import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import {
   arrayBufferToBase64,
   downloadKltoolArchive,
   formatBytesCompact,
@@ -90,7 +98,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   const builtin = findBuiltinTool(tool.id);
   if (builtin?.icon === "clipboard") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="3.2" y="3" width="9.6" height="11" rx="2" />
         <path d="M5.8 3V2.4a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1V3" />
         <path d="M5.8 7h4.4M5.8 10h3" />
@@ -99,7 +107,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "json") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M5.5 3.2c-1.2 0-1.6.6-1.6 1.6v1.6c0 .8-.4 1.3-1.1 1.6.7.3 1.1.8 1.1 1.6v1.6c0 1 .4 1.6 1.6 1.6" />
         <path d="M10.5 3.2c1.2 0 1.6.6 1.6 1.6v1.6c0 .8.4 1.3 1.1 1.6-.7.3-1.1.8-1.1 1.6v1.6c0 1-.4 1.6-1.6 1.6" />
       </svg>
@@ -107,7 +115,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "qr") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
         <rect x="9.5" y="2.3" width="4.2" height="4.2" rx="0.8" />
         <rect x="2.3" y="9.5" width="4.2" height="4.2" rx="0.8" />
@@ -117,7 +125,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "diff") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
         <path d="M8 2.5v11M4.4 6.5h1.8M5.3 5.6v1.8M9.8 9.5h2" />
       </svg>
@@ -125,7 +133,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "color") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="m10.8 2.8 2.4 2.4-6.4 6.4-3.1.8.8-3.1 6.3-6.5Z" />
         <path d="m9 4.6 2.4 2.4" />
       </svg>
@@ -133,7 +141,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "calc") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.8" y="2" width="10.4" height="12" rx="2" />
         <path d="M5 4.8h6M5.2 8h1.5M9.3 8h1.5M5.2 10.8h1.5M9.3 10.8h1.5" />
       </svg>
@@ -141,7 +149,7 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "image") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
         <circle cx="5.8" cy="6.2" r="1.1" />
         <path d="M3.2 11.4 6.4 8.5l2.3 2 1.8-1.6 2.3 2.5" />
@@ -150,14 +158,14 @@ function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   }
   if (builtin?.icon === "files") {
     return (
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <circle cx="7.2" cy="7.2" r="4.5" />
         <path d="m10.8 10.8 2.8 2.8" />
       </svg>
     );
   }
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
     </svg>
   );
@@ -174,6 +182,7 @@ export function ToolsWorkspaceView({
   projects = [],
   playbooks = [],
   agents = [],
+  revealListSeq = 0,
   launchRequest,
   openShortcuts,
   onConsumeOpenShortcuts,
@@ -193,6 +202,7 @@ export function ToolsWorkspaceView({
   projects?: readonly TaskProject[];
   playbooks?: readonly QuickAction[];
   agents?: readonly AgentProfile[];
+  revealListSeq?: number;
   launchRequest?: ToolsWorkspaceLaunchRequest | null;
   openShortcuts?: boolean;
   onConsumeOpenShortcuts?: () => void;
@@ -208,6 +218,33 @@ export function ToolsWorkspaceView({
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
   onOpenProjectTools?: (projectId: string, toolId?: string) => void;
 }) {
+  const rail = useDeskListSidebar({
+    openStorageKey: "keyline.paperclip.toolsRailOpen",
+    defaultWidth: 256,
+  });
+  const prevRevealSeqRef = useRef(revealListSeq);
+  useEffect(() => {
+    if (revealListSeq !== prevRevealSeqRef.current) {
+      prevRevealSeqRef.current = revealListSeq;
+      rail.setOpen(true);
+    }
+  }, [revealListSeq, rail]);
+
+  const [layoutRef, layoutWidth] = useContainerWidth<HTMLDivElement>();
+  const paneLayout = useMemo(
+    () => solveSplitPaneWidths({
+      containerWidth: layoutWidth,
+      centerMin: 400,
+      left: {
+        open: rail.open,
+        desired: rail.width,
+        min: 210,
+        max: 380,
+      },
+    }),
+    [layoutWidth, rail.open, rail.width],
+  );
+
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
   const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
   const [query, setQuery] = useState("");
@@ -792,6 +829,13 @@ export function ToolsWorkspaceView({
       />
 
       <DeskHeader
+        leading={(
+          <DeskListSidebarToggle
+            open={rail.open}
+            onToggle={rail.toggle}
+            label="工具列表"
+          />
+        )}
         title={shortcutsActive ? "快捷指令" : (selectedTool ? selectedTool.title : "工具")}
         actions={shortcutsActive ? (
           <div className="pp-header-action-group">
@@ -912,308 +956,297 @@ export function ToolsWorkspaceView({
         )}
       />
 
-      <div className="tools-ws-layout">
-        <aside className="tools-ws-rail" aria-label="微工具列表">
-          {tools.length > 6 && (
-            <div className="tools-ws-rail-search">
-              <input
-                type="search"
-                className="tools-ws-search-input"
-                value={query}
-                placeholder="搜索工具…"
-                aria-label="搜索微工具"
-                onChange={(e) => setQuery(e.target.value)}
-              />
+      <div ref={layoutRef} className="pp-tasks-split-layout">
+        <DeskListSidebar
+          open={rail.open}
+          width={paneLayout.leftWidth}
+          minWidth={210}
+          maxWidth={paneLayout.maxLeft}
+          resizing={rail.resizing}
+          onResizeWidth={rail.setWidth}
+          onResetWidth={rail.resetWidth}
+          onResizingChange={rail.setResizing}
+          ariaLabel="微工具列表"
+          header={(
+            <div className="pp-task-rail-header">
+              <div className="pp-task-rail-search-row">
+                <label className="pp-chat-search">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="7.2" cy="7.2" r="4.6" />
+                    <path d="m10.7 10.7 2.8 2.8" />
+                  </svg>
+                  <input
+                    type="text"
+                    value={query}
+                    aria-label="搜索微工具"
+                    placeholder="搜索工具…"
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                  {query && (
+                    <Tooltip content="清空搜索" placement="down" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="pp-chat-search-clear"
+                        aria-label="清空搜索"
+                        onClick={() => setQuery("")}
+                      >
+                        ×
+                      </button>
+                    )} />
+                  )}
+                </label>
+
+                <Tooltip content="新建微工具" placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
+                    aria-label="新建微工具"
+                    onClick={onCreateMicroTool}
+                  >
+                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+                      <path d="M8 3.2v9.6M3.2 8h9.6" />
+                    </svg>
+                  </button>
+                )} />
+              </div>
             </div>
           )}
-
-          <nav className="tools-ws-rail-scroll">
-            {loading && tools.length === 0 ? (
-              <div className="tools-ws-rail-muted">正在读取…</div>
-            ) : filteredGlobalTools.length === 0 && filteredSharedProjectTools.length === 0 && totalFilteredProjectTools === 0 ? (
-              <div className="tools-ws-rail-muted">
-                {query.trim() ? "未找到匹配工具" : "暂无工具"}
-              </div>
-            ) : (
-              <>
-                {(pinnedEnabledTools.length > 0 || otherEnabledTools.length > 0) && (
-                  <div className="tools-ws-group">
-                    <div className="tools-ws-group-title" title="日常通用本地小工具，离线即开即用">
-                      <span>日常通用</span>
-                    </div>
+          footer={(
+            <DeskRailItem
+              icon={<span className="tools-ws-shortcut-glyph">/</span>}
+              label="快捷指令"
+              trailing={globalPlaybooksCount > 0 ? (
+                <span className="pp-rail-section-count">{globalPlaybooksCount}</span>
+              ) : undefined}
+              active={shortcutsActive}
+              ariaCurrent={shortcutsActive ? "page" : undefined}
+              onClick={() => setShortcutsActive(true)}
+            />
+          )}
+        >
+          {loading && tools.length === 0 ? (
+            <div className="pp-task-rail-empty">
+              <span>正在读取…</span>
+            </div>
+          ) : filteredGlobalTools.length === 0 && filteredSharedProjectTools.length === 0 && totalFilteredProjectTools === 0 ? (
+            <div className="pp-task-rail-empty">
+              <span>{query.trim() ? "未找到匹配工具" : "暂无工具"}</span>
+              {query.trim() && (
+                <button type="button" className="pp-text-link" onClick={() => setQuery("")}>
+                  清空搜索
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {(pinnedEnabledTools.length > 0 || otherEnabledTools.length > 0) && (
+                <div className="pp-rail-group">
+                  <DeskRailSectionHeader
+                    title="日常通用"
+                    count={pinnedEnabledTools.length + otherEnabledTools.length}
+                    titleAttr="日常通用本地小工具，离线即开即用"
+                  />
+                  <div className="pp-rail-list">
                     {pinnedEnabledTools.map((tool) => {
                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
-                        <div
+                        <DeskRailItem
                           key={tool.id}
-                          className="tools-ws-nav-row"
-                          data-selected={active || undefined}
-                          data-pinned="true"
-                        >
-                          <button
-                            type="button"
-                            className="tools-ws-nav-item"
-                            aria-current={active ? "page" : undefined}
-                            onClick={() => selectTool(tool.id)}
-                          >
-                            <span className="tools-ws-nav-icon">
-                              <ToolGlyph tool={tool} />
-                            </span>
-                            <span className="tools-ws-nav-text">{tool.title}</span>
-                          </button>
-                          <Tooltip content="取消置顶" placement="down" renderAnchor={(props) => (
-                            <button
-                              {...props}
-                              type="button"
-                              className="tools-ws-pin-btn"
-                              aria-label="取消置顶"
-                              aria-pressed="true"
-                              onClick={() => togglePin(tool.id)}
-                            >
-                              <PinGlyph filled />
-                            </button>
-                          )} />
-                        </div>
+                          icon={<ToolGlyph tool={tool} />}
+                          label={tool.title}
+                          active={active}
+                          ariaCurrent={active ? "page" : undefined}
+                          keepActionsVisible
+                          onClick={() => selectTool(tool.id)}
+                          hoverActions={(
+                            <Tooltip content="取消置顶" placement="down" renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                type="button"
+                                className="pp-rail-action-btn"
+                                aria-label="取消置顶"
+                                aria-pressed="true"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  togglePin(tool.id);
+                                }}
+                              >
+                                <PinGlyph filled />
+                              </button>
+                            )} />
+                          )}
+                        />
                       );
                     })}
 
                     {pinnedEnabledTools.length > 0 && otherEnabledTools.length > 0 && (
-                      <div className="tools-ws-rail-sep" role="separator" />
+                      <div className="pp-rail-sep" role="separator" />
                     )}
 
                     {otherEnabledTools.map((tool) => {
                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
-                        <div
+                        <DeskRailItem
                           key={tool.id}
-                          className="tools-ws-nav-row"
-                          data-selected={active || undefined}
-                        >
-                          <button
-                            type="button"
-                            className="tools-ws-nav-item"
-                            aria-current={active ? "page" : undefined}
-                            onClick={() => selectTool(tool.id)}
-                          >
-                            <span className="tools-ws-nav-icon">
-                              <ToolGlyph tool={tool} />
-                            </span>
-                            <span className="tools-ws-nav-text">{tool.title}</span>
-                          </button>
-                          <Tooltip content="置顶" placement="down" renderAnchor={(props) => (
-                            <button
-                              {...props}
-                              type="button"
-                              className="tools-ws-pin-btn"
-                              aria-label="置顶"
-                              aria-pressed="false"
-                              onClick={() => togglePin(tool.id)}
-                            >
-                              <PinGlyph filled={false} />
-                            </button>
-                          )} />
-                        </div>
+                          icon={<ToolGlyph tool={tool} />}
+                          label={tool.title}
+                          active={active}
+                          ariaCurrent={active ? "page" : undefined}
+                          onClick={() => selectTool(tool.id)}
+                          hoverActions={(
+                            <Tooltip content="置顶" placement="down" renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                type="button"
+                                className="pp-rail-action-btn"
+                                aria-label="置顶"
+                                aria-pressed="false"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  togglePin(tool.id);
+                                }}
+                              >
+                                <PinGlyph filled={false} />
+                              </button>
+                            )} />
+                          )}
+                        />
                       );
                     })}
                   </div>
-                )}
+                </div>
+              )}
 
-                {filteredSharedProjectTools.length > 0 && (
-                  <div className="tools-ws-group">
-                    <div className="tools-ws-group-title" title="自动出现在每个项目的工具箱里，各项目使用各自目录与独立数据">
-                      <span>所有项目复用</span>
-                    </div>
+              {filteredSharedProjectTools.length > 0 && (
+                <div className="pp-rail-group" data-separated="true">
+                  <DeskRailSectionHeader
+                    title="所有项目复用"
+                    count={filteredSharedProjectTools.length}
+                    titleAttr="自动出现在每个项目的工具箱里，各项目使用各自目录与独立数据"
+                  />
+                  <div className="pp-rail-list">
                     {filteredSharedProjectTools.map((tool) => {
                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
-                        <div
+                        <DeskRailItem
                           key={tool.id}
-                          className="tools-ws-nav-row"
-                          data-selected={active || undefined}
-                          data-disabled={!tool.enabled || undefined}
-                        >
-                          <button
-                            type="button"
-                            className="tools-ws-nav-item"
-                            aria-current={active ? "page" : undefined}
-                            onClick={() => selectTool(tool.id)}
-                          >
-                            <span className="tools-ws-nav-icon">
-                              <ToolGlyph tool={tool} />
-                            </span>
-                            <span className="tools-ws-nav-text">{tool.title}</span>
-                          </button>
-                        </div>
+                          icon={<ToolGlyph tool={tool} />}
+                          label={tool.title}
+                          active={active}
+                          muted={!tool.enabled}
+                          ariaCurrent={active ? "page" : undefined}
+                          onClick={() => selectTool(tool.id)}
+                        />
                       );
                     })}
                   </div>
-                )}
+                </div>
+              )}
 
-                {disabledTools.length > 0 && (
-                  <div className="tools-ws-group">
-                    <div className="tools-ws-group-title">
-                      <span>已停用</span>
-                    </div>
+              {disabledTools.length > 0 && (
+                <div className="pp-rail-group" data-separated="true">
+                  <DeskRailSectionHeader title="已停用" count={disabledTools.length} />
+                  <div className="pp-rail-list">
                     {disabledTools.map((tool) => {
                       const active = !shortcutsActive && selectedTool?.id === tool.id;
                       return (
-                        <div
+                        <DeskRailItem
                           key={tool.id}
-                          className="tools-ws-nav-row"
-                          data-selected={active || undefined}
-                          data-disabled="true"
-                        >
-                          <button
-                            type="button"
-                            className="tools-ws-nav-item"
-                            aria-current={active ? "page" : undefined}
-                            onClick={() => selectTool(tool.id)}
-                          >
-                            <span className="tools-ws-nav-icon">
-                              <ToolGlyph tool={tool} />
-                            </span>
-                            <span className="tools-ws-nav-text">{tool.title}</span>
-                          </button>
-                        </div>
+                          icon={<ToolGlyph tool={tool} />}
+                          label={tool.title}
+                          active={active}
+                          muted
+                          ariaCurrent={active ? "page" : undefined}
+                          onClick={() => selectTool(tool.id)}
+                        />
                       );
                     })}
                   </div>
-                )}
-
-                {totalFilteredProjectTools > 0 && (() => {
-                  const isSearching = Boolean(query.trim());
-                  const expanded = isSearching || projectToolsExpanded;
-                  const hasActiveProjectTool = !shortcutsActive && Boolean(selectedToolProject);
-                  return (
-                    <div className="tools-ws-group is-project-section">
-                      <button
-                        type="button"
-                        className="tools-ws-group-toggle"
-                        data-has-active={(!expanded && hasActiveProjectTool) || undefined}
-                        aria-expanded={expanded}
-                        onClick={() => setProjectToolsExpanded((v) => !v)}
-                      >
-                        <span className="tools-ws-group-toggle-label">项目专属</span>
-                        <svg
-                          className="pp-task-rail-chevron"
-                          data-expanded={expanded || undefined}
-                          width="9"
-                          height="9"
-                          viewBox="0 0 12 12"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                        </svg>
-                        {!expanded && hasActiveProjectTool && selectedToolProject && (
-                          <span
-                            className="pp-project-dot-xs tools-ws-group-active-dot"
-                            style={{ background: selectedToolProject.color }}
-                            title={`当前正在查看「${selectedToolProject.name}」的工具`}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="tools-ws-group-count">{totalFilteredProjectTools}</span>
-                      </button>
-
-                      {expanded && (
-                        <div className="tools-ws-proj-groups" role="group" aria-label="按项目分组的专属工具">
-                          {filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => {
-                            const projExpanded = isSearching || !collapsedProjectIds.includes(grpProject.id);
-                            const projHasActive = !shortcutsActive && selectedToolProject?.id === grpProject.id;
-                            return (
-                              <div key={grpProject.id} className="tools-ws-proj-subgroup">
-                                <button
-                                  type="button"
-                                  className="tools-ws-proj-subhead"
-                                  data-has-active={(!projExpanded && projHasActive) || undefined}
-                                  aria-expanded={projExpanded}
-                                  onClick={() => {
-                                    setCollapsedProjectIds((prev) =>
-                                      prev.includes(grpProject.id)
-                                        ? prev.filter((id) => id !== grpProject.id)
-                                        : [...prev, grpProject.id],
-                                    );
-                                  }}
-                                >
-                                  <span className="pp-project-dot-xs" style={{ background: grpProject.color }} aria-hidden="true" />
-                                  <span className="tools-ws-proj-subhead-name">{grpProject.name}</span>
-                                  <svg
-                                    className="pp-task-rail-chevron"
-                                    data-expanded={projExpanded || undefined}
-                                    width="9"
-                                    height="9"
-                                    viewBox="0 0 12 12"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="1.6"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    aria-hidden="true"
-                                  >
-                                    <path d="M4.3 2.5 7.8 6 4.3 9.5" />
-                                  </svg>
-                                  <span className="tools-ws-group-count">{grpTools.length}</span>
-                                </button>
-                                {projExpanded && (
-                                  <div className="tools-ws-proj-items">
-                                    {grpTools.map((tool) => {
-                                      const active = !shortcutsActive && selectedTool?.id === tool.id;
-                                      return (
-                                        <div
-                                          key={tool.id}
-                                          className="tools-ws-nav-row"
-                                          data-selected={active || undefined}
-                                          data-disabled={!tool.enabled || undefined}
-                                        >
-                                          <button
-                                            type="button"
-                                            className="tools-ws-nav-item"
-                                            aria-current={active ? "page" : undefined}
-                                            onClick={() => selectTool(tool.id)}
-                                          >
-                                            <span className="tools-ws-nav-icon">
-                                              <ToolGlyph tool={tool} />
-                                            </span>
-                                            <span className="tools-ws-nav-text">{tool.title}</span>
-                                          </button>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </>
-            )}
-          </nav>
-
-          <div className="tools-ws-rail-footer">
-            <button
-              type="button"
-              className="pp-task-rail-foot-btn"
-              aria-current={shortcutsActive ? "page" : undefined}
-              data-active={shortcutsActive || undefined}
-              onClick={() => setShortcutsActive(true)}
-            >
-              <span className="tools-ws-shortcut-glyph" aria-hidden="true">/</span>
-              <span className="pp-task-rail-foot-label">快捷指令</span>
-              {globalPlaybooksCount > 0 && (
-                <span className="pp-project-rail-count" data-muted="true">{globalPlaybooksCount}</span>
+                </div>
               )}
-            </button>
-          </div>
-        </aside>
+
+              {totalFilteredProjectTools > 0 && (() => {
+                const isSearching = Boolean(query.trim());
+                const expanded = isSearching || projectToolsExpanded;
+                const hasActiveProjectTool = !shortcutsActive && Boolean(selectedToolProject);
+                return (
+                  <div className="pp-rail-group" data-separated="true">
+                    <DeskRailSectionHeader
+                      title="项目专属"
+                      count={totalFilteredProjectTools}
+                      collapsible
+                      expanded={expanded}
+                      hasActiveChild={hasActiveProjectTool}
+                      leading={!expanded && hasActiveProjectTool && selectedToolProject ? (
+                        <span
+                          className="pp-project-dot-xs"
+                          style={{ background: selectedToolProject.color }}
+                          title={`当前正在查看「${selectedToolProject.name}」的工具`}
+                          aria-hidden="true"
+                        />
+                      ) : undefined}
+                      onToggle={() => setProjectToolsExpanded((v) => !v)}
+                    />
+
+                    {expanded && (
+                      <div className="pp-rail-subgroups" role="group" aria-label="按项目分组的专属工具">
+                        {filteredProjectGroups.map(({ project: grpProject, tools: grpTools }) => {
+                          const projExpanded = isSearching || !collapsedProjectIds.includes(grpProject.id);
+                          const projHasActive = !shortcutsActive && selectedToolProject?.id === grpProject.id;
+                          return (
+                            <div key={grpProject.id} className="pp-rail-group">
+                              <DeskRailSectionHeader
+                                title={grpProject.name}
+                                count={grpTools.length}
+                                collapsible
+                                expanded={projExpanded}
+                                hasActiveChild={projHasActive}
+                                leading={(
+                                  <span
+                                    className="pp-project-dot-xs"
+                                    style={{ background: grpProject.color }}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                onToggle={() => {
+                                  setCollapsedProjectIds((prev) =>
+                                    prev.includes(grpProject.id)
+                                      ? prev.filter((id) => id !== grpProject.id)
+                                      : [...prev, grpProject.id],
+                                  );
+                                }}
+                              />
+                              {projExpanded && (
+                                <div className="pp-rail-list">
+                                  {grpTools.map((tool) => {
+                                    const active = !shortcutsActive && selectedTool?.id === tool.id;
+                                    return (
+                                      <DeskRailItem
+                                        key={tool.id}
+                                        icon={<ToolGlyph tool={tool} />}
+                                        label={tool.title}
+                                        active={active}
+                                        muted={!tool.enabled}
+                                        ariaCurrent={active ? "page" : undefined}
+                                        onClick={() => selectTool(tool.id)}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </>
+          )}
+        </DeskListSidebar>
 
         <section className="tools-ws-stage" aria-label={shortcutsActive ? "快捷指令" : (selectedTool?.title || "工具舞台")}>
           {shortcutsActive ? (

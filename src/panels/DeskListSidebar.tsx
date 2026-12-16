@@ -300,3 +300,166 @@ export const DeskListSidebar = memo(function DeskListSidebar({
     </div>
   );
 });
+
+export interface DeskRailSectionHeaderProps {
+  title: ReactNode;
+  count?: number;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+  collapsible?: boolean;
+  expanded?: boolean;
+  onToggle?: () => void;
+  hasActiveChild?: boolean;
+  className?: string;
+  titleClassName?: string;
+  titleAttr?: string;
+}
+
+export function DeskRailSectionHeader({
+  title,
+  count,
+  leading,
+  trailing,
+  collapsible = false,
+  expanded = false,
+  onToggle,
+  hasActiveChild = false,
+  className,
+  titleClassName,
+  titleAttr,
+}: DeskRailSectionHeaderProps) {
+  const titleCls = titleClassName
+    ? `pp-rail-section-title ${titleClassName}`
+    : "pp-rail-section-title";
+
+  if (collapsible) {
+    const cls = className ? `pp-rail-section-head is-collapsible ${className}` : "pp-rail-section-head is-collapsible";
+    return (
+      <button
+        type="button"
+        className={cls}
+        aria-expanded={expanded}
+        data-expanded={expanded || undefined}
+        data-has-active={(!expanded && hasActiveChild) || undefined}
+        title={titleAttr}
+        onClick={onToggle}
+      >
+        <svg
+          className="pp-rail-section-chevron"
+          data-expanded={expanded || undefined}
+          width="10.5"
+          height="10.5"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4.2 2.4 7.8 6 4.2 9.6" />
+        </svg>
+        {leading}
+        <span className={titleCls}>{title}</span>
+        {count !== undefined && count > 0 && (
+          <span className="pp-rail-section-count">{count}</span>
+        )}
+        {trailing}
+      </button>
+    );
+  }
+
+  const cls = className ? `pp-rail-section-head ${className}` : "pp-rail-section-head";
+  return (
+    <div className={cls} title={titleAttr}>
+      {leading}
+      <span className={titleCls}>{title}</span>
+      {count !== undefined && count > 0 && (
+        <span className="pp-rail-section-count">{count}</span>
+      )}
+      {trailing}
+    </div>
+  );
+}
+
+export interface DeskRailItemProps {
+  icon?: ReactNode;
+  label: ReactNode;
+  subtitle?: ReactNode;
+  trailing?: ReactNode;
+  hoverActions?: ReactNode;
+  keepActionsVisible?: boolean;
+  active?: boolean;
+  muted?: boolean;
+  compact?: boolean;
+  ariaCurrent?: "page" | "true";
+  ariaPressed?: boolean;
+  title?: string;
+  onClick: () => void;
+  className?: string;
+  buttonClassName?: string;
+  actionsClassName?: string;
+}
+
+export function DeskRailItem({
+  icon,
+  label,
+  subtitle,
+  trailing,
+  hoverActions,
+  keepActionsVisible = false,
+  active = false,
+  muted = false,
+  compact = false,
+  ariaCurrent,
+  ariaPressed,
+  title,
+  onClick,
+  className,
+  buttonClassName,
+  actionsClassName,
+}: DeskRailItemProps) {
+  const hasSubtitle = Boolean(subtitle);
+  const rowCls = className ? `pp-rail-item ${className}` : "pp-rail-item";
+  const btnCls = buttonClassName ? `pp-rail-item-btn ${buttonClassName}` : "pp-rail-item-btn";
+  const actCls = actionsClassName ? `pp-rail-item-actions ${actionsClassName}` : "pp-rail-item-actions";
+
+  return (
+    <div
+      className={rowCls}
+      data-active={active || undefined}
+      data-muted={muted || undefined}
+      data-compact={compact || undefined}
+      data-has-sub={hasSubtitle || undefined}
+      data-pinned-action={keepActionsVisible || undefined}
+    >
+      <button
+        type="button"
+        className={btnCls}
+        aria-current={ariaCurrent}
+        aria-pressed={ariaPressed}
+        title={title}
+        onClick={onClick}
+      >
+        {icon && (
+          <span className="pp-rail-item-icon" aria-hidden="true">
+            {icon}
+          </span>
+        )}
+        <span className="pp-rail-item-copy">
+          <span className="pp-rail-item-label">{label}</span>
+          {hasSubtitle && <span className="pp-rail-item-sub">{subtitle}</span>}
+        </span>
+        {trailing && <span className="pp-rail-item-trailing">{trailing}</span>}
+      </button>
+      {hoverActions && (
+        <div
+          className={actCls}
+          data-pinned-action={keepActionsVisible || undefined}
+        >
+          {hoverActions}
+        </div>
+      )}
+    </div>
+  );
+}
