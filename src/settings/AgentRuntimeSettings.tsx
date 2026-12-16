@@ -22,6 +22,7 @@ import { providerDisplayLabel, sortRuntimeProvidersByReadiness } from "../panels
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
+import { BudgetRoutingGuardrailSection } from "./UsageBackupSettings";
 import {
   findFailedResultForPreset,
   isPresetQueued,
@@ -1616,6 +1617,8 @@ export default function AgentRuntimeSettings({
           )}
         </SettingsGroup>
       )}
+
+      <BudgetRoutingGuardrailSection />
 
       {status && <div className="settings-note">{status}</div>}
       {error && <div className="settings-error" role="alert">{error}</div>}

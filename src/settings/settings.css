@@ -887,5 +887,13 @@
 }
 
 .usage-budget-input {
-  width: 82px;
+  width: 78px;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.usage-budget-input::-webkit-outer-spin-button,
+.usage-budget-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }

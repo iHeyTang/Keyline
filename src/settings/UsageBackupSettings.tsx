@@ -339,8 +339,6 @@ export function UsageAnalyticsPreferences() {
           </SettingsGroup>
         </>
       )}
-
-      <BudgetRoutingGuardrailSection />
     </section>
   );
 }
@@ -370,7 +368,7 @@ interface BudgetRoutingStateResponse {
   };
 }
 
-function BudgetRoutingGuardrailSection() {
+export function BudgetRoutingGuardrailSection() {
   const [state, setState] = useState<BudgetRoutingStateResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
