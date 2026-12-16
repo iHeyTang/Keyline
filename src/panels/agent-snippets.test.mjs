@@ -45,6 +45,16 @@ test("agentInternalLink parses partner chat/config links, prefill prompts, tasks
     agentInternalLink("keyline://doc/doc-plan-42"),
     { kind: "doc", id: "doc-plan-42" },
   );
+  assert.deepEqual(
+    agentInternalLink("keyline://wiki/proj-mofli/files/releases/Mofli-Bowong-DeveloperID-20261216.cer"),
+    { kind: "wiki", projectId: "proj-mofli", relativePath: "files/releases/Mofli-Bowong-DeveloperID-20261216.cer" },
+  );
+  assert.deepEqual(
+    agentInternalLink("keyline://wiki/proj-1/wiki/%E7%AD%BE%E5%90%8D%E8%B5%84%E6%96%99.md"),
+    { kind: "wiki", projectId: "proj-1", relativePath: "wiki/签名资料.md" },
+  );
+  assert.equal(agentInternalLink("keyline://wiki/proj-1/../secret.txt"), undefined);
+  assert.equal(agentInternalLink("keyline://wiki/proj-1/"), undefined);
   assert.equal(isSafeAgentHref("keyline://doc/doc-plan-42"), true);
 
   // Reject path traversal & unsupported schemes

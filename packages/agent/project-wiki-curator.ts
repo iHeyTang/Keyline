@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, join, posix } from "node:path";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
   appendWikiLinkToAgentsFile,
+  collectProjectWikiAssetsFlat,
   collectWikiFilesFlat,
   ensureProjectWikiScaffold,
   extractMarkdownTitle,
   normalizeWikiRelativePath,
   PROJECT_AGENTS_FILENAME,
+  PROJECT_FILES_SUBDIR,
   PROJECT_WIKI_SUBDIR,
   resolveProjectWikiRoot,
+  saveProjectWikiFileFromSource,
   stripYamlFrontmatter,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
@@ -52,6 +55,7 @@ export interface ProjectWikiSignalInput {
   approvalChoice?: string;
   approvalNote?: string;
   agentAlreadyWroteWiki?: boolean;
+  hasDurableArtifacts?: boolean;
   at?: number;
 }
 
@@ -90,6 +94,16 @@ export interface ProjectWikiEvidenceItem {
   taskId?: string;
 }
 
+export interface ProjectWikiCandidateArtifact {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  matterId: string;
+  matterTitle: string;
+  at: number;
+}
+
 export interface ProjectWikiCatalogEntry {
   relativePath: string;
   title: string;
@@ -102,7 +116,9 @@ export interface ProjectWikiCuratorContext {
   project: Pick<TaskProject, "id" | "name" | "description" | "defaultCwd" | "slug" | "wikiDir">;
   agentsExcerpt: string;
   catalog: ProjectWikiCatalogEntry[];
+  existingAssets?: Array<{ relativePath: string; name: string; size: number }>;
   evidence: ProjectWikiEvidenceItem[];
+  candidateArtifacts?: ProjectWikiCandidateArtifact[];
   defaultCreatePrefix: string;
   dateStamp: string;
 }
@@ -121,6 +137,11 @@ export type ProjectWikiCuratorOperation =
       pageTitle?: string;
       sectionHeading?: string;
       bullets: string[];
+    }
+  | {
+      op: "archive_artifact";
+      artifactId: string;
+      relativePath: string;
     };
 
 export interface ParsedProjectWikiCurationPlan {
@@ -163,8 +184,84 @@ const MAX_SECTION_CHARS = 2_800;
 const MAX_BULLETS_PER_OP = 12;
 const MAX_BULLET_CHARS = 320;
 const MAX_EVIDENCE_ITEMS = 14;
+const MAX_CANDIDATE_ARTIFACTS = 12;
 const MAX_CATALOG_EXCERPT_FILES = 4;
 const MAX_CATALOG_EXCERPT_CHARS = 1_150;
+const MAX_CURATOR_AUTO_ARCHIVE_BYTES = 25 * 1024 * 1024;
+
+const CURATOR_SENSITIVE_ARTIFACT_EXTS = new Set([
+  ".p12", ".pfx", ".key", ".pem", ".jks", ".keystore", ".kdbx", ".env", ".ppk",
+]);
+const CURATOR_EPHEMERAL_ARTIFACT_EXTS = new Set([
+  ".dmg", ".pkg", ".exe", ".msi", ".appimage", ".deb", ".rpm", ".iso",
+  ".log", ".tmp", ".bak", ".part", ".crdownload",
+  ".mp4", ".mov", ".webm", ".mkv", ".avi",
+]);
+const CURATOR_SENSITIVE_NAME_RE = /(?:^|[._-])(?:private[-_]?key|id_rsa|id_ed25519|credentials?|secrets?|passwd|password|api[-_]?key|tokens?)(?:[._-]|$)/i;
+const CURATOR_EPHEMERAL_NAME_RE = /^(?:screenshot[-_]|browser[-_]screenshot|debug[-_]|tmp[-_]|temp[-_]|网页工具原文\.txt$)/i;
+const PRIVATE_KEY_PEM_MARKER_RE = /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/;
+
+export function isCuratorArchivableArtifact(art: { name: string; mimeType?: string; size: number }): boolean {
+  const name = art.name.trim();
+  if (!name || !Number.isFinite(art.size) || art.size <= 0 || art.size > MAX_CURATOR_AUTO_ARCHIVE_BYTES) {
+    return false;
+  }
+  const ext = extname(name).toLowerCase();
+  if (CURATOR_SENSITIVE_ARTIFACT_EXTS.has(ext) || CURATOR_EPHEMERAL_ARTIFACT_EXTS.has(ext)) {
+    return false;
+  }
+  if (CURATOR_SENSITIVE_NAME_RE.test(name) || CURATOR_EPHEMERAL_NAME_RE.test(name)) {
+    return false;
+  }
+  return true;
+}
+
+function fileContainsPrivateKeyMaterial(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, "r");
+    const buf = Buffer.alloc(2048);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead <= 0) return false;
+    const head = buf.subarray(0, bytesRead).toString("utf8");
+    return PRIVATE_KEY_PEM_MARKER_RE.test(head);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+export function normalizeCuratorAssetTargetPath(rawPath: string, fallbackFileName?: string): string | null {
+  const trimmed = rawPath.trim().replace(/\\/g, "/");
+  let candidate = trimmed;
+  if (!candidate || candidate.endsWith("/")) {
+    const cleanFallback = fallbackFileName
+      ? basename(fallbackFileName.trim().replace(/\\/g, "/")).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, "_")
+      : "";
+    if (!cleanFallback) return null;
+    candidate = candidate ? posix.join(candidate, cleanFallback) : posix.join(PROJECT_FILES_SUBDIR, cleanFallback);
+  }
+  let normalized: string;
+  try {
+    normalized = normalizeWikiRelativePath(candidate);
+  } catch {
+    return null;
+  }
+  if (normalized.split("/").some((seg) => seg.toLowerCase() === PROJECT_AGENTS_FILENAME.toLowerCase())) {
+    return null;
+  }
+  if (!normalized.startsWith(`${PROJECT_FILES_SUBDIR}/`) && !normalized.startsWith(`${PROJECT_WIKI_SUBDIR}/`)) {
+    normalized = posix.join(PROJECT_FILES_SUBDIR, normalized);
+  }
+  try {
+    return normalizeWikiRelativePath(normalized);
+  } catch {
+    return null;
+  }
+}
 
 const KNOWLEDGE_APPROVAL_KINDS = new Set<ApprovalActionKind>([
   "owner_escalation",
@@ -332,13 +429,16 @@ export function evaluateProjectWikiSignal(signal: ProjectWikiSignalInput): Proje
       const cleaned = cleanProseForWikiSignal(signal.text);
       const len = Array.from(cleaned).length;
       if (len < 160 || TRIVIAL_REPLY_RE.test(cleaned)) {
+        if (signal.hasDurableArtifacts) {
+          return { eligible: true, priority: "normal", reason: "subtask_produced_candidate_artifacts" };
+        }
         return { eligible: false, priority: "low", reason: "subtask_output_too_short" };
       }
       const density = scoreKnowledgeDensity(cleaned);
       if (len >= 480 || (len >= 220 && density >= 2)) {
         return { eligible: true, priority: "high", reason: "substantive_subtask_completed" };
       }
-      if (density >= 1) {
+      if (density >= 1 || signal.hasDurableArtifacts) {
         return { eligible: true, priority: "normal", reason: "moderate_subtask_completed" };
       }
       return { eligible: false, priority: "low", reason: "low_knowledge_density_subtask" };
@@ -348,13 +448,16 @@ export function evaluateProjectWikiSignal(signal: ProjectWikiSignalInput): Proje
       const cleaned = cleanProseForWikiSignal(signal.text);
       const len = Array.from(cleaned).length;
       if (len < 160 || TRIVIAL_REPLY_RE.test(cleaned)) {
+        if (signal.hasDurableArtifacts) {
+          return { eligible: true, priority: "normal", reason: "turn_produced_candidate_artifacts" };
+        }
         return { eligible: false, priority: "low", reason: "turn_reply_too_short" };
       }
       const density = scoreKnowledgeDensity(cleaned);
       if (len >= 550 || (len >= 240 && density >= 3)) {
         return { eligible: true, priority: "high", reason: "high_signal_turn_delivered" };
       }
-      if (len >= 340 || (len >= 200 && density >= 2)) {
+      if (len >= 340 || (len >= 200 && density >= 2) || signal.hasDurableArtifacts) {
         return { eligible: true, priority: "normal", reason: "normal_signal_turn_delivered" };
       }
       if (density >= 1) {
@@ -444,6 +547,7 @@ export function buildProjectWikiCatalogForCurator(params: {
 }): {
   agentsExcerpt: string;
   catalog: ProjectWikiCatalogEntry[];
+  existingAssets: Array<{ relativePath: string; name: string; size: number }>;
   defaultCreatePrefix: string;
   catalogSignature: string;
 } {
@@ -513,16 +617,22 @@ export function buildProjectWikiCatalogForCurator(params: {
       : {}),
   }));
 
-  const catalogSignature = catalog
-    .map((c) => `${c.relativePath}|${c.title}|${c.headings.join(",")}`)
-    .join("\n");
+  const existingAssets = collectProjectWikiAssetsFlat(wikiRootPath)
+    .slice(0, 40)
+    .map((a) => ({ relativePath: a.relativePath, name: a.name, size: a.size }));
 
-  return { agentsExcerpt, catalog, defaultCreatePrefix, catalogSignature };
+  const catalogSignature = [
+    ...catalog.map((c) => `${c.relativePath}|${c.title}|${c.headings.join(",")}`),
+    ...existingAssets.map((a) => `asset:${a.relativePath}|${a.size}`),
+  ].join("\n");
+
+  return { agentsExcerpt, catalog, existingAssets, defaultCreatePrefix, catalogSignature };
 }
 
 export function computeProjectWikiEvidenceHash(
   evidence: readonly ProjectWikiEvidenceItem[],
   catalogSignature: string,
+  candidateArtifacts: readonly ProjectWikiCandidateArtifact[] = [],
 ): string {
   const hash = createHash("sha256");
   hash.update(catalogSignature);
@@ -531,6 +641,9 @@ export function computeProjectWikiEvidenceHash(
     hash.update(`${item.kind}|${item.matterId}|${item.docId ?? ""}|${item.docRevision ?? ""}|${item.taskId ?? ""}|${item.headline}\n`);
     hash.update(item.body);
     hash.update("\n===\n");
+  }
+  for (const art of candidateArtifacts) {
+    hash.update(`artifact|${art.id}|${art.name}|${art.size}|${art.matterId}\n`);
   }
   return hash.digest("hex");
 }
@@ -555,10 +668,11 @@ export const PROJECT_WIKI_CURATOR_SYSTEM_PROMPT = [
   "3. 【结构化增量操作（每次最多 3 个操作）】",
   "   - `upsert_section`：在指定文档中按 `sectionHeading` 精准更新已有 `##` 小节，或追加新的 `##` 小节（不会覆盖文档里的其他小节）。正文用精炼 Markdown 要点，必要时在末尾用 `来源：[任务名](keyline://task/<matterId>)` 标注溯源。",
   "   - `append_bullets`：向指定文档（及可选 `sectionHeading`）追加若干条去重后的精炼要点（每条一句话，不含前导 `- `）。",
+  "   - `archive_artifact`：仅当候选任务产物中存在**跨任务长期复用的正式项目资产**（如公开签名证书 `.cer`/`.certSigningRequest`、正式规范/合同/架构 PDF、品牌 Logo/视觉规范、可复用模板或配置基线），且尚未收入项目资料库时，将其直接归档到 `files/<主题>/<文件名>`（或与对应文档同目录的 `wiki/...`），并可在同批 `upsert_section`/`append_bullets` 中用 `[[files/...|文件名]]` 登记索引。**严禁**归档一次性过程截图、临时导出表、调试日志或任何私钥/凭据文件。",
   "4. 【输出格式】",
   "   - 严格只输出 1 个合法 JSON 对象，不要输出任何额外解释或 Markdown 代码块。",
   "   - Schema：",
-  '     {"skip":false,"reason":"一句话说明沉淀了什么","operations":[{"op":"upsert_section","relativePath":"wiki/decisions.md","pageTitle":"关键决策记录","sectionHeading":"OAuth 回调约定","content":"- **决策**：...\\n- **原因**：...\\n- **来源**：[任务名](keyline://task/task_id)"},{"op":"append_bullets","relativePath":"wiki/runbook.md","pageTitle":"开发与排查手册","sectionHeading":"常见问题与踩坑","bullets":["..."]}]}',
+  '     {"skip":false,"reason":"一句话说明沉淀了什么","operations":[{"op":"upsert_section","relativePath":"wiki/decisions.md","pageTitle":"关键决策记录","sectionHeading":"OAuth 回调约定","content":"- **决策**：...\\n- **原因**：...\\n- **来源**：[任务名](keyline://task/task_id)"},{"op":"append_bullets","relativePath":"wiki/runbook.md","pageTitle":"开发与排查手册","sectionHeading":"常见问题与踩坑","bullets":["..."]},{"op":"archive_artifact","artifactId":"<候选产物ID>","relativePath":"files/releases/example.cer"}]}',
 ].join("\n");
 
 export function buildProjectWikiCuratorUserPrompt(ctx: ProjectWikiCuratorContext): string {
@@ -595,6 +709,14 @@ export function buildProjectWikiCuratorUserPrompt(ctx: ProjectWikiCuratorContext
     );
   }
 
+  if (ctx.existingAssets && ctx.existingAssets.length > 0) {
+    const assetLines = ["【当前项目资料库已有附件/文件（勿重复归档同名文件）】"];
+    for (const a of ctx.existingAssets.slice(0, 30)) {
+      assetLines.push(`- \`${a.relativePath}\` (${a.size} B)`);
+    }
+    sections.push(assetLines.join("\n"));
+  }
+
   const evidenceLines = ["【本次待评估的新增任务进展（增量）】"];
   for (const item of ctx.evidence.slice(0, MAX_EVIDENCE_ITEMS)) {
     const kindLabel =
@@ -608,7 +730,15 @@ export function buildProjectWikiCuratorUserPrompt(ctx: ProjectWikiCuratorContext
   }
   sections.push(evidenceLines.join("\n\n"));
 
-  sections.push("请评估以上增量信息是否包含值得沉淀到项目资料库的长期知识，并严格按 Schema 输出唯一 JSON 对象。");
+  if (ctx.candidateArtifacts && ctx.candidateArtifacts.length > 0) {
+    const artLines = ["【本次任务新增候选产物（仅在属于跨任务长期复用项目资产时使用 archive_artifact 归档，临时稿/截图/日志必须跳过）】"];
+    for (const art of ctx.candidateArtifacts.slice(0, MAX_CANDIDATE_ARTIFACTS)) {
+      artLines.push(`- artifactId="${art.id}" name="${art.name}" mime="${art.mimeType}" size=${art.size}B 任务「${boundText(art.matterTitle, 48)}」`);
+    }
+    sections.push(artLines.join("\n"));
+  }
+
+  sections.push("请评估以上增量信息与候选产物是否包含值得沉淀到项目资料库的长期知识或持久文件，并严格按 Schema 输出唯一 JSON 对象。");
   return sections.join("\n\n");
 }
 
@@ -720,6 +850,19 @@ export function parseProjectWikiCurationOutput(
     const rec = item as Record<string, unknown>;
     const op = typeof rec.op === "string" ? rec.op.trim() : "";
     const rawPath = typeof rec.relativePath === "string" ? rec.relativePath : "";
+
+    if (op === "archive_artifact") {
+      const artifactId = typeof rec.artifactId === "string" ? rec.artifactId.trim() : "";
+      const assetPath = normalizeCuratorAssetTargetPath(rawPath);
+      if (!artifactId || !assetPath) continue;
+      operations.push({
+        op: "archive_artifact",
+        artifactId,
+        relativePath: assetPath,
+      });
+      continue;
+    }
+
     const relativePath = normalizeCuratorTargetPath(rawPath, defaultCreatePrefix);
     if (!relativePath) continue;
 
@@ -1075,6 +1218,8 @@ export function applyProjectWikiCuratorOperations(params: {
   project: TaskProject;
   operations: readonly ProjectWikiCuratorOperation[];
   dateStamp?: string;
+  allowedArtifactIds?: ReadonlySet<string>;
+  resolveArtifactSource?: (artifactId: string) => { path: string; name: string; mimeType?: string; size?: number } | null;
 }): ProjectWikiApplyResult {
   if (params.operations.length === 0) {
     return { changed: false, writtenPaths: [], createdPaths: [], skippedOperations: 0 };
@@ -1090,6 +1235,58 @@ export function applyProjectWikiCuratorOperations(params: {
   let skippedOperations = 0;
 
   for (const op of params.operations.slice(0, MAX_OPERATIONS_PER_PASS)) {
+    if (op.op === "archive_artifact") {
+      if (!params.resolveArtifactSource) {
+        skippedOperations += 1;
+        continue;
+      }
+      if (params.allowedArtifactIds && !params.allowedArtifactIds.has(op.artifactId)) {
+        skippedOperations += 1;
+        continue;
+      }
+      const resolvedArt = params.resolveArtifactSource(op.artifactId);
+      if (!resolvedArt || !existsSync(resolvedArt.path)) {
+        skippedOperations += 1;
+        continue;
+      }
+      const stat = statSync(resolvedArt.path);
+      if (
+        !isCuratorArchivableArtifact({
+          name: resolvedArt.name,
+          mimeType: resolvedArt.mimeType,
+          size: resolvedArt.size ?? stat.size,
+        })
+        || fileContainsPrivateKeyMaterial(resolvedArt.path)
+      ) {
+        skippedOperations += 1;
+        continue;
+      }
+      const assetRelPath = normalizeCuratorAssetTargetPath(op.relativePath, resolvedArt.name);
+      if (!assetRelPath) {
+        skippedOperations += 1;
+        continue;
+      }
+      const targetAbs = join(wikiRootPath, ...assetRelPath.split("/"));
+      const existed = existsSync(targetAbs);
+      if (existed) {
+        skippedOperations += 1;
+        continue;
+      }
+      try {
+        const saved = saveProjectWikiFileFromSource(params.orgWorkspaceDir, params.project, {
+          sourceAbsolutePath: resolvedArt.path,
+          relativePath: assetRelPath,
+          fallbackFileName: resolvedArt.name,
+          overwrite: false,
+        });
+        writtenSet.add(saved.relativePath);
+        createdSet.add(saved.relativePath);
+      } catch {
+        skippedOperations += 1;
+      }
+      continue;
+    }
+
     const normalizedPath = normalizeCuratorTargetPath(op.relativePath, defaultCreatePrefix);
     if (!normalizedPath) {
       skippedOperations += 1;
@@ -1152,12 +1349,15 @@ export async function curateProjectWikiWithCompleter(
     orgWorkspaceDir: string;
     project: TaskProject;
     evidence: readonly ProjectWikiEvidenceItem[];
+    candidateArtifacts?: readonly ProjectWikiCandidateArtifact[];
+    resolveArtifactSource?: (artifactId: string) => { path: string; name: string; mimeType?: string; size?: number } | null;
     previousEvidenceHash?: string;
     dateStamp?: string;
     signal?: AbortSignal;
   },
 ): Promise<ProjectWikiCurationRunResult> {
-  if (params.evidence.length === 0) {
+  const candidateArtifacts = (params.candidateArtifacts ?? []).filter((a) => isCuratorArchivableArtifact(a));
+  if (params.evidence.length === 0 && candidateArtifacts.length === 0) {
     return {
       ok: true,
       skipped: true,
@@ -1168,14 +1368,20 @@ export async function curateProjectWikiWithCompleter(
     };
   }
 
-  const evidenceText = params.evidence.map((e) => `${e.matterTitle} ${e.headline} ${e.body}`).join("\n");
-  const { agentsExcerpt, catalog, defaultCreatePrefix, catalogSignature } = buildProjectWikiCatalogForCurator({
+  const evidenceText = [
+    ...params.evidence.map((e) => `${e.matterTitle} ${e.headline} ${e.body}`),
+    ...candidateArtifacts.map((a) => `${a.matterTitle} ${a.name}`),
+  ].join("\n");
+  const { agentsExcerpt, catalog, existingAssets, defaultCreatePrefix, catalogSignature } = buildProjectWikiCatalogForCurator({
     orgWorkspaceDir: params.orgWorkspaceDir,
     project: params.project,
     evidenceText,
   });
 
-  const evidenceHash = computeProjectWikiEvidenceHash(params.evidence, catalogSignature);
+  const existingAssetNames = new Set(existingAssets.map((a) => a.name.toLowerCase()));
+  const filteredCandidateArtifacts = candidateArtifacts.filter((a) => !existingAssetNames.has(a.name.toLowerCase()));
+
+  const evidenceHash = computeProjectWikiEvidenceHash(params.evidence, catalogSignature, filteredCandidateArtifacts);
   if (params.previousEvidenceHash && evidenceHash === params.previousEvidenceHash) {
     return {
       ok: true,
@@ -1192,7 +1398,9 @@ export async function curateProjectWikiWithCompleter(
     project: params.project,
     agentsExcerpt,
     catalog,
+    existingAssets,
     evidence: [...params.evidence],
+    candidateArtifacts: filteredCandidateArtifacts,
     defaultCreatePrefix,
     dateStamp,
   });
@@ -1237,6 +1445,8 @@ export async function curateProjectWikiWithCompleter(
     project: params.project,
     operations: plan.operations,
     dateStamp,
+    allowedArtifactIds: new Set(filteredCandidateArtifacts.map((a) => a.id)),
+    resolveArtifactSource: params.resolveArtifactSource,
   });
 
   return {

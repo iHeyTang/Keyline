@@ -107,6 +107,12 @@ const MIME_BY_EXT: Record<string, string> = {
   ".ass": "text/plain",
   ".diff": "text/x-diff",
   ".patch": "text/x-diff",
+  ".cer": "application/pkix-cert",
+  ".crt": "application/x-x509-ca-cert",
+  ".der": "application/x-x509-ca-cert",
+  ".csr": "application/pkcs10",
+  ".certsigningrequest": "application/pkcs10",
+  ".pem": "application/x-pem-file",
 };
 
 export function inferMimeType(filename: string): string {

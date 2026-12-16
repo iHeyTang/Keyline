@@ -549,6 +549,7 @@ test("Runtime and ACP permission classifiers handle all native Keyline MCP tools
     "mcp__keyline__quick_action_upsert",
     "mcp__keyline__project_upsert",
     "mcp__keyline__project_wiki_write",
+    "mcp__keyline__project_wiki_save_file",
     "mcp__keyline__skill_manage",
     "mcp__keyline__mcp_server_delete",
     "mcp__keyline__team_upsert_agent",
@@ -975,6 +976,7 @@ test("Blocking MCP tools carry anti-1s-polling guidance, readonly hides write to
     assert.equal(roToolNames.has("watcher_upsert"), false);
     assert.equal(roToolNames.has("skill_install"), false);
     assert.equal(roToolNames.has("project_wiki_write"), false);
+    assert.equal(roToolNames.has("project_wiki_save_file"), false);
     assert.equal(roToolNames.has("skill_read"), true);
     assert.equal(roToolNames.has("project_wiki_read"), true);
 
@@ -1035,6 +1037,81 @@ test("Blocking MCP tools carry anti-1s-polling guidance, readonly hides write to
   } finally {
     await bridge.close();
     engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("project_wiki_save_file archives durable files via sourcePath & artifactId and project_wiki_read inspects binary asset metadata via MCP", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-mcp-wiki-asset-"));
+  const store = new AgentStore(dir);
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+  try {
+    const org = store.workspace.upsertOrganization({ name: "Mofli Asset Org", activate: true });
+    const proj = store.workspace.upsertProject({ orgId: org.id, name: "Mofli Deskpet" });
+    const coderAgent = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "Mofli 开发工程师",
+      description: "桌面端与发版",
+      systemPrompt: "你是 Mofli 开发工程师。",
+      mcpPolicy: { team: false, artifacts: true, memoryRead: true, memoryWrite: true, extensions: false, partnerAdmin: false },
+    });
+    const grant = await bridge.issueToken({
+      runId: "run-wiki-asset-1",
+      channelId: "channel:general",
+      agentId: coderAgent.id,
+      role: "worker",
+      agent: coderAgent,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+    });
+
+    const sampleCert = join(dir, "Mofli-Bowong-DeveloperID-20261216.cer");
+    writeFileSync(sampleCert, Buffer.from([0x30, 0x82, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04]));
+    const saveRes = await callMcpTool(grant.url, grant.token, "project_wiki_save_file", {
+      projectId: proj.id,
+      sourcePath: sampleCert,
+      relativePath: "files/releases/Mofli-Bowong-DeveloperID-20261216.cer",
+    });
+    assert.equal(saveRes.saved, true);
+    assert.equal(saveRes.file.relativePath, "files/releases/Mofli-Bowong-DeveloperID-20261216.cer");
+    assert.equal(saveRes.file.fileKind, "asset");
+    assert.match(saveRes.wikiLink, /^keyline:\/\/wiki\//);
+
+    const csrFile = join(dir, "Mofli-Bowong-DeveloperID-20261216.certSigningRequest");
+    writeFileSync(csrFile, "-----BEGIN CERTIFICATE REQUEST-----\nMIIC\n-----END CERTIFICATE REQUEST-----\n", "utf8");
+    const art = store.putArtifactFromFile(null, "Mofli-Bowong-DeveloperID-20261216.certSigningRequest", "application/pkcs10", csrFile, undefined, org.id);
+    const saveFromArtRes = await callMcpTool(grant.url, grant.token, "project_wiki_save_file", {
+      projectId: proj.id,
+      artifactId: art.id,
+      relativePath: "files/releases/",
+    });
+    assert.equal(saveFromArtRes.saved, true);
+    assert.equal(saveFromArtRes.file.relativePath, "files/releases/Mofli-Bowong-DeveloperID-20261216.certSigningRequest");
+
+    const readAssetRes = await callMcpTool(grant.url, grant.token, "project_wiki_read", {
+      projectId: proj.id,
+      relativePath: "files/releases/Mofli-Bowong-DeveloperID-20261216.cer",
+    });
+    assert.equal(readAssetRes.isAsset, true);
+    assert.equal(readAssetRes.fileKind, "asset");
+    assert.ok(readAssetRes.absolutePath.endsWith("Mofli-Bowong-DeveloperID-20261216.cer"));
+
+    const listRes = await callMcpTool(grant.url, grant.token, "project_wiki_list", { projectId: proj.id });
+    const flatten = (nodes) => nodes.flatMap((n) => (n.kind === "file" ? [n] : flatten(n.children ?? [])));
+    const paths = flatten(listRes.wikiNodes).map((n) => n.relativePath);
+    assert.ok(paths.includes("files/releases/Mofli-Bowong-DeveloperID-20261216.cer"));
+    assert.ok(paths.includes("files/releases/Mofli-Bowong-DeveloperID-20261216.certSigningRequest"));
+  } finally {
+    await bridge.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

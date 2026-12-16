@@ -12,7 +12,7 @@ import {
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, errorMessage,
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
@@ -81,6 +81,7 @@ import {
   renameProjectWikiEntry,
   resolveProjectRootForKey,
   resolveProjectWikiRoot,
+  saveProjectWikiFileFromSource,
   searchProjectWikiDirect,
   writeProjectWikiFile,
 } from "./project-wiki.ts";
@@ -131,9 +132,11 @@ import {
   DEFAULT_WIKI_DEBOUNCE_HIGH_MS,
   DEFAULT_WIKI_DEBOUNCE_LOW_MS,
   evaluateProjectWikiSignal,
+  isCuratorArchivableArtifact,
   normalizeProjectWikiCuratorState,
   projectWikiCuratorStateKey,
   pruneProjectWikiCuratorState,
+  type ProjectWikiCandidateArtifact,
   type ProjectWikiCuratorState,
   type ProjectWikiEvidenceItem,
   type ProjectWikiMatterWatermark,
@@ -632,11 +635,15 @@ export class AgentEngine {
         this.scheduleProjectWikiSignalForApproval(approval);
       },
       onSubtaskCompleted: ({ rootTaskId, subtask, resultText }) => {
+        const hasDurableArtifacts = Boolean(
+          subtask.result?.artifacts?.some((art) => isCuratorArchivableArtifact(art)),
+        );
         this.scheduleProjectWikiSignalForTask(rootTaskId, {
           kind: "subtask_completed",
           sourceTaskId: subtask.id,
           text: resultText || subtask.result?.text,
           agentAlreadyWroteWiki: this.wikiWrittenTaskIds.has(subtask.id),
+          hasDurableArtifacts,
           at: subtask.finishedAt ?? Date.now(),
         });
       },
@@ -2365,6 +2372,36 @@ export class AgentEngine {
         this.markProjectWikiMutated(project.id);
         this.markWorkspaceSyncDirty();
         return doc;
+      }
+      case "project_wiki_save_file": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const artifactId = typeof args.artifactId === "string" ? args.artifactId.trim() : "";
+        const sourcePathRaw = typeof args.sourcePath === "string" ? args.sourcePath.trim() : "";
+        if (artifactId && sourcePathRaw) {
+          throw new Error("请仅提供 artifactId 或 sourcePath 中的一项。");
+        }
+        if (!artifactId && !sourcePathRaw) {
+          throw new Error("请提供要归档的 artifactId 或 sourcePath。");
+        }
+        let sourceAbsolutePath = sourcePathRaw;
+        let fallbackFileName: string | undefined;
+        if (artifactId) {
+          const resolved = this.store.resolveArtifactBlobPath(artifactId);
+          sourceAbsolutePath = resolved.path;
+          fallbackFileName = resolved.artifact.name;
+        }
+        const relativePath = typeof args.relativePath === "string" ? args.relativePath.trim() : undefined;
+        const overwrite = typeof args.overwrite === "boolean" ? args.overwrite : true;
+        const saved = saveProjectWikiFileFromSource(this.store.orgWorkspaceRoot(project.orgId), project, {
+          sourceAbsolutePath,
+          ...(relativePath ? { relativePath } : {}),
+          ...(fallbackFileName ? { fallbackFileName } : {}),
+          overwrite,
+        });
+        this.store.syncProjectWikiFts(project);
+        this.markProjectWikiMutated(project.id);
+        this.markWorkspaceSyncDirty();
+        return saved;
       }
       case "project_wiki_mkdir": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
@@ -6376,6 +6413,9 @@ export class AgentEngine {
         .find((f) => f.status === "completed" && f.result?.text?.trim());
       const latestTurnTask = latestCompletedFollowup ?? xray.matter.task;
       const latestText = latestTurnTask.result?.text ?? "";
+      const hasDurableArtifacts = Boolean(
+        latestTurnTask.result?.artifacts?.some((art) => isCuratorArchivableArtifact(art)),
+      );
       this.scheduleProjectWikiCuration({
         kind: "turn_delivered",
         projectId: resolved.project.id,
@@ -6384,6 +6424,7 @@ export class AgentEngine {
         taskTitle: resolved.rootTask.title,
         text: latestText,
         agentAlreadyWroteWiki: this.wikiWrittenTaskIds.has(latestTurnTask.id) || this.wikiWrittenTaskIds.has(resolved.rootTask.id),
+        hasDurableArtifacts,
         at: latestTurnTask.finishedAt ?? Date.now(),
       });
     } catch {
@@ -6558,6 +6599,7 @@ export class AgentEngine {
     state: ProjectWikiCuratorState,
   ): {
     evidence: ProjectWikiEvidenceItem[];
+    candidateArtifacts: ProjectWikiCandidateArtifact[];
     nextMatters: Record<string, ProjectWikiMatterWatermark>;
     watermarksAdvanced: boolean;
   } {
@@ -6570,6 +6612,28 @@ export class AgentEngine {
     }
 
     const items: ProjectWikiEvidenceItem[] = [];
+    const candidateArtifactMap = new Map<string, ProjectWikiCandidateArtifact>();
+    const collectCandidateArtifacts = (
+      artifacts: readonly Artifact[] | undefined,
+      matterId: string,
+      matterTitle: string,
+      at: number,
+    ) => {
+      if (!artifacts?.length) return;
+      for (const art of artifacts) {
+        if (candidateArtifactMap.has(art.id)) continue;
+        if (!isCuratorArchivableArtifact(art)) continue;
+        candidateArtifactMap.set(art.id, {
+          id: art.id,
+          name: art.name,
+          mimeType: art.mimeType,
+          size: art.size,
+          matterId,
+          matterTitle,
+          at: art.createdAt || at,
+        });
+      }
+    };
     let watermarksAdvanced = false;
 
     for (const matterId of matterIds) {
@@ -6647,6 +6711,7 @@ export class AgentEngine {
         nextWm.lastSubtaskAt = Math.max(nextWm.lastSubtaskAt ?? 0, ts);
         watermarksAdvanced = true;
         if (this.wikiWrittenTaskIds.has(sub.id)) continue;
+        collectCandidateArtifacts(sub.result?.artifacts, matterId, rootTask.title, ts);
         const rawText = sub.result?.text ?? "";
         const evalSub = evaluateProjectWikiSignal({
           kind: "subtask_completed",
@@ -6655,25 +6720,31 @@ export class AgentEngine {
           sourceTaskId: sub.id,
           taskTitle: rootTask.title,
           text: rawText,
+          hasDurableArtifacts: Boolean(sub.result?.artifacts?.some((art) => isCuratorArchivableArtifact(art))),
         });
         if (!evalSub.eligible) continue;
         const cleaned = cleanProseForWikiSignal(rawText);
-        items.push({
-          kind: "subtask",
-          matterId,
-          matterTitle: rootTask.title,
-          at: ts,
-          headline: sub.title,
-          body: boundText(cleaned, 1_100),
-          taskId: sub.id,
-        });
+        if (cleaned) {
+          items.push({
+            kind: "subtask",
+            matterId,
+            matterTitle: rootTask.title,
+            at: ts,
+            headline: sub.title,
+            body: boundText(cleaned, 1_100),
+            taskId: sub.id,
+          });
+        }
       }
 
       // 4. Newly completed root/followup turns
       const followups = this.store.listMatterFollowupsWithResults(matterId);
       const turns: BackgroundTask[] = [rootTask, ...followups];
       for (const turn of turns) {
-        if (turn.status !== "completed" || !turn.result?.text?.trim()) continue;
+        if (turn.status !== "completed") continue;
+        const hasTurnText = Boolean(turn.result?.text?.trim());
+        const hasTurnArtifacts = Boolean(turn.result?.artifacts?.some((art) => isCuratorArchivableArtifact(art)));
+        if (!hasTurnText && !hasTurnArtifacts) continue;
         const ts = turn.finishedAt ?? turn.updatedAt;
         const prevTurnAt = prevWm.lastTurnAt ?? 0;
         if (ts < prevTurnAt || (ts === prevTurnAt && prevWm.lastTurnTaskId === turn.id)) continue;
@@ -6683,17 +6754,20 @@ export class AgentEngine {
           watermarksAdvanced = true;
         }
         if (this.wikiWrittenTaskIds.has(turn.id)) continue;
-        const cleaned = cleanProseForWikiSignal(turn.result.text);
-        if (Array.from(cleaned).length < 160) continue;
-        items.push({
-          kind: "turn",
-          matterId,
-          matterTitle: rootTask.title,
-          at: ts,
-          headline: turn.taskKind === "followup" ? "跟进轮次交付" : "首轮交付",
-          body: boundText(cleaned, 1_500),
-          taskId: turn.id,
-        });
+        collectCandidateArtifacts(turn.result?.artifacts, matterId, rootTask.title, ts);
+        const cleaned = cleanProseForWikiSignal(turn.result?.text);
+        if (Array.from(cleaned).length < 160 && !hasTurnArtifacts) continue;
+        if (cleaned) {
+          items.push({
+            kind: "turn",
+            matterId,
+            matterTitle: rootTask.title,
+            at: ts,
+            headline: turn.taskKind === "followup" ? "跟进轮次交付" : "首轮交付",
+            body: boundText(cleaned, 1_500),
+            taskId: turn.id,
+          });
+        }
       }
 
       if (nextWm.docRevisions && Object.keys(nextWm.docRevisions).length === 0) {
@@ -6714,7 +6788,11 @@ export class AgentEngine {
       totalChars += cost;
     }
 
-    return { evidence: bounded, nextMatters, watermarksAdvanced };
+    const candidateArtifacts = [...candidateArtifactMap.values()]
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 12);
+
+    return { evidence: bounded, candidateArtifacts, nextMatters, watermarksAdvanced };
   }
 
   private async runProjectWikiCuration(
@@ -6736,12 +6814,12 @@ export class AgentEngine {
     if (!resolved.provider || !resolved.agent) return;
 
     const prevState = this.readProjectWikiCuratorState(project.id);
-    const { evidence, nextMatters, watermarksAdvanced } = this.collectUnseenProjectWikiEvidence(
+    const { evidence, candidateArtifacts, nextMatters, watermarksAdvanced } = this.collectUnseenProjectWikiEvidence(
       project,
       batch.matterIds,
       prevState,
     );
-    if (evidence.length === 0) {
+    if (evidence.length === 0 && candidateArtifacts.length === 0) {
       if (watermarksAdvanced) {
         this.saveProjectWikiCuratorState(project.id, { ...prevState, matters: nextMatters });
       }
@@ -6764,6 +6842,20 @@ export class AgentEngine {
           orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
           project,
           evidence,
+          candidateArtifacts,
+          resolveArtifactSource: (artifactId) => {
+            try {
+              const resolvedBlob = this.store.resolveArtifactBlobPath(artifactId);
+              return {
+                path: resolvedBlob.path,
+                name: resolvedBlob.artifact.name,
+                mimeType: resolvedBlob.artifact.mimeType,
+                size: resolvedBlob.artifact.size,
+              };
+            } catch {
+              return null;
+            }
+          },
           previousEvidenceHash: prevState.lastEvidenceHash,
           signal: controller.signal,
         },
@@ -10341,7 +10433,7 @@ export class AgentEngine {
               "1. 凭自身能力高效推进并交付当前任务；",
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
-          "4. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
+          `4. 重要计划或长篇逐项复核报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write` / `project_wiki_save_file` 沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
           `5. 【按受众区分回复方式${canTeam ? "（同伴交接 vs 面向老板）" : "（后台续跑 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）或启动后台异步命令等待自动续跑（`cmd_start`）：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令等待自动续跑（`cmd_start`）：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需 1~2 句简洁告知当前动作与去向，不要堆砌代码符号/编译命令，也不要附面向用户的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，需等外部审核/对方回复/稍后验收时可按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0
@@ -10390,7 +10482,7 @@ export class AgentEngine {
               "3. 【分歧升级拍板】若与同伴往返后仍存在无法互相说服的核心分歧，或本轮已达最后一跳无法继续传球，请直接调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案，交给老板裁决。",
             ]
             : []),
-          "4. 长篇计划、逐项核查报告或技术明细写入 `matter_doc_write` 供右侧文档栏查阅；二进制/ZIP 附件用 `artifact_materialize` 落盘读取。",
+          `4. 长篇计划、逐项核查报告或技术明细写入 \`matter_doc_write\` 供右侧文档栏查阅；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取。${taskProject ? "属于本项目长期复用的文档知识或正式文件，主动调用 `project_wiki_write` / `project_wiki_save_file` 沉淀到项目资料库，勿只留任务产物。" : ""}`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }

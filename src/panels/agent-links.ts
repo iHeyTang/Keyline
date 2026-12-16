@@ -2,6 +2,7 @@ const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4
 const taskNewLink = /^keyline:\/\/task\/new(?:\?([^#\s]*))?$/u;
 const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
 const docLink = /^keyline:\/\/doc\/([a-zA-Z0-9._:-]{1,120})$/u;
+const wikiLink = /^keyline:\/\/wiki\/([^/?#\s]+)\/([^?#\s]+?)(?:[?#][^\s]*)?$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
 const toolsLink = /^keyline:\/\/tools\/?$/u;
 const toolLink = /^keyline:\/\/tool\/([^/?#\s]+)$/u;
@@ -16,6 +17,7 @@ export type AgentInternalLink =
   | { kind: "task"; id: string }
   | { kind: "task_new"; text?: string; projectId?: string; agentId?: string }
   | { kind: "doc"; id: string }
+  | { kind: "wiki"; projectId: string; relativePath: string }
   | { kind: "inbox" }
   | { kind: "tool"; id?: string }
   | {
@@ -206,6 +208,26 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
     const rawId = docMatch[1]!;
     const isUuid = /^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/u.test(rawId);
     return { kind: "doc", id: isUuid ? rawId.toLowerCase() : rawId };
+  }
+
+  const wikiMatch = wikiLink.exec(trimmed);
+  if (wikiMatch && wikiMatch[0] === trimmed) {
+    try {
+      const projectId = decodeURIComponent(wikiMatch[1]!).trim();
+      const rawSegs = wikiMatch[2]!.split("/").filter(Boolean);
+      if (!projectId || projectId.length > 120 || /[\u0000-\u001f\u007f/\\]/u.test(projectId) || rawSegs.length === 0) {
+        return undefined;
+      }
+      const decodedSegs = rawSegs.map((seg) => decodeURIComponent(seg));
+      if (decodedSegs.some((seg) => !seg || seg === "." || seg === ".." || /[\u0000-\u001f\u007f\\]/u.test(seg))) {
+        return undefined;
+      }
+      const relativePath = decodedSegs.join("/");
+      if (relativePath.length > 1_024) return undefined;
+      return { kind: "wiki", projectId, relativePath };
+    } catch {
+      return undefined;
+    }
   }
 
   const match = uuidLink.exec(trimmed);

@@ -104,6 +104,7 @@ test("Rust WORKSPACE_RPC_METHODS allowlist stays in sync with frontend calls and
     "project_wiki_tree",
     "project_wiki_read",
     "project_wiki_write",
+    "project_wiki_save_file",
     "project_wiki_mkdir",
     "project_wiki_rename",
     "project_wiki_delete",

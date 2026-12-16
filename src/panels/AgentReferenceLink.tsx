@@ -34,6 +34,7 @@ const hints: Record<ReferenceKind, string> = {
   task: "查看任务或话题",
   task_new: "打开新建任务弹窗",
   doc: "查看任务文档",
+  wiki: "在项目资料库中打开",
   agent: "跳转到伙伴对话",
   inbox: "打开任务 · 待我处理",
   tool: "在工具工作台打开",
@@ -43,7 +44,7 @@ const hints: Record<ReferenceKind, string> = {
 };
 
 function ReferenceGlyph({ kind }: { kind: ReferenceKind }) {
-  if (kind === "artifact" || kind === "doc") return <AgentFileGlyph size={16} />;
+  if (kind === "artifact" || kind === "doc" || kind === "wiki") return <AgentFileGlyph size={16} />;
   if (kind === "task") return <AgentTopicGlyph create={false} />;
   if (kind === "task_new") return <AgentTopicGlyph create />;
   if (kind === "inbox") {
@@ -221,7 +222,7 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({
     : hints[kind];
 
   return <Tooltip className="agent-reference-anchor" placement="up" delay="slow" content={tooltipText} renderAnchor={(hint) =>
-    <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" ? "capsule" : "filled"}>
+    <Button {...linkProps} {...hint} as="a" variant={kind === "artifact" || kind === "wiki" ? "capsule" : "filled"}>
       <ReferenceGlyph kind={kind} /><span className="agent-reference-label">{children}</span>
     </Button>} />;
 });

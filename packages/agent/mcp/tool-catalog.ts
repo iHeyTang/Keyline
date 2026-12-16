@@ -619,7 +619,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "artifact_publish",
-          description: "Publish a file created inside the task workspace, outputs directory, or shared Matter directory as a native Keyline artifact (disk-backed streaming, no 16/64 MB size cap). Published files automatically render as clickable/playable cards below your reply (video/image/audio stream inline and open in the Files sidebar). Do NOT duplicate the same file via both outputs/ and artifact_publish, do NOT re-list all published files as standalone keyline://artifact/ bullet links (only link inline when referencing a specific file in prose), and never write local filesystem paths or file:// URLs as Markdown links (Keyline strips them to plain text; use inline code for local directories).",
+          description: "Publish a file created inside the task workspace, outputs directory, or shared Matter directory as a native Keyline artifact (disk-backed streaming, no 16/64 MB size cap). Published files automatically render as clickable/playable cards below your reply (video/image/audio stream inline and open in the Files sidebar). Do NOT duplicate the same file via both outputs/ and artifact_publish, do NOT re-list all published files as standalone keyline://artifact/ bullet links (only link inline when referencing a specific file in prose), and never write local filesystem paths or file:// URLs as Markdown links (Keyline strips them to plain text; use inline code for local directories). Note: artifacts belong to a task delivery; if a file is a durable project asset that future tasks or the owner will reuse (e.g. public certificates .cer/.certSigningRequest, formal specs/contracts PDF, brand logos/design assets, reusable templates), ALSO archive it directly into the Project Library via `project_wiki_save_file` rather than leaving it only as a task artifact.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1503,7 +1503,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
       tools.push(
         {
           name: "project_wiki_list",
-          description: "List a Keyline project's AGENTS.md, Wiki markdown files, repo AGENTS.md, and reference paths. Omit projectId inside a project task to inspect the current project.",
+          description: "List a Keyline project's AGENTS.md, Wiki markdown/text docs, archived Library files/assets (`files/`, `wiki/...`), repo AGENTS.md, and reference paths. Omit projectId inside a project task to inspect the current project.",
           inputSchema: {
             type: "object",
             properties: {
@@ -1514,12 +1514,12 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "project_wiki_read",
-          description: "Read a markdown/text document from a project's Wiki (e.g. 'AGENTS.md' or 'wiki/architecture.md') or its repo AGENTS.md (rootKey='repo').",
+          description: "Read a markdown/text document from a project's Library (e.g. 'AGENTS.md' or 'wiki/architecture.md') or its repo AGENTS.md (rootKey='repo'). For binary/non-text archived Library files (e.g. 'files/releases/cert.cer'), returns structured file metadata and local `absolutePath` instead of raw binary bytes.",
           inputSchema: {
             type: "object",
             properties: {
-              projectId: { type: "string", description: "Project ID (optional when running inside a project task)." },
-              relativePath: { type: "string", description: "Relative file path inside the project Wiki, e.g. 'AGENTS.md' or 'wiki/architecture.md'." },
+              projectId: { type: "string", description: "Project ID (optional when running inside a task belonging to a project)." },
+              relativePath: { type: "string", description: "Relative file path inside the project Library, e.g. 'AGENTS.md', 'wiki/architecture.md', or 'files/releases/cert.cer'." },
               rootKey: { type: "string", description: "Root key: 'wiki' (default), 'repo', or 'ref:<index>'." },
             },
             required: ["relativePath"],
@@ -1528,7 +1528,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         },
         {
           name: "project_wiki_search",
-          description: "Search across a project's AGENTS.md and Wiki markdown documents (or all projects in the current org if projectId is omitted).",
+          description: "Search across a project's AGENTS.md, Wiki markdown documents, and archived Library filenames (or all projects in the current org if projectId is omitted).",
           inputSchema: {
             type: "object",
             properties: {
@@ -1545,15 +1545,31 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         tools.push(
           {
             name: "project_wiki_write",
-            description: "Create or update a markdown file in a project's Wiki (such as 'AGENTS.md' or 'wiki/architecture.md'). Never pollutes the project's Git repo unless the user explicitly bound wikiDir to it.",
+            description: "Create or update a Markdown/text document in a project's Library (such as 'AGENTS.md' or 'wiki/architecture.md'). Never pollutes the project's Git repo unless the user explicitly bound wikiDir to it. For binary/non-text project files (.cer, .certSigningRequest, .pdf, images, templates, archives), use `project_wiki_save_file` instead.",
             inputSchema: {
               type: "object",
               properties: {
                 projectId: { type: "string", description: "Project ID (optional when running inside a project task)." },
-                relativePath: { type: "string", description: "Relative path inside project Wiki, e.g. 'AGENTS.md' or 'wiki/decisions/001-sidebar.md'." },
-                content: { type: "string", description: "Full UTF-8 Markdown content to write." },
+                relativePath: { type: "string", description: "Relative path inside project Library, e.g. 'AGENTS.md' or 'wiki/decisions/001-sidebar.md'." },
+                content: { type: "string", description: "Full UTF-8 Markdown or plain-text content to write." },
               },
               required: ["relativePath", "content"],
+              additionalProperties: false,
+            },
+          },
+          {
+            name: "project_wiki_save_file",
+            description:
+              "Archive a durable non-Markdown or binary file (such as a public certificate .cer/.certSigningRequest, formal spec/contract PDF, brand/design image, spreadsheet, template, or reference package) directly into a project's persistent Library folder (`files/...` or alongside related docs in `wiki/...`). Provide either `sourcePath` (local file path) or `artifactId` (existing Keyline artifact/attachment). Files saved here appear directly in the Project Library sidebar tree with built-in preview/download and are indexed for future tasks. Proactively use this for durable project assets that future tasks or the owner will need again instead of leaving them only in transient task artifacts; NEVER archive one-off temp logs/screenshots, bulky installers, or private secrets (.p12/.pfx/private keys/passwords/API keys/tokens/.env).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                projectId: { type: "string", description: "Project ID (optional when running inside a task belonging to a project)." },
+                sourcePath: { type: "string", description: "Local file path to copy into the project Library (absolute, ~/..., or relative to current cwd). Mutually exclusive with artifactId." },
+                artifactId: { type: "string", description: "Existing Keyline artifact or uploaded attachment ID to copy into the project Library. Mutually exclusive with sourcePath." },
+                relativePath: { type: "string", description: "Target relative path inside the project Library, e.g. 'files/releases/Mofli-Bowong-DeveloperID-20261216.cer' or 'wiki/releases/cert.cer'. If omitted or ending with '/', saves under 'files/' (or that folder) using the source filename." },
+                overwrite: { type: "boolean", description: "Whether to overwrite an existing file at the same path (default true)." },
+              },
               additionalProperties: false,
             },
           },
@@ -2660,6 +2676,7 @@ export function buildMcpToolsForGrant(grant: McpRunGrant, ctx: McpToolContext): 
         "quick_action_delete",
         "project_upsert",
         "project_wiki_write",
+        "project_wiki_save_file",
         "web_watcher_upsert",
         "web_watcher_manage",
         "apple_calendar_create",

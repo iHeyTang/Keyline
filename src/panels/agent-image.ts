@@ -20,6 +20,7 @@ export interface WorkspaceFileTarget {
   agentId?: string;
   taskId?: string;
   orgId?: string;
+  projectId?: string;
   rootKey?: string;
   relativePath: string;
   name: string;
@@ -72,6 +73,7 @@ export function workspaceFileStreamUrl(target: WorkspaceFileTarget): string {
   if (target.agentId) params.set("agentId", target.agentId);
   if (target.taskId) params.set("taskId", target.taskId);
   if (target.orgId) params.set("orgId", target.orgId);
+  if (target.projectId) params.set("projectId", target.projectId);
   if (target.rootKey) params.set("rootKey", target.rootKey);
   params.set("path", target.relativePath);
   if (target.updatedAt) params.set("v", String(target.updatedAt));
@@ -86,6 +88,7 @@ export function workspaceFilePosterUrl(target: WorkspaceFileTarget): string {
   if (target.agentId) params.set("agentId", target.agentId);
   if (target.taskId) params.set("taskId", target.taskId);
   if (target.orgId) params.set("orgId", target.orgId);
+  if (target.projectId) params.set("projectId", target.projectId);
   if (target.rootKey) params.set("rootKey", target.rootKey);
   params.set("path", target.relativePath);
   if (target.updatedAt) params.set("v", String(target.updatedAt));
@@ -93,7 +96,7 @@ export function workspaceFilePosterUrl(target: WorkspaceFileTarget): string {
 }
 
 export async function readWorkspaceFileSliceRpc(
-  target: Pick<WorkspaceFileTarget, "scope" | "agentId" | "taskId" | "orgId" | "rootKey" | "relativePath">,
+  target: Pick<WorkspaceFileTarget, "scope" | "agentId" | "taskId" | "orgId" | "projectId" | "rootKey" | "relativePath">,
   offset = 0,
   length = 256 * 1024,
 ): Promise<WorkspaceFileChunk> {
@@ -104,6 +107,7 @@ export async function readWorkspaceFileSliceRpc(
       ...(target.agentId ? { agentId: target.agentId } : {}),
       ...(target.taskId ? { taskId: target.taskId } : {}),
       ...(target.orgId ? { orgId: target.orgId } : {}),
+      ...(target.projectId ? { projectId: target.projectId } : {}),
       ...(target.rootKey ? { rootKey: target.rootKey } : {}),
       relativePath: target.relativePath,
       offset,
@@ -204,7 +208,7 @@ export async function readWorkspaceFileBytes(
   if (!target.size || target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
     throw new Error("文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在访达中查看。");
   }
-  const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
+  const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
   const hit = artifactBytesCache.get(cacheKey);
   if (hit && hit.size === target.size) {
     artifactBytesCache.delete(cacheKey);

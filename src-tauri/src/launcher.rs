@@ -3189,6 +3189,7 @@ pub fn run() {
             agent::agent_workspace_open_file,
             agent::agent_workspace_preview_html,
             agent::agent_workspace_save_file,
+            agent::agent_project_wiki_import_files,
             agent::agent_pick_files,
             agent::agent_upload_begin,
             agent::agent_upload_chunk,
