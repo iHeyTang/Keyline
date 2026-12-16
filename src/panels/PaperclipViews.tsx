@@ -1091,7 +1091,7 @@ export const TasksView = memo(function TasksView({
   }, [selectedRailAutomationKey, focusedAutomationRule]);
 
   useEffect(() => {
-    if (!automationsActive) return;
+    if (!automationsActive || !selectedProject) return;
     let cancelled = false;
     const parsedRule = parseAutomationRuleKey(selectedRailAutomationKey);
     const projectArg = effectiveProjectFilter === "unassigned"
@@ -1227,7 +1227,6 @@ export const TasksView = memo(function TasksView({
     setAutomationFetchNonce((n) => n + 1);
   }, [onPollGitHubWatcherNow]);
 
-  const automationCount = filteredSchedules.length + filteredWatchers.length + filteredGitHubWatchers.length;
   const projectToolboxSelection = useMemo(
     () => (selectedProject ? selectToolsForProjectToolbox(tools, selectedProject.id).allTools : []),
     [selectedProject, tools],
@@ -1319,7 +1318,7 @@ export const TasksView = memo(function TasksView({
     | { kind: "empty" } = useMemo(() => {
     if (wikiActive && selectedProject) return { kind: "wiki", project: selectedProject };
     if (toolsActive && selectedProject) return { kind: "tools", project: selectedProject };
-    if (automationsActive) return { kind: "automations" };
+    if (automationsActive && selectedProject) return { kind: "automations" };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
     if (selectedMatterId && projectScopedMatterIds.has(selectedMatterId)) {
       return { kind: "matter", matterId: selectedMatterId };
@@ -2011,36 +2010,6 @@ export const TasksView = memo(function TasksView({
               )}
             </div>
           )}
-          footer={!selectedProject ? (
-            <button
-              type="button"
-              className="pp-task-rail-foot-btn"
-              aria-current={activeStage.kind === "automations" ? "page" : undefined}
-              data-active={activeStage.kind === "automations" || undefined}
-              onClick={() => {
-                const next = !automationsActive;
-                if (next) {
-                  if (wikiActive) setWikiActive(false);
-                  if (toolsActive) setToolsActive(false);
-                  setSelectedRailAutomationKey(null);
-                  setAutomationStageView("tasks");
-                  setAutomationDetailMatterId(null);
-                } else {
-                  setAutomationDetailMatterId(null);
-                }
-                setAutomationsActive(next);
-              }}
-            >
-              <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
-                <path d="M12.8 3.2v3h-3" />
-              </svg>
-              <span className="pp-task-rail-foot-label">自动化</span>
-              {automationCount > 0 && (
-                <span className="pp-project-rail-count" data-muted="true">{automationCount}</span>
-              )}
-            </button>
-          ) : undefined}
         >
           <div
             ref={railSplitBodyRef}

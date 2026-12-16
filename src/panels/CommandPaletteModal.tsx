@@ -147,7 +147,7 @@ export function CommandPaletteModal({
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
   onNewMicroTool?: () => void;
-  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "settings", settingsPage?: SettingsPageId) => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "automations" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
@@ -286,7 +286,7 @@ export function CommandPaletteModal({
         id: "cmd:tasks",
         group: "快捷操作",
         title: "打开任务工作台",
-        subtitle: "查看推进中大盘、已搁置任务、项目视角与自动化流程",
+        subtitle: "查看推进中大盘、已搁置任务与项目视角",
         keywords: ["tasks", "renwu", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
         onSelect: () => onNavigate("tasks"),
       },
@@ -307,6 +307,15 @@ export function CommandPaletteModal({
         shortcut: `${modKey}3`,
         keywords: ["tool", "micro", "a2ui", "微工具", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
         onSelect: () => onNavigate("tools"),
+      },
+      {
+        id: "cmd:automations",
+        group: "快捷操作",
+        title: "打开自动化工作台",
+        subtitle: "查看定时执行、文件夹与 GitHub 监听规则及自动拉起的任务",
+        shortcut: `${modKey}4`,
+        keywords: ["automation", "schedule", "watcher", "cron", "zidonghua", "自动化", "定时", "监听"],
+        onSelect: () => onNavigate("automations"),
       },
       ...(onOpenOrgSwitcher
         ? [{

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type CSSProperties, type FormEvent,
+  type CSSProperties, type FormEvent, type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -164,6 +164,7 @@ import {
 } from "./AbnormalExitRecoveryModal";
 import { formatAbnormalExitResumeWhisper } from "../shared/abnormal-exit-recovery";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
+import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
 import type { ProjectToolsLaunchRequest } from "./ProjectToolsView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
@@ -184,8 +185,11 @@ import {
   countWatcherAdvancedOptions,
   deriveScheduleTitle,
   deriveWatcherTitle,
+  formatAutomationRuleKey,
   isPresetWatcherExtensions,
   normalizeExtensionListKey,
+  summarizeAutomationsNavActivity,
+  type AutomationStageViewMode,
 } from "./automation-view-model";
 import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
 import {
@@ -298,6 +302,8 @@ export function AgentWorkspaceWindow({
   const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
+  const [automationsRailRevealSeq, setAutomationsRailRevealSeq] = useState(0);
+  const [automationsLaunchRequest, setAutomationsLaunchRequest] = useState<AutomationsLaunchRequest | null>(null);
   const projectReorderSeqRef = useRef(0);
   const [waitModalRequest, setWaitModalRequest] = useState<{ matter: MatterSummary; initialReason?: string } | null>(null);
   const [waitModalBusy, setWaitModalBusy] = useState(false);
@@ -305,6 +311,7 @@ export function AgentWorkspaceWindow({
   const [abnormalExitRecoveryFailures, setAbnormalExitRecoveryFailures] = useState<AbnormalExitRecoveryFailure[]>([]);
   const [locallyHiddenRecoveryId, setLocallyHiddenRecoveryId] = useState<string | null>(null);
   const openTasksNavRef = useRef<() => void>(() => {});
+  const openAutomationsNavRef = useRef<(opts?: { ruleKey?: string | null; viewMode?: AutomationStageViewMode }) => void>(() => {});
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
   const {
@@ -405,9 +412,7 @@ export function AgentWorkspaceWindow({
         }
         setSection("tools");
       } else if (surface === "automation") {
-        setTaskWorkbenchView("automations");
-        setTasksRailRevealSeq((n) => n + 1);
-        setSection("tasks");
+        openAutomationsNavRef.current({ ruleKey: null });
       } else if (surface === "skill") {
         setSettingsPage("skills");
         setSection("settings");
@@ -1215,6 +1220,8 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("tools");
+      } else if (key === "4") {
+        openAutomationsNavRef.current();
       }
     }).then((fn) => {
       if (mounted) unlistenShortcut = fn;
@@ -1682,6 +1689,9 @@ export function AgentWorkspaceWindow({
         } else if (nextSection === "tasks") {
           setTaskWorkbenchView("my_turn");
           setTasksRailRevealSeq((n) => n + 1);
+        } else if (nextSection === "automations") {
+          setXrayMatterId(null);
+          setAutomationsRailRevealSeq((n) => n + 1);
         }
         setSection(nextSection);
         if (nextSection === "settings") return;
@@ -2413,9 +2423,11 @@ export function AgentWorkspaceWindow({
 
   const activeTasksMatterId = section === "tasks"
     ? (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id ?? null)
-    : null;
+    : section === "automations"
+      ? (xrayMatterId ?? null)
+      : null;
   const activeTasksMatter = activeTasksMatterId
-    ? matters.find((m) => m.task.id === activeTasksMatterId)
+    ? (matters.find((m) => m.task.id === activeTasksMatterId) ?? xrayByMatter[activeTasksMatterId]?.matter)
     : undefined;
   const activeMatterRunsSig = activeTasksMatterId
     ? (bundle?.snapshot.runs ?? [])
@@ -2428,11 +2440,13 @@ export function AgentWorkspaceWindow({
     : "";
 
   useEffect(() => {
-    if (section !== "tasks" || !activeTasksMatterId) return;
+    if ((section !== "tasks" && section !== "automations") || !activeTasksMatterId) return;
     void loadMatterXray(activeTasksMatterId);
   }, [section, activeTasksMatterId, activeTasksMatterSig, loadMatterXray]);
 
-  const viewedLiveMatterId = section === "tasks" ? activeTasksMatterId : sidebarTaskId;
+  const viewedLiveMatterId = (section === "tasks" || section === "automations")
+    ? activeTasksMatterId
+    : sidebarTaskId;
   const viewedLiveMatter = viewedLiveMatterId
     ? (xrayByMatter[viewedLiveMatterId]?.matter ?? matters.find((m) => m.task.id === viewedLiveMatterId))
     : undefined;
@@ -4834,6 +4848,28 @@ export function AgentWorkspaceWindow({
     () => computeProjectNavActivityMap(matters),
     [matters],
   );
+  const automationsNavActivity = useMemo(
+    () => summarizeAutomationsNavActivity(matters),
+    [matters],
+  );
+
+  const openAutomationsNav = useCallback((opts?: {
+    ruleKey?: string | null;
+    viewMode?: AutomationStageViewMode;
+  }) => {
+    setXrayMatterId(null);
+    setPartnerConfigMode(null);
+    setAutomationsRailRevealSeq((n) => n + 1);
+    if (opts) {
+      setAutomationsLaunchRequest({
+        ...(opts.ruleKey !== undefined ? { ruleKey: opts.ruleKey } : {}),
+        ...(opts.viewMode ? { viewMode: opts.viewMode } : {}),
+        nonce: Date.now(),
+      });
+    }
+    setSection("automations");
+  }, [setSection]);
+  openAutomationsNavRef.current = openAutomationsNav;
 
   const openTasksNav = useCallback(() => {
     setTasksRailRevealSeq((n) => n + 1);
@@ -4971,6 +5007,9 @@ export function AgentWorkspaceWindow({
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("tools");
+      } else if (key === "4") {
+        event.preventDefault();
+        openAutomationsNav();
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -4981,12 +5020,121 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTasksNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTasksNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
   const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
+
+  const renderMatterDetailView = (
+    matterId: string,
+    {
+      sidebarToggle,
+      headerActions,
+      fallbackMatter,
+      onBack,
+    }: {
+      sidebarToggle?: ReactNode;
+      headerActions?: ReactNode;
+      fallbackMatter?: MatterSummary;
+      onBack?: () => void;
+    },
+  ) => {
+    const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
+    const activeMatterSummary = xrayByMatter[matterId]?.matter ?? resolvedFallback;
+    const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
+    const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
+    return (
+      <MatterXrayView
+        headerLeading={sidebarToggle}
+        headerExtraActions={headerActions}
+        onBack={onBack}
+        xray={xrayByMatter[matterId]}
+        fallbackMatter={resolvedFallback}
+        allMatters={matters}
+        agents={bundle?.agents ?? []}
+        projects={projects}
+        approvals={pendingApprovals}
+        logsByRun={logsByRun}
+        focusedApprovalId={focusedApprovalId}
+        onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
+        initialDocumentId={focusedMatterDocId}
+        onConsumeInitialDocument={() => setFocusedMatterDocId(null)}
+        ownerProvider={matterOwnerProvider}
+        safetyOverrideMode={resolveTaskSafetyOverride(matterId, activeMatterSummary)}
+        savingPartnerSafetyMode={savingPartnerSafetyMode}
+        onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(matterId, mode); }}
+        onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, null); }}
+        onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: matterId })}
+        onChangeProject={handleMoveMatterToProject}
+        onRenameMatter={handleRenameMatter}
+        onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
+        onRefresh={(rootTaskId) => {
+          void loadBundle();
+          void loadMatterXray(rootTaskId);
+        }}
+        onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
+        onInstructMatter={handleInstructMatter}
+        onPrioritizeFollowup={handlePrioritizeFollowup}
+        onCancelFollowup={handleCancelFollowup}
+        onStopTurn={handleStopMatterTurn}
+        onCancelAsyncCommand={handleCancelAsyncCommand}
+        onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
+        onStopTask={(taskId) => (
+          invoke("agent_task_stop", { taskId })
+            .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
+            .then(() => {})
+            .catch((f) => setError(errorText(f)))
+        )}
+        onRetryTask={(taskId) => {
+          void invoke("agent_task_retry", { taskId })
+            .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
+            .catch((f) => setError(errorText(f)));
+        }}
+        onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
+        onLoadLogs={(runId) => { void loadRunLogs(runId); }}
+        onOpenLink={openExternalLink}
+        onMarkViewed={handleMarkMatterViewed}
+        onSetDisposition={(rootId, disp, waitingMeta) => handleSetMatterDisposition(rootId, disp, waitingMeta)}
+        onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
+        onOpenNewTask={(prefill) => {
+          const prefillText = prefill.text?.trim() || prefill.title?.trim() || "";
+          openNewTaskModal(prefill.agentId, prefillText, prefill.projectId, {
+            attachments: prefill.attachments,
+            sourceMatterId: prefill.sourceMatterId,
+            sourceDriftId: prefill.sourceDriftId,
+            preferAutoProjectWhenUnset: true,
+          });
+        }}
+        runtimeProviders={bundle?.providers ?? []}
+        onRetryWithRuntime={handleRetryMatterWithRuntime}
+        availableSkills={availableComposerSkills}
+        playbooks={agentPlaybooks}
+        browserSnapshot={browserSnapshot}
+        onBrowserSnapshotChange={setBrowserSnapshot}
+        onOpenBrowserSettings={openBrowserSettings}
+        preferredBrowserTabId={
+          matterBrowserReveal?.matterId === matterId
+            ? (matterBrowserReveal.tabId ?? preferredBrowserTabId)
+            : preferredBrowserTabId
+        }
+        browserRevealRequest={
+          matterBrowserReveal?.matterId === matterId ? matterBrowserReveal : null
+        }
+        onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
+        browserOccluded={browserOccluded}
+        tools={bundle?.tools ?? []}
+        companionToolRequest={companionToolRequest}
+        onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
+        onCompanionToolStateChange={({ toolId }) => setActiveCompanionToolId(toolId)}
+        onMountedMatterChange={(mountedId) => { mountedMatterIdRef.current = mountedId; }}
+        onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
+        onOpenGlobalTools={openGlobalToolsPage}
+        onToolsChanged={() => { void loadBundle(); }}
+      />
+    );
+  };
 
   return (
     <KeylineMarkdownWorkspaceProvider
@@ -5121,6 +5269,31 @@ export function AgentWorkspaceWindow({
             >
               <NavIcon kind="tools" />
               <span className="pp-nav-label">工具</span>
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={automationsNavActivity.tooltipSuffix
+                ? `自动化 · ${automationsNavActivity.tooltipSuffix} (${macShortcut}4)`
+                : `自动化 (${macShortcut}4)`}
+              aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
+              disabled={activeAgents.length === 0}
+              onClick={() => openAutomationsNav()}
+            >
+              <NavIcon kind="automations" />
+              <span className="pp-nav-label">自动化</span>
+              {automationsNavActivity.attentionCount > 0 ? (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {automationsNavActivity.attentionCount}
+                </span>
+              ) : automationsNavActivity.status === "running" ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={automationsNavActivity.tooltipSuffix}
+                />
+              ) : null}
             </button>
           </div>
 
@@ -5470,101 +5643,7 @@ export function AgentWorkspaceWindow({
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
             revealListSeq={tasksRailRevealSeq}
-            renderMatterDetail={(matterId, { sidebarToggle, headerActions, fallbackMatter, onBack }) => {
-              const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
-              const activeMatterSummary = xrayByMatter[matterId]?.matter ?? resolvedFallback;
-              const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
-              const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
-              return (
-                <MatterXrayView
-                  headerLeading={sidebarToggle}
-                  headerExtraActions={headerActions}
-                  onBack={onBack}
-                  xray={xrayByMatter[matterId]}
-                  fallbackMatter={resolvedFallback}
-                  allMatters={matters}
-                  agents={bundle?.agents ?? []}
-                  projects={projects}
-                  approvals={pendingApprovals}
-                  logsByRun={logsByRun}
-                  focusedApprovalId={focusedApprovalId}
-                  onConsumeFocusedApproval={() => setFocusedApprovalId(null)}
-                  initialDocumentId={focusedMatterDocId}
-                  onConsumeInitialDocument={() => setFocusedMatterDocId(null)}
-                  ownerProvider={matterOwnerProvider}
-                  safetyOverrideMode={resolveTaskSafetyOverride(matterId, activeMatterSummary)}
-                  savingPartnerSafetyMode={savingPartnerSafetyMode}
-                  onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(matterId, mode); }}
-                  onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, null); }}
-                  onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: matterId })}
-                  onChangeProject={handleMoveMatterToProject}
-                  onRenameMatter={handleRenameMatter}
-                  onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
-                  onRefresh={(rootTaskId) => {
-                    void loadBundle();
-                    void loadMatterXray(rootTaskId);
-                  }}
-                  onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
-                  onInstructMatter={handleInstructMatter}
-                  onPrioritizeFollowup={handlePrioritizeFollowup}
-                  onCancelFollowup={handleCancelFollowup}
-                  onStopTurn={handleStopMatterTurn}
-                  onCancelAsyncCommand={handleCancelAsyncCommand}
-                  onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
-                  onStopTask={(taskId) => (
-                    invoke("agent_task_stop", { taskId })
-                      .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
-                      .then(() => {})
-                      .catch((f) => setError(errorText(f)))
-                  )}
-                  onRetryTask={(taskId) => {
-                    void invoke("agent_task_retry", { taskId })
-                      .then(() => Promise.all([loadBundle(), loadMatterXray(matterId)]))
-                      .catch((f) => setError(errorText(f)));
-                  }}
-                  onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
-                  onLoadLogs={(runId) => { void loadRunLogs(runId); }}
-                  onOpenLink={openExternalLink}
-                  onMarkViewed={handleMarkMatterViewed}
-                  onSetDisposition={(rootId, disp, waitingMeta) => handleSetMatterDisposition(rootId, disp, waitingMeta)}
-                  onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
-                  onOpenNewTask={(prefill) => {
-                    const prefillText = prefill.text?.trim() || prefill.title?.trim() || "";
-                    openNewTaskModal(prefill.agentId, prefillText, prefill.projectId, {
-                      attachments: prefill.attachments,
-                      sourceMatterId: prefill.sourceMatterId,
-                      sourceDriftId: prefill.sourceDriftId,
-                      preferAutoProjectWhenUnset: true,
-                    });
-                  }}
-                  runtimeProviders={bundle.providers}
-                  onRetryWithRuntime={handleRetryMatterWithRuntime}
-                  availableSkills={availableComposerSkills}
-                  playbooks={agentPlaybooks}
-                  browserSnapshot={browserSnapshot}
-                  onBrowserSnapshotChange={setBrowserSnapshot}
-                  onOpenBrowserSettings={openBrowserSettings}
-                  preferredBrowserTabId={
-                    matterBrowserReveal?.matterId === matterId
-                      ? (matterBrowserReveal.tabId ?? preferredBrowserTabId)
-                      : preferredBrowserTabId
-                  }
-                  browserRevealRequest={
-                    matterBrowserReveal?.matterId === matterId ? matterBrowserReveal : null
-                  }
-                  onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
-                  browserOccluded={browserOccluded}
-                  tools={bundle?.tools ?? []}
-                  companionToolRequest={companionToolRequest}
-                  onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
-                  onCompanionToolStateChange={({ toolId }) => setActiveCompanionToolId(toolId)}
-                  onMountedMatterChange={(mountedId) => { mountedMatterIdRef.current = mountedId; }}
-                  onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
-                  onOpenGlobalTools={openGlobalToolsPage}
-                  onToolsChanged={() => { void loadBundle(); }}
-                />
-              );
-            }}
+            renderMatterDetail={renderMatterDetailView}
             agentFilter={taskAgentFilter}
             onAgentFilterChange={setTaskAgentFilter}
             projectFilter={taskProjectFilter}
@@ -5702,6 +5781,68 @@ export function AgentWorkspaceWindow({
             onPlaybookToSchedule={(playbook) => openScheduleFromPlaybook(playbook)}
             onMovePlaybookProject={handleMovePlaybookProject}
             onOpenProjectTools={(projectId, toolId) => openProjectNav(projectId, { openTools: true, toolId })}
+          />
+        )}
+
+        {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "automations" && (
+          <AutomationsWorkspaceView
+            orgId={activeOrgId}
+            matters={matters}
+            agents={bundle?.agents ?? []}
+            projects={projects}
+            schedules={bundle?.schedules ?? []}
+            watchers={bundle?.watchers ?? []}
+            githubWatchers={bundle?.githubWatchers ?? []}
+            connectors={bundle?.connectors ?? []}
+            endpoints={bundle?.endpoints ?? []}
+            activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
+            revealListSeq={automationsRailRevealSeq}
+            launchRequest={automationsLaunchRequest}
+            onConsumeLaunchRequest={() => setAutomationsLaunchRequest(null)}
+            selectedMatterId={xrayMatterId}
+            onSelectMatter={(matterId) => {
+              setXrayMatterId(matterId);
+              if (matterId) {
+                void loadMatterXray(matterId);
+              }
+            }}
+            onOpenMatterXray={openMatterXray}
+            renderMatterDetail={renderMatterDetailView}
+            onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
+            onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
+            onRunScheduleNow={(scheduleId, opts) => handleRunScheduleNow(scheduleId, opts)}
+            onToggleSchedule={(scheduleId, enabled) => {
+              void workspaceRpc("schedule_set_enabled", { scheduleId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteSchedule={(scheduleId) => {
+              void workspaceRpc("schedule_delete", { scheduleId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onCreateWatcher={(projectId) => openNewWatcherModal(projectId)}
+            onEditWatcher={(watcher) => openEditWatcherModal(watcher)}
+            onToggleWatcher={(watcherId, enabled) => {
+              void workspaceRpc("watcher_set_enabled", { watcherId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteWatcher={(watcherId) => {
+              void workspaceRpc("watcher_delete", { watcherId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
+            onCreateGitHubWatcher={(projectId) => openNewGitHubWatcherModal(projectId)}
+            onEditGitHubWatcher={(gw) => openEditGitHubWatcherModal(gw)}
+            onToggleGitHubWatcher={(watcherId, enabled) => {
+              void workspaceRpc("github_watcher_set_enabled", { watcherId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteGitHubWatcher={(watcherId) => {
+              void workspaceRpc("github_watcher_delete", { watcherId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onPollGitHubWatcherNow={(watcherId) => handlePollGitHubWatcherNow(watcherId)}
+            onAutomationApplied={async () => { await loadBundle(); }}
+            onFineTuneAutomationDraft={openFineTuneAutomationDraft}
           />
         )}
 
@@ -8101,10 +8242,11 @@ export function AgentWorkspaceWindow({
             setDocSidebarVisible(true);
           }}
           onRunPlaybook={(playbook) => triggerPlaybook(playbook)}
-          onSelectSchedule={() => {
-            setTaskWorkbenchView("automations");
-            setTasksRailRevealSeq((n) => n + 1);
-            setSection("tasks");
+          onSelectSchedule={(schedule) => {
+            openAutomationsNav({
+              ruleKey: formatAutomationRuleKey("schedule", schedule.id),
+              viewMode: "tasks",
+            });
           }}
           onRunTool={(tool) => {
             if (tool.projectId && projects.some((p) => p.id === tool.projectId)) {
@@ -8164,6 +8306,10 @@ export function AgentWorkspaceWindow({
             }
             if (nextSection === "tasks") {
               openTasksNav();
+              return;
+            }
+            if (nextSection === "automations") {
+              openAutomationsNav();
               return;
             }
             if (nextSection === "settings" && nextSettingsPage) {

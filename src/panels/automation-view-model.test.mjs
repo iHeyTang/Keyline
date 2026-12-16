@@ -12,6 +12,7 @@ import {
   deriveScheduleTitle,
   deriveWatcherTitle,
   filterAutomationTriggeredMatters,
+  filterUnifiedAutomationRules,
   formatAutomationRuleKey,
   formatAutomationRuleKindLabel,
   formatAutomationTriggerTime,
@@ -21,12 +22,17 @@ import {
   formatWatcherFolderLabel,
   getMatterAutomationRuleKey,
   getMatterAutomationSource,
+  getUnifiedAutomationRuleProjectId,
+  getUnifiedAutomationRuleTitle,
   isDirectRunnableShortcut,
   isPresetWatcherExtensions,
   mergeAutomationTriggeredMatters,
   parseAutomationRuleKey,
   parseShortcutExtensions,
+  partitionAutomationRulesForSidebar,
+  resolveInitialAutomationStageView,
   sortUnifiedAutomationRules,
+  summarizeAutomationsNavActivity,
   summarizePlaybookCopy,
 } from "./automation-view-model.ts";
 
@@ -276,4 +282,167 @@ test("automation stage defaults to triggered tasks view, exposes config switcher
   assert.match(autoSrc, /pp-auto-focus-card/);
   assert.match(autoSrc, /pp-auto-task-row/);
   assert.match(rustSrc, /"automation_tasks_list",/);
+});
+
+test("resolveInitialAutomationStageView opens config when empty and tasks when rules exist", () => {
+  assert.equal(resolveInitialAutomationStageView(0), "config");
+  assert.equal(resolveInitialAutomationStageView(1), "tasks");
+  assert.equal(resolveInitialAutomationStageView(5), "tasks");
+});
+
+test("summarizeAutomationsNavActivity tracks running and attention states only for automation matters", () => {
+  const baseMatter = (overrides = {}) => ({
+    task: {
+      id: "m-1",
+      title: "日报",
+      text: "汇总日报",
+      status: "completed",
+      createdAt: 1000,
+      updatedAt: 2000,
+      ...overrides.task,
+    },
+    ownerAgentId: "ag-1",
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+    bossSummary: "",
+    ...overrides,
+  });
+
+  // Manual running / failing matters do not affect automation nav activity
+  const manualRunning = baseMatter({
+    task: { id: "m-manual", status: "running" },
+    matterPhase: "running",
+    disposition: "in_progress",
+  });
+  assert.deepEqual(summarizeAutomationsNavActivity([manualRunning]), {
+    status: "idle",
+    runningCount: 0,
+    attentionCount: 0,
+    tooltipSuffix: "",
+  });
+
+  // Routine completed automation matter stays silent (no noisy warn badge)
+  const routineDone = baseMatter({
+    task: { id: "m-routine", scheduleId: "s-1", status: "completed" },
+    matterPhase: "completed",
+    disposition: "needs_action",
+  });
+  assert.equal(summarizeAutomationsNavActivity([routineDone]).status, "idle");
+
+  // Running automation shows running live dot
+  const runningAuto = baseMatter({
+    task: { id: "m-run", scheduleId: "s-1", status: "running" },
+    matterPhase: "running",
+    disposition: "in_progress",
+  });
+  assert.deepEqual(summarizeAutomationsNavActivity([routineDone, runningAuto]), {
+    status: "running",
+    runningCount: 1,
+    attentionCount: 0,
+    tooltipSuffix: "1 项运行中",
+  });
+
+  // Approval / failed / interrupted open automation escalates to attention badge
+  const approvalAuto = baseMatter({
+    task: { id: "m-approve", automationSource: { kind: "watcher", ruleId: "w-1" }, status: "running" },
+    matterPhase: "needs_boss",
+    pendingDecisionCount: 1,
+  });
+  const failedAuto = baseMatter({
+    task: { id: "m-fail", automationSource: { kind: "github_watcher", ruleId: "g-1" }, status: "failed" },
+    matterPhase: "interrupted",
+    disposition: "needs_action",
+  });
+  const closedFailedAuto = baseMatter({
+    task: { id: "m-closed-fail", scheduleId: "s-2", status: "failed" },
+    matterPhase: "completed",
+    disposition: "closed",
+  });
+  assert.deepEqual(summarizeAutomationsNavActivity([runningAuto, approvalAuto, failedAuto, closedFailedAuto]), {
+    status: "attention",
+    runningCount: 1,
+    attentionCount: 2,
+    tooltipSuffix: "2 项待处理 · 1 项运行中",
+  });
+});
+
+test("partitionAutomationRulesForSidebar and filterUnifiedAutomationRules group global vs project rules cleanly", () => {
+  const projects = [
+    { id: "p-active", name: "Keyline", color: "#2563eb", archived: false },
+    { id: "p-archived", name: "旧项目", color: "#64748b", archived: true },
+  ];
+  const rules = sortUnifiedAutomationRules(
+    [
+      { id: "s-global", title: "工作日早报", text: "汇总动态", enabled: true, updatedAt: 100 },
+      { id: "s-proj", title: "发布巡检", text: "检查构建", projectId: "p-active", targetAgentId: "ag-coder", enabled: true, updatedAt: 200 },
+      { id: "s-arch-off", title: "历史任务", text: "停用规则", projectId: "p-archived", enabled: false, updatedAt: 50 },
+    ],
+    [
+      { id: "w-1", title: "发票归档", folderPath: "~/Downloads", promptTemplate: "提取 PDF", enabled: true, updatedAt: 150 },
+    ],
+    [
+      { id: "g-1", title: "PR 巡检", repo: "org/keyline", projectId: "p-active", promptTemplate: "审查 PR", enabled: false, updatedAt: 120 },
+    ],
+  );
+
+  assert.equal(getUnifiedAutomationRuleTitle(rules[0]), "发布巡检");
+  assert.equal(getUnifiedAutomationRuleProjectId(rules[0]), "p-active");
+
+  const partitioned = partitionAutomationRulesForSidebar({ rules, projects });
+  assert.deepEqual(partitioned.globalRules.map((r) => r.id), ["watcher:w-1", "schedule:s-global"]);
+  assert.equal(partitioned.projectGroups.length, 1, "disabled rule in archived project is hidden by default");
+  assert.equal(partitioned.projectGroups[0].project.id, "p-active");
+  assert.deepEqual(partitioned.projectGroups[0].rules.map((r) => r.id), ["schedule:s-proj", "github_watcher:g-1"]);
+
+  const withArchived = partitionAutomationRulesForSidebar({ rules, projects, includeArchivedDisabled: true });
+  assert.equal(withArchived.projectGroups.length, 2);
+
+  const filtered = filterUnifiedAutomationRules({
+    rules,
+    query: "keyline",
+    projectsById: new Map(projects.map((p) => [p.id, p])),
+    agentNamesById: new Map([["ag-coder", "研发伙伴"]]),
+  });
+  assert.deepEqual(filtered.map((r) => r.id), ["schedule:s-proj", "github_watcher:g-1"]);
+});
+
+test("automations is promoted to primary sidebar nav (Cmd+4) with dedicated workspace rail and global task-rail footer removed", () => {
+  const helpersSrc = fs.readFileSync(path.join(repoRoot, "src/panels/workspace-window-helpers.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const autoWsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationsWorkspaceView.tsx"), "utf8");
+  const paletteSrc = fs.readFileSync(path.join(repoRoot, "src/panels/CommandPaletteModal.tsx"), "utf8");
+  const guideSrc = fs.readFileSync(path.join(repoRoot, "src/panels/QuickStartGuideCard.tsx"), "utf8");
+
+  // DeskSection & NavIcon include automations
+  assert.match(helpersSrc, /export type DeskSection = "chat" \| "tasks" \| "tools" \| "automations" \| "settings";/);
+  assert.match(helpersSrc, /raw === "automations" \|\| raw === "automation" \|\| raw === "schedules"/);
+  assert.match(helpersSrc, /case "automations":/);
+
+  // Primary nav renders 自动化 (Cmd+4) with activity badge/dot, mounts AutomationsWorkspaceView, and wires Cmd+4
+  assert.match(workspaceSrc, /<NavIcon kind="automations" \/>/);
+  assert.match(workspaceSrc, /<span className="pp-nav-label">自动化<\/span>/);
+  assert.match(workspaceSrc, /key === "4"/);
+  assert.match(workspaceSrc, /section === "automations" && \(/);
+  assert.match(workspaceSrc, /<AutomationsWorkspaceView\b/);
+  assert.match(workspaceSrc, /automationsNavActivity/);
+
+  // Dedicated AutomationsWorkspaceView uses DeskListSidebar, overview row, rule groups, and hides redundant pill bar
+  assert.match(autoWsSrc, /<DeskListSidebar\b/);
+  assert.match(autoWsSrc, /全部自动任务/);
+  assert.match(autoWsSrc, /全局规则/);
+  assert.match(autoWsSrc, /hideRuleFilterBar/);
+  assert.match(autoWsSrc, /resolveInitialAutomationStageView/);
+
+  // Command palette & shortcut guide include Cmd+4 automations entry
+  assert.match(paletteSrc, /id: "cmd:automations"/);
+  assert.match(paletteSrc, /shortcut: `\$\{modKey\}4`/);
+  assert.match(guideSrc, /keys: \[mod, "4"\]/);
+
+  // Global task-rail footer button is removed while project-scoped Tools & Automations dock remains
+  assert.doesNotMatch(viewsSrc, /footer=\{!selectedProject \?/);
+  assert.match(viewsSrc, /工具与自动化/);
+  assert.match(viewsSrc, /if \(automationsActive && selectedProject\) return \{ kind: "automations" \};/);
 });

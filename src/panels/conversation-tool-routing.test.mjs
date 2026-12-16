@@ -158,6 +158,30 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
     { kind: "project_tools", projectId: "proj:keyline", toolId: "tool:release-check" },
   );
 
+  // Inside top-level Automations section: mounted inline matter detail opens side-by-side; list/config opens full page
+  assert.deepEqual(
+    resolveToolInternalLinkDestination({
+      toolId: globalTool.id,
+      matchedTool: globalTool,
+      section: "automations",
+      partnerConfigOpen: false,
+      mountedMatterId: "matter-auto-1",
+      projects: [PROJECT_KEYLINE, PROJECT_OTHER],
+    }),
+    { kind: "matter_sidebar", toolId: "tool:download-stats" },
+  );
+  assert.deepEqual(
+    resolveToolInternalLinkDestination({
+      toolId: projectTool.id,
+      matchedTool: projectTool,
+      section: "automations",
+      partnerConfigOpen: false,
+      mountedMatterId: null,
+      projects: [PROJECT_KEYLINE, PROJECT_OTHER],
+    }),
+    { kind: "project_tools", projectId: "proj:keyline", toolId: "tool:release-check" },
+  );
+
   assert.deepEqual(
     resolveToolInternalLinkDestination({
       toolId: globalTool.id,

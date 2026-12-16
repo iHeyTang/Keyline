@@ -7,11 +7,58 @@ import type {
   GitHubWatchReplyMode,
   MatterSummary,
   QuickAction,
+  TaskProject,
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
+import { resolveMatterInteractionState } from "../shared/matter-disposition.ts";
 
 export type AutomationTab = "rules" | "shortcuts";
 export type AutomationStageViewMode = "tasks" | "config";
+
+export interface AutomationsNavActivity {
+  readonly status: "idle" | "running" | "attention";
+  readonly runningCount: number;
+  readonly attentionCount: number;
+  readonly tooltipSuffix: string;
+}
+
+export function resolveInitialAutomationStageView(ruleCount: number): AutomationStageViewMode {
+  return ruleCount === 0 ? "config" : "tasks";
+}
+
+export function summarizeAutomationsNavActivity(
+  matters: readonly MatterSummary[],
+): AutomationsNavActivity {
+  let runningCount = 0;
+  let attentionCount = 0;
+  for (const m of matters) {
+    if (!getMatterAutomationSource(m)) continue;
+    const state = resolveMatterInteractionState(m);
+    if (state === "closed") continue;
+    const isUrgentFailure = m.matterPhase === "needs_boss"
+      || m.matterPhase === "interrupted"
+      || m.task.status === "failed";
+    if (state === "awaiting_approval" || isUrgentFailure) {
+      attentionCount += 1;
+    } else if (state === "in_progress") {
+      runningCount += 1;
+    }
+  }
+  const status: AutomationsNavActivity["status"] = attentionCount > 0
+    ? "attention"
+    : runningCount > 0
+      ? "running"
+      : "idle";
+  const parts: string[] = [];
+  if (attentionCount > 0) parts.push(`${attentionCount} 项待处理`);
+  if (runningCount > 0) parts.push(`${runningCount} 项运行中`);
+  return {
+    status,
+    runningCount,
+    attentionCount,
+    tooltipSuffix: parts.join(" · "),
+  };
+}
 
 export function formatAutomationRuleKey(kind: AutomationRuleKind, ruleId: string): string {
   return `${kind}:${ruleId}`;
@@ -319,6 +366,105 @@ export function sortUnifiedAutomationRules(
     if (diff !== 0) return diff;
     return ruleTitle(a).localeCompare(ruleTitle(b), "zh-CN");
   });
+}
+
+export function getUnifiedAutomationRuleTitle(rule: UnifiedAutomationRule): string {
+  if (rule.kind === "schedule") {
+    return rule.schedule.title.trim() || rule.schedule.text.trim() || "定时任务";
+  }
+  if (rule.kind === "watcher") {
+    return rule.watcher.title.trim() || formatWatcherFolderLabel(rule.watcher.folderPath) || "文件夹监听";
+  }
+  return rule.githubWatcher.title.trim() || rule.githubWatcher.repo.trim() || "GitHub 监听";
+}
+
+export function getUnifiedAutomationRuleProjectId(rule: UnifiedAutomationRule): string | undefined {
+  if (rule.kind === "schedule") return rule.schedule.projectId || undefined;
+  if (rule.kind === "watcher") return rule.watcher.projectId || undefined;
+  return rule.githubWatcher.projectId || undefined;
+}
+
+export function filterUnifiedAutomationRules(params: {
+  rules: readonly UnifiedAutomationRule[];
+  query?: string;
+  projectsById?: ReadonlyMap<string, TaskProject>;
+  agentNamesById?: ReadonlyMap<string, string>;
+}): UnifiedAutomationRule[] {
+  const { rules, query = "", projectsById, agentNamesById } = params;
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return [...rules];
+  return rules.filter((rule) => {
+    const projectId = getUnifiedAutomationRuleProjectId(rule);
+    const projectName = projectId ? (projectsById?.get(projectId)?.name ?? "") : "";
+    const targetAgentId = rule.kind === "schedule"
+      ? rule.schedule.targetAgentId
+      : rule.kind === "watcher"
+        ? rule.watcher.targetAgentId
+        : rule.githubWatcher.targetAgentId;
+    const agentName = targetAgentId ? (agentNamesById?.get(targetAgentId) ?? "") : "";
+    const haystacks: string[] = [
+      getUnifiedAutomationRuleTitle(rule),
+      formatAutomationRuleKindLabel(rule.kind),
+      projectName,
+      agentName,
+    ];
+    if (rule.kind === "schedule") {
+      haystacks.push(rule.schedule.text);
+    } else if (rule.kind === "watcher") {
+      haystacks.push(rule.watcher.folderPath, rule.watcher.promptTemplate);
+    } else {
+      haystacks.push(rule.githubWatcher.repo, rule.githubWatcher.promptTemplate);
+    }
+    return haystacks.some((s) => s.toLowerCase().includes(normalized));
+  });
+}
+
+export interface AutomationSidebarProjectGroup {
+  readonly project: TaskProject;
+  readonly rules: readonly UnifiedAutomationRule[];
+}
+
+export function partitionAutomationRulesForSidebar(params: {
+  rules: readonly UnifiedAutomationRule[];
+  projects: readonly TaskProject[];
+  includeArchivedDisabled?: boolean;
+}): {
+  globalRules: UnifiedAutomationRule[];
+  projectGroups: AutomationSidebarProjectGroup[];
+} {
+  const { rules, projects, includeArchivedDisabled = false } = params;
+  const projectsById = new Map(projects.map((p) => [p.id, p]));
+  const globalRules: UnifiedAutomationRule[] = [];
+  const rulesByProjectId = new Map<string, UnifiedAutomationRule[]>();
+
+  for (const rule of rules) {
+    const pid = getUnifiedAutomationRuleProjectId(rule);
+    const proj = pid ? projectsById.get(pid) : undefined;
+    if (!proj) {
+      globalRules.push(rule);
+      continue;
+    }
+    if (proj.archived && !rule.enabled && !includeArchivedDisabled) {
+      continue;
+    }
+    const bucket = rulesByProjectId.get(proj.id) ?? [];
+    bucket.push(rule);
+    rulesByProjectId.set(proj.id, bucket);
+  }
+
+  const orderedProjects = [
+    ...projects.filter((p) => !p.archived),
+    ...projects.filter((p) => p.archived),
+  ];
+  const projectGroups: AutomationSidebarProjectGroup[] = [];
+  for (const proj of orderedProjects) {
+    const groupRules = rulesByProjectId.get(proj.id);
+    if (groupRules && groupRules.length > 0) {
+      projectGroups.push({ project: proj, rules: groupRules });
+    }
+  }
+
+  return { globalRules, projectGroups };
 }
 
 export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "promptTemplate">): string {

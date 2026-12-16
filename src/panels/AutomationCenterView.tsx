@@ -134,6 +134,7 @@ export interface AutomationCenterViewProps {
   onOpenAutomationMatter: (matterId: string) => void;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
+  hideRuleFilterBar?: boolean;
 }
 
 export function AutomationCenterView({
@@ -175,6 +176,7 @@ export function AutomationCenterView({
   onOpenAutomationMatter,
   onAutomationApplied,
   onFineTuneAutomationDraft,
+  hideRuleFilterBar = false,
 }: AutomationCenterViewProps) {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
@@ -602,7 +604,7 @@ export function AutomationCenterView({
             </section>
           )}
 
-          {!focusedRule && unifiedRules.length > 0 && (
+          {!hideRuleFilterBar && !focusedRule && unifiedRules.length > 0 && (
             <div className="pp-auto-rule-filter-bar" role="group" aria-label="按自动化规则筛选">
               <button
                 type="button"
@@ -665,7 +667,7 @@ export function AutomationCenterView({
                     查看全部自动化任务
                   </button>
                 )}
-                {!focusedRule && unifiedRules.length > 0 && (
+                {!hideRuleFilterBar && !focusedRule && unifiedRules.length > 0 && (
                   <button
                     type="button"
                     className="pp-text-link pp-auto-section-link"
