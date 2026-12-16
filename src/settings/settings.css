@@ -552,9 +552,49 @@
 }
 
 .sync-provider-tile.is-selected {
+  border-color: color-mix(in srgb, var(--settings-accent) 72%, var(--settings-separator));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--settings-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--settings-accent) 7%, var(--keyline-card-fill));
+}
+
+.sync-provider-tile.is-selected:hover {
+  background: color-mix(in srgb, var(--settings-accent) 10%, var(--keyline-card-fill));
+}
+
+.sync-provider-card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sync-radio-indicator {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--settings-ink) 22%, transparent);
+  background: transparent;
+  box-sizing: border-box;
+  position: relative;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sync-provider-tile.is-selected .sync-radio-indicator {
   border-color: var(--settings-accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--settings-accent) 35%, transparent);
-  background: color-mix(in srgb, var(--settings-selected) 68%, var(--keyline-card-fill));
+  background: var(--settings-accent);
+}
+
+.sync-provider-tile.is-selected .sync-radio-indicator::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: #ffffff;
 }
 
 .sync-provider-tile-copy {
