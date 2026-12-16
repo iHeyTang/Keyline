@@ -4,10 +4,14 @@ import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   ProjectWikiDocument,
   ProjectWikiNode,
+  ProjectWikiSavedFile,
   ProjectWikiTreeResult,
   TaskProject,
 } from "../../packages/agent/protocol.ts";
+import { WorkspaceFilePreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { agentInternalLink } from "./agent-links";
+import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import "./project-wiki.css";
 
@@ -17,8 +21,6 @@ export interface ProjectWikiRevealRequest {
   relativePath: string;
   nonce: number;
 }
-
-const WIKI_LINK_SCHEME = "keyline-wiki://";
 
 const STARTER_TEMPLATES = [
   {
@@ -47,11 +49,61 @@ function stripFrontmatterForRender(raw: string): string {
   return match ? raw.slice(match[0].length) : raw;
 }
 
+function encodeWikiInternalHref(projectId: string, targetPath: string): string {
+  const segs = targetPath
+    .trim()
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((s) => s.length > 0 && s !== ".");
+  const encoded = segs
+    .map((seg) => {
+      try {
+        return encodeURIComponent(decodeURIComponent(seg));
+      } catch {
+        return encodeURIComponent(seg);
+      }
+    })
+    .join("/");
+  return `keyline://wiki/${encodeURIComponent(projectId)}/${encoded}`;
+}
+
+function resolveRelativeLibraryPath(rawHref: string, currentRelativePath?: string): string | null {
+  const cleanHref = rawHref.trim().split(/[?#]/)[0]?.replace(/\\/g, "/") ?? "";
+  if (!cleanHref || cleanHref.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(cleanHref)) {
+    return null;
+  }
+  const baseSegs = currentRelativePath
+    ? currentRelativePath.replace(/\\/g, "/").split("/").filter(Boolean).slice(0, -1)
+    : [];
+  const stack = [...baseSegs];
+  for (const rawSeg of cleanHref.split("/")) {
+    let seg = rawSeg;
+    try {
+      seg = decodeURIComponent(rawSeg);
+    } catch {
+      // Keep raw segment if malformed percent encoding
+    }
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.length > 0 ? stack.join("/") : null;
+}
+
 /**
- * Converts Obsidian-style `[[path|Label]]` or `[[Target]]` outside fenced/inline code
- * into clickable internal markdown links intercepted by `ProjectWikiView`.
+ * Converts Obsidian-style `[[path|Label]]` / `[[Target]]` and relative local file links
+ * outside fenced/inline code into clickable `keyline://wiki/<projectId>/<path>` links
+ * accepted by `AgentMarkdown` and intercepted by `ProjectWikiView`.
  */
-export function preprocessWikiLinks(markdown: string): string {
+export function preprocessWikiLinks(
+  markdown: string,
+  projectId = "current",
+  currentRelativePath?: string,
+): string {
   const lines = markdown.split("\n");
   let inFence = false;
   return lines
@@ -61,21 +113,111 @@ export function preprocessWikiLinks(markdown: string): string {
         return line;
       }
       if (inFence) return line;
-      // Split by inline code spans so we don't rewrite `[[...]]` inside backticks
+      // Split by inline code spans so we don't rewrite links inside backticks
       const parts = line.split(/(`[^`]*`)/g);
       return parts
         .map((part, idx) => {
           if (idx % 2 === 1) return part;
-          return part.replace(/\[\[([^[\]|]+?)(?:\|([^[\]]+?))?\]\]/g, (_m, rawTarget: string, rawAlias?: string) => {
+          const withWiki = part.replace(/\[\[([^[\]|]+?)(?:\|([^[\]]+?))?\]\]/g, (_m, rawTarget: string, rawAlias?: string) => {
             const target = rawTarget.trim();
             if (!target) return _m;
-            const label = (rawAlias ?? target.replace(/^wiki\//i, "").replace(/\.md$/i, "")).trim();
-            return `[${label}](${WIKI_LINK_SCHEME}${encodeURIComponent(target)})`;
+            const resolved = target.startsWith("./") || target.startsWith("../")
+              ? (resolveRelativeLibraryPath(target, currentRelativePath) ?? target)
+              : target.replace(/^\/+/, "");
+            const label = (rawAlias ?? target.replace(/^(?:wiki|files)\//i, "").replace(/\.md$/i, "")).trim();
+            return `[${label}](${encodeWikiInternalHref(projectId, resolved)})`;
+          });
+          // Rewrite relative non-protocol Markdown links `[label](./file.cer)` / `[label](../files/doc.pdf)`
+          return withWiki.replace(/(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)/g, (full, label: string, rawHref: string) => {
+            if (/^(?:https?:|mailto:|keyline:|#)/i.test(rawHref)) return full;
+            const resolved = resolveRelativeLibraryPath(rawHref, currentRelativePath);
+            if (!resolved) return full;
+            return `[${label}](${encodeWikiInternalHref(projectId, resolved)})`;
           });
         })
         .join("");
     })
     .join("\n");
+}
+
+function formatAssetExtTag(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".certsigningrequest")) return "CSR";
+  const match = lower.match(/\.([a-z0-9]{1,8})$/i);
+  if (!match?.[1]) return "FILE";
+  const ext = match[1].toUpperCase();
+  return ext.length <= 5 ? ext : ext.slice(0, 5);
+}
+
+function findNodeInTree(
+  treeData: ProjectWikiTreeResult | null,
+  rootKey: string,
+  relativePath: string,
+): ProjectWikiNode | null {
+  if (!treeData) return null;
+  const search = (list: ProjectWikiNode[]): ProjectWikiNode | null => {
+    for (const node of list) {
+      if (node.kind === "file" && node.rootKey === rootKey && node.relativePath === relativePath) {
+        return node;
+      }
+      if (node.children?.length) {
+        const hit = search(node.children);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  if (rootKey === "wiki") {
+    return search(treeData.wikiNodes);
+  }
+  const refGroup = treeData.referenceGroups.find((g) => g.rootKey === rootKey);
+  return refGroup ? search(refGroup.nodes) : null;
+}
+
+function ProjectLibraryFileGlyph({ node }: { node: ProjectWikiNode }) {
+  if (node.fileKind !== "asset") {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 2.2h5.2l3 3v8.6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
+        <path d="M9 2.4v3h3" />
+      </svg>
+    );
+  }
+  const previewKind = detectArtifactPreviewKind({
+    name: node.name,
+    mimeType: node.mimeType ?? "",
+    size: node.size,
+  });
+  if (previewKind === "image") {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.8" />
+        <circle cx="5.8" cy="6.2" r="1" />
+        <path d="m2.8 11.4 3.2-3.1 2.4 2.3 1.9-1.8 3 2.6" />
+      </svg>
+    );
+  }
+  if (previewKind === "video" || previewKind === "audio") {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.2" y="3.2" width="11.6" height="9.6" rx="2" />
+        <path d="m6.8 6 3.5 2-3.5 2V6Z" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  if (previewKind === "zip" || previewKind === "archive") {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.5" y="2.8" width="11" height="10.4" rx="1.8" />
+        <path d="M8 2.8v10.4M6.8 5.2h1.2M8 7.4h1.2M6.8 9.6h1.2" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m11.8 6.4-4.7 4.7a2.2 2.2 0 1 1-3.1-3.1l5.4-5.4a1.5 1.5 0 0 1 2.1 2.1L6.2 10a.8.8 0 0 1-1.1-1.1l4.4-4.4" />
+    </svg>
+  );
 }
 
 function flattenWikiFileNodes(nodes: ProjectWikiNode[]): ProjectWikiNode[] {
@@ -168,7 +310,9 @@ export function ProjectWikiView({
     relativePath: "AGENTS.md",
   });
   const [doc, setDoc] = useState<ProjectWikiDocument | null>(null);
+  const [activeAsset, setActiveAsset] = useState<ProjectWikiNode | null>(null);
   const [docLoading, setDocLoading] = useState(false);
+  const [importingFiles, setImportingFiles] = useState(false);
   const [viewMode, setViewMode] = useState<"read" | "edit" | "split">("read");
   const [draftContent, setDraftContent] = useState("");
   const [saving, setSaving] = useState(false);
@@ -208,10 +352,26 @@ export function ProjectWikiView({
     }
   }, [project.id]);
 
-  const loadDoc = useCallback(async (rootKey: string, relativePath: string, opts?: { enterEdit?: boolean }) => {
-    setDocLoading(true);
+  const loadEntry = useCallback(async (
+    rootKey: string,
+    relativePath: string,
+    opts?: { enterEdit?: boolean; treeSnapshot?: ProjectWikiTreeResult | null; nodeHint?: ProjectWikiNode | null },
+  ) => {
     setMissingWikiTarget(null);
     setPendingSwitchTarget(null);
+    const matchedNode = opts?.nodeHint ?? findNodeInTree(opts?.treeSnapshot ?? tree, rootKey, relativePath);
+    if (matchedNode && matchedNode.kind === "file" && matchedNode.fileKind === "asset") {
+      setDoc(null);
+      setDraftContent("");
+      setActiveAsset(matchedNode);
+      setActiveSelection({ rootKey: matchedNode.rootKey, relativePath: matchedNode.relativePath });
+      setViewMode("read");
+      setDocLoading(false);
+      return;
+    }
+
+    setDocLoading(true);
+    setActiveAsset(null);
     try {
       const loaded = await invoke<ProjectWikiDocument>("agent_workspace_rpc", {
         method: "project_wiki_read",
@@ -230,11 +390,12 @@ export function ProjectWikiView({
     } finally {
       setDocLoading(false);
     }
-  }, [project.id]);
+  }, [project.id, tree]);
 
   // Reset and load tree + AGENTS.md when project changes
   useEffect(() => {
     setDoc(null);
+    setActiveAsset(null);
     setDraftContent("");
     setViewMode("read");
     setStatusNote(null);
@@ -245,23 +406,23 @@ export function ProjectWikiView({
     setTreeQuery("");
     const targetRoot = revealRequest?.projectId === project.id ? (revealRequest.rootKey ?? "wiki") : "wiki";
     const targetPath = revealRequest?.projectId === project.id ? revealRequest.relativePath : "AGENTS.md";
-    void loadTree().then(() => loadDoc(targetRoot, targetPath));
+    void loadTree().then((loadedTree) => loadEntry(targetRoot, targetPath, { treeSnapshot: loadedTree }));
     if (revealRequest?.projectId === project.id) {
       onConsumeRevealRequest?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
 
-  // Handle subsequent reveal requests for the same project (e.g. from ⌘K search)
+  // Handle subsequent reveal requests for the same project (e.g. from ⌘K search or keyline://wiki/ deep links)
   useEffect(() => {
     if (!revealRequest || revealRequest.projectId !== project.id) return;
-    void loadTree().then(() =>
-      loadDoc(revealRequest.rootKey ?? "wiki", revealRequest.relativePath),
+    void loadTree().then((loadedTree) =>
+      loadEntry(revealRequest.rootKey ?? "wiki", revealRequest.relativePath, { treeSnapshot: loadedTree }),
     );
     onConsumeRevealRequest?.();
-  }, [revealRequest?.nonce, revealRequest?.projectId, revealRequest?.relativePath, revealRequest?.rootKey, project.id, loadTree, loadDoc, onConsumeRevealRequest]);
+  }, [revealRequest?.nonce, revealRequest?.projectId, revealRequest?.relativePath, revealRequest?.rootKey, project.id, loadTree, loadEntry, onConsumeRevealRequest]);
 
-  // Live auto-refresh when background Project Wiki Curator or an agent updates this project's Wiki
+  // Live auto-refresh when background Project Wiki Curator or an agent updates this project's Library
   useEffect(() => {
     if (lastSeenProjectIdRef.current !== project.id) {
       lastSeenProjectIdRef.current = project.id;
@@ -272,11 +433,22 @@ export function ProjectWikiView({
       return;
     }
     lastSeenWikiRevisionRef.current = project.wikiRevision;
-    void loadTree();
-    if (!isDirty && viewMode === "read" && activeSelection.rootKey === "wiki" && activeSelection.relativePath) {
-      void loadDoc(activeSelection.rootKey, activeSelection.relativePath);
-    }
-  }, [project.id, project.wikiRevision, isDirty, viewMode, activeSelection.rootKey, activeSelection.relativePath, loadTree, loadDoc]);
+    void loadTree().then((loadedTree) => {
+      if (!loadedTree) return;
+      if (activeAsset) {
+        const refreshed = findNodeInTree(loadedTree, activeAsset.rootKey, activeAsset.relativePath);
+        if (refreshed && refreshed.fileKind === "asset") {
+          setActiveAsset(refreshed);
+        } else {
+          void loadEntry("wiki", "AGENTS.md", { treeSnapshot: loadedTree });
+        }
+        return;
+      }
+      if (!isDirty && viewMode === "read" && activeSelection.rootKey === "wiki" && activeSelection.relativePath) {
+        void loadEntry(activeSelection.rootKey, activeSelection.relativePath, { treeSnapshot: loadedTree });
+      }
+    });
+  }, [project.id, project.wikiRevision, activeAsset, isDirty, viewMode, activeSelection.rootKey, activeSelection.relativePath, loadTree, loadEntry]);
 
   useEffect(() => {
     if (inlineAction) {
@@ -330,16 +502,16 @@ export function ProjectWikiView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [doc, handleSave, viewMode]);
 
-  const requestSelectDoc = useCallback((rootKey: string, relativePath: string) => {
-    if (activeSelection.rootKey === rootKey && activeSelection.relativePath === relativePath && doc) {
+  const requestSelectDoc = useCallback((rootKey: string, relativePath: string, nodeHint?: ProjectWikiNode | null) => {
+    if (activeSelection.rootKey === rootKey && activeSelection.relativePath === relativePath && (doc || activeAsset)) {
       return;
     }
     if (isDirty) {
       setPendingSwitchTarget({ rootKey, relativePath });
       return;
     }
-    void loadDoc(rootKey, relativePath);
-  }, [activeSelection.relativePath, activeSelection.rootKey, doc, isDirty, loadDoc]);
+    void loadEntry(rootKey, relativePath, { nodeHint });
+  }, [activeAsset, activeSelection.relativePath, activeSelection.rootKey, doc, isDirty, loadEntry]);
 
   const allWikiFiles = useMemo(
     () => (tree ? flattenWikiFileNodes(tree.wikiNodes) : []),
@@ -351,8 +523,8 @@ export function ProjectWikiView({
     [tree, treeQuery],
   );
 
-  const resolveWikiLinkTarget = useCallback((rawTarget: string): { rootKey: string; relativePath: string } | null => {
-    const clean = rawTarget.trim().replace(/^\.\//, "");
+  const resolveWikiLinkTarget = useCallback((rawTarget: string): { rootKey: string; relativePath: string; node?: ProjectWikiNode } | null => {
+    const clean = rawTarget.trim().replace(/^\.\//, "").replace(/^\/+/, "");
     const lower = clean.toLowerCase();
     const lowerNoExt = lower.replace(/\.md$/i, "");
     if (lower === "agents.md" || lowerNoExt === "agents") {
@@ -361,42 +533,70 @@ export function ProjectWikiView({
     for (const file of allWikiFiles) {
       const relLower = file.relativePath.toLowerCase();
       const relNoExt = relLower.replace(/\.md$/i, "");
-      const nameNoExt = file.name.toLowerCase().replace(/\.md$/i, "");
+      const nameLower = file.name.toLowerCase();
+      const nameNoExt = nameLower.replace(/\.md$/i, "");
       const titleLower = (file.title ?? "").toLowerCase();
       if (
         relLower === lower
-        || relNoExt === lowerNoExt
-        || nameNoExt === lowerNoExt
-        || (titleLower && titleLower === lowerNoExt)
+        || nameLower === lower
+        || (file.fileKind !== "asset" && (relNoExt === lowerNoExt || nameNoExt === lowerNoExt || (titleLower && titleLower === lowerNoExt)))
       ) {
-        return { rootKey: file.rootKey, relativePath: file.relativePath };
+        return { rootKey: file.rootKey, relativePath: file.relativePath, node: file };
       }
     }
     return null;
   }, [allWikiFiles]);
 
   const handleMarkdownLink = useCallback((href: string) => {
-    if (href.startsWith(WIKI_LINK_SCHEME)) {
-      const target = decodeURIComponent(href.slice(WIKI_LINK_SCHEME.length));
-      const matched = resolveWikiLinkTarget(target);
+    const internal = agentInternalLink(href);
+    if (internal?.kind === "wiki" && internal.projectId === project.id) {
+      const matched = resolveWikiLinkTarget(internal.relativePath);
       if (matched) {
-        requestSelectDoc(matched.rootKey, matched.relativePath);
+        requestSelectDoc(matched.rootKey, matched.relativePath, matched.node);
+      } else if (!/\.[a-z0-9]{1,20}$/i.test(internal.relativePath) || /\.(?:md|markdown)$/i.test(internal.relativePath)) {
+        setMissingWikiTarget(internal.relativePath);
       } else {
-        setMissingWikiTarget(target);
+        setStatusNote({ tone: "info", text: `项目资料库中未找到文件「${internal.relativePath}」` });
       }
       return;
     }
-    // Also intercept relative .md links inside Wiki
-    if (!/^[a-z]+:\/\//i.test(href) && /\.md(?:$|\?|#)/i.test(href)) {
-      const cleanHref = href.split(/[?#]/)[0] ?? href;
-      const matched = resolveWikiLinkTarget(cleanHref);
+    // Fallback for any raw relative link inside Wiki
+    if (!/^[a-z]+:\/\//i.test(href)) {
+      const resolved = resolveRelativeLibraryPath(href, doc?.relativePath) ?? href.split(/[?#]/)[0] ?? href;
+      const matched = resolveWikiLinkTarget(resolved);
       if (matched) {
-        requestSelectDoc(matched.rootKey, matched.relativePath);
+        requestSelectDoc(matched.rootKey, matched.relativePath, matched.node);
         return;
       }
     }
     onOpenLink(href);
-  }, [onOpenLink, requestSelectDoc, resolveWikiLinkTarget]);
+  }, [doc?.relativePath, onOpenLink, project.id, requestSelectDoc, resolveWikiLinkTarget]);
+
+  const handleImportLocalFiles = useCallback(async () => {
+    if (importingFiles) return;
+    setImportingFiles(true);
+    try {
+      const imported = await invoke<ProjectWikiSavedFile[]>("agent_project_wiki_import_files", {
+        projectId: project.id,
+        targetDir: "files",
+      });
+      if (!imported || imported.length === 0) return;
+      const nextTree = await loadTree();
+      onProjectsChanged?.();
+      const first = imported[0]!;
+      await loadEntry("wiki", first.relativePath, { treeSnapshot: nextTree });
+      setStatusNote({
+        tone: "ok",
+        text: imported.length === 1
+          ? `已导入 ${first.relativePath}`
+          : `已导入 ${imported.length} 个文件到项目资料库`,
+      });
+    } catch (err) {
+      setStatusNote({ tone: "err", text: errorText(err, "导入文件失败") });
+    } finally {
+      setImportingFiles(false);
+    }
+  }, [importingFiles, loadEntry, loadTree, onProjectsChanged, project.id]);
 
   const defaultCreateDir = tree?.defaultCreatePrefix ?? "wiki";
 
@@ -418,6 +618,7 @@ export function ProjectWikiView({
       });
       setInlineAction(null);
       setMissingWikiTarget(null);
+      setActiveAsset(null);
       await loadTree();
       setDoc(created);
       setDraftContent(created.content);
@@ -476,9 +677,9 @@ export function ProjectWikiView({
           args: { projectId: project.id, fromPath, toPath },
         });
         setInlineAction(null);
-        await loadTree();
+        const nextTree = await loadTree();
         if (activeSelection.rootKey === "wiki" && activeSelection.relativePath === fromPath) {
-          await loadDoc("wiki", res.toPath);
+          await loadEntry("wiki", res.toPath, { treeSnapshot: nextTree });
         }
         setStatusNote({ tone: "ok", text: `已重命名为 ${res.toPath}` });
       } catch (err) {
@@ -494,12 +695,12 @@ export function ProjectWikiView({
         args: { projectId: project.id, relativePath },
       });
       setConfirmDeletePath(null);
-      await loadTree();
+      const nextTree = await loadTree();
       if (
         activeSelection.rootKey === "wiki"
         && (activeSelection.relativePath === relativePath || activeSelection.relativePath.startsWith(`${relativePath}/`))
       ) {
-        await loadDoc("wiki", "AGENTS.md");
+        await loadEntry("wiki", "AGENTS.md", { treeSnapshot: nextTree });
       }
       setStatusNote({ tone: "ok", text: `已删除 ${relativePath}` });
     } catch (err) {
@@ -517,6 +718,7 @@ export function ProjectWikiView({
       });
       await loadTree();
       onProjectsChanged?.();
+      setActiveAsset(null);
       setDoc(res.document);
       setDraftContent(res.document.content);
       setActiveSelection({ rootKey: "wiki", relativePath: res.document.relativePath });
@@ -575,8 +777,8 @@ export function ProjectWikiView({
 
   const renderedMarkdown = useMemo(() => {
     const raw = viewMode === "split" ? draftContent : (doc?.content ?? "");
-    return preprocessWikiLinks(stripFrontmatterForRender(raw));
-  }, [doc?.content, draftContent, viewMode]);
+    return preprocessWikiLinks(stripFrontmatterForRender(raw), project.id, doc?.relativePath);
+  }, [doc?.content, doc?.relativePath, draftContent, project.id, viewMode]);
 
   const renderTreeNodes = (nodes: ProjectWikiNode[], depth = 0) => (
     <div className="pw-tree-list" role="group">
@@ -661,13 +863,13 @@ export function ProjectWikiView({
               className="pw-tree-row"
               aria-current={isSelected ? "page" : undefined}
               title={node.relativePath}
-              onClick={() => requestSelectDoc(node.rootKey, node.relativePath)}
+              onClick={() => requestSelectDoc(node.rootKey, node.relativePath, node)}
             >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4 2.2h5.2l3 3v8.6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
-                <path d="M9 2.4v3h3" />
-              </svg>
+              <ProjectLibraryFileGlyph node={node} />
               <span className="pw-tree-label">{node.title || node.name}</span>
+              {node.fileKind === "asset" && (
+                <span className="pw-tree-ext-tag">{formatAssetExtTag(node.name)}</span>
+              )}
             </button>
             {!node.readonly && (
               <div className="pw-tree-row-actions">
@@ -740,6 +942,22 @@ export function ProjectWikiView({
                   <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M4 2.2h5.2l3 3v8.6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
                     <path d="M8 7v4M6 9h4" />
+                  </svg>
+                </button>
+              )} />
+              <Tooltip content="导入本地文件" placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pw-head-icon-btn"
+                  aria-label="导入本地文件"
+                  disabled={importingFiles}
+                  onClick={() => { void handleImportLocalFiles(); }}
+                >
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 10.5V2.8" />
+                    <path d="m5.2 5.6 2.8-2.8 2.8 2.8" />
+                    <path d="M2.8 10.8v1.6a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1v-1.6" />
                   </svg>
                 </button>
               )} />
@@ -842,10 +1060,10 @@ export function ProjectWikiView({
               </div>
             </div>
 
-            {/* Wiki Markdown Tree */}
+            {/* Project Library Tree (Wiki Docs & Durable Files) */}
             <div className="pw-tree-section">
               <div className="pw-tree-section-head">
-                <span className="pw-tree-section-title">Wiki 文档</span>
+                <span className="pw-tree-section-title">项目资料</span>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                   {project.wikiCurating && (
                     <span className="pw-tree-pill" title="系统正在后台增量提炼项目资料">沉淀中…</span>
@@ -938,8 +1156,8 @@ export function ProjectWikiView({
         </aside>
       )}
 
-      {/* Main Document Reading / Editing Stage */}
-      <section className="pw-stage" aria-label={doc?.title || "项目文档舞台"}>
+      {/* Main Document / Asset Reading & Editing Stage */}
+      <section className="pw-stage" aria-label={activeAsset?.name || doc?.title || "项目文档舞台"}>
         <div className="pw-doc-bar">
           <div className="pw-doc-bar-left">
             <Tooltip content={treeOpen ? "收起资料目录" : "展开资料目录"} placement="down" renderAnchor={(props) => (
@@ -956,10 +1174,14 @@ export function ProjectWikiView({
                 </svg>
               </button>
             )} />
-            <span className="pw-doc-path" title={doc?.absolutePath}>
-              {doc?.relativePath || activeSelection.relativePath}
+            <span className="pw-doc-path" title={doc?.absolutePath || activeAsset?.relativePath}>
+              {activeAsset?.relativePath || doc?.relativePath || activeSelection.relativePath}
             </span>
-            {doc && (
+            {activeAsset ? (
+              <span className="pw-source-tag" data-readonly={activeAsset.readonly || undefined}>
+                {activeAsset.source === "reference" ? "参考文件 · 只读" : "项目资料文件"}
+              </span>
+            ) : doc && (
               <span className="pw-source-tag" data-readonly={doc.readonly || undefined}>
                 {doc.source === "repo_agents"
                   ? "仓库原生规范 · 只读"
@@ -974,7 +1196,7 @@ export function ProjectWikiView({
           </div>
 
           <div className="pw-doc-bar-right">
-            {doc && !doc.readonly && (
+            {!activeAsset && doc && !doc.readonly && (
               <div className="pw-mode-seg" role="tablist" aria-label="视图模式">
                 {(["read", "edit", "split"] as const).map((m) => (
                   <button
@@ -991,7 +1213,7 @@ export function ProjectWikiView({
               </div>
             )}
 
-            {isDirty && (
+            {!activeAsset && isDirty && (
               <>
                 <Button
                   variant="text"
@@ -1014,7 +1236,7 @@ export function ProjectWikiView({
               </>
             )}
 
-            {doc && !doc.readonly && doc.relativePath === "AGENTS.md" && onBootstrapProject && (
+            {!activeAsset && doc && !doc.readonly && doc.relativePath === "AGENTS.md" && onBootstrapProject && (
               <Button
                 variant="glass"
                 size="small"
@@ -1024,7 +1246,20 @@ export function ProjectWikiView({
               </Button>
             )}
 
-            {doc && onCreateTaskFromDoc && (
+            {activeAsset && onCreateTaskFromDoc && (
+              <Button
+                variant="glass"
+                size="small"
+                onClick={() => {
+                  const seed = `请基于项目资料文件「${activeAsset.name}」（${activeAsset.relativePath}）推进以下事项：\n`;
+                  onCreateTaskFromDoc({ projectId: project.id, initialText: seed });
+                }}
+              >
+                基于此文件建任务
+              </Button>
+            )}
+
+            {!activeAsset && doc && onCreateTaskFromDoc && (
               <Button
                 variant="glass"
                 size="small"
@@ -1037,7 +1272,7 @@ export function ProjectWikiView({
               </Button>
             )}
 
-            {doc && (
+            {!activeAsset && doc && (
               <Tooltip content="在外部编辑器打开" placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
@@ -1073,7 +1308,7 @@ export function ProjectWikiView({
                 onClick={async () => {
                   const target = pendingSwitchTarget;
                   const ok = await handleSave();
-                  if (ok) void loadDoc(target.rootKey, target.relativePath);
+                  if (ok) void loadEntry(target.rootKey, target.relativePath);
                 }}
               >
                 保存并切换
@@ -1084,7 +1319,7 @@ export function ProjectWikiView({
                 onClick={() => {
                   const target = pendingSwitchTarget;
                   setPendingSwitchTarget(null);
-                  void loadDoc(target.rootKey, target.relativePath);
+                  void loadEntry(target.rootKey, target.relativePath);
                 }}
               >
                 放弃修改
@@ -1122,8 +1357,27 @@ export function ProjectWikiView({
           </div>
         )}
 
-        <div className="pw-doc-body" data-mode={viewMode}>
-          {docLoading && !doc ? (
+        <div className="pw-doc-body" data-mode={activeAsset ? "asset" : viewMode}>
+          {activeAsset ? (
+            <div className="pw-asset-stage">
+              <WorkspaceFilePreview
+                target={{
+                  scope: "project",
+                  projectId: project.id,
+                  rootKey: activeAsset.rootKey,
+                  relativePath: activeAsset.relativePath,
+                  name: activeAsset.name,
+                  mimeType: inferPreviewMimeType({
+                    name: activeAsset.name,
+                    mimeType: activeAsset.mimeType ?? "",
+                  }),
+                  size: activeAsset.size ?? 0,
+                  updatedAt: activeAsset.updatedAt,
+                }}
+                onOpenLink={handleMarkdownLink}
+              />
+            </div>
+          ) : docLoading && !doc ? (
             <div className="pw-doc-loading">正在读取文档…</div>
           ) : !doc ? (
             <div className="pw-doc-loading">从左侧选择一份文档查看或编辑</div>

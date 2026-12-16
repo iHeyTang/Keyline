@@ -39,8 +39,10 @@ import { runBuiltinToolHeadless } from "../builtin-tools.ts";
 import {
   buildProjectWikiTree,
   ensureProjectWikiScaffold,
+  inspectProjectWikiFileEntry,
   readProjectWikiFile,
   resolveProjectWikiRoot,
+  saveProjectWikiFileFromSource,
   searchProjectWikiDirect,
   writeProjectWikiFile,
 } from "../project-wiki.ts";
@@ -1108,7 +1110,16 @@ export async function handleWorkspaceMcpTool(
         if (!relativePath) throw new Error("请提供 relativePath。");
         const rootKey = typeof args.rootKey === "string" && args.rootKey.trim() ? args.rootKey.trim() : "wiki";
         const project = ws.getProject(projectId);
-        return readProjectWikiFile(ctx.store.orgWorkspaceRoot(project.orgId), project, rootKey, relativePath);
+        const orgWorkspaceDir = ctx.store.orgWorkspaceRoot(project.orgId);
+        const meta = inspectProjectWikiFileEntry(orgWorkspaceDir, project, rootKey, relativePath);
+        if (meta.fileKind === "asset") {
+          return {
+            ...meta,
+            isAsset: true,
+            note: "该文件为项目资料库中的非文本附件，可直接通过 absolutePath 读取或在项目资料库中预览/下载。",
+          };
+        }
+        return readProjectWikiFile(orgWorkspaceDir, project, rootKey, relativePath);
       }
 
       case "project_wiki_write": {
@@ -1143,6 +1154,74 @@ export async function handleWorkspaceMcpTool(
         });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return { saved: true, document: savedDoc };
+      }
+
+      case "project_wiki_save_file": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前外部会话权限不允许直接归档文件到项目资料库。");
+        }
+        const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        const inferredId = !requestedId && grant.rootTaskId
+          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
+          : undefined;
+        const projectId = requestedId || inferredId;
+        if (!projectId) {
+          throw new Error("请提供 projectId（可先调用 project_list 查看项目列表）。");
+        }
+        const artifactId = typeof args.artifactId === "string" ? args.artifactId.trim() : "";
+        const rawSourcePath = typeof args.sourcePath === "string" ? args.sourcePath.trim() : "";
+        if (artifactId && rawSourcePath) {
+          throw new Error("请仅提供 sourcePath 或 artifactId 中的一项。");
+        }
+        if (!artifactId && !rawSourcePath) {
+          throw new Error("请提供要归档到项目资料库的 sourcePath 或 artifactId。");
+        }
+
+        let sourceAbsolutePath: string;
+        let fallbackFileName: string | undefined;
+        if (artifactId) {
+          const resolved = ctx.store.resolveArtifactBlobPath(artifactId);
+          sourceAbsolutePath = resolved.path;
+          fallbackFileName = resolved.artifact.name;
+        } else {
+          const candidate = resolveGrantPath(grant, rawSourcePath);
+          if (!candidate || !existsSync(candidate)) {
+            throw new Error("找不到要归档的源文件。");
+          }
+          if (basename(candidate) === "mcp.json") {
+            throw new Error("不允许归档内部运行时配置文件。");
+          }
+          sourceAbsolutePath = candidate;
+        }
+
+        const relativePath = typeof args.relativePath === "string" ? args.relativePath.trim() : undefined;
+        const overwrite = typeof args.overwrite === "boolean" ? args.overwrite : true;
+        const project = ws.getProject(projectId);
+        const savedFile = saveProjectWikiFileFromSource(
+          ctx.store.orgWorkspaceRoot(project.orgId),
+          project,
+          {
+            sourceAbsolutePath,
+            ...(relativePath ? { relativePath } : {}),
+            ...(fallbackFileName ? { fallbackFileName } : {}),
+            overwrite,
+          },
+        );
+        ctx.store.syncProjectWikiFts(project);
+        ctx.callbacks.onProjectWikiWritten?.({
+          projectId: project.id,
+          relativePath: savedFile.relativePath,
+          rootTaskId: grant.rootTaskId,
+          taskId: grant.taskId,
+          runId: grant.runId,
+        });
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        return {
+          saved: true,
+          file: savedFile,
+          wikiLink: savedFile.wikiLink,
+          hint: "该文件已直接落盘至项目资料库并出现在目录树中，后续任务也会自动感知；在项目 Wiki 文档中可用相对路径或 [[relativePath|文件名]] 引用，在回复中可用 wikiLink 直达项目资料库。",
+        };
       }
 
       case "project_wiki_search": {

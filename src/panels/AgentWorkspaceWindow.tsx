@@ -2740,10 +2740,22 @@ export function AgentWorkspaceWindow({
           .catch((failure) => setError(errorText(failure)));
         return;
       }
+      if (internal.kind === "wiki") {
+        openProjectNavRef.current(internal.projectId, {
+          openWiki: true,
+          wikiPath: internal.relativePath,
+        });
+        return;
+      }
       return;
     }
     void invoke("agent_open_link", { url }).catch((failure) => setError(errorText(failure)));
   };
+
+  const openProjectNavRef = useRef<(
+    projectId: string,
+    opts?: { openWiki?: boolean; openTools?: boolean; toolId?: string; toolsTab?: "shortcuts"; openMoveModal?: boolean; wikiPath?: string; wikiRootKey?: string },
+  ) => void>(() => {});
 
   const openExternalLink = useCallback((url: string) => {
     openExternalLinkImplRef.current(url);
@@ -4899,6 +4911,7 @@ export function AgentWorkspaceWindow({
     setTasksRailRevealSeq((n) => n + 1);
     setSection("tasks");
   }, [matters, selectedTaskId, setSection, xrayMatterId]);
+  openProjectNavRef.current = openProjectNav;
 
   const openGlobalToolsPage = useCallback((toolId: string) => {
     setPartnerConfigMode(null);

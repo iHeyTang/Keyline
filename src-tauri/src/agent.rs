@@ -1968,6 +1968,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "project_wiki_tree",
     "project_wiki_read",
     "project_wiki_write",
+    "project_wiki_save_file",
     "project_wiki_mkdir",
     "project_wiki_rename",
     "project_wiki_delete",
@@ -4743,12 +4744,14 @@ struct WorkspaceStreamQuery {
     agent_id: Option<String>,
     task_id: Option<String>,
     org_id: Option<String>,
+    project_id: Option<String>,
     root_key: Option<String>,
     relative_path: String,
 }
 
 fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStreamQuery> {
-    if !uri.path().starts_with("/_ws/") {
+    let path = uri.path();
+    if !path.starts_with("/_ws/") && !path.starts_with("/_ws_poster/") {
         return None;
     }
     let parsed = tauri::Url::parse(&uri.to_string()).ok()?;
@@ -4756,6 +4759,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
     let mut agent_id = None;
     let mut task_id = None;
     let mut org_id = None;
+    let mut project_id = None;
     let mut root_key = None;
     let mut relative_path = String::new();
     for (k, v) in parsed.query_pairs() {
@@ -4768,12 +4772,13 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
             "agentId" => agent_id = Some(val),
             "taskId" => task_id = Some(val),
             "orgId" => org_id = Some(val),
+            "projectId" => project_id = Some(val),
             "rootKey" => root_key = Some(val),
             "path" => relative_path = val,
             _ => {}
         }
     }
-    if !matches!(scope.as_str(), "agent" | "matter" | "org") || relative_path.trim().is_empty() {
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project") || relative_path.trim().is_empty() {
         return None;
     }
     Some(WorkspaceStreamQuery {
@@ -4781,6 +4786,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
         agent_id,
         task_id,
         org_id,
+        project_id,
         root_key,
         relative_path,
     })
@@ -5032,6 +5038,64 @@ pub(crate) async fn agent_workspace_save_file(
     .map_err(|_| WORKER_ERROR.to_owned())?
 }
 
+#[tauri::command]
+pub(crate) async fn agent_project_wiki_import_files(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, files::FileSaveState>,
+    project_id: String,
+    target_dir: Option<String>,
+) -> Result<Vec<Value>, String> {
+    launcher_only(&window)?;
+    let clean_project_id = project_id.trim().to_owned();
+    if clean_project_id.is_empty() {
+        return Err("请提供有效的项目标识。".into());
+    }
+    let slot = files::window_slot(window.label()).ok_or("当前窗口无法导入文件。")?;
+    let _dialog = state.begin(slot)?;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        files::pick_files(&window, "导入文件到项目资料库")
+    })
+    .await
+    .map_err(|_| "无法打开文件选择对话框。")??;
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let clean_dir = target_dir
+        .map(|s| s.trim().trim_matches('/').to_owned())
+        .filter(|s| !s.is_empty());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut imported = Vec::with_capacity(selected.len());
+        let mut seen = std::collections::HashSet::new();
+        for path in selected {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let rel_path = match &clean_dir {
+                Some(dir) => format!("{dir}/{file_name}"),
+                None => format!("files/{file_name}"),
+            };
+            let res = app.state::<AgentState>().call(
+                &app,
+                "project_wiki_save_file",
+                json!({
+                    "projectId": clean_project_id,
+                    "sourcePath": path.to_string_lossy(),
+                    "relativePath": rel_path,
+                    "overwrite": true,
+                }),
+            )?;
+            imported.push(res);
+        }
+        Ok(imported)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR.to_owned())?
+}
+
 fn serve_workspace_file_protocol(
     app: &AppHandle,
     method: &Method,
@@ -5044,7 +5108,7 @@ fn serve_workspace_file_protocol(
         query.agent_id.as_deref(),
         query.task_id.as_deref(),
         query.org_id.as_deref(),
-        None,
+        query.project_id.as_deref(),
         query.root_key.as_deref(),
         Some(&query.relative_path),
     ) else {
@@ -5260,7 +5324,7 @@ fn serve_workspace_poster_protocol(
         query.agent_id.as_deref(),
         query.task_id.as_deref(),
         query.org_id.as_deref(),
-        None,
+        query.project_id.as_deref(),
         query.root_key.as_deref(),
         Some(&query.relative_path),
     ) else {
@@ -5659,8 +5723,41 @@ mod tests {
                 agent_id: Some("agent:director".into()),
                 task_id: None,
                 org_id: None,
+                project_id: None,
                 root_key: Some("agent".into()),
                 relative_path: "renders/片头.mp4".into(),
+            })
+        );
+        let project_uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.pdf?scope=project&projectId=proj-1&rootKey=wiki&path=files%2Fspec.pdf&v=1"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_workspace_stream_query(&project_uri),
+            Some(WorkspaceStreamQuery {
+                scope: "project".into(),
+                agent_id: None,
+                task_id: None,
+                org_id: None,
+                project_id: Some("proj-1".into()),
+                root_key: Some("wiki".into()),
+                relative_path: "files/spec.pdf".into(),
+            })
+        );
+        let poster_uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws_poster/poster.jpg?scope=project&projectId=proj-1&rootKey=wiki&path=files%2Fdemo.mp4"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_workspace_stream_query(&poster_uri),
+            Some(WorkspaceStreamQuery {
+                scope: "project".into(),
+                agent_id: None,
+                task_id: None,
+                org_id: None,
+                project_id: Some("proj-1".into()),
+                root_key: Some("wiki".into()),
+                relative_path: "files/demo.mp4".into(),
             })
         );
         let invalid_scope: tauri::http::Uri =

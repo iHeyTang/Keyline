@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -11,6 +11,8 @@ import {
   computeWikiCurationDelayMs,
   curateProjectWikiWithCompleter,
   evaluateProjectWikiSignal,
+  isCuratorArchivableArtifact,
+  normalizeCuratorAssetTargetPath,
   normalizeCuratorTargetPath,
   parseProjectWikiCurationOutput,
   upsertMarkdownSection,
@@ -711,4 +713,134 @@ test("UI surfaces wire autoCurateProjectWiki toggle and live wikiRevision/wikiCu
   const wikiViewSrc = readFileSync(join(REPO_ROOT, "src/panels/ProjectWikiView.tsx"), "utf8");
   assert.match(wikiViewSrc, /project\.wikiRevision/);
   assert.match(wikiViewSrc, /project\.wikiCurating/);
+});
+
+test("ProjectWikiCurator safely evaluates and archives durable task artifacts while blocking secrets & noise", async () => {
+  assert.equal(isCuratorArchivableArtifact({ name: "Mofli-DeveloperID.cer", size: 1566 }), true);
+  assert.equal(isCuratorArchivableArtifact({ name: "Mofli.certSigningRequest", size: 1024 }), true);
+  assert.equal(isCuratorArchivableArtifact({ name: "architecture-spec.pdf", size: 240_000 }), true);
+  assert.equal(isCuratorArchivableArtifact({ name: "signing.p12", size: 4096 }), false);
+  assert.equal(isCuratorArchivableArtifact({ name: "prod.env", size: 200 }), false);
+  assert.equal(isCuratorArchivableArtifact({ name: "id_rsa", size: 1600 }), false);
+  assert.equal(isCuratorArchivableArtifact({ name: "Mofli-v0.3.2.dmg", size: 10_000_000 }), false);
+  assert.equal(isCuratorArchivableArtifact({ name: "screenshot-123.png", size: 120_000 }), false);
+  assert.equal(isCuratorArchivableArtifact({ name: "huge-export.pdf", size: 30 * 1024 * 1024 }), false);
+
+  assert.equal(normalizeCuratorAssetTargetPath("releases/cert.cer"), "files/releases/cert.cer");
+  assert.equal(normalizeCuratorAssetTargetPath("wiki/releases/cert.cer"), "wiki/releases/cert.cer");
+  assert.equal(normalizeCuratorAssetTargetPath("AGENTS.md"), null);
+
+  const dir = mkdtempSync(join(tmpdir(), "keyline-wiki-cur-art-"));
+  const orgDir = join(dir, "org");
+  const blobDir = join(dir, "blobs");
+  mkdirSync(orgDir, { recursive: true });
+  mkdirSync(blobDir, { recursive: true });
+
+  const cerPath = join(blobDir, "art-cer-1");
+  writeFileSync(cerPath, Buffer.from([0x30, 0x82, 0x01, 0x05, 0xaa, 0xbb]));
+  const sneakyKeyPath = join(blobDir, "art-key-1");
+  writeFileSync(sneakyKeyPath, "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----\n", "utf8");
+
+  const project = {
+    id: "proj-mofli",
+    orgId: "org-1",
+    name: "Mofli Deskpet",
+    slug: "mofli-deskpet",
+    description: "",
+    instructions: "",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  try {
+    const sig = evaluateProjectWikiSignal({
+      kind: "turn_delivered",
+      projectId: project.id,
+      text: "已签发证书，见下方文件。",
+      hasDurableArtifacts: true,
+    });
+    assert.equal(sig.eligible, true);
+
+    const sources = new Map([
+      ["art-cer-1", { path: cerPath, name: "Mofli-DeveloperID.cer", mimeType: "application/pkix-cert", size: 6 }],
+      ["art-key-1", { path: sneakyKeyPath, name: "looks-harmless.txt", mimeType: "text/plain", size: 70 }],
+    ]);
+
+    const res = await curateProjectWikiWithCompleter(
+      async (_sys, userPrompt) => {
+        assert.match(userPrompt, /art-cer-1/);
+        return JSON.stringify({
+          skip: false,
+          reason: "归档签名证书并登记索引",
+          operations: [
+            {
+              op: "archive_artifact",
+              artifactId: "art-cer-1",
+              relativePath: "files/releases/Mofli-DeveloperID.cer",
+            },
+            {
+              op: "archive_artifact",
+              artifactId: "art-key-1",
+              relativePath: "files/releases/looks-harmless.txt",
+            },
+            {
+              op: "append_bullets",
+              relativePath: "wiki/runbook.md",
+              sectionHeading: "签名资料",
+              bullets: ["Developer ID 证书已归档：[[files/releases/Mofli-DeveloperID.cer|Mofli-DeveloperID.cer]]"],
+            },
+          ],
+        });
+      },
+      {
+        orgWorkspaceDir: orgDir,
+        project,
+        evidence: [
+          {
+            kind: "turn",
+            matterId: "m-1",
+            matterTitle: "v0.3.2 签名发布",
+            at: Date.now(),
+            headline: "首轮交付",
+            body: "已完成 Developer ID 证书签发与公证，证书有效期至 2028-01-15。",
+          },
+        ],
+        candidateArtifacts: [
+          {
+            id: "art-cer-1",
+            name: "Mofli-DeveloperID.cer",
+            mimeType: "application/pkix-cert",
+            size: 6,
+            matterId: "m-1",
+            matterTitle: "v0.3.2 签名发布",
+            at: Date.now(),
+          },
+          {
+            id: "art-key-1",
+            name: "looks-harmless.txt",
+            mimeType: "text/plain",
+            size: 70,
+            matterId: "m-1",
+            matterTitle: "v0.3.2 签名发布",
+            at: Date.now(),
+          },
+        ],
+        resolveArtifactSource: (id) => sources.get(id) ?? null,
+        dateStamp: "2026-12-16",
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.ok(res.writtenPaths.includes("files/releases/Mofli-DeveloperID.cer"));
+    assert.ok(res.writtenPaths.includes("wiki/runbook.md"));
+    assert.equal(
+      res.writtenPaths.includes("files/releases/looks-harmless.txt"),
+      false,
+      "File containing PRIVATE KEY PEM block must be rejected even if filename looks harmless",
+    );
+    const archivedAbs = join(orgDir, "projects", "mofli-deskpet", "files", "releases", "Mofli-DeveloperID.cer");
+    assert.equal(existsSync(archivedAbs), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

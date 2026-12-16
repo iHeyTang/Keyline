@@ -626,6 +626,7 @@ export interface TaskProjectInput {
 }
 
 export type ProjectWikiEntrySource = "wiki" | "repo_agents" | "reference";
+export type ProjectWikiFileKind = "markdown" | "text" | "asset";
 
 export interface ProjectWikiNode {
   name: string;
@@ -633,11 +634,27 @@ export interface ProjectWikiNode {
   kind: "file" | "dir";
   source: ProjectWikiEntrySource;
   rootKey: string;
+  fileKind?: ProjectWikiFileKind;
+  mimeType?: string;
   title?: string;
   size?: number;
   updatedAt?: number;
   readonly?: boolean;
   children?: ProjectWikiNode[];
+}
+
+export interface ProjectWikiSavedFile {
+  projectId: string;
+  rootKey: string;
+  source: ProjectWikiEntrySource;
+  relativePath: string;
+  absolutePath: string;
+  name: string;
+  fileKind: ProjectWikiFileKind;
+  mimeType: string;
+  size: number;
+  updatedAt: number;
+  wikiLink: string;
 }
 
 export interface ProjectWikiReferenceGroup {

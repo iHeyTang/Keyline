@@ -272,4 +272,118 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("archives non-text/binary project files into Library, lists them in tree & FTS, streams bytes, and includes curation guidance", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-proj-assets-"));
+    const downloadsDir = join(dir, "downloads");
+    mkdirSync(downloadsDir, { recursive: true });
+    const cerBytes = Buffer.from([0x30, 0x82, 0x01, 0x0a, 0x02, 0x82, 0x01, 0x01, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+    const cerSource = join(downloadsDir, "Mofli-Bowong-DeveloperID-20261216.cer");
+    writeFileSync(cerSource, cerBytes);
+    const csrContent = "-----BEGIN CERTIFICATE REQUEST-----\nMIICljCCAX4CAQAwUTE=\n-----END CERTIFICATE REQUEST-----\n";
+    const csrSource = join(downloadsDir, "Mofli-Bowong-DeveloperID-20261216.certSigningRequest");
+    writeFileSync(csrSource, csrContent, "utf8");
+
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const org = store.workspace.upsertOrganization({ name: "Mofli 团队", activate: true });
+      const proj = await engine.handle("project_upsert", {
+        orgId: org.id,
+        name: "Mofli Deskpet",
+      });
+
+      // 1. Archive binary .cer directly from local sourcePath into wiki/releases/
+      const savedCer = await engine.handle("project_wiki_save_file", {
+        projectId: proj.id,
+        sourcePath: cerSource,
+        relativePath: "wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer",
+      });
+      assert.equal(savedCer.fileKind, "asset");
+      assert.equal(savedCer.mimeType, "application/pkix-cert");
+      assert.equal(savedCer.relativePath, "wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer");
+      assert.equal(savedCer.wikiLink, `keyline://wiki/${encodeURIComponent(proj.id)}/wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer`);
+      assert.deepEqual(readFileSync(savedCer.absolutePath), cerBytes);
+
+      // 2. Archive CSR from a stored Keyline artifactId into default files/ directory
+      const art = store.putArtifactFromFile(null, "Mofli-Bowong-DeveloperID-20261216.certSigningRequest", "application/pkcs10", csrSource, undefined, org.id);
+      const savedCsr = await engine.handle("project_wiki_save_file", {
+        projectId: proj.id,
+        artifactId: art.id,
+      });
+      assert.equal(savedCsr.fileKind, "asset");
+      assert.equal(savedCsr.relativePath, "files/Mofli-Bowong-DeveloperID-20261216.certSigningRequest");
+      assert.equal(readFileSync(savedCsr.absolutePath, "utf8"), csrContent);
+
+      // 3. Tree exposes BOTH wiki/releases/*.cer and files/*.certSigningRequest (no longer filtered out!)
+      const tree = await engine.handle("project_wiki_tree", { projectId: proj.id });
+      const flatten = (nodes) => nodes.flatMap((n) => (n.kind === "file" ? [n] : flatten(n.children ?? [])));
+      const allFiles = flatten(tree.wikiNodes);
+      const cerNode = allFiles.find((n) => n.relativePath === "wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer");
+      const csrNode = allFiles.find((n) => n.relativePath === "files/Mofli-Bowong-DeveloperID-20261216.certSigningRequest");
+      assert.ok(cerNode, "Binary .cer must appear in project_wiki_tree");
+      assert.equal(cerNode.fileKind, "asset");
+      assert.equal(cerNode.mimeType, "application/pkix-cert");
+      assert.ok(csrNode, "CSR file in files/ must appear in project_wiki_tree");
+      assert.equal(csrNode.fileKind, "asset");
+
+      // 4. Text-only project_wiki_read refuses binary assets cleanly, while workspace_file_read streams exact bytes
+      await assert.rejects(
+        async () => engine.handle("project_wiki_read", {
+          projectId: proj.id,
+          rootKey: "wiki",
+          relativePath: "wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer",
+        }),
+        /非文本附件/,
+      );
+      const chunk = await engine.handle("workspace_file_read", {
+        scope: "project",
+        projectId: proj.id,
+        rootKey: "wiki",
+        relativePath: "wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer",
+        offset: 0,
+        length: 1024,
+      });
+      assert.deepEqual(Buffer.from(chunk.base64, "base64"), cerBytes);
+
+      // 5. Fulltext search finds archived binary files by filename
+      const searchHits = store.workspaceFulltextSearch("DeveloperID", org.id, 10);
+      assert.ok(
+        searchHits.wiki.some((h) => h.relativePath === "wiki/releases/Mofli-Bowong-DeveloperID-20261216.cer"),
+        "Archived .cer file must be searchable in workspaceFulltextSearch",
+      );
+
+      // 6. Prompt context indexes archived assets AND teaches autonomous Artifact-vs-Library judgment
+      const promptSection = buildProjectContextPromptSection({
+        orgWorkspaceDir: store.orgWorkspaceRoot(org.id),
+        project: proj,
+      });
+      assert.match(promptSection, /wiki\/releases\/Mofli-Bowong-DeveloperID-20261216\.cer/);
+      assert.match(promptSection, /files\/Mofli-Bowong-DeveloperID-20261216\.certSigningRequest/);
+      assert.match(promptSection, /project_wiki_save_file/);
+      assert.match(promptSection, /产物 vs 项目资料库自主沉淀准则/);
+
+      // 7. Security: cannot overwrite AGENTS.md or traverse outside library root
+      await assert.rejects(
+        async () => engine.handle("project_wiki_save_file", {
+          projectId: proj.id,
+          sourcePath: csrSource,
+          relativePath: "AGENTS.md",
+        }),
+        /AGENTS\.md/,
+      );
+      await assert.rejects(
+        async () => engine.handle("project_wiki_save_file", {
+          projectId: proj.id,
+          sourcePath: csrSource,
+          relativePath: "../escape.csr",
+        }),
+        /不允许的目录段/,
+      );
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

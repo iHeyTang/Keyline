@@ -308,6 +308,23 @@
   color: var(--keyline-status-warning, #f59e0b);
 }
 
+.pw-tree-ext-tag {
+  flex: none;
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-family: var(--keyline-font-mono);
+  background: var(--pp-nav-hover-bg);
+  color: var(--pp-ink-faint);
+  letter-spacing: 0.02em;
+}
+
+.pw-tree-row-wrap[data-selected="true"] .pw-tree-ext-tag {
+  background: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+  color: var(--keyline-text-secondary);
+}
+
 .pw-tree-row-actions {
   display: none;
   align-items: center;
@@ -630,6 +647,35 @@
   min-height: 0;
   display: flex;
   overflow: hidden;
+}
+
+.pw-asset-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--pp-paper-bg);
+}
+
+.pw-asset-stage .agent-file-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+  border: 0;
+}
+
+.pw-asset-stage .agent-file-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.pw-asset-stage .agent-video-shell[data-variant="modal"] .agent-video-element {
+  max-height: calc(100vh - 200px);
 }
 
 .pw-doc-loading {

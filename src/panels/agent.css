@@ -233,7 +233,8 @@
   white-space: normal;
   text-decoration: none;
 }
-.agent-markdown-link[data-reference-kind="artifact"] {
+.agent-markdown-link[data-reference-kind="artifact"],
+.agent-markdown-link[data-reference-kind="wiki"] {
   --keyline-button-fill: var(--keyline-surface-card);
   box-shadow: inset 0 0 0 1px var(--keyline-surface-border);
 }

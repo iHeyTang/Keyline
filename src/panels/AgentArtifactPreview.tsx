@@ -491,6 +491,7 @@ function workspaceCommandPayload(target: WorkspaceFileTarget) {
     agentId: target.agentId ?? null,
     taskId: target.taskId ?? null,
     orgId: target.orgId ?? null,
+    projectId: target.projectId ?? null,
     rootKey: target.rootKey ?? null,
     relativePath: target.relativePath,
   };
@@ -1723,7 +1724,7 @@ export function WorkspaceFilePreview({
   onClose?: () => void;
   onOpenLink(href: string): void;
 }) {
-  const key = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
+  const key = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
   const file = useMemo<AgentArtifactFile>(() => ({
     id: key,
     name: target.name,

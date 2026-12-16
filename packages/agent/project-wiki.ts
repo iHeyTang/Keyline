@@ -1,5 +1,6 @@
 import {
   type BigIntStats,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,15 +19,20 @@ import {
   type MatterDocument,
   type ProjectWikiDocument,
   type ProjectWikiEntrySource,
+  type ProjectWikiFileKind,
   type ProjectWikiLegacyPinnedDoc,
   type ProjectWikiNode,
   type ProjectWikiReferenceGroup,
+  type ProjectWikiSavedFile,
   type TaskProject,
 } from "./protocol.ts";
+import { inferMimeType } from "./workspace-isolation.ts";
 
 export const PROJECT_AGENTS_FILENAME = "AGENTS.md";
 export const PROJECT_WIKI_SUBDIR = "wiki";
+export const PROJECT_FILES_SUBDIR = "files";
 const MAX_WIKI_FILE_BYTES = 512 * 1024;
+export const MAX_WIKI_ASSET_BYTES = 200 * 1024 * 1024;
 const MAX_SCAN_DEPTH = 5;
 const MAX_SCAN_NODES = 300;
 const IGNORED_NAMES = new Set([
@@ -62,6 +68,29 @@ const TEXT_EXTENSIONS = new Set([
   ".html",
   ".xml",
 ]);
+
+export function classifyProjectWikiFileKind(fileName: string): ProjectWikiFileKind {
+  const ext = extname(fileName).toLowerCase();
+  if (ext === ".md" || ext === ".markdown") return "markdown";
+  if (ext && TEXT_EXTENSIONS.has(ext)) return "text";
+  return "asset";
+}
+
+export function buildProjectWikiInternalLink(projectId: string, relativePath: string): string {
+  const normalized = normalizeWikiRelativePath(relativePath);
+  const encodedPath = normalized
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `keyline://wiki/${encodeURIComponent(projectId.trim())}/${encodedPath}`;
+}
+
+function formatByteSizeCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MiB`;
+}
 
 export function slugifyProjectName(name: string, fallbackId?: string): string {
   const cleaned = name
@@ -433,6 +462,7 @@ function sortWikiNodes(nodes: ProjectWikiNode[]): ProjectWikiNode[] {
 
 function scanDirectoryRecursive(params: {
   dirPath: string;
+  canonicalRoot: string;
   baseRelative: string;
   rootKey: string;
   source: ProjectWikiEntrySource;
@@ -459,7 +489,16 @@ function scanDirectoryRecursive(params: {
     const relPath = params.baseRelative ? posix.join(params.baseRelative, name) : name;
     let stat;
     try {
-      stat = statSync(fullPath);
+      const lst = lstatSync(fullPath);
+      if (lst.isSymbolicLink()) {
+        const realTarget = realpathSync(fullPath);
+        if (!isPathInsideRoot(params.canonicalRoot, realTarget)) {
+          continue;
+        }
+        stat = statSync(realTarget);
+      } else {
+        stat = lst;
+      }
     } catch {
       continue;
     }
@@ -468,6 +507,7 @@ function scanDirectoryRecursive(params: {
       params.budget.remaining -= 1;
       const children = scanDirectoryRecursive({
         dirPath: fullPath,
+        canonicalRoot: params.canonicalRoot,
         baseRelative: relPath,
         rootKey: params.rootKey,
         source: params.source,
@@ -486,10 +526,7 @@ function scanDirectoryRecursive(params: {
         children,
       });
     } else if (stat.isFile()) {
-      const ext = extname(name).toLowerCase();
-      if (params.source === "wiki" && ext && !TEXT_EXTENSIONS.has(ext)) {
-        continue;
-      }
+      const fileKind = classifyProjectWikiFileKind(name);
       params.budget.remaining -= 1;
       result.push({
         name,
@@ -497,7 +534,9 @@ function scanDirectoryRecursive(params: {
         kind: "file",
         source: params.source,
         rootKey: params.rootKey,
-        title: readTitleQuick(fullPath, name),
+        fileKind,
+        mimeType: inferMimeType(name),
+        title: fileKind === "markdown" ? readTitleQuick(fullPath, name) : name,
         size: stat.size,
         updatedAt: Math.round(stat.mtimeMs),
         readonly: params.readonly,
@@ -556,11 +595,13 @@ export function buildProjectWikiTree(params: {
   const hasWikiSubdir = existsSync(wikiSubdir) && statSync(wikiSubdir).isDirectory();
   const defaultCreatePrefix = !isCustom || hasWikiSubdir ? PROJECT_WIKI_SUBDIR : "";
 
+  const canonicalWikiRoot = existsSync(wikiRootPath) ? realpathSync(wikiRootPath) : resolve(wikiRootPath);
   if (!isCustom && hasWikiSubdir) {
     // Promote `wiki/` children to top-level of Wiki section for zero redundant folder nesting,
-    // while keeping true relativePaths (`wiki/...`) + including any extra top-level files/dirs.
+    // while keeping true relativePaths (`wiki/...`) + including any extra top-level files/dirs (such as `files/` or `assets/`).
     const innerWikiNodes = scanDirectoryRecursive({
       dirPath: wikiSubdir,
+      canonicalRoot: canonicalWikiRoot,
       baseRelative: PROJECT_WIKI_SUBDIR,
       rootKey: "wiki",
       source: "wiki",
@@ -570,18 +611,20 @@ export function buildProjectWikiTree(params: {
     });
     const extraTopNodes = scanDirectoryRecursive({
       dirPath: wikiRootPath,
+      canonicalRoot: canonicalWikiRoot,
       baseRelative: "",
       rootKey: "wiki",
       source: "wiki",
       readonly: false,
       depth: 0,
       budget,
-      skipTopLevelNames: new Set([PROJECT_AGENTS_FILENAME, PROJECT_WIKI_SUBDIR, "assets"]),
+      skipTopLevelNames: new Set([PROJECT_AGENTS_FILENAME, PROJECT_WIKI_SUBDIR]),
     });
     wikiNodes = sortWikiNodes([...innerWikiNodes, ...extraTopNodes]);
   } else {
     wikiNodes = scanDirectoryRecursive({
       dirPath: wikiRootPath,
+      canonicalRoot: canonicalWikiRoot,
       baseRelative: "",
       rootKey: "wiki",
       source: "wiki",
@@ -610,13 +653,16 @@ export function buildProjectWikiTree(params: {
         if (stat.isFile()) {
           isFile = true;
           const fileName = basename(resolvedRef);
+          const fileKind = classifyProjectWikiFileKind(fileName);
           nodes = [{
             name: fileName,
             relativePath: fileName,
             kind: "file",
             source: "reference",
             rootKey,
-            title: readTitleQuick(resolvedRef, fileName),
+            fileKind,
+            mimeType: inferMimeType(fileName),
+            title: fileKind === "markdown" ? readTitleQuick(resolvedRef, fileName) : fileName,
             size: stat.size,
             updatedAt: Math.round(stat.mtimeMs),
             readonly: true,
@@ -624,6 +670,7 @@ export function buildProjectWikiTree(params: {
         } else if (stat.isDirectory()) {
           nodes = scanDirectoryRecursive({
             dirPath: resolvedRef,
+            canonicalRoot: realpathSync(resolvedRef),
             baseRelative: "",
             rootKey,
             source: "reference",
@@ -758,6 +805,74 @@ export function resolveProjectRootForKey(
   throw new Error(`未知的项目资料根目录：${cleanKey}`);
 }
 
+export function collectProjectWikiAssetsFlat(rootDir: string): Array<{
+  relativePath: string;
+  absolutePath: string;
+  name: string;
+  fileKind: ProjectWikiFileKind;
+  mimeType: string;
+  updatedAt: number;
+  size: number;
+}> {
+  if (!existsSync(rootDir)) return [];
+  const canonicalRoot = realpathSync(rootDir);
+  const results: Array<{
+    relativePath: string;
+    absolutePath: string;
+    name: string;
+    fileKind: ProjectWikiFileKind;
+    mimeType: string;
+    updatedAt: number;
+    size: number;
+  }> = [];
+  const walk = (dir: string, relBase: string, depth: number) => {
+    if (depth > MAX_SCAN_DEPTH || results.length >= 220) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (results.length >= 220) break;
+      const name = entry.name;
+      if (!name || name.startsWith(".") || IGNORED_NAMES.has(name)) continue;
+      const fullPath = join(dir, name);
+      const relPath = relBase ? posix.join(relBase, name) : name;
+      let stat;
+      try {
+        const lst = lstatSync(fullPath);
+        if (lst.isSymbolicLink()) {
+          const realTarget = realpathSync(fullPath);
+          if (!isPathInsideRoot(canonicalRoot, realTarget)) continue;
+          stat = statSync(realTarget);
+        } else {
+          stat = lst;
+        }
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(fullPath, relPath, depth + 1);
+      } else if (stat.isFile()) {
+        const ext = extname(name).toLowerCase();
+        if (ext === ".md" || ext === ".markdown" || ext === ".txt") continue;
+        results.push({
+          relativePath: relPath,
+          absolutePath: fullPath,
+          name,
+          fileKind: classifyProjectWikiFileKind(name),
+          mimeType: inferMimeType(name),
+          updatedAt: Math.round(stat.mtimeMs),
+          size: stat.size,
+        });
+      }
+    }
+  };
+  walk(rootDir, "", 0);
+  return results.sort((a, b) => a.relativePath.localeCompare(b.relativePath, "zh-CN", { numeric: true, sensitivity: "base" }));
+}
+
 export function readProjectWikiFile(
   orgWorkspaceDir: string,
   project: TaskProject,
@@ -771,11 +886,14 @@ export function readProjectWikiFile(
   if (!stat.isFile()) {
     throw new Error("目标不是可读取的文档文件。");
   }
+  const fileName = basename(target.absolutePath);
+  if (classifyProjectWikiFileKind(fileName) === "asset") {
+    throw new Error("该文件为非文本附件，请使用资料库文件预览或在访达中打开。");
+  }
   if (stat.size > MAX_WIKI_FILE_BYTES) {
     throw new Error("文档过大（超过 512 KB），请在外部编辑器中查看。");
   }
   const content = readFileSync(target.absolutePath, "utf8");
-  const fileName = basename(target.absolutePath);
   return {
     projectId: project.id,
     rootKey: rootKey.trim() || "wiki",
@@ -787,6 +905,134 @@ export function readProjectWikiFile(
     readonly: resolvedRoot.readonly,
     updatedAt: Math.round(stat.mtimeMs),
     size: stat.size,
+  };
+}
+
+export function inspectProjectWikiFileEntry(
+  orgWorkspaceDir: string,
+  project: TaskProject,
+  rootKey: string,
+  relativePath: string,
+): {
+  projectId: string;
+  rootKey: string;
+  source: ProjectWikiEntrySource;
+  relativePath: string;
+  absolutePath: string;
+  name: string;
+  fileKind: ProjectWikiFileKind;
+  mimeType: string;
+  size: number;
+  updatedAt: number;
+  readonly: boolean;
+  wikiLink?: string;
+} {
+  const resolvedRoot = resolveProjectRootForKey(orgWorkspaceDir, project, rootKey);
+  const rel = resolvedRoot.singleFile ?? relativePath;
+  const target = resolveSafeWikiTarget(resolvedRoot.rootDir, rel, { allowMissing: false });
+  const stat = statSync(target.absolutePath);
+  if (!stat.isFile()) {
+    throw new Error("目标不是普通文件。");
+  }
+  const name = basename(target.absolutePath);
+  const cleanRootKey = rootKey.trim() || "wiki";
+  return {
+    projectId: project.id,
+    rootKey: cleanRootKey,
+    source: resolvedRoot.source,
+    relativePath: target.normalized,
+    absolutePath: target.absolutePath,
+    name,
+    fileKind: classifyProjectWikiFileKind(name),
+    mimeType: inferMimeType(name),
+    size: stat.size,
+    updatedAt: Math.round(stat.mtimeMs),
+    readonly: resolvedRoot.readonly,
+    ...(cleanRootKey === "wiki" ? { wikiLink: buildProjectWikiInternalLink(project.id, target.normalized) } : {}),
+  };
+}
+
+export function saveProjectWikiFileFromSource(
+  orgWorkspaceDir: string,
+  project: TaskProject,
+  params: {
+    sourceAbsolutePath: string;
+    relativePath?: string;
+    fallbackFileName?: string;
+    overwrite?: boolean;
+  },
+): ProjectWikiSavedFile {
+  const sourceResolved = resolve(params.sourceAbsolutePath);
+  if (!existsSync(sourceResolved)) {
+    throw new Error("找不到要归档到项目资料库的源文件。");
+  }
+  const sourceReal = realpathSync(sourceResolved);
+  const sourceStat = statSync(sourceReal);
+  if (!sourceStat.isFile()) {
+    throw new Error("只能将普通文件归档到项目资料库，暂不支持直接归档目录。");
+  }
+  if (sourceStat.size <= 0) {
+    throw new Error("源文件为空，无法归档到项目资料库。");
+  }
+  if (sourceStat.size > MAX_WIKI_ASSET_BYTES) {
+    throw new Error("单个项目资料库文件不能超过 200 MiB。");
+  }
+
+  const fallbackName = basename((params.fallbackFileName?.trim() || basename(sourceResolved)).replace(/\\/g, "/"))
+    .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, "_")
+    .trim();
+  if (!fallbackName || fallbackName === "." || fallbackName === "..") {
+    throw new Error("无法确定有效的目标文件名。");
+  }
+
+  const rawRel = (params.relativePath ?? "").trim().replace(/\\/g, "/");
+  let targetRel: string;
+  if (!rawRel) {
+    targetRel = posix.join(PROJECT_FILES_SUBDIR, fallbackName);
+  } else if (rawRel.endsWith("/")) {
+    targetRel = posix.join(rawRel, fallbackName);
+  } else {
+    targetRel = rawRel;
+  }
+
+  const { wikiRootPath } = ensureProjectWikiScaffold(orgWorkspaceDir, project);
+  const target = resolveSafeWikiTarget(wikiRootPath, targetRel, { allowMissing: true });
+  if (target.normalized === PROJECT_AGENTS_FILENAME) {
+    throw new Error("AGENTS.md 是项目核心规范入口，请使用文档编辑方式更新。");
+  }
+  if (existsSync(target.absolutePath)) {
+    const existingStat = statSync(target.absolutePath);
+    if (existingStat.isDirectory()) {
+      throw new Error(`目标路径已是文件夹：${target.normalized}`);
+    }
+    if (params.overwrite === false) {
+      throw new Error(`项目资料库中已存在同名文件：${target.normalized}`);
+    }
+  }
+
+  const parentDir = dirname(target.absolutePath);
+  if (!existsSync(parentDir)) {
+    mkdirSync(parentDir, { recursive: true });
+  }
+  const sameFile = existsSync(target.absolutePath) && realpathSync(target.absolutePath) === sourceReal;
+  if (!sameFile) {
+    copyFileSync(sourceReal, target.absolutePath);
+  }
+
+  const finalStat = statSync(target.absolutePath);
+  const finalName = basename(target.absolutePath);
+  return {
+    projectId: project.id,
+    rootKey: "wiki",
+    source: "wiki",
+    relativePath: target.normalized,
+    absolutePath: target.absolutePath,
+    name: finalName,
+    fileKind: classifyProjectWikiFileKind(finalName),
+    mimeType: inferMimeType(finalName),
+    size: finalStat.size,
+    updatedAt: Math.round(finalStat.mtimeMs),
+    wikiLink: buildProjectWikiInternalLink(project.id, target.normalized),
   };
 }
 
@@ -1004,6 +1250,18 @@ export function collectProjectWikiIndexEntries(
       // Skip unreadable file
     }
   }
+  for (const asset of collectProjectWikiAssetsFlat(wikiRootPath)) {
+    const ext = extname(asset.name).replace(/^\./, "").toUpperCase();
+    entries.push({
+      entityId: `${project.id}::${asset.relativePath}`,
+      projectId: project.id,
+      orgId: project.orgId,
+      relativePath: asset.relativePath,
+      title: asset.name,
+      body: `${asset.relativePath} ${ext ? `${ext} 文件` : "项目资料文件"} (${formatByteSizeCompact(asset.size)})`,
+      updatedAt: asset.updatedAt,
+    });
+  }
   return entries;
 }
 
@@ -1113,21 +1371,34 @@ export function buildProjectContextPromptSection(params: {
     }
   }
 
-  // 3. Progressive-disclosure Wiki file index (agents read full text on demand)
+  // 3. Progressive-disclosure Wiki docs & Library files index (agents read/inspect on demand)
   const wikiFiles = collectWikiFilesFlat(wikiRootPath).filter((f) => f.relativePath !== PROJECT_AGENTS_FILENAME);
+  const libraryAssets = collectProjectWikiAssetsFlat(wikiRootPath);
+  const indexBlocks: string[] = [];
   if (wikiFiles.length > 0) {
-    const indexLines = wikiFiles.slice(0, 32).map((f) => {
+    const docLines = wikiFiles.slice(0, 32).map((f) => {
       const title = readTitleQuick(f.absolutePath, basename(f.absolutePath));
       return `- ${f.relativePath} — 《${title}》`;
     });
-    lines.push(
-      `项目 Wiki 资料索引（按需使用 project_wiki_read / project_wiki_search 查阅正文；如有重要长期架构/决策/踩坑沉淀，可直接调用 project_wiki_write 增量更新对应主题文档）：\n${indexLines.join("\n")}`,
-    );
+    indexBlocks.push(`已收录文档（按需用 \`project_wiki_read\` / \`project_wiki_search\` 查阅）：\n${docLines.join("\n")}`);
   } else {
-    lines.push(
-      "项目 Wiki 资料库当前尚无文档（`wiki/`）。若本任务产出可跨任务长期复用的架构设计、关键决策、环境/排查手册或业务约定，可顺手调用 `project_wiki_write` 写入 `wiki/<主题>.md`（勿写一次性过程流水账）。",
-    );
+    indexBlocks.push("已收录文档：当前暂无 `wiki/*.md` 文档。");
   }
+  if (libraryAssets.length > 0) {
+    const assetLines = libraryAssets.slice(0, 24).map((f) => (
+      `- ${f.relativePath}（${formatByteSizeCompact(f.size)}）`
+    ));
+    indexBlocks.push(`已收录文件/附件（项目资料库内持久化文件，可通过 \`project_wiki_read\` 获取本地路径）：\n${assetLines.join("\n")}`);
+  }
+  indexBlocks.push(
+    [
+      "【产物 vs 项目资料库自主沉淀准则】不要把所有文件都只丢在任务产物里就完事——请主动判断产出物的复用周期：",
+      "- **应主动收入项目资料库**（用户要求或你判断后续任务/老板会反复用到）：① 长期有效的文档知识（架构、决策 ADR、发布/签名/排查手册、接口与业务规范）用 `project_wiki_write` 增量写入 `wiki/<主题>.md`；② 长期复用的正式文件/附件（公开证书 `.cer`/CSR、正式方案/合同/规范 PDF、品牌 Logo/视觉规范图、标准模板、配置样例等）用 `project_wiki_save_file`（支持 `sourcePath` 或 `artifactId`）直接落盘到 `files/<主题>/...` 或与对应文档同目录（如 `wiki/releases/...`），并视情况在相关文档中用 `[[相对路径|文件名]]` 做好索引，回复用户时可用返回的 `wikiLink` 直达资料库。",
+      "- **只放任务产物（`outputs/` / `artifact_publish`），勿塞进资料库**：一次性过程稿、临时截图/录屏、调试日志、大体积中间构建包（`.dmg`/`.exe`/`.pkg`）或仅服务当次对话的临时导出。",
+      "- **安全红线**：严禁将私钥、`.p12`/`.pfx`、密码、API Key、Token、`.env` 等机密凭据写入资料库（公开证书 `.cer` 与 CSR 可安全归档）。",
+    ].join("\n"),
+  );
+  lines.push(`项目资料库索引与沉淀协议：\n${indexBlocks.join("\n\n")}`);
 
   // 4. Reference paths
   if (project.referencePaths?.length) {
