@@ -1718,6 +1718,282 @@ test("matter_stop_turn preserves queued followups and running subtasks while sto
   assert.equal(afterSubStop.matter.interactionState, "needs_review");
 });
 
+test("background_retry stops queued and running owner recoveries, revokes MCP token, and guards running subtasks from duplicate requeue", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  const matter = engine.handle("matter_create", {
+    title: "个推修复与自救防竞态",
+    text: "修复归属校验并完成复核",
+    ownerAgentId: "agent:coder",
+  });
+  const rootRun = store.begin({
+    requestId: "rec-race-root",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "首轮完成");
+
+  const sub = store.createBackgroundTask({
+    requestId: "relay:revision:sub1",
+    title: "修改：个推第八轮复审退回",
+    text: "修复归属校验",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    creatorAgentId: "agent:reviewer",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  store.failQueuedBackgroundTask(sub.id, "CLI 异常中断");
+  engine.orchestrator.onTaskRunFinished(sub.id, "failed", "");
+
+  const recTask = store.background.listSubtasksForMatter(matter.task.id, true)
+    .find((item) => item.taskKind === "recovery");
+  assert.ok(recTask, "triggerOwnerRecovery should spawn a recovery task");
+
+  // Simulate the recovery task actively running with an issued MCP token and AbortController.
+  const recRun = store.begin({
+    requestId: "rec-race-rec-run",
+    text: recTask.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, recTask.text, recTask.id);
+  const coder = store.workspace.getAgent("agent:coder");
+  const issued = await engine.mcp.issueToken({
+    runId: recRun.id,
+    channelId: matter.task.channelId,
+    agentId: coder.id,
+    taskId: recTask.id,
+    rootTaskId: matter.task.id,
+    role: "leader",
+    agent: coder,
+    taskDir: dir,
+    cwd: dir,
+  });
+  const recAbort = new AbortController();
+  engine.backgroundRuns.set(recRun.id, {
+    id: recRun.id,
+    assistantId: recRun.assistantId,
+    channelId: matter.task.channelId,
+    agentId: coder.id,
+    phase: "thinking",
+    startedAt: Date.now(),
+    stopRequested: false,
+    backgroundTaskId: recTask.id,
+    rootTaskId: matter.task.id,
+    externalAbort: recAbort,
+    mcpToken: issued.token,
+  });
+
+  // User clicks manual Retry on the failed subtask -> must stop the running recovery and revoke its MCP token!
+  engine.handle("background_retry", { taskId: sub.id });
+  assert.equal(store.background.task(sub.id).status, "queued");
+  assert.equal(recAbort.signal.aborted, true, "running recovery must be aborted when failed subtask is retried");
+  assert.equal(engine.backgroundRuns.get(recRun.id)?.stopRequested, true);
+  assert.equal(engine.mcp.grants.has(issued.token), false, "superseded recovery MCP token must be revoked immediately");
+
+  // Start the retried subtask and verify team_retry_subtask & store guards refuse to overwrite a running subtask!
+  const retryRun = store.begin({
+    requestId: "rec-race-retry-run",
+    text: sub.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, sub.text, sub.id);
+  assert.equal(store.background.task(sub.id).status, "running");
+
+  const lateRes = await engine.mcp.handleRpc({
+    runId: recRun.id,
+    taskId: recTask.id,
+    channelId: matter.task.channelId,
+    agentId: coder.id,
+    role: "leader",
+    agent: coder,
+    taskDir: dir,
+    cwd: dir,
+  }, "tools/call", {
+    name: "team_retry_subtask",
+    arguments: { taskId: sub.id, feedback: "重复自救重试" },
+  });
+  const latePayload = JSON.parse(lateRes.content[0].text);
+  assert.equal(latePayload.alreadyActive, true, "team_retry_subtask must not overwrite a running subtask");
+  assert.equal(store.background.task(sub.id).status, "running");
+  assert.equal(store.background.task(sub.id).runId, retryRun.id);
+
+  assert.throws(
+    () => store.requeueTaskWithFeedback(sub.id, "不应覆盖运行中任务"),
+    /正在执行中/,
+  );
+  assert.throws(
+    () => store.reassignBackgroundTask(sub.id, "agent:reviewer", "不应覆盖运行中任务"),
+    /正在执行中/,
+  );
+});
+
+test("subtask that already dispatched a live downstream review before failing does not trigger erroneous owner recovery", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  const matter = engine.handle("matter_create", {
+    title: "交棒后异常退出的子步骤",
+    text: "修改后交由独立审查",
+    ownerAgentId: "agent:coder",
+  });
+  const rootRun = store.begin({
+    requestId: "handed-off-root",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "首轮完成");
+
+  const devSub = store.createBackgroundTask({
+    requestId: "relay:revision:handed-off-sub",
+    title: "修改：修复边界条件",
+    text: "修完后发复核",
+    channelId: matter.task.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.task.id,
+    rootTaskId: matter.task.id,
+    taskKind: "subtask",
+  });
+  const devRun = store.begin({
+    requestId: "handed-off-dev-run",
+    text: devSub.text,
+    channelId: matter.task.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, devSub.text, devSub.id);
+
+  // Subtask dispatches review turn while running, then exits abnormally before teardown completes.
+  const dispatched = engine.orchestrator.dispatchMatterReview({
+    rootTaskId: matter.task.id,
+    sourceTaskId: devSub.id,
+    reviewerAgentId: "agent:reviewer",
+    requestedBy: "agent",
+    callerAgentId: "agent:coder",
+    objective: "核查边界条件修复",
+    deferTick: true,
+  });
+  assert.ok(dispatched.reviewTask);
+  store.finish(devRun.id, "failed", "进程收尾超时");
+  engine.orchestrator.onTaskRunFinished(devSub.id, "failed", "已交由审校官复核");
+
+  const recoveries = store.background.listSubtasksForMatter(matter.task.id, true)
+    .filter((item) => item.taskKind === "recovery");
+  assert.equal(recoveries.length, 0, "must NOT spawn redundant recovery after subtask already handed off to review");
+  const failureMails = store.workspace.listMail({ rootTaskId: matter.task.id, limit: 50 })
+    .filter((m) => m.kind === "failure_report");
+  assert.equal(failureMails.length, 0);
+  assert.equal(store.background.task(matter.task.id).matterPhase, "running");
+});
+
+test("abnormal_exit_recovery_resume skips superseded recovery tasks when resuming an interrupted subtask", (t) => {
+  const dir = tempDir(t);
+  const store1 = new AgentStore(dir);
+  seedTestTeam(store1.workspace);
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+
+  const matter = store1.createBackgroundTask({
+    requestId: "resume-skip-matter",
+    title: "崩溃恢复不重启冗余自救",
+    text: "执行步骤",
+    channelId: "channel:general",
+    assigneeAgentId: "agent:coder",
+    ownerAgentId: "agent:coder",
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const rootRun = store1.begin({
+    requestId: "resume-skip-root",
+    text: matter.text,
+    channelId: matter.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, matter.text, matter.id);
+  store1.finish(rootRun.id, "completed");
+
+  const sub = store1.createBackgroundTask({
+    requestId: "resume-skip-rec-sub",
+    title: "修复步骤",
+    text: "修复问题",
+    channelId: matter.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "subtask",
+  });
+  const rec = store1.createBackgroundTask({
+    requestId: `recovery:${sub.id}:1:abcd1234`,
+    title: `负责人内部排查：${sub.title}`,
+    text: "内部排查",
+    channelId: matter.channelId,
+    assigneeAgentId: "agent:coder",
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "recovery",
+  });
+  // Simulate crash while BOTH the recovery task and the subtask were running simultaneously.
+  store1.begin({
+    requestId: "resume-skip-rec-run",
+    text: rec.text,
+    channelId: matter.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, rec.text, rec.id);
+  store1.begin({
+    requestId: "resume-skip-sub-run",
+    text: sub.text,
+    channelId: matter.channelId,
+    agentId: "agent:coder",
+    connection: mockConn,
+  }, sub.text, sub.id);
+  store1.close();
+
+  const store2 = new AgentStore(dir, {
+    abnormalExitReason: "app_crash",
+    launchSessionId: "sess-rec-2",
+    previousSessionId: "sess-rec-1",
+    previousSessionStartedAt: Date.now() - 60_000,
+  });
+  const engine2 = new AgentEngine(store2, async () => ({}), () => {});
+  t.after(() => {
+    engine2.close();
+    store2.close();
+  });
+
+  const bundle = engine2.handle("channel_workspace_bundle", { channelId: matter.channelId });
+  assert.ok(bundle.abnormalExitRecovery, "expected abnormalExitRecovery record after crash");
+  const res = engine2.handle("abnormal_exit_recovery_resume", {
+    recoveryId: bundle.abnormalExitRecovery.recoveryId,
+  });
+  assert.deepEqual(res.resumedIds, [`matter:${matter.id}`]);
+  assert.equal(store2.background.task(sub.id).status, "queued", "interrupted subtask should be resumed");
+  assert.notEqual(store2.background.task(rec.id).status, "queued", "superseded recovery targeting the resumed subtask must NOT be re-queued");
+});
+
+
 
 
 

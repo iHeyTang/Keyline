@@ -33,6 +33,11 @@ export interface OrchestratorCallbacks {
   onStateChange: (channelId: string) => void;
   scheduleTick: () => void;
   isRunActive?: (runId: string) => boolean;
+  stopActiveRecoveries?: (
+    rootTaskId: string,
+    reason: string,
+    opts?: { failedTaskId?: string; excludeTaskId?: string },
+  ) => number;
   getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string }>;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
@@ -449,7 +454,7 @@ export class TeamOrchestrator {
       if (resolved.taskId && resolved.taskId !== rootId) {
         const target = this.store.background.findTask(resolved.taskId);
         if (target && target.taskKind === "subtask" && (target.status === "failed" || target.status === "stopped" || target.status === "interrupted")) {
-          this.store.cancelQueuedRecoveries(rootId, bossSummary, target.id);
+          this.cancelOrStopRecoveries(rootId, bossSummary, { failedTaskId: target.id });
           const feedback = resolved.actionKind === "browser_takeover"
             ? [
                 `用户已在内置浏览器完成人工接管（「${resolved.title}」）并点击「已完成，交还伙伴继续」。`,
@@ -552,7 +557,7 @@ export class TeamOrchestrator {
 
     if (choice === "cancel") {
       const closedAt = Date.now();
-      this.store.cancelQueuedRecoveries(rootId, "事项已终止");
+      this.cancelOrStopRecoveries(rootId, "事项已终止");
       this.store.updateMatterMeta(rootId, {
         matterPhase: "cancelled",
         disposition: "closed",
@@ -567,7 +572,7 @@ export class TeamOrchestrator {
     }
 
     if (choice === "skip" && resolved.taskId && resolved.taskId !== rootId) {
-      this.store.cancelQueuedRecoveries(rootId, "已按老板决定跳过该步骤", resolved.taskId);
+      this.cancelOrStopRecoveries(rootId, "已按老板决定跳过该步骤", { failedTaskId: resolved.taskId });
       this.store.skipBackgroundTask(resolved.taskId, note?.trim() || "已按老板决定跳过该步骤");
       this.store.updateMatterMeta(rootId, {
         recoveryAttempts: 0,
@@ -582,22 +587,24 @@ export class TeamOrchestrator {
     }
 
     if (choice === "reassign" && resolved.taskId && resolved.taskId !== rootId) {
-      this.store.cancelQueuedRecoveries(rootId, "已按老板决定改派执行伙伴", resolved.taskId);
+      this.cancelOrStopRecoveries(rootId, "已按老板决定改派执行伙伴", { failedTaskId: resolved.taskId });
       const target = this.store.background.findTask(resolved.taskId);
-      const fallbackId = typeof resolved.detail?.fallbackAgentId === "string" && resolved.detail.fallbackAgentId
-        ? resolved.detail.fallbackAgentId
-        : (target?.assigneeAgentId !== ownerAgentId ? ownerAgentId : "agent:coder");
-      let nextAssignee = ownerAgentId;
-      try {
-        nextAssignee = this.store.workspace.getAgent(fallbackId).id;
-      } catch {
-        nextAssignee = ownerAgentId;
+      if (target && target.status !== "running") {
+        const fallbackId = typeof resolved.detail?.fallbackAgentId === "string" && resolved.detail.fallbackAgentId
+          ? resolved.detail.fallbackAgentId
+          : (target.assigneeAgentId !== ownerAgentId ? ownerAgentId : "agent:coder");
+        let nextAssignee = ownerAgentId;
+        try {
+          nextAssignee = this.store.workspace.getAgent(fallbackId).id;
+        } catch {
+          nextAssignee = ownerAgentId;
+        }
+        this.store.reassignBackgroundTask(
+          resolved.taskId,
+          nextAssignee,
+          `老板拍板更换执行人继续处理。${note?.trim() ? `补充说明：${note.trim()}` : ""}`,
+        );
       }
-      this.store.reassignBackgroundTask(
-        resolved.taskId,
-        nextAssignee,
-        `老板拍板更换执行人继续处理。${note?.trim() ? `补充说明：${note.trim()}` : ""}`,
-      );
       this.store.updateMatterMeta(rootId, {
         recoveryAttempts: 0,
         matterPhase: "running",
@@ -622,7 +629,7 @@ export class TeamOrchestrator {
     if (resolved.taskId) {
       const target = this.store.background.findTask(resolved.taskId);
       if (target && (target.status === "failed" || target.status === "stopped" || target.status === "interrupted")) {
-        this.store.cancelQueuedRecoveries(rootId, "已按老板决定重试该步骤", target.id);
+        this.cancelOrStopRecoveries(rootId, "已按老板决定重试该步骤", { failedTaskId: target.id });
         const feedback = [
           `老板已拍板（${chosenLabel}），请继续执行并解决此前阻塞。`,
           ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
@@ -872,6 +879,17 @@ export class TeamOrchestrator {
       this.callbacks.scheduleTick();
     }
     return this.store.getMatterXray(rootId);
+  }
+
+  private cancelOrStopRecoveries(
+    rootTaskId: string,
+    reason: string,
+    opts?: { failedTaskId?: string; excludeTaskId?: string },
+  ): number {
+    if (this.callbacks.stopActiveRecoveries) {
+      return this.callbacks.stopActiveRecoveries(rootTaskId, reason, opts);
+    }
+    return this.store.cancelQueuedRecoveries(rootTaskId, reason, opts?.failedTaskId);
   }
 
   private addMatterCollaborators(rootTaskId: string, ...agentIds: (string | undefined)[]) {
@@ -1534,31 +1552,37 @@ export class TeamOrchestrator {
   triggerOwnerRecovery(rootTaskId: string, failedTask: BackgroundTask, reason: string) {
     const matter = this.store.background.findTask(rootTaskId);
     if (!matter || matter.matterPhase === "cancelled") return;
-    const channelId = matter.channelId ?? failedTask.channelId ?? DEFAULT_CHANNEL_ID;
+    const latestFailed = this.store.background.findTask(failedTask.id);
+    if (!latestFailed || (latestFailed.status !== "failed" && latestFailed.status !== "interrupted")) {
+      return;
+    }
+    // Supersede any stale queued/running recovery for the same failed subtask before recording the new attempt.
+    this.cancelOrStopRecoveries(matter.id, "已有更新一轮内部排查接管", { failedTaskId: latestFailed.id });
+    const channelId = matter.channelId ?? latestFailed.channelId ?? DEFAULT_CHANNEL_ID;
     const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
     const { attempts, maxAttempts, exceeded } = this.store.incrementMatterRecoveryAttempts(matter.id);
 
     this.store.workspace.sendMail({
       channelId,
-      taskId: failedTask.id,
+      taskId: latestFailed.id,
       rootTaskId: matter.id,
-      fromAgentId: failedTask.assigneeAgentId,
+      fromAgentId: latestFailed.assigneeAgentId,
       toAgentId: ownerAgentId,
       kind: "failure_report",
-      subject: `子步骤受阻（第 ${attempts}/${maxAttempts} 次自救）：${failedTask.title}`,
-      body: `子任务「${failedTask.title}」（taskId: ${failedTask.id}）未能顺利完成。\n原因：${reason}`,
-      metadata: { failedTaskId: failedTask.id, attempt: attempts, maxAttempts, error: reason },
+      subject: `子步骤受阻（第 ${attempts}/${maxAttempts} 次自救）：${latestFailed.title}`,
+      body: `子任务「${latestFailed.title}」（taskId: ${latestFailed.id}）未能顺利完成。\n原因：${reason}`,
+      metadata: { failedTaskId: latestFailed.id, attempt: attempts, maxAttempts, error: reason },
     });
 
     if (exceeded) {
-      const failedSubtaskTitle = failedTask.id !== matter.id
-        && failedTask.title.trim()
-        && failedTask.title.trim() !== matter.title.trim()
-        ? failedTask.title.trim()
+      const failedSubtaskTitle = latestFailed.id !== matter.id
+        && latestFailed.title.trim()
+        && latestFailed.title.trim() !== matter.title.trim()
+        ? latestFailed.title.trim()
         : "";
       this.escalateMatterToBoss({
         rootTaskId: matter.id,
-        taskId: failedTask.id,
+        taskId: latestFailed.id,
         ownerAgentId,
         title: failedSubtaskTitle
           ? `子步骤「${failedSubtaskTitle}」执行受阻，待你拍板`
@@ -1570,14 +1594,15 @@ export class TeamOrchestrator {
 
     this.store.updateMatterMeta(matter.id, {
       matterPhase: "recovering",
-      bossSummary: `负责人正在排查「${boundText(failedTask.title, 48)}」的异常并尝试恢复（${attempts}/${maxAttempts}）`,
+      bossSummary: `负责人正在排查「${boundText(latestFailed.title, 48)}」的异常并尝试恢复（${attempts}/${maxAttempts}）`,
     });
 
     const recoveryPrompt = [
       `你是事项「${matter.title}」（rootTaskId: ${matter.id}）的牵头负责人，请内部排查并恢复以下受阻子任务（切勿直接向老板报错，当前为第 ${attempts}/${maxAttempts} 次内部自救）：`,
-      `- 受阻子任务：${failedTask.title}（taskId: ${failedTask.id}）`,
-      `- 原执行伙伴：${failedTask.assigneeAgentId ?? "未指定"}`,
+      `- 受阻子任务：${latestFailed.title}（taskId: ${latestFailed.id}）`,
+      `- 原执行伙伴：${latestFailed.assigneeAgentId ?? "未指定"}`,
       `- 失败/阻塞原因：${reason}`,
+      `执行纪律：本轮仅做轻量调度排查，请先核实该子步骤最新状态（若已被重试、正在运行或已完成，直接结束本轮，切勿重复操作）；调用 team_retry_subtask / team_skip_subtask 后请立即结束本轮排查，严禁自己同时重做同一子步骤或重复发起 team_handoff / independent_verify。`,
       `可用处理手段：`,
       `1. 调用 team_retry_subtask（可补充更清晰的要求，或通过 reassignToAgentId 换一位更合适的伙伴重做）；`,
       `2. 调用 team_plan_subtasks 调整拆解方案，或对已无需执行/已被取代的子步骤调用 team_skip_subtask 跳过关闭；`,
@@ -1585,17 +1610,17 @@ export class TeamOrchestrator {
     ].join("\n");
 
     this.store.createBackgroundTask({
-      requestId: `recovery:${failedTask.id}:${attempts}:${randomUUID().slice(0, 8)}`,
-      title: `负责人内部排查：${failedTask.title}`,
+      requestId: `recovery:${latestFailed.id}:${attempts}:${randomUUID().slice(0, 8)}`,
+      title: `负责人内部排查：${latestFailed.title}`,
       text: recoveryPrompt,
       channelId,
       assigneeAgentId: ownerAgentId,
-      creatorAgentId: failedTask.assigneeAgentId,
+      creatorAgentId: latestFailed.assigneeAgentId,
       parentTaskId: matter.id,
       rootTaskId: matter.id,
       taskKind: "recovery",
       workspaceMode: "isolated_dir",
-      priority: (failedTask.priority ?? 0) + 5,
+      priority: (latestFailed.priority ?? 0) + 5,
     });
 
     this.callbacks.onStateChange(channelId);
@@ -1624,7 +1649,7 @@ export class TeamOrchestrator {
       && activeAsyncCommands.length === 0
       && !rootRunning
     ) {
-      this.store.cancelQueuedRecoveries(rootTaskId, "全部子步骤已完成，取消冗余排查");
+      this.cancelOrStopRecoveries(rootTaskId, "全部子步骤已完成，取消冗余排查");
       const waveState = this.getMatterRelayWaveState(rootTaskId);
       const plannedSubtasks = subtasks.filter(
         (s) => !isRelayTaskRequestId(this.store.background.getTaskRequestId(s.id)),
@@ -2031,6 +2056,26 @@ export class TeamOrchestrator {
         return;
       }
       if (isSubtask && (status === "failed" || status === "interrupted")) {
+        // If this subtask already handed off to a live/completed downstream relay or review child
+        // during its run before exiting abnormally, the baton is already in flight — do NOT spawn
+        // an owner recovery loop that would retry the subtask and duplicate the downstream dispatch.
+        const runStartedAt = task.runId ? (this.store.getRunCreatedAt(task.runId) ?? task.createdAt) : task.createdAt;
+        if (this.store.hasDispatchedRelayChildSince(rootId, task.id, runStartedAt)) {
+          const matter = this.store.background.findTask(rootId);
+          if (matter && matter.matterPhase !== "cancelled") {
+            const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
+            const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+            if (hasLiveWork || activeAsyncCommands.length > 0) {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "running",
+                disposition: "in_progress",
+              });
+            }
+          }
+          this.callbacks.onStateChange(channelId);
+          this.callbacks.scheduleTick();
+          return;
+        }
         this.triggerOwnerRecovery(rootId, task, task.error || `任务状态异常（${status}）`);
         return;
       }

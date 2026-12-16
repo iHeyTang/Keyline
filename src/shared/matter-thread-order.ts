@@ -149,6 +149,24 @@ export function buildMatterThreadModel(params: {
   const effectiveRootRun = resolvedRunsByTask[matter.task.id];
 
   const filteredTimeline = timeline.filter((ev) => !isInitialMatterDispatchEvent(ev, matter.task.id));
+  const activeSubtaskIds = new Set<string>();
+  for (const ev of filteredTimeline) {
+    if (isActiveSubtaskOrReviewItem(ev) && ev.taskId) {
+      activeSubtaskIds.add(ev.taskId);
+    }
+  }
+  const activeRelayMailIds = new Set<string>();
+  for (const ev of filteredTimeline) {
+    if (ev.kind !== "mail" || ev.metadata?.matterRelay !== true) continue;
+    const wokenId = typeof ev.metadata?.wokenTaskId === "string" && ev.metadata.wokenTaskId
+      ? ev.metadata.wokenTaskId
+      : (typeof ev.metadata?.reviewTaskId === "string" && ev.metadata.reviewTaskId
+        ? ev.metadata.reviewTaskId
+        : undefined);
+    if (wokenId && activeSubtaskIds.has(wokenId)) {
+      activeRelayMailIds.add(ev.id);
+    }
+  }
   const followupArtifactIds = new Set<string>();
   const baseEntries: MatterThreadEntry[] = [];
   let seq = 0;
@@ -161,7 +179,12 @@ export function buildMatterThreadModel(params: {
     if (isFollowup && ev.artifactIds) {
       for (const artId of ev.artifactIds) followupArtifactIds.add(artId);
     }
-    if (!isFollowupTrigger && !isFollowup) {
+    if (
+      !isFollowupTrigger
+      && !isFollowup
+      && !isActiveSubtaskOrReviewItem(ev)
+      && !activeRelayMailIds.has(ev.id)
+    ) {
       lastNonFollowupAt = Math.max(lastNonFollowupAt, ev.at);
     }
     baseEntries.push({
