@@ -281,11 +281,13 @@ export function CloudSyncPreferences() {
   const [showKeylineCloudPanel, setShowKeylineCloudPanel] = useState(false);
 
   // Keyline Official Cloud login & custom server URL controls
-  const [cloudAuthMode, setCloudAuthMode] = useState<"otp" | "login" | "register">("otp");
+  const [cloudAuthMode, setCloudAuthMode] = useState<"otp" | "login" | "register" | "reset">("otp");
   const [cloudEmail, setCloudEmail] = useState("");
   const [cloudCode, setCloudCode] = useState("");
   const [cloudPassword, setCloudPassword] = useState("");
   const [cloudDisplayName, setCloudDisplayName] = useState("");
+  const [cloudInviteCode, setCloudInviteCode] = useState("");
+  const [showInviteCodeField, setShowInviteCodeField] = useState(false);
   const [cloudServerUrlInput, setCloudServerUrlInput] = useState("");
   const [showServerUrlAdvanced, setShowServerUrlAdvanced] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -411,9 +413,16 @@ export function CloudSyncPreferences() {
     setError("");
     setNotice("");
     try {
+      const purpose =
+        cloudAuthMode === "reset"
+          ? "reset_password"
+          : cloudAuthMode === "register"
+            ? "register"
+            : "login";
       const res = await workspaceRpc<{ sent: boolean; expiresInSeconds: number; devCode?: string }>("cloud_auth_send_code", {
         email,
-        purpose: cloudAuthMode === "register" ? "register" : "login",
+        purpose,
+        ...(cloudInviteCode.trim() ? { inviteCode: cloudInviteCode.trim() } : {}),
         ...(cloudServerUrlInput.trim() ? { serverUrl: cloudServerUrlInput.trim() } : {}),
       });
       setCodeCooldown(60);
@@ -421,10 +430,18 @@ export function CloudSyncPreferences() {
         setCloudCode(res.devCode);
         setNotice(`验证码已发送（本地开发模式直出：${res.devCode}）。`);
       } else {
-        setNotice("6 位登录验证码已发送至你的邮箱，请查收。");
+        setNotice(
+          purpose === "reset_password"
+            ? "6 位重置密码验证码已发送至你的邮箱，请查收。"
+            : "6 位验证码已发送至你的邮箱，请查收。",
+        );
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "发送验证码失败。");
+      const msg = typeof failure === "string" ? failure : "发送验证码失败。";
+      if (msg.includes("邀请码")) {
+        setShowInviteCodeField(true);
+      }
+      setError(msg);
     } finally {
       setCloudBusy(false);
     }
@@ -432,16 +449,27 @@ export function CloudSyncPreferences() {
 
   const handleCloudAuthSubmit = async () => {
     const email = cloudEmail.trim();
+    const policy = cloudStatus?.registrationPolicy;
     if (!email || !email.includes("@")) {
       setError("请输入有效的邮箱地址。");
       return;
     }
-    if (cloudAuthMode === "otp" && !/^\d{6}$/.test(cloudCode.trim())) {
+    if ((cloudAuthMode === "otp" || cloudAuthMode === "reset") && !/^\d{6}$/.test(cloudCode.trim())) {
       setError("请输入 6 位数字验证码。");
       return;
     }
-    if ((cloudAuthMode === "login" || cloudAuthMode === "register") && cloudPassword.length < 8) {
-      setError(cloudAuthMode === "register" ? "密码至少需要 8 位字符。" : "请输入登录密码。");
+    if (cloudAuthMode === "register" && policy?.requireEmailCodeOnRegister && !/^\d{6}$/.test(cloudCode.trim())) {
+      setError("当前服务要求注册时填写 6 位邮箱验证码，请先点击获取验证码。");
+      return;
+    }
+    if ((cloudAuthMode === "login" || cloudAuthMode === "register" || cloudAuthMode === "reset") && cloudPassword.length < 8) {
+      setError(
+        cloudAuthMode === "reset"
+          ? "新密码至少需要 8 位字符。"
+          : cloudAuthMode === "register"
+            ? "密码至少需要 8 位字符。"
+            : "请输入登录密码。",
+      );
       return;
     }
     setCloudBusy(true);
@@ -449,18 +477,29 @@ export function CloudSyncPreferences() {
     setNotice("");
     try {
       const serverUrl = cloudServerUrlInput.trim() || undefined;
+      const inviteCode = cloudInviteCode.trim() || undefined;
       let nextStatus: CloudStatusSnapshotView;
       if (cloudAuthMode === "otp") {
         nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_verify_code", {
           email,
           code: cloudCode.trim(),
+          ...(inviteCode ? { inviteCode } : {}),
           ...(serverUrl ? { serverUrl } : {}),
         });
       } else if (cloudAuthMode === "register") {
         nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_register", {
           email,
           password: cloudPassword,
+          ...(cloudCode.trim() ? { code: cloudCode.trim() } : {}),
           ...(cloudDisplayName.trim() ? { displayName: cloudDisplayName.trim() } : {}),
+          ...(inviteCode ? { inviteCode } : {}),
+          ...(serverUrl ? { serverUrl } : {}),
+        });
+      } else if (cloudAuthMode === "reset") {
+        nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_reset_password", {
+          email,
+          code: cloudCode.trim(),
+          newPassword: cloudPassword,
           ...(serverUrl ? { serverUrl } : {}),
         });
       } else {
@@ -473,10 +512,18 @@ export function CloudSyncPreferences() {
       setCloudStatus(nextStatus);
       setCloudCode("");
       setCloudPassword("");
-      setNotice(`已登录 Keyline 官方云（${nextStatus.user?.email ?? email}），凭据已安全存入系统钥匙串。`);
+      setNotice(
+        cloudAuthMode === "reset"
+          ? `密码已重置并登录 Keyline 官方云（${nextStatus.user?.email ?? email}），旧设备会话已自动注销。`
+          : `已登录 Keyline 官方云（${nextStatus.user?.email ?? email}），凭据已安全存入系统钥匙串。`,
+      );
       await load();
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : "登录 Keyline 官方云失败。");
+      const msg = typeof failure === "string" ? failure : "登录 Keyline 官方云失败。";
+      if (msg.includes("邀请码")) {
+        setShowInviteCodeField(true);
+      }
+      setError(msg);
     } finally {
       setCloudBusy(false);
     }
@@ -1140,7 +1187,7 @@ export function CloudSyncPreferences() {
             </Button>
           }
         >
-          <SettingsRow label="登录方式" description="支持 6 位邮箱验证码快捷登录或邮箱密码登录/注册。">
+          <SettingsRow label="登录方式" description="支持 6 位邮箱验证码快捷登录、邮箱密码登录/注册，以及通过验证码找回重置密码。">
             <SettingsSelect
               value={cloudAuthMode}
               selectedLabel={
@@ -1148,16 +1195,19 @@ export function CloudSyncPreferences() {
                   ? "邮箱验证码（免密快捷）"
                   : cloudAuthMode === "login"
                     ? "邮箱密码登录"
-                    : "邮箱密码注册"
+                    : cloudAuthMode === "register"
+                      ? "邮箱密码注册"
+                      : "忘记密码 / 重置密码"
               }
               onChange={(e) => {
-                setCloudAuthMode(e.target.value as "otp" | "login" | "register");
+                setCloudAuthMode(e.target.value as "otp" | "login" | "register" | "reset");
                 setError("");
               }}
             >
               <option value="otp">邮箱验证码（免密快捷）</option>
               <option value="login">邮箱密码登录</option>
               <option value="register">邮箱密码注册</option>
+              <option value="reset">忘记密码 / 重置密码</option>
             </SettingsSelect>
           </SettingsRow>
 
@@ -1171,8 +1221,36 @@ export function CloudSyncPreferences() {
             />
           </SettingsRow>
 
-          {cloudAuthMode === "otp" ? (
-            <SettingsRow label="6 位验证码" description="点击发送验证码至邮箱；本地联调模式自动回填开发验证码。">
+          {(cloudAuthMode === "otp" || cloudAuthMode === "register")
+            && (cloudStatus?.registrationPolicy?.inviteCodeRequired || showInviteCodeField) && (
+            <SettingsRow
+              label={cloudStatus?.registrationPolicy?.inviteCodeRequired ? "内测邀请码" : "内测邀请码（可选）"}
+              description={
+                cloudStatus?.registrationPolicy?.emailAllowlistActive
+                  ? "白名单内邮箱与已注册老用户可留空；其他新用户请填写内测邀请码。"
+                  : "已注册老用户登录无需邀请码；新用户注册请填写服务端配置的内测邀请码。"
+              }
+            >
+              <SettingsInput
+                value={cloudInviteCode}
+                onChange={(e) => setCloudInviteCode(e.target.value)}
+                placeholder="例如：KEYLINE-BETA-2026"
+                className="sync-input-medium"
+              />
+            </SettingsRow>
+          )}
+
+          {(cloudAuthMode === "otp"
+            || cloudAuthMode === "reset"
+            || (cloudAuthMode === "register" && cloudStatus?.registrationPolicy?.requireEmailCodeOnRegister)) && (
+            <SettingsRow
+              label={cloudAuthMode === "reset" ? "重置验证码" : "6 位验证码"}
+              description={
+                cloudAuthMode === "reset"
+                  ? "发送 6 位重置验证码至已注册邮箱，验证通过后将更新密码并注销旧会话。"
+                  : "点击发送验证码至邮箱；本地联调模式自动回填开发验证码。"
+              }
+            >
               <div className="sync-inline-controls">
                 <SettingsInput
                   value={cloudCode}
@@ -1186,11 +1264,17 @@ export function CloudSyncPreferences() {
                   disabled={cloudBusy || codeCooldown > 0 || !cloudEmail.trim()}
                   onClick={() => void handleSendCloudEmailCode()}
                 >
-                  {codeCooldown > 0 ? `${codeCooldown}s 后重发` : "获取验证码"}
+                  {codeCooldown > 0
+                    ? `${codeCooldown}s 后重发`
+                    : cloudAuthMode === "reset"
+                      ? "获取重置验证码"
+                      : "获取验证码"}
                 </Button>
               </div>
             </SettingsRow>
-          ) : (
+          )}
+
+          {cloudAuthMode !== "otp" && (
             <>
               {cloudAuthMode === "register" && (
                 <SettingsRow label="昵称（可选）" description="用于在多设备与审批记录中展示。">
@@ -1203,18 +1287,61 @@ export function CloudSyncPreferences() {
                 </SettingsRow>
               )}
               <SettingsRow
-                label="密码"
-                description={cloudAuthMode === "register" ? "至少 8 位字符，仅以强哈希存储于服务端。" : "输入账号密码登录，令牌将安全存入系统钥匙串。"}
+                label={cloudAuthMode === "reset" ? "新密码" : "密码"}
+                description={
+                  cloudAuthMode === "reset"
+                    ? "设置至少 8 位新密码，重置成功后自动使用新会话登录本机。"
+                    : cloudAuthMode === "register"
+                      ? "至少 8 位字符，仅以强哈希存储于服务端。"
+                      : "输入账号密码登录，令牌将安全存入系统钥匙串。"
+                }
               >
-                <SettingsInput
-                  type="password"
-                  value={cloudPassword}
-                  onChange={(e) => setCloudPassword(e.target.value)}
-                  placeholder={cloudAuthMode === "register" ? "设置至少 8 位密码" : "输入登录密码"}
-                  className="sync-input-medium"
-                />
+                <div className="sync-inline-controls">
+                  <SettingsInput
+                    type="password"
+                    value={cloudPassword}
+                    onChange={(e) => setCloudPassword(e.target.value)}
+                    placeholder={
+                      cloudAuthMode === "reset"
+                        ? "设置至少 8 位新密码"
+                        : cloudAuthMode === "register"
+                          ? "设置至少 8 位密码"
+                          : "输入登录密码"
+                    }
+                    className="sync-input-medium"
+                  />
+                  {cloudAuthMode === "login" && (
+                    <Button
+                      variant="text"
+                      size="small"
+                      disabled={cloudBusy}
+                      onClick={() => {
+                        setCloudAuthMode("reset");
+                        setCloudPassword("");
+                        setError("");
+                      }}
+                    >
+                      忘记密码？
+                    </Button>
+                  )}
+                </div>
               </SettingsRow>
             </>
+          )}
+
+          {(cloudAuthMode === "otp" || cloudAuthMode === "register")
+            && !cloudStatus?.registrationPolicy?.inviteCodeRequired
+            && !showInviteCodeField && (
+            <SettingsRow label="内测邀请码" description="如果你连接的自建服务器开启了内测邀请码限制，可点击此处填写。">
+              <Button
+                variant="text"
+                size="small"
+                disabled={cloudBusy}
+                onClick={() => setShowInviteCodeField(true)}
+              >
+                填写邀请码
+              </Button>
+            </SettingsRow>
           )}
 
           {configuredOAuthProviders.length > 0 && (
@@ -1284,15 +1411,17 @@ export function CloudSyncPreferences() {
           )}
 
           <SettingsRow
-            label="连接并登录"
+            label={cloudAuthMode === "reset" ? "重置并登录" : "连接并登录"}
             description="Access / Refresh Token 仅存入系统钥匙串（macOS Keychain / Windows 凭据管理器），绝不落入明文配置。"
           >
             <Button variant="filled" size="small" disabled={cloudBusy} onClick={() => void handleCloudAuthSubmit()}>
               {cloudBusy
                 ? "正在连接…"
-                : cloudAuthMode === "register"
-                  ? "注册并连接官方云"
-                  : "登录并连接官方云"}
+                : cloudAuthMode === "reset"
+                  ? "重置密码并登录"
+                  : cloudAuthMode === "register"
+                    ? "注册并连接官方云"
+                    : "登录并连接官方云"}
             </Button>
           </SettingsRow>
         </SettingsGroup>

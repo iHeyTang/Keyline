@@ -117,6 +117,12 @@ function createInProcessCloudTestServer() {
         apiBaseUrl: baseUrl,
         wsUrl: `${baseUrl.replace(/^http/, "ws")}/v1/ws`,
         storageEndpoint: `${baseUrl}/v1/storage/local`,
+        registrationPolicy: {
+          allowPublicRegistration: true,
+          inviteCodeRequired: true,
+          emailAllowlistActive: false,
+          requireEmailCodeOnRegister: false,
+        },
       });
     }
     if (req.method === "GET" && url.pathname === "/v1/auth/oauth/providers") {
@@ -127,7 +133,12 @@ function createInProcessCloudTestServer() {
     }
     if (
       req.method === "POST"
-      && (url.pathname === "/v1/auth/email/verify" || url.pathname === "/v1/auth/register" || url.pathname === "/v1/auth/login")
+      && (
+        url.pathname === "/v1/auth/email/verify"
+        || url.pathname === "/v1/auth/register"
+        || url.pathname === "/v1/auth/login"
+        || url.pathname === "/v1/auth/password/reset"
+      )
     ) {
       const b = jsonBody();
       const devId = b.device?.deviceId || "dev-unknown";
@@ -672,9 +683,26 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     // 8. Kick Device A from Device B -> Device A's Keychain session is cleared cleanly
     await engineB.handle("cloud_device_kick", { deviceId: getBackupSyncConfig(storeA).deviceId });
     await new Promise((r) => setTimeout(r, 120));
-    const stAAfterKick = await engineA.handle("cloud_status_get", {});
+    const stAAfterKick = await engineA.handle("cloud_status_get", { refreshMeta: true });
     assert.equal(stAAfterKick.signedIn, false);
     assert.equal(keychainA.get(kcKey), undefined);
+    assert.equal(stAAfterKick.registrationPolicy?.inviteCodeRequired, true);
+
+    // 9. Password reset RPC re-establishes session & Keychain cleanly
+    const resetOtp = await engineA.handle("cloud_auth_send_code", {
+      email: "user@keyline.ai",
+      purpose: "reset_password",
+      serverUrl: srv.baseUrl,
+    });
+    assert.equal(resetOtp.devCode, "123456");
+    const resetStatus = await engineA.handle("cloud_auth_reset_password", {
+      email: "user@keyline.ai",
+      code: resetOtp.devCode,
+      newPassword: "ResetPassword#9",
+      serverUrl: srv.baseUrl,
+    });
+    assert.equal(resetStatus.signedIn, true);
+    assert.ok(keychainA.get(kcKey), "Keychain token must be restored after password reset");
   } finally {
     engineA.close();
     engineB.close();

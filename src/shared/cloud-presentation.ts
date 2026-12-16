@@ -5,6 +5,13 @@ export interface CloudRegionRoutingView {
   storageEndpoint: string;
 }
 
+export interface CloudRegistrationPolicyView {
+  allowPublicRegistration: boolean;
+  inviteCodeRequired: boolean;
+  emailAllowlistActive: boolean;
+  requireEmailCodeOnRegister: boolean;
+}
+
 export interface CloudUserView {
   id: string;
   email: string;
@@ -92,6 +99,7 @@ export interface CloudStatusSnapshotView {
   remotePendingApprovals: CloudRemoteApprovalView[];
   activeRemoteRuns: CloudRemoteWorkstationRunView[];
   oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
+  registrationPolicy?: CloudRegistrationPolicyView;
   lastError?: string;
 }
 

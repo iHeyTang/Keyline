@@ -19,6 +19,13 @@ export interface KeylineCloudRegionRouting {
   storageEndpoint: string;
 }
 
+export interface KeylineCloudRegistrationPolicy {
+  allowPublicRegistration: boolean;
+  inviteCodeRequired: boolean;
+  emailAllowlistActive: boolean;
+  requireEmailCodeOnRegister: boolean;
+}
+
 export interface KeylineCloudUser {
   id: string;
   email: string;
@@ -137,6 +144,7 @@ export interface KeylineCloudStatusSnapshot {
   remotePendingApprovals: CloudRemoteApprovalItem[];
   activeRemoteRuns: CloudRemoteWorkstationRun[];
   oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
+  registrationPolicy?: KeylineCloudRegistrationPolicy;
   lastError?: string;
 }
 
@@ -302,6 +310,7 @@ export class KeylineCloudService {
   private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
   private activeRemoteRuns = new Map<string, CloudRemoteWorkstationRun>();
   private oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }> = [];
+  private registrationPolicy: KeylineCloudRegistrationPolicy | null = null;
   private pendingOAuth = new Map<string, PendingOAuthPkce>();
   private lastError?: string;
 
@@ -374,6 +383,7 @@ export class KeylineCloudService {
       remotePendingApprovals: [...this.remotePendingApprovals.values()].sort((a, b) => b.createdAt - a.createdAt),
       activeRemoteRuns: [...this.activeRemoteRuns.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12),
       oauthProviders: [...this.oauthProviders],
+      ...(this.registrationPolicy ? { registrationPolicy: { ...this.registrationPolicy } } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
     };
   }
@@ -457,6 +467,8 @@ export class KeylineCloudService {
     this.devices = [];
     this.remotePendingApprovals.clear();
     this.activeRemoteRuns.clear();
+    this.oauthProviders = [];
+    this.registrationPolicy = null;
     this.lastError = undefined;
     this.tokensLoadedForNs = null;
     this.cachedTokens = null;
@@ -584,10 +596,18 @@ export class KeylineCloudService {
     apiBaseUrl?: string;
     wsUrl?: string;
     oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
+    registrationPolicy?: KeylineCloudRegistrationPolicy;
   }> {
     const norm = normalizeCloudServerUrl(serverUrl);
     const [regionMeta, oauthMeta] = await Promise.all([
-      this.rawJson<{ ok: boolean; region: string; apiBaseUrl: string; wsUrl: string; storageEndpoint: string }>(
+      this.rawJson<{
+        ok: boolean;
+        region: string;
+        apiBaseUrl: string;
+        wsUrl: string;
+        storageEndpoint: string;
+        registrationPolicy?: KeylineCloudRegistrationPolicy;
+      }>(
         norm,
         "/v1/meta/region",
       ),
@@ -597,18 +617,23 @@ export class KeylineCloudService {
       ).catch(() => ({ ok: true, providers: [] })),
     ]);
     this.oauthProviders = oauthMeta.providers ?? [];
+    if (regionMeta.registrationPolicy) {
+      this.registrationPolicy = { ...regionMeta.registrationPolicy };
+    }
     return {
       ok: Boolean(regionMeta.ok),
       region: regionMeta.region,
       apiBaseUrl: regionMeta.apiBaseUrl,
       wsUrl: regionMeta.wsUrl,
       oauthProviders: this.oauthProviders,
+      ...(this.registrationPolicy ? { registrationPolicy: { ...this.registrationPolicy } } : {}),
     };
   }
 
   async sendEmailCode(params: {
     email: string;
     purpose?: "login" | "register" | "reset_password";
+    inviteCode?: string;
     serverUrl?: string;
   }): Promise<{ sent: boolean; expiresInSeconds: number; devCode?: string }> {
     const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
@@ -617,7 +642,11 @@ export class KeylineCloudService {
     }
     return this.rawJson(serverUrl, "/v1/auth/email/code", {
       method: "POST",
-      body: { email: params.email.trim(), purpose: params.purpose ?? "login" },
+      body: {
+        email: params.email.trim(),
+        purpose: params.purpose ?? "login",
+        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
+      },
     });
   }
 
@@ -626,6 +655,7 @@ export class KeylineCloudService {
     code: string;
     password?: string;
     displayName?: string;
+    inviteCode?: string;
     serverUrl?: string;
   }): Promise<KeylineCloudStatusSnapshot> {
     const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
@@ -646,6 +676,7 @@ export class KeylineCloudService {
         code: params.code.trim(),
         ...(params.password?.trim() ? { password: params.password } : {}),
         ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
         device,
       },
     });
@@ -657,6 +688,7 @@ export class KeylineCloudService {
     password: string;
     code?: string;
     displayName?: string;
+    inviteCode?: string;
     serverUrl?: string;
   }): Promise<KeylineCloudStatusSnapshot> {
     const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
@@ -677,6 +709,7 @@ export class KeylineCloudService {
         password: params.password,
         ...(params.code?.trim() ? { code: params.code.trim() } : {}),
         ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+        ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
         device,
       },
     });
@@ -704,6 +737,35 @@ export class KeylineCloudService {
       body: {
         email: params.email.trim(),
         password: params.password,
+        device,
+      },
+    });
+    return this.applyAuthSessionResponse(serverUrl, res);
+  }
+
+  async resetPasswordWithCode(params: {
+    email: string;
+    code: string;
+    newPassword: string;
+    serverUrl?: string;
+  }): Promise<KeylineCloudStatusSnapshot> {
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    const device = await this.buildDeviceAuthPayload();
+    const res = await this.rawJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    }>(serverUrl, "/v1/auth/password/reset", {
+      method: "POST",
+      body: {
+        email: params.email.trim(),
+        code: params.code.trim(),
+        newPassword: params.newPassword,
         device,
       },
     });
@@ -895,6 +957,8 @@ export class KeylineCloudService {
     this.devices = [];
     this.remotePendingApprovals.clear();
     this.activeRemoteRuns.clear();
+    this.oauthProviders = [];
+    this.registrationPolicy = null;
     this.lastError = undefined;
     this.savePersistedState();
     this.emitState();
