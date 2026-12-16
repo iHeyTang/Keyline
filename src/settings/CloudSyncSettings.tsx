@@ -116,6 +116,38 @@ interface SyncExecutionOwnershipView {
   isOwnedByCurrentDevice: boolean;
 }
 
+interface SyncConflictFieldDiffView {
+  field: string;
+  label: string;
+  localPreview: string;
+  remotePreview: string;
+}
+
+interface SyncConflictItemView {
+  id: string;
+  entityType: "agent" | "project" | "memory" | "playbook" | "mcp_server" | "skill" | "micro_tool" | "wiki_file";
+  entityId: string;
+  logicalKey: string;
+  entityName: string;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  detectedAt: number;
+  diffs: SyncConflictFieldDiffView[];
+  canKeepBoth: boolean;
+  wikiConflictPath?: string;
+}
+
+const CONFLICT_TYPE_LABELS: Record<SyncConflictItemView["entityType"], string> = {
+  agent: "伙伴",
+  project: "项目",
+  memory: "长期记忆",
+  playbook: "剧本",
+  mcp_server: "MCP 服务",
+  skill: "技能",
+  micro_tool: "微工具",
+  wiki_file: "项目 Wiki",
+};
+
 const BYO_PROVIDERS: ReadonlyArray<{
   id: ByoProviderId;
   title: string;
@@ -270,6 +302,8 @@ export function CloudSyncPreferences() {
   const [config, setConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const [env, setEnv] = useState<SyncEnvironmentDetection | null>(null);
   const [ownerships, setOwnerships] = useState<SyncExecutionOwnershipView[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItemView[]>([]);
+  const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
 
   // Explicit Draft vs Active state: clicking a tile only previews/configures a draft;
@@ -308,15 +342,17 @@ export function CloudSyncPreferences() {
 
   const load = useCallback(async () => {
     try {
-      const [cfg, detected, owners, cloud] = await Promise.all([
+      const [cfg, detected, owners, conflicts, cloud] = await Promise.all([
         workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_get"),
         workspaceRpc<SyncEnvironmentDetection>("workspace_sync_detect_providers").catch(() => null),
         workspaceRpc<SyncExecutionOwnershipView[]>("workspace_sync_ownership_list").catch(() => []),
+        workspaceRpc<SyncConflictItemView[]>("workspace_sync_conflicts_list").catch(() => []),
         workspaceRpc<CloudStatusSnapshotView>("cloud_status_get", { refreshMeta: true, refreshDevices: true }).catch(() => null),
       ]);
       setConfig(cfg);
       if (detected) setEnv(detected);
       setOwnerships(Array.isArray(owners) ? owners : []);
+      setSyncConflicts(Array.isArray(conflicts) ? conflicts : []);
       if (cloud) {
         setCloudStatus(cloud);
         setCloudServerUrlInput((prev) => prev || cloud.serverUrl);
@@ -923,6 +959,33 @@ export function CloudSyncPreferences() {
     }
   };
 
+  const handleResolveSyncConflict = async (
+    conflict: SyncConflictItemView,
+    strategy: "keep_local" | "use_remote" | "keep_both",
+  ) => {
+    if (resolvingConflictId) return;
+    setResolvingConflictId(conflict.id);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{
+        resolved: boolean;
+        remainingConflicts: SyncConflictItemView[];
+        message: string;
+      }>("workspace_sync_conflict_resolve", {
+        conflictId: conflict.id,
+        strategy,
+      });
+      setSyncConflicts(Array.isArray(res?.remainingConflicts) ? res.remainingConflicts : []);
+      setNotice(res?.message || `已解决「${conflict.entityName}」的同步冲突。`);
+      await load();
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "处理同步冲突失败。");
+    } finally {
+      setResolvingConflictId(null);
+    }
+  };
+
   if (!config) {
     return <p className="settings-note" role="status">正在读取云同步配置…</p>;
   }
@@ -1009,6 +1072,11 @@ export function CloudSyncPreferences() {
                       {formatCloudWsStatusLabel(cloudStatus.wsStatus)}
                     </span>
                   )}
+                  {syncConflicts.length > 0 && (
+                    <span className="sync-pill is-warm">
+                      {syncConflicts.length} 项双端冲突待确认
+                    </span>
+                  )}
                 </div>
                 <div className="sync-hero-sub">
                   {config.lastSyncMessage
@@ -1061,6 +1129,84 @@ export function CloudSyncPreferences() {
               </div>
             </div>
           )}
+        </SettingsGroup>
+      )}
+
+      {syncConflicts.length > 0 && (
+        <SettingsGroup
+          title={`双端同步冲突待确认（${syncConflicts.length}）`}
+          actions={
+            <span className="sync-pill is-warm">已保护本机，未自动覆盖</span>
+          }
+        >
+          <div className="sync-conflict-list">
+            <div className="sync-conflict-hint">
+              以下条目在两端设备均发生过修改（或首次汇合时存在差异）。其他未冲突的对话、事项与配置仍照常同步；请逐项选择保留方式，解决后其他设备将在下次同步时自动对齐。
+            </div>
+            {syncConflicts.map((item) => {
+              const isResolving = resolvingConflictId === item.id;
+              return (
+                <div key={item.id} className="sync-conflict-card">
+                  <div className="sync-conflict-head">
+                    <div className="sync-conflict-title-wrap">
+                      <span className="sync-pill is-accent">{CONFLICT_TYPE_LABELS[item.entityType] ?? item.entityType}</span>
+                      <span className="sync-conflict-name">{item.entityName}</span>
+                      <span className="sync-conflict-meta">
+                        来自「{item.sourceDeviceName}」· {formatRelativeTime(item.detectedAt)}
+                      </span>
+                    </div>
+                    <div className="sync-inline-controls">
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        disabled={Boolean(resolvingConflictId)}
+                        onClick={() => void handleResolveSyncConflict(item, "keep_local")}
+                      >
+                        {isResolving ? "处理中…" : "保留本机"}
+                      </Button>
+                      <Button
+                        variant="filled"
+                        size="small"
+                        disabled={Boolean(resolvingConflictId)}
+                        onClick={() => void handleResolveSyncConflict(item, "use_remote")}
+                      >
+                        采用远端
+                      </Button>
+                      {item.canKeepBoth && (
+                        <Button
+                          variant="text"
+                          size="small"
+                          disabled={Boolean(resolvingConflictId)}
+                          onClick={() => void handleResolveSyncConflict(item, "keep_both")}
+                        >
+                          两边都保留
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {item.diffs.length > 0 && (
+                    <div className="sync-conflict-diffs">
+                      {item.diffs.map((d) => (
+                        <div key={d.field} className="sync-conflict-diff-row">
+                          <div className="sync-conflict-diff-field">{d.label}</div>
+                          <div className="sync-conflict-diff-cols">
+                            <div className="sync-conflict-diff-box is-local">
+                              <span className="sync-conflict-diff-tag">本机版本</span>
+                              <div className="sync-conflict-diff-val">{d.localPreview}</div>
+                            </div>
+                            <div className="sync-conflict-diff-box is-remote">
+                              <span className="sync-conflict-diff-tag">{item.sourceDeviceName}</span>
+                              <div className="sync-conflict-diff-val">{d.remotePreview}</div>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </SettingsGroup>
       )}
 

@@ -656,6 +656,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "web_watcher_poll_now"
         | "watcher_scan_now"
         | "workspace_sync_test_connection"
+        | "workspace_sync_conflict_resolve"
         | "cloud_auth_send_code"
         | "cloud_auth_verify_code"
         | "cloud_auth_register"
@@ -2078,6 +2079,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_secret_clear",
     "workspace_sync_ownership_list",
     "workspace_sync_claim_owner",
+    "workspace_sync_conflicts_list",
+    "workspace_sync_conflict_resolve",
     "cloud_status_get",
     "cloud_server_url_set",
     "cloud_auth_send_code",

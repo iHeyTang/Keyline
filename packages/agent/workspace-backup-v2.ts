@@ -57,6 +57,30 @@ import {
   type WorkspaceBackupRestoreResult,
   type WorkspaceBackupSummary,
 } from "./workspace-backup.ts";
+import {
+  buildFieldDiffs,
+  canonicalAgentProjection,
+  canonicalMcpServerProjection,
+  canonicalMemoryProjection,
+  canonicalMicroToolProjection,
+  canonicalPlaybookProjection,
+  canonicalProjectProjection,
+  canonicalSkillProjection,
+  evaluateThreeWayMerge,
+  hashCanonicalObject,
+  logicalKeyForAgent,
+  logicalKeyForMcpServer,
+  logicalKeyForMemory,
+  logicalKeyForMicroTool,
+  logicalKeyForPlaybook,
+  logicalKeyForProject,
+  logicalKeyForSkill,
+  logicalKeyForWikiFile,
+  mergeBrowserLibraryPayloads,
+  type SyncConflictEntityType,
+  type SyncConflictRecord,
+  type SyncThreeWayContext,
+} from "./sync-conflicts.ts";
 
 export type BackupConflictMode = "merge_new" | "overwrite" | "skip";
 
@@ -524,6 +548,7 @@ export interface WorkspaceBackupV2RestoreSyncOptions {
   disableIncomingAutomations?: boolean;
   wikiConflictDeviceName?: string;
   previousRemoteFileHashes?: Record<string, string>;
+  threeWay?: SyncThreeWayContext;
   onIdMaps?: (maps: WorkspaceBackupV2IdMaps) => void;
 }
 
@@ -1179,11 +1204,124 @@ async function restoreParsedWorkspaceBackupV2(
   const preserveLocalPaths = Boolean(syncOptions?.preserveLocalPaths);
   const disableIncomingAutomations = Boolean(syncOptions?.disableIncomingAutomations);
   const wikiConflictDeviceName = syncOptions?.wikiConflictDeviceName?.trim() || undefined;
+  const threeWay = syncOptions?.threeWay;
+  const nowTs = Date.now();
   const restored = emptyBackupV2Counts();
   const updated = emptyBackupV2Counts();
   const warnings: string[] = [];
   let skipped = 0;
   const home = homedir();
+
+  const collectLocalDirFileHashes = (dirPath: string): Record<string, string> | undefined => {
+    if (!dirPath || !existsSync(dirPath)) return undefined;
+    const tempEntries: ZipWriteEntry[] = [];
+    collectDirectoryFiles(dirPath, "", tempEntries, { maxTotalBytes: 12 * 1024 * 1024, maxDepth: 5 });
+    if (tempEntries.length === 0) return undefined;
+    const map: Record<string, string> = {};
+    for (const e of tempEntries) {
+      map[e.name.replace(/^\/+/, "")] = sha256Hex(e.data);
+    }
+    return map;
+  };
+
+  const collectRemotePrefixFileHashes = (prefix: string): Record<string, string> | undefined => {
+    const map: Record<string, string> = {};
+    let count = 0;
+    for (const [entryName, data] of fileMap.entries()) {
+      if (!entryName.startsWith(prefix)) continue;
+      map[entryName.slice(prefix.length)] = sha256Hex(data);
+      count += 1;
+    }
+    return count > 0 ? map : undefined;
+  };
+
+  const encodeRemotePrefixFiles = (prefix: string, maxTotalBytes = 2 * 1024 * 1024): Record<string, string> | undefined => {
+    const out: Record<string, string> = {};
+    let total = 0;
+    let count = 0;
+    for (const [entryName, data] of fileMap.entries()) {
+      if (!entryName.startsWith(prefix)) continue;
+      if (total + data.length > maxTotalBytes) continue;
+      out[entryName.slice(prefix.length)] = data.toString("base64");
+      total += data.length;
+      count += 1;
+    }
+    return count > 0 ? out : undefined;
+  };
+
+  const decideThreeWayForMatch = (params: {
+    entityType: SyncConflictEntityType;
+    entityId: string;
+    logicalKey: string;
+    entityName: string;
+    localProj: Record<string, unknown>;
+    remoteProj: Record<string, unknown>;
+    remotePayload: Record<string, unknown>;
+    remoteFiles?: Record<string, string>;
+    canKeepBoth: boolean;
+  }): "apply" | "skip" => {
+    if (!threeWay) {
+      return conflictMode === "overwrite" ? "apply" : "skip";
+    }
+    const localHash = hashCanonicalObject(params.localProj);
+    const remoteHash = hashCanonicalObject(params.remoteProj);
+    if (conflictMode === "overwrite") {
+      threeWay.baselines[params.logicalKey] = remoteHash;
+      threeWay.convergedLogicalKeys.add(params.logicalKey);
+      return "apply";
+    }
+    const resolution = threeWay.resolutions[params.logicalKey];
+    const baseHash = threeWay.baselines[params.logicalKey];
+    const decision = evaluateThreeWayMerge({
+      localHash,
+      remoteHash,
+      baseHash,
+      selfPushedHashes: threeWay.selfPushedHashes[params.logicalKey],
+      resolution,
+    });
+    if (decision === "identical") {
+      threeWay.baselines[params.logicalKey] = localHash;
+      threeWay.convergedLogicalKeys.add(params.logicalKey);
+      return "skip";
+    }
+    if (decision === "fast_forward_remote") {
+      threeWay.baselines[params.logicalKey] = remoteHash;
+      threeWay.convergedLogicalKeys.add(params.logicalKey);
+      return "apply";
+    }
+    if (decision === "keep_local") {
+      if (resolution && resolution.winningHash === localHash && resolution.supersededHashes.includes(remoteHash)) {
+        threeWay.convergedLogicalKeys.add(params.logicalKey);
+      }
+      return "skip";
+    }
+    // True divergent conflict — preserve local & record structured conflict for user resolution
+    const diffs = buildFieldDiffs(params.localProj, params.remoteProj);
+    threeWay.detectedConflicts.push({
+      id: `conflict:${params.entityType}:${sha256Hex(Buffer.from(`${params.logicalKey}::${threeWay.sourceDeviceId}`, "utf8")).slice(0, 16)}`,
+      entityType: params.entityType,
+      entityId: params.entityId,
+      logicalKey: params.logicalKey,
+      entityName: params.entityName,
+      sourceDeviceId: threeWay.sourceDeviceId,
+      sourceDeviceName: threeWay.sourceDeviceName,
+      detectedAt: nowTs,
+      ...(baseHash ? { baseHash } : {}),
+      localHash,
+      remoteHash,
+      diffs,
+      canKeepBoth: params.canKeepBoth,
+      remotePayload: params.remotePayload,
+      ...(params.remoteFiles ? { remoteFiles: params.remoteFiles } : {}),
+    });
+    return "skip";
+  };
+
+  const recordBaselineForNew = (logicalKey: string, remoteProj: Record<string, unknown>) => {
+    if (!threeWay) return;
+    threeWay.baselines[logicalKey] = hashCanonicalObject(remoteProj);
+    threeWay.convergedLogicalKeys.add(logicalKey);
+  };
 
   const resolveRestoredPath = (rawPath: string | undefined, existingLocalPath?: string): string | undefined => {
     if (preserveLocalPaths && existingLocalPath?.trim()) {
@@ -1236,12 +1374,44 @@ async function restoreParsedWorkspaceBackupV2(
   const existingSkills = new Map(store.skills.list().map((s) => [s.id, s]));
   for (const sk of workspace.skills ?? []) {
     const exists = existingSkills.get(sk.id);
-    if (exists && conflictMode !== "overwrite") {
-      skipped += 1;
-      continue;
+    const prefix = `skills/${sk.id}/`;
+    const remotePkgHashes = collectRemotePrefixFileHashes(prefix);
+    const remoteSkillProj = canonicalSkillProjection({
+      id: sk.id,
+      name: sk.name,
+      description: sk.description,
+      instructions: sk.instructions,
+      enabled: sk.enabled,
+      packageFileHashes: remotePkgHashes,
+    });
+    const skillLogicalKey = logicalKeyForSkill(sk.id);
+    if (exists) {
+      const localSkillDir = store.skills.skillsDir ? join(store.skills.skillsDir, exists.id) : "";
+      const localSkillProj = canonicalSkillProjection({
+        id: exists.id,
+        name: exists.name,
+        description: exists.description,
+        instructions: exists.instructions,
+        enabled: exists.enabled,
+        packageFileHashes: collectLocalDirFileHashes(localSkillDir),
+      });
+      const action = decideThreeWayForMatch({
+        entityType: "skill",
+        entityId: exists.id,
+        logicalKey: skillLogicalKey,
+        entityName: sk.name || sk.id,
+        localProj: localSkillProj,
+        remoteProj: remoteSkillProj,
+        remotePayload: sk as unknown as Record<string, unknown>,
+        remoteFiles: encodeRemotePrefixFiles(prefix),
+        canKeepBoth: false,
+      });
+      if (action === "skip") {
+        skipped += 1;
+        continue;
+      }
     }
     try {
-      const prefix = `skills/${sk.id}/`;
       const pkgFiles = [...fileMap.entries()].filter(([k]) => k.startsWith(prefix));
       if (pkgFiles.length > 0 && store.skills.skillsDir) {
         const destDir = join(store.skills.skillsDir, sk.id);
@@ -1256,7 +1426,7 @@ async function restoreParsedWorkspaceBackupV2(
         store.skills.reloadFromDisk();
       } else {
         const md = `---\nname: ${sk.name}\ndescription: ${sk.description}\n---\n\n${sk.instructions}\n`;
-        store.skills.import(md, conflictMode === "overwrite");
+        store.skills.import(md, Boolean(exists));
       }
       if (sk.upstream) {
         try {
@@ -1275,6 +1445,7 @@ async function restoreParsedWorkspaceBackupV2(
       try {
         store.skills.setEnabled(sk.id, sk.enabled);
       } catch { /* ignore */ }
+      if (!exists) recordBaselineForNew(skillLogicalKey, remoteSkillProj);
       if (exists) updated.skills += 1;
       else restored.skills += 1;
     } catch {
@@ -1287,9 +1458,23 @@ async function restoreParsedWorkspaceBackupV2(
   for (const server of workspace.mcpServers ?? []) {
     const match = existingMcp.get(server.id)
       ?? [...existingMcp.values()].find((m) => m.name === server.name);
-    if (match && conflictMode !== "overwrite") {
-      skipped += 1;
-      continue;
+    const mcpLogicalKey = logicalKeyForMcpServer(server.name);
+    const remoteMcpProj = canonicalMcpServerProjection(server);
+    if (match) {
+      const action = decideThreeWayForMatch({
+        entityType: "mcp_server",
+        entityId: match.id,
+        logicalKey: mcpLogicalKey,
+        entityName: server.name,
+        localProj: canonicalMcpServerProjection(match),
+        remoteProj: remoteMcpProj,
+        remotePayload: server as unknown as Record<string, unknown>,
+        canKeepBoth: true,
+      });
+      if (action === "skip") {
+        skipped += 1;
+        continue;
+      }
     }
     try {
       store.workspace.upsertMcpServer({
@@ -1302,6 +1487,7 @@ async function restoreParsedWorkspaceBackupV2(
         requireApprovalOnWrite: server.requireApprovalOnWrite,
         enabled: server.enabled,
       });
+      if (!match) recordBaselineForNew(mcpLogicalKey, remoteMcpProj);
       if (match) updated.mcpServers += 1;
       else restored.mcpServers += 1;
     } catch {
@@ -1320,10 +1506,24 @@ async function restoreParsedWorkspaceBackupV2(
     const match = existingAgents.find(
       (a) => a.id === agent.id || (a.name === agent.name && (!targetOrg || a.orgId === targetOrg)),
     );
-    if (match && conflictMode !== "overwrite") {
-      agentIdMap.set(agent.id, match.id);
-      skipped += 1;
-      continue;
+    const agentLogicalKey = logicalKeyForAgent(agent.name);
+    const remoteAgentProj = canonicalAgentProjection(agent);
+    if (match) {
+      const action = decideThreeWayForMatch({
+        entityType: "agent",
+        entityId: match.id,
+        logicalKey: agentLogicalKey,
+        entityName: agent.name,
+        localProj: canonicalAgentProjection(match),
+        remoteProj: remoteAgentProj,
+        remotePayload: agent as unknown as Record<string, unknown>,
+        canKeepBoth: true,
+      });
+      if (action === "skip") {
+        agentIdMap.set(agent.id, match.id);
+        skipped += 1;
+        continue;
+      }
     }
     try {
       let validProviderId = agent.runtimeProviderId && existingProviders.some((p) => p.id === agent.runtimeProviderId)
@@ -1379,6 +1579,7 @@ async function restoreParsedWorkspaceBackupV2(
         ...(typeof agent.monthlyBudgetUsd === "number" ? { monthlyBudgetUsd: agent.monthlyBudgetUsd } : {}),
       });
       agentIdMap.set(agent.id, saved.id);
+      if (!match) recordBaselineForNew(agentLogicalKey, remoteAgentProj);
       if (match) updated.agents += 1;
       else restored.agents += 1;
     } catch {
@@ -1397,8 +1598,23 @@ async function restoreParsedWorkspaceBackupV2(
     const match = existingProjects.find(
       (p) => p.id === proj.id || (p.name === proj.name && (!targetOrg || p.orgId === targetOrg)),
     );
+    const projLogicalKey = logicalKeyForProject(proj.name);
+    const remoteProjProj = canonicalProjectProjection(proj);
     let targetProject: TaskProject | undefined = match;
-    if (!match || conflictMode === "overwrite") {
+    let shouldApplyProject = !match;
+    if (match) {
+      shouldApplyProject = decideThreeWayForMatch({
+        entityType: "project",
+        entityId: match.id,
+        logicalKey: projLogicalKey,
+        entityName: proj.name,
+        localProj: canonicalProjectProjection(match),
+        remoteProj: remoteProjProj,
+        remotePayload: proj as unknown as Record<string, unknown>,
+        canKeepBoth: true,
+      }) === "apply";
+    }
+    if (shouldApplyProject) {
       try {
         const resolvedProjCwd = resolveRestoredPath(proj.defaultCwd, match?.defaultCwd);
         const resolvedWikiDir = resolveRestoredPath(proj.wikiDir, match?.wikiDir);
@@ -1422,6 +1638,7 @@ async function restoreParsedWorkspaceBackupV2(
           ...(resolvedRefPaths?.length ? { referencePaths: resolvedRefPaths } : {}),
           ...(proj.contextUrls?.length ? { contextUrls: proj.contextUrls } : {}),
         });
+        if (!match) recordBaselineForNew(projLogicalKey, remoteProjProj);
         if (match) updated.projects += 1;
         else restored.projects += 1;
       } catch {
@@ -1447,23 +1664,45 @@ async function restoreParsedWorkspaceBackupV2(
           const rel = entryName.slice(prefix.length);
           const target = safeJoinSubpath(wikiRoot.path, rel);
           if (!target) continue;
+          const wikiLogicalKey = logicalKeyForWikiFile(targetProject.name, rel);
+          const remoteFileHash = sha256Hex(data);
           const fileExists = existsSync(target);
           let localBytes: Buffer | null = null;
           if (fileExists) {
             try {
               localBytes = readFileSync(target);
-              if (!isNewlyCreatedProject && localBytes.equals(data)) continue;
+              if (!isNewlyCreatedProject && localBytes.equals(data)) {
+                if (threeWay) {
+                  threeWay.baselines[wikiLogicalKey] = remoteFileHash;
+                  threeWay.convergedLogicalKeys.add(wikiLogicalKey);
+                }
+                continue;
+              }
             } catch { /* ignore */ }
           }
-          // Three-way fast-forward check: if local file still equals the previous synced remote hash,
-          // only the remote device edited it -> cleanly fast-forward without creating a conflict copy!
-          const prevRemoteHash = syncOptions?.previousRemoteFileHashes?.[entryName];
-          const canFastForward = Boolean(
-            fileExists
-            && localBytes
-            && prevRemoteHash
-            && sha256Hex(localBytes) === prevRemoteHash,
-          );
+          const localFileHash = localBytes ? sha256Hex(localBytes) : undefined;
+          // Three-way fast-forward check: compare both previousRemoteFileHashes and threeWay baselines + causal resolutions
+          const prevRemoteHash = syncOptions?.previousRemoteFileHashes?.[entryName]
+            ?? threeWay?.baselines[wikiLogicalKey];
+          const wikiDecision = fileExists && !isNewlyCreatedProject && localFileHash
+            ? evaluateThreeWayMerge({
+                localHash: localFileHash,
+                remoteHash: remoteFileHash,
+                baseHash: prevRemoteHash,
+                selfPushedHashes: threeWay?.selfPushedHashes[wikiLogicalKey],
+                resolution: threeWay?.resolutions[wikiLogicalKey],
+              })
+            : "fast_forward_remote";
+          const canFastForward = wikiDecision === "fast_forward_remote";
+          if (fileExists && !isNewlyCreatedProject && wikiDecision === "keep_local" && conflictMode !== "overwrite") {
+            if (threeWay) {
+              const res = threeWay.resolutions[wikiLogicalKey];
+              if (res && res.winningHash === localFileHash && res.supersededHashes.includes(remoteFileHash)) {
+                threeWay.convergedLogicalKeys.add(wikiLogicalKey);
+              }
+            }
+            continue;
+          }
           if (fileExists && !isNewlyCreatedProject && !canFastForward && conflictMode !== "overwrite") {
             if (wikiConflictDeviceName) {
               const safeTag = wikiConflictDeviceName.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_").slice(0, 24) || "peer";
@@ -1480,11 +1719,42 @@ async function restoreParsedWorkspaceBackupV2(
                 writeFileSync(conflictTarget, data, { mode: 0o600 });
                 updated.wikiFiles += 1;
               }
+              if (threeWay && localBytes && localFileHash) {
+                const localText = localBytes.toString("utf8");
+                const remoteText = data.toString("utf8");
+                threeWay.detectedConflicts.push({
+                  id: `conflict:wiki_file:${sha256Hex(Buffer.from(`${wikiLogicalKey}::${threeWay.sourceDeviceId}`, "utf8")).slice(0, 16)}`,
+                  entityType: "wiki_file",
+                  entityId: rel,
+                  logicalKey: wikiLogicalKey,
+                  entityName: `${targetProject.name} · ${rel}`,
+                  sourceDeviceId: threeWay.sourceDeviceId,
+                  sourceDeviceName: threeWay.sourceDeviceName,
+                  detectedAt: nowTs,
+                  ...(prevRemoteHash ? { baseHash: prevRemoteHash } : {}),
+                  localHash: localFileHash,
+                  remoteHash: remoteFileHash,
+                  diffs: buildFieldDiffs({ content: localText }, { content: remoteText }),
+                  canKeepBoth: true,
+                  remotePayload: {
+                    projectId: targetProject.id,
+                    projectName: targetProject.name,
+                    relPath: rel,
+                    content: remoteText,
+                  },
+                  wikiLocalPath: target,
+                  wikiConflictPath: conflictTarget,
+                });
+              }
             }
             continue;
           }
           mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
           writeFileSync(target, data, { mode: 0o600 });
+          if (threeWay) {
+            threeWay.baselines[wikiLogicalKey] = remoteFileHash;
+            threeWay.convergedLogicalKeys.add(wikiLogicalKey);
+          }
           if (fileExists && !isNewlyCreatedProject) updated.wikiFiles += 1;
           else restored.wikiFiles += 1;
         }
@@ -1494,7 +1764,7 @@ async function restoreParsedWorkspaceBackupV2(
 
   // 6. Unified Long-Term Memories (remapping agent:<oldId> -> agent:<newId>)
   const existingMemories = store.memory.list();
-  const existingMemKeys = new Set(existingMemories.map((m) => `${m.scope}::${m.key.toLowerCase()}`));
+  const existingMemMap = new Map(existingMemories.map((m) => [`${m.scope}::${m.key.toLowerCase()}`, m]));
   for (const mem of workspace.memories ?? []) {
     if (!mem.key?.trim() || !mem.value?.trim()) continue;
     if (CREDENTIAL_IN_MEMORY.test(`${mem.key}\n${mem.value}`)) continue;
@@ -1509,15 +1779,40 @@ async function restoreParsedWorkspaceBackupV2(
       if (mapped) targetScope = `project:${mapped}`;
     }
     const sig = `${targetScope}::${mem.key.toLowerCase()}`;
-    const alreadyExists = existingMemKeys.has(sig);
-    if (alreadyExists && conflictMode !== "overwrite") {
-      skipped += 1;
-      continue;
+    const existingMem = existingMemMap.get(sig);
+    const memLogicalKey = logicalKeyForMemory(targetScope, mem.key);
+    const remoteMemProj = canonicalMemoryProjection({ scope: targetScope, key: mem.key, value: mem.value });
+    if (existingMem) {
+      const action = decideThreeWayForMatch({
+        entityType: "memory",
+        entityId: sig,
+        logicalKey: memLogicalKey,
+        entityName: `${mem.key}（${targetScope}）`,
+        localProj: canonicalMemoryProjection({ scope: targetScope, key: existingMem.key, value: existingMem.value }),
+        remoteProj: remoteMemProj,
+        remotePayload: { ...mem, scope: targetScope } as unknown as Record<string, unknown>,
+        canKeepBoth: true,
+      });
+      if (action === "skip") {
+        skipped += 1;
+        continue;
+      }
     }
     try {
       store.memoryUpdate(targetScope, mem.key, mem.value, mem.source || "backup_restore");
-      existingMemKeys.add(sig);
-      if (alreadyExists) updated.memories += 1;
+      existingMemMap.set(sig, {
+        ...(existingMem ?? {
+          scope: targetScope,
+          key: mem.key,
+          kind: mem.kind ?? "fact",
+          source: mem.source || "backup_restore",
+          updatedAt: mem.recordedAt || nowTs,
+        }),
+        value: mem.value,
+        updatedAt: nowTs,
+      });
+      if (!existingMem) recordBaselineForNew(memLogicalKey, remoteMemProj);
+      if (existingMem) updated.memories += 1;
       else restored.memories += 1;
     } catch {
       skipped += 1;
@@ -1531,10 +1826,24 @@ async function restoreParsedWorkspaceBackupV2(
     const match = existingPlaybooks.find(
       (q) => q.id === pb.id || (pb.slashSlug && q.slashSlug && q.slashSlug === pb.slashSlug),
     );
-    if (match && conflictMode !== "overwrite") {
-      playbookIdMap.set(pb.id, match.id);
-      skipped += 1;
-      continue;
+    const pbLogicalKey = logicalKeyForPlaybook(pb.slashSlug, pb.title);
+    const remotePbProj = canonicalPlaybookProjection(pb);
+    if (match) {
+      const action = decideThreeWayForMatch({
+        entityType: "playbook",
+        entityId: match.id,
+        logicalKey: pbLogicalKey,
+        entityName: pb.title || pb.slashSlug || match.id,
+        localProj: canonicalPlaybookProjection(match),
+        remoteProj: remotePbProj,
+        remotePayload: pb as unknown as Record<string, unknown>,
+        canKeepBoth: true,
+      });
+      if (action === "skip") {
+        playbookIdMap.set(pb.id, match.id);
+        skipped += 1;
+        continue;
+      }
     }
     try {
       const saved = store.workspace.upsertQuickAction({
@@ -1554,6 +1863,7 @@ async function restoreParsedWorkspaceBackupV2(
         ...(pb.projectId && projectIdMap.get(pb.projectId) ? { projectId: projectIdMap.get(pb.projectId) } : {}),
       });
       playbookIdMap.set(pb.id, saved.id);
+      if (!match) recordBaselineForNew(pbLogicalKey, remotePbProj);
       if (match) updated.playbooks += 1;
       else restored.playbooks += 1;
     } catch {
@@ -1567,21 +1877,57 @@ async function restoreParsedWorkspaceBackupV2(
   const rootSourcesDir = ensureToolSourcesRoot(store.dataDir);
   for (const tool of workspace.microTools ?? []) {
     const existing = existingTools.find((t) => t.slug === tool.slug);
-    if (existing && conflictMode !== "overwrite") {
-      skipped += 1;
-      continue;
-    }
     const pkgPrefix = `micro-tools/${tool.slug}/`;
     const pkgFiles = [...fileMap.entries()].filter(([k]) => k.startsWith(pkgPrefix));
     if (pkgFiles.length === 0) {
       skipped += 1;
       continue;
     }
+    const toolLogicalKey = logicalKeyForMicroTool(tool.slug);
+    const remoteToolProj = canonicalMicroToolProjection({
+      slug: tool.slug,
+      title: tool.title,
+      description: tool.description,
+      version: tool.version,
+      scopeMode: tool.scopeMode,
+      permissions: tool.permissions,
+      showInLauncher: tool.showInLauncher,
+      enabled: tool.enabled,
+      packageFileHashes: collectRemotePrefixFileHashes(pkgPrefix),
+    });
+    if (existing) {
+      const localPkgDir = existing.packageDir && existsSync(existing.packageDir)
+        ? existing.packageDir
+        : join(rootToolsDir, existing.slug);
+      const localToolProj = canonicalMicroToolProjection({
+        slug: existing.slug,
+        title: existing.title,
+        description: existing.description,
+        version: existing.version,
+        scopeMode: existing.scopeMode,
+        permissions: existing.permissions,
+        showInLauncher: existing.showInLauncher,
+        enabled: existing.enabled,
+        packageFileHashes: collectLocalDirFileHashes(localPkgDir),
+      });
+      const action = decideThreeWayForMatch({
+        entityType: "micro_tool",
+        entityId: existing.slug,
+        logicalKey: toolLogicalKey,
+        entityName: tool.title || tool.slug,
+        localProj: localToolProj,
+        remoteProj: remoteToolProj,
+        remotePayload: tool as unknown as Record<string, unknown>,
+        remoteFiles: encodeRemotePrefixFiles(pkgPrefix),
+        canKeepBoth: false,
+      });
+      if (action === "skip") {
+        skipped += 1;
+        continue;
+      }
+    }
     try {
       const sourceDir = join(rootSourcesDir, tool.slug);
-      if (existsSync(sourceDir) && conflictMode === "overwrite") {
-        // Keep .git if present, overwrite package files cleanly
-      }
       mkdirSync(sourceDir, { recursive: true, mode: 0o700 });
       for (const [entryName, data] of pkgFiles) {
         const rel = entryName.slice(pkgPrefix.length);
@@ -1603,6 +1949,7 @@ async function restoreParsedWorkspaceBackupV2(
         showInLauncher: tool.showInLauncher,
         enabled: tool.enabled,
       });
+      if (!existing) recordBaselineForNew(toolLogicalKey, remoteToolProj);
       if (existing) updated.microTools += 1;
       else restored.microTools += 1;
 
@@ -1775,11 +2122,19 @@ async function restoreParsedWorkspaceBackupV2(
     }
   }
 
-  // 13. Browser Library (stored into workspace setting for frontend hydration)
+  // 13. Browser Library (lossless union merge for bookmarks, quickSites, history, and prefs)
   if (workspace.browserLibrary) {
-    store.workspace.setWorkspaceSettingJson("browser_library_backup", workspace.browserLibrary);
-    const bookmarks = (workspace.browserLibrary as { bookmarks?: unknown[] }).bookmarks;
-    restored.browserBookmarks = Array.isArray(bookmarks) ? bookmarks.length : 0;
+    const existingBrowserLibrary = store.workspace.getWorkspaceSettingJson<Record<string, unknown>>("browser_library_backup");
+    const mergedBrowserLibrary = mergeBrowserLibraryPayloads(
+      existingBrowserLibrary,
+      workspace.browserLibrary,
+      conflictMode === "overwrite" ? "overwrite" : "merge",
+    );
+    if (mergedBrowserLibrary) {
+      store.workspace.setWorkspaceSettingJson("browser_library_backup", mergedBrowserLibrary);
+      const bookmarks = (mergedBrowserLibrary as { bookmarks?: unknown[] }).bookmarks;
+      restored.browserBookmarks = Array.isArray(bookmarks) ? bookmarks.length : 0;
+    }
   }
 
   // 14. Decrypted credentials restore via host keychain callback

@@ -293,11 +293,14 @@ import {
   resolveLocalSyncWatchDir,
   restoreLocalSnapshot,
   runWorkspaceByoSync,
+  listWorkspaceSyncConflicts,
+  resolveWorkspaceSyncConflict,
   SYNC_KEYCHAIN_VAULT_PASSPHRASE,
   SYNC_KEYCHAIN_WEBDAV_PASSWORD,
   testWorkspaceSyncConnection,
   updateBackupSyncConfig,
   yieldSyncExecutionOwnerLocally,
+  type SyncConflictResolutionStrategy,
   type SyncExecutableKind,
   type SyncRuntimeOptions,
   type WorkspaceBackupSyncConfig,
@@ -4741,6 +4744,34 @@ export class AgentEngine {
       }
       case "workspace_sync_ownership_list": {
         return listSyncExecutionOwnerships(this.store);
+      }
+      case "workspace_sync_conflicts_list": {
+        return listWorkspaceSyncConflicts(this.store);
+      }
+      case "workspace_sync_conflict_resolve": {
+        const conflictId = validation(args.conflictId, "冲突标识", 160);
+        const rawStrategy = String(args.strategy ?? "");
+        if (rawStrategy !== "keep_local" && rawStrategy !== "use_remote" && rawStrategy !== "keep_both") {
+          throw new Error("无效的冲突解决方式（仅支持 keep_local / use_remote / keep_both）。");
+        }
+        const outcome = resolveWorkspaceSyncConflict(
+          this.store,
+          conflictId,
+          rawStrategy as SyncConflictResolutionStrategy,
+        );
+        this.markWorkspaceSyncDirty();
+        this.publish(this.snapshot());
+        return (async () => {
+          const cfg = getBackupSyncConfig(this.store);
+          if (args.syncNow !== false && cfg.provider !== "none") {
+            await this.executeWorkspaceSync("push", { actorType: "user" }).catch(() => {});
+          }
+          return {
+            resolved: outcome.resolved,
+            remainingConflicts: listWorkspaceSyncConflicts(this.store),
+            message: outcome.message,
+          };
+        })();
       }
       case "workspace_sync_claim_owner": {
         const rawKind = String(args.kind ?? "");
