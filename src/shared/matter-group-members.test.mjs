@@ -45,6 +45,13 @@ test("buildMatterGroupRoster aggregates owner, active subtasks/reviews, collabor
       taskKind: "subtask",
       assigneeAgentId: "agent:feishu",
     },
+    {
+      id: "sub-2",
+      title: "核查发布改动",
+      status: "running",
+      taskKind: "review",
+      assigneeAgentId: "agent:qa",
+    },
   ];
 
   const roster = buildMatterGroupRoster({
@@ -55,18 +62,26 @@ test("buildMatterGroupRoster aggregates owner, active subtasks/reviews, collabor
     agents,
   });
 
-  assert.deepEqual(roster.members.map((m) => m.agent.id), ["agent:dev", "agent:feishu"]);
+  assert.equal(roster.members[0].agent.id, "agent:dev");
   assert.equal(roster.members[0].isOwner, true);
   assert.equal(roster.members[0].roleLabel, "负责人");
   assert.equal(roster.members[0].liveState, "idle");
-  assert.equal(roster.members[1].isOwner, false);
-  assert.equal(roster.members[1].liveState, "working");
-  assert.equal(roster.members[1].roleLabel, "协作中");
-  assert.equal(roster.activePeerMembers.length, 1);
-  assert.deepEqual(roster.invitablePeers.map((a) => a.id), ["agent:qa"]);
+  const feishuMember = roster.members.find((m) => m.agent.id === "agent:feishu");
+  const qaMember = roster.members.find((m) => m.agent.id === "agent:qa");
+  assert.ok(feishuMember && qaMember);
+  assert.equal(feishuMember.isOwner, false);
+  assert.equal(feishuMember.liveState, "working");
+  assert.equal(feishuMember.roleLabel, "工作中");
+  assert.equal(feishuMember.activeTaskId, "sub-1");
+  // Review-kind turns are treated identically to any other active worker in the group UI (no special "复核" state).
+  assert.equal(qaMember.liveState, "working");
+  assert.equal(qaMember.roleLabel, "工作中");
+  assert.equal(qaMember.activeTaskId, "sub-2");
+  assert.equal(roster.activePeerMembers.length, 2);
+  assert.deepEqual(roster.invitablePeers, []);
 });
 
-test("resolveMatterComposerRouting surfaces direct mention, multi-mention owner coordination, and /review hints", () => {
+test("resolveMatterComposerRouting surfaces direct mention and multi-mention coordination without /review product banners", () => {
   const activeAgents = agents.filter((a) => !a.archived);
 
   assert.equal(
@@ -92,36 +107,47 @@ test("resolveMatterComposerRouting surfaces direct mention, multi-mention owner 
   assert.equal(multiMention?.kind, "multi_partner_owner");
   assert.match(multiMention?.text ?? "", /superun 开发工程师/);
 
-  const reviewAuto = resolveMatterComposerRouting({
-    text: "审核一下这些mr吧",
-    commandId: "review",
-    agents: activeAgents,
-    ownerId: "agent:dev",
-    ownerName: "superun 开发工程师",
-  });
-  assert.equal(reviewAuto?.kind, "review_auto");
-  assert.equal(reviewAuto?.tone, "purple");
-
-  const reviewSpecific = resolveMatterComposerRouting({
+  // No product-level "复核" routing hints even when legacy commandId is passed.
+  assert.equal(
+    resolveMatterComposerRouting({
+      text: "审核一下这些mr吧",
+      commandId: "review",
+      agents: activeAgents,
+      ownerId: "agent:dev",
+      ownerName: "superun 开发工程师",
+    }),
+    null,
+  );
+  const mentionWithLegacyCmd = resolveMatterComposerRouting({
     text: "@代码审校官 审核一下这些mr吧",
     commandId: "review",
     agents: activeAgents,
     ownerId: "agent:dev",
     ownerName: "superun 开发工程师",
   });
-  assert.equal(reviewSpecific?.kind, "review_specific");
-  assert.deepEqual(reviewSpecific?.targetAgentIds, ["agent:qa"]);
+  assert.equal(mentionWithLegacyCmd?.kind, "direct_partner");
+  assert.deepEqual(mentionWithLegacyCmd?.targetAgentIds, ["agent:qa"]);
 });
 
-test("MatterXrayView renders prominent speaker turn headers and inter-turn dividers for multi-partner threads", () => {
+test("MatterXrayView and MatterGroupMembersButton keep clean human-first UI without review product concepts or asymmetric stop buttons", () => {
   const viewSource = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  const membersSource = readFileSync(new URL("../panels/MatterGroupMembersButton.tsx", import.meta.url), "utf8");
   const cssSource = readFileSync(new URL("../panels/styles/desk-org-and-onboarding.css", import.meta.url), "utf8");
 
-  // Completed Matter speaker turns keep `sm` avatars instead of shrinking to tiny `xs` dots.
+  // Completed Matter speaker turns keep `md` frameless avatars instead of shrinking to tiny `xs` dots.
   assert.match(viewSource, /data-turn-kind=\{isReviewTurn \? "review" : isSubtaskOrReviewTurn \? "subtask" : "peer"\}/);
   assert.match(viewSource, /data-turn-segment="true"/);
   assert.doesNotMatch(viewSource, /size=\{isTurnActive \? "sm" : "xs"\}/);
   assert.doesNotMatch(viewSource, /size=\{isFollowupActive \? "sm" : "xs"\}/);
+
+  // No product-layer "请复核" / "独立复核" / "受邀介入" plumbing in group controls or thread view.
+  assert.doesNotMatch(membersSource, /请复核|独立复核|onInviteReview/);
+  assert.doesNotMatch(viewSource, /受邀介入|独立复核中|handleInviteReviewPartner/);
+  // Inline stop button is strictly gated on parallel active turns (>=2) across root, followup, and subtask turns.
+  assert.match(viewSource, /const hasParallelActiveTurns = activeRunningTurnCount >= 2;/);
+  assert.match(viewSource, /isRootActive && hasParallelActiveTurns/);
+  assert.match(viewSource, /isFollowupActive && hasParallelActiveTurns && ev\.taskId/);
+  assert.match(viewSource, /isTurnActive && hasParallelActiveTurns && ev\.taskId/);
 
   // Scoped Matter thread CSS widens the stream to 820px, renders a frameless 40px Mofli speaker avatar,
   // adds top breathing room, and subtly indents body content beneath the hanging avatar line.

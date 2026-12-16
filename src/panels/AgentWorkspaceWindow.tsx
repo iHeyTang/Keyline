@@ -1798,7 +1798,7 @@ export function AgentWorkspaceWindow({
   }, [section, partnerConfigMode, activeOrgId, modal]);
 
   const taskSlashCommands = useMemo(
-    () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.id === "plan" || cmd.id === "review"),
+    () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.id === "plan"),
     [],
   );
 

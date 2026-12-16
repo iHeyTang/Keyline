@@ -3,10 +3,6 @@ import {
   resolveMentionToken,
   type MentionableAgent,
 } from "../../packages/agent/agent-mention.ts";
-import {
-  parseMatterReviewInstruction,
-  type SlashCommandId,
-} from "../../packages/agent/composer-commands.ts";
 import type {
   AgentProfile,
   BackgroundTask,
@@ -15,12 +11,13 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 
-export type MatterMemberLiveState = "reviewing" | "working" | "queued" | "idle";
+export type MatterMemberLiveState = "working" | "queued" | "idle";
 
 export interface MatterGroupMember {
   agent: AgentProfile;
   isOwner: boolean;
   liveState: MatterMemberLiveState;
+  activeTaskId?: string;
   activeTaskTitle?: string;
   roleLabel: string;
 }
@@ -33,18 +30,17 @@ export interface MatterGroupRoster {
 }
 
 export interface MatterComposerRoutingHint {
-  kind: "direct_partner" | "multi_partner_owner" | "review_specific" | "review_auto" | "review_multi";
-  tone: "accent" | "purple";
+  kind: "direct_partner" | "multi_partner_owner";
+  tone: "accent";
   badge: string;
   text: string;
   targetAgentIds: string[];
 }
 
 const LIVE_STATE_PRIORITY: Record<MatterMemberLiveState, number> = {
-  reviewing: 0,
-  working: 1,
-  queued: 2,
-  idle: 3,
+  working: 0,
+  queued: 1,
+  idle: 2,
 };
 
 function mergeLiveState(
@@ -65,38 +61,36 @@ export function buildMatterGroupRoster(params: {
   const agentsById = new Map<string, AgentProfile>(agents.map((a) => [a.id, a]));
   const ownerId = matter.ownerAgentId;
 
-  const liveByAgent = new Map<string, { state: MatterMemberLiveState; title?: string }>();
-  const reviewedByAgent = new Set<string>();
-  const recordState = (agentId: string | undefined, state: MatterMemberLiveState, title?: string) => {
+  const liveByAgent = new Map<string, { state: MatterMemberLiveState; taskId?: string; title?: string }>();
+  const recordState = (agentId: string | undefined, state: MatterMemberLiveState, taskId?: string, title?: string) => {
     if (!agentId) return;
     const prev = liveByAgent.get(agentId);
     if (!prev) {
-      liveByAgent.set(agentId, { state, ...(title ? { title } : {}) });
+      liveByAgent.set(agentId, { state, ...(taskId ? { taskId } : {}), ...(title ? { title } : {}) });
       return;
     }
     const merged = mergeLiveState(prev.state, state);
     liveByAgent.set(agentId, {
       state: merged,
+      taskId: merged === state && taskId ? taskId : prev.taskId,
       title: merged === state && title ? title : prev.title,
     });
   };
 
   if (matter.task.status === "running") {
-    recordState(ownerId, "working", matter.task.title);
+    recordState(ownerId, "working", matter.task.id, matter.task.title);
   } else if (matter.task.status === "queued") {
-    recordState(ownerId, "queued", matter.task.title);
+    recordState(ownerId, "queued", matter.task.id, matter.task.title);
   }
 
   const participatedIds = new Set<string>();
   for (const sub of subtasks) {
     if (!sub.assigneeAgentId) continue;
     participatedIds.add(sub.assigneeAgentId);
-    const isReview = sub.taskKind === "review";
-    if (isReview) reviewedByAgent.add(sub.assigneeAgentId);
     if (sub.status === "running") {
-      recordState(sub.assigneeAgentId, isReview ? "reviewing" : "working", sub.title);
+      recordState(sub.assigneeAgentId, "working", sub.id, sub.title);
     } else if (sub.status === "queued") {
-      recordState(sub.assigneeAgentId, "queued", sub.title);
+      recordState(sub.assigneeAgentId, "queued", sub.id, sub.title);
     }
   }
 
@@ -105,23 +99,19 @@ export function buildMatterGroupRoster(params: {
       participatedIds.add(ev.fromAgentId);
       const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
       if (status === "running" || ev.subKind === "followup_running") {
-        recordState(ev.fromAgentId, "working", ev.title);
+        recordState(ev.fromAgentId, "working", ev.taskId, ev.title);
       } else if (status === "queued" || ev.subKind === "followup_queued") {
-        recordState(ev.fromAgentId, "queued", ev.title);
+        recordState(ev.fromAgentId, "queued", ev.taskId, ev.title);
       }
     }
-    if (ev.kind === "review" && ev.fromAgentId) {
-      participatedIds.add(ev.fromAgentId);
-      reviewedByAgent.add(ev.fromAgentId);
-    }
-    if (ev.kind === "subtask_event" && ev.fromAgentId) {
+    if ((ev.kind === "review" || ev.kind === "subtask_event") && ev.fromAgentId) {
       participatedIds.add(ev.fromAgentId);
     }
   }
 
-  for (const run of Object.values(runsByTask)) {
+  for (const [taskId, run] of Object.entries(runsByTask)) {
     if (run.status === "running" && run.agentId) {
-      recordState(run.agentId, "working");
+      recordState(run.agentId, "working", taskId);
     }
   }
 
@@ -148,15 +138,14 @@ export function buildMatterGroupRoster(params: {
     const liveState: MatterMemberLiveState = live?.state ?? "idle";
     const roleLabel = isOwner
       ? "负责人"
-      : liveState === "reviewing" || reviewedByAgent.has(id)
-        ? "独立复核"
-        : liveState === "working" || liveState === "queued"
-          ? "协作中"
-          : "已参与";
+      : liveState === "working" || liveState === "queued"
+        ? "工作中"
+        : "成员";
     members.push({
       agent,
       isOwner,
       liveState,
+      ...(live?.taskId ? { activeTaskId: live.taskId } : {}),
       ...(live?.title ? { activeTaskTitle: live.title } : {}),
       roleLabel,
     });
@@ -189,15 +178,12 @@ export function buildMatterGroupRoster(params: {
 
 export function resolveMatterComposerRouting(params: {
   text: string;
-  commandId?: SlashCommandId | null;
   agents: readonly MentionableAgent[];
   ownerId?: string;
   ownerName?: string;
 }): MatterComposerRoutingHint | null {
-  const { text, commandId, agents, ownerId, ownerName = "负责人" } = params;
+  const { text, agents, ownerId, ownerName = "负责人" } = params;
   const trimmed = text.trim();
-  const parsedReview = parseMatterReviewInstruction(trimmed);
-  const isReview = commandId === "review" || parsedReview.isReview;
 
   const mentioned: MentionableAgent[] = [];
   if (trimmed.includes("@") && agents.length > 0) {
@@ -210,39 +196,6 @@ export function resolveMatterComposerRouting(params: {
     }
   }
 
-  if (isReview) {
-    if (mentioned.length === 1) {
-      const reviewer = mentioned[0]!;
-      return {
-        kind: "review_specific",
-        tone: "purple",
-        badge: "独立复核",
-        text: `将邀请「${reviewer.name}」以全新独立上下文进群审查并发言`,
-        targetAgentIds: [reviewer.id],
-      };
-    }
-    if (mentioned.length >= 2) {
-      const names = mentioned.map((a) => a.name).join("、");
-      return {
-        kind: "review_multi",
-        tone: "purple",
-        badge: "协同复核",
-        text: `将由负责人「${ownerName}」统筹，邀请 ${names} 进群开展复核`,
-        targetAgentIds: mentioned.map((a) => a.id),
-      };
-    }
-    const hasPeer = agents.some((a) => a.id !== ownerId);
-    return {
-      kind: "review_auto",
-      tone: "purple",
-      badge: "独立复核",
-      text: hasPeer
-        ? "将自动邀请合适伙伴以全新独立上下文进群审查（也可 @指定伙伴）"
-        : "将以全新独立上下文复核当前产出，并在对话流中直接发表意见",
-      targetAgentIds: [],
-    };
-  }
-
   if (mentioned.length === 1) {
     const target = mentioned[0]!;
     if (ownerId && target.id === ownerId) return null;
@@ -250,7 +203,7 @@ export function resolveMatterComposerRouting(params: {
       kind: "direct_partner",
       tone: "accent",
       badge: "直接发言",
-      text: `本条将直接由「${target.name}」进群响应`,
+      text: `本条将由「${target.name}」直接回复`,
       targetAgentIds: [target.id],
     };
   }
@@ -260,8 +213,8 @@ export function resolveMatterComposerRouting(params: {
     return {
       kind: "multi_partner_owner",
       tone: "accent",
-      badge: "群聊协同",
-      text: `已点名 ${mentioned.length} 位伙伴（${names}）· 由负责人「${ownerName}」统筹并调度进群协作`,
+      badge: "多人协作",
+      text: `已点名 ${mentioned.length} 位伙伴（${names}）· 由负责人「${ownerName}」统筹推进`,
       targetAgentIds: mentioned.map((a) => a.id),
     };
   }

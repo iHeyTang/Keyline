@@ -85,7 +85,7 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
-import type { MatterRelayIntent } from "../matter-relay.ts";
+import type { MatterContextMode, MatterRelayIntent } from "../matter-relay.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
 import { selectBestOwnerLocally } from "../task-router.ts";
@@ -145,6 +145,7 @@ export interface McpBridgeCallbacks {
     summary: string;
     nextAction?: string;
     intent: MatterRelayIntent;
+    contextMode?: MatterContextMode;
     freshContext?: boolean;
     returnToAgentId?: string;
     artifactIds?: string[];

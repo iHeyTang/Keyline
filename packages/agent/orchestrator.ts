@@ -19,6 +19,8 @@ import {
   formatRelayHopGuidance,
   isRelayTaskRequestId,
   MATTER_RELAY_INTENT_LABELS,
+  resolveMatterRelayContextMode,
+  type MatterContextMode,
   type MatterRelayIntent,
   type MatterRelayWaveState,
 } from "./matter-relay.ts";
@@ -917,6 +919,7 @@ export class TeamOrchestrator {
     summary: string;
     nextAction?: string;
     intent: MatterRelayIntent;
+    contextMode?: MatterContextMode;
     freshContext?: boolean;
     returnToAgentId?: string;
     artifactIds?: string[];
@@ -933,8 +936,22 @@ export class TeamOrchestrator {
     if (toAgent.archived) {
       throw new Error(`目标伙伴「${toAgent.name}」已归档，无法接收交接。`);
     }
-    if (toAgent.id === fromAgent.id && params.intent !== "review") {
-      throw new Error("不能把球传给自己；如需以空白独立上下文自我复核请设置 intent='review' 或调用 independent_verify，否则请直接推进或传球给其他伙伴。");
+
+    const targetHasPriorRunInMatter = Boolean(
+      this.store.workspace.getActiveSession(channelId, toAgent.id, rootId)
+      || matter.assigneeAgentId === toAgent.id
+      || this.store.listSubtasksForMatter(rootId, false).some((s) => s.assigneeAgentId === toAgent.id)
+      || this.store.listFollowupsForMatter(rootId, false).some((f) => f.assigneeAgentId === toAgent.id),
+    );
+    const contextMode = resolveMatterRelayContextMode({
+      explicitContextMode: params.contextMode,
+      explicitFreshContext: params.freshContext,
+      intent: params.intent,
+      targetHasPriorRunInMatter,
+    });
+    const freshContext = contextMode === "clean";
+    if (toAgent.id === fromAgent.id && !freshContext) {
+      throw new Error("不能把球传给自己；如需以干净上下文重新独立审视请设置 contextMode='clean'，否则请直接推进或交给其他伙伴。");
     }
 
     const returnToAgent = params.returnToAgentId?.trim()
@@ -948,9 +965,6 @@ export class TeamOrchestrator {
       : undefined;
 
     const autoWake = params.autoWake !== false;
-    const freshContext = typeof params.freshContext === "boolean"
-      ? params.freshContext
-      : params.intent === "review";
     const waveState = this.getMatterRelayWaveState(rootId);
 
     if (autoWake && waveState.nextHop > waveState.maxHops) {
@@ -989,7 +1003,11 @@ export class TeamOrchestrator {
         });
         targetPrompt = [relayHeader, reviewUserPrompt].join("\n\n");
       } else {
-        const recentDigest = freshContext ? undefined : this.buildRecentGroupTurnsDigest(rootId, matter);
+        const omitPublicDigest = Boolean(
+          (params.contextMode === "clean" || params.freshContext === true)
+          && targetHasPriorRunInMatter,
+        );
+        const recentDigest = omitPublicDigest ? undefined : this.buildRecentGroupTurnsDigest(rootId, matter);
         const sections = [
           relayHeader,
           `## 交接主题与内容\n主题：${subject}\n\n${summary}`,
@@ -1005,13 +1023,18 @@ export class TeamOrchestrator {
       }
 
       const taskTitlePrefix = params.intent === "review"
-        ? "独立复核"
+        ? "核查"
         : params.intent === "revision"
-          ? "修改反馈"
+          ? "修改"
           : params.intent === "report_back"
-            ? (params.autoReturn ? "回传收尾" : "回传结果")
-            : "协同协助";
-      const requestId = `relay:${params.intent}${freshContext ? ":fresh" : ""}:${randomUUID().slice(0, 8)}`;
+            ? "汇报"
+            : "协助";
+      const isolateSession = freshContext && (
+        params.intent === "review"
+        || params.contextMode === "clean"
+        || params.freshContext === true
+      );
+      const requestId = `relay:${params.intent}${isolateSession ? ":fresh" : ""}:${randomUUID().slice(0, 8)}`;
 
       wokenTask = this.store.createBackgroundTask({
         ...(matter.orgId ? { orgId: matter.orgId } : {}),
@@ -1046,6 +1069,7 @@ export class TeamOrchestrator {
       metadata: {
         ...(autoWake ? { matterRelay: true } : {}),
         relayIntent: params.intent,
+        contextMode,
         ...(autoWake ? { relayHop: hop, relayMaxHops: waveState.maxHops, relayWaveId: waveState.waveId } : {}),
         relayFromAgentId: fromAgent.id,
         relayToAgentId: toAgent.id,
@@ -1072,8 +1096,8 @@ export class TeamOrchestrator {
         waitingMeta: null,
         closedAt: null,
         bossSummary: params.autoReturn
-          ? `「${fromAgent.name}」已完成协助，正回传「${toAgent.name}」收尾`
-          : `已由「${toAgent.name}」接力（${intentLabel} · 第 ${hop}/${waveState.maxHops} 跳）`,
+          ? `「${fromAgent.name}」已交回「${toAgent.name}」继续处理`
+          : `「${toAgent.name}」正在处理：${boundText(subject, 80)}`,
       });
     }
 
@@ -1090,6 +1114,7 @@ export class TeamOrchestrator {
       mail,
       ...(wokenTask ? { wokenTaskId: wokenTask.id } : {}),
       relayIntent: params.intent,
+      contextMode,
       hopCount: hop,
       maxHops: waveState.maxHops,
       remainingHops,
@@ -1289,7 +1314,7 @@ export class TeamOrchestrator {
       disposition: "in_progress",
       waitingMeta: null,
       closedAt: null,
-      bossSummary: `已邀请「${reviewer.name}」进群开展独立复核${focusPoints ? `：${boundText(focusPoints, 80)}` : ""}`,
+      bossSummary: `「${reviewer.name}」正在处理${focusPoints ? `：${boundText(focusPoints, 80)}` : ""}`,
     });
 
     if (!params.deferTick) {
@@ -2329,7 +2354,12 @@ export class TeamOrchestrator {
           const keepRelaySummary = Boolean(
             hasLiveWork
             && matter.bossSummary
-            && (matter.bossSummary.includes("接力") || matter.bossSummary.includes("已邀请")),
+            && (
+              matter.bossSummary.includes("正在处理")
+              || matter.bossSummary.includes("已交回")
+              || matter.bossSummary.includes("接力")
+              || matter.bossSummary.includes("已邀请")
+            ),
           );
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",

@@ -33,7 +33,7 @@ export type MatterTimelinePresentation =
   | { kind: "followup" }
   | {
     kind: "agent_message";
-    badge: { label: string; tone: SystemNoticeTone };
+    badge?: { label: string; tone: SystemNoticeTone };
     turnKind?: "subtask" | "review";
     taskStatus?: BackgroundTask["status"];
     isIndependentReview?: boolean;
@@ -635,77 +635,24 @@ export function classifyMatterTimelineItem(
       ? rawStatus
       : "completed";
     const isIndependentReview = isReviewTurn && ev.metadata?.independentReview === true;
-    const verdict = asTrimmedString(ev.metadata?.reviewVerdict);
 
-    if (isReviewTurn) {
-      let badge: { label: string; tone: SystemNoticeTone };
-      if (taskStatus === "queued") {
-        badge = { label: "独立复核 · 排队中", tone: "purple" };
-      } else if (taskStatus === "running") {
-        badge = { label: "独立复核 · 审查中", tone: "purple" };
-      } else if (taskStatus === "failed") {
-        badge = { label: "复核受阻", tone: "error" };
-      } else if (taskStatus === "interrupted") {
-        badge = { label: "复核中断", tone: "warn" };
-      } else if (taskStatus === "stopped") {
-        badge = { label: "已停止复核", tone: "muted" };
-      } else if (verdict === "approved") {
-        badge = { label: "审校通过", tone: "ready" };
-      } else if (verdict === "changes_requested") {
-        badge = { label: "打回修改", tone: "warn" };
-      } else if (verdict === "escalated") {
-        badge = { label: "审校升级", tone: "warn" };
-      } else {
-        badge = { label: "独立复核", tone: "purple" };
-      }
-      return {
-        kind: "agent_message",
-        badge,
-        turnKind: "review",
-        taskStatus,
-        ...(isIndependentReview ? { isIndependentReview: true } : {}),
-      };
-    }
-
-    const relayIntent = asTrimmedString(ev.metadata?.relayIntent);
-    const autoReturn = ev.metadata?.autoReturn === true;
-    let badge: { label: string; tone: SystemNoticeTone };
+    let badge: { label: string; tone: SystemNoticeTone } | undefined;
     if (taskStatus === "queued") {
-      badge = relayIntent === "revision"
-        ? { label: "修改 · 排队中", tone: "warn" }
-        : relayIntent === "report_back"
-          ? { label: autoReturn ? "回传收尾 · 排队中" : "回传 · 排队中", tone: "accent" }
-          : relayIntent === "collaborate"
-            ? { label: "协同 · 排队中", tone: "muted" }
-            : { label: "子步骤 · 排队中", tone: "muted" };
-    } else if (taskStatus === "running") {
-      badge = relayIntent === "revision"
-        ? { label: "修改中", tone: "warn" }
-        : relayIntent === "report_back"
-          ? { label: autoReturn ? "回传收尾中" : "回传处理中", tone: "accent" }
-          : relayIntent === "collaborate"
-            ? { label: "协同处理中", tone: "accent" }
-            : { label: "子步骤 · 执行中", tone: "accent" };
+      badge = { label: "排队中", tone: "muted" };
     } else if (taskStatus === "failed") {
-      badge = { label: "步骤受阻", tone: "error" };
+      badge = { label: "执行受阻", tone: "error" };
     } else if (taskStatus === "interrupted") {
-      badge = { label: "步骤中断", tone: "warn" };
+      badge = { label: "已中断", tone: "warn" };
     } else if (taskStatus === "stopped") {
       badge = { label: "已停止", tone: "muted" };
-    } else if (relayIntent === "revision") {
-      badge = { label: "修改完成", tone: "ready" };
-    } else if (relayIntent === "report_back") {
-      badge = { label: autoReturn ? "回传收尾" : "回传汇报", tone: "ready" };
-    } else if (relayIntent === "collaborate") {
-      badge = { label: "协同回复", tone: "ready" };
-    } else {
-      badge = { label: "阶段完成", tone: "ready" };
     }
+
     return {
       kind: "agent_message",
-      badge,
-      turnKind: "subtask",
+      ...(badge ? { badge } : {}),
+      turnKind: isReviewTurn ? "review" : "subtask",
       taskStatus,
+      ...(isIndependentReview ? { isIndependentReview: true } : {}),
     };
   }
 
@@ -856,36 +803,27 @@ export function classifyMatterTimelineItem(
       || (wokenTaskId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenTaskId)),
     );
     if (hasWokenTurn) {
-      const relayIntent = asTrimmedString(ev.metadata?.relayIntent) ?? "collaborate";
-      const relayHop = asNumber(ev.metadata?.relayHop);
-      const relayMaxHops = asNumber(ev.metadata?.relayMaxHops);
-      const autoReturn = ev.metadata?.autoReturn === true;
-      const returnToId = asTrimmedString(ev.metadata?.returnToAgentId);
-      const returnToName = returnToId ? agentName(returnToId) : undefined;
-      const hopText = relayHop !== undefined
-        ? (relayMaxHops !== undefined ? `第 ${relayHop}/${relayMaxHops} 跳` : `第 ${relayHop} 跳`)
-        : undefined;
-      const intentStyle: { icon: SystemNoticeIcon; tone: SystemNoticeTone; label: string } = relayIntent === "revision"
-        ? { icon: "retry", tone: "warn", label: "打回修改" }
-        : relayIntent === "report_back"
-          ? { icon: "spark", tone: "ready", label: autoReturn ? "自动回传" : "回传结果" }
-          : relayIntent === "review"
-            ? { icon: "review", tone: "purple", label: "独立复核" }
-            : { icon: "branch", tone: "accent", label: "邀请协同" };
-      const actor = actorPair(ev.fromAgentId, ev.toAgentId);
-      const noteParts = [
-        hopText,
-        returnToName ? `办完回传 ${returnToName}` : undefined,
+      const from = agentName(ev.fromAgentId);
+      const to = agentName(ev.toAgentId);
+      const relayIntent = asTrimmedString(ev.metadata?.relayIntent);
+      const isReturn = ev.metadata?.autoReturn === true
+        || relayIntent === "report_back"
+        || relayIntent === "revision";
+      const label = from && to && ev.fromAgentId !== ev.toAgentId
+        ? (isReturn ? `${from} 将结果交回 ${to} 处理` : `${from} 邀请 ${to} 处理`)
+        : to
+          ? `已邀请 ${to} 处理`
+          : (ev.title || "已转交处理");
+      const detailParts = [
+        ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
+        ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: intentStyle.icon,
-        tone: intentStyle.tone,
-        badge: { label: intentStyle.label, tone: intentStyle.tone },
-        ...(actor ? { actorText: actor } : {}),
-        label: ev.title || intentStyle.label,
-        ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
-        ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
+        icon: "info",
+        tone: "muted",
+        label,
+        ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
       };
     }
@@ -920,31 +858,27 @@ export function classifyMatterTimelineItem(
       || ev.metadata?.crossEngine !== undefined
       || SYSTEM_REVIEW_PROMPT_LEGACY_RE.test((ev.body || "").trim());
     if (isSystemDispatch) {
-      const actor = actorPair(ev.fromAgentId, ev.toAgentId);
-      const relayHop = asNumber(ev.metadata?.relayHop);
-      const relayMaxHops = asNumber(ev.metadata?.relayMaxHops);
-      const returnToId = asTrimmedString(ev.metadata?.returnToAgentId);
-      const returnToName = returnToId ? agentName(returnToId) : undefined;
-      const hopText = relayHop !== undefined
-        ? (relayMaxHops !== undefined ? `第 ${relayHop}/${relayMaxHops} 跳` : `第 ${relayHop} 跳`)
-        : undefined;
-      const noteParts = [
-        hopText,
-        returnToName ? `办完回传 ${returnToName}` : undefined,
+      const from = agentName(ev.fromAgentId);
+      const to = agentName(ev.toAgentId);
+      const label = from && to && ev.fromAgentId !== ev.toAgentId
+        ? `${from} 邀请 ${to} 处理`
+        : to
+          ? `已邀请 ${to} 处理`
+          : (ev.title || "已邀请伙伴处理");
+      const detailParts = [
+        ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
+        ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "review",
-        tone: "purple",
-        ...(ev.metadata?.matterRelay === true ? { badge: { label: "独立复核", tone: "purple" } } : {}),
-        ...(actor ? { actorText: actor } : {}),
-        label: ev.title || "已提交质量审校",
-        ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
-        ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
+        icon: "info",
+        tone: "muted",
+        label,
+        ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
       };
     }
-    return { kind: "agent_message", badge: { label: "提交审校", tone: "purple" } };
+    return { kind: "agent_message" };
   }
 
   if (ev.subKind === "review_verdict") {

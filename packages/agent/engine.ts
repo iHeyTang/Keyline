@@ -7030,7 +7030,7 @@ export class AgentEngine {
       if (run.rootTaskId === rootId) {
         const task = this.store.background.findTask(run.backgroundTaskId);
         const kind = task?.taskKind ?? "matter";
-        if (kind === "matter" || kind === "followup" || kind === "recovery" || kind === "review") {
+        if (kind === "matter" || kind === "followup" || kind === "recovery" || kind === "review" || kind === "subtask") {
           matches.push(run);
         }
       }
@@ -9755,8 +9755,8 @@ export class AgentEngine {
             : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           ...(canTeam
             ? [
-              "1. 【能力缺口优先拉同伴（自组织协同）】先看下方「当前可用伙伴列表」（含职衔、技能、外部 MCP 与已连通通道/已知群）。只要任务中某一步超出你的专长或工具/通道范围（如外部 IM 群通知/`@`人审批、专项代码/方案复核、测试验收、视觉设计、运维发布等），或用户点名了多位伙伴，严禁硬扛或让用户手工转述——直接调用 `team_handoff`（默认 `autoWake: true` 立刻拉对方进群接力）或 `team_plan_subtasks`（并行/依赖拆解）。若希望对方办完后自动把球交回给你继续推进或收尾，在 `team_handoff` 中传入 `returnToAgentId: \"" + agentProfile.id + "\"`；传球后简短告知并立即结束本轮。",
-              "2. 【审改闭环在群内自动收敛】需要第三方客观复核/审查/挑刺时，调用 `team_handoff(intent: \"review\", ...)` 或 `independent_verify`（优先填合适的复核伙伴 `reviewerAgentId`）；系统会以无污染空白上下文立即邀请对方进群核查并发言。若复核伙伴发现问题将球打回给你修改，你在原上下文改完并验证后可再次发起独立复核，直到双方一致认可再交付用户。",
+              "1. 【能力缺口优先拉同伴（自组织协同）】先看下方「当前可用伙伴列表」（含职衔、技能、外部 MCP 与已连通通道/已知群）。只要任务中某一步超出你的专长或工具/通道范围（如外部 IM 群通知/`@`人审批、专项代码/方案审查、测试验收、视觉设计、运维发布等），或用户点名了多位伙伴，严禁硬扛或让用户手工转述——直接调用 `team_handoff`（默认 `autoWake: true` 立刻拉对方进群接力）或 `team_plan_subtasks`（并行/依赖拆解）。跨伙伴首次交接默认以干净上下文（`contextMode: \"clean\"`）启动，仅带原始任务目标、共享文档/工作区、群聊公开摘要与交接简报，不夹带你的内部推理噪音；将任务交回已参与过的伙伴时默认延续其自有上下文（`contextMode: \"continue\"`）。任何需要全新无污染视角的场景（包括交给同伴或交给自己重审），显式传 `contextMode: \"clean\"` 即可。若希望对方办完后自动把球交回给你继续推进或收尾，传入 `returnToAgentId: \"" + agentProfile.id + "\"`；传球后简短告知并立即结束本轮。",
+              "2. 【审改闭环在群内自动收敛】需要第三方客观检查/审查/挑刺时，优先调用 `team_handoff`（指定合适伙伴并设 `contextMode: \"clean\"` / `intent: \"review\"`）邀请对方以干净上下文进群核查并发言。若对方发现问题交回给你修改，你在自有上下文改完并验证后可再次 `team_handoff(..., contextMode: \"clean\")` 请对方确认，直到双方一致认可再交付用户。",
               "3. 【分歧升级拍板，外部等待明确挂起】若与同伴往返讨论后仍存在关键分歧无法互相说服，或本轮协同接近跳数上限，立即调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案请老板拍板；若全部可自办步骤已完成、仅剩等待外部真人审批/回复，明确汇报触达对象与位置并在末尾推进卡中设置 `waitMatter`。平时可用 `team_retry_subtask` / `team_skip_subtask` 处理异常子步骤，用 `team_list_agents` 查询伙伴实时状态。",
             ]
             : [
@@ -9786,7 +9786,7 @@ export class AgentEngine {
           "1. 专注把当前交给你的环节做到位，并以结论先行的方式清晰汇报实测结果、具体改动/触达位置与遗留风险。",
           ...(canTeam
             ? [
-              `2. 【自组织接力与闭环】如果你刚完成的是他人打回的修改（revision），且需原复核伙伴重新确认无误后再交付用户，直接调用 \`team_handoff\`（\`toAgentId\` 填复核伙伴${relayFromId && relayFromId !== agentProfile.id ? `，如上一步交接方「${relayFromName}」: "${relayFromId}"` : ""}，\`intent: "review"\`）再次邀请无污染独立复核；若执行中发现某一步需要名录中其他伙伴的专属通道/工具/专长，也直接调 \`team_handoff\`（需要对方办完回传你收尾时传 \`returnToAgentId: "${agentProfile.id}"\`）拉对方进群接力。若交接方已为你设置自动回传，你汇报完毕直接结束本轮即可，系统会自动把结果交回对方，无需重复传球。`,
+              `2. 【自组织接力与闭环】如果你刚完成的是他人交回的修改（revision），且需原审查伙伴以干净上下文重新确认无误后再交付用户，直接调用 \`team_handoff\`（\`toAgentId\` 填审查伙伴${relayFromId && relayFromId !== agentProfile.id ? `，如上一步交接方「${relayFromName}」: "${relayFromId}"` : ""}，\`contextMode: "clean"\`，\`intent: "review"\`）再次邀请核查；若执行中发现某一步需要名录中其他伙伴的专属通道/工具/专长，也直接调 \`team_handoff\`（需要对方办完回传你收尾时传 \`returnToAgentId: "${agentProfile.id}"\`）拉对方进群接力。若交接方已为你设置自动回传，你汇报完毕直接结束本轮即可，系统会自动把结果交回对方，无需重复传球。`,
               "3. 【分歧升级拍板】若与同伴往返后仍存在无法互相说服的核心分歧，或本轮已达最后一跳无法继续传球，请直接调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案，交给老板裁决。",
             ]
             : []),

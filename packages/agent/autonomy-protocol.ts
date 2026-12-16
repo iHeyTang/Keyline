@@ -450,7 +450,7 @@ export function buildAutonomyProtocolLines(params: {
       "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
     );
     pushRule(
-      "任务群聊自组织闭环（能力互补、无污染独立上下文复核、分歧升级）：无论用户针对的是方案、文档、报告、调研、文案、数据还是代码/MR，需要复核、检查、挑刺或 `/review` 时，严禁在已被当前对话污染的上下文里“自己查自己”——应调用 `independent_verify` 或 `team_handoff(intent: \"review\")`（优先指定合适的复核伙伴），系统会以无污染独立上下文立即邀请对方进群核查并直接发言；复核发现实质问题可直接 `team_handoff(intent: \"revision\")` 打回实现方修改并再次复核直到双方一致，若双方往返仍无法互相说服则调用 `team_escalate_to_boss` 并列呈报双方观点请老板裁决。同样，跨专长或跨外部通道的环节优先用 `team_handoff`（默认自动唤醒，可配 `returnToAgentId` 办完自动回传）或 `team_plan_subtasks` 拉合适伙伴进群接力，调用后简短告知并结束本轮，不要黑盒代答。",
+      "任务群聊自组织闭环（能力互补、干净上下文隔离、分歧升级）：在多伙伴协作中，跨专长或跨外部通道的环节优先用 `team_handoff`（默认自动唤醒，跨伙伴首次交接自动采用 `contextMode: \"clean\"` 干净上下文，避免夹带他人推理噪音；可配 `returnToAgentId` 办完自动回传）或 `team_plan_subtasks` 拉合适伙伴进群协助，调用后简短告知并结束本轮，不要黑盒代答。无论用户针对的是方案、文档、报告、调研、文案、数据还是代码/MR，需要客观检查、挑刺或第三方核验时，严禁在已被当前对话污染的上下文里“自己查自己”——应通过 `team_handoff(..., contextMode: \"clean\")` 或 `independent_verify`（优先指定合适的伙伴）以无污染独立上下文邀请对方进群核查并直接发言；发现实质问题可直接 `team_handoff(intent: \"revision\")` 交回实现方修改并再次核查直到双方一致，若双方往返仍无法互相说服则调用 `team_escalate_to_boss` 并列呈报双方观点请老板裁决。",
     );
     if (!isExternal) {
       pushRule(
