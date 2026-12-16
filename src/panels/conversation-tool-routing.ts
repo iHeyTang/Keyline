@@ -82,7 +82,7 @@ export type ToolInternalLinkDestination =
 export function resolveToolInternalLinkDestination(options: {
   toolId?: string;
   matchedTool?: ToolRegistryRecord;
-  section: "chat" | "tasks" | "tools" | "settings";
+  section: "chat" | "tasks" | "tools" | "automations" | "settings";
   partnerConfigOpen: boolean;
   mountedMatterId: string | null;
   projects: readonly TaskProject[];
@@ -97,7 +97,7 @@ export function resolveToolInternalLinkDestination(options: {
     if (section === "chat" && !partnerConfigOpen) {
       return { kind: "partner_sidebar", toolId: matchedTool.id };
     }
-    if (section === "tasks" && mountedMatterId) {
+    if ((section === "tasks" || section === "automations") && mountedMatterId) {
       return {
         kind: "matter_sidebar",
         toolId: matchedTool.id,
