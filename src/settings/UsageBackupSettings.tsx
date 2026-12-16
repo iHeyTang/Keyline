@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
-import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
+import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -85,9 +85,11 @@ interface LocalSnapshotConfig {
 }
 
 function formatTokens(n: number): string {
+  if (!n || n <= 0) return "0";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
+  return String(Math.round(n));
 }
 
 function formatCost(usd: number): string {
@@ -96,11 +98,30 @@ function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+function formatSharePercent(part: number, total: number): string {
+  if (!total || total <= 0 || !part || part <= 0) return "0%";
+  const pct = (part / total) * 100;
+  if (pct < 0.1) return "<0.1%";
+  return pct >= 10 ? `${pct.toFixed(1)}%` : `${pct.toFixed(1)}%`;
+}
+
+function formatShortDate(isoDate: string): string {
+  const parts = isoDate.split("-");
+  if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
+  return isoDate;
+}
+
+type UsageDistTab = "provider" | "agent" | "project";
+type UsageChartMetric = "tokens" | "runs";
+
 export function UsageAnalyticsPreferences() {
   const [days, setDays] = useState<7 | 30 | 90>(30);
   const [data, setData] = useState<UsageAnalyticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [chartMetric, setChartMetric] = useState<UsageChartMetric>("tokens");
+  const [distTab, setDistTab] = useState<UsageDistTab>("provider");
+  const [showAllDist, setShowAllDist] = useState(false);
 
   const load = useCallback(async (nextDays: number) => {
     setLoading(true);
@@ -120,12 +141,35 @@ export function UsageAnalyticsPreferences() {
   }, [days, load]);
 
   const totalTokens = (data?.totals.inputTokens ?? 0) + (data?.totals.outputTokens ?? 0);
-  const maxDayRuns = Math.max(1, ...(data?.byDay.map((d) => d.runs) ?? [1]));
+  const avgTokensPerRun = data && data.totals.runs > 0 ? Math.round(totalTokens / data.totals.runs) : 0;
+  const hasRealCost = Boolean(data && data.totals.estimatedCostUsd > 0);
+
+  const chartDays = (data?.byDay ?? []).slice(-21);
+  const maxChartVal = Math.max(
+    1,
+    ...chartDays.map((d) => (chartMetric === "tokens" ? d.inputTokens + d.outputTokens : d.runs)),
+  );
+
+  const activeDistRows: Array<{ key: string; name: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number }> =
+    !data
+      ? []
+      : distTab === "provider"
+        ? data.byProvider.map((r) => ({ ...r, key: r.providerId }))
+        : distTab === "agent"
+          ? data.byAgent.map((r) => ({ ...r, key: r.agentId }))
+          : data.byProject.map((r) => ({ ...r, key: r.projectId }));
+
+  const sortedDistRows = [...activeDistRows].sort(
+    (a, b) => (b.inputTokens + b.outputTokens) - (a.inputTokens + a.outputTokens) || b.runs - a.runs,
+  );
+  const distTotalTokens = sortedDistRows.reduce((acc, r) => acc + r.inputTokens + r.outputTokens, 0);
+  const distMaxTokens = Math.max(1, ...sortedDistRows.map((r) => r.inputTokens + r.outputTokens));
+  const visibleDistRows = showAllDist ? sortedDistRows : sortedDistRows.slice(0, 6);
 
   return (
-    <section className="settings-page">
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 8 }}>
-        <div style={{ display: "flex", gap: 6 }}>
+    <section className="settings-page sync-page">
+      <div className="usage-toolbar">
+        <div className="sync-inline-controls">
           {([7, 30, 90] as const).map((d) => (
             <Button
               key={d}
@@ -146,111 +190,153 @@ export function UsageAnalyticsPreferences() {
 
       {data && (
         <>
-          <SettingsGroup>
-            <SettingsHeading title={`总览（近 ${data.days} 天）`} />
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10, padding: "10px 14px" }}>
-              <div>
-                <div style={{ fontSize: 12, opacity: 0.65 }}>模型执行次数</div>
-                <div style={{ fontSize: 20, fontWeight: 600 }}>{data.totals.runs}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 12, opacity: 0.65 }}>累计 Token</div>
-                <div style={{ fontSize: 20, fontWeight: 600 }}>{formatTokens(totalTokens)}</div>
-                <div style={{ fontSize: 11, opacity: 0.55 }}>
+          <SettingsGroup title={`总览（近 ${data.days} 天）`}>
+            <div className={`usage-kpi-grid${hasRealCost ? " has-cost" : ""}`}>
+              <div className="usage-kpi-item">
+                <span className="usage-kpi-label">累计 Token</span>
+                <span className="usage-kpi-value">{formatTokens(totalTokens)}</span>
+                <span className="usage-kpi-sub">
                   入 {formatTokens(data.totals.inputTokens)} · 出 {formatTokens(data.totals.outputTokens)}
+                </span>
+              </div>
+              <div className="usage-kpi-item">
+                <span className="usage-kpi-label">模型调用次数</span>
+                <span className="usage-kpi-value">{data.totals.runs}</span>
+                <span className="usage-kpi-sub">
+                  {avgTokensPerRun > 0 ? `均次 ${formatTokens(avgTokensPerRun)} tokens` : "暂无调用"}
+                </span>
+              </div>
+              <div className="usage-kpi-item">
+                <span className="usage-kpi-label">0-Token 小工具</span>
+                <span className="usage-kpi-value">{data.totals.zeroTokenToolRuns}</span>
+                <span className="usage-kpi-sub">本地直接运行，不耗额度</span>
+              </div>
+              {hasRealCost && (
+                <div className="usage-kpi-item">
+                  <span className="usage-kpi-label">API 上报费用</span>
+                  <span className="usage-kpi-value">{formatCost(data.totals.estimatedCostUsd)}</span>
+                  <span className="usage-kpi-sub">仅含返回金额的引擎</span>
                 </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 12, opacity: 0.65 }}>预估费用</div>
-                <div style={{ fontSize: 20, fontWeight: 600 }}>{formatCost(data.totals.estimatedCostUsd)}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 12, opacity: 0.65 }}>0-Token 小工具运行</div>
-                <div style={{ fontSize: 20, fontWeight: 600 }}>{data.totals.zeroTokenToolRuns}</div>
-                <div style={{ fontSize: 11, opacity: 0.55 }}>本地脚本直接省流</div>
-              </div>
+              )}
             </div>
           </SettingsGroup>
 
-          {data.byDay.length > 0 && (
-            <SettingsGroup>
-              <SettingsHeading title="每日执行趋势" />
-              <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 76, padding: "12px 14px 8px" }}>
-                {data.byDay.slice(-21).map((day) => {
-                  const pct = Math.max(8, Math.round((day.runs / maxDayRuns) * 100));
-                  return (
-                    <div
-                      key={day.date}
-                      title={`${day.date}：${day.runs} 次 · ${formatTokens(day.inputTokens + day.outputTokens)} tokens · ${formatCost(day.estimatedCostUsd)}`}
-                      style={{
-                        flex: 1,
-                        height: `${pct}%`,
-                        borderRadius: 3,
-                        background: "var(--accent, #2563eb)",
-                        opacity: 0.78,
-                        minWidth: 6,
-                      }}
-                    />
-                  );
-                })}
+          {chartDays.length > 0 && (
+            <SettingsGroup
+              title="每日趋势"
+              actions={
+                <div className="sync-inline-controls">
+                  <Button
+                    variant={chartMetric === "tokens" ? "filled" : "text"}
+                    size="small"
+                    onClick={() => setChartMetric("tokens")}
+                  >
+                    按 Token
+                  </Button>
+                  <Button
+                    variant={chartMetric === "runs" ? "filled" : "text"}
+                    size="small"
+                    onClick={() => setChartMetric("runs")}
+                  >
+                    按次数
+                  </Button>
+                </div>
+              }
+            >
+              <div className="usage-chart-wrap">
+                <div className="usage-chart-bars">
+                  {chartDays.map((day) => {
+                    const dayTokens = day.inputTokens + day.outputTokens;
+                    const value = chartMetric === "tokens" ? dayTokens : day.runs;
+                    const pct = Math.max(6, Math.round((value / maxChartVal) * 100));
+                    const costPart = day.estimatedCostUsd > 0 ? ` · ${formatCost(day.estimatedCostUsd)}` : "";
+                    return (
+                      <div
+                        key={day.date}
+                        className="usage-chart-bar"
+                        title={`${day.date}：${formatTokens(dayTokens)} tokens · ${day.runs} 次${costPart}`}
+                        style={{ height: `${pct}%` }}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="usage-chart-axis">
+                  <span>{formatShortDate(chartDays[0]!.date)}</span>
+                  <span>
+                    峰值 {chartMetric === "tokens" ? `${formatTokens(maxChartVal)} tokens` : `${maxChartVal} 次`}
+                  </span>
+                  <span>{formatShortDate(chartDays[chartDays.length - 1]!.date)}</span>
+                </div>
               </div>
             </SettingsGroup>
           )}
 
-          <SettingsGroup>
-            <SettingsHeading title="按执行引擎分布" />
-            {data.byProvider.length === 0 ? (
-              <SettingsRow label="暂无引擎用量记录" description="伙伴调用外部 CLI / ACP 引擎后将自动统计。" />
+          <SettingsGroup
+            title="用量分布"
+            actions={
+              <div className="sync-inline-controls">
+                {([
+                  ["provider", "按引擎"],
+                  ["agent", "按伙伴"],
+                  ["project", "按项目"],
+                ] as const).map(([id, label]) => (
+                  <Button
+                    key={id}
+                    variant={distTab === id ? "filled" : "text"}
+                    size="small"
+                    onClick={() => {
+                      setDistTab(id);
+                      setShowAllDist(false);
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            }
+          >
+            {visibleDistRows.length === 0 ? (
+              <SettingsRow
+                label="暂无用量记录"
+                description="与伙伴对话或执行任务后，将自动按引擎、伙伴和项目汇总 Token 消耗。"
+              />
             ) : (
-              data.byProvider.map((row) => (
-                <SettingsRow
-                  key={row.providerId}
-                  label={row.name}
-                  description={`${row.runs} 次执行 · ${formatTokens(row.inputTokens + row.outputTokens)} tokens`}
-                >
-                  <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                    {formatCost(row.estimatedCostUsd)}
-                  </span>
-                </SettingsRow>
-              ))
+              <>
+                {visibleDistRows.map((row) => {
+                  const rowTokens = row.inputTokens + row.outputTokens;
+                  const barPct = distMaxTokens > 0 ? Math.max(2, Math.round((rowTokens / distMaxTokens) * 100)) : 0;
+                  return (
+                    <div key={row.key} className="usage-dist-row">
+                      <div className="usage-dist-top">
+                        <div className="usage-dist-meta">
+                          <span className="usage-dist-name">{row.name}</span>
+                          <span className="usage-dist-sub">
+                            {row.runs} 次调用 · 占 {formatSharePercent(rowTokens, distTotalTokens)}
+                          </span>
+                        </div>
+                        <div className="usage-dist-val">
+                          <span className="usage-dist-tokens">{formatTokens(rowTokens)}</span>
+                          {row.estimatedCostUsd > 0 && (
+                            <span className="usage-dist-cost">{formatCost(row.estimatedCostUsd)}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="usage-dist-bar-track" aria-hidden="true">
+                        <div className="usage-dist-bar-fill" style={{ width: `${barPct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+                {sortedDistRows.length > 6 && (
+                  <SettingsRow label={`共 ${sortedDistRows.length} 项`}>
+                    <Button variant="text" size="small" onClick={() => setShowAllDist((v) => !v)}>
+                      {showAllDist ? "收起" : `展开其余 ${sortedDistRows.length - 6} 项`}
+                    </Button>
+                  </SettingsRow>
+                )}
+              </>
             )}
           </SettingsGroup>
-
-          <SettingsGroup>
-            <SettingsHeading title="按伙伴分布" />
-            {data.byAgent.length === 0 ? (
-              <SettingsRow label="暂无伙伴用量记录" description="派发任务或对话后将按伙伴自动汇总。" />
-            ) : (
-              data.byAgent.map((row) => (
-                <SettingsRow
-                  key={row.agentId}
-                  label={row.name}
-                  description={`${row.runs} 次 · ${formatTokens(row.inputTokens + row.outputTokens)} tokens`}
-                >
-                  <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                    {formatCost(row.estimatedCostUsd)}
-                  </span>
-                </SettingsRow>
-              ))
-            )}
-          </SettingsGroup>
-
-          {data.byProject.length > 0 && (
-            <SettingsGroup>
-              <SettingsHeading title="按项目分布" />
-              {data.byProject.map((row) => (
-                <SettingsRow
-                  key={row.projectId}
-                  label={row.name}
-                  description={`${row.runs} 次 · ${formatTokens(row.inputTokens + row.outputTokens)} tokens`}
-                >
-                  <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                    {formatCost(row.estimatedCostUsd)}
-                  </span>
-                </SettingsRow>
-              ))}
-            </SettingsGroup>
-          )}
         </>
       )}
 
@@ -288,6 +374,7 @@ function BudgetRoutingGuardrailSection() {
   const [state, setState] = useState<BudgetRoutingStateResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [budgetOpen, setBudgetOpen] = useState(false);
   const [dailyInput, setDailyInput] = useState("");
   const [weeklyInput, setWeeklyInput] = useState("");
   const [monthlyInput, setMonthlyInput] = useState("");
@@ -314,7 +401,7 @@ function BudgetRoutingGuardrailSection() {
     try {
       const updated = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_update", { policy: patch });
       setState(updated);
-      setNotice("预算与路由策略已保存。");
+      setNotice("设置已保存。");
     } finally {
       setSaving(false);
     }
@@ -323,110 +410,154 @@ function BudgetRoutingGuardrailSection() {
   if (!state) return null;
   const { policy, spend } = state;
 
+  const configuredLimits = [
+    policy.dailyBudgetUsd ? `日 $${policy.dailyBudgetUsd}` : "",
+    policy.weeklyBudgetUsd ? `周 $${policy.weeklyBudgetUsd}` : "",
+    policy.monthlyBudgetUsd ? `月 $${policy.monthlyBudgetUsd}` : "",
+    policy.automationDailyBudgetUsd ? `自动化日 $${policy.automationDailyBudgetUsd}` : "",
+  ].filter(Boolean);
+
+  const budgetSummary = configuredLimits.length > 0
+    ? `已设上限：${configuredLimits.join(" · ")}（仅对上报费用的 API 引擎生效）`
+    : "未设置美元上限 · 仅对上报费用的 API 按量引擎生效（订阅制 CLI 无需配置）";
+
+  const exceedActionLabel =
+    policy.onExceedAction === "downgrade_model"
+      ? "自动降级至经济档模型"
+      : policy.onExceedAction === "block"
+        ? "硬拦截并中止运行"
+        : "弹窗等待我批准";
+
   return (
-    <div style={{ marginTop: 18 }}>
-      <SettingsGroup>
-        <SettingsHeading
-          title="预算护栏与分层路由"
-          description="为每日/每周/每月与定时自动化设置美元上限，超限时支持弹窗审批、自动降级经济模型或硬拦截；也可开启分层路由让轻量任务自动走经济档。"
-        />
+    <>
+      <SettingsGroup title="省流与路由">
         <SettingsRow
-          label="当前消耗概览"
-          description={`今日 ${formatCost(spend.dailyUsd)} · 近 7 天 ${formatCost(spend.weeklyUsd)} · 本月 ${formatCost(spend.monthlyUsd)} · 自动化今日 ${formatCost(spend.automationDailyUsd)}`}
+          label="智能分层路由"
+          description="对短摘要、翻译、格式整理、日常巡检等简单任务，自动降级至经济模型（如 Flash / Haiku）节省额度。"
         >
-          <Button variant="text" size="small" disabled={saving} onClick={() => void loadBudget()}>
-            刷新
-          </Button>
-        </SettingsRow>
-        <SettingsRow label="全局每日 / 每周 / 每月预算上限（USD，留空不限）">
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            <input
-              type="number"
-              min="0"
-              step="0.5"
-              placeholder="日限"
-              value={dailyInput}
-              onChange={(e) => setDailyInput(e.target.value)}
-              style={{ width: 72, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
-            />
-            <input
-              type="number"
-              min="0"
-              step="1"
-              placeholder="周限"
-              value={weeklyInput}
-              onChange={(e) => setWeeklyInput(e.target.value)}
-              style={{ width: 72, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
-            />
-            <input
-              type="number"
-              min="0"
-              step="5"
-              placeholder="月限"
-              value={monthlyInput}
-              onChange={(e) => setMonthlyInput(e.target.value)}
-              style={{ width: 72, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
-            />
-            <Button
-              variant="capsule"
-              size="small"
-              disabled={saving}
-              onClick={() => void savePatch({
-                dailyBudgetUsd: dailyInput ? Number(dailyInput) : null,
-                weeklyBudgetUsd: weeklyInput ? Number(weeklyInput) : null,
-                monthlyBudgetUsd: monthlyInput ? Number(monthlyInput) : null,
-                automationDailyBudgetUsd: autoDailyInput ? Number(autoDailyInput) : null,
-              })}
-            >
-              保存上限
-            </Button>
-          </div>
-        </SettingsRow>
-        <SettingsRow
-          label="自动化每日预算上限（USD）"
-          description="专门限制定时日程与监听器的每日总消耗，防止无人值守循环意外烧额度"
-        >
-          <input
-            type="number"
-            min="0"
-            step="0.5"
-            placeholder="例如 2.0"
-            value={autoDailyInput}
-            onChange={(e) => setAutoDailyInput(e.target.value)}
-            style={{ width: 92, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+          <SettingsSwitch
+            checked={policy.tieredRoutingEnabled}
+            disabled={saving}
+            onChange={(e) => void savePatch({ tieredRoutingEnabled: e.target.checked })}
           />
         </SettingsRow>
-        <SettingsRow
-          label="超额处理动作"
-          description="触发任何预算上限时的默认策略"
-        >
-          <select
-            value={policy.onExceedAction}
-            disabled={saving}
-            onChange={(e) => void savePatch({ onExceedAction: e.target.value })}
-            style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border-subtle)" }}
-          >
-            <option value="ask_approval">弹窗等待我批准</option>
-            <option value="downgrade_model">自动降级至经济档模型继续</option>
-            <option value="block">硬拦截并中止运行</option>
-          </select>
-        </SettingsRow>
-        <SettingsRow
-          label="智能分层路由（轻量任务自动走经济档）"
-          description="对短摘要、翻译、格式整理、日常巡检等简单任务，0-Token 启发式自动降级至经济模型（如 Flash / Haiku）"
-        >
-          <Button
-            variant={policy.tieredRoutingEnabled ? "filled" : "capsule"}
-            size="small"
-            disabled={saving}
-            onClick={() => void savePatch({ tieredRoutingEnabled: !policy.tieredRoutingEnabled })}
-          >
-            {policy.tieredRoutingEnabled ? "已开启" : "已关闭"}
-          </Button>
-        </SettingsRow>
       </SettingsGroup>
-      {notice && <p style={{ fontSize: 12, color: "var(--accent)", marginTop: 6 }}>{notice}</p>}
-    </div>
+
+      <SettingsGroup>
+        <button
+          type="button"
+          className="sync-disclosure-trigger"
+          aria-expanded={budgetOpen}
+          onClick={() => setBudgetOpen((v) => !v)}
+        >
+          <div className="sync-disclosure-copy">
+            <span className="settings-row-label">API 费用预算上限（高级）</span>
+            <span className="settings-row-description">{budgetSummary}</span>
+          </div>
+          <svg
+            className={`sync-chevron${budgetOpen ? " is-open" : ""}`}
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 3.8 4.2 4.2L6 12.2" />
+          </svg>
+        </button>
+
+        {budgetOpen && (
+          <>
+            {(spend.dailyUsd > 0 || spend.weeklyUsd > 0 || spend.monthlyUsd > 0) && (
+              <SettingsRow
+                label="当前 API 费用累计"
+                description={`今日 ${formatCost(spend.dailyUsd)} · 近 7 天 ${formatCost(spend.weeklyUsd)} · 本月 ${formatCost(spend.monthlyUsd)} · 自动化今日 ${formatCost(spend.automationDailyUsd)}`}
+              >
+                <Button variant="text" size="small" disabled={saving} onClick={() => void loadBudget()}>
+                  刷新
+                </Button>
+              </SettingsRow>
+            )}
+            <SettingsRow label="日 / 周 / 月预算上限（USD）" description="留空表示不限制。">
+              <div className="sync-inline-controls">
+                <SettingsInput
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  placeholder="日限"
+                  value={dailyInput}
+                  onChange={(e) => setDailyInput(e.target.value)}
+                  className="usage-budget-input"
+                />
+                <SettingsInput
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="周限"
+                  value={weeklyInput}
+                  onChange={(e) => setWeeklyInput(e.target.value)}
+                  className="usage-budget-input"
+                />
+                <SettingsInput
+                  type="number"
+                  min="0"
+                  step="5"
+                  placeholder="月限"
+                  value={monthlyInput}
+                  onChange={(e) => setMonthlyInput(e.target.value)}
+                  className="usage-budget-input"
+                />
+                <Button
+                  variant="capsule"
+                  size="small"
+                  disabled={saving}
+                  onClick={() => void savePatch({
+                    dailyBudgetUsd: dailyInput ? Number(dailyInput) : null,
+                    weeklyBudgetUsd: weeklyInput ? Number(weeklyInput) : null,
+                    monthlyBudgetUsd: monthlyInput ? Number(monthlyInput) : null,
+                    automationDailyBudgetUsd: autoDailyInput ? Number(autoDailyInput) : null,
+                  })}
+                >
+                  保存
+                </Button>
+              </div>
+            </SettingsRow>
+            <SettingsRow
+              label="自动化每日上限（USD）"
+              description="专门限制定时任务与监听器的每日费用，防止无人值守循环过度消耗。"
+            >
+              <SettingsInput
+                type="number"
+                min="0"
+                step="0.5"
+                placeholder="例如 2.0"
+                value={autoDailyInput}
+                onChange={(e) => setAutoDailyInput(e.target.value)}
+                className="usage-budget-input"
+              />
+            </SettingsRow>
+            <SettingsRow label="超额处理方式" description="达到预算上限时的默认动作。">
+              <SettingsSelect
+                value={policy.onExceedAction}
+                selectedLabel={exceedActionLabel}
+                disabled={saving}
+                onChange={(e) => void savePatch({ onExceedAction: e.target.value })}
+              >
+                <option value="ask_approval">弹窗等待我批准</option>
+                <option value="downgrade_model">自动降级至经济档模型</option>
+                <option value="block">硬拦截并中止运行</option>
+              </SettingsSelect>
+            </SettingsRow>
+          </>
+        )}
+      </SettingsGroup>
+
+      {notice && <p className="settings-note" role="status">{notice}</p>}
+    </>
   );
 }
 
