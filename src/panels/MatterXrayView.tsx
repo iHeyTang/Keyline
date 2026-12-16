@@ -669,13 +669,30 @@ export const MatterXrayView = memo(function MatterXrayView({
     };
   }, [headerMoreOpen]);
 
+  const [windowFocused, setWindowFocused] = useState<boolean>(
+    () => (typeof document !== "undefined" ? !document.hidden && document.hasFocus() : true),
+  );
   useEffect(() => {
-    if (!onMarkViewed || !currentMatterIdForViewHook || !currentMatterUnseen) return;
+    const syncFocus = () => {
+      setWindowFocused(!document.hidden && document.hasFocus());
+    };
+    window.addEventListener("focus", syncFocus);
+    window.addEventListener("blur", syncFocus);
+    document.addEventListener("visibilitychange", syncFocus);
+    return () => {
+      window.removeEventListener("focus", syncFocus);
+      window.removeEventListener("blur", syncFocus);
+      document.removeEventListener("visibilitychange", syncFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!onMarkViewed || !currentMatterIdForViewHook || !currentMatterUnseen || !windowFocused) return;
     const markKey = `${currentMatterIdForViewHook}:${currentMatterDeliveredAt}`;
     if (lastMarkedViewedKeyRef.current === markKey) return;
     lastMarkedViewedKeyRef.current = markKey;
     onMarkViewed(currentMatterIdForViewHook);
-  }, [onMarkViewed, currentMatterIdForViewHook, currentMatterDeliveredAt, currentMatterUnseen]);
+  }, [onMarkViewed, currentMatterIdForViewHook, currentMatterDeliveredAt, currentMatterUnseen, windowFocused]);
   const [instructing, setInstructing] = useState(false);
   const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
