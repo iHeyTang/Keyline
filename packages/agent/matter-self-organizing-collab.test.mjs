@@ -132,12 +132,14 @@ test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cle
   assert.doesNotMatch(store.background.getTaskRequestId(devRevisionTask.id) ?? "", /:fresh:/);
   assert.match(devRevisionTask.text, /第 2\/10 跳（打回修改/);
   assert.match(devRevisionTask.text, /重试队列缺少幂等键/);
-  assert.match(devRevisionTask.text, /受众区分/);
-  // Owner woken back via handoff retains owner identity & two-audience delivery rules (not downgraded to invited collaborator)
+  assert.match(devRevisionTask.text, /交接链路：.*superun 开发工程师.*→.*superun Review 工程师.*→.*superun 开发工程师/);
+  assert.match(devRevisionTask.text, /自主推进与受众区分/);
+  // Any autonomous baton holder gets equal peer-relay protocol + handover chain + two-audience delivery rules
   const devRevPromptLines = engine.v2PromptLines(dev, true, devRevisionTask.id, channelId).join("\n");
-  assert.match(devRevPromptLines, /任务负责人协同协议/);
+  assert.match(devRevPromptLines, /任务群聊协作协议/);
   assert.doesNotMatch(devRevPromptLines, /任务群聊协作伙伴协议/);
-  assert.match(devRevPromptLines, /按受众区分回复方式/);
+  assert.match(devRevPromptLines, /当前交接链路：.*superun 开发工程师.*→.*superun Review 工程师.*→.*superun 开发工程师/);
+  assert.match(devRevPromptLines, /自主决策与双受众回复/);
   assert.match(devRevPromptLines, /结尾推进卡/);
 
   store.saveAssistant(reviewRun1.id, reviewRun1.assistantId, "核查发现 2 处必须修复的问题，已打回给 superun 开发工程师修改。");
@@ -797,4 +799,128 @@ test("Unified matter_stop_turn stops an active summoned colleague turn (taskKind
   const xrayAfterStop = store.getMatterXray(matter.task.id);
   assert.equal(xrayAfterStop.runsByTask[peerTask.id]?.runId, peerRun.id);
   assert.equal(xrayAfterStop.runsByTask[peerTask.id]?.status, "stopped");
+});
+
+test("Open peer-to-peer relay chain (A -> B and A -> B -> C): every baton holder sees full handover chain and can directly finish for Boss or hand onward", (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  engine.tickBackground = () => {};
+  engine.scheduleMatterOverviewCuration = () => {};
+  engine.scheduleMatterTitleGeneration = () => {};
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+
+  const org = engine.handle("organization_upsert", { name: "OpenChainOrg", mission: "开放去中心化接力" });
+  const a = engine.handle("agent_upsert", { orgId: org.id, id: "agent:a", name: "伙伴 A", description: "需求与研发" });
+  const b = engine.handle("agent_upsert", { orgId: org.id, id: "agent:b", name: "伙伴 B", description: "测试与构建" });
+  const c = engine.handle("agent_upsert", { orgId: org.id, id: "agent:c", name: "伙伴 C", description: "发布与通知" });
+
+  // Case 1: A hands off to B without returnToAgentId -> B finishes and directly replies to Boss (no bounce-back to A)
+  const matter1 = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "场景一：A 交接给 B 直接收尾",
+    text: "完成构建并给出验收结论",
+    ownerAgentId: a.id,
+  });
+  const ch1 = matter1.task.channelId;
+  const aRun1 = startRunForTask(store, matter1.task, a.id, ch1);
+  const hopAB = engine.orchestrator.dispatchMatterHandoff({
+    channelId: ch1,
+    rootTaskId: matter1.task.id,
+    sourceTaskId: matter1.task.id,
+    fromAgentId: a.id,
+    toAgentId: b.id,
+    subject: "代码已合入，请完成构建验收并直接回复用户",
+    summary: "功能已完成，请运行回归测试并向用户交付结果。",
+    intent: "collaborate",
+    deferTick: true,
+  });
+  store.saveAssistant(aRun1.id, aRun1.assistantId, "已交由伙伴 B 完成最终验证并回复。");
+  store.finish(aRun1.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter1.task.id, "completed", "已交由伙伴 B 完成最终验证并回复。");
+
+  const bTask1 = store.backgroundDetail(hopAB.wokenTaskId, false).task;
+  assert.match(bTask1.text, /交接链路：「伙伴 A」\(agentId: agent:a\) → 「伙伴 B」（你）/);
+  const bPrompt1 = engine.v2PromptLines(b, true, bTask1.id, ch1).join("\n");
+  assert.match(bPrompt1, /任务群聊协作协议/);
+  assert.match(bPrompt1, /当前交接链路：「伙伴 A」\(agentId: agent:a\) → 「伙伴 B」（你）/);
+  assert.match(bPrompt1, /直接面向老板总结回复/);
+
+  finishTaskWithReply(
+    store,
+    engine.orchestrator,
+    bTask1,
+    b.id,
+    ch1,
+    "回归测试全部通过，构建产物已就绪，可以直接上线。",
+  );
+  const m1Done = store.background.task(matter1.task.id);
+  assert.equal(m1Done.matterPhase, "completed");
+  assert.match(m1Done.bossSummary ?? "", /回归测试全部通过/);
+  assert.equal(store.listSubtasksForMatter(matter1.task.id, false).length, 1, "B delivering directly must not bounce back to A");
+
+  // Case 2: A -> B -> C open chain (C knows A -> B -> C and delivers directly to Boss)
+  const matter2 = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "场景二：A 交 B 再交 C 收尾",
+    text: "实现功能、跑测验证并通知发布群",
+    ownerAgentId: a.id,
+  });
+  const ch2 = matter2.task.channelId;
+  const aRun2 = startRunForTask(store, matter2.task, a.id, ch2);
+  const hop1 = engine.orchestrator.dispatchMatterHandoff({
+    channelId: ch2,
+    rootTaskId: matter2.task.id,
+    sourceTaskId: matter2.task.id,
+    fromAgentId: a.id,
+    toAgentId: b.id,
+    subject: "代码已提交，请跑测验证",
+    summary: "核心改动已提交，请验证通过后安排发布通知。",
+    intent: "collaborate",
+    deferTick: true,
+  });
+  store.finish(aRun2.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter2.task.id, "completed", "已交给伙伴 B 跑测。");
+
+  const bTask2 = store.backgroundDetail(hop1.wokenTaskId, false).task;
+  const bRun2 = startRunForTask(store, bTask2, b.id, ch2);
+  const hop2 = engine.orchestrator.dispatchMatterHandoff({
+    channelId: ch2,
+    rootTaskId: matter2.task.id,
+    sourceTaskId: bTask2.id,
+    fromAgentId: b.id,
+    toAgentId: c.id,
+    subject: "测试全绿，请发通知并向老板收尾汇报",
+    summary: "全部回归测试通过，请发送发布通知并直接向老板汇报。",
+    intent: "collaborate",
+    deferTick: true,
+  });
+  store.finish(bRun2.id, "completed");
+  engine.orchestrator.onTaskRunFinished(bTask2.id, "completed", "测试全绿，已转交伙伴 C 通知发布。");
+
+  const cTask = store.backgroundDetail(hop2.wokenTaskId, false).task;
+  assert.match(
+    cTask.text,
+    /交接链路：「伙伴 A」\(agentId: agent:a\) → 「伙伴 B」\(agentId: agent:b\) → 「伙伴 C」（你）/,
+    "C must see full A -> B -> C handover lineage",
+  );
+  const cPrompt = engine.v2PromptLines(c, true, cTask.id, ch2).join("\n");
+  assert.match(cPrompt, /当前交接链路：「伙伴 A」\(agentId: agent:a\) → 「伙伴 B」\(agentId: agent:b\) → 「伙伴 C」（你）/);
+  assert.match(cPrompt, /不限交接方向/);
+
+  finishTaskWithReply(
+    store,
+    engine.orchestrator,
+    cTask,
+    c.id,
+    ch2,
+    "已在发布群发出上线通知并完成全流程收口。",
+  );
+  const m2Done = store.background.task(matter2.task.id);
+  assert.equal(m2Done.matterPhase, "completed");
+  assert.match(m2Done.bossSummary ?? "", /已在发布群发出上线通知/);
+  assert.equal(store.listSubtasksForMatter(matter2.task.id, false).length, 2, "C delivering directly completes without bouncing back to A or B");
 });

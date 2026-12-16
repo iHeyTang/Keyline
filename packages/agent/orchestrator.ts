@@ -14,6 +14,7 @@ import {
 } from "./independent-verify.ts";
 import type { AgentStore } from "./store.ts";
 import {
+  buildMatterRelayChain,
   computeMatterRelayWaveState,
   findRelayInfoForTask,
   formatRelayHopGuidance,
@@ -984,12 +985,23 @@ export class TeamOrchestrator {
     let wokenTask: BackgroundTask | undefined;
     if (autoWake) {
       const docs = this.store.workspace.listDocuments({ rootTaskId: rootId, limit: 5 });
+      const waveMails = this.store.workspace.listMail({ rootTaskId: rootId, limit: 200 });
+      const relayChain = buildMatterRelayChain({
+        mails: waveMails,
+        waveId: waveState.waveId,
+        sourceTaskId: params.sourceTaskId,
+        currentFromAgentId: fromAgent.id,
+        currentToAgentId: toAgent.id,
+        resolveAgentName: (id) => this.store.workspace.findAgent(id)?.name ?? id,
+      });
       const relayHeader = formatRelayHopGuidance({
         hop,
         maxHops: waveState.maxHops,
         intent: params.intent,
         fromAgentName: fromAgent.name,
         fromAgentId: fromAgent.id,
+        toAgentId: toAgent.id,
+        relayChain,
         ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId, returnToAgentName: returnToAgent?.name } : {}),
       });
 
@@ -2619,10 +2631,10 @@ export class TeamOrchestrator {
     }
 
     const summaryLine = extractReadableSummary(resultText, 120)
-      || (isReview ? `「${actorName}」已完成独立复核` : `「${actorName}」已完成协同交付`);
+      || `「${actorName}」已完成处理`;
     this.finalizeMatterDelivery(rootId, {
       resultText,
-      summaryFallback: isReview ? `${actorName}复核完成：${summaryLine}` : summaryLine,
+      summaryFallback: summaryLine,
       matterPhase: "completed",
       ...(matter.status === "completed" ? { error: null } : {}),
       runStartedAt: task.createdAt,
