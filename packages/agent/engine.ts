@@ -8411,7 +8411,7 @@ export class AgentEngine {
     const detail = perm.detail ?? {};
     if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
-    if (command && isHighRiskDestructiveCommand(command.toLowerCase())) {
+    if (command && isHighRiskDestructiveCommand(command)) {
       return undefined;
     }
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
@@ -8454,7 +8454,7 @@ export class AgentEngine {
     const detail = resolved.detail ?? {};
     if (detail.requestType === "mcp_elicitation") return;
     const command = typeof detail.command === "string" ? detail.command : "";
-    if (command && isHighRiskDestructiveCommand(command.toLowerCase())) return;
+    if (command && isHighRiskDestructiveCommand(command)) return;
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
     if (!exactKey) return;
 
@@ -8509,7 +8509,7 @@ export class AgentEngine {
         if (ap.id === resolved.id || ap.actionKind !== resolved.actionKind) continue;
         const apDetail = ap.detail ?? {};
         const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
-        if (apCmd && isHighRiskDestructiveCommand(apCmd.toLowerCase())) continue;
+        if (apCmd && isHighRiskDestructiveCommand(apCmd)) continue;
         const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
         if (!apKey || apDetail.grantCanAlways !== true) continue;
         const apTargets = Array.isArray(apDetail.grantRequiredTargets)
@@ -8548,7 +8548,7 @@ export class AgentEngine {
         if (apScope !== sessionScopeKey) continue;
         const apDetail = ap.detail ?? {};
         const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
-        if (apCmd && isHighRiskDestructiveCommand(apCmd.toLowerCase())) continue;
+        if (apCmd && isHighRiskDestructiveCommand(apCmd)) continue;
         const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
         const apTargets = Array.isArray(apDetail.grantRequiredTargets)
           ? apDetail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())

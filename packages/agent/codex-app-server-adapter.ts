@@ -16,6 +16,7 @@ import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
   buildRuntimePermissionOptions,
+  classifyDestructiveCommandRisk,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
   isAlwaysApprovalChoice,
@@ -1020,9 +1021,11 @@ export async function runCodexViaAppServer(
             ...buildInspectionDetailFields(inspection),
           },
         });
+        const commandRisk = command ? classifyDestructiveCommandRisk(command) : undefined;
+        const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
         let codexDecision: unknown = "decline";
         if (decision.status === "approved") {
-          codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send"
+          codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
             ? "acceptForSession"
             : "accept";
         }

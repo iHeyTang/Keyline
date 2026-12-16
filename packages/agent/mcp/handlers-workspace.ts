@@ -1268,7 +1268,7 @@ export async function handleWorkspaceMcpTool(
 
         const safetyMode = grant.agent.executionSafetyMode ?? "workspace_write";
         const isExternalSend = isExternalSendShellCommand(command);
-        const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command.toLowerCase());
+        const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command);
         if (isDestructive || isExternalSend) {
           const actionKind = isExternalSend ? "external_send" : "destructive_command";
           const inspection = inspectRuntimePermissionRequest({
