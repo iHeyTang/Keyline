@@ -94,6 +94,9 @@ const DesktopPetSettings = lazy(() =>
 const UsageAnalyticsPreferences = lazy(() =>
   import("../settings/UsageBackupSettings").then(({ UsageAnalyticsPreferences }) => ({ default: UsageAnalyticsPreferences })),
 );
+const CloudSyncPreferences = lazy(() =>
+  import("../settings/CloudSyncSettings").then(({ CloudSyncPreferences }) => ({ default: CloudSyncPreferences })),
+);
 const BackupAndDeeplinkPreferences = lazy(() =>
   import("../settings/UsageBackupSettings").then(({ BackupAndDeeplinkPreferences }) => ({ default: BackupAndDeeplinkPreferences })),
 );
@@ -113,6 +116,7 @@ export type SettingsPageId =
   | "permissions"
   | "security"
   | "usage"
+  | "sync"
   | "backup";
 
 export interface CapabilityItem {
@@ -3290,8 +3294,9 @@ const SETTINGS_GROUPS: readonly { title: string; items: readonly SettingsNavItem
   {
     title: "数据与生态",
     items: [
+      { id: "sync", label: "云同步", summary: "通过 iCloud、坚果云、Dropbox 或自建云盘在多台电脑间自动同步，数据归你所有。" },
       { id: "usage", label: "用量与成本", summary: "按引擎、伙伴、项目与日期查看 Token 消耗、预估费用及 0-Token 小工具省流统计。" },
-      { id: "backup", label: "备份与外部调用", summary: "一键导出脱敏配置备份、跨机合并恢复，以及 keyline:// 深度链接与终端 CLI。" },
+      { id: "backup", label: "备份与外部调用", summary: "手动导出离线归档、管理本地快照、检查更新，以及 keyline:// 深度链接与终端 CLI。" },
     ],
   },
 ];
@@ -3373,11 +3378,19 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M3 13V8.5M8 13V3.5M13 13V6.5" />
         </svg>
       );
+    case "sync":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4.5 11.8h7.1a2.6 2.6 0 0 0 .35-5.18A4 4 0 0 0 4.3 5.9a2.4 2.4 0 0 0 .2 5.9Z" />
+          <path d="M6.4 9.5 8 7.9l1.6 1.6M8 7.9v3.6" />
+        </svg>
+      );
     case "backup":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M4.5 11.5h7.2a2.6 2.6 0 0 0 .3-5.18A4 4 0 0 0 4.3 5.8 2.4 2.4 0 0 0 4.5 11.5Z" />
-          <path d="M8 7v6M6.2 9.2 8 7l1.8 2.2" />
+          <rect x="2.5" y="3" width="11" height="3.2" rx="1" />
+          <path d="M3.5 6.2v6.1a1.2 1.2 0 0 0 1.2 1.2h6.6a1.2 1.2 0 0 0 1.2-1.2V6.2" />
+          <path d="M6.6 9.4h2.8" />
         </svg>
       );
     case "security":
@@ -3505,6 +3518,11 @@ export function SettingsView({
                     <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications")} />
                   </Suspense>
                 </section>
+              )}
+              {activePage === "sync" && (
+                <Suspense fallback={<p className="settings-note" role="status">正在读取云同步设置…</p>}>
+                  <CloudSyncPreferences />
+                </Suspense>
               )}
               {activePage === "usage" && (
                 <Suspense fallback={<p className="settings-note" role="status">正在读取用量统计…</p>}>
