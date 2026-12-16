@@ -1492,18 +1492,6 @@
   cursor: default;
 }
 
-.pp-queue-action-prioritize {
-  padding: 0 7px;
-  color: var(--keyline-accent, #0071e3);
-  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 8%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-accent, #0071e3) 20%, transparent);
-}
-
-.pp-queue-action-prioritize:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 15%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
-}
-
 .pp-queue-action-icon {
   width: 24px;
   padding: 0;
@@ -1512,6 +1500,21 @@
 .pp-queue-action-icon:hover:not(:disabled) {
   background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
+}
+
+.pp-queue-action-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 12%, transparent);
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-queue-action-spinner {
+  animation: pp-queue-action-spin 720ms linear infinite;
+}
+
+@keyframes pp-queue-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .pp-queue-action-cancel:hover:not(:disabled) {

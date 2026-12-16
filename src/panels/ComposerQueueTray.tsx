@@ -268,34 +268,47 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                   <div className="pp-queue-item-actions">
                     {onPrioritize && (
                       <Tooltip
-                        content="中断当前步骤，插队立即执行"
+                        content={isBusy ? "正在发送…" : "直接发送"}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
-                            className="pp-queue-action-btn pp-queue-action-prioritize"
+                            className="pp-queue-action-btn pp-queue-action-icon pp-queue-action-send"
                             disabled={isAnyBusy}
-                            aria-label={isBusy ? "正在切入执行" : "插队立即执行"}
+                            aria-label={isBusy ? "正在发送" : "直接发送"}
                             onClick={() => { void onPrioritize(item.taskId); }}
                           >
-                            {!isBusy && (
+                            {isBusy ? (
                               <svg
-                                width="11"
-                                height="11"
+                                className="pp-queue-action-spinner"
+                                width="12"
+                                height="12"
                                 viewBox="0 0 16 16"
                                 fill="none"
                                 stroke="currentColor"
-                                strokeWidth="1.8"
+                                strokeWidth="1.7"
+                                strokeLinecap="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M8 2.5a5.5 5.5 0 1 1-4.8 2.8" />
+                              </svg>
+                            ) : (
+                              <svg
+                                width="12.5"
+                                height="12.5"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.5"
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
                                 aria-hidden="true"
                               >
-                                <path d="M8 12.5V3.5" />
-                                <path d="m4.25 7.25 3.75-3.75 3.75 3.75" />
+                                <path d="M13.6 2.4 7.4 8.6" />
+                                <path d="M13.6 2.4 9.6 13.4 7.4 8.6 2.6 6.4 13.6 2.4Z" />
                               </svg>
                             )}
-                            <span>{isBusy ? "切换中…" : "插队"}</span>
                           </button>
                         )}
                       />
