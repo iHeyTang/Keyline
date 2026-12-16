@@ -59,7 +59,7 @@ import {
 } from "../../packages/agent/code-syntax.ts";
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
 import { AgentChartTooltip, type ChartHover } from "../panels/AgentChartTooltip";
-import { visualKind } from "../panels/agent-visual-source";
+import { normalizeChartHeight, visualKind } from "../panels/agent-visual-source";
 import { splitMarkdownDisclosures } from "../panels/markdown-disclosure";
 import { renderHighlightedCode } from "../shared/code-highlight";
 import "../../packages/ui/tooltip.css";
@@ -2385,6 +2385,7 @@ function A2UIChartView({
   const [width, setWidth] = useState(0);
   const [theme, setTheme] = useState(0);
   const [error, setError] = useState("");
+  const normalizedHeight = normalizeChartHeight(height);
   const serialized = useMemo(() => {
     if (typeof spec === "string") return spec;
     if (spec && typeof spec === "object") {
@@ -2470,6 +2471,7 @@ function A2UIChartView({
                 setHover(event && value != null ? { x: event.clientX, y: event.clientY, value } : undefined);
               }
             },
+            normalizedHeight,
           );
           if (cancelled) {
             rendered.dispose();
@@ -2492,7 +2494,7 @@ function A2UIChartView({
       dispose?.();
       stage?.remove();
     };
-  }, [kind, serialized, width, theme]);
+  }, [kind, serialized, width, normalizedHeight, theme]);
 
   const hovering = hover !== undefined;
   useEffect(() => {
@@ -2530,7 +2532,7 @@ function A2UIChartView({
             ref={chartRef}
             className="a2ui-chart-vega"
             hidden={Boolean(error)}
-            style={height ? { minHeight: height } : undefined}
+            style={normalizedHeight ? { minHeight: normalizedHeight } : undefined}
           />
         )}
         {error ? (

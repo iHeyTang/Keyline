@@ -3,17 +3,24 @@ import { loader, parse, View } from "vega";
 import { expressionInterpreter } from "vega-interpreter";
 import { prepareXAxis } from "./agent-chart-axis";
 import { attachPathHover, type ChartTooltip } from "./agent-chart-hover";
-import { readChart } from "./agent-visual-source";
+import { readChart, resolveChartHeight } from "./agent-visual-source";
 
 export interface VisualPalette { ink: string; muted: string; accent: string; canvas: string; font: string }
 
 const chartPadding = 8;
 
-export async function renderChart(source: string, width: number, palette: VisualPalette, container: HTMLElement, onTooltip: ChartTooltip) {
+export async function renderChart(
+  source: string,
+  width: number,
+  palette: VisualPalette,
+  container: HTMLElement,
+  onTooltip: ChartTooltip,
+  height?: number,
+) {
   const { title, ...input } = readChart(source);
   const caption = typeof title === "string" ? title : undefined;
   const spec: TopLevelSpec = {
-    ...input, width: Math.max(120, width), height: width < 380 ? 210 : 244,
+    ...input, width: Math.max(120, width), height: resolveChartHeight(width, height),
     autosize: { type: "fit", contains: "padding", resize: false }, padding: chartPadding, background: "transparent",
   };
   const { spec: compiled } = compile(spec, { config: {

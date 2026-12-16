@@ -2,9 +2,19 @@ import type { TopLevelSpec } from "vega-lite";
 
 export type AgentVisualKind = "vega-lite" | "mermaid";
 export const visualSourceLimit = { "vega-lite": 192 * 1024, mermaid: 16_384 } as const;
+export const chartHeightBounds = { min: 120, max: 1200 } as const;
 export interface AgentVisualSpec { kind: AgentVisualKind; source: string }
 
 export class VisualFormatError extends Error {}
+
+export function normalizeChartHeight(height?: number): number | undefined {
+  if (typeof height !== "number" || !Number.isFinite(height) || height <= 0) return undefined;
+  return Math.round(Math.max(chartHeightBounds.min, Math.min(chartHeightBounds.max, height)));
+}
+
+export function resolveChartHeight(width: number, requestedHeight?: number): number {
+  return normalizeChartHeight(requestedHeight) ?? (width < 380 ? 210 : 244);
+}
 
 export function visualKind(language: string): AgentVisualKind | undefined {
   if (language === "vega-lite" || language === "vegalite") return "vega-lite";
