@@ -8628,11 +8628,14 @@ export class AgentEngine {
         memories: allMemories,
         query: request.text,
       });
+      const rootOwnerIdForAutonomy = rootTaskEarly?.ownerAgentId ?? rootTaskEarly?.assigneeAgentId;
+      const isOwnerReturnedSubtask = task?.taskKind === "subtask"
+        && Boolean(rootOwnerIdForAutonomy && rootOwnerIdForAutonomy === agent.id);
       const autonomyMode: AutonomyPromptMode = !backgroundTaskId
         ? "foreground_chat"
         : task?.taskKind === "matter"
           ? "matter_owner"
-          : task?.taskKind === "followup"
+          : task?.taskKind === "followup" || isOwnerReturnedSubtask
             ? "matter_followup"
             : task?.taskKind === "recovery"
               ? "matter_recovery"
@@ -8998,9 +9001,21 @@ export class AgentEngine {
           "4) 需同步 `lark-cli` 或官方飞书 MCP 时调 `feishu_bridge_sync` 复用现有凭证。",
         ].join(" ")
         : undefined;
+      const relayInfoForTurn = rootTaskIdEarly && (task?.taskKind === "subtask" || task?.taskKind === "review")
+        ? findRelayInfoForTask(
+            this.store.workspace.listMail({ rootTaskId: rootTaskIdEarly, limit: 120 }),
+            task.id,
+          )
+        : undefined;
+      const relayReturnTargetName = relayInfoForTurn?.returnToAgentId
+        ? (this.store.workspace.findAgent(relayInfoForTurn.returnToAgentId)?.name ?? relayInfoForTurn.returnToAgentId)
+        : undefined;
       const replyPresentationTurnCue = effectiveTrustScope === "owner"
         ? buildReplyPresentationTurnCue({
             isMatterFollowup: task?.taskKind === "followup",
+            isMatterRelayTurn: task?.taskKind === "subtask" || task?.taskKind === "review",
+            hasAutoReturnToPeer: Boolean(relayInfoForTurn?.returnToAgentId),
+            returnToAgentName: relayReturnTargetName,
             isResumedDesktopTurn: Boolean(resumeSession) && !task?.taskKind && !externalLink,
             isExternalChannel: Boolean(externalLink),
           })
@@ -9764,7 +9779,7 @@ export class AgentEngine {
               "2. 当用户要求复核、检查或挑刺当前交付成果时，优先调用 `independent_verify` 发起无污染独立上下文复核（任务内为非阻塞可见复核轮次，调用后简短告知用户并结束本轮，由复核视角直接在对话流中发表结论）；",
             ]),
           "4. 重要计划或长篇逐项复核报告写入 `matter_doc_write`（如 docKey='plan' 或 'review.md'），避免再复制同名 `.md` 产物；二进制/ZIP 附件用 `artifact_materialize` 落盘读取；",
-          "5. 最终回复即你的完整交付回执：严格一事一段、结论先行（不同事项独立分段换行，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/测试与提交明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 `splitMatter` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
+          "5. 【按受众区分回复方式（同伴交接 vs 面向老板）】① 若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）或启动后台异步命令等待自动续跑（`cmd_start`）：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`，群聊正文只需 1~2 句简洁告知当前动作与去向，不要堆砌代码符号/编译命令，也不要附面向用户的 ```a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 微工具时，调用 `keyline_render_tool` 并将返回的 `embedSnippet` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 `a2ui` `Collapsible` 或 `<details>` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮，整件任务彻底闭环时可按需加入 `closeMatter:true`，需等外部审核/对方回复/稍后验收时可按情况附 `waitMatter:true` 或 `waitMatter:\"等待原因\"`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 `splitMatter` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 `matter_overview_curate`（日常轮次系统会在后台自动整理）。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0
             ? ["当前空间活跃项目/场景列表（仅在建议拆出新任务 `splitMatter.projectId` 时按需选用）：\n" + projectRosterLines.join("\n")]
@@ -9775,21 +9790,32 @@ export class AgentEngine {
         const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
         const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
         const rootOwnerName = rootOwnerId ? (this.store.workspace.findAgent(rootOwnerId)?.name ?? rootOwnerId) : "任务负责人";
+        const isMatterOwner = Boolean(rootOwnerId && rootOwnerId === agentProfile.id);
         const rootMails = rootTask ? this.store.workspace.listMail({ rootTaskId: rootTask.id, limit: 120 }) : [];
         const relayInfo = findRelayInfoForTask(rootMails, task.id);
         const relayFromId = relayInfo?.fromAgentId ?? task.creatorAgentId;
         const relayFromName = relayFromId ? (this.store.workspace.findAgent(relayFromId)?.name ?? relayFromId) : undefined;
+        const hasAutoReturn = Boolean(relayInfo?.returnToAgentId);
+        const autoReturnTargetName = relayInfo?.returnToAgentId
+          ? (this.store.workspace.findAgent(relayInfo.returnToAgentId)?.name ?? relayInfo.returnToAgentId)
+          : undefined;
+        const twoAudienceRule = hasAutoReturn
+          ? `1. 【面向接棒伙伴输出】本步完成后系统会自动将结果交回「${autoReturnTargetName}」，请面向同伴给出精准、无损的事实与工程结论（问题定位、改动位置、实测结果或触达记录），无需输出面向用户的 \`\`\`a2ui 结尾推进卡。`
+          : "1. 【按受众区分回复方式（同伴交接 vs 面向老板）】① 若你本轮还要继续抛给其他伙伴处理（调用 `team_handoff` / `team_plan_subtasks`）或启动 `cmd_start` 后台命令等待自动续跑：把完整无损的技术细节（路径、类名、修复清单与验证标准）写入 `team_handoff.summary` 或 `matter_doc_write`，群聊正文只需 1~2 句简洁说明当前动作与去向，不要堆砌代码符号和长命令，也不要发面向用户的 ```a2ui 结尾推进卡；② 若本轮结束不再转交其他伙伴、消息直接面向老板交付或需老板处理/拍板：必须按面向老板的清晰排版回复——一事一段、结论先行、自然人话讲清结论与影响，状态项用 `KeyValue(layout:\"list\")` 全宽列表，代码改动/文件路径/单测明细收进 `Collapsible`（或 `<details>`）折叠或写入 `matter_doc_write`，完成实质工作后末尾附 1 张精简 ```a2ui 结尾推进卡（按需带 `closeMatter` / `waitMatter`）。";
         return [
           ...orgPrefix,
           ...projectPrefix,
-          `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}${rootOwnerId ? ` / agentId: ${rootOwnerId}` : ""}）负责「${task.title}」。你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中。`,
-          "1. 专注把当前交给你的环节做到位，并以结论先行的方式清晰汇报实测结果、具体改动/触达位置与遗留风险。",
+          isMatterOwner
+            ? `【任务负责人协同协议】你是任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}）的负责人，现已收到${relayFromName && relayFromId !== agentProfile.id ? `「${relayFromName}」交回的结果` : "同伴交接的进展"}并继续推进。你的实时执行过程与回复都会直接呈现在任务群聊对话流中。`
+            : `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}${rootOwnerId ? ` / agentId: ${rootOwnerId}` : ""}）负责「${task.title}」。你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中。`,
+          twoAudienceRule,
           ...(canTeam
             ? [
               `2. 【自组织接力与闭环】如果你刚完成的是他人交回的修改（revision），且需原审查伙伴以干净上下文重新确认无误后再交付用户，直接调用 \`team_handoff\`（\`toAgentId\` 填审查伙伴${relayFromId && relayFromId !== agentProfile.id ? `，如上一步交接方「${relayFromName}」: "${relayFromId}"` : ""}，\`contextMode: "clean"\`，\`intent: "review"\`）再次邀请核查；若执行中发现某一步需要名录中其他伙伴的专属通道/工具/专长，也直接调 \`team_handoff\`（需要对方办完回传你收尾时传 \`returnToAgentId: "${agentProfile.id}"\`）拉对方进群接力。若交接方已为你设置自动回传，你汇报完毕直接结束本轮即可，系统会自动把结果交回对方，无需重复传球。`,
               "3. 【分歧升级拍板】若与同伴往返后仍存在无法互相说服的核心分歧，或本轮已达最后一跳无法继续传球，请直接调用 `team_escalate_to_boss` 并列呈现双方观点与推荐方案，交给老板裁决。",
             ]
             : []),
+          "4. 长篇计划、逐项核查报告或技术明细写入 `matter_doc_write` 供右侧文档栏查阅；二进制/ZIP 附件用 `artifact_materialize` 落盘读取。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ];
       }
@@ -9806,6 +9832,7 @@ export class AgentEngine {
         });
         const rootMails = rootTask ? this.store.workspace.listMail({ rootTaskId: rootTask.id, limit: 120 }) : [];
         const relayInfo = findRelayInfoForTask(rootMails, task.id);
+        const hasAutoReturn = Boolean(relayInfo?.returnToAgentId);
         const revisionTargetId = (relayInfo?.fromAgentId && relayInfo.fromAgentId !== agentProfile.id ? relayInfo.fromAgentId : undefined)
           ?? (task.creatorAgentId && task.creatorAgentId !== agentProfile.id ? task.creatorAgentId : undefined)
           ?? (rootOwnerId && rootOwnerId !== agentProfile.id ? rootOwnerId : undefined);
@@ -9819,11 +9846,13 @@ export class AgentEngine {
           reviewSystemLines,
           ...(canTeam
             ? [
-              "【复核结论后的自组织收敛规则】",
-              "- 核查通过（无阻塞缺陷）：直接发表清晰的通过结论与核查依据并结束本轮即可（若发起方设置了自动回传，系统会自动回传其最终收口，否则你的通过回执即完成交付）。",
+              "【复核结论后的自组织收敛与受众区分规则】",
+              hasAutoReturn
+                ? "- 核查通过（无阻塞缺陷）：本步配有自动回传，请面向发起方给出清晰的通过结论与核查依据并结束本轮即可（无需面向用户发推进卡），系统会自动交回发起方最终收口。"
+                : "- 核查通过且直接面向老板交付（无阻塞缺陷、无自动回传）：请按面向老板的清晰排版回复——结论先行、自然人话说明结论与核查范围，逐项代码细节与测试明细收进 `Collapsible` 折叠区（或写入 `matter_doc_write`），并在末尾附 1 张精简 ```a2ui 结尾推进卡。",
               revisionTargetId
-                ? `- 发现明确需修改的阻塞问题（且还有剩余接力跳数）：先在正文按优先级说清问题位置、原因与期望改法，然后主动调用 \`team_handoff\`（\`toAgentId: "${revisionTargetId}"\`，\`intent: "revision"\`，\`subject\` 与 \`summary\` 写清问题清单和修改标准）把球打回给「${revisionTargetName}」修改；传球后简短说明已交回修改并立即结束本轮，等待对方改完后再次邀请你复核。`
-                : "- 发现明确需修改的阻塞问题（且还有剩余接力跳数）：先在正文按优先级说清问题清单与改法，再从下方伙伴名录选定负责实现的伙伴调用 `team_handoff(intent: \"revision\", ...)` 打回修改，并立即结束本轮。",
+                ? `- 发现明确需修改的阻塞问题（且还有剩余接力跳数）：面向实现方把问题位置、原因与期望改法写精准，主动调用 \`team_handoff\`（\`toAgentId: "${revisionTargetId}"\`，\`intent: "revision"\`，\`subject\` 与 \`summary\` 写清完整问题清单和修改标准）把球交回给「${revisionTargetName}」修改；传球后无需发面向用户的推进卡，结束本轮等待对方改完后再次核查。`
+                : "- 发现明确需修改的阻塞问题（且还有剩余接力跳数）：面向实现方把问题清单与改法写精准，再从下方伙伴名录选定负责实现的伙伴调用 `team_handoff(intent: \"revision\", ...)` 交回修改（无需发面向用户的推进卡），并立即结束本轮。",
               "- 双方分歧难以弥合或已到最后一跳：若同一设计/方案分歧经往返仍无法互相说服，或本轮已到达最大跳数上限，请勿强行代决策也不要空转，直接调用 `team_escalate_to_boss` 并列呈现实现方立场与你的复核风险评估及推荐选项，交给老板拍板。",
             ]
             : []),

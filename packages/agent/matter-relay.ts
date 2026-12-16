@@ -225,6 +225,11 @@ export function formatRelayHopGuidance(params: {
       : params.returnToAgentId;
     lines.push(
       `- 自动回传约定：你完成本步并在群聊汇报后，若未把球继续传给其他伙伴，系统会自动将你的完整结论回传给 ${returnDisplay} 收尾（无需再手动传球回对方）。`,
+      `- 受众提醒：本步结果将交由 ${returnDisplay} 消费，请面向同伴给出精准、无损的事实/工程细节（无需输出面向用户的 \`\`\`a2ui 推进卡）。`,
+    );
+  } else {
+    lines.push(
+      "- 受众区分：若你本轮会继续调用 `team_handoff` 交给其他伙伴或启动 `cmd_start` 后台命令待续跑，请把完整工程细节写入交接简报/文档、群聊仅简短交代动作（不发用户推进卡）；若本轮结果直接面向老板交付或需老板处理，请按面向老板的清晰排版回复（结论先行、技术细节折叠、末尾附精简 ```a2ui 推进卡）。",
     );
   }
 

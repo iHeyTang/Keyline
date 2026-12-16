@@ -132,6 +132,13 @@ test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cle
   assert.doesNotMatch(store.background.getTaskRequestId(devRevisionTask.id) ?? "", /:fresh:/);
   assert.match(devRevisionTask.text, /第 2\/10 跳（打回修改/);
   assert.match(devRevisionTask.text, /重试队列缺少幂等键/);
+  assert.match(devRevisionTask.text, /受众区分/);
+  // Owner woken back via handoff retains owner identity & two-audience delivery rules (not downgraded to invited collaborator)
+  const devRevPromptLines = engine.v2PromptLines(dev, true, devRevisionTask.id, channelId).join("\n");
+  assert.match(devRevPromptLines, /任务负责人协同协议/);
+  assert.doesNotMatch(devRevPromptLines, /任务群聊协作伙伴协议/);
+  assert.match(devRevPromptLines, /按受众区分回复方式/);
+  assert.match(devRevPromptLines, /结尾推进卡/);
 
   store.saveAssistant(reviewRun1.id, reviewRun1.assistantId, "核查发现 2 处必须修复的问题，已打回给 superun 开发工程师修改。");
   store.finish(reviewRun1.id, "completed");
@@ -461,6 +468,9 @@ test("Scenario 2: Enriched peer roster exposes known Feishu group names and retu
 
   const feishuTask = store.backgroundDetail(delegateRes.wokenTaskId, false).task;
   assert.match(feishuTask.text, /自动回传约定.*superun 开发工程师/);
+  assert.match(feishuTask.text, /受众提醒.*superun 开发工程师/);
+  const feishuPromptLines = engine.v2PromptLines(feishu, true, feishuTask.id, channelId).join("\n");
+  assert.match(feishuPromptLines, /面向接棒伙伴输出.*superun 开发工程师/);
 
   // 3. Feishu Assistant posts to release group and finishes WITHOUT manual handoff -> automatic return to Dev!
   finishTaskWithReply(
