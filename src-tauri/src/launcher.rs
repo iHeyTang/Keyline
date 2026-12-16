@@ -3225,6 +3225,7 @@ pub fn run() {
             agent::agent_skill_set_enabled,
             agent::agent_skill_pick,
             agent::agent_skill_pick_folder,
+            agent::agent_sync_pick_folder,
             agent::agent_skill_import,
             agent::agent_skill_import_dir,
             agent::agent_skill_scaffold,

@@ -598,6 +598,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "github_watcher_poll_now"
         | "web_watcher_poll_now"
         | "watcher_scan_now"
+        | "workspace_sync_test_connection"
         | "matter_create"
         | "project_bootstrap_task"
         | "partner_architect_draft"
@@ -1557,6 +1558,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_config_get",
     "workspace_sync_config_update",
     "workspace_sync_run",
+    "workspace_sync_detect_providers",
+    "workspace_sync_test_connection",
+    "workspace_sync_secret_set",
+    "workspace_sync_secret_clear",
+    "workspace_sync_ownership_list",
+    "workspace_sync_claim_owner",
     "audit_trail_list",
     "audit_trail_summary",
     "audit_trail_export",
@@ -2934,6 +2941,29 @@ pub(crate) async fn agent_skill_pick_folder(
     })
     .await
     .map_err(|_| "无法打开技能文件夹选择窗口。")?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_sync_pick_folder(
+    window: WebviewWindow,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let app = skill_settings_window(&window)?;
+    let dialog_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 120)
+        .unwrap_or("选择云同步文件夹")
+        .to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _dialog = app.state::<files::FileSaveState>().begin(window.label())?;
+        let Some(path) = files::pick_folder(&window, &dialog_title)? else {
+            return Ok(None);
+        };
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "无法打开文件夹选择窗口。")?
 }
 
 #[tauri::command]

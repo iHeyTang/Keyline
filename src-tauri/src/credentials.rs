@@ -131,7 +131,7 @@ fn tool_secret_service(app: &AppHandle) -> String {
 
 fn validate_connector_key(key: &str) -> Result<&str, String> {
     let key = key.trim();
-    if !(key.starts_with("connector:") || key.starts_with("mcp:"))
+    if !(key.starts_with("connector:") || key.starts_with("mcp:") || key.starts_with("sync:"))
         || key.len() > 128
         || key.contains("..")
         || !key
@@ -544,11 +544,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connector_key_allows_connector_and_mcp_only() {
+    fn connector_key_allows_connector_mcp_and_sync_only() {
         assert!(validate_connector_key("connector:ep:feishu:1234").is_ok());
         assert!(validate_connector_key("mcp:srv_abc-1.2:secrets").is_ok());
+        assert!(validate_connector_key("sync:webdav:password").is_ok());
+        assert!(validate_connector_key("sync:vault:passphrase").is_ok());
         assert!(validate_connector_key("tool:foo:bar").is_err());
         assert!(validate_connector_key("connector:../evil").is_err());
+        assert!(validate_connector_key("sync:../evil").is_err());
     }
 
     #[test]

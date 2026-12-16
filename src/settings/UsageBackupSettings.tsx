@@ -77,22 +77,137 @@ interface LocalSnapshotSummary {
   counts?: BackupV2Counts;
 }
 
+type SyncProviderId = "none" | "icloud" | "nutstore" | "dropbox" | "self_hosted" | "keyline_cloud";
+
+interface SyncDeviceSummary {
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  arch: string;
+  updatedAt: number;
+  isCurrentDevice?: boolean;
+  threadCount?: number;
+  includesSecrets?: boolean;
+}
+
+interface SyncRunStats {
+  uploadedFiles: number;
+  skippedUnchangedFiles: number;
+  deletedRemoteFiles: number;
+  pulledDevices: number;
+  downloadedFiles: number;
+  importedTasks: number;
+  updatedTasks: number;
+  importedMessages: number;
+  importedDocuments: number;
+  conflictDocuments: number;
+  appliedTombstones: number;
+  yieldedAutomations: number;
+}
+
 interface WorkspaceBackupSyncConfig {
   autoSnapshotEnabled: boolean;
   autoSnapshotIntervalHours: number;
   autoSnapshotKeepCount: number;
   includeToolData: boolean;
   syncMode: "none" | "folder" | "git";
+  provider: SyncProviderId;
+  nutstoreTransport: "webdav" | "folder";
+  selfHostedTransport: "webdav" | "folder" | "git";
   syncFolderPath?: string;
+  webdavUrl?: string;
+  webdavRemotePath: string;
+  webdavUsername?: string;
+  hasWebdavPassword?: boolean;
   gitRepoDir?: string;
   gitRemoteUrl?: string;
   gitBranch: string;
+  cloudServerUrl?: string;
   conflictMode: "merge_new" | "overwrite" | "skip";
+  deviceId: string;
+  deviceName: string;
+  autoSyncEnabled: boolean;
+  autoSyncIntervalMinutes: number;
+  syncThreads: boolean;
+  syncSecrets: boolean;
+  hasVaultPassphrase?: boolean;
+  preserveLocalPaths: boolean;
+  preventAutomationDoubleRun: boolean;
+  knownDevices?: SyncDeviceSummary[];
   lastSnapshotAt?: number;
   lastSyncAt?: number;
   lastSyncDirection?: "push" | "pull" | "both";
   lastSyncStatus?: "ok" | "error" | "skipped";
   lastSyncMessage?: string;
+  lastSyncStats?: SyncRunStats;
+}
+
+interface SyncProviderDetection {
+  provider: SyncProviderId;
+  available: boolean;
+  detected: boolean;
+  comingSoon?: boolean;
+  suggestedFolderPath?: string;
+  suggestedWebdavUrl?: string;
+  note: string;
+}
+
+interface SyncEnvironmentDetection {
+  platform: string;
+  providers: Record<Exclude<SyncProviderId, "none">, SyncProviderDetection>;
+}
+
+interface SyncConnectionTestResult {
+  ok: boolean;
+  provider: SyncProviderId;
+  transport: string;
+  resolvedLocation: string;
+  latencyMs: number;
+  writable: boolean;
+  deviceCount?: number;
+  message: string;
+}
+
+interface SyncExecutionOwnershipView {
+  key: string;
+  kind: "schedule" | "watcher" | "github_watcher" | "connector_endpoint";
+  entityId: string;
+  title: string;
+  ownerDeviceId: string;
+  ownerDeviceName: string;
+  claimedAt: number;
+  enabled: boolean;
+  isOwnedByCurrentDevice: boolean;
+}
+
+const SYNC_PROVIDER_META: Array<{
+  id: Exclude<SyncProviderId, "none">;
+  title: string;
+  subtitle: string;
+  tag?: string;
+  reserved?: boolean;
+}> = [
+  { id: "icloud", title: "iCloud", subtitle: "Apple 原生云盘 · Mac 零配置" },
+  { id: "nutstore", title: "坚果云", subtitle: "WebDAV 直连 · 国内 Mac / Win", tag: "国内推荐" },
+  { id: "dropbox", title: "Dropbox", subtitle: "海外跨平台同步目录" },
+  { id: "self_hosted", title: "自建云盘", subtitle: "WebDAV / NAS / 自定义目录 / Git", tag: "BYO" },
+  { id: "keyline_cloud", title: "Keyline 官方云", subtitle: "开箱即用 · 免配第三方网盘", tag: "即将推出", reserved: true },
+];
+
+function formatPlatformLabel(platform: string): string {
+  if (platform === "darwin") return "macOS";
+  if (platform === "win32") return "Windows";
+  if (platform === "linux") return "Linux";
+  return platform || "未知平台";
+}
+
+function formatExecutableKindLabel(kind: SyncExecutionOwnershipView["kind"]): string {
+  switch (kind) {
+    case "schedule": return "定时任务";
+    case "watcher": return "文件夹监听";
+    case "github_watcher": return "GitHub 监听";
+    case "connector_endpoint": return "外部连接器";
+  }
 }
 
 function formatTokens(n: number): string {
@@ -528,6 +643,12 @@ export function BackupAndDeeplinkPreferences() {
 
   const [snapshots, setSnapshots] = useState<LocalSnapshotSummary[]>([]);
   const [syncConfig, setSyncConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
+  const [syncEnv, setSyncEnv] = useState<SyncEnvironmentDetection | null>(null);
+  const [ownerships, setOwnerships] = useState<SyncExecutionOwnershipView[]>([]);
+  const [syncTestResult, setSyncTestResult] = useState<SyncConnectionTestResult | null>(null);
+  const [testingSync, setTestingSync] = useState(false);
+  const [webdavPasswordInput, setWebdavPasswordInput] = useState("");
+  const [vaultPassphraseInput, setVaultPassphraseInput] = useState("");
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState("0.4.0");
   const [updateFeedUrl, setUpdateFeedUrl] = useState("");
@@ -545,13 +666,17 @@ export function BackupAndDeeplinkPreferences() {
 
   const loadSnapshotAndSync = useCallback(async () => {
     try {
-      const [snapRes, cfg, bridgeInfo] = await Promise.all([
+      const [snapRes, cfg, detectedEnv, ownerList, bridgeInfo] = await Promise.all([
         workspaceRpc<{ snapshots: LocalSnapshotSummary[]; config: WorkspaceBackupSyncConfig }>("workspace_snapshots_list"),
         workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_get"),
+        workspaceRpc<SyncEnvironmentDetection>("workspace_sync_detect_providers").catch(() => null),
+        workspaceRpc<SyncExecutionOwnershipView[]>("workspace_sync_ownership_list").catch(() => []),
         workspaceRpc<{ running: boolean; version?: string; updateFeedUrl?: string }>("cli_bridge_status").catch(() => null),
       ]);
       setSnapshots(snapRes.snapshots ?? []);
       setSyncConfig(cfg ?? snapRes.config);
+      if (detectedEnv) setSyncEnv(detectedEnv);
+      setOwnerships(Array.isArray(ownerList) ? ownerList : []);
       if (bridgeInfo) {
         setCliBridgeRunning(Boolean(bridgeInfo.running));
         if (bridgeInfo.version) setAppVersion(bridgeInfo.version);
@@ -708,8 +833,126 @@ export function BackupAndDeeplinkPreferences() {
     try {
       const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", { config: patch });
       setSyncConfig(next);
+      setSyncTestResult(null);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "保存同步配置失败。");
+    }
+  };
+
+  const handleSelectSyncProvider = async (providerId: SyncProviderId) => {
+    if (!syncConfig) return;
+    setError("");
+    setNotice("");
+    setSyncTestResult(null);
+    const patch: Partial<WorkspaceBackupSyncConfig> = { provider: providerId };
+    if (providerId === "icloud") {
+      const suggested = syncEnv?.providers.icloud.suggestedFolderPath;
+      if (suggested && (!syncConfig.syncFolderPath || syncConfig.provider !== "icloud")) {
+        patch.syncFolderPath = suggested;
+      }
+    } else if (providerId === "dropbox") {
+      const suggested = syncEnv?.providers.dropbox.suggestedFolderPath;
+      if (suggested && (!syncConfig.syncFolderPath || syncConfig.provider !== "dropbox")) {
+        patch.syncFolderPath = suggested;
+      }
+    } else if (providerId === "nutstore") {
+      patch.nutstoreTransport = syncConfig.nutstoreTransport || "webdav";
+      patch.webdavUrl = syncEnv?.providers.nutstore.suggestedWebdavUrl || "https://dav.jianguoyun.com/dav/";
+      if (!syncConfig.webdavRemotePath) patch.webdavRemotePath = "KeylineSync";
+    } else if (providerId === "self_hosted") {
+      if (syncConfig.provider === "nutstore" && syncConfig.webdavUrl?.includes("jianguoyun.com")) {
+        patch.webdavUrl = "";
+      }
+    }
+    await patchSyncConfig(patch);
+  };
+
+  const handlePickSyncFolder = async (field: "syncFolderPath" | "gitRepoDir", title: string) => {
+    try {
+      const picked = await invoke<string | null>("agent_sync_pick_folder", { title });
+      if (picked) {
+        await patchSyncConfig({ [field]: picked });
+      }
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "选择同步文件夹失败。");
+    }
+  };
+
+  const handleSaveSyncSecret = async (kind: "webdav_password" | "vault_passphrase") => {
+    const raw = kind === "webdav_password" ? webdavPasswordInput : vaultPassphraseInput;
+    if (!raw.trim()) {
+      setError(kind === "webdav_password" ? "请先输入 WebDAV 密码或应用专用密码。" : "请先输入加密同步口令。");
+      return;
+    }
+    if (kind === "vault_passphrase" && raw.trim().length < 6) {
+      setError("加密同步口令长度至少需要 6 个字符。");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_secret_set", { kind, value: raw.trim() });
+      setSyncConfig(next);
+      if (kind === "webdav_password") setWebdavPasswordInput("");
+      else setVaultPassphraseInput("");
+      setNotice(kind === "webdav_password" ? "WebDAV 密码已安全存入系统钥匙串。" : "端到端加密口令已安全存入系统钥匙串。");
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "保存凭据到系统钥匙串失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearSyncSecret = async (kind: "webdav_password" | "vault_passphrase") => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_secret_clear", { kind });
+      setSyncConfig(next);
+      setNotice(kind === "webdav_password" ? "已清除钥匙串中的 WebDAV 密码。" : "已清除钥匙串中的加密同步口令。");
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "清除同步凭据失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestSyncConnection = async () => {
+    if (testingSync || !syncConfig) return;
+    setTestingSync(true);
+    setError("");
+    setSyncTestResult(null);
+    try {
+      const res = await workspaceRpc<SyncConnectionTestResult>("workspace_sync_test_connection", {
+        config: syncConfig,
+        ...(webdavPasswordInput.trim() ? { webdavPassword: webdavPasswordInput.trim() } : {}),
+      });
+      setSyncTestResult(res);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "测试同步连接失败。");
+    } finally {
+      setTestingSync(false);
+    }
+  };
+
+  const handleClaimExecutionOwner = async (item: SyncExecutionOwnershipView) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workspaceRpc<{ ownerships: SyncExecutionOwnershipView[] }>("workspace_sync_claim_owner", {
+        kind: item.kind,
+        entityId: item.entityId,
+        enableLocally: true,
+      });
+      setOwnerships(res.ownerships ?? []);
+      setNotice(`已将「${item.title}」切换为本机执行，下次同步后其他设备将自动暂停防双跑。`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "切换执行设备失败。");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -939,76 +1182,472 @@ export function BackupAndDeeplinkPreferences() {
 
       {syncConfig && (
         <SettingsGroup>
-          <SettingsHeading title="无服务器跨机同步（BYO-Storage）" />
+          <SettingsHeading title="多端云同步（自带云盘 · 按设备分片增量）" />
           <SettingsRow
-            label="同步方式"
-            description="使用你自己的同步目录（iCloud Drive / 网盘 / NAS）或私有 Git 仓库同步脱敏快照，绝不把 SQLite 放进云盘锁库。"
+            label="选择同步云盘"
+            description="数据归你所有，按设备分片增量同步（仅上传变更文件，不锁 SQLite）；随时可无损切换云盘。"
           >
-            <select
-              value={syncConfig.syncMode}
-              onChange={(e) => void patchSyncConfig({ syncMode: e.target.value as WorkspaceBackupSyncConfig["syncMode"] })}
-              style={{ fontSize: 12, padding: "4px 8px" }}
-            >
-              <option value="none">未开启</option>
-              <option value="folder">指定同步目录（iCloud / 网盘）</option>
-              <option value="git">私有 Git 仓库（含可读 Diff 历史）</option>
-            </select>
+            {syncConfig.provider !== "none" && (
+              <Button variant="text" size="small" disabled={busy} onClick={() => void handleSelectSyncProvider("none")}>
+                关闭同步
+              </Button>
+            )}
           </SettingsRow>
-          {syncConfig.syncMode === "folder" && (
-            <SettingsRow label="同步目录路径" description="例如 ~/Library/Mobile Documents/com~apple~CloudDocs/KeylineSync">
-              <input
-                type="text"
-                value={syncConfig.syncFolderPath ?? ""}
-                onChange={(e) => setSyncConfig({ ...syncConfig, syncFolderPath: e.target.value })}
-                onBlur={(e) => void patchSyncConfig({ syncFolderPath: e.target.value })}
-                placeholder="~/iCloud/KeylineSync"
-                style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
-              />
-            </SettingsRow>
-          )}
-          {syncConfig.syncMode === "git" && (
-            <>
-              <SettingsRow label="本地 Git 仓库目录" description="Keyline 将在此维护可读的 snapshot/ 文件树与提交历史">
-                <input
-                  type="text"
-                  value={syncConfig.gitRepoDir ?? ""}
-                  onChange={(e) => setSyncConfig({ ...syncConfig, gitRepoDir: e.target.value })}
-                  onBlur={(e) => void patchSyncConfig({ gitRepoDir: e.target.value })}
-                  placeholder="~/.keyline-sync-repo"
-                  style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
-                />
-              </SettingsRow>
-              <SettingsRow label="远端仓库地址（可选）" description="私有 GitHub / Gitee / GitLab SSH 或 HTTPS 地址">
-                <input
-                  type="text"
-                  value={syncConfig.gitRemoteUrl ?? ""}
-                  onChange={(e) => setSyncConfig({ ...syncConfig, gitRemoteUrl: e.target.value })}
-                  onBlur={(e) => void patchSyncConfig({ gitRemoteUrl: e.target.value })}
-                  placeholder="git@github.com:you/keyline-sync.git"
-                  style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
-                />
-              </SettingsRow>
-            </>
-          )}
-          {syncConfig.syncMode !== "none" && (
-            <SettingsRow
-              label="手动同步"
-              description={syncConfig.lastSyncAt
-                ? `上次同步：${new Date(syncConfig.lastSyncAt).toLocaleString()} · ${syncConfig.lastSyncMessage ?? ""}`
-                : "首次同步建议先推送主设备，再在副设备拉取合并。"}
-            >
-              <div style={{ display: "flex", gap: 6 }}>
-                <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRunSync("pull")}>
-                  拉取合并
-                </Button>
-                <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRunSync("push")}>
-                  推送快照
-                </Button>
-                <Button variant="filled" size="small" disabled={busy} onClick={() => void handleRunSync("both")}>
-                  双向同步
-                </Button>
+
+          <div className="sync-provider-grid" role="radiogroup" aria-label="选择云同步渠道">
+            {SYNC_PROVIDER_META.map((item) => {
+              const det = syncEnv?.providers[item.id];
+              const selected = syncConfig.provider === item.id;
+              const badgeText = item.reserved
+                ? "即将推出"
+                : det?.detected && (item.id === "icloud" || item.id === "dropbox")
+                  ? "已检测到"
+                  : item.tag;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`sync-provider-card${selected ? " is-selected" : ""}${item.reserved ? " is-reserved" : ""}`}
+                  onClick={() => void handleSelectSyncProvider(item.id)}
+                >
+                  <span className="sync-provider-card-head">
+                    <span className="sync-provider-card-title">{item.title}</span>
+                    {badgeText && (
+                      <span
+                        className={`sync-provider-badge${
+                          item.reserved
+                            ? " is-coming-soon"
+                            : badgeText === "已检测到"
+                              ? " is-detected"
+                              : ""
+                        }`}
+                      >
+                        {badgeText}
+                      </span>
+                    )}
+                  </span>
+                  <span className="sync-provider-card-desc">{item.subtitle}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {syncConfig.provider === "keyline_cloud" && (
+            <div className="sync-reserved-banner">
+              <div>
+                <strong>Keyline 官方云同步（预留通道 · 即将推出）</strong>
               </div>
-            </SettingsRow>
+              <div style={{ marginTop: 4 }}>
+                提供免配第三方网盘的开箱即用云同步、版本历史以及后续的跨电脑协同能力。当前已统一底层分片协议，你可以先免费使用上方的
+                {" "}iCloud、坚果云、Dropbox 或自建云盘，官方云上线后支持一键无损切换迁移。
+              </div>
+            </div>
+          )}
+
+          {syncConfig.provider !== "none" && syncConfig.provider !== "keyline_cloud" && (
+            <>
+              <SettingsRow
+                label="本机设备名称"
+                description={`设备标识 ${syncConfig.deviceId} · 用于分片隔离、冲突副本署名与自动化归属识别`}
+              >
+                <input
+                  type="text"
+                  value={syncConfig.deviceName}
+                  onChange={(e) => setSyncConfig({ ...syncConfig, deviceName: e.target.value })}
+                  onBlur={(e) => void patchSyncConfig({ deviceName: e.target.value })}
+                  placeholder="例如：公司的 MacBook Pro"
+                  style={{ width: 220, padding: "4px 8px", fontSize: 12 }}
+                />
+              </SettingsRow>
+
+              {syncConfig.provider === "nutstore" && (
+                <SettingsRow
+                  label="坚果云接入方式"
+                  description="推荐使用 WebDAV 直连（无需装客户端、Mac/Windows 体验一致）；也可改用本机同步目录。"
+                >
+                  <select
+                    value={syncConfig.nutstoreTransport}
+                    onChange={(e) => void patchSyncConfig({
+                      nutstoreTransport: e.target.value as WorkspaceBackupSyncConfig["nutstoreTransport"],
+                      ...(e.target.value === "folder" && !syncConfig.syncFolderPath && syncEnv?.providers.nutstore.suggestedFolderPath
+                        ? { syncFolderPath: syncEnv.providers.nutstore.suggestedFolderPath }
+                        : {}),
+                    })}
+                    style={{ fontSize: 12, padding: "4px 8px" }}
+                  >
+                    <option value="webdav">WebDAV 直连（推荐）</option>
+                    <option value="folder">本机坚果云同步目录</option>
+                  </select>
+                </SettingsRow>
+              )}
+
+              {syncConfig.provider === "self_hosted" && (
+                <SettingsRow
+                  label="自建云盘协议"
+                  description="支持群晖/威联通 NAS、Nextcloud、Alist 等通用 WebDAV、自定义目录（OneDrive / Syncthing）或私有 Git。"
+                >
+                  <select
+                    value={syncConfig.selfHostedTransport}
+                    onChange={(e) => void patchSyncConfig({
+                      selfHostedTransport: e.target.value as WorkspaceBackupSyncConfig["selfHostedTransport"],
+                    })}
+                    style={{ fontSize: 12, padding: "4px 8px" }}
+                  >
+                    <option value="webdav">通用 WebDAV（NAS / Nextcloud / Alist）</option>
+                    <option value="folder">自定义同步目录（OneDrive / Syncthing）</option>
+                    <option value="git">私有 Git 仓库（GitHub / Gitee / GitLab）</option>
+                  </select>
+                </SettingsRow>
+              )}
+
+              {(
+                syncConfig.provider === "icloud"
+                || syncConfig.provider === "dropbox"
+                || (syncConfig.provider === "nutstore" && syncConfig.nutstoreTransport === "folder")
+                || (syncConfig.provider === "self_hosted" && syncConfig.selfHostedTransport === "folder")
+              ) && (() => {
+                const activeDet = syncEnv?.providers[syncConfig.provider];
+                const suggestedPath = activeDet?.suggestedFolderPath;
+                return (
+                <SettingsRow
+                  label="同步目录路径"
+                  description={activeDet?.note
+                    ?? "选择由网盘客户端同步的本地文件夹，Keyline 仅读写其中的 devices/ 分片目录。"}
+                >
+                  <div className="sync-inline-controls">
+                    <input
+                      type="text"
+                      value={syncConfig.syncFolderPath ?? ""}
+                      onChange={(e) => setSyncConfig({ ...syncConfig, syncFolderPath: e.target.value })}
+                      onBlur={(e) => void patchSyncConfig({ syncFolderPath: e.target.value })}
+                      placeholder={suggestedPath ?? "~/KeylineSync"}
+                      style={{ width: 220, padding: "4px 8px", fontSize: 12 }}
+                    />
+                    <Button
+                      variant="capsule"
+                      size="small"
+                      disabled={busy}
+                      onClick={() => void handlePickSyncFolder("syncFolderPath", "选择云同步文件夹")}
+                    >
+                      选择文件夹
+                    </Button>
+                    {suggestedPath && syncConfig.syncFolderPath !== suggestedPath && (
+                      <Button
+                        variant="text"
+                        size="small"
+                        disabled={busy}
+                        onClick={() => void patchSyncConfig({ syncFolderPath: suggestedPath })}
+                      >
+                        用默认路径
+                      </Button>
+                    )}
+                  </div>
+                </SettingsRow>
+                );
+              })()}
+
+              {(
+                (syncConfig.provider === "nutstore" && syncConfig.nutstoreTransport === "webdav")
+                || (syncConfig.provider === "self_hosted" && syncConfig.selfHostedTransport === "webdav")
+              ) && (
+                <>
+                  <SettingsRow
+                    label="WebDAV 服务器地址"
+                    description={syncConfig.provider === "nutstore"
+                      ? "坚果云官方地址默认已填好，通常无需修改。"
+                      : "填写你的 NAS / Nextcloud / Alist / 自建 WebDAV 根地址。"}
+                  >
+                    <input
+                      type="url"
+                      value={syncConfig.webdavUrl ?? ""}
+                      onChange={(e) => setSyncConfig({ ...syncConfig, webdavUrl: e.target.value })}
+                      onBlur={(e) => void patchSyncConfig({ webdavUrl: e.target.value })}
+                      placeholder={syncConfig.provider === "nutstore" ? "https://dav.jianguoyun.com/dav/" : "https://nas.example.com:5006/"}
+                      style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
+                    />
+                  </SettingsRow>
+                  <SettingsRow label="远端目录名" description="将在 WebDAV 根目录下自动创建该同步目录">
+                    <input
+                      type="text"
+                      value={syncConfig.webdavRemotePath ?? "KeylineSync"}
+                      onChange={(e) => setSyncConfig({ ...syncConfig, webdavRemotePath: e.target.value })}
+                      onBlur={(e) => void patchSyncConfig({ webdavRemotePath: e.target.value })}
+                      placeholder="KeylineSync"
+                      style={{ width: 220, padding: "4px 8px", fontSize: 12 }}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    label="WebDAV 账号"
+                    description={syncConfig.provider === "nutstore" ? "填写坚果云注册邮箱" : "WebDAV 用户名（免认证服务可留空）"}
+                  >
+                    <input
+                      type="text"
+                      value={syncConfig.webdavUsername ?? ""}
+                      onChange={(e) => setSyncConfig({ ...syncConfig, webdavUsername: e.target.value })}
+                      onBlur={(e) => void patchSyncConfig({ webdavUsername: e.target.value })}
+                      placeholder={syncConfig.provider === "nutstore" ? "you@example.com" : "username"}
+                      style={{ width: 220, padding: "4px 8px", fontSize: 12 }}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    label="WebDAV 密码 / 应用密码"
+                    description={syncConfig.hasWebdavPassword
+                      ? "已安全存入系统钥匙串（不会写入本地数据库或同步文件）。"
+                      : syncConfig.provider === "nutstore"
+                        ? "请在坚果云网页版「账户信息 → 安全选项 → 第三方应用管理」生成应用密码。"
+                        : "密码将安全存入系统钥匙串。"}
+                  >
+                    <div className="sync-inline-controls">
+                      <input
+                        type="password"
+                        value={webdavPasswordInput}
+                        onChange={(e) => setWebdavPasswordInput(e.target.value)}
+                        placeholder={syncConfig.hasWebdavPassword ? "已存入钥匙串（输入新密码可更新）" : "输入应用专用密码"}
+                        style={{ width: 200, padding: "4px 8px", fontSize: 12 }}
+                      />
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        disabled={busy || !webdavPasswordInput.trim()}
+                        onClick={() => void handleSaveSyncSecret("webdav_password")}
+                      >
+                        保存密码
+                      </Button>
+                      {syncConfig.hasWebdavPassword && (
+                        <Button
+                          variant="text"
+                          size="small"
+                          disabled={busy}
+                          onClick={() => void handleClearSyncSecret("webdav_password")}
+                        >
+                          清除
+                        </Button>
+                      )}
+                    </div>
+                  </SettingsRow>
+                </>
+              )}
+
+              {syncConfig.provider === "self_hosted" && syncConfig.selfHostedTransport === "git" && (
+                <>
+                  <SettingsRow label="本地 Git 同步目录" description="按设备分片提交，支持跨机自动 rebase 与无限历史回滚">
+                    <div className="sync-inline-controls">
+                      <input
+                        type="text"
+                        value={syncConfig.gitRepoDir ?? ""}
+                        onChange={(e) => setSyncConfig({ ...syncConfig, gitRepoDir: e.target.value })}
+                        onBlur={(e) => void patchSyncConfig({ gitRepoDir: e.target.value })}
+                        placeholder="~/.keyline-sync-repo"
+                        style={{ width: 220, padding: "4px 8px", fontSize: 12 }}
+                      />
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        disabled={busy}
+                        onClick={() => void handlePickSyncFolder("gitRepoDir", "选择本地 Git 同步仓库目录")}
+                      >
+                        选择目录
+                      </Button>
+                    </div>
+                  </SettingsRow>
+                  <SettingsRow label="远端仓库地址（可选）" description="私有 GitHub / Gitee / GitLab SSH 或 HTTPS 地址">
+                    <input
+                      type="text"
+                      value={syncConfig.gitRemoteUrl ?? ""}
+                      onChange={(e) => setSyncConfig({ ...syncConfig, gitRemoteUrl: e.target.value })}
+                      onBlur={(e) => void patchSyncConfig({ gitRemoteUrl: e.target.value })}
+                      placeholder="git@github.com:you/keyline-sync.git"
+                      style={{ width: 260, padding: "4px 8px", fontSize: 12 }}
+                    />
+                  </SettingsRow>
+                </>
+              )}
+
+              <SettingsRow
+                label="自动无感同步"
+                description="启动自动拉取、本地变更防抖自动增量推送，并定期拉取其他设备更新。"
+              >
+                <div className="sync-inline-controls">
+                  <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={syncConfig.autoSyncEnabled}
+                      onChange={(e) => void patchSyncConfig({ autoSyncEnabled: e.target.checked })}
+                    />
+                    启用
+                  </label>
+                  {syncConfig.autoSyncEnabled && (
+                    <select
+                      value={syncConfig.autoSyncIntervalMinutes}
+                      onChange={(e) => void patchSyncConfig({ autoSyncIntervalMinutes: Number(e.target.value) })}
+                      style={{ fontSize: 12, padding: "3px 6px" }}
+                    >
+                      <option value={1}>每 1 分钟</option>
+                      <option value={3}>每 3 分钟</option>
+                      <option value={5}>每 5 分钟</option>
+                      <option value={15}>每 15 分钟</option>
+                      <option value={30}>每 30 分钟</option>
+                    </select>
+                  )}
+                </div>
+              </SettingsRow>
+
+              <SettingsRow
+                label="同步范围与防撞车护栏"
+                description="大脑资产（伙伴/项目/记忆/Wiki/Playbook/技能/微工具/MCP/书签）与删除同步默认开启。"
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={syncConfig.syncThreads}
+                      onChange={(e) => void patchSyncConfig({ syncThreads: e.target.checked })}
+                    />
+                    同步事项、对话文本与文档修订（B 档）
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={syncConfig.preserveLocalPaths}
+                      onChange={(e) => void patchSyncConfig({ preserveLocalPaths: e.target.checked })}
+                    />
+                    保留本机项目目录路径（不覆盖本地 cwd）
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={syncConfig.preventAutomationDoubleRun}
+                      onChange={(e) => void patchSyncConfig({ preventAutomationDoubleRun: e.target.checked })}
+                    />
+                    自动化与外部连接器防双跑（异机归属默认暂停）
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={syncConfig.syncSecrets}
+                      onChange={(e) => void patchSyncConfig({ syncSecrets: e.target.checked })}
+                    />
+                    端到端加密同步私有密钥（AES-256-GCM，可选）
+                  </label>
+                </div>
+              </SettingsRow>
+
+              {syncConfig.syncSecrets && (
+                <SettingsRow
+                  label="端到端加密口令"
+                  description={syncConfig.hasVaultPassphrase
+                    ? "口令已存入本机系统钥匙串；在另一台电脑输入相同口令即可解密连接器/MCP/微工具密钥。"
+                    : "至少 6 个字符；所有设备使用同一口令，云盘仅存密文。"}
+                >
+                  <div className="sync-inline-controls">
+                    <input
+                      type="password"
+                      value={vaultPassphraseInput}
+                      onChange={(e) => setVaultPassphraseInput(e.target.value)}
+                      placeholder={syncConfig.hasVaultPassphrase ? "已存入钥匙串（输入可更换口令）" : "输入至少 6 位同步口令"}
+                      style={{ width: 200, padding: "4px 8px", fontSize: 12 }}
+                    />
+                    <Button
+                      variant="capsule"
+                      size="small"
+                      disabled={busy || vaultPassphraseInput.trim().length < 6}
+                      onClick={() => void handleSaveSyncSecret("vault_passphrase")}
+                    >
+                      保存口令
+                    </Button>
+                    {syncConfig.hasVaultPassphrase && (
+                      <Button
+                        variant="text"
+                        size="small"
+                        disabled={busy}
+                        onClick={() => void handleClearSyncSecret("vault_passphrase")}
+                      >
+                        清除
+                      </Button>
+                    )}
+                  </div>
+                </SettingsRow>
+              )}
+
+              <SettingsRow
+                label="测试与同步操作"
+                description={syncConfig.lastSyncAt
+                  ? `上次同步：${new Date(syncConfig.lastSyncAt).toLocaleString()} · ${syncConfig.lastSyncMessage ?? ""}`
+                  : "首次使用建议先点击「测试连接」，确认正常后执行一次「双向同步」。"}
+              >
+                <div className="sync-inline-controls">
+                  <Button variant="capsule" size="small" disabled={busy || testingSync} onClick={() => void handleTestSyncConnection()}>
+                    {testingSync ? "测试中…" : "测试连接"}
+                  </Button>
+                  <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRunSync("pull")}>
+                    拉取合并
+                  </Button>
+                  <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRunSync("push")}>
+                    推送变更
+                  </Button>
+                  <Button variant="filled" size="small" disabled={busy} onClick={() => void handleRunSync("both")}>
+                    双向同步
+                  </Button>
+                </div>
+              </SettingsRow>
+
+              {syncTestResult && (
+                <SettingsRow
+                  label="连接检查结果"
+                  description={`${syncTestResult.resolvedLocation || "未配置位置"} · ${syncTestResult.latencyMs}ms`}
+                >
+                  <span className={`sync-status-pill ${syncTestResult.ok ? "is-ok" : "is-error"}`}>
+                    {syncTestResult.message}
+                  </span>
+                </SettingsRow>
+              )}
+
+              {syncConfig.knownDevices && syncConfig.knownDevices.length > 0 && (
+                <SettingsRow
+                  label={`已同步设备（${syncConfig.knownDevices.length}）`}
+                  description="每台设备独立写入专属分片目录，互不覆盖。"
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, textAlign: "right" }}>
+                    {syncConfig.knownDevices.map((dev) => (
+                      <div key={dev.deviceId}>
+                        <strong>{dev.deviceName}</strong>
+                        {dev.isCurrentDevice ? "（本机）" : ""}
+                        <span style={{ color: "var(--settings-muted)", marginLeft: 6 }}>
+                          {formatPlatformLabel(dev.platform)}
+                          {dev.updatedAt ? ` · ${new Date(dev.updatedAt).toLocaleString()}` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </SettingsRow>
+              )}
+
+              {syncConfig.preventAutomationDoubleRun && ownerships.some((o) => !o.isOwnedByCurrentDevice) && (
+                <>
+                  <SettingsRow
+                    label="异机归属的自动化 / 连接器"
+                    description="以下规则当前由其他电脑负责执行（本机已自动暂停防双跑），可一键切换到本机接管。"
+                  >
+                    <span className="sync-status-pill">
+                      {ownerships.filter((o) => !o.isOwnedByCurrentDevice).length} 项归属其他设备
+                    </span>
+                  </SettingsRow>
+                  {ownerships.filter((o) => !o.isOwnedByCurrentDevice).map((item) => (
+                    <SettingsRow
+                      key={item.key}
+                      label={`${formatExecutableKindLabel(item.kind)} · ${item.title}`}
+                      description={`当前由「${item.ownerDeviceName}」执行`}
+                    >
+                      <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleClaimExecutionOwner(item)}>
+                        切换到本机运行
+                      </Button>
+                    </SettingsRow>
+                  ))}
+                </>
+              )}
+            </>
           )}
         </SettingsGroup>
       )}

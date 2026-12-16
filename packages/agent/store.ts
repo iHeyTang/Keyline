@@ -4937,9 +4937,935 @@ export class AgentStore {
     }));
   }
 
+  /**
+   * Exports B-tier conversation & matter thread shards deterministically (sorted by createdAt/id)
+   * so unchanged threads produce identical SHA-256 hashes and are skipped during incremental upload.
+   */
+  exportSyncThreadShards(): SyncThreadShardV3[] {
+    const allTasks = this.db.prepare(`
+      SELECT
+        id, request_id, title, text, attachments, status, run_id, source_run_id,
+        schedule_id, scheduled_at, error, finished_at, created_at, updated_at,
+        mode, source_message_id, channel_id, assignee_agent_id, creator_agent_id,
+        reviewer_agent_id, parent_task_id, workspace_mode, review_round, max_review_rounds,
+        priority, task_kind, root_task_id, owner_agent_id, collaborator_ids_json,
+        matter_phase, progress_done, progress_total, boss_summary, org_id, project_id,
+        execution_safety_mode, disposition, last_delivered_at, last_viewed_at, closed_at,
+        waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
+      FROM background_tasks
+      ORDER BY created_at ASC, id ASC
+    `).all() as unknown as SyncThreadTaskRow[];
+
+    const allRuns = this.db.prepare(`
+      SELECT
+        id, request_id, user_id, assistant_id, status, error, created_at, updated_at,
+        reinject, background_task_id, background_only, foreground_task_id, topic_id,
+        channel_id, agent_id, runtime_kind, parent_run_id
+      FROM runs
+      ORDER BY created_at ASC, id ASC
+    `).all() as unknown as SyncThreadRunRow[];
+
+    const allMessages = this.db.prepare(`
+      SELECT
+        id, run_id, role, text, attachments, created_at, reply_to,
+        channel_id, sender_type, sender_agent_id, mentions_json, external_origin_json
+      FROM messages
+      ORDER BY created_at ASC, id ASC
+    `).all() as unknown as SyncThreadMessageRow[];
+
+    const allDocs = this.db.prepare(`
+      SELECT
+        id, scope_key, channel_id, root_task_id, doc_key, title, kind, format,
+        content, status, author_type, author_agent_id, source_run_id,
+        current_revision, created_at, updated_at
+      FROM matter_documents
+      ORDER BY created_at ASC, id ASC
+    `).all() as unknown as SyncThreadDocumentRow[];
+
+    const allRevisions = this.db.prepare(`
+      SELECT
+        id, document_id, revision, content, summary, author_type, author_agent_id, created_at
+      FROM matter_document_revisions
+      ORDER BY document_id ASC, revision ASC
+    `).all() as unknown as SyncThreadDocumentRevisionRow[];
+
+    const sanitizeAttachments = (raw: string): string => {
+      if (!raw || raw === "[]") return "[]";
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return "[]";
+        return JSON.stringify(parsed.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const rec = item as Record<string, unknown>;
+          const { base64: _b64, data: _data, ...meta } = rec;
+          return meta;
+        }));
+      } catch {
+        return "[]";
+      }
+    };
+
+    const messagesByRun = new Map<string, SyncThreadMessageRow[]>();
+    for (const msg of allMessages) {
+      const sanitized: SyncThreadMessageRow = {
+        ...msg,
+        attachments: sanitizeAttachments(msg.attachments),
+      };
+      const bucket = messagesByRun.get(msg.run_id) ?? [];
+      bucket.push(sanitized);
+      messagesByRun.set(msg.run_id, bucket);
+    }
+
+    const revisionsByDoc = new Map<string, SyncThreadDocumentRevisionRow[]>();
+    for (const rev of allRevisions) {
+      const bucket = revisionsByDoc.get(rev.document_id) ?? [];
+      bucket.push(rev);
+      revisionsByDoc.set(rev.document_id, bucket);
+    }
+
+    const taskById = new Map(allTasks.map((t) => [t.id, t]));
+    const resolveRootId = (task: SyncThreadTaskRow): string => {
+      if (task.root_task_id && taskById.has(task.root_task_id)) return task.root_task_id;
+      let cur = task;
+      const seen = new Set<string>();
+      while (cur.parent_task_id && taskById.has(cur.parent_task_id) && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        cur = taskById.get(cur.parent_task_id)!;
+      }
+      return cur.id;
+    };
+
+    const taskGroups = new Map<string, SyncThreadTaskRow[]>();
+    for (const task of allTasks) {
+      const rootId = resolveRootId(task);
+      const bucket = taskGroups.get(rootId) ?? [];
+      bucket.push({ ...task, attachments: sanitizeAttachments(task.attachments) });
+      taskGroups.set(rootId, bucket);
+    }
+
+    const runToRootTask = new Map<string, string>();
+    for (const [rootId, tasks] of taskGroups) {
+      for (const t of tasks) {
+        if (t.run_id) runToRootTask.set(t.run_id, rootId);
+        if (t.source_run_id) runToRootTask.set(t.source_run_id, rootId);
+      }
+    }
+    for (const run of allRuns) {
+      const linkedTaskId = run.background_task_id ?? run.topic_id ?? run.foreground_task_id;
+      if (linkedTaskId && taskById.has(linkedTaskId)) {
+        runToRootTask.set(run.id, resolveRootId(taskById.get(linkedTaskId)!));
+      }
+    }
+
+    const shards: SyncThreadShardV3[] = [];
+    const claimedRunIds = new Set<string>();
+    const claimedDocIds = new Set<string>();
+
+    for (const [rootId, tasks] of taskGroups) {
+      const runs = allRuns.filter((r) => runToRootTask.get(r.id) === rootId);
+      const messages: SyncThreadMessageRow[] = [];
+      for (const r of runs) {
+        claimedRunIds.add(r.id);
+        const rMsgs = messagesByRun.get(r.id);
+        if (rMsgs) messages.push(...rMsgs);
+      }
+      const documents = allDocs.filter((d) => d.root_task_id === rootId);
+      const documentRevisions: SyncThreadDocumentRevisionRow[] = [];
+      for (const doc of documents) {
+        claimedDocIds.add(doc.id);
+        const revs = revisionsByDoc.get(doc.id);
+        if (revs) documentRevisions.push(...revs);
+      }
+      const updatedAt = Math.max(
+        0,
+        ...tasks.map((t) => Number(t.updated_at) || 0),
+        ...runs.map((r) => Number(r.updated_at) || 0),
+        ...documents.map((d) => Number(d.updated_at) || 0),
+      );
+      shards.push({
+        schemaVersion: 3,
+        threadId: `task_${rootId}`,
+        kind: "matter",
+        updatedAt,
+        tasks,
+        runs,
+        messages,
+        documents,
+        documentRevisions,
+      });
+    }
+
+    // Group remaining standalone direct-chat runs & channel-scoped documents by channel
+    const directByChannel = new Map<string, {
+      runs: SyncThreadRunRow[];
+      messages: SyncThreadMessageRow[];
+      documents: SyncThreadDocumentRow[];
+      documentRevisions: SyncThreadDocumentRevisionRow[];
+    }>();
+
+    for (const r of allRuns) {
+      if (claimedRunIds.has(r.id)) continue;
+      const ch = r.channel_id || "default";
+      const bucket = directByChannel.get(ch) ?? { runs: [], messages: [], documents: [], documentRevisions: [] };
+      bucket.runs.push(r);
+      const rMsgs = messagesByRun.get(r.id);
+      if (rMsgs) bucket.messages.push(...rMsgs);
+      directByChannel.set(ch, bucket);
+    }
+
+    for (const doc of allDocs) {
+      if (claimedDocIds.has(doc.id)) continue;
+      const ch = doc.channel_id || "default";
+      const bucket = directByChannel.get(ch) ?? { runs: [], messages: [], documents: [], documentRevisions: [] };
+      bucket.documents.push(doc);
+      const revs = revisionsByDoc.get(doc.id);
+      if (revs) bucket.documentRevisions.push(...revs);
+      directByChannel.set(ch, bucket);
+    }
+
+    for (const [ch, bucket] of [...directByChannel.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const updatedAt = Math.max(
+        0,
+        ...bucket.runs.map((r) => Number(r.updated_at) || 0),
+        ...bucket.documents.map((d) => Number(d.updated_at) || 0),
+      );
+      const safeChannelKey = ch.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
+      shards.push({
+        schemaVersion: 3,
+        threadId: `direct_${safeChannelKey}`,
+        kind: "direct",
+        updatedAt,
+        tasks: [],
+        runs: bucket.runs,
+        messages: bucket.messages,
+        documents: bucket.documents,
+        documentRevisions: bucket.documentRevisions,
+      });
+    }
+
+    return shards.sort((a, b) => a.threadId.localeCompare(b.threadId));
+  }
+
+  /**
+   * Idempotently merges a B-tier conversation/matter thread shard from a remote device.
+   * Never drops local messages; preserves conflict copies if both devices diverged on the same document.
+   */
+  importSyncThreadShard(
+    shard: SyncThreadShardV3,
+    opts?: {
+      sourceDeviceId?: string;
+      sourceDeviceName?: string;
+      idMaps?: {
+        orgs?: Map<string, string>;
+        projects?: Map<string, string>;
+        agents?: Map<string, string>;
+      };
+    },
+  ): SyncThreadImportResult {
+    const result: SyncThreadImportResult = {
+      importedTasks: 0,
+      updatedTasks: 0,
+      importedRuns: 0,
+      importedMessages: 0,
+      importedDocuments: 0,
+      updatedDocuments: 0,
+      conflictDocuments: 0,
+    };
+    const sourceDeviceName = opts?.sourceDeviceName?.trim() || "其他设备";
+    const deviceTag = (opts?.sourceDeviceId?.trim() || "peer").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "peer";
+
+    const existingChannels = new Set(
+      (this.db.prepare("SELECT id FROM channels").all() as { id: string }[]).map((r) => r.id),
+    );
+    const existingAgents = new Set(
+      (this.db.prepare("SELECT id FROM agents").all() as { id: string }[]).map((r) => r.id),
+    );
+    const existingOrgs = new Set(
+      (this.db.prepare("SELECT id FROM organizations").all() as { id: string }[]).map((r) => r.id),
+    );
+    const existingProjects = new Set(
+      (this.db.prepare("SELECT id FROM task_projects").all() as { id: string }[]).map((r) => r.id),
+    );
+
+    const resolveAgent = (raw?: string | null): string | null => {
+      if (!raw) return null;
+      const mapped = opts?.idMaps?.agents?.get(raw) ?? raw;
+      return existingAgents.has(mapped) ? mapped : null;
+    };
+    const resolveOrg = (raw?: string | null): string | null => {
+      if (!raw) return null;
+      const mapped = opts?.idMaps?.orgs?.get(raw) ?? raw;
+      return existingOrgs.has(mapped) ? mapped : null;
+    };
+    const resolveProject = (raw?: string | null): string | null => {
+      if (!raw) return null;
+      const mapped = opts?.idMaps?.projects?.get(raw) ?? raw;
+      return existingProjects.has(mapped) ? mapped : null;
+    };
+    const resolveChannel = (raw?: string | null): string | null => {
+      if (!raw) return null;
+      return existingChannels.has(raw) ? raw : null;
+    };
+
+    const normalizeRemoteRunStatus = (status: string): string => {
+      if (status === "running" || status === "queued") return "interrupted";
+      if (status === "completed" || status === "stopped" || status === "failed" || status === "interrupted") return status;
+      return "completed";
+    };
+    const normalizeRemoteTaskStatus = (status: string): string => {
+      if (status === "running" || status === "queued") return "stopped";
+      if (status === "completed" || status === "stopped" || status === "failed" || status === "interrupted") return status;
+      return "completed";
+    };
+
+    this.transaction(() => {
+      // 1. Runs (pass 1: insert without topic_id / parent_run_id FK cycles)
+      const existingRunStmt = this.db.prepare("SELECT id, status, updated_at FROM runs WHERE id = ?");
+      const existingReqRunStmt = this.db.prepare("SELECT id FROM runs WHERE request_id = ?");
+      const insertRunStmt = this.db.prepare(`
+        INSERT OR IGNORE INTO runs (
+          id, request_id, user_id, assistant_id, status, error, created_at, updated_at,
+          reinject, background_task_id, background_only, foreground_task_id, topic_id,
+          channel_id, agent_id, runtime_kind, external_session_id, workspace_path, parent_run_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, NULL)
+      `);
+      const updateRunStmt = this.db.prepare(`
+        UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ?
+      `);
+
+      for (const r of shard.runs ?? []) {
+        if (!r?.id || !r.request_id) continue;
+        const existing = existingRunStmt.get(r.id) as { id: string; status: string; updated_at: number } | undefined;
+        const safeStatus = normalizeRemoteRunStatus(r.status);
+        if (!existing) {
+          const conflictReq = existingReqRunStmt.get(r.request_id) as { id: string } | undefined;
+          if (conflictReq) continue;
+          const info = insertRunStmt.run(
+            r.id,
+            r.request_id,
+            r.user_id,
+            r.assistant_id,
+            safeStatus,
+            r.error ?? null,
+            Number(r.created_at) || Date.now(),
+            Number(r.updated_at) || Date.now(),
+            Number(r.reinject ?? 1) ? 1 : 0,
+            r.background_task_id ?? null,
+            Number(r.background_only ?? 0) ? 1 : 0,
+            r.foreground_task_id ?? null,
+            resolveChannel(r.channel_id),
+            resolveAgent(r.agent_id),
+            r.runtime_kind ?? null,
+          );
+          if (Number(info.changes) > 0) result.importedRuns += 1;
+        } else if (existing.status !== "running" && Number(r.updated_at) > Number(existing.updated_at)) {
+          updateRunStmt.run(safeStatus, r.error ?? null, Number(r.updated_at), r.id);
+        }
+      }
+
+      const runExistsStmt = this.db.prepare("SELECT 1 FROM runs WHERE id = ?");
+      const hasRun = (id?: string | null): string | null => (id && runExistsStmt.get(id) ? id : null);
+
+      // 2. Background Tasks / Matters
+      const existingTaskStmt = this.db.prepare("SELECT id, status, updated_at FROM background_tasks WHERE id = ?");
+      const existingReqTaskStmt = this.db.prepare("SELECT id FROM background_tasks WHERE request_id = ?");
+      const insertTaskStmt = this.db.prepare(`
+        INSERT OR IGNORE INTO background_tasks (
+          id, request_id, title, text, attachments, status, run_id, source_run_id,
+          schedule_id, scheduled_at, error, finished_at, created_at, updated_at,
+          mode, source_message_id, channel_id, assignee_agent_id, creator_agent_id,
+          reviewer_agent_id, parent_task_id, workspace_mode, workspace_path,
+          review_round, max_review_rounds, priority, task_kind, root_task_id,
+          owner_agent_id, collaborator_ids_json, matter_phase, progress_done,
+          progress_total, boss_summary, org_id, project_id, execution_safety_mode,
+          disposition, last_delivered_at, last_viewed_at, closed_at,
+          waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        )
+      `);
+      const updateTaskStmt = this.db.prepare(`
+        UPDATE background_tasks SET
+          title = ?, text = ?, status = ?, run_id = COALESCE(?, run_id),
+          error = ?, finished_at = ?, updated_at = ?, matter_phase = ?,
+          progress_done = ?, progress_total = ?, boss_summary = ?,
+          org_id = COALESCE(?, org_id), project_id = COALESCE(?, project_id),
+          disposition = ?, last_delivered_at = ?, closed_at = ?,
+          waiting_meta_json = ?, handoff_brief_json = ?, working_ledger_json = ?,
+          title_source = COALESCE(?, title_source)
+        WHERE id = ?
+      `);
+
+      for (const t of shard.tasks ?? []) {
+        if (!t?.id || !t.request_id) continue;
+        const existing = existingTaskStmt.get(t.id) as { id: string; status: string; updated_at: number } | undefined;
+        const safeStatus = normalizeRemoteTaskStatus(t.status);
+        const mappedRunId = hasRun(t.run_id);
+        const mappedSourceRunId = hasRun(t.source_run_id);
+        if (!existing) {
+          const conflictReq = existingReqTaskStmt.get(t.request_id) as { id: string } | undefined;
+          if (conflictReq) continue;
+          const info = insertTaskStmt.run(
+            t.id,
+            t.request_id,
+            t.title ?? "",
+            t.text ?? "",
+            t.attachments ?? "[]",
+            safeStatus,
+            mappedRunId,
+            mappedSourceRunId,
+            t.schedule_id ?? null,
+            t.scheduled_at ?? null,
+            t.error ?? null,
+            t.finished_at ?? null,
+            Number(t.created_at) || Date.now(),
+            Number(t.updated_at) || Date.now(),
+            t.mode ?? null,
+            t.source_message_id ?? null,
+            resolveChannel(t.channel_id),
+            resolveAgent(t.assignee_agent_id),
+            resolveAgent(t.creator_agent_id),
+            resolveAgent(t.reviewer_agent_id),
+            t.parent_task_id ?? null,
+            t.workspace_mode ?? "isolated_dir",
+            Number(t.review_round ?? 0) || 0,
+            Number(t.max_review_rounds ?? 3) || 3,
+            Number(t.priority ?? 0) || 0,
+            t.task_kind ?? "matter",
+            t.root_task_id ?? null,
+            resolveAgent(t.owner_agent_id),
+            t.collaborator_ids_json ?? "[]",
+            t.matter_phase ?? null,
+            Number(t.progress_done ?? 0) || 0,
+            Number(t.progress_total ?? 0) || 0,
+            t.boss_summary ?? null,
+            resolveOrg(t.org_id),
+            resolveProject(t.project_id),
+            t.execution_safety_mode ?? null,
+            t.disposition ?? null,
+            t.last_delivered_at ?? null,
+            t.last_viewed_at ?? null,
+            t.closed_at ?? null,
+            t.waiting_meta_json ?? null,
+            t.handoff_brief_json ?? null,
+            t.working_ledger_json ?? null,
+            t.title_source ?? null,
+          );
+          if (Number(info.changes) > 0) result.importedTasks += 1;
+        } else if (
+          existing.status !== "running"
+          && existing.status !== "queued"
+          && Number(t.updated_at) > Number(existing.updated_at)
+        ) {
+          updateTaskStmt.run(
+            t.title ?? "",
+            t.text ?? "",
+            safeStatus,
+            mappedRunId,
+            t.error ?? null,
+            t.finished_at ?? null,
+            Number(t.updated_at),
+            t.matter_phase ?? null,
+            Number(t.progress_done ?? 0) || 0,
+            Number(t.progress_total ?? 0) || 0,
+            t.boss_summary ?? null,
+            resolveOrg(t.org_id),
+            resolveProject(t.project_id),
+            t.disposition ?? null,
+            t.last_delivered_at ?? null,
+            t.closed_at ?? null,
+            t.waiting_meta_json ?? null,
+            t.handoff_brief_json ?? null,
+            t.working_ledger_json ?? null,
+            t.title_source ?? null,
+            t.id,
+          );
+          result.updatedTasks += 1;
+        }
+      }
+
+      // 3. Runs (pass 2: link topic_id and parent_run_id safely now that tasks & runs exist)
+      const taskExistsStmt = this.db.prepare("SELECT 1 FROM background_tasks WHERE id = ?");
+      const linkRunStmt = this.db.prepare("UPDATE runs SET topic_id = COALESCE(topic_id, ?), parent_run_id = COALESCE(parent_run_id, ?) WHERE id = ?");
+      for (const r of shard.runs ?? []) {
+        if (!r?.id || (!r.topic_id && !r.parent_run_id)) continue;
+        const validTopic = r.topic_id && taskExistsStmt.get(r.topic_id) ? r.topic_id : null;
+        const validParent = hasRun(r.parent_run_id);
+        if (validTopic || validParent) {
+          linkRunStmt.run(validTopic, validParent, r.id);
+        }
+      }
+
+      // 4. Messages (append-only by UUID)
+      const insertMsgStmt = this.db.prepare(`
+        INSERT OR IGNORE INTO messages (
+          id, run_id, role, text, attachments, created_at, reply_to,
+          channel_id, sender_type, sender_agent_id, mentions_json, external_origin_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const m of shard.messages ?? []) {
+        if (!m?.id || !hasRun(m.run_id)) continue;
+        const info = insertMsgStmt.run(
+          m.id,
+          m.run_id,
+          m.role,
+          m.text ?? "",
+          m.attachments ?? "[]",
+          Number(m.created_at) || Date.now(),
+          m.reply_to ?? null,
+          resolveChannel(m.channel_id),
+          m.sender_type ?? (m.role === "assistant" ? "agent" : "user"),
+          resolveAgent(m.sender_agent_id),
+          m.mentions_json ?? "[]",
+          m.external_origin_json ?? null,
+        );
+        if (Number(info.changes) > 0) result.importedMessages += 1;
+      }
+
+      // 5. Matter Documents & Revisions (with conflict-copy protection)
+      const revisionsByDoc = new Map<string, SyncThreadDocumentRevisionRow[]>();
+      for (const rev of shard.documentRevisions ?? []) {
+        const bucket = revisionsByDoc.get(rev.document_id) ?? [];
+        bucket.push(rev);
+        revisionsByDoc.set(rev.document_id, bucket);
+      }
+
+      const findDocByIdStmt = this.db.prepare("SELECT * FROM matter_documents WHERE id = ?");
+      const findDocByKeyStmt = this.db.prepare("SELECT * FROM matter_documents WHERE scope_key = ? AND doc_key = ?");
+      const insertDocStmt = this.db.prepare(`
+        INSERT OR IGNORE INTO matter_documents (
+          id, scope_key, channel_id, root_task_id, doc_key, title, kind, format,
+          content, status, author_type, author_agent_id, source_run_id,
+          current_revision, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const updateDocStmt = this.db.prepare(`
+        UPDATE matter_documents SET
+          title = ?, content = ?, status = ?, current_revision = ?, updated_at = ?
+        WHERE id = ?
+      `);
+      const insertRevStmt = this.db.prepare(`
+        INSERT OR IGNORE INTO matter_document_revisions (
+          id, document_id, revision, content, summary, author_type, author_agent_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const listLocalRevContentsStmt = this.db.prepare(
+        "SELECT content FROM matter_document_revisions WHERE document_id = ?",
+      );
+
+      for (const doc of shard.documents ?? []) {
+        if (!doc?.id || !doc.scope_key || !doc.doc_key) continue;
+        const validRootTask = doc.root_task_id && taskExistsStmt.get(doc.root_task_id) ? doc.root_task_id : null;
+        const existing = (findDocByIdStmt.get(doc.id) ?? findDocByKeyStmt.get(doc.scope_key, doc.doc_key)) as
+          | SyncThreadDocumentRow
+          | undefined;
+        const remoteRevs = revisionsByDoc.get(doc.id) ?? [];
+
+        if (!existing) {
+          const info = insertDocStmt.run(
+            doc.id,
+            doc.scope_key,
+            resolveChannel(doc.channel_id),
+            validRootTask,
+            doc.doc_key,
+            doc.title,
+            doc.kind || "doc",
+            doc.format || "markdown",
+            doc.content ?? "",
+            doc.status || "draft",
+            doc.author_type || "agent",
+            resolveAgent(doc.author_agent_id),
+            hasRun(doc.source_run_id),
+            Math.max(1, Number(doc.current_revision) || 1),
+            Number(doc.created_at) || Date.now(),
+            Number(doc.updated_at) || Date.now(),
+          );
+          if (Number(info.changes) > 0) result.importedDocuments += 1;
+          for (const rev of remoteRevs) {
+            insertRevStmt.run(
+              rev.id,
+              doc.id,
+              Number(rev.revision) || 1,
+              rev.content ?? "",
+              rev.summary ?? "",
+              rev.author_type || "agent",
+              resolveAgent(rev.author_agent_id),
+              Number(rev.created_at) || Date.now(),
+            );
+          }
+          continue;
+        }
+
+        if (existing.content === (doc.content ?? "")) {
+          // Same content — safely backfill missing revisions only
+          for (const rev of remoteRevs) {
+            insertRevStmt.run(
+              rev.id,
+              existing.id,
+              Number(rev.revision) || 1,
+              rev.content ?? "",
+              rev.summary ?? "",
+              rev.author_type || "agent",
+              resolveAgent(rev.author_agent_id),
+              Number(rev.created_at) || Date.now(),
+            );
+          }
+          continue;
+        }
+
+        const localRevContents = new Set(
+          (listLocalRevContentsStmt.all(existing.id) as { content: string }[]).map((r) => r.content),
+        );
+        const remoteRevContents = new Set(remoteRevs.map((r) => r.content));
+        const remoteSupersedesLocal = remoteRevContents.has(existing.content)
+          || (Number(doc.current_revision) > Number(existing.current_revision) && Number(doc.updated_at) > Number(existing.updated_at));
+        const localSupersedesRemote = localRevContents.has(doc.content ?? "");
+
+        if (localSupersedesRemote) {
+          continue;
+        }
+
+        if (remoteSupersedesLocal && (remoteRevContents.has(existing.content) || Number(existing.current_revision) <= 1)) {
+          updateDocStmt.run(
+            doc.title,
+            doc.content ?? "",
+            doc.status || existing.status,
+            Math.max(Number(existing.current_revision) + 1, Number(doc.current_revision) || 1),
+            Math.max(Number(existing.updated_at), Number(doc.updated_at) || Date.now()),
+            existing.id,
+          );
+          for (const rev of remoteRevs) {
+            insertRevStmt.run(
+              rev.id,
+              existing.id,
+              Number(rev.revision) || 1,
+              rev.content ?? "",
+              rev.summary ?? "",
+              rev.author_type || "agent",
+              resolveAgent(rev.author_agent_id),
+              Number(rev.created_at) || Date.now(),
+            );
+          }
+          result.updatedDocuments += 1;
+        } else {
+          // True divergent offline edit on both devices -> create conflict copy so zero text is lost
+          const conflictDocKey = `${doc.doc_key}__conflict_${deviceTag}`;
+          const conflictId = `${doc.id}__conflict_${deviceTag}`;
+          const existingConflict = findDocByKeyStmt.get(doc.scope_key, conflictDocKey) as SyncThreadDocumentRow | undefined;
+          if (!existingConflict) {
+            insertDocStmt.run(
+              conflictId,
+              doc.scope_key,
+              resolveChannel(doc.channel_id),
+              validRootTask,
+              conflictDocKey,
+              `${doc.title}（来自 ${sourceDeviceName} 的冲突副本）`,
+              doc.kind || "doc",
+              doc.format || "markdown",
+              doc.content ?? "",
+              "draft",
+              doc.author_type || "agent",
+              resolveAgent(doc.author_agent_id),
+              hasRun(doc.source_run_id),
+              1,
+              Number(doc.created_at) || Date.now(),
+              Number(doc.updated_at) || Date.now(),
+            );
+            result.conflictDocuments += 1;
+          } else if (Number(doc.updated_at) > Number(existingConflict.updated_at)) {
+            updateDocStmt.run(
+              `${doc.title}（来自 ${sourceDeviceName} 的冲突副本）`,
+              doc.content ?? "",
+              "draft",
+              Number(existingConflict.current_revision) + 1,
+              Number(doc.updated_at),
+              existingConflict.id,
+            );
+          }
+        }
+      }
+    });
+
+    if (
+      result.importedTasks > 0
+      || result.updatedTasks > 0
+      || result.importedRuns > 0
+      || result.importedMessages > 0
+      || result.importedDocuments > 0
+      || result.updatedDocuments > 0
+      || result.conflictDocuments > 0
+    ) {
+      this.invalidateRunCache();
+    }
+    return result;
+  }
+
+  /**
+   * Applies a peer deletion tombstone if the local entity has not been edited more recently than `deletedAt`.
+   */
+  applySyncTombstone(entry: SyncTombstoneEntry): boolean {
+    const deletedAt = Number(entry.deletedAt) || 0;
+    if (!entry.entityId || deletedAt <= 0) return false;
+    try {
+      switch (entry.entityType) {
+        case "agent": {
+          const agent = this.workspace.findAgent(entry.entityId);
+          if (!agent || agent.archived || agent.updatedAt > deletedAt) return false;
+          this.workspace.setAgentArchived(agent.id, true, deletedAt);
+          return true;
+        }
+        case "project": {
+          const row = this.db.prepare("SELECT id, updated_at FROM task_projects WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          this.workspace.deleteProject(row.id);
+          return true;
+        }
+        case "memory": {
+          // entityId formatted as `${scope}::${key}`
+          const sepIdx = entry.entityId.indexOf("::");
+          if (sepIdx <= 0) return false;
+          const scope = entry.entityId.slice(0, sepIdx);
+          const key = entry.entityId.slice(sepIdx + 2);
+          const existing = this.memory.list().find((m) => m.scope === scope && m.key.toLowerCase() === key.toLowerCase());
+          if (!existing || existing.updatedAt > deletedAt) return false;
+          this.memoryDelete(existing.scope, existing.key);
+          return true;
+        }
+        case "quick_action": {
+          const row = this.db.prepare("SELECT id, updated_at FROM quick_actions WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          return this.workspace.deleteQuickAction(row.id).deleted;
+        }
+        case "tool": {
+          const row = this.db.prepare("SELECT id, updated_at, source_kind FROM tool_registry WHERE id = ? OR slug = ?")
+            .get(entry.entityId, entry.entityId) as { id: string; updated_at: number; source_kind: string } | undefined;
+          if (!row || row.source_kind === "builtin" || Number(row.updated_at) > deletedAt) return false;
+          return this.workspace.deleteTool(row.id).deleted;
+        }
+        case "schedule": {
+          const row = this.db.prepare("SELECT id, updated_at FROM task_schedules WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          this.deleteSchedule(row.id);
+          return true;
+        }
+        case "watcher": {
+          const row = this.db.prepare("SELECT id, updated_at FROM folder_watchers WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          this.background.deleteWatcher(row.id);
+          return true;
+        }
+        case "github_watcher": {
+          const row = this.db.prepare("SELECT id, updated_at FROM github_watchers WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          this.background.deleteGitHubWatcher(row.id);
+          return true;
+        }
+        case "connector_endpoint": {
+          const ep = this.connectors.getEndpoint(entry.entityId);
+          if (!ep || ep.updatedAt > deletedAt) return false;
+          this.connectors.deleteEndpoint(ep.id);
+          return true;
+        }
+        case "mcp_server": {
+          const row = this.db.prepare("SELECT id, updated_at FROM mcp_servers WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          this.workspace.deleteMcpServer(row.id);
+          return true;
+        }
+        case "task": {
+          const row = this.db.prepare("SELECT id, status, updated_at FROM background_tasks WHERE id = ?").get(entry.entityId) as
+            | { id: string; status: string; updated_at: number }
+            | undefined;
+          if (!row || row.status === "running" || Number(row.updated_at) > deletedAt) return false;
+          const res = this.deleteBackgroundTask(row.id);
+          return res.deleted;
+        }
+        case "document": {
+          const row = this.db.prepare("SELECT id, updated_at FROM matter_documents WHERE id = ?").get(entry.entityId) as
+            | { id: string; updated_at: number }
+            | undefined;
+          if (!row || Number(row.updated_at) > deletedAt) return false;
+          return this.workspace.deleteDocument(row.id).deleted;
+        }
+        default:
+          return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
   close() {
     this.db.close();
   }
+}
+
+export interface SyncThreadTaskRow {
+  id: string;
+  request_id: string;
+  title: string;
+  text: string;
+  attachments: string;
+  status: string;
+  run_id: string | null;
+  source_run_id: string | null;
+  schedule_id: string | null;
+  scheduled_at: number | null;
+  error: string | null;
+  finished_at: number | null;
+  created_at: number;
+  updated_at: number;
+  mode: string | null;
+  source_message_id: string | null;
+  channel_id: string | null;
+  assignee_agent_id: string | null;
+  creator_agent_id: string | null;
+  reviewer_agent_id: string | null;
+  parent_task_id: string | null;
+  workspace_mode: string | null;
+  review_round: number;
+  max_review_rounds: number;
+  priority: number;
+  task_kind: string;
+  root_task_id: string | null;
+  owner_agent_id: string | null;
+  collaborator_ids_json: string;
+  matter_phase: string | null;
+  progress_done: number;
+  progress_total: number;
+  boss_summary: string | null;
+  org_id: string | null;
+  project_id: string | null;
+  execution_safety_mode: string | null;
+  disposition: string | null;
+  last_delivered_at: number | null;
+  last_viewed_at: number | null;
+  closed_at: number | null;
+  waiting_meta_json: string | null;
+  handoff_brief_json: string | null;
+  working_ledger_json: string | null;
+  title_source: string | null;
+}
+
+export interface SyncThreadRunRow {
+  id: string;
+  request_id: string;
+  user_id: string;
+  assistant_id: string;
+  status: string;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+  reinject: number;
+  background_task_id: string | null;
+  background_only: number;
+  foreground_task_id: string | null;
+  topic_id: string | null;
+  channel_id: string | null;
+  agent_id: string | null;
+  runtime_kind: string | null;
+  parent_run_id: string | null;
+}
+
+export interface SyncThreadMessageRow {
+  id: string;
+  run_id: string;
+  role: string;
+  text: string;
+  attachments: string;
+  created_at: number;
+  reply_to: string | null;
+  channel_id: string | null;
+  sender_type: string;
+  sender_agent_id: string | null;
+  mentions_json: string;
+  external_origin_json: string | null;
+}
+
+export interface SyncThreadDocumentRow {
+  id: string;
+  scope_key: string;
+  channel_id: string | null;
+  root_task_id: string | null;
+  doc_key: string;
+  title: string;
+  kind: string;
+  format: string;
+  content: string;
+  status: string;
+  author_type: string;
+  author_agent_id: string | null;
+  source_run_id: string | null;
+  current_revision: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SyncThreadDocumentRevisionRow {
+  id: string;
+  document_id: string;
+  revision: number;
+  content: string;
+  summary: string;
+  author_type: string;
+  author_agent_id: string | null;
+  created_at: number;
+}
+
+export interface SyncThreadShardV3 {
+  schemaVersion: 3;
+  threadId: string;
+  kind: "matter" | "direct";
+  updatedAt: number;
+  tasks: SyncThreadTaskRow[];
+  runs: SyncThreadRunRow[];
+  messages: SyncThreadMessageRow[];
+  documents: SyncThreadDocumentRow[];
+  documentRevisions: SyncThreadDocumentRevisionRow[];
+}
+
+export interface SyncThreadImportResult {
+  importedTasks: number;
+  updatedTasks: number;
+  importedRuns: number;
+  importedMessages: number;
+  importedDocuments: number;
+  updatedDocuments: number;
+  conflictDocuments: number;
+}
+
+export type SyncTombstoneEntityType =
+  | "agent"
+  | "project"
+  | "memory"
+  | "quick_action"
+  | "tool"
+  | "schedule"
+  | "watcher"
+  | "github_watcher"
+  | "connector_endpoint"
+  | "mcp_server"
+  | "task"
+  | "document";
+
+export interface SyncTombstoneEntry {
+  entityType: SyncTombstoneEntityType;
+  entityId: string;
+  deletedAt: number;
+  deletedByDeviceId: string;
 }
 
 export function decodeUpload(value: string, limit = MAX_UPLOAD_BYTES): Buffer {
