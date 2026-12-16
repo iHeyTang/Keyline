@@ -858,3 +858,171 @@ test("boss_request_secret publishes readable guidance to Matter mail and Direct 
   });
   await directCall;
 });
+
+test("boss_request_secret supports ephemeral_secret one-time flow, target-aware options, and matter-close purge", async (t) => {
+  const dir = tempDir(t);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const chief = store.workspace.getAgent("agent:coordinator");
+  const hostCalls = [];
+  const engine = new AgentEngine(
+    store,
+    async (method, args) => {
+      hostCalls.push({ method, args });
+      if (method === "ephemeral.secret_purge") {
+        return { removed: 1 };
+      }
+      return null;
+    },
+    () => {},
+  );
+  t.after(async () => {
+    await engine.close();
+    store.close();
+  });
+
+  // Autonomy prompts explicitly steer one-time passwords to ephemeral_secret
+  const promptText = buildAutonomyProtocolLines({
+    mode: "matter_owner",
+    trustScope: "owner",
+    canEscalateMatter: true,
+    canWriteMemory: true,
+  }).join("\n");
+  assert.match(promptText, /ephemeral_secret/);
+  const turnHint = buildSecretRequestTurnGuidance("请帮我解锁旧签名钥匙串密码");
+  assert.ok(turnHint);
+  assert.match(turnHint, /ephemeral_secret/);
+
+  const matter = store.createBackgroundTask({
+    requestId: "req-ephemeral-matter",
+    title: "再试一次旧 Bowong 签名钥匙串",
+    text: "解锁签名钥匙串并继续发版",
+    attachments: [],
+    channelId: "channel:general",
+    assigneeAgentId: chief.id,
+  });
+  const run = store.begin({
+    requestId: "req-ephemeral-run",
+    text: "解锁签名钥匙串",
+    channelId: "channel:general",
+    agentId: chief.id,
+  }, "解锁签名钥匙串", matter.id);
+  const grant = await engine.mcp.issueToken({
+    agentId: chief.id,
+    channelId: "channel:general",
+    runId: run.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    role: "leader",
+    agent: chief,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+
+  // Tool schema exposes ephemeral_secret alongside persistent targets
+  const listRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/list",
+    params: {},
+  });
+  const secretTool = listRes.json.result.tools.find((tool) => tool.name === "boss_request_secret");
+  assert.ok(secretTool);
+  assert.ok(secretTool.inputSchema.properties.targetKind.enum.includes("ephemeral_secret"));
+
+  // Duplicate targetKey or invalid key fails fast before prompting
+  const dupRes = await mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "boss_request_secret",
+      arguments: {
+        title: "重复字段测试",
+        summary: "测试重复 key 校验",
+        targetKind: "ephemeral_secret",
+        fields: [
+          { id: "a", label: "密码 A", targetKey: "same_key" },
+          { id: "b", label: "密码 B", targetKey: "same_key" },
+        ],
+      },
+    },
+  });
+  assert.ok(dupRes.json.error, "should reject duplicate ephemeral field targetKey");
+
+  // Valid ephemeral_secret call clamps TTL and sets one-time button copy
+  const callPromise = mcpPost(grant.url, grant.token, {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "boss_request_secret",
+      arguments: {
+        title: "再试一次旧 Bowong 签名钥匙串",
+        summary: "请输入上一次发版创建专用钥匙串时设置的密码，仅用于本次解锁，不会写入系统钥匙串。",
+        targetKind: "ephemeral_secret",
+        purpose: "解锁旧 Bowong 签名钥匙串",
+        ttlSeconds: 9999,
+        fields: [
+          {
+            id: "legacy_bowong_keychain_password",
+            label: "旧 Bowong 签名钥匙串解锁密码",
+            hint: "上一次发版创建专用钥匙串时设置的密码。",
+          },
+        ],
+      },
+    },
+  });
+
+  let pending;
+  for (let i = 0; i < 40; i++) {
+    pending = store.workspace.listApprovals({ status: "pending", limit: 10 })
+      .find((ap) => ap.rootTaskId === matter.id && ap.actionKind === "secret_input");
+    if (pending) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(pending, "should create pending ephemeral_secret approval");
+  assert.equal(pending.detail.target.kind, "ephemeral_secret");
+  assert.equal(pending.detail.target.ttlSeconds, 1800);
+  assert.equal(pending.detail.target.purpose, "解锁旧 Bowong 签名钥匙串");
+  assert.match(pending.detail.targetSummary, /临时安全文件/);
+  assert.match(pending.detail.targetSummary, /30 分钟后自动销毁/);
+  assert.equal(pending.options[0].label, "安全提交（仅本次使用）");
+  assert.equal(pending.options[1].label, "暂不提供");
+
+  const fakePath = join(dir, "legacy_bowong_keychain_password.secret");
+  await engine.handle("approval_resolve", {
+    approvalId: pending.id,
+    status: "approved",
+    chosenOptionId: "secret_saved",
+    secretFulfilled: {
+      targetKind: "ephemeral_secret",
+      savedFieldIds: ["legacy_bowong_keychain_password"],
+      ephemeralHandleId: "eph_test_handle_1",
+      expiresInSeconds: 1800,
+      secretFiles: {
+        legacy_bowong_keychain_password: fakePath,
+      },
+    },
+  });
+
+  const toolResp = await callPromise;
+  const payload = JSON.parse(toolResp.json.result.content[0].text);
+  assert.equal(payload.status, "saved");
+  assert.equal(payload.targetKind, "ephemeral_secret");
+  assert.equal(payload.ephemeral, true);
+  assert.equal(payload.expiresInSeconds, 1800);
+  assert.equal(payload.secretFiles.legacy_bowong_keychain_password, fakePath);
+  assert.match(payload.usageReminder, /NEVER echo\/print/i);
+
+  // Closing the matter triggers ephemeral.secret_purge on the desktop host
+  await engine.handle("matter_set_disposition", {
+    taskId: matter.id,
+    disposition: "closed",
+  });
+  assert.ok(
+    hostCalls.some((c) => c.method === "ephemeral.secret_purge" && c.args.rootTaskId === matter.id),
+    "closing a matter should trigger ephemeral.secret_purge for its rootTaskId",
+  );
+});

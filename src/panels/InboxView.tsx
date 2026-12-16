@@ -7,8 +7,10 @@ import type {
 import { extractReadableSummary, stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
 import {
+  extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatInboxItemCompactLabel,
+  getSecretInputCopy,
   groupPendingInboxItems,
   resolveInboxItemSource,
   type ApprovalResolveExtra,
@@ -16,6 +18,7 @@ import {
   type InboxSourceKind,
   type InboxSourceMeta,
 } from "../shared/approval-presentation";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ApprovalRichText } from "./ApprovalRichText";
@@ -148,6 +151,7 @@ export function InboxView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [extraArtifactsByMatter, setExtraArtifactsByMatter] = useState<Record<string, Artifact[]>>({});
+  const platformCaps = usePlatformCapabilities();
 
   const listRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.inboxRailOpen",
@@ -1048,10 +1052,16 @@ export function InboxView({
                         <ApprovalDetailBlock approval={approval} onOpenLink={onOpenLink} />
                         {approval.chosenOptionId && (() => {
                           const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
+                          const secretCopy = approval.actionKind === "secret_input"
+                            ? getSecretInputCopy(
+                                extractApprovalDetailSummary(approval).secretInput?.targetKind ?? "keychain_generic",
+                                platformCaps.platform,
+                              )
+                            : undefined;
                           const fallbackLabel = approval.chosenOptionId === "secret_saved"
-                            ? "已安全保存至本机钥匙串"
+                            ? (secretCopy?.resolvedLabel ?? "已安全保存凭据")
                             : approval.chosenOptionId === "cancel" && approval.actionKind === "secret_input"
-                              ? "暂不配置"
+                              ? (secretCopy?.cancelLabel ?? "暂不配置")
                               : approval.chosenOptionId === "approve_and_auto_send"
                                 ? "批准并以后自动发送"
                                 : approval.chosenOptionId === "approve_send"

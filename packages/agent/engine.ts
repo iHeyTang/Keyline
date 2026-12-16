@@ -462,6 +462,7 @@ export class AgentEngine {
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
   private readonly approvalExplainControllers = new Map<string, AbortController>();
+  private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
   private readonly pendingOverviewRecurate = new Map<string, { sourceTaskId?: string; fullHistory?: boolean; userInstruction?: string; allowModifyUserLocked?: boolean }>();
@@ -3633,6 +3634,7 @@ export class AgentEngine {
         }
         for (const idToDelete of subtreeIds) {
           this.asyncCommands.cancelForMatter(idToDelete, "所属任务已删除");
+          void this.host("ephemeral.secret_purge", { taskId: idToDelete, rootTaskId: idToDelete }).catch(() => {});
           this.prioritizedFollowupIds.delete(idToDelete);
           this.pendingOverviewRecurate.delete(idToDelete);
           this.curatingOverviewMatterIds.delete(idToDelete);
@@ -3751,6 +3753,7 @@ export class AgentEngine {
           });
         }
         if (disposition === "closed") {
+          void this.host("ephemeral.secret_purge", { rootTaskId: rootId }).catch(() => {});
           this.orchestrator.wakeDependentMatters(rootId);
           this.scheduleProjectWikiSignalForTask(rootId, {
             kind: "matter_closed",
@@ -3871,6 +3874,12 @@ export class AgentEngine {
         const rawFulfilled = args.secretFulfilled && typeof args.secretFulfilled === "object" && !Array.isArray(args.secretFulfilled)
           ? (args.secretFulfilled as Record<string, unknown>)
           : undefined;
+        const rawSecretFiles = rawFulfilled?.secretFiles && typeof rawFulfilled.secretFiles === "object" && !Array.isArray(rawFulfilled.secretFiles)
+          ? Object.fromEntries(
+              Object.entries(rawFulfilled.secretFiles as Record<string, unknown>)
+                .filter((entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string" && entry[1].trim().length > 0),
+            )
+          : undefined;
         const secretFulfilled: SecretFulfilledMeta | undefined = rawFulfilled && typeof rawFulfilled.targetKind === "string"
           ? {
               targetKind: rawFulfilled.targetKind as SecretFulfilledMeta["targetKind"],
@@ -3885,6 +3894,15 @@ export class AgentEngine {
                 : {}),
               ...(Array.isArray(rawFulfilled.connectorUpdatedKeys)
                 ? { connectorUpdatedKeys: rawFulfilled.connectorUpdatedKeys.filter((s): s is string => typeof s === "string") }
+                : {}),
+              ...(typeof rawFulfilled.ephemeralHandleId === "string" && rawFulfilled.ephemeralHandleId.trim()
+                ? { ephemeralHandleId: rawFulfilled.ephemeralHandleId.trim() }
+                : {}),
+              ...(typeof rawFulfilled.expiresInSeconds === "number" && Number.isFinite(rawFulfilled.expiresInSeconds)
+                ? { expiresInSeconds: Math.round(rawFulfilled.expiresInSeconds) }
+                : {}),
+              ...(rawSecretFiles && Object.keys(rawSecretFiles).length > 0
+                ? { secretFiles: rawSecretFiles }
                 : {}),
             }
           : undefined;
@@ -4019,6 +4037,7 @@ export class AgentEngine {
           if (this.asyncCommands.cancelForMatter(id, "用户已停止该事项") > 0) {
             changed = true;
           }
+          void this.host("ephemeral.secret_purge", { taskId: id, rootTaskId: id }).catch(() => {});
           if (task.matterPhase !== "cancelled") {
             const stoppedAt = Date.now();
             this.store.updateMatterMeta(id, {
@@ -8544,6 +8563,7 @@ export class AgentEngine {
         if (this.closed || this.foregroundRuns.has(resolved.channelId)) return;
         const detail = resolved.detail ?? {};
         const tabId = typeof detail.tabId === "string" && detail.tabId.trim() ? detail.tabId.trim() : undefined;
+        const secretFulfilled = params.secretFulfilled;
         const text = resolved.actionKind === "browser_takeover"
           ? [
               `我已在内置浏览器完成接管（「${resolved.title}」）并点击「已完成，交还伙伴继续」${tabId ? `（页签：${tabId}）` : ""}。`,
@@ -8551,13 +8571,28 @@ export class AgentEngine {
               `请先调用 browser_snapshot 确认最新登录态与页面内容，再直接继续完成刚才的任务。`,
             ].join("\n")
           : resolved.actionKind === "secret_input"
-            ? `我已通过安全表单保存「${resolved.title}」所需凭据，请直接继续完成刚才的任务。`
+            ? secretFulfilled?.targetKind === "ephemeral_secret"
+              ? (() => {
+                  const files = secretFulfilled.secretFiles ?? {};
+                  const fileLines = Object.entries(files).map(([k, p]) => `- ${k}: \`${p}\``);
+                  const ttl = secretFulfilled.expiresInSeconds;
+                  const ttlText = typeof ttl === "number" && ttl > 0
+                    ? (ttl >= 60 && ttl % 60 === 0 ? `${ttl / 60} 分钟` : `${ttl} 秒`)
+                    : undefined;
+                  return [
+                    `我已通过安全表单临时提交「${resolved.title}」所需凭据（仅本次使用${ttlText ? `，约 ${ttlText}后自动销毁` : ""}），请直接继续完成刚才的任务。`,
+                    ...(fileLines.length > 0
+                      ? ["临时安全文件路径（请在命令内直接读取，严禁打印明文到终端，用完即删）：", ...fileLines]
+                      : []),
+                  ].join("\n");
+                })()
+              : `我已通过安全表单保存「${resolved.title}」所需凭据，请直接继续完成刚才的任务。`
             : [
                 `我已批准开通「${resolved.title}」权限，请使用新开通的能力继续完成刚才的任务。`,
                 ...(safeNote?.trim() ? [`补充说明：${safeNote.trim()}`] : []),
               ].join("\n");
         try {
-          this.send({
+          const resumed = this.send({
             requestId: `approval-resume:${resolved.id}`,
             channelId: resolved.channelId,
             agentId: resolved.agentId,
@@ -8570,6 +8605,11 @@ export class AgentEngine {
               primaryLanguage: "zh-CN",
             },
           });
+          if (secretFulfilled?.ephemeralHandleId && resumed && "runId" in resumed && typeof resumed.runId === "string") {
+            const set = this.runEphemeralSecretHandles.get(resumed.runId) ?? new Set<string>();
+            set.add(secretFulfilled.ephemeralHandleId);
+            this.runEphemeralSecretHandles.set(resumed.runId, set);
+          }
         } catch {
           // Non-fatal if channel/agent is unavailable or became busy
         }
@@ -10104,6 +10144,18 @@ export class AgentEngine {
       this.backgroundRuns.delete(active.id);
       if (status === "stopped") {
         this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
+      }
+      const hasActiveAsyncForRun = this.asyncCommands.listActiveRunRefs().some((job) => job.runId === runId)
+        || (resolvedRootTaskId ? this.asyncCommands.listActiveForMatter(resolvedRootTaskId).length > 0 : false);
+      if (!hasActiveAsyncForRun) {
+        void this.host("ephemeral.secret_purge", { runId }).catch(() => {});
+        const detachedHandles = this.runEphemeralSecretHandles.get(runId);
+        if (detachedHandles) {
+          this.runEphemeralSecretHandles.delete(runId);
+          for (const handleId of detachedHandles) {
+            void this.host("ephemeral.secret_purge", { handleId }).catch(() => {});
+          }
+        }
       }
       this.orchestrator.onRunEnded(runId, status);
       const extMetaDone = this.externalRunMeta.get(runId);

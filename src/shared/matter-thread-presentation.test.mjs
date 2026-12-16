@@ -657,6 +657,22 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "approved", chosenOptionId: "accept_session" }).label, "本会话已批准");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "system_change", status: "approved", chosenOptionId: "accept_always" }).label, "已始终允许");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "secret_input", status: "approved" }).label, "已安全配置");
+  assert.equal(
+    formatApprovalDecisionOutcome({
+      actionKind: "secret_input",
+      status: "approved",
+      detail: { target: { kind: "ephemeral_secret" } },
+    }).label,
+    "已安全提交",
+  );
+  assert.equal(
+    formatApprovalDecisionOutcome({
+      actionKind: "secret_input",
+      status: "rejected",
+      detail: { target: { kind: "ephemeral_secret" } },
+    }).label,
+    "已取消提交",
+  );
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "browser_takeover", status: "approved" }).label, "已完成接管");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "rejected" }).label, "已拒绝");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "expired" }).label, "授权已失效");

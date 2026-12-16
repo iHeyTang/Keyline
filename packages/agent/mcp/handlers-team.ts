@@ -865,13 +865,42 @@ export async function handleTeamMcpTool(
 
         let target: SecretInputTarget;
         let targetSummary: string;
+        const osCredentialStoreLabel = process.platform === "darwin" ? "系统钥匙串" : "系统凭据库";
 
-        if (targetKind === "tool_secret") {
+        if (targetKind === "ephemeral_secret") {
+          const seenKeys = new Set<string>();
+          for (const field of fields) {
+            const key = field.targetKey ?? field.id;
+            validateToolSecretKeyName(key);
+            if (seenKeys.has(key)) {
+              throw new Error(`临时机密字段键名重复：${key}`);
+            }
+            seenKeys.add(key);
+          }
+          const rawTtl = typeof args.ttlSeconds === "number" && Number.isFinite(args.ttlSeconds)
+            ? Math.round(args.ttlSeconds)
+            : 600;
+          const ttlSeconds = Math.max(60, Math.min(1800, rawTtl));
+          const purpose = typeof args.purpose === "string" && args.purpose.trim()
+            ? boundText(args.purpose.trim(), 80)
+            : undefined;
+          const ttlLabel = ttlSeconds >= 60 && ttlSeconds % 60 === 0
+            ? `${ttlSeconds / 60} 分钟`
+            : `${ttlSeconds} 秒`;
+          target = {
+            kind: "ephemeral_secret",
+            ttlSeconds,
+            ...(purpose ? { purpose } : {}),
+          };
+          targetSummary = purpose
+            ? `临时安全文件 · ${purpose}（仅本次使用，${ttlLabel}后自动销毁）`
+            : `临时安全文件 · 仅本次任务可用（${ttlLabel}后自动销毁）`;
+        } else if (targetKind === "tool_secret") {
           const toolRef = String(args.toolId ?? "").trim();
           if (!toolRef) throw new Error("targetKind='tool_secret' 时必须指定 toolId 或 slug。");
           const tool = ws.getTool(toolRef);
           if (!tool.permissions.includes("secrets")) {
-            throw new Error(`微工具「${tool.title}」尚未声明 secrets 权限。请先为工具添加 secrets 权限并使用 ctx.secrets，或若该工具直接读取系统钥匙串，请改用 targetKind='keychain_generic'。`);
+            throw new Error(`微工具「${tool.title}」尚未声明 secrets 权限。请先为工具添加 secrets 权限并使用 ctx.secrets，或若该工具直接读取${osCredentialStoreLabel}，请改用 targetKind='keychain_generic'。`);
           }
           for (const field of fields) {
             validateToolSecretKeyName(field.targetKey ?? field.id);
@@ -916,7 +945,7 @@ export async function handleTeamMcpTool(
             throw new Error("targetKind='keychain_generic' 仅支持录入单个密码/令牌字段。");
           }
           target = { kind: "keychain_generic", service, account };
-          targetSummary = `系统钥匙串 · ${service} / ${account}`;
+          targetSummary = `${osCredentialStoreLabel} · ${service} / ${account}`;
         } else if (targetKind === "mcp_secret") {
           const serverRef = String(args.mcpServerId ?? "").trim();
           if (!serverRef) throw new Error("targetKind='mcp_secret' 时必须指定 mcpServerId。");
@@ -951,17 +980,35 @@ export async function handleTeamMcpTool(
           throw new Error(`不支持的机密写入目标类型：${targetKind}`);
         }
 
+        const primaryOption: DecisionOption = target.kind === "ephemeral_secret"
+          ? {
+              id: "secret_saved",
+              label: "安全提交（仅本次使用）",
+              description: "写入仅本机可读的临时安全文件，不保存至系统凭据库或对话上下文，用完自动销毁",
+              tone: "primary",
+              recommended: true,
+            }
+          : target.kind === "keychain_generic"
+            ? {
+                id: "secret_saved",
+                label: `安全保存至${osCredentialStoreLabel}`,
+                description: `由桌面宿主直写${osCredentialStoreLabel}，不进入对话上下文`,
+                tone: "primary",
+                recommended: true,
+              }
+            : {
+                id: "secret_saved",
+                label: "安全保存凭据",
+                description: "由桌面宿主本机加密直存，不进入对话上下文",
+                tone: "primary",
+                recommended: true,
+              };
+
         const options: DecisionOption[] = [
-          {
-            id: "secret_saved",
-            label: "安全保存至本机钥匙串",
-            description: "由桌面宿主直写系统钥匙串，不进入对话上下文",
-            tone: "primary",
-            recommended: true,
-          },
+          primaryOption,
           {
             id: "cancel",
-            label: "暂不配置",
+            label: target.kind === "ephemeral_secret" ? "暂不提供" : "暂不配置",
             tone: "destructive",
           },
         ];
@@ -997,6 +1044,14 @@ export async function handleTeamMcpTool(
             targetKind: target.kind,
             targetSummary,
             savedFieldIds: decision.secretFulfilled.savedFieldIds,
+            ...(target.kind === "ephemeral_secret"
+              ? {
+                  ephemeral: true,
+                  secretFiles: decision.secretFulfilled.secretFiles ?? {},
+                  expiresInSeconds: decision.secretFulfilled.expiresInSeconds ?? target.ttlSeconds,
+                  usageReminder: "Read inline inside your command (e.g. $(cat \"<path>\") or --password-file \"<path>\"). NEVER echo/print secret contents to stdout/stderr, and remove the file after use. Keyline also auto-wipes and deletes it on expiry or completion.",
+                }
+              : {}),
           };
         }
         return {

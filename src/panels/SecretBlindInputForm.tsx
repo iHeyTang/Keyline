@@ -3,7 +3,11 @@ import { useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import { formatCompactExternalUrl } from "../../packages/agent/approval-links.ts";
 import type { ApprovalRequest } from "../../packages/agent/protocol.ts";
-import type { ApprovalSecretInputMeta } from "../shared/approval-presentation.ts";
+import {
+  getSecretInputCopy,
+  type ApprovalSecretInputMeta,
+} from "../shared/approval-presentation.ts";
+import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
 import { ApprovalRichText, openApprovalLink } from "./ApprovalRichText";
 
 export function SecretBlindInputForm({
@@ -25,6 +29,8 @@ export function SecretBlindInputForm({
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState("");
+  const platformCaps = usePlatformCapabilities();
+  const copy = getSecretInputCopy(secretMeta.targetKind, platformCaps.platform);
 
   useEffect(() => {
     setValues({});
@@ -53,7 +59,7 @@ export function SecretBlindInputForm({
         approvalId: approval.id,
         values: payload,
       });
-      // Immediately clear plaintext from React memory once Rust writes to OS Keychain.
+      // Immediately clear plaintext from React memory once Rust finishes blind-writing.
       setValues({});
       setRevealed({});
       window.dispatchEvent(new CustomEvent("keyline:secret-approval-submitted", {
@@ -79,7 +85,7 @@ export function SecretBlindInputForm({
       }
       await onSubmitted?.();
     } catch (err) {
-      setErrorText(typeof err === "string" ? err : err instanceof Error ? err.message : "写入系统钥匙串失败。");
+      setErrorText(typeof err === "string" ? err : err instanceof Error ? err.message : copy.submitErrorFallback);
     } finally {
       setSubmitting(false);
     }
@@ -109,27 +115,49 @@ export function SecretBlindInputForm({
         void handleSubmit();
       }}
     >
-      <div className="pp-secret-privacy-banner">
-        <svg
-          className="pp-secret-lock-icon"
-          width="13"
-          height="13"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75" />
-          <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
-        </svg>
-        <span>本机钥匙串直存 · 输入内容绝不进入对话上下文、数据库或模型记忆</span>
+      <div
+        className="pp-secret-privacy-banner"
+        data-ephemeral={copy.isEphemeral || undefined}
+      >
+        {copy.isEphemeral ? (
+          <svg
+            className="pp-secret-lock-icon"
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="8.5" r="5.25" />
+            <path d="M8 5.75V8.5l2 1.25" />
+            <path d="M6.25 1.75h3.5" />
+          </svg>
+        ) : (
+          <svg
+            className="pp-secret-lock-icon"
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75" />
+            <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+          </svg>
+        )}
+        <span>{copy.privacyBanner}</span>
       </div>
 
       <div className="pp-secret-target-row">
-        <span className="pp-secret-target-label">写入目标</span>
+        <span className="pp-secret-target-label">{copy.targetRowLabel}</span>
         <span className="pp-secret-target-value pp-mono">{secretMeta.targetSummary}</span>
       </div>
 
@@ -220,7 +248,7 @@ export function SecretBlindInputForm({
           className="pp-btn-primary"
           disabled={!canSubmit}
         >
-          {submitting ? "正在加密写入…" : "安全保存至本机钥匙串"}
+          {submitting ? copy.submittingLabel : copy.submitLabel}
         </button>
         <Button
           type="button"
@@ -229,7 +257,7 @@ export function SecretBlindInputForm({
           data-destructive=""
           onClick={() => { void handleCancel(); }}
         >
-          暂不配置
+          {copy.cancelLabel}
         </Button>
       </div>
     </form>

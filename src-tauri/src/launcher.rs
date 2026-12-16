@@ -3612,6 +3612,9 @@ pub fn run() {
                 app.state::<agent::AgentState>().shutdown();
             }
             RunEvent::Ready => {
+                tauri::async_runtime::spawn_blocking(|| {
+                    let _ = crate::credentials::ephemeral_secret_cleanup_stale();
+                });
                 crate::coexistence::start_monitor(app);
                 if let Err(error) = crate::system_clipboard::start(app) {
                     eprintln!("Could not start system clipboard monitoring: {error}");

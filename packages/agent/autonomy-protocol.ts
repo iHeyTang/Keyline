@@ -216,7 +216,7 @@ export function buildSecretRequestTurnGuidance(promptText: string): string | und
   if (!promptText || !SECRET_REQUEST_INTENT_RE.test(promptText)) return undefined;
   return [
     "【Keyline 内置机密盲填强约束】",
-    "本次若需要用户输入任何令牌、API Key、密码或钥匙串凭据，必须直接调用 Keyline 原生 MCP 工具 `boss_request_secret`（Keyline 会把 `summary` 与可选 `actionUrl` 自动作为可点击/可复制的指引消息发到对话流中，并在输入框上方弹出简洁的本机加密盲填卡，由桌面宿主 Rust 直写系统钥匙串，明文绝不进入对话上下文；工具已使用 `ctx.secrets` 时传 `targetKind=\"tool_secret\"`，沿用既有系统钥匙串项时传 `targetKind=\"keychain_generic\"` + `service` + `account`；若需去外部网页创建令牌，请一并传 `actionUrl`）。",
+    "本次若需要用户输入任何令牌、API Key、密码或钥匙串凭据，必须直接调用 Keyline 原生 MCP 工具 `boss_request_secret`（Keyline 会把 `summary` 与可选 `actionUrl` 自动作为可点击/可复制的指引消息发到对话流中，并在输入框上方弹出简洁的本机盲填卡，明文绝不进入对话上下文：仅本次使用的一次性/临时密码如解锁签名钥匙串或证书口令请传 `targetKind=\"ephemeral_secret\"` 写入自动销毁的 0600 临时文件，绝不要用随机名称写进 `keychain_generic`；微工具 `ctx.secrets` 传 `targetKind=\"tool_secret\"`；确需长期持久化到系统钥匙串/凭据库时才传 `targetKind=\"keychain_generic\"` + `service` + `account`；若需去外部网页创建令牌，请一并传 `actionUrl`）。",
     "严禁打开 Terminal / 终端窗口、严禁创建或执行 `.command` / shell / `osascript` / `swift` 输入脚本、严禁调用交互式 `security add-generic-password`、严禁让用户手动打开「钥匙串访问」或把明文粘贴进聊天框。",
   ].join(" ");
 }
@@ -471,7 +471,7 @@ export function buildAutonomyProtocolLines(params: {
       "能力缺口优先拉同伴，确需自用再当轮要权限：如果某一步需要你自身未绑定、但同空间其他伙伴已具备的外部通道/工具（如飞书/企微/钉钉群通知等），在任务内优先通过 `team_handoff` 邀请该同伴进群代为完成（默认不锁死回传，由对方自主决定办完直接向老板汇报、继续转交其他伙伴或交回给你）；仅当确实需要为你自己开通尚未开启的 Keyline 宿主能力（微工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻且确需由你本人操作时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth_begin`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
     );
     pushRule(
-      "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`），由桌面宿主直写系统钥匙串且明文绝不进入对话上下文；写入成功后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
+      "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持一次性临时使用的 `ephemeral_secret` 以及持久化目标 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`）：解锁密码、发版临时口令等仅本次使用的机密必须传 `ephemeral_secret`（由宿主写入自动销毁的临时安全文件，绝不污染系统钥匙串）；需要长期保存的密钥再传对应持久目标，全程明文绝不进入对话上下文；拿到结果后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
     );
     pushRule(
       "任务群聊自组织闭环（能力互补、干净上下文隔离、开放接力、分歧升级）：在多伙伴协作中，跨专长或跨外部通道的环节优先用 `team_handoff`（默认自动唤醒，跨伙伴首次交接自动采用 `contextMode: \"clean\"` 干净上下文，避免夹带他人推理噪音；默认不锁死回传，接棒伙伴可自主选择直接向老板总结交付、继续交给下一位伙伴，或按需交回前序伙伴）或 `team_plan_subtasks` 拉合适伙伴进群协助，调用后简短告知并结束本轮，不要黑盒代答。无论用户针对的是方案、文档、报告、调研、文案、数据还是代码/MR，需要客观检查、挑刺或第三方核验时，严禁在已被当前对话污染的上下文里“自己查自己”——应通过 `team_handoff(..., contextMode: \"clean\")` 或 `independent_verify`（优先指定合适的伙伴）以无污染独立上下文邀请对方进群核查并直接发言；发现实质问题可直接 `team_handoff(intent: \"revision\")` 交回实现方修改并再次核查直到双方一致，若双方往返仍无法互相说服则调用 `team_escalate_to_boss` 并列呈报双方观点请老板裁决。",
