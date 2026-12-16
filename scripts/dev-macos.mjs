@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,14 +10,21 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const targetDir = join(root, "src-tauri", "target");
 const applications = join(homedir(), "Applications");
 const bundleName = "Keyline Dev.app";
+const stagedBundleName = ".Keyline Dev.staged.app";
 const bundleId = "dev.keyline.launcher.dev";
 const installed = join(applications, bundleName);
+const stagedBundle = join(applications, stagedBundleName);
 const lock = join(applications, ".keyline-dev-build.lock");
 const log = join(targetDir, "keyline-dev.log");
+const appDataAgentDir = join(homedir(), "Library", "Application Support", bundleId, "agent");
+const cliBridgeFile = join(appDataAgentDir, "cli-bridge.json");
+const daemonManifestFile = join(appDataAgentDir, "agent-daemon.json");
+const stagedUpdateManifestFile = join(appDataAgentDir, "staged-update.json");
 const appEntitlements = join(root, "src-tauri", "entitlements", "app.plist");
 const nodeEntitlements = join(root, "src-tauri", "entitlements", "node.plist");
 const previewRecord = join("Contents", "Resources", "keyline-dev-build.json");
 const agentRuntime = join("Contents", "Resources", "raycast-runtime", "agent-runner.mjs");
+const mcpBridgeRuntime = join("Contents", "Resources", "raycast-runtime", "mcp-stdio-bridge.mjs");
 
 function capture(command, args) {
   return execFileSync(command, args, { cwd: root, encoding: "utf8" }).trim();
@@ -25,6 +32,20 @@ function capture(command, args) {
 
 function fileHash(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/**
+ * Must stay byte-for-byte consistent with `compute_runtime_hash_from_dir` in `src-tauri/src/updater.rs`.
+ */
+export function computeRuntimeHashForBundle(bundle) {
+  const runnerPath = join(bundle, agentRuntime);
+  const bridgePath = join(bundle, mcpBridgeRuntime);
+  const hasher = createHash("sha256");
+  hasher.update("agent-runner.mjs\0");
+  hasher.update(readFileSync(runnerPath));
+  hasher.update("\0mcp-stdio-bridge.mjs\0");
+  hasher.update(existsSync(bridgePath) ? readFileSync(bridgePath) : Buffer.alloc(0));
+  return hasher.digest("hex");
 }
 
 function checkoutState(directory) {
@@ -66,6 +87,9 @@ function checkPreview(bundle, source) {
   }
   if (build.agentSha256 !== fileHash(join(bundle, agentRuntime))) {
     throw new Error("开发版的 Agent 运行时与构建记录不一致。");
+  }
+  if (build.runtimeHash && build.runtimeHash !== computeRuntimeHashForBundle(bundle)) {
+    throw new Error("开发版的 Agent 运行时完整校验哈希与构建记录不一致。");
   }
 }
 
@@ -122,6 +146,7 @@ function installedSignature() {
 }
 
 function installedProcesses() {
+  if (!existsSync(installed)) return [];
   const executable = join(installed, "Contents", "MacOS", readBundleValue(installed, "CFBundleExecutable"));
   return capture("/bin/ps", ["-axww", "-o", "pid=,comm="])
     .split("\n")
@@ -131,8 +156,149 @@ function installedProcesses() {
     });
 }
 
-async function stopInstalled() {
-  if (!existsSync(installed)) return;
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function readJsonIfExists(filePath) {
+  try {
+    if (!existsSync(filePath)) return null;
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function callCliBridge(bridge, endpoint, body, timeoutMs = 4_000) {
+  const url = `http://${bridge.host || "127.0.0.1"}:${bridge.port}${endpoint}`;
+  const resp = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${bridge.token}`,
+      ...(body !== undefined ? { "Content-Type": "application/json; charset=utf-8" } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const payload = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+  if (!resp.ok || payload?.ok === false) {
+    throw new Error(payload?.error || `CLI bridge HTTP ${resp.status}`);
+  }
+  return payload;
+}
+
+async function queryRunningInstance() {
+  const daemonManifest = readJsonIfExists(daemonManifestFile);
+  const daemonAlive = daemonManifest && isPidAlive(daemonManifest.pid) ? daemonManifest : null;
+  const bridge = readJsonIfExists(cliBridgeFile);
+  if (!bridge || typeof bridge.port !== "number" || typeof bridge.token !== "string" || !isPidAlive(bridge.pid)) {
+    return { bridge: null, daemon: daemonAlive, workStatus: null, daemonRuntimeHash: daemonAlive?.runtimeHash ?? null };
+  }
+  try {
+    const health = await callCliBridge(bridge, "/health", undefined, 2_500);
+    const workStatus = health?.summary?.workStatus ?? null;
+    const daemonRuntimeHash = daemonAlive?.runtimeHash
+      ?? health?.summary?.runtimeHash
+      ?? workStatus?.runtimeHash
+      ?? null;
+    return {
+      bridge,
+      daemon: daemonAlive,
+      health,
+      workStatus,
+      daemonRuntimeHash,
+    };
+  } catch {
+    return { bridge: null, daemon: daemonAlive, workStatus: null, daemonRuntimeHash: daemonAlive?.runtimeHash ?? null };
+  }
+}
+
+export function decideInstallAction({
+  runningPids,
+  workStatus,
+  runningRuntimeHash,
+  incomingRuntimeHash,
+  forceStage,
+  forceRestart,
+}) {
+  if (!runningPids || runningPids.length === 0) {
+    return { action: "direct_install", uiOnly: false };
+  }
+  const uiOnly = Boolean(runningRuntimeHash && incomingRuntimeHash && runningRuntimeHash === incomingRuntimeHash);
+  if (forceStage) {
+    return { action: "stage", uiOnly };
+  }
+  if (forceRestart) {
+    return { action: uiOnly && !workStatus?.uiCoupledBusy ? "ui_only_swap" : "planned_restart_swap", uiOnly };
+  }
+  if (uiOnly) {
+    if (workStatus?.uiCoupledBusy) {
+      return { action: "stage", uiOnly: true };
+    }
+    return { action: "ui_only_swap", uiOnly: true };
+  }
+  if (workStatus?.busy) {
+    return { action: "stage", uiOnly: false };
+  }
+  return { action: "graceful_restart_swap", uiOnly: false };
+}
+
+async function waitForProcessesExit(timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (installedProcesses().length > 0) {
+    if (Date.now() >= deadline) return false;
+    await setTimeout(50);
+  }
+  return true;
+}
+
+async function waitForPidExit(pid, timeoutMs = 4_000) {
+  if (!pid) return true;
+  const deadline = Date.now() + timeoutMs;
+  while (isPidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await setTimeout(50);
+  }
+  return true;
+}
+
+async function stopInstalledGracefully(running, mode) {
+  if (!existsSync(installed) || installedProcesses().length === 0) return;
+
+  // 1. Prefer authenticated host_prepare_exit RPC so Keyline saves planned restart checkpoints
+  //    (or preserves the detached daemon for 0-interruption UI-only hot swaps).
+  if (running?.bridge) {
+    try {
+      await callCliBridge(running.bridge, "/rpc", {
+        method: "host_prepare_exit",
+        args: { mode },
+      }, 5_000);
+      const exited = await waitForProcessesExit(6_000);
+      if (exited) {
+        if (mode !== "ui_only_swap" && running.daemon?.pid) {
+          await waitForPidExit(running.daemon.pid, 4_000);
+        }
+        return;
+      }
+    } catch {
+      // Fall through to AppleScript / SIGTERM fallback below.
+    }
+  }
+
+  // 2. Fallback: ask macOS AppKit to quit cleanly so RunEvent::Exit & mark_clean_exit still fire.
+  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${bundleId}" to quit`], {
+    stdio: "ignore",
+    timeout: 2_000,
+  });
+  if (await waitForProcessesExit(3_000)) return;
+
+  // 3. Final fallback: SIGTERM (only if graceful quit did not finish in time).
   for (const pid of installedProcesses()) {
     try {
       process.kill(pid, "SIGTERM");
@@ -140,10 +306,8 @@ async function stopInstalled() {
       if (error.code !== "ESRCH") throw error;
     }
   }
-  const deadline = Date.now() + 3_000;
-  while (installedProcesses().length) {
-    if (Date.now() >= deadline) throw new Error("开发版尚未退出，请关闭 Keyline Dev 后重试。");
-    await setTimeout(50);
+  if (!(await waitForProcessesExit(3_000))) {
+    throw new Error("开发版尚未退出，请关闭 Keyline Dev 后重试。");
   }
 }
 
@@ -171,16 +335,72 @@ function verifyAgentRuntimes(bundle, work) {
   console.log("签名后的 Agent 运行时已通过启动检查。");
 }
 
-async function installBundle(bundle, identity, previous, source) {
+function clearStagedArtifacts() {
+  try { rmSync(stagedBundle, { recursive: true, force: true }); } catch { /* ignore */ }
+  try { rmSync(stagedUpdateManifestFile, { force: true }); } catch { /* ignore */ }
+}
+
+async function stageIncomingBundle(incoming, { newRuntimeHash, uiOnly, source, running }) {
+  const oldStaged = join(applications, `.Keyline Dev.staged-old-${process.pid}.app`);
+  try { rmSync(oldStaged, { recursive: true, force: true }); } catch { /* ignore */ }
+  if (existsSync(stagedBundle)) {
+    renameSync(stagedBundle, oldStaged);
+  }
+  try {
+    renameSync(incoming, stagedBundle);
+  } catch (err) {
+    if (existsSync(oldStaged)) {
+      try { renameSync(oldStaged, stagedBundle); } catch { /* ignore */ }
+    }
+    throw err;
+  }
+  try { rmSync(oldStaged, { recursive: true, force: true }); } catch { /* ignore */ }
+
+  const pkg = readJsonIfExists(join(root, "package.json"));
+  const manifest = {
+    updateId: randomUUID(),
+    stagedBundlePath: stagedBundle,
+    targetBundlePath: installed,
+    bundleId,
+    version: typeof pkg?.version === "string" ? pkg.version : "0.4.0",
+    revision: source.keyline.revision,
+    agentRuntimeHash: newRuntimeHash,
+    uiOnly,
+    stagedAt: Date.now(),
+    source: "dev_build",
+    logPath: log,
+  };
+
+  mkdirSync(appDataAgentDir, { recursive: true, mode: 0o700 });
+  const tmpManifest = `${stagedUpdateManifestFile}.tmp.${process.pid}`;
+  writeFileSync(tmpManifest, JSON.stringify(manifest, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  renameSync(tmpManifest, stagedUpdateManifestFile);
+
+  if (running?.bridge) {
+    try {
+      await callCliBridge(running.bridge, "/rpc", {
+        method: "staged_update_register",
+        args: manifest,
+      }, 3_000);
+    } catch {
+      // Manifest is already persisted on disk; UI will pick it up on next bundle refresh.
+    }
+  }
+  return manifest;
+}
+
+async function installBundle(bundle, identity, previous, source, options) {
   const work = mkdtempSync(join(applications, ".keyline-dev-"));
   const incoming = join(work, bundleName);
   const backup = join(work, "Previous.app");
   let retainedBackup = false;
   try {
     run("/usr/bin/ditto", [bundle, incoming]);
+    const newRuntimeHash = computeRuntimeHashForBundle(incoming);
     writeFileSync(join(incoming, previewRecord), JSON.stringify({
       source,
       agentSha256: fileHash(join(bundle, agentRuntime)),
+      runtimeHash: newRuntimeHash,
     }, null, 2) + "\n");
     checkPreview(incoming, source);
     const sign = ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime"];
@@ -200,7 +420,41 @@ async function installBundle(bundle, identity, previous, source) {
     if (!sameSource(source, previewSource())) {
       throw new Error("构建期间 dev 源码发生变化，请重新构建。");
     }
-    await stopInstalled();
+
+    const runningPids = installedProcesses();
+    const running = runningPids.length > 0 ? await queryRunningInstance() : null;
+    const decision = decideInstallAction({
+      runningPids,
+      workStatus: running?.workStatus ?? null,
+      runningRuntimeHash: running?.daemonRuntimeHash ?? null,
+      incomingRuntimeHash: newRuntimeHash,
+      forceStage: options.stageOnly,
+      forceRestart: options.forceRestart,
+    });
+
+    if (decision.action === "stage") {
+      const manifest = await stageIncomingBundle(incoming, {
+        newRuntimeHash,
+        uiOnly: decision.uiOnly,
+        source,
+        running,
+      });
+      return {
+        outcome: "staged",
+        uiOnly: decision.uiOnly,
+        manifest,
+        workStatus: running?.workStatus ?? null,
+      };
+    }
+
+    if (decision.action === "ui_only_swap") {
+      await stopInstalledGracefully(running, "ui_only_swap");
+    } else if (decision.action === "planned_restart_swap") {
+      await stopInstalledGracefully(running, "full_update_planned");
+    } else if (decision.action === "graceful_restart_swap") {
+      await stopInstalledGracefully(running, "full_update_idle");
+    }
+
     if (previous) renameSync(installed, backup);
     try {
       renameSync(incoming, installed);
@@ -215,6 +469,12 @@ async function installBundle(bundle, identity, previous, source) {
       }
       throw error;
     }
+    clearStagedArtifacts();
+    return {
+      outcome: decision.action,
+      uiOnly: decision.uiOnly,
+      workStatus: running?.workStatus ?? null,
+    };
   } finally {
     if (!retainedBackup) rmSync(work, { recursive: true, force: true });
   }
@@ -225,13 +485,19 @@ async function main() {
   const lockHeld = args[0] === "--lock-held";
   if (lockHeld) args.shift();
   if (args.includes("--help")) {
-    console.log("npm run dev:mac            构建、签名并重启Keyline Dev");
-    console.log("npm run dev:mac -- --no-open  更新已安装的开发包");
-    console.log("npm run dev:mac -- --check    核对开发包与当前 dev 源码");
+    console.log("npm run dev:mac                     构建、签名并智能更新 Keyline Dev（忙碌自动暂存，纯 UI 变更 0 中断热切）");
+    console.log("npm run dev:mac -- --stage          仅构建签名并暂存更新包，绝不打断运行中的 Keyline Dev");
+    console.log("npm run dev:mac -- --force-restart  强制执行计划内平滑重启并立即应用更新（自动保存断点并续跑）");
+    console.log("npm run dev:mac -- --no-open        更新已安装的开发包（不自动拉起窗口）");
+    console.log("npm run dev:mac -- --check          核对已安装或已暂存的开发包与当前 dev 源码");
     return;
   }
-  if (args.length > 1 || args.some((arg) => arg !== "--no-open" && arg !== "--check")) {
-    throw new Error("支持的选项为 --no-open、--check 和 --help。");
+  const allowedFlags = new Set(["--no-open", "--check", "--stage", "--force-restart"]);
+  if (args.some((arg) => !allowedFlags.has(arg))) {
+    throw new Error("支持的选项为 --no-open、--check、--stage、--force-restart 和 --help。");
+  }
+  if (args.includes("--stage") && args.includes("--force-restart")) {
+    throw new Error("--stage 与 --force-restart 不能同时使用。");
   }
   if (process.platform !== "darwin") throw new Error("dev:mac 需要在 macOS 上运行。");
 
@@ -247,9 +513,20 @@ async function main() {
 
   const source = previewSource();
   if (args.includes("--check")) {
-    checkPreview(installed, source);
-    run("/usr/bin/codesign", ["--verify", "--deep", "--strict", installed]);
-    console.log(`已核对 Keyline Dev 与当前 dev 源码（${source.keyline.revision.slice(0, 12)}）。`);
+    let checkedPath = installed;
+    try {
+      checkPreview(installed, source);
+    } catch (installedError) {
+      if (existsSync(stagedBundle)) {
+        checkPreview(stagedBundle, source);
+        checkedPath = stagedBundle;
+      } else {
+        throw installedError;
+      }
+    }
+    run("/usr/bin/codesign", ["--verify", "--deep", "--strict", checkedPath]);
+    const label = checkedPath === stagedBundle ? "已暂存的 Keyline Dev 更新包" : "已安装的 Keyline Dev";
+    console.log(`已核对${label}与当前 dev 源码（${source.keyline.revision.slice(0, 12)}）。`);
     return;
   }
 
@@ -261,17 +538,39 @@ async function main() {
     "--bundles", "app", "--config", "src-tauri/tauri.dev-macos.conf.json",
   ], { ...process.env, CARGO_TARGET_DIR: targetDir, KEYLINE_HOSTS_DEV: "1" });
   const bundle = join(targetDir, target, "debug", "bundle", "macos", bundleName);
-  await installBundle(bundle, identity, previous, source);
-  checkPreview(installed, previewSource());
+  const result = await installBundle(bundle, identity, previous, source, {
+    stageOnly: args.includes("--stage"),
+    forceRestart: args.includes("--force-restart"),
+  });
   rmSync(bundle, { recursive: true, force: true });
-  console.log(`开发包已更新到 ${installed} 并核对 dev ${source.keyline.revision.slice(0, 12)}。`);
+
+  if (result.outcome === "staged") {
+    checkPreview(stagedBundle, previewSource());
+    const activeItems = result.workStatus?.activeItems ?? [];
+    const activeSummary = activeItems.length > 0
+      ? `（当前有 ${activeItems.length} 项工作运行中：${activeItems.slice(0, 3).map((i) => i.title).join("、")}）`
+      : "";
+    console.log(`新版本（dev ${source.keyline.revision.slice(0, 12)}）已签名校验并暂存到 ${stagedBundle}${activeSummary}，未打断正在运行的 Keyline Dev。`);
+    console.log("请在 Keyline 顶部更新栏选择「空闲时自动更新」或「立即平滑重启」，或运行 npm run dev:mac -- --force-restart 立即平滑更新。");
+    return;
+  }
+
+  checkPreview(installed, previewSource());
+  if (result.outcome === "ui_only_swap") {
+    console.log(`开发包已更新到 ${installed}（dev ${source.keyline.revision.slice(0, 12)}），已执行 0 中断 UI 热切换（后台 Agent Daemon 保持运行）。`);
+  } else {
+    console.log(`开发包已更新到 ${installed} 并核对 dev ${source.keyline.revision.slice(0, 12)}。`);
+  }
   if (!args.includes("--no-open")) {
     run("/usr/bin/open", ["-n", "-a", installed, "--stdout", log, "--stderr", log, "--args", "--show"]);
     console.log(`运行日志在 ${log}`);
   }
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+const isDirectEntry = process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+if (isDirectEntry) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

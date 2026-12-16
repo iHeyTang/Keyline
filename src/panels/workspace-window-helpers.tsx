@@ -23,6 +23,7 @@ import type {
   TaskProject,
   TaskSchedule,
   ToolRegistryRecord,
+  UpdateStateSnapshot,
 } from "../../packages/agent/protocol.ts";
 import type {
   ConnectorPlatform,
@@ -81,6 +82,7 @@ export interface WorkspaceBundle {
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
   abnormalExitRecovery?: AbnormalExitRecoveryRecord | null;
+  updateState?: UpdateStateSnapshot | null;
   snapshot: Snapshot;
 }
 

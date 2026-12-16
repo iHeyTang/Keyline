@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -10,14 +10,14 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, errorMessage,
-  type AbnormalExitRecoveryResumeResult,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, errorMessage,
+  type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type AutomationRuleKind, type BackgroundTask, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult,
-  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type SecretFulfilledMeta, type Send, type Snapshot, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
+  type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
   type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
-  type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind,
+  type MatterDocumentStatus, type PartnerCapabilityKey, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolScopeMode, type ToolSourceKind, type UpdateStateSnapshot,
   type WorkspaceFileScope, type WorkspaceRootInfo,
 } from "./protocol.ts";
 import {
@@ -485,17 +485,43 @@ export class AgentEngine {
   };
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
+  private readonly runtimeHash?: string;
+  private readonly daemonMode: boolean;
+  private readonly plannedResumeDelayMs: number;
+  private stagedUpdate: StagedUpdateManifest | null = null;
+  private drainMode = false;
+  private drainRequestedAt?: number;
+  private drainCheckTimer?: ReturnType<typeof setInterval>;
+  private plannedResumeTimer?: ReturnType<typeof setTimeout>;
+  private updateApplyTriggered = false;
+  private plannedRestartPrepared = false;
+  private lastEmittedUpdateStateKey = "";
+  private pendingPlannedResumeSummary: PlannedRestartResumeSummary | null = null;
 
   constructor(
     store: AgentStore,
     host: HostCall,
     publish: (snapshot: Snapshot) => void,
     emitCustomEvent?: (event: string, payload: unknown) => void,
+    options?: {
+      runtimeHash?: string;
+      daemonMode?: boolean;
+      plannedResumeDelayMs?: number;
+    },
   ) {
     this.store = store;
     this.host = host;
-    this.publish = publish;
+    this.publish = (snapshot) => {
+      publish(snapshot);
+      if (this.stagedUpdate) {
+        this.emitUpdateStateIfChanged();
+        this.maybeTriggerDrainSwap();
+      }
+    };
     this.emitCustomEvent = emitCustomEvent;
+    this.runtimeHash = options?.runtimeHash?.trim() || undefined;
+    this.daemonMode = options?.daemonMode === true;
+    this.plannedResumeDelayMs = Math.max(0, options?.plannedResumeDelayMs ?? 600);
     this.toolSecretStore = {
       get: async (slug, projectScope, key) => {
         const res = await host("tool.secret_get", {
@@ -1295,11 +1321,16 @@ export class AgentEngine {
         agents: this.store.workspace.listAgents().length,
         microTools: this.store.workspace.listTools().length,
         webWatchers: this.store.webWatchers.list().length,
+        daemonMode: this.daemonMode,
+        ...(this.runtimeHash ? { runtimeHash: this.runtimeHash } : {}),
+        workStatus: this.getRuntimeWorkStatus(),
       }),
     });
+    this.stagedUpdate = this.loadStagedUpdateFromDisk();
     this.scheduleMemoryJobs();
     setImmediate(() => {
       if (!this.closed) {
+        const reattach = this.asyncCommands.reattachPersistedJobs();
         this.connectors.startAllEnabled();
         this.folderWatchers.start();
         this.githubWatchers.start();
@@ -1308,6 +1339,7 @@ export class AgentEngine {
           void this.localCliServer.start().catch(() => {});
         }
         this.initAutoWorkspaceSync();
+        this.schedulePlannedRestartAutoResume(reattach.reattachedRunning + reattach.finalizedOnReattach);
       }
     });
   }
@@ -2644,6 +2676,7 @@ export class AgentEngine {
           liveRuns: this.liveRunSummaries(),
           activeAsyncCommands: this.asyncCommands.listActiveSummaries(),
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
+          updateState: this.getUpdateStateSnapshot(),
           snapshot: hasActiveChannel
             ? this.snapshot(undefined, activeChannel)
             : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
@@ -4948,6 +4981,46 @@ export class AgentEngine {
           ? args.itemIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
           : undefined;
         return this.resumeAbnormalExitRecovery(recoveryId, requestedItemIds);
+      }
+      case "runtime_work_status": {
+        return this.getRuntimeWorkStatus();
+      }
+      case "update_state_get": {
+        return this.getUpdateStateSnapshot();
+      }
+      case "staged_update_register": {
+        return this.registerStagedUpdate(args);
+      }
+      case "staged_update_dismiss": {
+        return this.dismissStagedUpdate();
+      }
+      case "update_set_drain_mode": {
+        return this.setDrainMode(args.enabled !== false);
+      }
+      case "update_apply_now": {
+        const modeRaw = typeof args.mode === "string" ? args.mode.trim() : "auto";
+        const mode = modeRaw === "ui_only" || modeRaw === "full" ? modeRaw : "auto";
+        return this.applyStagedUpdateNow(mode);
+      }
+      case "prepare_planned_restart": {
+        const reasonRaw = typeof args.reason === "string" ? args.reason.trim() : "update_restart";
+        const reason: PlannedRestartReason = reasonRaw === "manual_restart" || reasonRaw === "drain_swap"
+          ? reasonRaw
+          : "update_restart";
+        return this.preparePlannedRestart({
+          reason,
+          autoResume: args.autoResume !== false,
+          preserveAsyncCommands: args.preserveAsyncCommands !== false,
+          targetVersion: typeof args.targetVersion === "string" ? args.targetVersion.trim() || undefined : undefined,
+          targetRevision: typeof args.targetRevision === "string" ? args.targetRevision.trim() || undefined : undefined,
+        });
+      }
+      case "host_prepare_exit": {
+        const mode = typeof args.mode === "string" ? args.mode.trim() : "full_update_idle";
+        return this.prepareHostExitForUpdate(mode, {
+          targetVersion: typeof args.targetVersion === "string" ? args.targetVersion.trim() || undefined : undefined,
+          targetRevision: typeof args.targetRevision === "string" ? args.targetRevision.trim() || undefined : undefined,
+        });
       }
       case "apple_ecosystem_status": {
         return (async () => {
@@ -7908,6 +7981,13 @@ export class AgentEngine {
 
   private tickBackground(_connection?: Connection) {
     if (this.closed) return { needsConnection: false };
+    if (this.stagedUpdate) {
+      this.emitUpdateStateIfChanged();
+      this.maybeTriggerDrainSwap();
+    }
+    if (this.drainMode) {
+      return { needsConnection: false };
+    }
     const now = Date.now();
     if (!this.autoSnapshotInFlight && now - this.lastAutoSnapshotCheckAt >= 15 * 60 * 1000) {
       this.lastAutoSnapshotCheckAt = now;
@@ -12207,10 +12287,570 @@ export class AgentEngine {
     })();
   }
 
-  close() {
+  private stagedUpdateFilePath(): string {
+    return join(this.store.dataDir, "staged-update.json");
+  }
+
+  private loadStagedUpdateFromDisk(): StagedUpdateManifest | null {
+    const file = this.stagedUpdateFilePath();
+    if (!existsSync(file)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<StagedUpdateManifest>;
+      if (
+        !parsed
+        || typeof parsed !== "object"
+        || typeof parsed.updateId !== "string"
+        || typeof parsed.stagedBundlePath !== "string"
+        || typeof parsed.targetBundlePath !== "string"
+        || typeof parsed.bundleId !== "string"
+        || typeof parsed.agentRuntimeHash !== "string"
+      ) {
+        return null;
+      }
+      if (!existsSync(parsed.stagedBundlePath)) {
+        try { rmSync(file, { force: true }); } catch { /* ignore */ }
+        return null;
+      }
+      const uiOnly = this.runtimeHash
+        ? parsed.agentRuntimeHash === this.runtimeHash
+        : parsed.uiOnly === true;
+      return {
+        updateId: parsed.updateId,
+        stagedBundlePath: parsed.stagedBundlePath,
+        targetBundlePath: parsed.targetBundlePath,
+        bundleId: parsed.bundleId,
+        version: typeof parsed.version === "string" && parsed.version.trim() ? parsed.version : KEYLINE_APP_VERSION,
+        ...(typeof parsed.revision === "string" && parsed.revision.trim() ? { revision: parsed.revision.trim() } : {}),
+        agentRuntimeHash: parsed.agentRuntimeHash,
+        uiOnly,
+        stagedAt: typeof parsed.stagedAt === "number" ? parsed.stagedAt : Date.now(),
+        source: parsed.source === "release_updater" ? "release_updater" : "dev_build",
+        ...(typeof parsed.logPath === "string" && parsed.logPath.trim() ? { logPath: parsed.logPath.trim() } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private persistStagedUpdateToDisk(manifest: StagedUpdateManifest | null): void {
+    const file = this.stagedUpdateFilePath();
+    if (!manifest) {
+      try { if (existsSync(file)) rmSync(file, { force: true }); } catch { /* ignore */ }
+      return;
+    }
+    try {
+      mkdirSync(this.store.dataDir, { recursive: true, mode: 0o700 });
+      const tmp = `${file}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+      writeFileSync(tmp, JSON.stringify(manifest, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, file);
+    } catch { /* non-fatal */ }
+  }
+
+  getRuntimeWorkStatus(): RuntimeWorkStatus {
+    // Re-validate staged bundle presence in case an external process already applied/removed it.
+    if (this.stagedUpdate && !existsSync(this.stagedUpdate.stagedBundlePath)) {
+      this.stagedUpdate = null;
+      this.drainMode = false;
+      this.drainRequestedAt = undefined;
+      this.stopDrainTimer();
+      this.persistStagedUpdateToDisk(null);
+    }
+
+    const activeItems: RuntimeWorkActiveItem[] = [];
+    for (const run of this.foregroundRuns.values()) {
+      const channel = (() => {
+        try { return this.store.workspace.getChannel(run.channelId); } catch { return undefined; }
+      })();
+      activeItems.push({
+        kind: "foreground_chat",
+        id: run.id,
+        title: channel?.title ? `对话：${channel.title}` : "进行中的对话回复",
+      });
+    }
+
+    const seenMatterIds = new Set<string>();
+    for (const run of this.backgroundRuns.values()) {
+      const task = run.backgroundTaskId ? this.store.background.findTask(run.backgroundTaskId) : undefined;
+      const rootId = task?.rootTaskId ?? task?.id ?? run.id;
+      if (seenMatterIds.has(rootId)) continue;
+      seenMatterIds.add(rootId);
+      const rootTask = task?.rootTaskId ? this.store.background.findTask(task.rootTaskId) : task;
+      activeItems.push({
+        kind: "matter",
+        id: rootId,
+        title: boundText(rootTask?.title || task?.title || "后台任务", 80),
+      });
+    }
+
+    const asyncSummaries = this.asyncCommands.listActiveSummaries();
+    for (const job of asyncSummaries) {
+      activeItems.push({
+        kind: "async_command",
+        id: job.jobId,
+        title: `后台命令：${boundText(job.label, 64)}`,
+      });
+    }
+
+    const browserStatus = this.browser.getStatus();
+    const activeBrowserTabs = browserStatus.activeAgentTabCount ?? 0;
+    const awaitingBrowserTakeovers = browserStatus.awaitingTakeoverCount ?? 0;
+    if (activeBrowserTabs > 0 || awaitingBrowserTakeovers > 0) {
+      activeItems.push({
+        kind: "browser",
+        id: "builtin-browser",
+        title: awaitingBrowserTakeovers > 0
+          ? `内置浏览器等待人工接管（${awaitingBrowserTakeovers}）`
+          : `内置浏览器自动化运行中（${activeBrowserTabs}）`,
+      });
+    }
+
+    const activeForegroundRuns = this.foregroundRuns.size;
+    const activeBackgroundRuns = this.backgroundRuns.size;
+    const activeZeroTokenTasks = this.runningZeroTokenTaskIds.size;
+    const runningAsyncCommands = asyncSummaries.length;
+    const uiCoupledBusy = activeBrowserTabs > 0 || awaitingBrowserTakeovers > 0;
+    const busy = activeForegroundRuns > 0
+      || activeBackgroundRuns > 0
+      || activeZeroTokenTasks > 0
+      || runningAsyncCommands > 0
+      || uiCoupledBusy;
+
+    return {
+      busy,
+      uiCoupledBusy,
+      activeForegroundRuns,
+      activeBackgroundRuns,
+      activeZeroTokenTasks,
+      runningAsyncCommands,
+      activeBrowserTabs,
+      awaitingBrowserTakeovers,
+      activeItems,
+      drainMode: this.drainMode,
+      ...(this.drainRequestedAt ? { drainRequestedAt: this.drainRequestedAt } : {}),
+      ...(this.runtimeHash ? { runtimeHash: this.runtimeHash } : {}),
+      daemonPid: process.pid,
+      stagedUpdate: this.stagedUpdate,
+    };
+  }
+
+  getUpdateStateSnapshot(): UpdateStateSnapshot {
+    const workStatus = this.getRuntimeWorkStatus();
+    const staged = workStatus.stagedUpdate;
+    const readyForDrainSwap = Boolean(
+      staged && (staged.uiOnly ? !workStatus.uiCoupledBusy : !workStatus.busy),
+    );
+    return {
+      stagedUpdate: staged,
+      workStatus,
+      canApplyNow: Boolean(staged && !this.updateApplyTriggered),
+      readyForDrainSwap,
+    };
+  }
+
+  private emitUpdateStateIfChanged(force = false): void {
+    if (this.closed) return;
+    const snap = this.getUpdateStateSnapshot();
+    const key = JSON.stringify({
+      id: snap.stagedUpdate?.updateId ?? null,
+      uiOnly: snap.stagedUpdate?.uiOnly ?? false,
+      busy: snap.workStatus.busy,
+      uiCoupledBusy: snap.workStatus.uiCoupledBusy,
+      fg: snap.workStatus.activeForegroundRuns,
+      bg: snap.workStatus.activeBackgroundRuns,
+      zt: snap.workStatus.activeZeroTokenTasks,
+      acmd: snap.workStatus.runningAsyncCommands,
+      br: snap.workStatus.activeBrowserTabs,
+      bt: snap.workStatus.awaitingBrowserTakeovers,
+      drain: snap.workStatus.drainMode,
+      ready: snap.readyForDrainSwap,
+    });
+    if (!force && key === this.lastEmittedUpdateStateKey) return;
+    this.lastEmittedUpdateStateKey = key;
+    this.emitCustomEvent?.("agent-update-state", snap);
+  }
+
+  private startDrainTimer(): void {
+    if (this.drainCheckTimer) return;
+    this.drainCheckTimer = setInterval(() => {
+      if (this.closed || !this.drainMode) {
+        this.stopDrainTimer();
+        return;
+      }
+      this.emitUpdateStateIfChanged();
+      this.maybeTriggerDrainSwap();
+    }, 1_500);
+    this.drainCheckTimer.unref?.();
+  }
+
+  private stopDrainTimer(): void {
+    if (this.drainCheckTimer) {
+      clearInterval(this.drainCheckTimer);
+      this.drainCheckTimer = undefined;
+    }
+  }
+
+  registerStagedUpdate(raw: Record<string, unknown>): UpdateStateSnapshot {
+    const stagedBundlePath = typeof raw.stagedBundlePath === "string" ? raw.stagedBundlePath.trim() : "";
+    const targetBundlePath = typeof raw.targetBundlePath === "string" ? raw.targetBundlePath.trim() : "";
+    const bundleId = typeof raw.bundleId === "string" ? raw.bundleId.trim() : "";
+    const agentRuntimeHash = typeof raw.agentRuntimeHash === "string" ? raw.agentRuntimeHash.trim() : "";
+    if (!stagedBundlePath || !targetBundlePath || !bundleId || !agentRuntimeHash) {
+      throw new Error("暂存更新清单缺少必要字段。");
+    }
+    if (!existsSync(stagedBundlePath)) {
+      throw new Error(`暂存更新包不存在：${stagedBundlePath}`);
+    }
+    const uiOnly = this.runtimeHash
+      ? agentRuntimeHash === this.runtimeHash
+      : raw.uiOnly === true;
+    const manifest: StagedUpdateManifest = {
+      updateId: typeof raw.updateId === "string" && raw.updateId.trim() ? raw.updateId.trim() : randomUUID(),
+      stagedBundlePath,
+      targetBundlePath,
+      bundleId,
+      version: typeof raw.version === "string" && raw.version.trim() ? raw.version.trim() : KEYLINE_APP_VERSION,
+      ...(typeof raw.revision === "string" && raw.revision.trim() ? { revision: raw.revision.trim() } : {}),
+      agentRuntimeHash,
+      uiOnly,
+      stagedAt: typeof raw.stagedAt === "number" ? raw.stagedAt : Date.now(),
+      source: raw.source === "release_updater" ? "release_updater" : "dev_build",
+      ...(typeof raw.logPath === "string" && raw.logPath.trim() ? { logPath: raw.logPath.trim() } : {}),
+    };
+    this.stagedUpdate = manifest;
+    this.updateApplyTriggered = false;
+    this.persistStagedUpdateToDisk(manifest);
+    this.emitUpdateStateIfChanged(true);
+    this.maybeTriggerDrainSwap();
+    return this.getUpdateStateSnapshot();
+  }
+
+  dismissStagedUpdate(): UpdateStateSnapshot {
+    this.stagedUpdate = null;
+    this.drainMode = false;
+    this.drainRequestedAt = undefined;
+    this.updateApplyTriggered = false;
+    this.stopDrainTimer();
+    this.persistStagedUpdateToDisk(null);
+    this.emitUpdateStateIfChanged(true);
+    setImmediate(() => { if (!this.closed) this.tickBackground(); });
+    return this.getUpdateStateSnapshot();
+  }
+
+  setDrainMode(enabled: boolean): UpdateStateSnapshot {
+    if (enabled && !this.stagedUpdate) {
+      throw new Error("当前没有待应用的暂存更新包。");
+    }
+    this.drainMode = enabled;
+    this.drainRequestedAt = enabled ? Date.now() : undefined;
+    if (enabled) {
+      this.startDrainTimer();
+    } else {
+      this.stopDrainTimer();
+      setImmediate(() => { if (!this.closed) this.tickBackground(); });
+    }
+    this.emitUpdateStateIfChanged(true);
+    if (enabled) {
+      this.maybeTriggerDrainSwap();
+    }
+    return this.getUpdateStateSnapshot();
+  }
+
+  private maybeTriggerDrainSwap(): void {
+    if (this.closed || !this.drainMode || !this.stagedUpdate || this.updateApplyTriggered) return;
+    const status = this.getRuntimeWorkStatus();
+    const ready = this.stagedUpdate.uiOnly ? !status.uiCoupledBusy : !status.busy;
+    if (!ready) return;
+    this.updateApplyTriggered = true;
+    this.stopDrainTimer();
+    const mode = this.stagedUpdate.uiOnly ? "ui_only" : "full";
+    void this.applyStagedUpdateNow(mode, "drain_swap").catch(() => {
+      this.updateApplyTriggered = false;
+      this.drainMode = false;
+      this.drainRequestedAt = undefined;
+      this.emitUpdateStateIfChanged(true);
+    });
+  }
+
+  async applyStagedUpdateNow(
+    requestedMode: "auto" | "ui_only" | "full" = "auto",
+    reason: PlannedRestartReason = "update_restart",
+  ): Promise<{ ok: true; mode: "ui_only" | "full"; preservedAsyncCommands: number; checkpointedItems: number }> {
+    const staged = this.stagedUpdate ?? this.loadStagedUpdateFromDisk();
+    if (!staged) {
+      throw new Error("当前没有已就绪的更新包。");
+    }
+    this.stagedUpdate = staged;
+    const work = this.getRuntimeWorkStatus();
+    const effectiveMode: "ui_only" | "full" = requestedMode === "full"
+      ? "full"
+      : (staged.uiOnly && !work.uiCoupledBusy ? "ui_only" : "full");
+
+    let checkpointedItems = 0;
+    let preservedAsyncCommands = 0;
+    if (effectiveMode === "full") {
+      const prepared = this.preparePlannedRestart({
+        reason,
+        autoResume: true,
+        preserveAsyncCommands: true,
+        targetVersion: staged.version,
+        targetRevision: staged.revision,
+      });
+      checkpointedItems = prepared.interruptedCount;
+      preservedAsyncCommands = prepared.preservedAsyncCommandIds.length;
+    }
+
+    this.updateApplyTriggered = true;
+    this.stopDrainTimer();
+    try {
+      await this.host("app.apply_staged_update", {
+        mode: effectiveMode,
+        reason,
+        preserveDaemon: effectiveMode === "ui_only",
+        preserveAsyncCommands: effectiveMode === "full",
+        stagedUpdate: staged,
+      });
+    } catch (err) {
+      this.updateApplyTriggered = false;
+      throw err;
+    }
+    return {
+      ok: true,
+      mode: effectiveMode,
+      preservedAsyncCommands,
+      checkpointedItems,
+    };
+  }
+
+  preparePlannedRestart(opts: {
+    reason: PlannedRestartReason;
+    autoResume: boolean;
+    preserveAsyncCommands: boolean;
+    targetVersion?: string;
+    targetRevision?: string;
+  }): {
+    ok: true;
+    checkpointId: string;
+    interruptedCount: number;
+    preservedAsyncCommandIds: string[];
+  } {
+    const preservedAsyncCommandIds = opts.preserveAsyncCommands
+      ? this.asyncCommands.prepareForRestart()
+      : [];
+    const checkpoint = this.store.capturePlannedRestartCheckpoint({
+      reason: opts.reason,
+      autoResume: opts.autoResume,
+      targetVersion: opts.targetVersion,
+      targetRevision: opts.targetRevision,
+      preservedAsyncCommandIds,
+    });
+    this.plannedRestartPrepared = true;
+    this.drainMode = true;
+    this.stopDrainTimer();
+    for (const run of this.allActiveRuns()) {
+      this.interruptRunForShutdown(run);
+    }
+    return {
+      ok: true,
+      checkpointId: checkpoint.checkpointId,
+      interruptedCount: checkpoint.items.length,
+      preservedAsyncCommandIds,
+    };
+  }
+
+  private async prepareHostExitForUpdate(
+    mode: string,
+    opts?: { targetVersion?: string; targetRevision?: string },
+  ): Promise<{ ok: true; mode: string; preserveDaemon: boolean; checkpointedItems: number; preservedAsyncCommands: number }> {
+    const preserveDaemon = mode === "ui_only_swap";
+    let checkpointedItems = 0;
+    let preservedAsyncCommands = 0;
+    if (!preserveDaemon) {
+      const prepared = this.preparePlannedRestart({
+        reason: "update_restart",
+        autoResume: true,
+        preserveAsyncCommands: true,
+        targetVersion: opts?.targetVersion,
+        targetRevision: opts?.targetRevision,
+      });
+      checkpointedItems = prepared.interruptedCount;
+      preservedAsyncCommands = prepared.preservedAsyncCommandIds.length;
+    }
+    await this.host("app.request_exit", {
+      preserveDaemon,
+      preserveAsyncCommands: !preserveDaemon,
+      reason: mode,
+    });
+    return {
+      ok: true,
+      mode,
+      preserveDaemon,
+      checkpointedItems,
+      preservedAsyncCommands,
+    };
+  }
+
+  private schedulePlannedRestartAutoResume(reattachedAsyncCommandCount: number): void {
+    const pending = this.store.getPendingPlannedRestartCheckpoint();
+    if (!pending) {
+      if (reattachedAsyncCommandCount > 0) {
+        const summary: PlannedRestartResumeSummary = {
+          checkpointId: randomUUID(),
+          reason: "update_restart",
+          resumedCount: 0,
+          reattachedAsyncCommandCount,
+          failedCount: 0,
+          completedAt: Date.now(),
+        };
+        this.pendingPlannedResumeSummary = summary;
+        this.emitCustomEvent?.("agent-update-resumed", summary);
+      }
+      return;
+    }
+
+    const execute = () => {
+      if (this.closed) return;
+      const checkpoint = this.store.consumePlannedRestartCheckpoint(pending.checkpointId);
+      if (!checkpoint) return;
+      if (!checkpoint.autoResume || checkpoint.items.length === 0) {
+        if (reattachedAsyncCommandCount > 0) {
+          const summary: PlannedRestartResumeSummary = {
+            checkpointId: checkpoint.checkpointId,
+            reason: checkpoint.reason,
+            resumedCount: 0,
+            reattachedAsyncCommandCount,
+            failedCount: 0,
+            completedAt: Date.now(),
+          };
+          this.pendingPlannedResumeSummary = summary;
+          this.emitCustomEvent?.("agent-update-resumed", summary);
+        }
+        return;
+      }
+
+      let resumedCount = 0;
+      let hasRetriedBackground = false;
+      const failedItems: AbnormalExitRecoveryItem[] = [];
+
+      for (const item of checkpoint.items) {
+        if (item.kind === "matter") {
+          const rootId = item.rootTaskId;
+          const taskIds = item.interruptedTaskIds ?? [];
+          let retriedCount = 0;
+          let lastError: unknown = null;
+          for (const tid of taskIds) {
+            const current = this.store.background.findTask(tid);
+            if (!current || current.status !== "interrupted" || current.mode) continue;
+            try {
+              this.store.retryBackgroundTask(tid);
+              retriedCount += 1;
+            } catch (err) {
+              lastError = err;
+            }
+          }
+          if (retriedCount > 0) {
+            if (rootId) {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "running",
+                disposition: "in_progress",
+                waitingMeta: null,
+                closedAt: null,
+                bossSummary: "已更新至新版本，正在自动续跑",
+              });
+            }
+            hasRetriedBackground = true;
+            resumedCount += 1;
+          } else if (lastError) {
+            failedItems.push(item);
+          }
+        } else if (item.kind === "direct_chat") {
+          if (this.foregroundRuns.has(item.channelId)) {
+            failedItems.push(item);
+            continue;
+          }
+          try {
+            const runIdSeed = item.runIds[0] ?? randomUUID();
+            const prompt = buildDirectChatPlannedRestartResumePrompt(item.originalUserText);
+            this.send({
+              requestId: `planned-restart-resume:${checkpoint.checkpointId}:${runIdSeed}`,
+              text: prompt,
+              attachments: [],
+              connection: {
+                provider: "compatible",
+                model: "local-cli",
+                apiKey: null,
+                baseUrl: "http://127.0.0.1:1/v1",
+              },
+              channelId: item.channelId,
+              ...(item.agentId ? { agentId: item.agentId } : {}),
+              ...(item.topicId ? { taskId: item.topicId } : {}),
+            });
+            resumedCount += 1;
+          } catch {
+            failedItems.push(item);
+          }
+        }
+      }
+
+      // If any item could not auto-resume cleanly, surface only those items so nothing is ever lost.
+      if (failedItems.length > 0) {
+        this.store.savePendingAbnormalExitRecovery({
+          recoveryId: randomUUID(),
+          reason: "app_crash",
+          detectedAt: Date.now(),
+          items: failedItems,
+        });
+      }
+
+      if (hasRetriedBackground) {
+        this.tickBackground();
+      }
+      if (resumedCount > 0) {
+        this.publish(this.snapshot());
+      }
+      if (resumedCount > 0 || reattachedAsyncCommandCount > 0 || failedItems.length > 0) {
+        const summary: PlannedRestartResumeSummary = {
+          checkpointId: checkpoint.checkpointId,
+          reason: checkpoint.reason,
+          resumedCount,
+          reattachedAsyncCommandCount,
+          failedCount: failedItems.length,
+          completedAt: Date.now(),
+        };
+        this.pendingPlannedResumeSummary = summary;
+        this.emitCustomEvent?.("agent-update-resumed", summary);
+      }
+    };
+
+    if (this.plannedResumeDelayMs === 0) {
+      execute();
+    } else {
+      this.plannedResumeTimer = setTimeout(() => {
+        this.plannedResumeTimer = undefined;
+        execute();
+      }, this.plannedResumeDelayMs);
+      this.plannedResumeTimer.unref?.();
+    }
+  }
+
+  onHostReconnected(): void {
+    this.emitUpdateStateIfChanged(true);
+    if (this.pendingPlannedResumeSummary) {
+      this.emitCustomEvent?.("agent-update-resumed", this.pendingPlannedResumeSummary);
+      this.pendingPlannedResumeSummary = null;
+    }
+  }
+
+  close(opts?: { preserveAsyncCommands?: boolean }) {
     this.closed = true;
     clearImmediate(this.memoryJob);
-    this.asyncCommands.close();
+    this.stopDrainTimer();
+    if (this.plannedResumeTimer) {
+      clearTimeout(this.plannedResumeTimer);
+      this.plannedResumeTimer = undefined;
+    }
+    this.asyncCommands.close({
+      preserveRunning: opts?.preserveAsyncCommands === true || this.plannedRestartPrepared,
+    });
     for (const controller of this.quickRunControllers.values()) {
       controller.abort();
     }

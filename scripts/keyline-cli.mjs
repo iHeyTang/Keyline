@@ -98,6 +98,8 @@ export function candidateCliBridgePaths(explicitPath) {
   const home = os.homedir();
   if (process.platform === "darwin") {
     paths.push(
+      path.join(home, "Library", "Application Support", "dev.keyline.launcher.dev", "agent", "cli-bridge.json"),
+      path.join(home, "Library", "Application Support", "dev.keyline.launcher", "agent", "cli-bridge.json"),
       path.join(home, "Library", "Application Support", "com.keyline.desktop.dev", "agent", "cli-bridge.json"),
       path.join(home, "Library", "Application Support", "com.keyline.desktop", "agent", "cli-bridge.json"),
       path.join(home, "Library", "Application Support", "Keyline", "agent", "cli-bridge.json"),
@@ -105,6 +107,8 @@ export function candidateCliBridgePaths(explicitPath) {
   } else if (process.platform === "win32") {
     const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
     paths.push(
+      path.join(appData, "dev.keyline.launcher.dev", "agent", "cli-bridge.json"),
+      path.join(appData, "dev.keyline.launcher", "agent", "cli-bridge.json"),
       path.join(appData, "com.keyline.desktop.dev", "agent", "cli-bridge.json"),
       path.join(appData, "com.keyline.desktop", "agent", "cli-bridge.json"),
       path.join(appData, "Keyline", "agent", "cli-bridge.json"),

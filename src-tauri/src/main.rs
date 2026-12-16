@@ -18,6 +18,7 @@ mod records;
 mod session_lifecycle;
 mod shortcut;
 mod system_clipboard;
+mod updater;
 mod video_poster;
 
 fn main() {

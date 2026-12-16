@@ -21,7 +21,7 @@ import {
   type ActiveAsyncCommandSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
-  type Memory, type MessageExternalOrigin, type MessageReference, type Run,
+  type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit,
 } from "./protocol.ts";
@@ -33,6 +33,8 @@ import { extractReadableSummary } from "./text-sanitize.ts";
 const FILE_COMPARE_CHUNK_BYTES = 256 * 1024;
 const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
 const ABNORMAL_EXIT_RECOVERY_SETTING_KEY = "abnormal_exit_recovery_v1";
+const PLANNED_RESTART_CHECKPOINT_SETTING_KEY = "planned_restart_checkpoint_v1";
+const PLANNED_RESTART_CHECKPOINT_TTL_MS = 30 * 60 * 1000;
 
 export interface AgentStoreOptions {
   abnormalExitReason?: AbnormalExitReason | "none";
@@ -722,6 +724,18 @@ export class AgentStore {
   }
 
   private recover(options: AgentStoreOptions = {}) {
+    const activePlannedCheckpoint = this.getPendingPlannedRestartCheckpoint();
+    const isPlannedRestart = Boolean(activePlannedCheckpoint);
+    const interruptedMessage = isPlannedRestart
+      ? "Keyline 正在平滑更新重启，即将自动续跑。已有进展已保留。"
+      : "上次运行因进程退出而中断。已有内容已保留。";
+    const interruptedMatterSummary = isPlannedRestart
+      ? "正在平滑更新至新版本，即将自动续跑"
+      : "应用关闭或重启导致任务中断，已有进展已保留，可继续运行";
+    const interruptedSubtaskSummary = isPlannedRestart
+      ? "正在平滑更新至新版本，即将自动续跑"
+      : "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行";
+
     const running = this.db.prepare(`
       SELECT r.id, r.channel_id AS channelId, r.agent_id AS agentId,
              r.background_task_id AS backgroundTaskId, r.background_only AS backgroundOnly,
@@ -756,7 +770,7 @@ export class AgentStore {
     for (const interrupted of running) {
       this.transaction(() => {
         const { id, text, attachments, assistantText } = interrupted;
-        const message = "上次运行因进程退出而中断。已有内容已保留。";
+        const message = interruptedMessage;
         const at = Date.now();
         const run = this.db.prepare(`UPDATE runs SET status = 'interrupted', error = ?, updated_at = ?
           WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id`).get(message, at, id);
@@ -790,7 +804,7 @@ export class AgentStore {
                 disposition: "needs_action",
                 lastDeliveredAt: at,
                 waitingMeta: null,
-                bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
+                bossSummary: interruptedMatterSummary,
               }, at);
             } else if (bgTask.rootTaskId) {
               const root = this.background.findTask(bgTask.rootTaskId);
@@ -803,7 +817,7 @@ export class AgentStore {
                   disposition: "needs_action",
                   lastDeliveredAt: at,
                   waitingMeta: null,
-                  bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+                  bossSummary: interruptedSubtaskSummary,
                 }, at);
               }
             }
@@ -822,7 +836,7 @@ export class AgentStore {
     for (const orphan of orphanRunningTasks) {
       this.transaction(() => {
         const at = Date.now();
-        const message = "上次运行因进程退出而中断。已有内容已保留。";
+        const message = interruptedMessage;
         const updated = this.db.prepare(`UPDATE background_tasks
           SET status = 'interrupted', error = ?, finished_at = ?, updated_at = ?
           WHERE id = ? AND status = 'running'`).run(message, at, at, orphan.id);
@@ -836,7 +850,7 @@ export class AgentStore {
             disposition: "needs_action",
             lastDeliveredAt: at,
             waitingMeta: null,
-            bossSummary: "应用关闭或重启导致任务中断，已有进展已保留，可继续运行",
+            bossSummary: interruptedMatterSummary,
           }, at);
         } else if (bgTask.rootTaskId) {
           const root = this.background.findTask(bgTask.rootTaskId);
@@ -849,7 +863,7 @@ export class AgentStore {
               disposition: "needs_action",
               lastDeliveredAt: at,
               waitingMeta: null,
-              bossSummary: "应用关闭或重启导致步骤中断，已有进展已保留，可继续运行",
+              bossSummary: interruptedSubtaskSummary,
             }, at);
           }
         }
@@ -857,7 +871,15 @@ export class AgentStore {
     }
     this.reconcileStaleActiveMatters();
     this.backfillMatterDispositions();
-    if (options.abnormalExitReason === "app_crash" || options.abnormalExitReason === "worker_crash") {
+    if (activePlannedCheckpoint) {
+      const reconciledItems = this.buildAbnormalExitRecoveryItems(recoveredRuns, recoveredOrphanTasks);
+      const merged = this.mergeRecoveryItems(activePlannedCheckpoint.items, reconciledItems);
+      this.savePlannedRestartCheckpoint({
+        ...activePlannedCheckpoint,
+        items: merged,
+      });
+      this.workspace.deleteWorkspaceSetting(ABNORMAL_EXIT_RECOVERY_SETTING_KEY);
+    } else if (options.abnormalExitReason === "app_crash" || options.abnormalExitReason === "worker_crash") {
       const items = this.buildAbnormalExitRecoveryItems(recoveredRuns, recoveredOrphanTasks);
       if (items.length > 0) {
         this.savePendingAbnormalExitRecovery({
@@ -1066,6 +1088,130 @@ export class AgentStore {
       return;
     }
     this.workspace.setWorkspaceSettingJson(ABNORMAL_EXIT_RECOVERY_SETTING_KEY, record);
+  }
+
+  private mergeRecoveryItems(
+    base: readonly AbnormalExitRecoveryItem[],
+    extra: readonly AbnormalExitRecoveryItem[],
+  ): AbnormalExitRecoveryItem[] {
+    const byId = new Map<string, AbnormalExitRecoveryItem>();
+    for (const item of [...base, ...extra]) {
+      const existing = byId.get(item.id);
+      if (!existing) {
+        byId.set(item.id, {
+          ...item,
+          ...(item.interruptedTaskIds ? { interruptedTaskIds: [...new Set(item.interruptedTaskIds)] } : {}),
+          runIds: [...new Set(item.runIds ?? [])],
+        });
+        continue;
+      }
+      byId.set(item.id, {
+        ...existing,
+        ...item,
+        interruptedTaskIds: existing.interruptedTaskIds || item.interruptedTaskIds
+          ? [...new Set([...(existing.interruptedTaskIds ?? []), ...(item.interruptedTaskIds ?? [])])]
+          : undefined,
+        runIds: [...new Set([...(existing.runIds ?? []), ...(item.runIds ?? [])])],
+        interruptedAt: Math.max(existing.interruptedAt, item.interruptedAt),
+      });
+    }
+    return [...byId.values()].sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "matter" ? -1 : 1;
+      return b.interruptedAt - a.interruptedAt;
+    });
+  }
+
+  capturePlannedRestartCheckpoint(opts: {
+    reason: PlannedRestartReason;
+    autoResume: boolean;
+    targetVersion?: string;
+    targetRevision?: string;
+    preservedAsyncCommandIds?: string[];
+  }): PlannedRestartCheckpoint {
+    const now = Date.now();
+    const running = this.db.prepare(`
+      SELECT r.id, r.channel_id AS channelId, r.agent_id AS agentId,
+             r.background_task_id AS backgroundTaskId, r.background_only AS backgroundOnly,
+             r.topic_id AS topicId, u.text
+      FROM runs r JOIN messages u ON u.id = r.user_id
+      WHERE r.status = 'running'
+      ORDER BY r.rowid ASC
+    `).all() as unknown as {
+      id: string;
+      channelId: string | null;
+      agentId: string | null;
+      backgroundTaskId: string | null;
+      backgroundOnly: number;
+      topicId: string | null;
+      text: string;
+    }[];
+    const runningTasks = this.db.prepare(`
+      SELECT id, run_id AS runId
+      FROM background_tasks
+      WHERE status = 'running' AND mode IS NULL
+      ORDER BY rowid ASC
+    `).all() as unknown as { id: string; runId: string | null }[];
+
+    const items = this.buildAbnormalExitRecoveryItems(
+      running.map((r) => ({
+        runId: r.id,
+        channelId: r.channelId ?? DEFAULT_CHANNEL_ID,
+        agentId: r.agentId ?? null,
+        backgroundTaskId: r.backgroundTaskId ?? null,
+        backgroundOnly: r.backgroundOnly === 1,
+        topicId: r.topicId ?? null,
+        userText: r.text,
+        interruptedAt: now,
+      })),
+      runningTasks.map((t) => ({
+        taskId: t.id,
+        runId: t.runId ?? null,
+        interruptedAt: now,
+      })),
+    );
+
+    const checkpoint: PlannedRestartCheckpoint = {
+      checkpointId: randomUUID(),
+      createdAt: now,
+      reason: opts.reason,
+      autoResume: opts.autoResume,
+      ...(opts.targetVersion ? { targetVersion: opts.targetVersion } : {}),
+      ...(opts.targetRevision ? { targetRevision: opts.targetRevision } : {}),
+      items,
+      ...(opts.preservedAsyncCommandIds?.length ? { preservedAsyncCommandIds: [...opts.preservedAsyncCommandIds] } : {}),
+    };
+    this.savePlannedRestartCheckpoint(checkpoint);
+    return checkpoint;
+  }
+
+  savePlannedRestartCheckpoint(checkpoint: PlannedRestartCheckpoint | null): void {
+    if (!checkpoint) {
+      this.workspace.deleteWorkspaceSetting(PLANNED_RESTART_CHECKPOINT_SETTING_KEY);
+      return;
+    }
+    this.workspace.setWorkspaceSettingJson(PLANNED_RESTART_CHECKPOINT_SETTING_KEY, checkpoint);
+  }
+
+  getPendingPlannedRestartCheckpoint(): PlannedRestartCheckpoint | null {
+    const raw = this.workspace.getWorkspaceSettingJson<PlannedRestartCheckpoint>(
+      PLANNED_RESTART_CHECKPOINT_SETTING_KEY,
+    );
+    if (!raw || typeof raw !== "object" || typeof raw.checkpointId !== "string" || !Array.isArray(raw.items)) {
+      return null;
+    }
+    if (typeof raw.createdAt !== "number" || Date.now() - raw.createdAt > PLANNED_RESTART_CHECKPOINT_TTL_MS) {
+      this.workspace.deleteWorkspaceSetting(PLANNED_RESTART_CHECKPOINT_SETTING_KEY);
+      return null;
+    }
+    return raw;
+  }
+
+  consumePlannedRestartCheckpoint(checkpointId?: string): PlannedRestartCheckpoint | null {
+    const pending = this.getPendingPlannedRestartCheckpoint();
+    if (!pending) return null;
+    if (checkpointId && pending.checkpointId !== checkpointId) return null;
+    this.workspace.deleteWorkspaceSetting(PLANNED_RESTART_CHECKPOINT_SETTING_KEY);
+    return pending;
   }
 
   dismissAbnormalExitRecovery(recoveryId?: string): boolean {
