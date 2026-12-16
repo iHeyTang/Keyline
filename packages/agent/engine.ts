@@ -3381,7 +3381,7 @@ export class AgentEngine {
           this.interruptActiveMatterLeadTurns(rootId);
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
-            bossSummary: "已插队切入你的补充要求，正在执行…",
+            bossSummary: "已直接发送你的补充要求，正在执行…",
           });
           this.tickBackground();
           this.publish(this.snapshot(undefined, task.channelId));

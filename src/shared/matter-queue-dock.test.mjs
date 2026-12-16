@@ -311,6 +311,7 @@ test("handles attachment-only queued messages and legacy pairing without stealin
 
 test("MatterXrayView docks queued followups into ComposerQueueTray above composer instead of inline assistant rows", () => {
   const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  const traySrc = readFileSync(new URL("../panels/ComposerQueueTray.tsx", import.meta.url), "utf8");
   const cssSrc = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
 
   assert.match(xraySrc, /extractMatterQueueDockState\(/);
@@ -319,4 +320,12 @@ test("MatterXrayView docks queued followups into ComposerQueueTray above compose
   assert.doesNotMatch(xraySrc, /pp-queued-followup-row/);
   assert.match(cssSrc, /\.pp-composer-queue-tray\s*\{/);
   assert.match(cssSrc, /margin-bottom:\s*-1px/);
+
+  // Queue direct-send action is an icon-only button labeled "直接发送" rather than a "插队" text pill
+  assert.match(traySrc, /pp-queue-action-btn pp-queue-action-icon pp-queue-action-send/);
+  assert.match(traySrc, /content=\{isBusy \? "正在发送…" : "直接发送"\}/);
+  assert.match(traySrc, /aria-label=\{isBusy \? "正在发送" : "直接发送"\}/);
+  assert.doesNotMatch(traySrc, /插队/);
+  assert.match(cssSrc, /\.pp-queue-action-send:hover:not\(:disabled\)\s*\{/);
+  assert.doesNotMatch(cssSrc, /\.pp-queue-action-prioritize\b/);
 });
