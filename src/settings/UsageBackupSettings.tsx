@@ -2,6 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
+import { UsageTrendChart } from "./UsageTrendChart";
+import {
+  formatUsageCost as formatCost,
+  formatUsageShortDate as formatShortDate,
+  formatUsageTokens as formatTokens,
+  type UsageChartMetric,
+  type UsageTrendPoint,
+} from "./usage-trend-chart";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -92,20 +100,6 @@ interface LocalSnapshotConfig {
   lastSnapshotAt?: number;
 }
 
-function formatTokens(n: number): string {
-  if (!n || n <= 0) return "0";
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
-}
-
-function formatCost(usd: number): string {
-  if (!usd || usd <= 0) return "$0.00";
-  if (usd < 0.01) return `<$0.01`;
-  return `$${usd.toFixed(2)}`;
-}
-
 function formatSharePercent(part: number, total: number): string {
   if (!total || total <= 0 || !part || part <= 0) return "0%";
   const pct = (part / total) * 100;
@@ -113,14 +107,7 @@ function formatSharePercent(part: number, total: number): string {
   return pct >= 10 ? `${pct.toFixed(1)}%` : `${pct.toFixed(1)}%`;
 }
 
-function formatShortDate(isoDate: string): string {
-  const parts = isoDate.split("-");
-  if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
-  return isoDate;
-}
-
 type UsageDistTab = "provider" | "agent" | "project";
-type UsageChartMetric = "tokens" | "runs";
 
 const USAGE_RANGE_OPTIONS: ReadonlyArray<{ days: 1 | 7 | 30 | 90; label: string }> = [
   { days: 1, label: "近 24 小时" },
@@ -160,15 +147,7 @@ export function UsageAnalyticsPreferences() {
   const hasRealCost = Boolean(data && data.totals.estimatedCostUsd > 0);
   const isHourly = data?.days === 1 && Array.isArray(data.byHour) && data.byHour.length > 0;
 
-  const chartPoints: Array<{
-    key: string;
-    tooltipLabel: string;
-    axisLabel: string;
-    runs: number;
-    inputTokens: number;
-    outputTokens: number;
-    estimatedCostUsd: number;
-  }> = isHourly
+  const chartPoints: UsageTrendPoint[] = isHourly
     ? (data!.byHour ?? []).map((h) => ({
       key: h.hour,
       tooltipLabel: h.hour,
@@ -287,32 +266,12 @@ export function UsageAnalyticsPreferences() {
                 </div>
               }
             >
-              <div className="usage-chart-wrap">
-                <div className="usage-chart-bars">
-                  {chartPoints.map((pt) => {
-                    const ptTokens = pt.inputTokens + pt.outputTokens;
-                    const value = chartMetric === "tokens" ? ptTokens : pt.runs;
-                    const isEmpty = value <= 0;
-                    const pct = isEmpty ? 0 : Math.max(6, Math.round((value / maxChartVal) * 100));
-                    const costPart = pt.estimatedCostUsd > 0 ? ` · ${formatCost(pt.estimatedCostUsd)}` : "";
-                    return (
-                      <div
-                        key={pt.key}
-                        className={`usage-chart-bar${isEmpty ? " is-empty" : ""}`}
-                        title={`${pt.tooltipLabel}：${formatTokens(ptTokens)} tokens · ${pt.runs} 次${costPart}`}
-                        style={isEmpty ? undefined : { height: `${pct}%` }}
-                      />
-                    );
-                  })}
-                </div>
-                <div className="usage-chart-axis">
-                  <span>{chartPoints[0]!.axisLabel}</span>
-                  <span>
-                    峰值 {chartMetric === "tokens" ? `${formatTokens(maxChartVal)} tokens` : `${maxChartVal} 次`}
-                  </span>
-                  <span>{isHourly ? "现在" : chartPoints[chartPoints.length - 1]!.axisLabel}</span>
-                </div>
-              </div>
+              <UsageTrendChart
+                chartPoints={chartPoints}
+                chartMetric={chartMetric}
+                isHourly={isHourly}
+                maxChartVal={maxChartVal}
+              />
             </SettingsGroup>
           )}
 

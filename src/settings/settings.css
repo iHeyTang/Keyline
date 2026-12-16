@@ -798,23 +798,52 @@
 }
 
 .usage-chart-wrap {
+  position: relative;
   padding: 12px 14px 10px;
 }
 
 .usage-chart-bars {
   display: flex;
-  align-items: flex-end;
-  gap: 4px;
+  align-items: stretch;
+  gap: 0;
   height: 82px;
+  margin-inline: -2px;
+}
+
+.usage-chart-col {
+  appearance: none;
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 8px;
+  height: 100%;
+  margin: 0;
+  padding: 2px 2px 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  display: flex;
+  align-items: flex-end;
+  cursor: default;
+  transition: background-color 120ms ease;
+}
+
+.usage-chart-col.is-active {
+  background: color-mix(in srgb, var(--settings-ink) 5.5%, transparent);
+}
+
+.usage-chart-col:focus-visible {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: 1px;
 }
 
 .usage-chart-bar {
-  flex: 1;
-  min-width: 6px;
+  display: block;
+  width: 100%;
   border-radius: 3px 3px 2px 2px;
   background: var(--settings-accent);
   opacity: 0.78;
-  transition: opacity 120ms ease;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease;
 }
 
 .usage-chart-bar.is-empty {
@@ -824,8 +853,93 @@
   opacity: 1;
 }
 
-.usage-chart-bar:hover {
+.usage-chart-bars.has-active .usage-chart-col:not(.is-active) .usage-chart-bar:not(.is-empty) {
+  opacity: 0.42;
+}
+
+.usage-chart-col.is-active .usage-chart-bar:not(.is-empty) {
   opacity: 1;
+}
+
+.usage-chart-col.is-active .usage-chart-bar.is-empty {
+  background: color-mix(in srgb, var(--settings-ink) 32%, transparent);
+}
+
+.keyline-tooltip.usage-chart-tooltip {
+  --keyline-tooltip-z-index: 40;
+  --keyline-tooltip-max-width: 280px;
+  min-inline-size: 132px;
+  padding: 8px 10px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.keyline-tooltip.usage-chart-tooltip[popover] {
+  width: max-content;
+}
+
+.keyline-tooltip.usage-chart-tooltip:not([popover]) {
+  display: block;
+  inset: auto;
+  top: var(--keyline-tooltip-y, 0px);
+  left: var(--keyline-tooltip-x, 0px);
+  animation: keyline-tooltip-in 105ms cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+.keyline-tooltip.usage-chart-tooltip[popover]:popover-open {
+  display: block;
+  animation: keyline-tooltip-in 105ms cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .keyline-tooltip.usage-chart-tooltip:not([popover]),
+  .keyline-tooltip.usage-chart-tooltip[popover]:popover-open {
+    animation: none;
+  }
+}
+
+.usage-chart-tooltip-title {
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+  margin-bottom: 5px;
+  white-space: nowrap;
+}
+
+.usage-chart-tooltip-empty {
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+}
+
+.usage-chart-tooltip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+}
+
+.usage-chart-tooltip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.usage-chart-tooltip-row dt {
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+}
+
+.usage-chart-tooltip-row dd {
+  margin: 0;
+  text-align: end;
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+  white-space: nowrap;
+}
+
+.usage-chart-tooltip-row.is-emphasized dd {
+  font-weight: 650;
+  color: var(--settings-accent);
 }
 
 .usage-chart-axis {
