@@ -8,7 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parse, View } from "vega";
+import { expressionInterpreter } from "vega-interpreter";
+import { compile } from "vega-lite";
 import { attachPathHover } from "./agent-chart-hover.ts";
+import { chartHeightBounds, normalizeChartHeight, resolveChartHeight } from "./agent-visual-source.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../..");
@@ -290,4 +294,90 @@ test("A2UI Chart renders positioned viewport/vega containers and styles chart ho
   assert.match(rendererSrc, /import\s+["']\.\.\/panels\/agent-visual\.css["']/);
   assert.match(rendererSrc, /import\s+["']\.\.\/\.\.\/packages\/ui\/tooltip\.css["']/);
   assert.match(rendererSrc, /<AgentChartTooltip\s+hover=\{hover\}\s*\/>/);
+  assert.match(rendererSrc, /mod\.renderChart\([\s\S]*?normalizedHeight[\s\S]*?\)/);
+
+  const chartRendererSrc = readFileSync(path.join(REPO_ROOT, "src/panels/agent-chart-renderer.ts"), "utf8");
+  assert.match(chartRendererSrc, /height:\s*resolveChartHeight\(width,\s*height\)/);
+
+  // Oversized height is clamped to match canvas bounds; non-positive height omits min-height.
+  const clampedHtml = renderToStaticMarkup(
+    React.createElement(KeylineA2UIRenderer, {
+      surface: {
+        ...surface,
+        components: {
+          "chart-1": { ...surface.components["chart-1"], height: 9999 },
+        },
+      },
+      onDataChange: () => {},
+      onUserAction: () => {},
+    }),
+  );
+  assert.match(clampedHtml, new RegExp(`class="a2ui-chart-vega"[^>]*style="min-height:${chartHeightBounds.max}px"`));
+
+  const unsetHeightHtml = renderToStaticMarkup(
+    React.createElement(KeylineA2UIRenderer, {
+      surface: {
+        ...surface,
+        components: {
+          "chart-1": { ...surface.components["chart-1"], height: 0 },
+        },
+      },
+      onDataChange: () => {},
+      onUserAction: () => {},
+    }),
+  );
+  assert.doesNotMatch(unsetHeightHtml, /min-height:/);
+});
+
+test("resolveChartHeight honors requested A2UI Chart height within bounds and fills Vega-Lite canvas without bottom gap", async (t) => {
+  assert.equal(normalizeChartHeight(undefined), undefined);
+  assert.equal(normalizeChartHeight(0), undefined);
+  assert.equal(normalizeChartHeight(-20), undefined);
+  assert.equal(normalizeChartHeight(Number.NaN), undefined);
+  assert.equal(normalizeChartHeight(40), chartHeightBounds.min);
+  assert.equal(normalizeChartHeight(319.6), 320);
+  assert.equal(normalizeChartHeight(5000), chartHeightBounds.max);
+
+  assert.equal(resolveChartHeight(320), 210);
+  assert.equal(resolveChartHeight(900), 244);
+  assert.equal(resolveChartHeight(900, 320), 320);
+
+  const requestedHeight = resolveChartHeight(900, 320);
+  const { spec } = compile({
+    data: {
+      values: [
+        { date: "2026-12-01", series: "每日整体 DAU", value: 420 },
+        { date: "2026-12-02", series: "每日整体 DAU", value: 700 },
+        { date: "2026-12-01", series: "7日移动均线", value: 560 },
+        { date: "2026-12-02", series: "7日移动均线", value: 590 },
+      ],
+    },
+    mark: "line",
+    encoding: {
+      x: { field: "date", type: "temporal", title: "日期" },
+      y: { field: "value", type: "quantitative", title: "活跃用户（人）" },
+      color: { field: "series", type: "nominal", title: "指标" },
+    },
+    width: 900,
+    height: requestedHeight,
+    autosize: { type: "fit", contains: "padding", resize: false },
+    padding: 8,
+    background: "transparent",
+  }, {
+    config: {
+      axis: { labelFontSize: 11, titleFontSize: 11, titlePadding: 8 },
+      axisX: { labelAngle: 0 },
+      legend: { orient: "bottom", labelLimit: 170 },
+    },
+  });
+
+  const view = new View(parse(spec, undefined, { ast: true }), { renderer: "none", expr: expressionInterpreter });
+  t.after(() => view.finalize());
+  await view.runAsync();
+  const bounds = view.scenegraph().root.bounds;
+  const totalHeight = Math.round(bounds.y2 - bounds.y1 + 16);
+  assert.ok(
+    Math.abs(totalHeight - requestedHeight) <= 4,
+    `expected rendered Vega-Lite height (${totalHeight}) to match requested height (${requestedHeight})`,
+  );
 });
